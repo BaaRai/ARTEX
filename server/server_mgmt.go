@@ -1812,8 +1812,10 @@ func skillRelPath(file string) (string, string) {
 		return "", "invalid path: must be relative with no empty segments"
 	}
 	// 4. Normalize and final safety re-check after Clean.
-	//    filepath.Clean removes redundant separators and resolves single dots.
-	clean := filepath.Clean(file)
+	//    path.Clean (not filepath.Clean): the input is a slash-separated client
+	//    path and backslashes are rejected above; filepath.Clean would re-write
+	//    '/' as '\' on Windows, breaking storage-layout consistency (and tests).
+	clean := path.Clean(file)
 	if clean == "." || filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
 		return "", "invalid path"
 	}
