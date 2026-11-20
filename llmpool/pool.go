@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/quota"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -226,8 +227,11 @@ func statusOf(err error) int {
 //
 // Never fails over on context cancellation — that's the user stopping a task or a
 // task-level timeout, and burning a backup key on it would both waste credit and
-// pollute the run's termination diagnosis. Never on 400 either: a malformed or
-// over-long request fails identically everywhere.
+// pollute the run's termination diagnosis. Never on a plain 400 either: a
+// malformed or over-long request fails identically everywhere. One exception —
+// some providers report an exhausted balance as 400 instead of 402; that message
+// means THIS KEY is dead while another key serves the same request fine, so it
+// fails over.
 func shouldFailover(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
@@ -239,7 +243,7 @@ func shouldFailover(ctx context.Context, err error) bool {
 	case code == 0:
 		return true // no status → transport-level failure (reset / DNS / timeout)
 	case code == 400:
-		return false // bad or over-long request: identical everywhere
+		return quota.IsQuotaExhaustedMessage(err.Error()) // dead key masquerading as bad request
 	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
 		return true
 	case code >= 500:
@@ -255,6 +259,10 @@ func isHardFailure(err error) bool {
 	switch statusOf(err) {
 	case 401, 402, 403, 404:
 		return true
+	case 400:
+		// an exhausted-balance 400 is deterministic like a 402: the account stays
+		// out of credit until topped up, so don't keep probing it.
+		return quota.IsQuotaExhaustedMessage(err.Error())
 	}
 	return false
 }

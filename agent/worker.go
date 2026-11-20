@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -654,6 +655,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// restarting from scratch.
 	alreadyRecorded := false
 	if w.tx != nil {
+		// Deterministic NOA budget refusal from a previous run of this intent: the
+		// same transcript would fail the gate again (noa_budget.go). Archive the
+		// bloated session state NOW, before resume loads it, so this run starts
+		// fresh. State is kept on disk as .jsonl.noa-overflow-* evidence.
+		if clearNoaOverflow(w.workDir, w.tx, opts.SessionID) {
+			log.Printf("[worker %s] session %s restarted fresh after noa budget overflow", name, opts.SessionID)
+		}
 		// A corrupt or unreadable transcript stops the run before any model or tool
 		// call. No terminal reason: the engine marks the intent blocked without the
 		// model_error reruns, which would only fail the same way again.
@@ -687,5 +695,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// still settles (no external hard-timeout backstop needed). ctx itself carries only
 	// pause / planner kill / shutdown, which the engine distinguishes and re-queues/stops.
 	_, reason, err := captureRunSession(ctx, s, input, emitWrap)
+	if err != nil && errors.Is(err, ErrNoaBudget) {
+		// Refused by the NOA budget gate: re-running the same deterministic
+		// transcript would fail identically, so mark it for the NEXT Execute to
+		// archive this session's state and resume fresh (noa_budget_recovery.go).
+		markNoaOverflow(w.workDir, opts.SessionID)
+	}
 	return reason, tsx.Writes(), err
 }

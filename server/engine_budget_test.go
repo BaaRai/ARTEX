@@ -131,3 +131,60 @@ func TestResetSettledRunReseedsBudgetFromUsage(t *testing.T) {
 			got.Remaining.Tokens, got.Margin.Tokens, got.Dispatch)
 	}
 }
+
+// A reseeded ledger must also restore the per-worker average from history
+// (worker-lane usage / finished-intent count). Without it, a restarted task on
+// a tight remainder would block new workers against the 50k default even though
+// its own workers have historically cost 6k each.
+func TestSeedBudgetRestoresWorkerEstimate(t *testing.T) {
+	for _, k := range []string{"ARTEX_TASK_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "70000")
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		pgdb.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+
+	task, err := m.CreateTask("worker estimate restore", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = m.pg.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, task.ID)
+	})
+	// Two finished intents = two worker runs historically.
+	for _, summary := range []string{"estimate run one", "estimate run two"} {
+		id, err := task.Store.AddIntent(map[string]any{"summary": summary}, 1, nil, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := task.Store.SetIntentState(id, "done"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, u := range []pgdb.LLMUsage{
+		{TaskID: task.ID, Worker: "planner", InputTokens: 20_000, Status: "ok"},
+		{TaskID: task.ID, Worker: "worker", InputTokens: 6_000, Status: "ok"},
+		{TaskID: task.ID, Worker: "worker", InputTokens: 6_000, Status: "ok"},
+	} {
+		if err := m.pg.InsertLLMUsage(&u); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	e := NewEngine(m)
+	st := e.budgetFor(task.ID).State()
+	// 32k spent of 70k → 38k left: under the 50k default estimate, above the
+	// 20k reserve. Restored average: 12k worker tokens / 2 runs = 6k per run.
+	if st.Spent != (agent.Spend{Tokens: 32_000, Turns: 3}) {
+		t.Fatalf("seed spent=%+v, want {32000 3}", st.Spent)
+	}
+	if st.Estimate.Tokens != 6_000 || st.Estimate.Turns != 1 {
+		t.Fatalf("restored estimate=%+v, want {6000 1}, not the defaults", st.Estimate)
+	}
+	if !st.Dispatch {
+		t.Fatalf("38k left must afford a 6k worker: %+v", st)
+	}
+}

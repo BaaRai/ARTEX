@@ -530,7 +530,15 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	s.passwordChangeReset(r)
 	s.applyPasswordVersion(version)
-	writeJSON(w, 200, map[string]any{"ok": true})
+	// Rotation invalidates every live session (version bump in the JWT). Hand
+	// back a fresh token so the operator that just changed the password does
+	// not get 401 on its next request; clients that don't adopt it simply re-login.
+	tok, err := signJWTVersion(s.jwtKey, version)
+	if err != nil {
+		writeErr(w, 500, "token generation failed")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
 }
 
 // passwordChangeWait records one authenticated change-password attempt against

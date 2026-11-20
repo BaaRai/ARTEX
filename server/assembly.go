@@ -44,7 +44,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			for _, n := range names {
 				nameSet[n] = true
 			}
-			if allReg, err := loadSkillsConfined(skillDir); err == nil && allReg != nil {
+			allReg, loadErr := loadSkillsConfined(skillDir)
+			if loadErr != nil {
+				// Previously swallowed: a bad skill dir made every agent run with
+				// zero skills and no trace.
+				log.Printf("[skills] agent %s: failed to load skills dir %s (agent has %d bound skills): %v", agentKey, skillDir, len(names), loadErr)
+			} else if allReg != nil {
 				reg = skill.NewRegistry()
 				for _, s := range allReg.List() {
 					// match by directory name (Base of Dir), not by skill display Name
@@ -54,6 +59,22 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				}
 				if len(reg.List()) == 0 {
 					reg = nil
+				} else {
+					loaded := make(map[string]bool, len(reg.List()))
+					for _, s := range reg.List() {
+						if s.Dir != "" {
+							loaded[filepath.Base(s.Dir)] = true
+						}
+					}
+					var missing []string
+					for n := range nameSet {
+						if !loaded[n] {
+							missing = append(missing, n)
+						}
+					}
+					if len(missing) > 0 {
+						log.Printf("[skills] agent %s: %d of %d bound skills not found in %s: %v", agentKey, len(missing), len(names), skillDir, missing)
+					}
 				}
 			}
 		}

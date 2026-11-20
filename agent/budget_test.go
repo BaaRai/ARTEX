@@ -155,3 +155,37 @@ func TestRestoreSpendCountsTowardCap(t *testing.T) {
 	var none *BudgetLedger
 	none.RestoreSpend(Spend{Tokens: 1, Turns: 1})
 }
+
+// TestRestoreWorkerRuns: a restarted ledger must re-estimate its workers from
+// history (run count + their total spend) instead of the defaults; the restored
+// worker spend already sits inside the task total, so it never adds to Spent.
+func TestRestoreWorkerRuns(t *testing.T) {
+	// 70k cap, 30k already spent → 40k left, under the 50k default estimate:
+	// dispatch is blocked until the real (cheaper) average is restored.
+	l := NewBudgetLedger(NewBudget(70_000, 0), NewBudget(0, 0))
+	l.RestoreSpend(Spend{Tokens: 30_000, Turns: 6})
+	if st := l.State(); st.Dispatch || st.Estimate.Tokens != DefaultWorkerEstimateTokens {
+		t.Fatalf("before restore: %+v, want defaults blocking dispatch", st)
+	}
+	// History: 8 finished runs spent 32k tokens / 8 turns → 4k / 1 per run.
+	l.RestoreWorkerRuns(8, Spend{Tokens: 32_000, Turns: 8})
+	st := l.State()
+	if st.Estimate != (Spend{4_000, 1}) {
+		t.Fatalf("restored estimate=%+v, want {4000 1}", st.Estimate)
+	}
+	if !st.Dispatch {
+		t.Fatalf("restored average must unblock dispatch: %+v", st)
+	}
+	if st.Spent != (Spend{30_000, 6}) {
+		t.Fatalf("worker history double-counted in the task total: spent=%+v", st.Spent)
+	}
+	// Zero runs or a nil ledger: no average to seed, defaults stay, no crash.
+	var none *BudgetLedger
+	none.RestoreWorkerRuns(3, Spend{Tokens: 3, Turns: 3})
+	fresh := NewBudgetLedger(NewBudget(70_000, 0), NewBudget(0, 0))
+	fresh.RestoreSpend(Spend{Tokens: 30_000, Turns: 6})
+	fresh.RestoreWorkerRuns(0, Spend{Tokens: 1_000, Turns: 1})
+	if st := fresh.State(); st.Estimate.Tokens != DefaultWorkerEstimateTokens || st.Dispatch {
+		t.Fatalf("zero runs: %+v, want defaults and no dispatch", st)
+	}
+}

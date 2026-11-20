@@ -51,6 +51,20 @@ WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor')`, tas
 	return tokens, turns, err
 }
 
+// TaskWorkerSpend is the worker-lane share of TaskLLMSpend: the tokens and
+// turns of rows metered while workers ran (one row is one turn, every status
+// counts). The per-worker estimate needs it on its own, because TaskLLMSpend
+// also counts planner, judge and compactor turns.
+func (d *DB) TaskWorkerSpend(taskID string) (tokens, turns int64, err error) {
+	if d == nil || taskID == "" {
+		return 0, 0, nil
+	}
+	err = d.QueryRow(`SELECT COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
+FROM llm_usage
+WHERE task_id=$1 AND worker='worker'`, taskID).Scan(&tokens, &turns)
+	return tokens, turns, err
+}
+
 // InsertLLMUsage appends one metering row. Best-effort: callers log and continue on
 // error (a lost metering row must never break the LLM call).
 func (d *DB) InsertLLMUsage(u *LLMUsage) error {
