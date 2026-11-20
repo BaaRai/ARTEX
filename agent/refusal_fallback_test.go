@@ -35,8 +35,11 @@ func refusalReq(t *testing.T, body string) *http.Request {
 	return req // bytes-based body ⇒ GetBody is set by NewRequest
 }
 
-const refusalReply = `{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"category":"cyber"}}}`
-const endTurnReply = `{"type":"message_stop"}`
+// refusalReply is the authoritative refusal signal: an SSE message_delta event
+// frame. (A refusal must be recognized through its event type + stop_reason,
+// not by a bare substring — see refusal_fallback_sse_test.go.)
+const refusalReply = "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\",\"stop_details\":{\"category\":\"cyber\"}}}\n"
+const endTurnReply = "{\"type\":\"message_stop\"}"
 
 func TestRefusalFallbackFlipsAfterRefusedTurn(t *testing.T) {
 	rt := &refusalRT{reply: func(n int) []byte {
@@ -89,8 +92,9 @@ func TestRefusalFallbackNoOpWithoutFallback(t *testing.T) {
 }
 
 func TestRefusalFallbackMarkerSplitAcrossChunks(t *testing.T) {
-	// Feed the reply in 2-byte chunks so the marker straddles many boundaries.
-	payload := []byte(`{"a":"` + refusalReply + `"b":"end"}`)
+	// Feed the SSE refusal frame in 2-byte chunks so the event straddles many
+	// read boundaries.
+	payload := []byte(refusalReply)
 	r := &chunkedReader{data: payload, n: 2}
 	rt := roundTripStub(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: r}, nil

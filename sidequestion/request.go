@@ -37,11 +37,15 @@ const MaxRecentExchanges = 20
 
 var ErrContextBudget = errors.New("side question context still exceeds the model budget after compression; narrow the question scope or adjust the model context configuration")
 
-// EstimateInputTokens follows norma's byte-based block estimate with its 4/3
-// safety factor. Include system/schema and framing costs too; JSON characters
-// are not tokens (and marshaling HTML can add many non-semantic escapes).
+// EstimateInputTokens follows noa's own admission line: messages are counted
+// at 4 chars/token with no safety factor (norma noaadapter.estimateMessages),
+// so the gate admits exactly the sessions noa itself calls healthy. System
+// prompts, tool schemas and framing stay byte-based and conservative: JSON
+// characters are not tokens (and marshaling HTML can add many non-semantic
+// escapes). A former 4/3 factor on messages made the gate deterministically
+// stricter than noa's 70% trim line and refused healthy long sessions (B4).
 func EstimateInputTokens(req llm.CompletionRequest) int {
-	tokens := compaction.EstimateTokens(req.Messages)*4/3 + 32 + len(req.Messages)*8
+	tokens := compaction.EstimateTokens(req.Messages) + 32 + len(req.Messages)*8
 	for _, text := range req.System {
 		tokens += (len(text)+2)/3 + 8
 	}
