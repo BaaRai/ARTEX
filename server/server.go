@@ -411,6 +411,7 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.UserAgent = p.UserAgent
+	cfg.RefusalFallbackModel = refusalFallbackModel()
 	s.applyProfileRetry(&cfg, p)
 	// Ollama profiles run keyless (local server); the other formats need a key.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
@@ -573,6 +574,13 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	return nil
 }
 
+// refusalFallbackModel returns ARTEX_REFUSAL_FALLBACK_MODEL ("" = feature off):
+// once a model refuses a pentest turn (Anthropic cyber classifier), the provider
+// transparently continues with this model instead of losing every further turn.
+func refusalFallbackModel() string {
+	return strings.TrimSpace(os.Getenv("ARTEX_REFUSAL_FALLBACK_MODEL"))
+}
+
 // loadProfileConfig builds an agent.Config from a specific profile id (with its key).
 // ok=false when the profile is missing or unusable (no api key for the key-requiring
 // formats).
@@ -590,6 +598,7 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.UserAgent = p.UserAgent
+	cfg.RefusalFallbackModel = refusalFallbackModel()
 	s.applyProfileRetry(&cfg, p)
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false

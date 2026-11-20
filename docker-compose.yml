@@ -45,8 +45,21 @@ services:
       # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}
       ARTEX_TARGET_USER_AGENT: ${ARTEX_TARGET_USER_AGENT:-}
+      # Egress proxy for tool traffic (curl/wget/nuclei/sqlmap in the bash tools).
+      # Empty = direct egress. Point at a rotating residential pool to avoid IP bans.
+      # Names are prefixed (ARTEX_*) because Docker Desktop injects NO_PROXY into the
+      # host environment, which would override plain values during interpolation.
+      HTTP_PROXY: ${ARTEX_HTTP_PROXY:-}
+      HTTPS_PROXY: ${ARTEX_HTTPS_PROXY:-}
+      # api.anthropic.com stays direct by default so LLM calls don't route through a flaky residential exit.
+      NO_PROXY: ${ARTEX_NO_PROXY:-127.0.0.1,localhost,api.anthropic.com}
       # Hierarchical run budgets: unset or 0 = unlimited (no change). See README.
       ARTEX_TASK_BUDGET_TOKENS: ${ARTEX_TASK_BUDGET_TOKENS:-}
+      # Client-side refusal fallback: model swapped in after the first Anthropic
+      # "cyber" refusal on that provider (empty = off)
+      ARTEX_REFUSAL_FALLBACK_MODEL: ${ARTEX_REFUSAL_FALLBACK_MODEL:-}
+      # RSI self-improvement: off | shadow | inject
+      ARTEX_RSI_LESSONS: ${ARTEX_RSI_LESSONS:-}
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
