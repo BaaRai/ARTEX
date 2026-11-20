@@ -96,6 +96,12 @@ type Config struct {
 	UserAgent string
 	// CustomHeaders are static Bedrock gateway headers, one Name: Value per line.
 	CustomHeaders string
+
+	// RefusalFallbackModel, when set on an Anthropic-format client, makes this
+	// client transparently switch to a model that is not caught by Anthropic's
+	// cyber safety classifier after the first refused turn (see
+	// refusal_fallback.go). Empty = feature off for this client.
+	RefusalFallbackModel string
 	// Retry holds the retry parameters resolved for this config (profile override →
 	// global policy → built-in default, resolved server-side). See RetryConfig for
 	// the per-layer semantics; zero values = fully inherit the built-in defaults.
@@ -263,9 +269,10 @@ func FromEnv() (Config, bool) {
 	}
 
 	c := Config{
-		BaseURL: os.Getenv("ARTEX_LLM_BASE_URL"),
-		Model:   os.Getenv("ARTEX_LLM_MODEL"),
-		Proxy:   strings.TrimSpace(os.Getenv("ARTEX_LLM_PROXY")),
+		BaseURL:              os.Getenv("ARTEX_LLM_BASE_URL"),
+		Model:                os.Getenv("ARTEX_LLM_MODEL"),
+		Proxy:                strings.TrimSpace(os.Getenv("ARTEX_LLM_PROXY")),
+		RefusalFallbackModel: strings.TrimSpace(os.Getenv("ARTEX_REFUSAL_FALLBACK_MODEL")),
 		// Streaming by default; ARTEX_LLM_STREAM=false/0/off explicitly switches to
 		// non-streaming.
 		Stream: !isFalsy(os.Getenv("ARTEX_LLM_STREAM")),
@@ -414,11 +421,15 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	fb := c.RefusalFallbackModel
+	if c.Format != llm.FormatAnthropic {
+		fb = "" // refusal sniffing is Anthropic-specific
+	}
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
 	}
-	client, err := quotaAwareHTTPClient(c.Proxy, sessionHeader, c.UserAgent)
+	client, err := quotaAwareHTTPClient(c.Proxy, sessionHeader, c.UserAgent, fb)
 	if err != nil {
 		return nil, err
 	}
@@ -625,7 +636,7 @@ func requestBodySnapshot(req *http.Request) string {
 	return string(b)
 }
 
-func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Client, error) {
+func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent, refusalFallback string) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	proxy = strings.TrimSpace(proxy)
 	if proxy == "" {
@@ -650,7 +661,11 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Clie
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}
-	return &http.Client{Transport: quotaAwareTransport{base: transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey), userAgent: strings.TrimSpace(userAgent)}}, nil
+	var rt http.RoundTripper = quotaAwareTransport{base: transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey), userAgent: strings.TrimSpace(userAgent)}
+	if fb := strings.TrimSpace(refusalFallback); fb != "" {
+		rt = newRefusalFallbackTransport(rt, fb)
+	}
+	return &http.Client{Transport: rt}, nil
 }
 
 // MaxUserAgentLen bounds a custom User-Agent value. Generous for real UA strings

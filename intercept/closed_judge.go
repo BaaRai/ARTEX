@@ -199,12 +199,27 @@ func closedTrigger(action string, a db.JudgeAnswer) string {
 	return s
 }
 
-// parseClosedAnswers accepts only the exact answer object: one JSON object with
+// parseClosedAnswers accepts the exact answer object: one JSON object with
 // every question ID once, each mapping to {"answer","evidence"} strings, the
 // answer in yes|no|unknown and the evidence one line of at most 200 runes.
-// Anything else (fence, prose, missing, extra or duplicate key, null) is invalid.
+// Prose, missing, extra or duplicate keys and nulls are invalid. One deviation
+// is tolerated: a single outer Markdown code fence (```lang ... ```), which
+// small models emit even when told not to; the fence lines are dropped and the
+// object inside is held to the same strict rules (an unclosed or double fence
+// leaves extra bytes behind and stays invalid).
 func parseClosedAnswers(text string) ([]db.JudgeAnswer, error) {
-	values, err := strictObject([]byte(strings.TrimSpace(text)))
+	text = strings.TrimSpace(text)
+	if strings.HasPrefix(text, "```") {
+		i := strings.IndexByte(text, '\n')
+		if i < 0 {
+			return nil, errors.New("not a JSON object")
+		}
+		text = strings.TrimSpace(text[i+1:])
+		if strings.HasSuffix(text, "```") {
+			text = strings.TrimSpace(strings.TrimSuffix(text, "```"))
+		}
+	}
+	values, err := strictObject([]byte(text))
 	if err != nil {
 		return nil, err
 	}
