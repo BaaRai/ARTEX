@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/quota"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -226,10 +227,11 @@ func statusOf(err error) int {
 //
 // Never fails over on context cancellation — that's the user stopping a task or a
 // task-level timeout, and burning a backup key on it would both waste credit and
-// pollute the run's termination diagnosis. A 400 fails over only when it is a
-// provider content/safety refusal (isContentPolicyRefusal): a different model may
-// accept the same request. A malformed or over-long 400 fails identically
-// everywhere and is not retried.
+// pollute the run's termination diagnosis. A plain 400 (malformed or over-long
+// request) fails identically everywhere and is not retried — with two exceptions
+// that DO fail over: quota.IsQuotaExhaustedMessage (this key is out of credit
+// while another serves the same request fine) and isContentPolicyRefusal (a
+// non-refusing model may well accept the same request).
 func shouldFailover(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
@@ -241,11 +243,11 @@ func shouldFailover(ctx context.Context, err error) bool {
 	case code == 0:
 		return true // no status → transport-level failure (reset / DNS / timeout)
 	case code == 400:
-		// A provider content/safety refusal (e.g. OpenAI cyber_policy) is NOT
-		// "identical everywhere": a non-refusing fallback model may well accept
-		// the same request, so fail over to it. A malformed/over-long 400 still
-		// fails identically everywhere and does not.
-		return isContentPolicyRefusal(err)
+		// Fail over when the 400 is a dead key (exhausted balance masquerading as
+		// a bad request) OR a provider content/safety refusal (e.g. OpenAI
+		// cyber_policy): a non-refusing fallback model may well accept the same
+		// request. A malformed/over-long 400 still fails identically everywhere.
+		return quota.IsQuotaExhaustedMessage(err.Error()) || isContentPolicyRefusal(err)
 	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
 		return true
 	case code >= 500:
@@ -288,6 +290,10 @@ func isHardFailure(err error) bool {
 	switch statusOf(err) {
 	case 401, 402, 403, 404:
 		return true
+	case 400:
+		// an exhausted-balance 400 is deterministic like a 402: the account stays
+		// out of credit until topped up, so don't keep probing it.
+		return quota.IsQuotaExhaustedMessage(err.Error())
 	}
 	return false
 }

@@ -24,7 +24,10 @@ import (
 // The flip persists for the life of the process; rebuilding the provider/client
 // resets it.
 
-var refusalMarker = []byte(`"stop_reason":"refusal"`)
+// refusalSSELineCap bounds how long a buffered (incomplete) line may grow
+// before it stops being a plausible event frame; content deltas can hold large
+// single-line JSON, and nothing that long is ever a message_delta.
+const refusalSSELineCap = 64 << 10
 
 type refusalFallbackTransport struct {
 	base          http.RoundTripper
@@ -103,17 +106,23 @@ func swapRequestModel(req *http.Request, fallback string) ([]byte, bool) {
 	return out, true
 }
 
-// refusalSniffBody scans streaming bytes for refusalMarker (a fixed-width tail
-// buffer survives markers split across chunk boundaries) and fires exactly once.
+// refusalSniffBody scans the response stream for an authoritative refusal and
+// fires exactly once. A refusal is recognized by parsing each line, not by a
+// bare substring: an SSE `data:` frame of type message_delta whose
+// delta.stop_reason is "refusal", or a plain (non-streaming) JSON body whose
+// top-level stop_reason is "refusal". Substring matching was unsafe: gateways
+// that pretty-print or space their JSON never matched, while refusal strings
+// echoed elsewhere in the body could false-positive. JSON unmarshaling keeps
+// both compact and spaced encodings working.
 type refusalSniffBody struct {
-	r     io.Reader
-	keep  []byte
-	found bool
-	fire  func()
+	r       io.Reader
+	pending []byte
+	found   bool
+	fire    func()
 }
 
 func newRefusalSniffBody(r io.Reader, fire func()) io.ReadCloser {
-	return &refusalSniffBody{r: r, fire: fire, keep: make([]byte, 0, len(refusalMarker)+16)}
+	return &refusalSniffBody{r: r, fire: fire}
 }
 
 func (s *refusalSniffBody) Read(p []byte) (int, error) {
@@ -122,23 +131,74 @@ func (s *refusalSniffBody) Read(p []byte) (int, error) {
 	}
 	n, err := s.r.Read(p)
 	if n > 0 && !s.found {
-		buf := append(s.keep, p[:n]...)
-		if bytes.Index(buf, refusalMarker) >= 0 {
+		s.pending = append(s.pending, p[:n]...)
+		for !s.found {
+			idx := bytes.IndexByte(s.pending, '\n')
+			if idx < 0 {
+				if err == nil {
+					if len(s.pending) > refusalSSELineCap {
+						s.pending = nil // too long to be an event frame
+					}
+					break
+				}
+				// Stream ended without a trailing newline: the leftover is the
+				// final (non-streaming JSON) line; evaluate it now.
+				line := s.pending
+				s.pending = nil
+				if lineIsRefusal(line) {
+					s.found = true
+					s.fire()
+				}
+				break
+			}
+			line := s.pending[:idx]
+			s.pending = s.pending[idx+1:]
+			if lineIsRefusal(line) {
+				s.found = true
+				s.fire()
+			}
+		}
+	} else if err != nil && len(s.pending) > 0 && !s.found {
+		line := s.pending
+		s.pending = nil
+		if lineIsRefusal(line) {
 			s.found = true
 			s.fire()
-			s.keep = nil
-		} else {
-			// Keep only the longest suffix that could still complete the marker.
-			k := len(buf)
-			if k > len(refusalMarker)-1 {
-				k = len(refusalMarker) - 1
-			}
-			tail := make([]byte, k)
-			copy(tail, buf[len(buf)-k:])
-			s.keep = tail
 		}
 	}
 	return n, err
+}
+
+// refusalEvent covers both signal shapes: SSE events (type message_delta +
+// nested delta.stop_reason) and non-streaming message objects (root
+// stop_reason).
+type refusalEvent struct {
+	Type         string `json:"type"`
+	StopReason   string `json:"stop_reason"`
+	Delta        struct {
+		StopReason string `json:"stop_reason"`
+	} `json:"delta"`
+}
+
+func lineIsRefusal(raw []byte) bool {
+	line := bytes.TrimSpace(raw)
+	if rest, isData := bytes.CutPrefix(line, []byte("data:")); isData {
+		var ev refusalEvent
+		if json.Unmarshal(bytes.TrimSpace(rest), &ev) != nil {
+			return false
+		}
+		return ev.Type == "message_delta" && ev.Delta.StopReason == "refusal"
+	}
+	if len(line) > 0 && line[0] == '{' {
+		var ev refusalEvent
+		if json.Unmarshal(line, &ev) != nil {
+			return false
+		}
+		// Non-SSE bodies (streaming=false) are one message object: the refusal
+		// sits at the root. SSE event frames are handled by the data: branch.
+		return ev.Type != "message_delta" && ev.StopReason == "refusal"
+	}
+	return false
 }
 
 func (s *refusalSniffBody) Close() error {

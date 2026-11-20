@@ -155,14 +155,23 @@ type Server struct {
 	profMu         sync.Mutex
 	profChatAgents map[int64]*agent.ChatAgent // per-profile ChatAgent cache (chat page)
 
-	// provByProfile caches ONE provider per LLM profile id so every agent bound or
+	// provCache caches ONE provider per LLM profile id so every agent bound or
 	// pinned to the same profile shares a single provider instance — hence one rate
 	// limiter. applyLLM also resolves the persisted global-active profile through this
 	// cache, so global fallback and task chains do not accidentally double the
-	// configured request rate. Cleared on profile edits, then repopulated by active reapply.
-	provCacheMu   sync.Mutex
-	provByProfile map[int64]*provEntry
-	provCacheGen  uint64
+	// configured request rate. Invalidated on profile edits, then repopulated by
+	// active reapply (see provider_cache.go / B8).
+	provCache *llmProviderCache
+
+	// bindExcludedMu guards bindExcluded: the set of Agent-binding profile IDs that
+	// exhausted their account quota on a given (taskID, agentKey) pair while the
+	// task was running. While armed, that role skips its binding and continues on
+	// the task chain/global level instead of surfacing the quota error (B2). The
+	// map is process-local and best-effort — it is cleared when a task's runtime
+	// shuts down and whenever profile providers are rebuilt (new credentials may
+	// mean fresh quota), so a wrong guess can never stick across tasks.
+	bindExcludedMu sync.Mutex
+	bindExcluded   map[bindExclusionKey]map[int64]bool
 
 	// llmHealth is the process-wide circuit-breaker state for LLM failover (failover pool).
 	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
@@ -222,7 +231,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
-		provByProfile:  map[int64]*provEntry{},
+		provCache:      newLLMProviderCache(),
+		bindExcluded:   map[bindExclusionKey]map[int64]bool{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
@@ -734,43 +744,30 @@ func (s *Server) chatUnavailableReason() string {
 // providerForProfile returns a cached provider+cfg for a profile id, so every agent
 // bound/pinned to the same profile shares one provider instance (one rate limiter).
 // ok=false when the profile is missing/invalid → caller falls back to the global pair.
+// Builds are serialized per id: concurrent first callers share ONE build instead of
+// each racing read-miss/store (which dropped the loser's provider and leaked its
+// http.Client idle connections — B8). An invalidation mid-build discards the stale
+// result and retries under the fresh generation (see llmProviderCache).
 func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool) {
-	s.provCacheMu.Lock()
-	if e := s.provByProfile[id]; e != nil {
-		s.provCacheMu.Unlock()
-		return e.prov, e.cfg, true
-	}
-	generation := s.provCacheGen
-	s.provCacheMu.Unlock()
-	cfg, ok := s.loadProfileConfig(id)
-	if !ok {
-		return nil, agent.Config{}, false
-	}
-	// Only the client is built from the guarded copy: the cached cfg stays equal
-	// to loadProfileConfig's, which applyLLM compares with the active profile.
-	prov, err := s.guardModelConfig(cfg).NewProvider()
-	if err != nil {
-		log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
-		return nil, agent.Config{}, false
-	}
-	// Wrap with recorder, tagged with this profile's name.
-	if p, _ := s.m.pg.ProfileByID(id); p != nil {
-		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
-		prov = bindSideProvider(prov, cfg, id, p.Name)
-	}
-	s.provCacheMu.Lock()
-	if generation != s.provCacheGen {
-		s.provCacheMu.Unlock()
-		return s.providerForProfile(id)
-	}
-	if e := s.provByProfile[id]; e != nil { // lost the race → keep the winner
-		prov, cfg = e.prov, e.cfg
-	} else {
-		s.provByProfile[id] = &provEntry{prov: prov, cfg: cfg}
+	build := func() (llm.Provider, agent.Config, bool) {
+		cfg, ok := s.loadProfileConfig(id)
+		if !ok {
+			return nil, agent.Config{}, false
+		}
+		prov, err := s.guardModelConfig(cfg).NewProvider()
+		if err != nil {
+			log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
+			return nil, agent.Config{}, false
+		}
+		// Wrap with recorder, tagged with this profile's name.
+		if p, _ := s.m.pg.ProfileByID(id); p != nil {
+			prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
+			prov = bindSideProvider(prov, cfg, id, p.Name)
+		}
 		log.Printf("[engine] built provider for LLM profile %d (%s / %s)", id, cfg.Provider(), cfg.Model)
+		return prov, cfg, true
 	}
-	s.provCacheMu.Unlock()
-	return prov, cfg, true
+	return s.provCache.getOrBuild(id, build)
 }
 
 // chatAgentForProfile returns a ChatAgent built from a specific LLM profile, cached
@@ -811,11 +808,14 @@ func (s *Server) invalidateProfileAgents() {
 	s.profMu.Lock()
 	s.profChatAgents = map[int64]*agent.ChatAgent{}
 	s.profMu.Unlock()
-	s.provCacheMu.Lock()
-	s.provCacheGen++
-	s.provByProfile = map[int64]*provEntry{}
-	s.provCacheMu.Unlock()
+	s.provCache.invalidate()
 	s.invalidateTaskAgents()
+	// A profile rebuild (save/activate/delete, or an agent re-binding) may change the
+	// credentials behind an exhausted binding — fresh credentials mean fresh quota — so
+	// clear every quota exclusion recorded while a task ran.
+	s.bindExcludedMu.Lock()
+	s.bindExcluded = map[bindExclusionKey]map[int64]bool{}
+	s.bindExcludedMu.Unlock()
 }
 
 func (s *Server) chatAgentRef() *agent.ChatAgent {

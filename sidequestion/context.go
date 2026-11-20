@@ -391,3 +391,11 @@ func (s SideQuestionService) Respond(ctx context.Context, snapshot Snapshot, que
 	}
 	return
 }
+
+// BuildRequest monta o CompletionRequest da side-question para snapshot sem fazer
+// nenhuma chamada de LLM. Era API exportada antes do base mover a montagem para
+// dentro de contextBuilder.prepare; os testes do fork (inclusive agent/noa_budget_
+// alignment_test.go) dependem dela para medir a linha de admissão do contexto.
+func BuildRequest(ctx context.Context, snap Snapshot, question string) (llm.CompletionRequest, error) {
+	return (&contextBuilder{}).prepare(ctx, snap, question, ContextOptions{}, false)
+}

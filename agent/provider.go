@@ -26,12 +26,14 @@ import (
 
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/quota"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"golang.org/x/net/http/httpproxy"
 )
 
 // Config describes the LLM backend resolved from the environment.
@@ -610,7 +612,7 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if readErr != nil {
 		return resp, nil
 	}
-	if IsQuotaExhaustedMessage(string(body)) {
+	if quota.IsQuotaExhaustedMessage(string(body)) {
 		resp.StatusCode = http.StatusPaymentRequired
 		resp.Status = "402 Payment Required"
 	}
@@ -640,7 +642,17 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent, refusalFallback st
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	proxy = strings.TrimSpace(proxy)
 	if proxy == "" {
-		transport.Proxy = nil // empty = direct; no fallback to the HTTP_PROXY/HTTPS_PROXY env vars
+		// No profile proxy configured: follow the process environment
+		// (HTTP_PROXY/HTTPS_PROXY + NO_PROXY; compose sets them from
+		// ARTEX_HTTP(S)_PROXY for residential LLM egress). We read the env at
+		// client construction via x/net/http/httpproxy rather than net/http's
+		// ProxyFromEnvironment, whose result is cached process-wide in a
+		// sync.Once — so env changes after the first build would otherwise be
+		// ignored. Localhost/loopback targets still bypass the proxy (same
+		// special case as stdlib). With no proxy vars present this is exactly
+		// direct, so behavior is unchanged unless an operator opts in via env.
+		pfx := httpproxy.FromEnvironment().ProxyFunc()
+		transport.Proxy = func(req *http.Request) (*url.URL, error) { return pfx(req.URL) }
 	} else {
 		// Validation errors reach API responses and logs: never quote the
 		// proxy address, its scheme, or url.Parse's raw error (which quotes

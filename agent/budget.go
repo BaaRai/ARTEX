@@ -102,7 +102,8 @@ func BudgetsFromEnv() (task, intent Budget) {
 }
 
 // BudgetLedger meters one task. The total is restored from llm_usage when the
-// ledger is created, including after a restart. Per-worker averages are not.
+// ledger is created, including after a restart, and so is the per-worker
+// average (finished-run count and their aggregate spend, best-effort).
 type BudgetLedger struct {
 	task, intent Budget
 	mu           sync.Mutex
@@ -123,10 +124,8 @@ func NewBudgetLedger(task, intent Budget) *BudgetLedger {
 }
 
 // RestoreSpend adds usage that was already recorded before this ledger existed.
-// It only adds to the task total. Per-worker averages stay at the defaults
-// until a worker finishes against this ledger, because llm_usage rows do not
-// mark where one worker run ends and the next begins. A nil ledger (no budget
-// configured) is a no-op.
+// It only adds to the task total. Per-worker averages are seeded separately
+// by RestoreWorkerRuns. A nil ledger (no budget configured) is a no-op.
 func (l *BudgetLedger) RestoreSpend(spent Spend) {
 	if l == nil || (spent.Tokens == 0 && spent.Turns == 0) {
 		return
@@ -134,6 +133,22 @@ func (l *BudgetLedger) RestoreSpend(spent Spend) {
 	l.mu.Lock()
 	l.spent.Tokens += spent.Tokens
 	l.spent.Turns += spent.Turns
+	l.mu.Unlock()
+}
+
+// RestoreWorkerRuns seeds the per-worker average from history: runs is the
+// count of finished worker runs recorded for this task, spent their aggregate
+// tokens/turns, so State().Estimate divides them exactly like a live Finish.
+// The spend is historical worker-lane usage already inside the task total
+// restored by RestoreSpend, so it feeds only the estimate, never l.spent. Zero
+// runs (or a nil ledger) leave the defaults in place.
+func (l *BudgetLedger) RestoreWorkerRuns(runs int64, spent Spend) {
+	if l == nil || runs <= 0 || (spent.Tokens == 0 && spent.Turns == 0) {
+		return
+	}
+	l.mu.Lock()
+	l.workerRuns = runs
+	l.workerSpent = spent
 	l.mu.Unlock()
 }
 

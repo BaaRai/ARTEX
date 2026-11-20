@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { auth } from "@/lib/auth";
 
 export function ChangePasswordDialog({
   open,
@@ -52,7 +53,10 @@ export function ChangePasswordDialog({
     setSaving(true);
     api
       .changePassword(oldPassword, newPassword)
-      .then(() => {
+      .then((res) => {
+        // Rotation invalidates every previously issued token (version bump in
+        // the JWT). Adopt the fresh one so this session stays alive.
+        if (res?.token) auth.setToken(res.token);
         toast.success(t("Password changed"));
         onOpenChange(false);
       })
@@ -62,7 +66,7 @@ export function ChangePasswordDialog({
 
   // The username stays bold; it is placed through a placeholder so the sentence is translated whole.
   const [descBefore, descAfter = ""] = t(
-    "The username is fixed as {username}. Enter the current password to verify; login tokens issued before the change stay valid until they expire.",
+    "The username is fixed as {username}. Enter the current password to verify. Changing the password signs out other active sessions immediately; this session is refreshed automatically.",
   ).split("{username}");
 
   return (

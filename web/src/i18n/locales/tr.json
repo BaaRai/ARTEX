@@ -2403,7 +2403,7 @@
   "The task is directly inherited by unarchived task #{id}; archive the dependent task first": "Bu görev, arşivlenmemiş #{id} görevi tarafından doğrudan devralınıyor; önce bağımlı görevi arşivleyin",
   "The two new passwords do not match": "İki yeni parola eşleşmiyor",
   "The two passwords do not match": "İki parola eşleşmiyor",
-  "The username is fixed as {username}. Enter the current password to verify; login tokens issued before the change stay valid until they expire.": "Kullanıcı adı {username} olarak sabittir. Doğrulamak için mevcut parolayı girin; değişiklikten önce verilen giriş token'ları süreleri dolana kadar geçerli kalır.",
+  "The username is fixed as {username}. Enter the current password to verify. Changing the password signs out other active sessions immediately; this session is refreshed automatically.": "Kullanıcı adı {username} olarak sabittir. Doğrulamak için mevcut parolayı girin. Parola değiştirilince diğer açık oturumlar derhal kapatılır; bu oturum otomatik yenilenir.",
   "Theme Mode": "Tema Modu",
   "Theme Preset": "Tema",
   "These task-level rules are prefilled when the template is applied (intercept/allow, effective only for new tasks, never global).": "Şablon uygulandığında bu görev düzeyindeki kurallar önceden doldurulur (yakalama/izin; yalnızca yeni görevler için geçerlidir, asla genel değildir).",
