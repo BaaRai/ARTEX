@@ -185,7 +185,7 @@ func TestCurrentForSkipsExcludedAgentBinding(t *testing.T) {
 	s := &Server{m: m, provCache: newLLMProviderCache(), bindExcluded: map[bindExclusionKey]map[int64]bool{}}
 	rt := &taskLLMRuntime{s: s, taskID: task.ID, agentKey: "worker"}
 
-	sel, err := rt.current()
+	sel, err := rt.currentFor(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestCurrentForSkipsExcludedAgentBinding(t *testing.T) {
 		t.Fatal("exclusion leaked across agent keys")
 	}
 
-	sel, err = rt.current()
+	sel, err = rt.currentFor(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestCurrentForSkipsExcludedAgentBinding(t *testing.T) {
 	if got := s.bindSourceExcluded(rt.taskID, agentKey, bindID); got {
 		t.Fatal("clearing removed nothing")
 	}
-	sel, err = rt.current()
+	sel, err = rt.currentFor(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
