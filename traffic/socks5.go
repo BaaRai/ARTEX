@@ -364,6 +364,18 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	// 1. Handshake (greeting + optional RFC 1929 auth + CONNECT request) under HandshakeTimeout.
 	_ = client.SetDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
 
+	// On rejection exits the peer may have queued more request bytes than we
+	// read (e.g. an unsupported ATYP stops parsing at the 4-byte header). Closing
+	// a conn with unread data makes the kernel send RST instead of FIN, which can
+	// destroy the reply we just wrote before the peer reads it (seen on Windows
+	// loopback). Set on every rejection exit; the drain runs right before Close.
+	drain := false
+	defer func() {
+		if drain {
+			drainSOCKS5Pending(client)
+		}
+	}()
+
 	paced, ok := s.negotiateAuth(client)
 	if !ok {
 		return
@@ -372,6 +384,7 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	cmd, atyp, host, port, rep := readSOCKS5Request(client, s.cfg.EnableUDP)
 	if rep != socks5RepSuccess {
 		_ = writeSOCKS5Reply(client, rep, nil)
+		drain = true
 		return
 	}
 	if cmd == socks5CmdUDPAssociate {
@@ -385,6 +398,7 @@ func (s *socks5Server) handleConn(client net.Conn) {
 		defer func() { <-s.sem }()
 	default:
 		_ = writeSOCKS5Reply(client, socks5RepGeneralFailure, nil)
+		drain = true
 		return
 	}
 
@@ -393,11 +407,13 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	upstream, rep := s.dialTarget(host, port, targetAddr)
 	if rep != socks5RepSuccess {
 		_ = writeSOCKS5Reply(client, rep, nil)
+		drain = true
 		return
 	}
 	if !s.trackConn(upstream) {
 		_ = upstream.Close()
 		_ = writeSOCKS5Reply(client, socks5RepGeneralFailure, nil)
+		drain = true
 		return
 	}
 	defer s.untrackConn(upstream)
@@ -599,6 +615,13 @@ func readSOCKS5Request(conn net.Conn, enableUDP bool) (cmd byte, atyp byte, host
 	default:
 		return cmd, atyp, "", 0, socks5RepCmdNotSupported
 	}
+}
+
+// drainSOCKS5Pending discards bytes the peer already sent but we stopped
+// reading at. The bounded deadline keeps a quiet peer from delaying Close.
+func drainSOCKS5Pending(conn net.Conn) {
+	_ = conn.SetReadDeadline(time.Now().Add(75 * time.Millisecond))
+	_, _ = io.Copy(io.Discard, conn)
 }
 
 func writeSOCKS5Reply(conn net.Conn, rep byte, bindAddr net.Addr) error {
