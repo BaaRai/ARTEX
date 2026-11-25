@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strconv"
 	"time"
+
+	"github.com/mkilijanek/artex/budget"
 )
 
 // LLMUsage is one lightweight LLM-call metering row — the always-on usage ledger,
@@ -394,17 +396,17 @@ func applyCostEur(d *DB, out []ProfileUsage) error {
 		if out[i].FreshInputTokens != nil {
 			fresh = *out[i].FreshInputTokens
 		}
-		// Legacy profile storage represents absent and zero cache tariffs alike.
-		// Until an explicit free/unknown tariff exists, zero is unknown when used.
-		if (out[i].CacheReadTokens > 0 && pr.cr == 0) || (out[i].CacheWriteTokens > 0 && pr.cw == 0) {
+		// The price rule lives in budget.Price, shared with the observing budget ledger.
+		// An unknown result (an unpriced used cache bucket) is reported as cost_unknown.
+		freshTokens := int64(fresh)
+		cost, known := budget.Price(&freshTokens, int64(out[i].OutputTokens), int64(out[i].CacheReadTokens), int64(out[i].CacheWriteTokens),
+			budget.Prices{Input: pr.in, Output: pr.outp, CacheRead: pr.cr, CacheWrite: pr.cw})
+		if !known {
 			out[i].CostUnknown = true
 			out[i].CostEur = nil
 			continue
 		}
-		cost := float64(fresh)/1e6*pr.in + float64(out[i].OutputTokens)/1e6*pr.outp +
-			float64(out[i].CacheReadTokens)/1e6*pr.cr + float64(out[i].CacheWriteTokens)/1e6*pr.cw
-		c := cost
-		out[i].CostEur = &c
+		out[i].CostEur = &cost
 	}
 	return nil
 }
