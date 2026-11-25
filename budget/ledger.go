@@ -36,6 +36,8 @@ type Ledger struct {
 	crossings []Crossing
 	dropped   int
 	seen      map[crossingKey]bool
+	taken     int // crossings already handed out by TakeCrossings
+	takenDrop int // dropped crossings already reported by TakeCrossings
 }
 
 // Crossing is one line passed at one level. Reserve is true for the reserve line.
@@ -240,6 +242,20 @@ func (l *Ledger) Snapshot() Snapshot {
 		snap.Rounds = append(snap.Rounds, RoundSnapshot{Round: r, Spend: l.rounds[r].spend})
 	}
 	return snap
+}
+
+// TakeCrossings returns the crossings recorded since the previous call, oldest first, and the number
+// of crossings dropped at the cap since the previous call. Each crossing is handed out once, so a
+// caller that logs them logs each one once. The snapshot still holds all of them. The first call
+// also returns the crossings found while seeding.
+func (l *Ledger) TakeCrossings() (fresh []Crossing, dropped int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	fresh = append(fresh, l.crossings[l.taken:]...)
+	l.taken = len(l.crossings)
+	dropped = l.dropped - l.takenDrop
+	l.takenDrop = l.dropped
+	return fresh, dropped
 }
 
 // record adds a row to the task, its intent and its round. It returns the intent meter, or nil when

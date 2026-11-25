@@ -239,3 +239,69 @@ func TestCrossingOnce(t *testing.T) {
 		}
 	})
 }
+
+func TestTakeCrossingsReportsEachOnce(t *testing.T) {
+	task := Unlimited
+	task.Tokens = 100_000
+	l := NewLedger(task, Unlimited)
+	if fresh, dropped := l.TakeCrossings(); len(fresh) != 0 || dropped != 0 {
+		t.Fatalf("empty ledger: %v, %d", fresh, dropped)
+	}
+	add := func(n int64) {
+		t.Helper()
+		if err := l.AddUsage(t0, 0, 1, "alpha", Usage{Input: n}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(80_000)
+	fresh, _ := l.TakeCrossings()
+	if len(fresh) != 1 || !fresh[0].Reserve || fresh[0].Line != 80_000 {
+		t.Fatalf("first take: %+v", fresh)
+	}
+	if again, _ := l.TakeCrossings(); len(again) != 0 {
+		t.Fatalf("a crossing was handed out twice: %+v", again)
+	}
+	add(20_000)
+	fresh, _ = l.TakeCrossings()
+	if len(fresh) != 1 || fresh[0].Reserve || fresh[0].Line != 100_000 {
+		t.Fatalf("second take: %+v", fresh)
+	}
+	// the snapshot still holds both
+	if n := len(l.Snapshot().Crossings); n != 2 {
+		t.Fatalf("snapshot crossings = %d, want 2", n)
+	}
+}
+
+func TestTakeCrossingsCountsDropped(t *testing.T) {
+	intent := Unlimited
+	intent.ToolCalls = 1 // two crossings per intent
+	l := NewLedger(Unlimited, intent)
+	for id := int64(1); id <= 40; id++ {
+		l.AddToolCall(t0, id, 1)
+	}
+	fresh, dropped := l.TakeCrossings()
+	if len(fresh) != maxCrossings || dropped != 80-maxCrossings {
+		t.Fatalf("took %d, dropped %d", len(fresh), dropped)
+	}
+	if fresh, dropped := l.TakeCrossings(); len(fresh) != 0 || dropped != 0 {
+		t.Fatalf("second take: %d, %d", len(fresh), dropped)
+	}
+}
+
+func TestTakeCrossingsAfterSeedCountsTheSeededOnes(t *testing.T) {
+	task := Unlimited
+	task.Tokens = 1_000
+	l := NewLedger(task, Unlimited)
+	if err := l.Seed([]SeedRow{{Calls: 1, Input: 1_500, FreshInput: 1_500}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	fresh, dropped := l.TakeCrossings()
+	if len(fresh) != 2 || dropped != 0 {
+		t.Fatalf("seeded crossings: %+v, %d", fresh, dropped)
+	}
+	for _, c := range fresh {
+		if !c.At.IsZero() {
+			t.Fatalf("a seeded crossing has no time: %+v", c)
+		}
+	}
+}
