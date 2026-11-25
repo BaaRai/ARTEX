@@ -13,6 +13,7 @@ import (
 	actool "github.com/mkilijanek/Norma/tool"
 	"github.com/mkilijanek/artex/agent"
 	"github.com/mkilijanek/artex/db"
+	"github.com/mkilijanek/artex/llmrec"
 	"github.com/mkilijanek/artex/sandbox"
 	"github.com/mkilijanek/artex/traffic"
 )
@@ -223,6 +224,22 @@ func wireToolRAG(m *Manager) {
 	}
 	agent.SetToolRAGObserver(m.toolRAG.Enqueue)
 	agent.LogToolRAGMode()
+}
+
+// wireBudget installs the two process-wide hooks that feed the engine's observe-only budget ledgers:
+// one per recorded LLM call (llmrec) and one per tool call (agent). Both only count, and a panic in
+// either is contained where it is called. It must run before any runtime is restored, so a run that
+// restarts with the server is metered from its first call. ARTEX_BUDGET=off installs nothing.
+func wireBudget(e *Engine) {
+	if e.budget.config().Off {
+		llmrec.SetUsageHook(nil)
+		agent.SetToolCallHook(nil)
+		log.Printf("[budget] ARTEX_BUDGET=off: no budget ledger")
+		return
+	}
+	llmrec.SetUsageHook(e.budgetOnUsage)
+	agent.SetToolCallHook(e.budgetOnToolCall)
+	e.budget.wired.Store(true)
 }
 
 func idSet(ids []int64) map[int64]bool {

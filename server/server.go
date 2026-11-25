@@ -198,6 +198,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
 	// and again on every policy save (saveLLMRetryPolicy).
 	s.applyRetryPolicy()
+	wireBudget(s.engine) // observe-only budget ledgers: both hooks before anything can run or be restored
 	// Every task uses a stable task router. An empty explicit chain is resolved by
 	// that router through Agent bindings and then the global provider, so adding a
 	// first chain to a running task takes effect on its very next LLM call.
