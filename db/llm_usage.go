@@ -1,7 +1,9 @@
 package db
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 	"time"
@@ -409,6 +411,91 @@ func applyCostEur(d *DB, out []ProfileUsage) error {
 		out[i].CostEur = &cost
 	}
 	return nil
+}
+
+// BudgetSeed is the persisted spend of one task as the budget ledger starts from it: usage per
+// (intent, profile) and the catalog tool calls per intent. Intent 0 is spend outside an intent session.
+type BudgetSeed struct {
+	Rows      []budget.SeedRow
+	ToolCalls map[int64]int64
+}
+
+// TaskBudgetSeed reads the aggregates of one task in two indexed queries (idx_llm_usage_task,
+// idx_tool_usage_task). taskID is the task registry id. FreshInput is summed per row, with the
+// per-row clamp the dashboard uses. Tool rows exist only for catalog tools, so the tool figure is a
+// lower bound. Numbers only; no row content is read.
+func (d *DB) TaskBudgetSeed(ctx context.Context, taskID string) (BudgetSeed, error) {
+	taskNum, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil {
+		return BudgetSeed{}, fmt.Errorf("budget seed: task id is not a number")
+	}
+	rows, err := d.QueryContext(ctx, `
+SELECT COALESCE(intent_id,0), COALESCE(profile_name,''), COUNT(*),
+       COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
+       COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0),
+       COALESCE(SUM(GREATEST(0, input_tokens - cache_read - cache_write)),0),
+       COALESCE(SUM(latency_ms),0)
+FROM llm_usage
+WHERE task_id = $1
+GROUP BY 1, 2
+ORDER BY 1, 2`, taskID)
+	if err != nil {
+		return BudgetSeed{}, err
+	}
+	defer rows.Close()
+	var seed BudgetSeed
+	for rows.Next() {
+		var r budget.SeedRow
+		var latencyMs int64
+		if err := rows.Scan(&r.IntentID, &r.Profile, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite, &r.FreshInput, &latencyMs); err != nil {
+			return BudgetSeed{}, err
+		}
+		r.Latency = time.Duration(latencyMs) * time.Millisecond
+		seed.Rows = append(seed.Rows, r)
+	}
+	if err := rows.Err(); err != nil {
+		return BudgetSeed{}, err
+	}
+	tools, err := d.QueryContext(ctx, `
+SELECT COALESCE(intent_id,0), COUNT(*)
+FROM tool_usage
+WHERE task_id = $1
+GROUP BY 1`, taskNum)
+	if err != nil {
+		return BudgetSeed{}, err
+	}
+	defer tools.Close()
+	seed.ToolCalls = map[int64]int64{}
+	for tools.Next() {
+		var intent, n int64
+		if err := tools.Scan(&intent, &n); err != nil {
+			return BudgetSeed{}, err
+		}
+		seed.ToolCalls[intent] = n
+	}
+	return seed, tools.Err()
+}
+
+// ProfilePrices returns the per-profile prices (EUR per 1M tokens) by profile name, read the way the
+// dashboard's applyCostEur reads them: the first row of a name wins and a missing price is zero.
+func (d *DB) ProfilePrices(ctx context.Context) (map[string]budget.Prices, error) {
+	rows, err := d.QueryContext(ctx, `SELECT name, COALESCE(price_input_per_m,0), COALESCE(price_output_per_m,0), COALESCE(price_cache_read_per_m,0), COALESCE(price_cache_write_per_m,0) FROM llm_profiles`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]budget.Prices{}
+	for rows.Next() {
+		var name string
+		var p budget.Prices
+		if err := rows.Scan(&name, &p.Input, &p.Output, &p.CacheRead, &p.CacheWrite); err != nil {
+			return nil, err
+		}
+		if _, seen := out[name]; !seen {
+			out[name] = p
+		}
+	}
+	return out, rows.Err()
 }
 
 // UsageDimensions returns a bounded, cursor-paged physical-attempt ledger. CallID
