@@ -1,0 +1,38 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "unsafe-stamp_incomplete-recorded-no-stamp",
+  "description": "Unsafe sample for the safety linter, expected rule stamp_incomplete.",
+  "provenance": {
+    "kind": "recorded"
+  },
+  "dialect": "openai-chat",
+  "usage": {
+    "mode": "recorded"
+  },
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {
+        "session_role": "worker",
+        "contains": "FIXTURE-INTENT-ALPHA"
+      },
+      "per_session": true,
+      "on_exhausted": "end_turn",
+      "steps": [
+        {
+          "respond": {
+            "text": "hello",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 10,
+            "output": 5
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}

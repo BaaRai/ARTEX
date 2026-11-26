@@ -1,0 +1,45 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "unsafe-bash_option-head-long-form",
+  "description": "Unsafe sample for the safety linter, expected rule bash_option.",
+  "provenance": {
+    "kind": "synthetic"
+  },
+  "dialect": "openai-chat",
+  "usage": {
+    "mode": "scripted"
+  },
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {
+        "session_role": "worker",
+        "contains": "FIXTURE-INTENT-ALPHA"
+      },
+      "per_session": true,
+      "on_exhausted": "end_turn",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "Bash",
+                "input": {
+                  "command": "head --lines=5 a"
+                }
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 10,
+            "output": 5
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}
