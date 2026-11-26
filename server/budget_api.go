@@ -81,6 +81,7 @@ type budgetDTO struct {
 	RoundsOverflow        bool                `json:"rounds_overflow"`
 	Crossings             []budgetCrossingDTO `json:"crossings"`
 	CrossingsDropped      int                 `json:"crossings_dropped"`
+	RowsRejected          int64               `json:"rows_rejected"`
 }
 
 // taskBudget answers GET /api/tasks/{id}/budget with the observe-only budget ledger of the task.
@@ -126,6 +127,7 @@ func budgetAnswer(snap BudgetSnapshot, firstRunAt, deadlineAt int64, now time.Ti
 		IntentsOverflow:   l.IntentOverflow.Folded,
 		RoundsOverflow:    l.RoundOverflow.Folded,
 		CrossingsDropped:  l.CrossingsDropped,
+		RowsRejected:      l.RowsRejected,
 	}
 	// What one more intent could get now: its own limit, cut by what the task has left.
 	remaining := budget.Limits{

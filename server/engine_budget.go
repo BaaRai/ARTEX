@@ -90,6 +90,50 @@ func (w *budgetWarner) once(key, format string, args ...any) {
 	w.logf(format, args...)
 }
 
+// budgetLogWindow is how long a rate-limited line stays quiet after it was printed. A variable so
+// tests can shorten it.
+var budgetLogWindow = time.Minute
+
+// budgetLimiter prints a line at most once per budgetLogWindow for each key. A key is an error
+// class, not a task, so a database that is down for every task logs one line, not one per request.
+// The next line of a key says how many were left out. The zero value is usable.
+type budgetLimiter struct {
+	mu      sync.Mutex
+	last    map[string]time.Time
+	skipped map[string]int
+	logf    func(format string, args ...any) // nil: the standard logger
+	now     func() time.Time                 // nil: time.Now
+}
+
+func (l *budgetLimiter) printf(key, format string, args ...any) {
+	l.mu.Lock()
+	now := time.Now()
+	if l.now != nil {
+		now = l.now()
+	}
+	if last, ok := l.last[key]; ok && now.Sub(last) < budgetLogWindow {
+		l.skipped[key]++
+		l.mu.Unlock()
+		return
+	}
+	if l.last == nil {
+		l.last, l.skipped = map[string]time.Time{}, map[string]int{}
+	}
+	l.last[key] = now
+	n := l.skipped[key]
+	delete(l.skipped, key)
+	logf := l.logf
+	l.mu.Unlock()
+	line := fmt.Sprintf(format, args...)
+	if n > 0 {
+		line += fmt.Sprintf(" (%d similar lines suppressed)", n)
+	}
+	if logf == nil {
+		logf = log.Printf
+	}
+	logf("%s", line)
+}
+
 // Environment variables of the candidate limits. The first four are the names upstream uses.
 const (
 	envBudgetMode      = "ARTEX_BUDGET"
@@ -155,8 +199,30 @@ func readBudgetConfig(getenv func(string) string, w *budgetWarner) budgetConfig 
 	}
 	if anySet {
 		w.once("limits", "[budget] candidate limits are observed, not enforced: %s", describeBudgetLimits(cfg))
+		warnLimitsAtReserveFloor(cfg, w)
 	}
 	return cfg
+}
+
+// warnLimitsAtReserveFloor says once per variable that a limit is at or below its reserve floor: such
+// a limit has no wrap-up line, only the stop line.
+func warnLimitsAtReserveFloor(cfg budgetConfig, w *budgetWarner) {
+	task, intent := budget.Reserve(cfg.Task), budget.Reserve(cfg.Intent)
+	for _, l := range []struct {
+		env            string
+		limit, reserve int64
+	}{
+		{envTaskTokens, cfg.Task.Tokens, task.Tokens},
+		{envTaskTurns, cfg.Task.LLMCalls, task.LLMCalls},
+		{envTaskToolCalls, cfg.Task.ToolCalls, task.ToolCalls},
+		{envIntentTokens, cfg.Intent.Tokens, intent.Tokens},
+		{envIntentTurns, cfg.Intent.LLMCalls, intent.LLMCalls},
+		{envIntentToolCalls, cfg.Intent.ToolCalls, intent.ToolCalls},
+	} {
+		if l.limit != math.MaxInt64 && l.limit <= l.reserve {
+			w.once("floor:"+l.env, "[budget] %s=%d is at or below its reserve floor %d: only the stop line is recorded, no wrap-up line", l.env, l.limit, l.reserve)
+		}
+	}
 }
 
 // describeBudgetLimits lists the limits that are set, numbers only.
@@ -188,6 +254,8 @@ type budgetState struct {
 	ledgers map[string]*budgetEntry
 	tick    uint64
 
+	limiter budgetLimiter // rate-limited failure lines, keyed by error class
+
 	wired         atomic.Bool  // wireBudget ran
 	runBeforeWire atomic.Int64 // runs started before the hooks were installed
 
@@ -196,6 +264,7 @@ type budgetState struct {
 	warner     *budgetWarner
 	loadSeed   func(ctx context.Context, taskID string) (db.BudgetSeed, error)
 	loadPrices func(ctx context.Context) (map[string]budget.Prices, error)
+	rank       func(*budgetEntry) int // eviction rank of a ledger; nil means the default
 }
 
 // budgetEntry is one task's ledger. ready is closed once the seed is done (or has failed); every
@@ -246,49 +315,79 @@ func (e *Engine) budgetEntryFor(taskID string) *budgetEntry {
 	if b.config().Off || !e.budgetTaskLive(taskID) {
 		return nil
 	}
+	ent, creator, ev := e.budgetAttach(taskID)
+	if ev.running {
+		// Eviction before the log: the lock is already released here, so a slow log cannot hold it.
+		b.limiter.printf("evict", "[budget] ledger map full (%d): evicted the ledger of task %s while it was running; its totals are rebuilt from the recorded rows on its next call", budgetMaxLedgers, ev.taskID)
+	}
+	switch {
+	case ent == nil:
+	case creator:
+		e.budgetInit(ent, true)
+	default:
+		<-ent.ready
+	}
+	return ent
+}
+
+// budgetAttach finds or creates the entry of a task under the map lock, which is released on every
+// path, a panic in the eviction included. creator is true for the caller that created the entry
+// and must seed it. The task is checked again under the lock when an entry is created: a task
+// forgotten after the first check (archive, delete) is evicted under this same lock, so either the
+// new entry is evicted with it or no entry is made.
+func (e *Engine) budgetAttach(taskID string) (ent *budgetEntry, creator bool, ev budgetEviction) {
+	b := &e.budget
 	b.mu.Lock()
-	ent := b.ledgers[taskID]
-	creator := ent == nil
-	if creator {
+	defer b.mu.Unlock()
+	ent = b.ledgers[taskID]
+	if ent == nil {
+		if !e.budgetTaskLive(taskID) {
+			return nil, false, ev
+		}
+		creator = true
 		if b.ledgers == nil {
 			b.ledgers = map[string]*budgetEntry{}
 		}
 		if len(b.ledgers) >= budgetMaxLedgers {
-			e.budgetEvictOneLocked()
+			ev = e.budgetEvictOneLocked()
 		}
 		ent = &budgetEntry{taskID: taskID, ready: make(chan struct{})}
 		b.ledgers[taskID] = ent
 	}
 	b.tick++
 	ent.used = b.tick
-	b.mu.Unlock()
-	if creator {
-		e.budgetInit(ent, true)
-	} else {
-		<-ent.ready
-	}
-	return ent
+	return ent, creator, ev
+}
+
+// budgetEviction describes the ledger budgetEvictOneLocked removed. running is true when it
+// belonged to a task that was still running (or still being seeded): the one case worth a log line.
+type budgetEviction struct {
+	taskID  string
+	running bool
 }
 
 // budgetEvictOneLocked removes the least recently updated ledger of a task that is gone, else of
 // a terminal task, else of any task; a ledger still being seeded is the last choice. Eviction
 // loses only what the restart table lists as reset: the next call rebuilds from llm_usage.
-func (e *Engine) budgetEvictOneLocked() {
+func (e *Engine) budgetEvictOneLocked() budgetEviction {
 	b := &e.budget
-	rank := func(ent *budgetEntry) int {
-		select {
-		case <-ent.ready:
-		default:
-			return 3
+	rank := b.rank
+	if rank == nil {
+		rank = func(ent *budgetEntry) int {
+			select {
+			case <-ent.ready:
+			default:
+				return 3
+			}
+			t, ok := e.m.Task(ent.taskID)
+			switch {
+			case !ok:
+				return 0
+			case isTerminalStatus(t.lifecycleSnapshot().Status):
+				return 1
+			}
+			return 2
 		}
-		t, ok := e.m.Task(ent.taskID)
-		switch {
-		case !ok:
-			return 0
-		case isTerminalStatus(t.lifecycleSnapshot().Status):
-			return 1
-		}
-		return 2
 	}
 	var victim *budgetEntry
 	victimRank := 0
@@ -298,9 +397,11 @@ func (e *Engine) budgetEvictOneLocked() {
 			victim, victimRank = ent, r
 		}
 	}
-	if victim != nil {
-		delete(b.ledgers, victim.taskID)
+	if victim == nil {
+		return budgetEviction{}
 	}
+	delete(b.ledgers, victim.taskID)
+	return budgetEviction{taskID: victim.taskID, running: victimRank >= 2}
 }
 
 // budgetEvict drops the ledger of a task (task deleted or archived: nothing could rebuild it).
@@ -311,8 +412,9 @@ func (e *Engine) budgetEvict(taskID string) {
 }
 
 // budgetInit builds the ledger of ent from the persisted rows and closes ent.ready. A failure
-// leaves an empty ledger that is metered live only, flagged rehydrate_error; it is logged once as
-// a SQLSTATE or a class word, never with the error text. A panic is contained the same way.
+// leaves an empty ledger that is metered live only, flagged rehydrate_error; it is logged (once per
+// window and class) as a SQLSTATE or a class word, never with the error text. A panic is contained
+// the same way.
 // verbose is false for a one-shot snapshot, which must not log the seeded crossings again.
 func (e *Engine) budgetInit(ent *budgetEntry, verbose bool) {
 	b := &e.budget
@@ -324,7 +426,7 @@ func (e *Engine) budgetInit(ent *budgetEntry, verbose bool) {
 		if r := recover(); r != nil {
 			ent.rehydrateError = true
 			ent.source = budgetSourceLiveOnly
-			log.Printf("[budget] task %s rehydration failed: panic", ent.taskID)
+			b.limiter.printf("rehydrate:panic", "[budget] task %s rehydration failed: panic", ent.taskID)
 		}
 	}()
 
@@ -335,20 +437,27 @@ func (e *Engine) budgetInit(ent *budgetEntry, verbose bool) {
 		return // nothing to read from: live only, and not an error
 	}
 	if err != nil {
+		// The failure is final for this ledger: it stays live_only with rehydrate_error for its life
+		// (until it is evicted or the process restarts), even if the database is back a second
+		// later. Retrying would need a second, later fold of a seed into live counts, and the
+		// snapshot flag tells the reader that the totals miss what was spent before.
 		ent.rehydrateError = true
-		log.Printf("[budget] task %s rehydration failed: %s", ent.taskID, budgetErrClass(err))
+		class := budgetErrClass(err)
+		b.limiter.printf("rehydrate:"+class, "[budget] task %s rehydration failed: %s", ent.taskID, class)
 		return
 	}
 	prices, perr := e.budgetLoadPrices(ctx)
 	if perr != nil {
 		ent.pricesStale.Store(true)
-		log.Printf("[budget] task %s prices unavailable: %s", ent.taskID, budgetErrClass(perr))
+		class := budgetErrClass(perr)
+		b.limiter.printf("prices:"+class, "[budget] task %s prices unavailable: %s", ent.taskID, class)
 	} else {
 		ent.ledger.SetPrices(prices)
 	}
 	if err := ent.ledger.Seed(seed.Rows, seed.ToolCalls); err != nil {
-		ent.rehydrateError = true
-		log.Printf("[budget] task %s rehydration failed: %s", ent.taskID, budgetErrClass(err))
+		ent.rehydrateError = true // final for this ledger, like a failed query above
+		class := budgetErrClass(err)
+		b.limiter.printf("rehydrate:"+class, "[budget] task %s rehydration failed: %s", ent.taskID, class)
 		return
 	}
 	ent.source = budgetSourceRehydrated
@@ -417,7 +526,8 @@ func (e *Engine) budgetOnUsage(u db.LLMUsage) {
 		Latency:    time.Duration(u.LatencyMs) * time.Millisecond,
 	})
 	if err != nil {
-		log.Printf("[budget] task %s usage row not counted: %s", u.TaskID, budgetErrClass(err))
+		class := budgetErrClass(err)
+		e.budget.limiter.printf("rejected:"+class, "[budget] task %s usage row not counted: %s", u.TaskID, class)
 		return
 	}
 	e.budgetLogCrossings(ent)
@@ -547,7 +657,8 @@ func (e *Engine) budgetRefreshPrices(ent *budgetEntry) {
 	case errors.Is(err, errBudgetNoDatabase):
 	case err != nil:
 		ent.pricesStale.Store(true)
-		log.Printf("[budget] task %s prices unavailable: %s", ent.taskID, budgetErrClass(err))
+		class := budgetErrClass(err)
+		e.budget.limiter.printf("prices:"+class, "[budget] task %s prices unavailable: %s", ent.taskID, class)
 	default:
 		ent.ledger.SetPrices(prices)
 		ent.pricesStale.Store(false)

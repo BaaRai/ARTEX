@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -197,8 +198,8 @@ func TestBudgetLimitParsing(t *testing.T) {
 
 	t.Run("valid values, one info line per process", func(t *testing.T) {
 		env := budgetEnv{
-			"ARTEX_TASK_BUDGET_TOKENS": "1000", "ARTEX_TASK_BUDGET_TURNS": "20", "ARTEX_TASK_BUDGET_TOOL_CALLS": "40", "ARTEX_TASK_BUDGET_COST_EUR": "1.5",
-			"ARTEX_INTENT_BUDGET_TOKENS": " 300 ", "ARTEX_INTENT_BUDGET_TURNS": "5", "ARTEX_INTENT_BUDGET_TOOL_CALLS": "9",
+			"ARTEX_TASK_BUDGET_TOKENS": "100000", "ARTEX_TASK_BUDGET_TURNS": "20", "ARTEX_TASK_BUDGET_TOOL_CALLS": "40", "ARTEX_TASK_BUDGET_COST_EUR": "1.5",
+			"ARTEX_INTENT_BUDGET_TOKENS": " 30000 ", "ARTEX_INTENT_BUDGET_TURNS": "5", "ARTEX_INTENT_BUDGET_TOOL_CALLS": "9",
 		}
 		warns := &budgetWarnings{}
 		w := warns.warner()
@@ -206,14 +207,42 @@ func TestBudgetLimitParsing(t *testing.T) {
 		for range 3 {
 			cfg = readBudgetConfig(env.get, w)
 		}
-		wantTask := budget.Limits{Tokens: 1000, LLMCalls: 20, ToolCalls: 40, CostEUR: 1.5}
-		wantIntent := budget.Limits{Tokens: 300, LLMCalls: 5, ToolCalls: 9, CostEUR: math.Inf(1)}
+		wantTask := budget.Limits{Tokens: 100000, LLMCalls: 20, ToolCalls: 40, CostEUR: 1.5}
+		wantIntent := budget.Limits{Tokens: 30000, LLMCalls: 5, ToolCalls: 9, CostEUR: math.Inf(1)}
 		if cfg.Task != wantTask || cfg.Intent != wantIntent {
 			t.Fatalf("limits = %+v / %+v", cfg.Task, cfg.Intent)
 		}
 		got := warns.all()
-		if len(got) != 1 || !strings.Contains(got[0], "observed, not enforced") || !strings.Contains(got[0], "task tokens=1000") || !strings.Contains(got[0], "intent tool_calls=9") {
+		if len(got) != 1 || !strings.Contains(got[0], "observed, not enforced") || !strings.Contains(got[0], "task tokens=100000") || !strings.Contains(got[0], "intent tool_calls=9") {
 			t.Fatalf("info lines %q", got)
+		}
+	})
+
+	t.Run("a limit at or below its reserve floor warns once", func(t *testing.T) {
+		env := budgetEnv{
+			"ARTEX_TASK_BUDGET_TURNS": "2", "ARTEX_TASK_BUDGET_TOKENS": "20000", "ARTEX_INTENT_BUDGET_TOOL_CALLS": "1",
+			"ARTEX_TASK_BUDGET_TOOL_CALLS": "3", "ARTEX_INTENT_BUDGET_TURNS": "20001", "ARTEX_TASK_BUDGET_COST_EUR": "0.01",
+		}
+		warns := &budgetWarnings{}
+		w := warns.warner()
+		for range 3 {
+			readBudgetConfig(env.get, w)
+		}
+		var floors []string
+		for _, line := range warns.all() {
+			if strings.Contains(line, "reserve floor") {
+				floors = append(floors, line)
+			}
+		}
+		want := []string{
+			"[budget] ARTEX_TASK_BUDGET_TOKENS=20000 is at or below its reserve floor 20000: only the stop line is recorded, no wrap-up line",
+			"[budget] ARTEX_TASK_BUDGET_TURNS=2 is at or below its reserve floor 2: only the stop line is recorded, no wrap-up line",
+			"[budget] ARTEX_INTENT_BUDGET_TOOL_CALLS=1 is at or below its reserve floor 2: only the stop line is recorded, no wrap-up line",
+		}
+		slices.Sort(floors)
+		slices.Sort(want)
+		if !slices.Equal(floors, want) {
+			t.Fatalf("floor warnings\n got %q\nwant %q", floors, want)
 		}
 	})
 
@@ -354,6 +383,148 @@ func TestBudgetLedgerMapIsBounded(t *testing.T) {
 			t.Fatalf("ledgers = %d, want 0", n)
 		}
 	})
+}
+
+func TestBudgetEvictionPanicLeavesTheMutexUsable(t *testing.T) {
+	ids := make([]string, budgetMaxLedgers+1)
+	for i := range ids {
+		ids[i] = strconv.Itoa(i + 1)
+	}
+	e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks(ids...)...)
+	for i := 1; i <= budgetMaxLedgers; i++ {
+		e.budgetOnUsage(usageRow(strconv.Itoa(i), 0, 10, 1))
+	}
+	e.budget.rank = func(*budgetEntry) int { panic("rank failed") }
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic of the rank function was swallowed")
+			}
+		}()
+		e.budgetOnUsage(usageRow(strconv.Itoa(budgetMaxLedgers+1), 0, 10, 1)) // at the cap: evicts, ranks, panics
+	}()
+	if !e.budget.mu.TryLock() {
+		t.Fatal("a panic while evicting left the ledger map locked")
+	}
+	e.budget.mu.Unlock()
+	e.budget.rank = nil
+	e.budgetOnUsage(usageRow("1", 0, 10, 1)) // an existing ledger is still served
+	if snap, ok := e.BudgetSnapshot("1"); !ok || snap.Ledger.Task.LLMCalls != 2 {
+		t.Fatalf("snapshot after the panic: ok=%v %+v", ok, snap.Ledger.Task)
+	}
+}
+
+func TestBudgetLateHookAfterStopTaskLeavesNoLedger(t *testing.T) {
+	e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks("1")...)
+	s := &Server{engine: e, m: e.m}
+	e.budgetOnUsage(usageRow("1", 0, 10, 1))
+	e.StopTask("1")
+	// The archive path stops the task before the manager forgets it: a hook in between still sees
+	// a live task and builds a ledger for it.
+	e.budgetOnUsage(usageRow("1", 0, 10, 1))
+	if !e.budgetHasLedger("1") {
+		t.Fatal("the premise failed: the late hook should have built a ledger")
+	}
+	s.forgetArchivedTask("1", 1)
+	if e.budgetHasLedger("1") {
+		t.Fatal("the ledger of an archived task survived")
+	}
+	if _, ok := e.m.Task("1"); ok {
+		t.Fatal("the task is still registered")
+	}
+	e.budgetOnUsage(usageRow("1", 0, 10, 1))
+	if e.budgetHasLedger("1") {
+		t.Fatal("a hook after the task is gone built a ledger")
+	}
+}
+
+func TestBudgetEvictionOfARunningLedgerIsLoggedOnce(t *testing.T) {
+	ids := make([]string, budgetMaxLedgers+3)
+	for i := range ids {
+		ids[i] = strconv.Itoa(i + 1)
+	}
+	tasks := runningTasks(ids...)
+	tasks[0].Status = "done" // task 1 is the cheap victim
+	e, _ := newBudgetUnitEngine(budgetEnv{}, tasks...)
+	for i := 1; i <= budgetMaxLedgers; i++ {
+		e.budgetOnUsage(usageRow(strconv.Itoa(i), 0, 10, 1))
+	}
+	readLog := captureBudgetLog(t)
+	e.budgetOnUsage(usageRow(strconv.Itoa(budgetMaxLedgers+1), 0, 10, 1)) // evicts terminal task 1: silent
+	e.budgetOnUsage(usageRow(strconv.Itoa(budgetMaxLedgers+2), 0, 10, 1)) // evicts a running one
+	e.budgetOnUsage(usageRow(strconv.Itoa(budgetMaxLedgers+3), 0, 10, 1)) // evicts another: same window
+	out := readLog()
+	if n := countLines(out, "evicted the ledger"); n != 1 {
+		t.Fatalf("eviction lines = %d, want 1:\n%s", n, out)
+	}
+	line := regexp.MustCompile(`\[budget\] ledger map full \(512\): evicted the ledger of task [0-9]+ while it was running; its totals are rebuilt from the recorded rows on its next call`)
+	if !line.MatchString(out) {
+		t.Fatalf("eviction line is not numbers and fixed words:\n%s", out)
+	}
+	if strings.Contains(out, "task 1 ") {
+		t.Fatalf("the terminal task's eviction was logged:\n%s", out)
+	}
+}
+
+func TestBudgetRejectedAndClampedRows(t *testing.T) {
+	e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks("1")...)
+	clock := time.Unix(1_700_000_000, 0)
+	e.budget.limiter.now = func() time.Time { return clock }
+	readLog := captureBudgetLog(t)
+	neg := usageRow("1", 0, -1, 5)
+	neg.CacheRead = -3
+	e.budgetOnUsage(neg)
+	e.budgetOnUsage(neg)
+	clock = clock.Add(budgetLogWindow + time.Second)
+	e.budgetOnUsage(neg)
+	slow := usageRow("1", 0, 100, 10)
+	slow.LatencyMs = -40 // a negative latency is clamped, the call is still counted
+	e.budgetOnUsage(slow)
+	snap, ok := e.BudgetSnapshot("1")
+	out := readLog()
+	if !ok || snap.Ledger.RowsRejected != 3 {
+		t.Fatalf("rows rejected = %d (ok %v), want 3", snap.Ledger.RowsRejected, ok)
+	}
+	if snap.Ledger.Task.LLMCalls != 1 || snap.Ledger.Task.Tokens != 110 || snap.Ledger.Task.LLMTime != 0 {
+		t.Fatalf("the clamped row must be counted with zero latency: %+v", snap.Ledger.Task)
+	}
+	if n := countLines(out, "usage row not counted: negative usage value"); n != 2 {
+		t.Fatalf("rejected-row lines = %d, want 2 (one per window):\n%s", n, out)
+	}
+	if !strings.Contains(out, "(1 similar lines suppressed)") {
+		t.Fatalf("the second line must say what was left out:\n%s", out)
+	}
+}
+
+func TestBudgetFailureLogsOncePerWindowAndClass(t *testing.T) {
+	boom := func(code string) func(context.Context, string) (db.BudgetSeed, error) {
+		return func(context.Context, string) (db.BudgetSeed, error) {
+			return db.BudgetSeed{}, fmt.Errorf("select: %w", &pgconn.PgError{Code: code, Message: "SECRET-QUERY-TEXT"})
+		}
+	}
+	e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks("1", "2", "3", "4", "5", "6")...)
+	clock := time.Unix(1_700_000_000, 0)
+	e.budget.limiter.now = func() time.Time { return clock }
+	readLog := captureBudgetLog(t)
+	e.budget.loadSeed = boom("57014")
+	for _, id := range []string{"1", "2", "3", "4"} {
+		e.budgetOnUsage(usageRow(id, 0, 10, 1))
+	}
+	e.budget.loadSeed = boom("08006") // another class: its own line
+	e.budgetOnUsage(usageRow("5", 0, 10, 1))
+	clock = clock.Add(budgetLogWindow + time.Second)
+	e.budget.loadSeed = boom("57014")
+	e.budgetOnUsage(usageRow("6", 0, 10, 1))
+	out := readLog()
+	if n := countLines(out, "rehydration failed: SQLSTATE 57014"); n != 2 {
+		t.Fatalf("lines for one class = %d, want 2 (one per window):\n%s", n, out)
+	}
+	if n := countLines(out, "rehydration failed: SQLSTATE 08006"); n != 1 {
+		t.Fatalf("lines for the other class = %d, want 1:\n%s", n, out)
+	}
+	if !strings.Contains(out, "(3 similar lines suppressed)") || strings.Contains(out, "SECRET") {
+		t.Fatalf("want the suppressed count and no error text:\n%s", out)
+	}
 }
 
 // ---- AC8: a failed seed ----------------------------------------------------------------------

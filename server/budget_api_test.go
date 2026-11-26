@@ -9,10 +9,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 	"github.com/mkilijanek/artex/agent"
+	"github.com/mkilijanek/artex/budget"
 	"github.com/mkilijanek/artex/db"
 	"github.com/mkilijanek/artex/llmrec"
 )
@@ -217,5 +219,16 @@ func TestBudgetCountsWebFetchNotWebSearch(t *testing.T) {
 	}
 	if !named {
 		t.Fatalf("tool_calls_excluded = %v, want web_search named", got.ToolCallsExcluded)
+	}
+}
+
+func TestBudgetAnswerCarriesRowsRejected(t *testing.T) {
+	snap := BudgetSnapshot{Mode: budgetModeObserve, Ledger: budget.Snapshot{RowsRejected: 3}}
+	raw, err := json.Marshal(budgetAnswer(snap, 0, 0, time.Unix(1_700_000_000, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"rows_rejected":3`) {
+		t.Fatalf("answer has no rows_rejected: %s", raw)
 	}
 }
