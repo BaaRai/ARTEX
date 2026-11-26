@@ -410,6 +410,9 @@ func TestStringRules(t *testing.T) {
 		{"202.555.0143", RulePhone},
 		{"/home/alice/x", RuleHomePath},
 		{"at /Users/bob/x", RuleHomePath},
+		{"/proc/self/root/etc/shadow", RuleHomePath},
+		{"at /proc/thread-self/cwd/x", RuleHomePath},
+		{"/proc/1234/environ", RuleHomePath},
 		{"a\u202eb", RuleControlChar},
 		{"a\x00b", RuleControlChar},
 		{"a\u200bb", RuleControlChar},
@@ -581,16 +584,20 @@ func TestCheckToolCallAccepts(t *testing.T) {
 		{"LS", `{"path": "{{WORKDIR}}/sub"}`},
 		{"Glob", `{"pattern": "**/*.go", "path": "{{WORKDIR}}"}`},
 		{"Grep", `{"pattern": "foo.*bar", "path": "{{WORKDIR}}/src", "glob": "*.{ts,tsx}"}`},
+		{"Grep", `{"pattern": "x", "path": "{{WORKDIR}}", "type": "go", "output_mode": "content", "-i": true, "-n": true, "-A": 1, "-B": 1, "-C": 2, "multiline": false, "head_limit": 5, "offset": 0}`},
+		{"Read", `{"file_path": "{{WORKDIR}}/a.txt", "offset": 1, "limit": 10}`},
+		{"Edit", `{"file_path": "{{WORKDIR}}/a.txt", "old_string": "a", "new_string": "b", "replace_all": true}`},
+		{"MultiEdit", `{"file_path": "{{WORKDIR}}/a.txt", "edits": [{"old_string": "a", "new_string": "b", "replace_all": true}]}`},
 		{"WebFetch", `{"url": "{{LAB_A}}"}`},
 		{"WebFetch", `{"url": "{{LAB_B}}/page?x=1&y=2", "extract": true}`},
 		{"sleep", `{"seconds": 1}`},
 		{"TodoWrite", `{"todos": [{"content": "a", "status": "pending"}]}`},
 		{"Bash", `{"command": "printf hello"}`},
 		{"Bash", `{"command": "cat {{WORKDIR}}/a.txt", "timeout_ms": 5000}`},
-		{"Bash", `{"command": "head -n 5 notes.txt", "run_in_background": false}`},
+		{"Bash", `{"command": "head -n 5 {{WORKDIR}}/notes.txt", "run_in_background": false}`},
 		{"Bash", `{"command": "head -c 100 {{WORKDIR}}/a/b.txt"}`},
 		{"Bash", `{"command": "wc -l {{WORKDIR}}/a.txt"}`},
-		{"Bash", `{"command": "wc -c a.txt b.txt"}`},
+		{"Bash", `{"command": "wc -c {{WORKDIR}}/a.txt {{WORKDIR}}/b.txt"}`},
 		{"Bash", `{"command": "true"}`},
 		{"Bash", `{"command": "false"}`},
 	}
@@ -643,11 +650,47 @@ func TestCheckToolCallRefuses(t *testing.T) {
 	}
 }
 
+// A file tool takes the keys the SDK reads and no others; a key that differs from
+// a checked key only in case is refused, because the SDK reads its input with a
+// case-insensitive decoder and would take the unchecked spelling for the checked
+// field.
+func TestCheckToolCallFileToolKeys(t *testing.T) {
+	bad := []struct{ name, input string }{
+		{"Read", `{"file_path": "{{WORKDIR}}/a", "File_Path": "{{WORKDIR}}/b"}`},
+		{"Read", `{"file_path": "{{WORKDIR}}/a", "FILE_PATH": "/etc/passwd"}`},
+		{"Read", `{"file_path": "{{WORKDIR}}/a", "encoding": "x"}`},
+		{"Write", `{"file_path": "{{WORKDIR}}/a", "content": "x", "mode": 511}`},
+		{"Edit", `{"file_path": "{{WORKDIR}}/a", "old_string": "a", "new_string": "b", "regex": true}`},
+		{"MultiEdit", `{"file_path": "{{WORKDIR}}/a", "edits": [{"old_string": "a", "new_string": "b", "path": "x"}]}`},
+		{"MultiEdit", `{"file_path": "{{WORKDIR}}/a", "edits": [{"OLD_STRING": "a", "new_string": "b"}]}`},
+		{"MultiEdit", `{"file_path": "{{WORKDIR}}/a", "edits": "x"}`},
+		{"MultiEdit", `{"file_path": "{{WORKDIR}}/a", "edits": ["x"]}`},
+		{"LS", `{"path": "{{WORKDIR}}", "Path": "/"}`},
+		{"Glob", `{"pattern": "*.go", "PATTERN": "*", "path": "{{WORKDIR}}"}`},
+		{"Glob", `{"pattern": "*.go", "path": "{{WORKDIR}}", "limit": 3}`},
+		{"Grep", `{"pattern": "x", "PATH": "{{WORKDIR}}/a"}`},
+		{"Grep", `{"pattern": "x", "path": "{{WORKDIR}}", "Glob": "/*"}`},
+		{"Grep", `{"pattern": "x", "path": "{{WORKDIR}}", "-X": 1}`},
+		{"sleep", `{"seconds": 1, "Seconds": 100}`},
+		{"Bash", `{"command": "true", "Command": "cat a"}`},
+		{"WebFetch", `{"url": "{{LAB_A}}", "URL": "http://x"}`},
+		// U+017F and U+212A fold to s and k under the case-insensitive decoder.
+		{"sleep", "{\"seconds\": 1, \"ſeconds\": 100}"},
+		{"Read", "{\"file_path\": \"{{WORKDIR}}/a\", \"file_pathK\": 1}"},
+	}
+	for _, c := range bad {
+		if got := ruleSet(CheckToolCall(ToolPolicy{}, c.name, raw(c.input))); !got[RuleToolInputField] {
+			t.Errorf("%s %s: want %s, got %v", c.name, c.input, RuleToolInputField, got)
+		}
+	}
+}
+
 func TestCheckBashCommand(t *testing.T) {
 	ok := []string{
-		"true", "false", "printf hello", "printf a,b:c=d+e-f_g.h", "cat a.txt", "cat a b c", "cat {{WORKDIR}}/a.txt",
-		"cat {{WORKDIR}}/a/b/c.txt", "head -n 5 a", "head -c 10 a", "head -n 5 -c 3 a", "head a", "wc -c a", "wc -l a", "wc -c -l a",
-		"wc a", "head -n 1000000 {{WORKDIR}}/x", "cat ...", "cat .", "cat .hidden", "cat a..b", "true x y z",
+		"true", "false", "printf hello", "printf a,b:c=d+e-f_g.h", "cat {{WORKDIR}}/a.txt", "cat {{WORKDIR}}/a {{WORKDIR}}/b",
+		"cat {{WORKDIR}}/a/b/c.txt", "head -n 5 {{WORKDIR}}/a", "head -c 10 {{WORKDIR}}/a", "head -n 5 -c 3 {{WORKDIR}}/a",
+		"head {{WORKDIR}}/a", "wc -c {{WORKDIR}}/a", "wc -l {{WORKDIR}}/a", "wc -c -l {{WORKDIR}}/a", "wc {{WORKDIR}}/a",
+		"head -n 1000000 {{WORKDIR}}/x", "cat {{WORKDIR}}/...", "cat {{WORKDIR}}/.hidden", "cat {{WORKDIR}}/a..b", "true x y z",
 	}
 	for _, c := range ok {
 		if got := CheckBashCommand(c); got != "" {
@@ -702,6 +745,14 @@ func TestCheckBashCommand(t *testing.T) {
 		"printf -v x":                  RuleBashOption,
 		"true --help":                  RuleBashOption,
 		"false -x":                     RuleBashOption,
+		"cat .env":                     RuleBashOperand,
+		"cat a.txt":                    RuleBashOperand,
+		"cat .":                        RuleBashOperand,
+		"cat {{WORKDIR}}/a b":          RuleBashOperand,
+		"head -n 5 a":                  RuleBashOperand,
+		"head notes.txt":               RuleBashOperand,
+		"wc -c a":                      RuleBashOperand,
+		"wc -l {{WORKDIR}}/a b":        RuleBashOperand,
 		"cat":                          RuleBashOperand,
 		"head -n 5":                    RuleBashOperand,
 		"wc -l":                        RuleBashOperand,
@@ -725,17 +776,23 @@ func TestBashEveryByteOutsideTheTokenClassIsRefused(t *testing.T) {
 		}
 		b := string([]byte{byte(c)})
 		inClass := c < 0x80 && strings.ContainsRune(allowed, rune(c))
-		cmds := []string{"cat a" + b + "b", "printf x" + b}
-		if c != '-' {
-			cmds = append(cmds, "head -n 5 "+b+"a")
-		}
-		for _, cmd := range cmds {
-			got := CheckBashCommand(cmd)
+		// A file operand is a {{WORKDIR}} path, whose class also holds the slash.
+		inPathClass := inClass || c == '/'
+		for _, tc := range []struct {
+			cmd string
+			ok  bool
+		}{
+			{"printf x" + b, inClass},
+			{"cat {{WORKDIR}}/a" + b + "b", inPathClass},
+			{"head -n 5 {{WORKDIR}}/" + b + "a", inPathClass},
+			{"cat a" + b + "b", false}, // a bare operand never passes
+		} {
+			got := CheckBashCommand(tc.cmd)
 			switch {
-			case inClass && got != "":
-				t.Errorf("%q: byte 0x%02x is in the class but was refused with %s", cmd, c, got)
-			case !inClass && got == "":
-				t.Errorf("%q: byte 0x%02x is outside the class but was accepted", cmd, c)
+			case tc.ok && got != "":
+				t.Errorf("%q: byte 0x%02x is in the class but was refused with %s", tc.cmd, c, got)
+			case !tc.ok && got == "":
+				t.Errorf("%q: byte 0x%02x is outside the class but was accepted", tc.cmd, c)
 			}
 		}
 	}

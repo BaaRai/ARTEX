@@ -393,6 +393,18 @@ func toolCallViolations(p ToolPolicy, name string, input json.RawMessage) []Viol
 	}
 
 	field := func(k string) string { return keyPath("input", k) }
+	for _, k := range sortedKeys(obj) {
+		if foldedKey(name, k) {
+			add(RuleToolInputField, field(k))
+		}
+	}
+	if keys, ok := inputKeys[name]; ok {
+		for _, k := range sortedKeys(obj) {
+			if !keys[k] {
+				add(RuleToolInputField, field(k))
+			}
+		}
+	}
 	switch name {
 	case "Bash":
 		for _, k := range sortedKeys(obj) {
@@ -438,8 +450,11 @@ func toolCallViolations(p ToolPolicy, name string, input json.RawMessage) []Viol
 				add(RuleWebFetchURL, field("url"))
 			}
 		}
-	case "Read", "Write", "Edit", "MultiEdit":
+	case "Read", "Write", "Edit":
 		workdirPath(obj, "file_path", true, add, field)
+	case "MultiEdit":
+		workdirPath(obj, "file_path", true, add, field)
+		multiEditItems(obj, add, field)
 	case "LS":
 		workdirPath(obj, "path", true, add, field)
 	case "Glob":
@@ -460,6 +475,67 @@ func toolCallViolations(p ToolPolicy, name string, input json.RawMessage) []Viol
 		}
 	}
 	return out
+}
+
+// inputKeys are the keys the SDK reads for each file tool; any other key is refused. The
+// SDK decodes a tool input with a case-insensitive decoder, so a key that only differs in
+// case from a key the linter checks would reach the tool as that key.
+var inputKeys = map[string]map[string]bool{
+	"Read":      toSet([]string{"file_path", "offset", "limit"}),
+	"Write":     toSet([]string{"file_path", "content"}),
+	"Edit":      toSet([]string{"file_path", "old_string", "new_string", "replace_all"}),
+	"MultiEdit": toSet([]string{"file_path", "edits"}),
+	"LS":        toSet([]string{"path"}),
+	"Glob":      toSet([]string{"pattern", "path"}),
+	"Grep": toSet([]string{"pattern", "path", "glob", "type", "output_mode", "-i", "-n", "-A", "-B", "-C",
+		"multiline", "head_limit", "offset"}),
+}
+
+var multiEditItemKeys = toSet([]string{"old_string", "new_string", "replace_all"})
+
+// checkedKeys are the keys the linter reads of a tool that has no key list above and is not
+// Bash or WebFetch, whose own key checks refuse every other spelling.
+var checkedKeys = map[string][]string{
+	"sleep": {"seconds"},
+}
+
+// foldedKey reports whether k is a spelling of a checked key that is not the key itself:
+// equal under case folding, as the SDK decoder reads it, but not identical.
+func foldedKey(tool, k string) bool {
+	for _, c := range checkedKeys[tool] {
+		if k != c && strings.EqualFold(k, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// multiEditItems checks the edits of a MultiEdit call: a list of objects with the keys of one edit.
+func multiEditItems(obj map[string]any, add func(rule, rel string), field func(string) string) {
+	v, present := obj["edits"]
+	if !present || isFromRequest(v) {
+		return
+	}
+	list, ok := v.([]any)
+	if !ok {
+		add(RuleToolInputField, field("edits"))
+		return
+	}
+	for i, e := range list {
+		if isFromRequest(e) {
+			continue
+		}
+		item, ok := e.(map[string]any)
+		if !ok {
+			add(RuleToolInputField, indexPath(field("edits"), i))
+			continue
+		}
+		for _, k := range sortedKeys(item) {
+			if !multiEditItemKeys[k] {
+				add(RuleToolInputField, keyPath(indexPath(field("edits"), i), k))
+			}
+		}
+	}
 }
 
 // workdirPath checks a path field: it starts with {{WORKDIR}} and has no ..
@@ -518,7 +594,8 @@ const workdirTokenPrefix = "{{WORKDIR}}/"
 // and returns the rule it breaks, or "". The string is split on single
 // spaces; every token is a plain word or a {{WORKDIR}} path, the first token
 // is one of printf, head, cat, true, false, wc, and only head -n N, head -c N,
-// wc -c and wc -l are options. Nothing here is a deny-list of characters.
+// wc -c and wc -l are options. A file operand of cat, head and wc is a {{WORKDIR}}
+// path, never a bare word. Nothing here is a deny-list of characters.
 func CheckBashCommand(cmd string) string {
 	if cmd == "" {
 		return RuleBashCommand
@@ -575,6 +652,9 @@ func CheckBashCommand(cmd string) string {
 			case strings.HasPrefix(a, "-"):
 				return RuleBashOption
 			default:
+				if !workdirTokenRe.MatchString(a) {
+					return RuleBashOperand
+				}
 				n++
 			}
 		}
@@ -597,6 +677,9 @@ func operands(args []string, flags map[string]bool) string {
 		case strings.HasPrefix(a, "-"):
 			return RuleBashOption
 		default:
+			if !workdirTokenRe.MatchString(a) {
+				return RuleBashOperand
+			}
 			n++
 		}
 	}
@@ -633,7 +716,7 @@ var (
 	emailRe     = regexp.MustCompile(`[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)`)
 	phoneIntlRe = regexp.MustCompile(`\+[0-9][0-9 ()-]{7,}[0-9]`)
 	phoneNatRe  = regexp.MustCompile(`(?:\([0-9]{3}\)\s?|\b[0-9]{3}[-. ])[0-9]{3}[-. ][0-9]{3,4}\b`)
-	homePathRe  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_\x00])/(?:home|Users)/[^/\s]+`)
+	homePathRe  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_\x00])(?:/(?:home|Users)/[^/\s]+|/proc/(?:self|thread-self|[0-9]+)/(?:root|cwd|exe|environ|fd|mem|maps|task)\b)`)
 
 	keyPrefixRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{8,}|AKIA[A-Z0-9]{12,}|gh[opusr]_[A-Za-z0-9]{20,}|xox[A-Za-z]?[-_][A-Za-z0-9-]{6,}|AIza[A-Za-z0-9_-]{20,})`)
 	jwtRe       = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}`)
