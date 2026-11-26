@@ -1,0 +1,56 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "no-findings",
+  "description": "One worker intent that looks at the findings of its task, finds nothing and ends with a text answer, without reporting a finding.",
+  "provenance": {
+    "kind": "synthetic"
+  },
+  "dialect": "openai-chat",
+  "usage": {
+    "mode": "scripted"
+  },
+  "tools_allowed": [
+    "list_findings"
+  ],
+  "lanes": [
+    {
+      "name": "worker",
+      "match": {
+        "session_role": "worker",
+        "contains": "SCN-INTENT-NOFINDINGS"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "list_findings",
+                "input": {}
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 1000,
+            "output": 10
+          }
+        },
+        {
+          "respond": {
+            "text": "No vulnerability was confirmed on this branch.",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 1100,
+            "output": 12
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}
