@@ -93,6 +93,9 @@ type Exchange struct {
 	Stream       bool
 	IncludeUsage bool // the request set stream_options.include_usage
 	BodyBytes    int
+	// Sections are the byte sizes of the system, message, tool-schema and
+	// tool-result parts of the request body, as MeasureRequest reads them.
+	Sections     Sections
 	Messages     int
 	Tools        int
 	ToolNames    []string
@@ -304,6 +307,7 @@ type requestInfo struct {
 	tools        []string
 	cacheMarkers []CacheMarker
 	bodyBytes    int
+	sections     Sections
 	session      string
 	headerNames  []string
 }
@@ -429,8 +433,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.reject(w, http.StatusBadRequest, "llmreplay: request body is not a valid request")
 		return
 	}
+	sections, err := MeasureRequest(dialect, body)
+	if err != nil {
+		s.reject(w, http.StatusBadRequest, "llmreplay: request body is not a valid request")
+		return
+	}
 	ri.dialect = dialect
 	ri.bodyBytes = len(body)
+	ri.sections = sections
 	ri.session = r.Header.Get(s.header)
 	for name := range r.Header {
 		ri.headerNames = append(ri.headerNames, name)
@@ -506,7 +516,7 @@ func (c *call) record(lane string, step, status int, fault string, usage *StepUs
 	ri := c.ri
 	ex := Exchange{
 		Dialect: ri.dialect, Lane: lane, Step: step, Model: ri.model, Stream: ri.stream,
-		IncludeUsage: ri.includeUsage, BodyBytes: ri.bodyBytes, Messages: ri.messages,
+		IncludeUsage: ri.includeUsage, BodyBytes: ri.bodyBytes, Sections: ri.sections, Messages: ri.messages,
 		Tools: len(ri.tools), ToolNames: append([]string(nil), ri.tools...),
 		CacheMarkers: append([]CacheMarker(nil), ri.cacheMarkers...),
 		HeaderNames:  append([]string(nil), ri.headerNames...),

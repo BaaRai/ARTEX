@@ -327,3 +327,65 @@ func TestAnswered(t *testing.T) {
 		t.Error("Answered")
 	}
 }
+
+// ---- section sizes on the exchanges
+
+func TestExchangesCarryTheSectionSizes(t *testing.T) {
+	oaTools := []any{map[string]any{"type": "function", "function": map[string]any{"name": "list_facts", "parameters": map[string]any{"type": "object"}}}}
+	oa := mustJSON(map[string]any{"model": "m", "stream": false, "messages": []any{
+		map[string]any{"role": "system", "content": "SYS-TEXT"},
+		map[string]any{"role": "user", "content": "MARK-BETA"},
+		map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{"id": "c1", "type": "function", "function": map[string]any{"name": "list_facts", "arguments": "{}"}}}},
+		map[string]any{"role": "tool", "tool_call_id": "c1", "content": "result of the call"},
+	}, "tools": oaTools})
+	anTools := []any{map[string]any{"name": "list_facts", "input_schema": map[string]any{"type": "object"}}}
+	an := mustJSON(map[string]any{"model": "m", "max_tokens": 10,
+		"system": []any{map[string]any{"type": "text", "text": "SYS-TEXT"}},
+		"messages": []any{
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "MARK-BETA"}}},
+			map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "t1", "name": "list_facts", "input": map[string]any{}}}},
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "t1", "content": "result of the call"}}},
+		}, "tools": anTools})
+	for _, tc := range []struct{ name, dialect, path, body string }{
+		{"openai", dialectOpenAIChat, pathOpenAI, oa},
+		{"anthropic", dialectAnthropicMessages, pathAnthropic, an},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newServer(t, laneFixture(`["openai-chat","anthropic-messages"]`))
+			if rec := do(t, s, tc.path, tc.body, session("exp1-worker-i1")); rec.Code != 200 {
+				t.Fatalf("status %d", rec.Code)
+			}
+			want, err := MeasureRequest(tc.dialect, []byte(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want.System == 0 || want.Messages == 0 || want.ToolSchema == 0 || want.ToolResults == 0 {
+				t.Fatalf("the request must have a size in every section: %+v", want)
+			}
+			ex := s.Exchanges()
+			if len(ex) != 1 || ex[0].Sections != want {
+				t.Fatalf("exchange sections = %+v, want %+v", ex, want)
+			}
+			if ex[0].Sections.Total != ex[0].BodyBytes {
+				t.Fatalf("section total %d != body bytes %d", ex[0].Sections.Total, ex[0].BodyBytes)
+			}
+		})
+	}
+}
+
+// A body the sizes cannot be read from is refused and counted, not answered
+// with zero sizes.
+func TestARequestWhoseSectionsCannotBeMeasuredIsRejected(t *testing.T) {
+	s := newServer(t, laneFixture(`"anthropic-messages"`))
+	body := `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":["` + canary + `"]}]}`
+	rec := do(t, s, pathAnthropic, body, session("exp1-worker-i1"))
+	if rec.Code != 400 {
+		t.Fatalf("status %d, want 400", rec.Code)
+	}
+	if strings.Contains(respBody(t, rec), canary) {
+		t.Fatal("the answer repeats the body")
+	}
+	if c := s.Counts(); c.Rejected != 1 || c.Matched != 0 {
+		t.Fatalf("counts = %+v", c)
+	}
+}
