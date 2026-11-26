@@ -200,7 +200,7 @@ func TestToolMeterAttributionPerRole(t *testing.T) {
 
 // toolsRunBySDK maps each SDK option that makes the SDK run (or add) a tool to the tool it
 // adds. EnableWebFetch is not excluded: attachWebFetchPolicy clears it and adds the counted,
-// policy-checked WebFetch instead. Any other Enable* option set by the planner or worker
+// policy-checked WebFetch instead. Any other Enable* option set by the planner, worker, main agent or chat
 // fails the test until it is classified here and in toolCallsExcluded.
 var toolsRunBySDK = map[string]string{
 	"EnableWebSearch": "web_search",
@@ -209,7 +209,7 @@ var toolsRunBySDK = map[string]string{
 
 func TestExcludedToolsMatchSDKOptions(t *testing.T) {
 	var fromSource []string
-	for _, file := range []string{"planner.go", "worker.go"} {
+	for _, file := range []string{"planner.go", "worker.go", "mainagent.go", "chat.go"} {
 		f, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -244,7 +244,7 @@ func TestExcludedToolsMatchSDKOptions(t *testing.T) {
 	want := ToolCallsExcluded()
 	slices.Sort(want)
 	if !slices.Equal(fromSource, want) {
-		t.Fatalf("tools run by the SDK options of the planner and worker = %v, ToolCallsExcluded = %v", fromSource, want)
+		t.Fatalf("tools run by the SDK options of the planner, worker, main agent and chat = %v, ToolCallsExcluded = %v", fromSource, want)
 	}
 	if !slices.Contains(want, "web_search") {
 		t.Fatal("web_search must be excluded")
