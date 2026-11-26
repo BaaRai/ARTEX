@@ -1971,7 +1971,12 @@ func (s *Server) taskCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cov.Enabled = true
-	writeJSON(w, 200, cov)
+	ans := coverageAnswer{Coverage: cov}
+	if ans.Ledger, err = s.taskCoverageLedger(t); err != nil {
+		log.Printf("[coverage] ledger of task %s unavailable: %v", t.ID, err)
+		ans.LedgerError = "coverage ledger unavailable"
+	}
+	writeJSON(w, 200, ans)
 }
 
 // taskCoverageGraph returns the force-directed asset coverage graph for a task:
@@ -4110,10 +4115,18 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			counts[ty] = len(ns)
 		}
 	}
-	md := report.Markdown(report.Input{
+	in := report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings,
-	})
+	}
+	if t.CoverageEnabled {
+		var err error
+		if in.Coverage, err = s.taskCoverageLedger(t); err != nil {
+			log.Printf("[report] coverage ledger of task %s unavailable: %v", t.ID, err)
+			in.CoverageUnavailable = true
+		}
+	}
+	md := report.Markdown(in)
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte(md))
