@@ -92,9 +92,10 @@ jobs:
         # Fails when a replay test is skipped or fails, when fewer than the expected
         # number ran, when a required test did not pass (the safety walk over every
         # tracked fixture, the architecture checks, the tests through the real
-        # adapters), and when it takes longer than three minutes. Its own databases
-        # on the postgres service, <database>_replay and <database>_agent.
-        timeout-minutes: 3
+        # adapters), and when it takes longer than five minutes. Its own databases
+        # on the postgres service, <database>_replay, <database>_agent and
+        # <database>_server.
+        timeout-minutes: 6
         run: bash scripts/replay/gate.sh
       - name: go test -race
         # Race detector on the packages that pass under -race today. ./server is

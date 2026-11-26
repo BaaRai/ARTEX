@@ -50,6 +50,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	var err error
 	if len(args) > 0 && args[0] == "compare" {
 		err = runCompare(args[1:], stdout, stderr)
+	} else if len(args) > 0 && args[0] == "rows-from-sql" {
+		err = runRowsFromSQL(args[1:], stdout, stderr)
 	} else {
 		err = runServe(ctx, args, stdout, stderr, getenv)
 	}
