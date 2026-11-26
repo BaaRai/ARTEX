@@ -6,6 +6,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -19,8 +20,11 @@ import (
 const (
 	budgetReportFile = "../scripts/budget/report.sql"
 	budgetT0         = "2099-12-31 00:00:00+00"
-	budgetTaskA      = "d4sql-task-a"
-	budgetTaskB      = "d4sql-task-b"
+	budgetTaskA      = "2100000001" // ids of tasks the fixture inserts itself (llm_usage.task_id holds the id as text)
+	budgetTaskB      = "2100000002"
+	budgetExpA       = 2100000001 // exploration ids of the two fixture tasks
+	budgetExpB       = 2100000002
+	budgetAssetA     = "d4sql-a.example.test"
 	budgetProfile    = "d4sql-priced"
 	budgetNoPrice    = "d4sql-unpriced"
 )
@@ -175,12 +179,53 @@ func budgetFixture(t *testing.T) *DB {
 		if _, err := d.Exec(`DELETE FROM llm_profiles WHERE name = $1`, budgetProfile); err != nil {
 			t.Errorf("clean llm_profiles: %v", err)
 		}
+		for _, q := range []string{
+			`DELETE FROM findings WHERE task_id IN (2100000001, 2100000002)`,
+			`DELETE FROM assets WHERE domain LIKE 'd4sql-%.example.test'`,
+			`DELETE FROM tasks WHERE id IN (2100000001, 2100000002)`,
+			`DELETE FROM explorations WHERE id IN (2100000001, 2100000002)`,
+		} {
+			if _, err := d.Exec(q); err != nil {
+				t.Errorf("clean %q: %v", q, err)
+			}
+		}
 	}
 	clean()
 	t.Cleanup(clean)
 	if _, err := d.Exec(`INSERT INTO llm_profiles(name, format, model, price_input_per_m, price_output_per_m, price_cache_read_per_m, price_cache_write_per_m)
 VALUES ($1,'openai','m',1,2,0.1,1.25)`, budgetProfile); err != nil {
 		t.Fatal(err)
+	}
+	for _, id := range []int{budgetExpA, budgetExpB} {
+		if _, err := d.Exec(`INSERT INTO explorations(id, description, goal) VALUES ($1, 'd4sql', 'd4sql')`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`INSERT INTO tasks(id, description, goal, exploration_id) VALUES ($1, 'd4sql', 'd4sql', $1)`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node := func(exp int, kind, state, ts string) {
+		t.Helper()
+		if _, err := d.Exec(`INSERT INTO exploration_nodes(exploration_id, kind, state, created_at) VALUES ($1,$2,$3,$4)`, exp, kind, state, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finding := func(task int, ts string) {
+		t.Helper()
+		if _, err := d.Exec(`INSERT INTO findings(task_id, created_at) VALUES ($1,$2)`, task, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asset := func(name, ts string, tasks ...int) {
+		t.Helper()
+		ids := make([]string, len(tasks))
+		for i, v := range tasks {
+			ids[i] = strconv.Itoa(v)
+		}
+		lit := "{" + strings.Join(ids, ",") + "}"
+		if _, err := d.Exec(`INSERT INTO assets(type, domain, task_ids, created_at) VALUES ('root_domain',$1,$2::text::bigint[],$3)`, name, lit, ts); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ins := func(task any, profile string, intent int64, round, in, out, cr, cw, lat int, ts, status string) {
 		t.Helper()
@@ -196,6 +241,23 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, ts, task, profile, intent, round, 
 	ins(budgetTaskB, budgetNoPrice, 5, 1, 400, 100, 0, 0, 100, "2100-01-02 00:00:00+00", "ok")
 	ins(nil, budgetProfile, 0, 0, 999, 1, 0, 0, 1, "2100-01-01 12:00:00+00", "ok")           // no task: counted in coverage only
 	ins(budgetTaskA, budgetProfile, 1, 1, 99999, 1, 0, 0, 1, "2099-01-01 00:00:00+00", "ok") // before the window
+	// Created-after fixture. Task A stops at 00:00:20 (task level) and at 00:00:10 (intent 1). A row at exactly the
+	// stop time is not after it; rows of task B and a node of another kind never count for task A.
+	node(budgetExpA, "fact", "confirmed", "2100-01-01 00:00:05+00") // before both stops
+	node(budgetExpA, "fact", "confirmed", "2100-01-01 00:00:15+00") // after the intent stop only
+	node(budgetExpA, "fact", "confirmed", "2100-01-01 00:00:20+00") // at the task stop: not after it
+	node(budgetExpA, "fact", "confirmed", "2100-01-01 00:00:25+00")
+	node(budgetExpA, "fact", "origin", "2100-01-01 00:00:40+00")
+	node(budgetExpA, "fact", "dismissed", "2100-01-01 00:00:45+00")
+	node(budgetExpA, "intent", "open", "2100-01-01 00:00:50+00") // not a fact
+	node(budgetExpB, "fact", "confirmed", "2100-01-01 00:00:50+00")
+	finding(2100000001, "2100-01-01 00:00:12+00")
+	finding(2100000001, "2100-01-01 00:00:35+00")
+	finding(2100000002, "2100-01-01 00:00:35+00")
+	asset(budgetAssetA, "2100-01-01 00:00:05+00", 2100000001)
+	asset("d4sql-b.example.test", "2100-01-01 00:00:30+00", 2100000002)
+	asset("d4sql-c.example.test", "2100-01-01 00:00:30+00", 2100000001)
+	asset("d4sql-d.example.test", "2100-01-01 00:00:50+00", 2100000001, 2100000002)
 	return d
 }
 
@@ -266,11 +328,11 @@ func TestBudgetReportSQLReadOnly(t *testing.T) {
 		[]string{"intent", "4", "1400", "3980", "4700", "2", "0.003600", "3.0"},
 		[]string{"task", "2", "3825", "6485", "7150", "4", "0.006525", "6.5"})
 	budgetWant(t, got, "1.5",
-		[]string{"intent", budgetTaskA, "1", "calls", "2", "2", "2100-01-01 00:00:10", "2", "0", "0"},
-		[]string{"intent", budgetTaskA, "1", "tokens", "3000", "2", "2100-01-01 00:00:10", "4700", "0", "0"},
-		[]string{"task", budgetTaskA, "NULL", "calls", "3", "3", "2100-01-01 00:00:20", "3", "1", "150"},
-		[]string{"task", budgetTaskA, "NULL", "cost_eur", "0.005", "3", "2100-01-01 00:00:20", "0.006325", "1", "150"},
-		[]string{"task", budgetTaskA, "NULL", "tokens", "5000", "3", "2100-01-01 00:00:20", "7000", "1", "150"})
+		[]string{"intent", budgetTaskA, "1", "calls", "2", "2", "2100-01-01 00:00:10", "2", "0", "0", "5", "2", "2"},
+		[]string{"intent", budgetTaskA, "1", "tokens", "3000", "2", "2100-01-01 00:00:10", "4700", "0", "0", "5", "2", "2"},
+		[]string{"task", budgetTaskA, "NULL", "calls", "3", "3", "2100-01-01 00:00:20", "3", "1", "150", "3", "1", "2"},
+		[]string{"task", budgetTaskA, "NULL", "cost_eur", "0.005", "3", "2100-01-01 00:00:20", "0.006325", "1", "150", "3", "1", "2"},
+		[]string{"task", budgetTaskA, "NULL", "tokens", "5000", "3", "2100-01-01 00:00:20", "7000", "1", "150", "3", "1", "2"})
 }
 
 func budgetCounts(t *testing.T, d *DB) [2]int {

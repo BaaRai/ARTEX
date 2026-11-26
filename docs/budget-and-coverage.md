@@ -43,7 +43,7 @@ Each section is introduced by a comment line `-- [id] title`.
 | `1.2` | The same per task and intent (intent 0 holds every call without an intent id), with the intent-level limit columns. |
 | `1.3` | The same per task, intent and round (round 0 means no round number was recorded). |
 | `1.4` | Median, 90th percentile and maximum over tasks and over intents. Use it to pick candidate limits. |
-| `1.5` | Would-stop points: for every limit that was reached, the call at which the running total first reached it, the total at that call, and the calls and tokens spent after it. |
+| `1.5` | Would-stop points: for every limit that was reached, the call at which the running total first reached it, the total at that call, and the calls and tokens spent after it. Three more columns, `facts_after`, `findings_after` and `assets_after`, count (numbers only, no content) the facts, findings and assets of the task that were created strictly after the time of that call. |
 
 ### How to read the numbers
 
@@ -56,6 +56,10 @@ Each section is introduced by a comment line `-- [id] title`.
   treats such a call as zero, so the figures are a lower bound when `cost_unknown_calls` is not zero.
 - Time is the sum of the call latencies (`llm_seconds`), not wall-clock time of the task. `span_seconds` is the time
   between the first and the last call in the window.
+- The three `*_after` counts in `1.5` cover the whole task, also on an intent row. Facts are the exploration nodes of
+  kind `fact` in any state. An asset belongs to the task when the task id is in its `task_ids`; its creation time is
+  when it was first stored, so an asset an earlier task found first is not counted. A task id without a task row (for
+  example a deleted task) gives 0.
 - Tool calls are not stored in `llm_usage` and are not part of this report.
 - Archived tasks have no rows in `llm_usage` and do not appear. A window that starts after a task began shows only
   the part of the task inside the window.

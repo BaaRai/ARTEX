@@ -189,6 +189,12 @@ ORDER BY level COLLATE "C";
 -- [1.5] Would-stop point: for each candidate limit that was reached, the call (in time order, ties by row id) at which
 -- the running total first reached it, the total at that call, and what was spent after it (calls and tokens).
 -- The cost line counts a call of unknown cost as zero. The call number is counted inside the task or the intent.
+-- facts_after, findings_after and assets_after are counts only (no content column is read): the exploration nodes of
+-- kind fact (any state), the findings and the assets that belong to the task and were created strictly after the
+-- time of the would-stop call. They are counted for the whole task, also on an intent row. The task is matched by
+-- tasks.id as text (llm_usage.task_id is text), so a task id without a task row, for example a deleted task, gives
+-- 0. An asset belongs to the task when the task id is in assets.task_ids; its created_at is the time the asset was
+-- first stored, so an asset that an earlier task found first is not counted as created after the stop.
 WITH u AS (
   SELECT x.*, coalesce(c.cost, 0) AS cost
   FROM (SELECT id, task_id, coalesce(intent_id, 0) AS intent_id, ts,
@@ -240,16 +246,31 @@ WITH u AS (
          cum_cost >= :'task_cost'::numeric
   FROM w
   WHERE level = 'task'
+), x AS (
+  SELECT DISTINCT ON (level, task_id, intent_id, dimension)
+         level, task_id, intent_id, dimension,
+         lim AS limit_value,
+         n AS crossed_at_call,
+         ts AS crossed_ts,
+         spent AS spent_at_cross,
+         calls_after, tokens_after
+  FROM d
+  WHERE lim > 0 AND hit
+  ORDER BY level, task_id, intent_id, dimension, n
 )
-SELECT DISTINCT ON (level, task_id, intent_id, dimension)
-       level, task_id, intent_id, dimension,
-       lim AS limit_value,
-       n AS crossed_at_call,
-       to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS crossed_at_utc,
-       spent AS spent_at_cross,
-       calls_after, tokens_after
-FROM d
-WHERE lim > 0 AND hit
-ORDER BY level, task_id, intent_id, dimension, n;
+SELECT level, task_id, intent_id, dimension,
+       limit_value,
+       crossed_at_call,
+       to_char(crossed_ts AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS crossed_at_utc,
+       spent_at_cross,
+       calls_after, tokens_after,
+       (SELECT count(*) FROM tasks tk JOIN exploration_nodes en ON en.exploration_id = tk.exploration_id
+        WHERE tk.id::text = x.task_id AND en.kind = 'fact' AND en.created_at > x.crossed_ts) AS facts_after,
+       (SELECT count(*) FROM tasks tk JOIN findings f ON f.task_id = tk.id
+        WHERE tk.id::text = x.task_id AND f.created_at > x.crossed_ts) AS findings_after,
+       (SELECT count(*) FROM tasks tk JOIN assets a ON a.task_ids @> ARRAY[tk.id]
+        WHERE tk.id::text = x.task_id AND a.created_at > x.crossed_ts) AS assets_after
+FROM x
+ORDER BY level, task_id, intent_id, dimension;
 
 ROLLBACK;
