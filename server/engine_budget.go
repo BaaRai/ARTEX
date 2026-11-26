@@ -647,6 +647,9 @@ func (e *Engine) budgetOnUsage(u db.LLMUsage) {
 	if ent == nil {
 		return
 	}
+	if creator {
+		defer e.budgetStartSeed(ent) // after this call is recorded, and even if recording panics
+	}
 	round := 0
 	if u.Worker == "planner" {
 		// llm_usage.round_no is the call ordinal of a session, not the planner round: the round
@@ -670,9 +673,6 @@ func (e *Engine) budgetOnUsage(u db.LLMUsage) {
 			Latency:    time.Duration(u.LatencyMs) * time.Millisecond,
 		},
 	})
-	if creator {
-		e.budgetStartSeed(ent)
-	}
 }
 
 // budgetOnToolCall is the tool call hook: one tool call of a task run, counted by task and intent.
@@ -684,10 +684,10 @@ func (e *Engine) budgetOnToolCall(ri agent.RunInfo, _ string) {
 	if ent == nil {
 		return
 	}
-	e.budgetRecord(ent, budgetEvent{at: time.Now(), intent: ri.IntentID})
 	if creator {
-		e.budgetStartSeed(ent)
+		defer e.budgetStartSeed(ent) // after this call is recorded, and even if recording panics
 	}
+	e.budgetRecord(ent, budgetEvent{at: time.Now(), intent: ri.IntentID})
 }
 
 // budgetLogCrossings logs every crossing recorded since the last call, once, numbers only.
