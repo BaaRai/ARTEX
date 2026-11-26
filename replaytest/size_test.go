@@ -1,6 +1,7 @@
 package replaytest
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -86,11 +87,13 @@ func observeTable(t *testing.T) (map[string]map[string]*observation, normaliser)
 	g := r.newGraph("size goal", markerAlpha+" assigned intent")
 	sd := seedVariantGraph(r, g)
 	out := map[string]map[string]*observation{}
+	earlier := 0 // ledger rows of the runs before: observe reads every row of the task
 	for _, sc := range variantScenarios() {
 		out[sc.id] = map[string]*observation{}
 		for _, v := range variants {
 			t.Run(sc.id+"/"+v.name, func(t *testing.T) {
 				o := observe(r.sub(t), sd, sc, v)
+				o.usage, earlier = o.usage[earlier:], len(o.usage)
 				if o.counts.Unmatched != 0 || len(o.reqs) == 0 {
 					t.Fatalf("unmatched %d, requests %d", o.counts.Unmatched, len(o.reqs))
 				}
@@ -214,5 +217,236 @@ func TestEnlargedGraphFailsTheContextByteCheck(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("the findings do not state %s: %s", want, joined)
 		}
+	}
+}
+
+// ---- prompt sizes on the wire
+
+// The system section per role is measured on the wire in both dialects, on the
+// smallest graph a run can have, so that what is measured is the prompt and not the
+// graph. The ceilings are the reviewed provider-facing ones of the agent package
+// (agent/cache_prefix_test.go) plus a little for the wire's own framing: the JSON
+// escaping of the prompt and the role keys of a message.
+const wireFramingAllowance = 1024
+
+var reviewedSystemCeilings = map[string]int{"worker": 14000, "planner": 16000}
+
+// checkSystemCeiling fails, naming role, dialect and both numbers, when the system
+// section is above the reviewed ceiling plus the framing allowance.
+func checkSystemCeiling(t reporter, role, dialect string, got, reviewed int) {
+	t.Helper()
+	if got > reviewed+wireFramingAllowance {
+		t.Errorf("%s system section on the %s wire is %d bytes, above the reviewed ceiling of %d plus %d of framing", role, dialect, got, reviewed, wireFramingAllowance)
+	}
+}
+
+func TestWireSystemBytesPerRoleStayUnderTheReviewedCeilings(t *testing.T) {
+	for _, a := range []adapter{ollamaStream, anthropicStream} {
+		t.Run(a.String(), func(t *testing.T) {
+			r := newRig(t)
+			g := r.newGraph("prompt size goal", markerAlpha+" probe")
+			doc := fixtureDoc("prompt-sizes", jsonOf(a.dialect), "scripted", []string{"node_detail"},
+				laneDoc("worker-alpha", workerMatch(markerAlpha), true, "end_turn", textStep("done", "")),
+				laneDoc("planner", `{"session_role":"planner"}`, false, "end_turn", textStep("planned", "")))
+			w := startWire(t, doc, r.placeholders())
+			cfg := providerConfig(a, w, noRetry)
+			if out := r.runWorker(r.worker(cfg), g); out.err != nil {
+				t.Fatalf("worker: %v", out.err)
+			}
+			if _, reason, err := r.runPlanner(r.planner(cfg), g, "prompt size goal"); err != nil {
+				t.Fatalf("planner: %v (%s)", err, reason)
+			}
+			seen := map[string]int{}
+			for _, rq := range w.requests(t) {
+				role := laneRoles[rq.Lane]
+				seen[role] = rq.Sections.System
+				if rq.Sections.System == 0 {
+					t.Errorf("%s: no system section on the wire", role)
+				}
+				checkSystemCeiling(t, role, a.dialect, rq.Sections.System, reviewedSystemCeilings[role])
+				t.Logf("%s system section on the %s wire: %d bytes (reviewed ceiling %d)", role, a.dialect, rq.Sections.System, reviewedSystemCeilings[role])
+			}
+			if len(seen) != len(reviewedSystemCeilings) {
+				t.Errorf("roles measured: %v, want %d", seen, len(reviewedSystemCeilings))
+			}
+		})
+	}
+}
+
+// A ceiling one byte under the measured figure, framing included, fails the check.
+func TestSystemCeilingCheckFailsAboveTheCeiling(t *testing.T) {
+	var rec recorder
+	checkSystemCeiling(&rec, "worker", "openai-chat", 15025, 14000)
+	checkSystemCeiling(&rec, "worker", "openai-chat", 15024, 14000)
+	if len(rec.msgs) != 1 || !strings.Contains(rec.msgs[0], "15025") || !strings.Contains(rec.msgs[0], "14000") || !strings.Contains(rec.msgs[0], "worker") {
+		t.Fatalf("findings: %v", rec.msgs)
+	}
+}
+
+// ---- tool results on the wire
+
+// toolResultTexts returns the text of every tool-result block of a request body, in
+// order, decoded: the length of a text is its characters as the SDK capped them,
+// not the bytes of its JSON escaping.
+func toolResultTexts(t reporter, dialect string, body []byte) []string {
+	t.Helper()
+	var in struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		t.Errorf("a request body is not JSON")
+		return nil
+	}
+	// textOf reads a content value that is a string or a list of text blocks.
+	textOf := func(raw json.RawMessage) string {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+		var blocks []struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(raw, &blocks); err != nil {
+			t.Errorf("a tool result is neither a string nor a list of blocks")
+			return ""
+		}
+		var b strings.Builder
+		for _, x := range blocks {
+			b.WriteString(x.Text)
+		}
+		return b.String()
+	}
+	var out []string
+	for _, m := range in.Messages {
+		switch dialect {
+		case "openai-chat":
+			if m.Role == "tool" {
+				out = append(out, textOf(m.Content))
+			}
+		case "anthropic-messages":
+			var blocks []struct {
+				Type    string          `json:"type"`
+				Content json.RawMessage `json:"content"`
+			}
+			if json.Unmarshal(m.Content, &blocks) != nil {
+				continue
+			}
+			for _, b := range blocks {
+				if b.Type == "tool_result" {
+					out = append(out, textOf(b.Content))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// toolResultCap is the cap the SDK puts on one tool result (characters); the host
+// configures none of its own for the tools of the run.
+const toolResultCap = 30000
+
+// checkToolResultBounds fails, naming the request and both numbers, for every
+// tool-result block above the cap, and, with bounded true, for every block above
+// the bound of one trace slice.
+func checkToolResultBounds(t reporter, o *observation, bounded bool) {
+	t.Helper()
+	for i, rq := range o.reqs {
+		for j, text := range toolResultTexts(t, rq.Dialect, rq.Body) {
+			if len(text) > toolResultCap {
+				t.Errorf("%s under %s: request %d, tool result %d is %d characters, above the cap of %d", o.sc.id, o.v.name, i, j, len(text), toolResultCap)
+			}
+			if bounded && len(text) > traceResultBound {
+				t.Errorf("%s under %s: request %d, tool result %d is %d characters, above the trace bound of %d", o.sc.id, o.v.name, i, j, len(text), traceResultBound)
+			}
+		}
+	}
+}
+
+func TestTraceResultsAreBoundedInEveryRequest(t *testing.T) {
+	table, _ := observeTable(t)
+	if t.Failed() {
+		return
+	}
+	for _, sc := range variantScenarios() {
+		for _, v := range variants {
+			o := table[sc.id][v.name]
+			bounded := sc.id == "variant-long-trace" && (v.name == "C2" || v.name == "C-all")
+			checkToolResultBounds(t, o, bounded)
+		}
+	}
+	// The check measures something: under B the trace result is above the bound.
+	var rec recorder
+	checkToolResultBounds(&rec, table["variant-long-trace"]["B"], true)
+	if len(rec.msgs) == 0 {
+		t.Error("the trace result under B is within the bound, so the bound check proves nothing")
+	}
+	for _, msg := range rec.msgs {
+		if !strings.Contains(msg, fmt.Sprint(traceResultBound)) {
+			t.Errorf("the finding does not state the bound: %s", msg)
+		}
+	}
+}
+
+// ---- calls
+
+func TestCallCountsAreExactPerScenario(t *testing.T) {
+	table, _ := observeTable(t)
+	if t.Failed() {
+		return
+	}
+	// Each scripted run is two answers on one lane and no fault: two wire requests, two
+	// ledger rows and no retry, under every variant.
+	want := map[string]struct {
+		lane string
+		n    int64
+	}{
+		"variant-large-graph":   {"worker-alpha", 2},
+		"variant-long-trace":    {"worker-alpha", 2},
+		"variant-planner-round": {"planner", 2},
+	}
+	for _, sc := range variantScenarios() {
+		for _, v := range variants {
+			o := table[sc.id][v.name]
+			for _, row := range o.rows(t) {
+				w := want[sc.id]
+				n := w.n
+				if row.Lane != w.lane && row.Lane != "*" {
+					t.Errorf("%s under %s: a row for lane %q", sc.id, v.name, row.Lane)
+					continue
+				}
+				if !row.Calls.WireRequests.Equal(n) || !row.Calls.UsageRows.Equal(n) || !row.Calls.Retries.Equal(0) || !row.Calls.Unmatched.Equal(0) {
+					t.Errorf("%s under %s, lane %s: wire %v, usage rows %v, retries %v, unmatched %v; want %d, %d, 0, 0",
+						sc.id, v.name, row.Lane, row.Calls.WireRequests, row.Calls.UsageRows, row.Calls.Retries, row.Calls.Unmatched, n, n)
+				}
+			}
+		}
+	}
+}
+
+// Two transient answers before the real one: the SDK asks three times, the ledger
+// records the one call that came out of it, so the report says two retries.
+func TestRetriesAreCountedExactlyInTheReport(t *testing.T) {
+	for _, a := range allAdapters {
+		t.Run(a.String(), func(t *testing.T) {
+			r := newRig(t)
+			g := r.newGraph("retry count goal", markerAlpha+" probe")
+			doc := fixtureDoc("retry-count", jsonOf(a.dialect), "scripted", []string{"node_detail"},
+				laneDoc("worker-alpha", workerMatch(markerAlpha), false, "fail",
+					faultStep(status(503, "transient")), faultStep(status(503, "transient")), textStep("recovered", `{"input":12,"output":3}`)))
+			sc := scenario{id: "retry-count", a: a}
+			w := startWire(t, doc, r.placeholders())
+			if out := r.runWorker(r.worker(providerConfig(a, w, fastRetry)), g); out.err != nil || out.reason != "completed" {
+				t.Fatalf("worker: reason %q, error %v", out.reason, out.err)
+			}
+			o := &observation{sc: sc, v: variants[0], doc: doc, flags: effectiveFlags(), reqs: w.requests(t), usage: r.usageRows(g), counts: w.srv.Counts(), reason: "completed"}
+			for _, row := range o.rows(t) {
+				if !row.Calls.WireRequests.Equal(3) || !row.Calls.UsageRows.Equal(1) || !row.Calls.Retries.Equal(2) {
+					t.Errorf("lane %s: wire %v, usage rows %v, retries %v; want 3, 1, 2", row.Lane, row.Calls.WireRequests, row.Calls.UsageRows, row.Calls.Retries)
+				}
+			}
+		})
 	}
 }
