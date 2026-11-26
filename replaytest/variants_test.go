@@ -371,6 +371,15 @@ func assertC3(t reporter, b, c *observation) {
 
 // ---- rows
 
+// commitStampFits refuses a commit that reads "unknown" (or nothing) when a report is written:
+// a row that cannot say which commit it measured is of no use to compare.
+func commitStampFits(commit string, reportSet bool) error {
+	if reportSet && (commit == "" || commit == "unknown") {
+		return fmt.Errorf("the commit of the rows is %q: set ARTEX_REPLAY_COMMIT (the replay gate does it inside a git checkout)", commit)
+	}
+	return nil
+}
+
 func buildCommit() string {
 	if c := os.Getenv("ARTEX_REPLAY_COMMIT"); c != "" {
 		return c
@@ -624,6 +633,9 @@ func TestVariantTable(t *testing.T) {
 			row.ContextWindowK != contextWindowK || row.Dialect == "" {
 			t.Errorf("a row of variant %s, lane %s has an incomplete stamp", row.Variant, row.Lane)
 			continue
+		}
+		if err := commitStampFits(row.Commit, os.Getenv(llmreplay.ReportEnv) != ""); err != nil {
+			t.Errorf("a row of variant %s, lane %s: %v", row.Variant, row.Lane, err)
 		}
 		if row.Variant == "B" {
 			for flag, v := range row.Flags {

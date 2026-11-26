@@ -1,12 +1,28 @@
 package agent
 
 import (
+	"os"
 	"testing"
 
 	"github.com/Autumn-27/norma/transcript"
 	"github.com/mkilijanek/artex/db"
 	"github.com/mkilijanek/artex/llmreplay"
 )
+
+// Under go test the tool isolation of the product is off, so a scripted Grep would let the SDK
+// run an npm install of ripgrep from the network. An init function sets the guard before any test
+// of this package starts, whichever of them runs first.
+func init() {
+	if err := os.Setenv("NORMA_RIPGREP_NO_INSTALL", "1"); err != nil {
+		panic(err)
+	}
+}
+
+func TestScenarioRipgrepInstallIsOff(t *testing.T) {
+	if os.Getenv("NORMA_RIPGREP_NO_INSTALL") == "" {
+		t.Fatal("NORMA_RIPGREP_NO_INSTALL is not set: a scripted Grep could install ripgrep from the network")
+	}
+}
 
 // memoFixture is a summary lane that answers twice, so a second request would
 // find an answer and show up in the count instead of failing the run.

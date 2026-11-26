@@ -161,6 +161,10 @@ type wire struct {
 	mu       sync.Mutex
 	bodies   [][]byte
 	sessions []string
+	// inFlight counts the requests the tap is holding now; overlapped latches when a request
+	// arrived while another was held.
+	inFlight   int
+	overlapped bool
 }
 
 // startWire serves the fixture. The server must end the test clean: a request
@@ -191,6 +195,17 @@ func startWire(t *testing.T, doc string, placeholders map[string]string) *wire {
 }
 
 func (w *wire) serve(rw http.ResponseWriter, r *http.Request) {
+	w.mu.Lock()
+	w.inFlight++
+	if w.inFlight > 1 {
+		w.overlapped = true
+	}
+	w.mu.Unlock()
+	defer func() {
+		w.mu.Lock()
+		w.inFlight--
+		w.mu.Unlock()
+	}()
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(rw, "tap: request body could not be read", http.StatusBadRequest)
@@ -216,11 +231,31 @@ type request struct {
 	Session string
 }
 
-// requests pairs every exchange with its body. The pairing is by arrival and is
-// checked against the body size the server measured; a mismatch fails the test
-// instead of pairing wrongly.
+// pairingError says why bodies and exchanges cannot be paired by arrival: two requests were
+// in flight at once on this wire, so the order in which the tap saw them need not be the
+// order in which the server recorded them.
+func (w *wire) pairingError() error {
+	w.mu.Lock()
+	overlapped := w.overlapped
+	w.mu.Unlock()
+	if overlapped || w.srv.PeakInFlight() > 1 {
+		return errors.New("two requests were in flight at once on one wire: bodies and exchanges are paired by arrival index, which is only valid for sequential runs")
+	}
+	return nil
+}
+
+// requests pairs every exchange with its body. The pairing is by arrival index, which is
+// valid only while the requests of the run are sequential: with two in flight at once the tap
+// and the server can see them in different orders, and a body would be paired with another
+// request's exchange. A run with overlapping requests therefore fails the test here; a
+// concurrent run needs a pairing that does not depend on order. Within a sequential run the
+// pairing is also checked against the body size the server measured; a mismatch fails the
+// test instead of pairing wrongly.
 func (w *wire) requests(t *testing.T) []request {
 	t.Helper()
+	if err := w.pairingError(); err != nil {
+		t.Fatal(err)
+	}
 	ex := w.exchanges()
 	w.mu.Lock()
 	bodies := append([][]byte(nil), w.bodies...)
@@ -298,6 +333,9 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	if sharedDB == nil {
 		t.Skip("no database configured (set ARTEX_PG_DSN)")
+	}
+	if err := ripgrepGuardSet(); err != nil {
+		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
