@@ -1,0 +1,49 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "scenario-missing-tool",
+  "description": "A worker and a planner each call tools that exist in the platform but are not offered to them, then carry on and finish with a line of text.",
+  "provenance": {"kind": "synthetic"},
+  "dialect": ["openai-chat", "anthropic-messages"],
+  "usage": {"mode": "scripted"},
+  "tools_allowed": ["graph_overview", "Glob", "record_fact"],
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {"session_role": "worker", "contains": "FIXTURE-INTENT-ALPHA"},
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {"name": "graph_overview", "input": {}},
+              {"name": "Glob", "input": {"pattern": "*.txt", "path": "{{WORKDIR}}"}}
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {"input": 1000, "output": 30}
+        },
+        {"respond": {"text": "Both tools were refused; carrying on without them.", "stop": "end_turn"}, "usage": {"input": 1200, "output": 12}}
+      ]
+    },
+    {
+      "name": "planner",
+      "match": {"session_role": "planner"},
+      "per_session": false,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {"name": "record_fact", "input": {"summary": "FIXTURE-MISSING-TOOL-FACT", "detail": "written by a tool the planner is not offered", "confidence": "observed", "source": "tool_output"}}
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {"input": 1100, "output": 25}
+        },
+        {"respond": {"text": "The tool was refused; nothing recorded.", "stop": "end_turn"}, "usage": {"input": 1300, "output": 9}}
+      ]
+    }
+  ],
+  "default": {"action": "fail"}
+}
