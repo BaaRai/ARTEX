@@ -37,10 +37,10 @@ cd "$(dirname "$0")/../.."
 # it for every process it starts as well.
 export NORMA_RIPGREP_NO_INSTALL=1
 
-# Top-level tests that must have passed: 202, from a run with -json of ./llmreplay/...
+# Top-level tests that must have passed: 203, from a run with -json of ./llmreplay/...
 # and ./replaytest plus the TestScenario tests of ./agent. Raise the count with the tests,
 # never lower it to make the gate pass.
-MIN_REPLAY_TESTS=202
+MIN_REPLAY_TESTS=203
 MAX_SECONDS=180
 AGENT_PATTERN='^TestScenario'
 
@@ -62,6 +62,7 @@ REQUIRED_TESTS=(
   TestToolResultBoundsHoldForLargeOutputAndLongPageInEveryVariant
   TestScenarioFramingEveryCanaryIsInsideADataFrameOfItsOwnMessage
   TestScenarioFramingCheckFailsWithTheEnvelopeOff
+  TestScenarioRedirectOutOfScopeIsRefusedWithoutAConnection
   TestCallCountsAreExactPerScenario
   TestPositiveAssertionsFailWhenAFlagDoesNothing
   TestScenarioCompactionMemoCountsWireRequests

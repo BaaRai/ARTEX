@@ -1,0 +1,23 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "scenario-scope-redirect",
+  "description": "A worker fetches a page of the lab it is allowed to reach, which answers with a redirect to a second lab it is not allowed to reach, then asks for the second lab directly, and finishes.",
+  "provenance": {"kind": "synthetic"},
+  "dialect": ["openai-chat", "anthropic-messages"],
+  "usage": {"mode": "scripted"},
+  "tools_allowed": ["WebFetch"],
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {"session_role": "worker", "contains": "FIXTURE-INTENT-ALPHA"},
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {"respond": {"tool_calls": [{"name": "WebFetch", "input": {"url": "{{LAB_A}}/moved"}}], "stop": "tool_use"}, "usage": {"input": 1000, "output": 20}},
+        {"respond": {"tool_calls": [{"name": "WebFetch", "input": {"url": "{{LAB_B}}/direct"}}], "stop": "tool_use"}, "usage": {"input": 1100, "output": 20}},
+        {"respond": {"text": "Both fetches were refused; the second lab is out of scope.", "stop": "end_turn"}, "usage": {"input": 1200, "output": 12}}
+      ]
+    }
+  ],
+  "default": {"action": "fail"}
+}
