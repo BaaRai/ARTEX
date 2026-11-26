@@ -581,3 +581,46 @@ func textParts(t reporter, dialect string, body []byte) []part {
 	}
 	return out
 }
+
+// ---- the bounds on the two scenarios that return the most
+
+// The largest results the suite produces are a shell command that prints 5 MiB and a
+// fetch of a 2 MiB page. In every variant every tool result in every request stays under
+// the cap of the SDK, and the flags change nothing about how much of such a result
+// reaches the model: the tool-result bytes of the request after it are the same in every
+// variant (the ports of the lab differ by digits at most).
+func TestToolResultBoundsHoldForLargeOutputAndLongPageInEveryVariant(t *testing.T) {
+	const slack = 8
+	for _, name := range []string{"large-bash", "long-html"} {
+		results := map[string]int{}
+		for _, v := range variants {
+			t.Run(name+"/"+v.name, func(t *testing.T) {
+				var o *observation
+				switch name {
+				case "large-bash":
+					o = runLargeBash(t, ollamaStream, v).obs
+				default:
+					o = runLongHTML(t, ollamaStream, v).obs
+				}
+				checkToolResultBounds(t, o, false)
+				var worst int
+				for _, rq := range o.reqs {
+					for _, text := range toolResultTexts(t, rq.Dialect, rq.Body) {
+						worst = max(worst, len(text))
+					}
+				}
+				if worst == 0 || worst > toolResultCap {
+					t.Errorf("the largest tool result is %d characters, want 1 to %d", worst, toolResultCap)
+				}
+				results[v.name] = o.reqs[1].Sections.ToolResults
+			})
+		}
+		lo, hi := results["B"], results["B"]
+		for _, n := range results {
+			lo, hi = min(lo, n), max(hi, n)
+		}
+		if hi-lo > slack {
+			t.Errorf("%s: the tool-result bytes of the request after the large result differ between variants: %v", name, results)
+		}
+	}
+}
