@@ -37,10 +37,10 @@ cd "$(dirname "$0")/../.."
 # it for every process it starts as well.
 export NORMA_RIPGREP_NO_INSTALL=1
 
-# Top-level tests that must have passed: 181, from a run with -json of ./llmreplay/...
+# Top-level tests that must have passed: 189, from a run with -json of ./llmreplay/...
 # and ./replaytest plus the TestScenario tests of ./agent. Raise the count with the tests,
 # never lower it to make the gate pass.
-MIN_REPLAY_TESTS=181
+MIN_REPLAY_TESTS=189
 MAX_SECONDS=180
 AGENT_PATTERN='^TestScenario'
 
@@ -64,6 +64,12 @@ REQUIRED_TESTS=(
   TestEveryRuleHasASample
   TestRipgrepInstallIsOffBeforeAnyHarnessRun
   TestTwoRequestsInFlightTogetherAreReportedNotPaired
+  TestCompareSQLTextIsReadOnly
+  TestCompareSQLUsesOnlyAllowListedColumns
+  TestCompareSQLCheckerSeesWhatItIsMeantToSee
+  TestCompareSQLNumbers
+  TestCompareSQLOutputHoldsNoPlantedValue
+  TestCompareSQLRunsReadOnly
 )
 
 # Output of a failed test that holds one of these is not echoed: a test that leaked a canary
