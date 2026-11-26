@@ -757,8 +757,8 @@ func TestParseAllowPeerRefusals(t *testing.T) {
 			t.Errorf("ParseAllowPeer(%q) accepted", bad)
 		}
 	}
-	p, err := ParseAllowPeer("10.1.2.3/8")
-	if err != nil || p != netip.MustParsePrefix("10.0.0.0/8") {
+	p, err := ParseAllowPeer("10.1.2.3/16")
+	if err != nil || p != netip.MustParsePrefix("10.1.0.0/16") {
 		t.Fatalf("the range is masked: %v %v", p, err)
 	}
 	if _, err := New(Config{Fixture: loadFixture(t, peerFixture()), AllowPeer: &netip.Prefix{}}); err == nil {

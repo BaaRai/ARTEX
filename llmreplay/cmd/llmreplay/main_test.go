@@ -253,6 +253,25 @@ func TestNonGraphToolNeedsLabMappings(t *testing.T) {
 	}
 }
 
+// The standalone binary never serves a Bash call, with lab mappings or without.
+const bashStep = `{"respond":{"tool_calls":[{"name":"Bash","input":{"command":"true"}}],"stop":"tool_use"},"usage":{"input":1,"output":1}}`
+
+func TestStandaloneBinaryRefusesBash(t *testing.T) {
+	fx := writeFile(t, "bash.json", fixtureWithStep(bashStep, `"Bash"`))
+	for name, args := range map[string][]string{
+		"without lab mappings": {"--fixture", fx},
+		"with a lab mapping":   {"--fixture", fx, "--lab", "LAB_A=http://127.0.0.1:9001"},
+	} {
+		o := runOnce(t, nil, args...)
+		if o.code == 0 || strings.Contains(o.stdout, "listening") {
+			t.Errorf("%s: a fixture that calls Bash was served: code %d, stdout %q", name, o.code, o.stdout)
+		}
+		if !strings.Contains(o.stderr, "Bash") {
+			t.Errorf("%s: the refusal does not name the tool: %s", name, o.stderr)
+		}
+	}
+}
+
 func TestLabMappingsAreLoopbackOnly(t *testing.T) {
 	fx := writeFile(t, "ph.json", fixtureWithStep(webFetchStep, `"WebFetch"`))
 	for _, lab := range []string{
@@ -280,12 +299,12 @@ func TestLabMappingsAreLoopbackOnly(t *testing.T) {
 
 func TestAllowPeerIsValidatedAndReplacesTheLoopbackRule(t *testing.T) {
 	fx := writeFile(t, "f.json", graphFixture)
-	for _, cidr := range []string{"0.0.0.0/0", "::/0", "not-a-cidr", "10.0.0.0", ""} {
+	for _, cidr := range []string{"0.0.0.0/0", "::/0", "not-a-cidr", "10.0.0.0", "", "10.0.0.0/8", "10.0.0.0/15", "2001:db8::/47", "::/1"} {
 		if o := runOnce(t, nil, "--fixture", fx, "--allow-peer", cidr); o.code == 0 || strings.Contains(o.stdout, "listening") {
 			t.Errorf("--allow-peer %q accepted", cidr)
 		}
 	}
-	s := startServe(t, nil, "--fixture", fx, "--allow-peer", "10.0.0.0/8")
+	s := startServe(t, nil, "--fixture", fx, "--allow-peer", "10.0.0.0/16")
 	if code, _ := s.post("/v1/chat/completions", chatBody, workerHdr); code != http.StatusForbidden {
 		t.Errorf("a loopback peer outside the admitted range got %d, want 403", code)
 	}

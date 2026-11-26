@@ -223,8 +223,8 @@ loop:
 	if err := errors.Join(closeErr, reportErr); err != nil {
 		return err
 	}
-	if c := srv.Counts(); c.Unmatched+c.Exhausted+c.Refused+c.Rejected+c.RenderErrors > 0 {
-		return fmt.Errorf("the run was not clean: unmatched=%d exhausted=%d refused=%d rejected=%d render_errors=%d", c.Unmatched, c.Exhausted, c.Refused, c.Rejected, c.RenderErrors)
+	if c := srv.Counts(); c.Unmatched+c.Exhausted+c.Refused+c.Rejected+c.RenderErrors+c.Overloaded+c.ExchangesDropped > 0 {
+		return fmt.Errorf("the run was not clean: unmatched=%d exhausted=%d refused=%d rejected=%d render_errors=%d overloaded=%d exchanges_dropped=%d", c.Unmatched, c.Exhausted, c.Refused, c.Rejected, c.RenderErrors, c.Overloaded, c.ExchangesDropped)
 	}
 	return nil
 }
@@ -252,15 +252,16 @@ func (l *requestLog) flush() {
 	}
 	if c := l.srv.Counts(); c != l.counts {
 		l.counts = c
-		fmt.Fprintf(l.w, "counts requests=%d matched=%d unmatched=%d exhausted=%d refused=%d rejected=%d render_errors=%d write_errors=%d\n",
-			c.Requests, c.Matched, c.Unmatched, c.Exhausted, c.Refused, c.Rejected, c.RenderErrors, c.WriteErrors)
+		fmt.Fprintf(l.w, "counts requests=%d matched=%d unmatched=%d exhausted=%d refused=%d rejected=%d render_errors=%d write_errors=%d overloaded=%d exchanges_dropped=%d\n",
+			c.Requests, c.Matched, c.Unmatched, c.Exhausted, c.Refused, c.Rejected, c.RenderErrors, c.WriteErrors, c.Overloaded, c.ExchangesDropped)
 	}
 }
 
 // checkStandalone applies the rules of the standalone binary: it cannot fill a
 // placeholder other than the lab ones, needs a mapping for each lab
-// placeholder the fixture uses, and runs a fixture that calls a tool other
-// than a graph tool only when lab mappings are given.
+// placeholder the fixture uses, refuses a fixture that calls Bash, and runs a
+// fixture that calls a tool other than a graph tool only when lab mappings are
+// given.
 func checkStandalone(fx *llmreplay.Fixture, labs labFlags) error {
 	data, err := json.Marshal(fx)
 	if err != nil {
@@ -300,6 +301,20 @@ func checkStandalone(fx *llmreplay.Fixture, labs labFlags) error {
 		}
 		if _, ok := labs[n]; !ok {
 			return fmt.Errorf("the fixture uses {{%s}}: give --lab %s=http://127.0.0.1:<port>", n, n)
+		}
+	}
+	// Bash runs a shell command; the binary has no isolation of the tool process, so it never
+	// serves a fixture that calls it.
+	for _, l := range fx.Lanes {
+		for _, st := range l.Steps {
+			if st.Respond == nil {
+				continue
+			}
+			for _, tc := range st.Respond.ToolCalls {
+				if tc.Name == "Bash" {
+					return fmt.Errorf("lane %s calls the tool Bash, which this binary never serves", l.Name)
+				}
+			}
 		}
 	}
 	if len(labs) == 0 {

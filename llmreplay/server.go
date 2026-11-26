@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -31,6 +32,16 @@ const (
 	MaxRequestBytes = 64 << 20
 
 	maxHostBytes = 255
+
+	// InFlightLimit is the number of requests the server works on at once; a request
+	// beyond it is answered 503 and counted in Counts.Overloaded.
+	InFlightLimit = 8
+	// MaxExchanges bounds the exchanges the server keeps; later ones are counted in
+	// Counts.ExchangesDropped.
+	MaxExchanges = 20000
+
+	defaultReadTimeout = 2 * time.Minute
+	defaultIdleTimeout = time.Minute
 )
 
 // TB is the part of testing.TB the helpers need. It keeps package testing out
@@ -64,14 +75,16 @@ type Config struct {
 // Counts are the server's tallies. A test is clean when every counter except
 // Requests, Matched and WriteErrors is zero.
 type Counts struct {
-	Requests     int // every request that reached the handler
-	Matched      int // a lane was found and a step (or the end-turn answer) was served
-	Unmatched    int // no lane matched
-	Exhausted    int // a lane matched, its steps ran out and on_exhausted is fail
-	Refused      int // peer, Host or Origin check failed
-	Rejected     int // wrong method, path or body
-	RenderErrors int // a step could not be rendered
-	WriteErrors  int // the client went away while an answer was written
+	Requests         int // every request that reached the handler
+	Matched          int // a lane was found and a step (or the end-turn answer) was served
+	Unmatched        int // no lane matched
+	Exhausted        int // a lane matched, its steps ran out and on_exhausted is fail
+	Refused          int // peer, Host or Origin check failed
+	Rejected         int // wrong method, path or body
+	RenderErrors     int // a step could not be rendered
+	WriteErrors      int // the client went away while an answer was written
+	Overloaded       int // refused with 503: InFlightLimit requests were already being worked on
+	ExchangesDropped int // exchanges not kept because MaxExchanges were already held
 }
 
 // CacheMarker is a cache_control marker on a request block (Anthropic).
@@ -131,8 +144,14 @@ type Server struct {
 	closeOnce  sync.Once
 	serveGroup sync.WaitGroup
 
+	maxExchanges int
+	readTimeout  time.Duration
+	idleTimeout  time.Duration
+
 	mu        sync.Mutex
 	exchanges []Exchange
+	inFlight  int
+	peak      int
 	counts    Counts
 	errs      []string
 	srv       *http.Server
@@ -146,6 +165,9 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("llmreplay: no fixture")
 	}
 	f := cfg.Fixture
+	if v, ok := cfg.Placeholders["WORKDIR"]; ok && !workdirValueRe.MatchString(v) {
+		return nil, errors.New("llmreplay: the WORKDIR value may hold only letters, digits and . _ , : = + / -")
+	}
 	s := &Server{
 		fx:        f,
 		ph:        cfg.Placeholders,
@@ -156,6 +178,10 @@ func New(cfg Config) (*Server, error) {
 		usageMode: f.Usage.Mode,
 		hosts:     map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true},
 		done:      make(chan struct{}),
+
+		maxExchanges: MaxExchanges,
+		readTimeout:  defaultReadTimeout,
+		idleTimeout:  defaultIdleTimeout,
 	}
 	if s.model == "" {
 		s.model = DefaultReportedModel
@@ -193,6 +219,10 @@ func New(cfg Config) (*Server, error) {
 	s.pick = s.matchLane
 	return s, nil
 }
+
+// workdirValueRe is what a WORKDIR value may hold: the characters a fixture path may hold, so
+// an expanded path stays one plain token in a command and in a path field.
+var workdirValueRe = regexp.MustCompile(`^[A-Za-z0-9._,:=+/-]+$`)
 
 func bracketIfIPv6(h string) string {
 	if strings.Contains(h, ":") && !strings.HasPrefix(h, "[") {
@@ -407,6 +437,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "llmreplay: request refused", http.StatusForbidden)
 		return
 	}
+	if !s.enter() {
+		s.tally(func(n *Counts) { n.Overloaded++ })
+		http.Error(w, "llmreplay: too many requests in flight", http.StatusServiceUnavailable)
+		return
+	}
+	defer s.leave()
 	dialect := routeDialect(r.URL.Path)
 	ops := dialectTable[dialect]
 	if dialect == "" || ops == nil || !s.dialects[dialect] {
@@ -527,8 +563,12 @@ func (c *call) record(lane string, step, status int, fault string, usage *StepUs
 		ex.Usage = &u
 	}
 	c.s.mu.Lock()
-	ex.Seq = len(c.s.exchanges)
-	c.s.exchanges = append(c.s.exchanges, ex)
+	ex.Seq = len(c.s.exchanges) + c.s.counts.ExchangesDropped
+	if len(c.s.exchanges) < c.s.maxExchanges {
+		c.s.exchanges = append(c.s.exchanges, ex)
+	} else {
+		c.s.counts.ExchangesDropped++
+	}
 	c.s.mu.Unlock()
 }
 
@@ -543,6 +583,33 @@ func (c *call) answer(a *answer, cut int) (cutHit bool) {
 
 // abort drops the connection without a clean end of the response.
 func abort() { panic(http.ErrAbortHandler) }
+
+// enter takes one of the InFlightLimit places; false means none was free.
+func (s *Server) enter() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inFlight >= InFlightLimit {
+		return false
+	}
+	s.inFlight++
+	if s.inFlight > s.peak {
+		s.peak = s.inFlight
+	}
+	return true
+}
+
+func (s *Server) leave() {
+	s.mu.Lock()
+	s.inFlight--
+	s.mu.Unlock()
+}
+
+// PeakInFlight is the most requests the server has worked on at the same time.
+func (s *Server) PeakInFlight() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.peak
+}
 
 func (s *Server) tally(f func(*Counts)) {
 	s.mu.Lock()
@@ -670,7 +737,18 @@ func checkAllowPeer(p netip.Prefix) (netip.Prefix, error) {
 	if p.Bits() == 0 {
 		return netip.Prefix{}, errors.New("llmreplay: allow-peer must not admit every address")
 	}
+	if min := minPeerBits(p.Addr()); p.Bits() < min {
+		return netip.Prefix{}, fmt.Errorf("llmreplay: allow-peer must be a /%d range or narrower", min)
+	}
 	return p.Masked(), nil
+}
+
+// minPeerBits is the shortest prefix --allow-peer takes: a /16 of IPv4 and a /48 of IPv6.
+func minPeerBits(a netip.Addr) int {
+	if a.Is4() {
+		return 16
+	}
+	return 48
 }
 
 // ParseAllowPeer parses the CIDR of --allow-peer.
@@ -724,7 +802,8 @@ func (s *Server) Listen(addr string) (netip.AddrPort, error) {
 	}
 	bound := ln.Addr().(*net.TCPAddr).AddrPort()
 	s.addHost(strings.ToLower(bound.Addr().Unmap().String()))
-	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
+	// No write timeout: a stall fault holds an answer on purpose.
+	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: s.readTimeout, IdleTimeout: s.idleTimeout}
 	s.mu.Lock()
 	s.srv = srv
 	s.mu.Unlock()
@@ -804,6 +883,12 @@ func (s *Server) CheckClean(t TB) {
 	}
 	if c.RenderErrors > 0 {
 		t.Errorf("llmreplay: %d step(s) could not be rendered: %s", c.RenderErrors, strings.Join(errs, "; "))
+	}
+	if c.Overloaded > 0 {
+		t.Errorf("llmreplay: %d request(s) refused at the in-flight limit of %d", c.Overloaded, InFlightLimit)
+	}
+	if c.ExchangesDropped > 0 {
+		t.Errorf("llmreplay: %d exchange(s) not kept: the limit is %d", c.ExchangesDropped, MaxExchanges)
 	}
 }
 
