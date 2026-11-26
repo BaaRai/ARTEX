@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -769,5 +770,18 @@ func TestCompareSQLRunsReadOnly(t *testing.T) {
 	}
 	if ro != "off" {
 		t.Errorf("the session stays read only after the rollback: %s", ro)
+	}
+}
+
+// TestManifestKeepsPlantedSecretsOut runs the test script of scripts/replay/manifest.sh: stand-in docker and
+// psql, a container environment with a dummy key, DSN, proxy URL and base URL, and an exact comparison of the
+// output with the allow-listed field list. The script needs no daemon and no database.
+func TestManifestKeepsPlantedSecretsOut(t *testing.T) {
+	out, err := exec.Command("bash", "../scripts/replay/manifest_test.sh").CombinedOutput()
+	if err != nil {
+		t.Fatalf("manifest_test.sh: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "manifest-test: OK") {
+		t.Fatalf("manifest_test.sh did not report OK:\n%s", out)
 	}
 }
