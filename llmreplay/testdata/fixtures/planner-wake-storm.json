@@ -1,0 +1,58 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "planner-wake-storm",
+  "description": "A planner that ends each of three rounds with a short text answer and no tool call, to count planning rounds on the wire. A fourth request has no step and fails.",
+  "provenance": {
+    "kind": "synthetic"
+  },
+  "dialect": "openai-chat",
+  "usage": {
+    "mode": "scripted"
+  },
+  "tools_allowed": [],
+  "lanes": [
+    {
+      "name": "planner",
+      "match": {
+        "session_role": "planner"
+      },
+      "per_session": false,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "text": "No change to plan this round.",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 900,
+            "output": 12
+          }
+        },
+        {
+          "respond": {
+            "text": "No change to plan this round.",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 900,
+            "output": 12
+          }
+        },
+        {
+          "respond": {
+            "text": "No change to plan this round.",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 900,
+            "output": 12
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}
