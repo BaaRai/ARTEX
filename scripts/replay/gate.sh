@@ -23,15 +23,24 @@
 # ARTEX_PG_DSN must name a PostgreSQL test server. The replay tests use their own database,
 # <DB>_replay, and the agent tests theirs, <DB>_agent; both are created when missing.
 #
+# Inside a git checkout the gate exports ARTEX_REPLAY_COMMIT=<HEAD>, the commit the rows of a
+# report are stamped with, and it exports NORMA_RIPGREP_NO_INSTALL=1 so that no scripted Grep can
+# install ripgrep from the network.
+#
 # The summary prints counts and test names only. The output of a failed run is echoed only
 # when it holds no canary marker.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-# Top-level tests that must have passed: 163, from a run with -json of ./llmreplay/...
+# The tool isolation of the product is off under go test, so a scripted Grep would let the SDK
+# run an npm install of ripgrep from the network. The tests set this themselves; the gate sets
+# it for every process it starts as well.
+export NORMA_RIPGREP_NO_INSTALL=1
+
+# Top-level tests that must have passed: 181, from a run with -json of ./llmreplay/...
 # and ./replaytest plus the TestScenario tests of ./agent. Raise the count with the tests,
 # never lower it to make the gate pass.
-MIN_REPLAY_TESTS=163
+MIN_REPLAY_TESTS=181
 MAX_SECONDS=180
 AGENT_PATTERN='^TestScenario'
 
@@ -48,6 +57,13 @@ REQUIRED_TESTS=(
   TestVariantTable
   TestPositiveAssertionsFailWhenAFlagDoesNothing
   TestScenarioCompactionMemoCountsWireRequests
+  TestNormaliserSameScenarioInDifferentDirectoriesGivesEqualDigests
+  TestNormaliserIgnoresTheValuesItIsMeantToIgnore
+  TestNormaliserStillSeesARealChange
+  TestArrivalOrderSelectionFailsTheReorderCheck
+  TestEveryRuleHasASample
+  TestRipgrepInstallIsOffBeforeAnyHarnessRun
+  TestTwoRequestsInFlightTogetherAreReportedNotPaired
 )
 
 # Output of a failed test that holds one of these is not echoed: a test that leaked a canary
@@ -110,6 +126,13 @@ evaluate() {
   return "$problem"
 }
 
+# checkout_commit prints the commit of the git checkout the working directory is in, and nothing
+# outside one. The gate exports it as ARTEX_REPLAY_COMMIT, the stamp the rows of a report carry;
+# outside a checkout the variable stays as it was, a row reads "unknown" and a report is refused.
+checkout_commit() {
+  git rev-parse HEAD 2>/dev/null || true
+}
+
 # --- self-test
 
 # ev ACTION PACKAGE TEST prints one test2json event.
@@ -146,6 +169,7 @@ self_test() {
   { cat "$dir/good"; ev fail p TestC; } >"$dir/fail"
   { ev pass p TestB; ev pass p TestC; } >"$dir/norequired"
   { printf '{"Action":"skip","Package":"q"}\n'; cat "$dir/good"; } >"$dir/nofiles"
+  { ev pass p TestAB; ev pass p TestB; } >"$dir/prefix"
   : >"$dir/empty"
 
   expect_verdict "a clean run" 0 "" "$dir/good" 0 2 || bad=1
@@ -155,6 +179,7 @@ self_test() {
   expect_verdict "fewer tests than the minimum" 1 "at least 2 expected" "$dir/few" 0 2 || bad=1
   expect_verdict "a failed test" 1 "failed" "$dir/fail" 0 2 || bad=1
   expect_verdict "a required test that did not run" 1 "required test TestA" "$dir/norequired" 0 2 || bad=1
+  expect_verdict "a required test of which only a longer name passed" 1 "required test TestA" "$dir/prefix" 0 2 || bad=1
   expect_verdict "go test exiting non-zero" 1 "go test exited 1" "$dir/good" 1 2 || bad=1
   expect_verdict "nothing ran" 1 "at least 2 expected" "$dir/empty" 0 2 || bad=1
   ELAPSED=$((MAX_SECONDS + 1))
@@ -174,6 +199,27 @@ self_test() {
   status=0
   (cd "$mod" && GOWORK=off GOFLAGS='' go test -json -count=1 ./... >"$dir/real-skip") || status=$?
   expect_verdict "a real run with a deliberately skipped test" 1 "skipped" "$dir/real-skip" "$status" 2 || bad=1
+
+  # The commit stamp: the HEAD of a git checkout, and nothing outside one.
+  local repo="$dir/repo" want got
+  mkdir -p "$repo" "$dir/nogit"
+  if git -C "$repo" init -q 2>/dev/null &&
+    git -C "$repo" -c user.name=gate -c user.email=gate.invalid commit -q --allow-empty -m self-test 2>/dev/null; then
+    want="$(git -C "$repo" rev-parse HEAD)"
+    got="$(cd "$repo" && checkout_commit)"
+    if [ "$got" != "$want" ]; then
+      echo "replay-gate: SELF-TEST FAIL: the commit stamp is not the HEAD of the checkout" >&2
+      bad=1
+    fi
+  else
+    echo "replay-gate: SELF-TEST FAIL: could not make a throwaway git checkout" >&2
+    bad=1
+  fi
+  got="$(cd "$dir/nogit" && GIT_CEILING_DIRECTORIES="$dir" checkout_commit)"
+  if [ -n "$got" ]; then
+    echo "replay-gate: SELF-TEST FAIL: a commit stamp was set outside a git checkout" >&2
+    bad=1
+  fi
 
   rm -rf "$dir"
   REQUIRED_TESTS=("${saved_required[@]}")
@@ -195,6 +241,11 @@ self_test || exit 1
 if [ -z "${ARTEX_PG_DSN:-}" ]; then
   echo "replay-gate: ARTEX_PG_DSN is not set; the replay tests would skip and the gate would fail" >&2
   exit 2
+fi
+
+commit="$(checkout_commit)"
+if [ -n "$commit" ]; then
+  export ARTEX_REPLAY_COMMIT="$commit"
 fi
 
 out="$(mktemp "${TMPDIR:-/tmp}/replay-gate.XXXXXX")"
