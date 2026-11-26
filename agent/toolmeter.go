@@ -2,11 +2,15 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/mkilijanek/artex/budget"
 )
 
 // Process-wide tool-call hook. guardedTool.Call reports every tool call of a task run
@@ -26,7 +30,8 @@ var (
 	toolCallHookMu sync.RWMutex
 	toolCallHookFn ToolCallHook
 
-	toolCallHookPanicLog atomic.Int64 // unix nanos of the last logged panic
+	toolCallHookPanicLog   atomic.Int64 // unix nanos of the last logged panic
+	toolCallHookSuppressed atomic.Int64 // panics left out of the log since the last logged one
 )
 
 // toolCallHookPanicLogEvery limits the panic log line so a hook that panics on every
@@ -49,7 +54,8 @@ var toolCallsExcluded = []string{"web_search"}
 func ToolCallsExcluded() []string { return slices.Clone(toolCallsExcluded) }
 
 // meterToolCall copies the hook under the lock and calls it outside it. A panic in the
-// hook is recovered and logged (rate-limited); it never changes the tool result.
+// hook is recovered and logged (rate-limited) with its type, the count of panics left out since
+// the last line and the stack, never with the panic value; it never changes the tool result.
 func meterToolCall(ctx context.Context, name string) {
 	toolCallHookMu.RLock()
 	f := toolCallHookFn
@@ -66,7 +72,13 @@ func meterToolCall(ctx context.Context, name string) {
 			now := time.Now().UnixNano()
 			last := toolCallHookPanicLog.Load()
 			if now-last >= int64(toolCallHookPanicLogEvery) && toolCallHookPanicLog.CompareAndSwap(last, now) {
-				log.Printf("[budget] hook panic: %v", r)
+				note := ""
+				if n := toolCallHookSuppressed.Swap(0); n > 0 {
+					note = fmt.Sprintf(", %d similar panics suppressed", n)
+				}
+				log.Printf("[budget] hook panic (%s)%s\n%s", budget.PanicSummary(r), note, debug.Stack())
+			} else {
+				toolCallHookSuppressed.Add(1)
 			}
 		}
 	}()

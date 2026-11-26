@@ -19,7 +19,8 @@ func TestUsageHookPanicIsContained(t *testing.T) {
 	defer log.SetOutput(orig)
 	usageHookPanicLog.Store(0)
 	var calls atomic.Int32
-	SetUsageHook(func(db.LLMUsage) { calls.Add(1); panic("boom") })
+	usageHookSuppressed.Store(0)
+	SetUsageHook(func(db.LLMUsage) { calls.Add(1); panic("SECRET boom") })
 	defer SetUsageHook(nil)
 
 	r := &Recorder{model: "m", prof: "p"}
@@ -31,6 +32,20 @@ func TestUsageHookPanicIsContained(t *testing.T) {
 	}
 	if n := strings.Count(buf.String(), "[budget] hook panic"); n != 1 {
 		t.Fatalf("panic log lines = %d, want 1 (rate limited)\n%s", n, buf.String())
+	}
+	out := buf.String()
+	if strings.Contains(out, "SECRET") {
+		t.Fatalf("the panic value must not be logged:\n%s", out)
+	}
+	if !strings.Contains(out, "hook panic (string)") || !strings.Contains(out, "goroutine ") || !strings.Contains(out, "TestUsageHookPanicIsContained") {
+		t.Fatalf("want the panic type and a stack trace:\n%s", out)
+	}
+	// The next line, after the window, says how many were left out.
+	buf.Reset()
+	usageHookPanicLog.Store(0)
+	r.recordUsage(context.Background(), llm.CompletionRequest{}, "", "7", 0, "worker", llm.Usage{InputTokens: 5}, 1, "ok", "completed")
+	if !strings.Contains(buf.String(), "2 similar panics suppressed") {
+		t.Fatalf("want the suppressed count in the next line:\n%s", buf.String())
 	}
 }
 

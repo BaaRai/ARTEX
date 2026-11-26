@@ -64,7 +64,8 @@ func TestToolMeterPanicIsContained(t *testing.T) {
 	log.SetOutput(&buf)
 	defer log.SetOutput(orig)
 	toolCallHookPanicLog.Store(0)
-	SetToolCallHook(func(RunInfo, string) { panic("boom") })
+	toolCallHookSuppressed.Store(0)
+	SetToolCallHook(func(RunInfo, string) { panic("SECRET boom") })
 	defer SetToolCallHook(nil)
 
 	ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 3})
@@ -77,6 +78,21 @@ func TestToolMeterPanicIsContained(t *testing.T) {
 	}
 	if n := strings.Count(buf.String(), "[budget] hook panic"); n != 1 {
 		t.Fatalf("panic log lines = %d, want 1 (rate limited)\n%s", n, buf.String())
+	}
+	out := buf.String()
+	if strings.Contains(out, "SECRET") {
+		t.Fatalf("the panic value must not be logged:\n%s", out)
+	}
+	if !strings.Contains(out, "hook panic (string)") || !strings.Contains(out, "goroutine ") || !strings.Contains(out, "TestToolMeterPanicIsContained") {
+		t.Fatalf("want the panic type and a stack trace:\n%s", out)
+	}
+	buf.Reset()
+	toolCallHookPanicLog.Store(0)
+	if _, err := g.Call(ctx, json.RawMessage(`{}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "2 similar panics suppressed") {
+		t.Fatalf("want the suppressed count in the next line:\n%s", buf.String())
 	}
 }
 
