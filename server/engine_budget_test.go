@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -666,6 +667,229 @@ func TestBudgetPendingBufferIsBounded(t *testing.T) {
 	}
 }
 
+// ---- the API does not amplify its reads --------------------------------------------------------
+
+func TestBudgetConcurrentSnapshotsShareOneSeed(t *testing.T) {
+	e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks("1")...)
+	var seeds atomic.Int32
+	release := make(chan struct{})
+	e.budget.loadSeed = func(ctx context.Context, _ string, _ func() []db.UsageKey) (db.BudgetSeed, error) {
+		seeds.Add(1)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return db.BudgetSeed{}, ctx.Err()
+		}
+		return db.BudgetSeed{Rows: []budget.SeedRow{{Profile: "p", Calls: 2, Input: 20, Output: 2, FreshInput: 20}}}, nil
+	}
+	const readers = 24
+	type result struct {
+		snap BudgetSnapshot
+		ok   bool
+		err  error
+	}
+	results := make(chan result, readers)
+	for range readers {
+		go func() {
+			snap, ok, err := e.BudgetSnapshotContext(context.Background(), "1")
+			results <- result{snap, ok, err}
+		}()
+	}
+	time.Sleep(100 * time.Millisecond) // let the readers join the seed
+	close(release)
+	for range readers {
+		r := <-results
+		if r.err != nil || !r.ok || r.snap.Source != budgetSourceSnapshot || r.snap.Ledger.Task.LLMCalls != 2 {
+			t.Fatalf("snapshot: err=%v ok=%v source=%q spend=%+v", r.err, r.ok, r.snap.Source, r.snap.Ledger.Task)
+		}
+	}
+	if n := seeds.Load(); n != 1 {
+		t.Fatalf("%d concurrent reads ran %d seeds, want 1", readers, n)
+	}
+	for range 10 { // within the cache window: still no new seed
+		if _, ok := e.BudgetSnapshot("1"); !ok {
+			t.Fatal("no snapshot")
+		}
+	}
+	if n := seeds.Load(); n != 1 {
+		t.Fatalf("reads within the cache window ran %d seeds, want 1", n)
+	}
+	if n := e.budgetLedgerCount(); n != 0 {
+		t.Fatalf("one-shot reads stored %d ledgers", n)
+	}
+	old := budgetSnapshotTTL
+	budgetSnapshotTTL = 0
+	defer func() { budgetSnapshotTTL = old }()
+	if _, ok := e.BudgetSnapshot("1"); !ok || seeds.Load() != 2 {
+		t.Fatalf("an expired snapshot must be read again: seeds = %d", seeds.Load())
+	}
+}
+
+func TestBudgetCancelledRequestCancelsTheSeed(t *testing.T) {
+	// The seed timeout is 2 s: only the cancellation ends a seed with Canceled instead of a timeout.
+	newEngine := func() (*Engine, chan struct{}, chan error, chan struct{}) {
+		e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks("1")...)
+		started, seedEnded, release := make(chan struct{}), make(chan error, 1), make(chan struct{})
+		var once sync.Once
+		e.budget.loadSeed = func(ctx context.Context, _ string, _ func() []db.UsageKey) (db.BudgetSeed, error) {
+			once.Do(func() { close(started) })
+			select {
+			case <-release:
+				seedEnded <- nil
+				return db.BudgetSeed{}, nil
+			case <-ctx.Done():
+				seedEnded <- ctx.Err()
+				return db.BudgetSeed{}, ctx.Err()
+			}
+		}
+		return e, started, seedEnded, release
+	}
+
+	t.Run("the only request goes away", func(t *testing.T) {
+		e, started, seedEnded, _ := newEngine()
+		readLog := captureBudgetLog(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		errc := make(chan error, 1)
+		go func() {
+			_, _, err := e.BudgetSnapshotContext(ctx, "1")
+			errc <- err
+		}()
+		<-started
+		cancel()
+		if err := <-errc; !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		select {
+		case err := <-seedEnded:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("the seed ended with %v, want it cancelled", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the seed kept running after its only request went away")
+		}
+		if e.budget.snapshots.get("1") != nil {
+			t.Fatal("a cancelled read was cached")
+		}
+		if out := readLog(); strings.Contains(out, "rehydration failed") {
+			t.Fatalf("a cancelled read is not a database failure:\n%s", out)
+		}
+	})
+
+	t.Run("one of two requests goes away", func(t *testing.T) {
+		e, started, seedEnded, release := newEngine()
+		ctxA, cancelA := context.WithCancel(context.Background())
+		errA, errB := make(chan error, 1), make(chan error, 1)
+		var snapB BudgetSnapshot
+		go func() {
+			_, _, err := e.BudgetSnapshotContext(ctxA, "1")
+			errA <- err
+		}()
+		<-started
+		go func() {
+			var err error
+			snapB, _, err = e.BudgetSnapshotContext(context.Background(), "1")
+			errB <- err
+		}()
+		for { // both are waiting for the one seed
+			e.budget.snapFlight.mu.Lock()
+			c := e.budget.snapFlight.calls["1"]
+			n := 0
+			if c != nil {
+				n = c.waiters
+			}
+			e.budget.snapFlight.mu.Unlock()
+			if n == 2 {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		cancelA()
+		if err := <-errA; !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		select {
+		case err := <-seedEnded:
+			t.Fatalf("the seed ended (%v) while a request still waited for it", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		close(release)
+		if err := <-errB; err != nil || snapB.Source != budgetSourceSnapshot {
+			t.Fatalf("the remaining request: err=%v source=%q", err, snapB.Source)
+		}
+	})
+}
+
+func TestBudgetPriceReadsAreThrottled(t *testing.T) {
+	old := budgetPriceTTL
+	defer func() { budgetPriceTTL = old }()
+	e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks("1", "2")...)
+	e.budget.loadSeed = func(context.Context, string, func() []db.UsageKey) (db.BudgetSeed, error) {
+		return db.BudgetSeed{}, nil
+	}
+	var reads atomic.Int32
+	var fail atomic.Bool
+	e.budget.loadPrices = func(context.Context) (map[string]budget.Prices, error) {
+		reads.Add(1)
+		if fail.Load() {
+			return nil, &pgconn.PgError{Code: "57014"}
+		}
+		return map[string]budget.Prices{"p": {Input: 2, Output: 4}}, nil
+	}
+	readLog := captureBudgetLog(t)
+	e.budgetOnUsage(usageRow("1", 0, 1_000_000, 0))
+	e.budgetOnUsage(usageRow("2", 0, 1_000_000, 0))
+	e.budgetSettle()
+	for range 50 {
+		for _, id := range []string{"1", "2"} {
+			if snap, ok := e.BudgetSnapshot(id); !ok || snap.Ledger.CostUnknown || snap.Ledger.CostEUR != 2 || snap.PricesStale {
+				t.Fatalf("task %s: ok=%v cost=%v unknown=%v stale=%v", id, ok, snap.Ledger.CostEUR, snap.Ledger.CostUnknown, snap.PricesStale)
+			}
+		}
+	}
+	if n := reads.Load(); n != 1 {
+		t.Fatalf("100 reads of two ledgers read the prices %d times, want 1", n)
+	}
+
+	budgetPriceTTL = 0 // every read goes to the database, and a failure keeps the last prices
+	fail.Store(true)
+	for range 5 {
+		snap, ok := e.BudgetSnapshot("1")
+		if !ok || !snap.PricesStale || snap.Ledger.CostUnknown || snap.Ledger.CostEUR != 2 {
+			t.Fatalf("failed price read: ok=%v stale=%v cost=%v unknown=%v", ok, snap.PricesStale, snap.Ledger.CostEUR, snap.Ledger.CostUnknown)
+		}
+	}
+	if n := countLines(readLog(), "profile prices unavailable: SQLSTATE 57014"); n != 1 {
+		t.Fatalf("5 failed reads logged %d lines, want 1", n)
+	}
+	fail.Store(false)
+	if snap, _ := e.BudgetSnapshot("1"); snap.PricesStale {
+		t.Fatal("prices still flagged stale after a good read")
+	}
+}
+
+func TestBudgetRepeatedSnapshotFailuresLogOnce(t *testing.T) {
+	old := budgetSnapshotTTL
+	budgetSnapshotTTL = 0 // no cache: every read runs the seed
+	defer func() { budgetSnapshotTTL = old }()
+	e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks("1")...)
+	var seeds atomic.Int32
+	e.budget.loadSeed = func(context.Context, string, func() []db.UsageKey) (db.BudgetSeed, error) {
+		seeds.Add(1)
+		return db.BudgetSeed{}, &pgconn.PgError{Code: "57014", Message: "SECRET-QUERY-TEXT"}
+	}
+	readLog := captureBudgetLog(t)
+	for range 10 {
+		snap, ok := e.BudgetSnapshot("1")
+		if !ok || !snap.RehydrateError || snap.Source != budgetSourceSnapshot {
+			t.Fatalf("snapshot: ok=%v rehydrate_error=%v source=%q", ok, snap.RehydrateError, snap.Source)
+		}
+	}
+	out := readLog()
+	if seeds.Load() != 10 || countLines(out, "rehydration failed: SQLSTATE 57014") != 1 || strings.Contains(out, "SECRET") {
+		t.Fatalf("seeds = %d, want 10 and one log line without the error text:\n%s", seeds.Load(), out)
+	}
+}
+
 // ---- AC8: a failed seed ----------------------------------------------------------------------
 
 func TestBudgetSeedFailureIsLiveOnly(t *testing.T) {
@@ -1232,6 +1456,9 @@ func TestBudgetReviveKeepsLedger(t *testing.T) {
 }
 
 func TestBudgetCostFollowsPriceChange(t *testing.T) {
+	old := budgetPriceTTL
+	budgetPriceTTL = 0 // the prices are read on every snapshot; throttling is tested on its own
+	defer func() { budgetPriceTTL = old }()
 	f := newBudgetPGFixture(t)
 	task := f.newTask()
 	prof := f.profile("price-change", db.LLMProfile{PriceInputPerM: 2, PriceOutputPerM: 4, PriceCacheReadPerM: 0.2, PriceCacheWritePerM: 2.5})

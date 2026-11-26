@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -230,5 +231,47 @@ func TestBudgetAnswerCarriesRowsRejected(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"rows_rejected":3`) {
 		t.Fatalf("answer has no rows_rejected: %s", raw)
+	}
+}
+
+func TestBudgetAPICancelledRequestStopsTheSeed(t *testing.T) {
+	f := newBudgetPGFixture(t)
+	task := f.newTask()
+	s, token := budgetAPIServer(t, f)
+	s.engine.budgetEvict(task.ID) // no ledger: the answer is a one-shot snapshot
+	t.Cleanup(func() { s.engine.budget.loadSeed = nil })
+	started, seedEnded := make(chan struct{}), make(chan error, 1)
+	s.engine.budget.loadSeed = func(ctx context.Context, _ string, _ func() []db.UsageKey) (db.BudgetSeed, error) {
+		close(started)
+		<-ctx.Done()
+		seedEnded <- ctx.Err()
+		return db.BudgetSeed{}, ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/api/tasks/"+task.ID+"/budget", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Handler().ServeHTTP(rec, req)
+	}()
+	<-started
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler kept waiting after its request was cancelled")
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503: %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case err := <-seedEnded: // the seed timeout is 2 s: only the cancellation gives Canceled
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the seed ended with %v, want it cancelled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the seed kept running after its request was cancelled")
 	}
 }

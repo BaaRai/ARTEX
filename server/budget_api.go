@@ -93,7 +93,12 @@ func (s *Server) taskBudget(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
-	snap, ok := s.engine.BudgetSnapshot(t.ID)
+	snap, ok, err := s.engine.BudgetSnapshotContext(r.Context(), t.ID)
+	if err != nil {
+		// The client went away or its deadline passed; the reads it started stop with it.
+		writeErr(w, http.StatusServiceUnavailable, "budget read did not complete")
+		return
+	}
 	if !ok {
 		writeErr(w, 404, "task not found")
 		return

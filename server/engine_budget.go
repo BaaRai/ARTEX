@@ -257,6 +257,11 @@ type budgetState struct {
 
 	limiter budgetLimiter // rate-limited failure lines, keyed by error class
 
+	snapshots   budgetSnapshotCache        // one-shot snapshots of tasks without a ledger
+	snapFlight  budgetFlight[*budgetEntry] // one seed at a time per such task
+	prices      budgetPriceCache           // profile prices, read at most once per budgetPriceTTL
+	priceFlight budgetFlight[struct{}]     // one price read at a time
+
 	wired         atomic.Bool  // wireBudget ran
 	runBeforeWire atomic.Int64 // runs started before the hooks were installed
 
@@ -435,6 +440,7 @@ func (e *Engine) budgetEvict(taskID string) {
 	e.budget.mu.Lock()
 	delete(e.budget.ledgers, taskID)
 	e.budget.mu.Unlock()
+	e.budget.snapshots.drop(taskID)
 }
 
 // budgetStartSeed seeds the ledger of a new entry and folds in the calls hooked meanwhile, then
@@ -558,6 +564,11 @@ func (e *Engine) budgetSeed(ctx context.Context, ent *budgetEntry, verbose bool,
 	if errors.Is(err, errBudgetNoDatabase) {
 		return nil // nothing to read from: live only, and not an error
 	}
+	if errors.Is(err, context.Canceled) {
+		// Not a database failure: every request waiting for this one-shot seed went away.
+		ent.rehydrateError = true
+		return nil
+	}
 	if err != nil {
 		// The failure is final for this ledger: it stays live_only with rehydrate_error for its life
 		// (until it is evicted or the process restarts), even if the database is back a second
@@ -568,12 +579,12 @@ func (e *Engine) budgetSeed(ctx context.Context, ent *budgetEntry, verbose bool,
 		b.limiter.printf("rehydrate:"+class, "[budget] task %s rehydration failed: %s", ent.taskID, class)
 		return nil
 	}
-	prices, perr := e.budgetLoadPrices(ctx)
+	prices, stale, perr := e.budgetPrices(ctx)
 	if perr != nil {
-		ent.pricesStale.Store(true)
-		class := budgetErrClass(perr)
-		b.limiter.printf("prices:"+class, "[budget] task %s prices unavailable: %s", ent.taskID, class)
-	} else {
+		stale = true // the request or the seed ended while the prices were read
+	}
+	ent.pricesStale.Store(stale)
+	if prices != nil {
 		ent.ledger.SetPrices(prices)
 	}
 	if err := ent.ledger.Seed(seed.Rows, seed.ToolCalls); err != nil {
@@ -745,19 +756,27 @@ type BudgetSnapshot struct {
 	Ledger            budget.Snapshot
 }
 
-// BudgetSnapshot returns the ledger of a task. ok is false for a task that does not exist or is
-// being deleted, and nothing is allocated for it. A task without a ledger of its own (never metered
-// in this process, or evicted) gets a one-shot snapshot computed from the seed queries with
-// Source "snapshot"; it is not stored, so no request can grow the ledger map. Costs follow the
-// profile prices at the time of the read.
+// BudgetSnapshot returns the ledger of a task with no deadline of its own; see BudgetSnapshotContext.
 func (e *Engine) BudgetSnapshot(taskID string) (BudgetSnapshot, bool) {
+	snap, ok, _ := e.BudgetSnapshotContext(context.Background(), taskID)
+	return snap, ok
+}
+
+// BudgetSnapshotContext returns the ledger of a task. ok is false for a task that does not exist or
+// is being deleted, and nothing is allocated for it. A task without a ledger of its own (never
+// metered in this process, or evicted) gets a one-shot snapshot computed from the seed queries
+// with Source "snapshot"; it is not stored in the ledger map, so no request can grow it. The
+// one-shot is shared: concurrent reads of one task run one seed, and its result is reused for
+// budgetSnapshotTTL. Costs follow the profile prices as of at most budgetPriceTTL ago. The error is
+// that of ctx, which also ends the reads this request is the last one waiting for.
+func (e *Engine) BudgetSnapshotContext(ctx context.Context, taskID string) (BudgetSnapshot, bool, error) {
 	if !e.budgetTaskLive(taskID) {
-		return BudgetSnapshot{}, false
+		return BudgetSnapshot{}, false, nil
 	}
 	cfg := e.budget.config()
 	out := BudgetSnapshot{Mode: cfg.modeName(), Since: budgetProcessStart}
 	if cfg.Off {
-		return out, true
+		return out, true, nil
 	}
 	out.TaskLimits, out.IntentLimits = cfg.Task, cfg.Intent
 	out.ToolCallsExcluded = agent.ToolCallsExcluded()
@@ -769,36 +788,119 @@ func (e *Engine) BudgetSnapshot(taskID string) (BudgetSnapshot, bool) {
 	ent := e.budget.ledgers[taskID]
 	e.budget.mu.Unlock()
 	if ent != nil {
-		<-ent.ready
+		select {
+		case <-ent.ready:
+		case <-ctx.Done():
+			return BudgetSnapshot{}, false, context.Cause(ctx)
+		}
 		out.Source = ent.source
-		e.budgetRefreshPrices(ent)
+		if err := e.budgetRefreshPrices(ctx, ent); err != nil {
+			return BudgetSnapshot{}, false, err
+		}
 	} else {
 		// One-shot: the seed reads the prices as well, so no refresh. The entry is never stored.
-		ent = e.newBudgetEntry(taskID)
-		e.budgetSeed(context.Background(), ent, false, nil)
+		var err error
+		if ent, err = e.budgetOneShot(ctx, taskID); err != nil {
+			return BudgetSnapshot{}, false, err
+		}
 		out.Source = budgetSourceSnapshot
 	}
 	out.RehydrateError = ent.rehydrateError
 	out.ToolCallsPartial = ent.rehydrateError || ent.seededRows
 	out.PricesStale = ent.pricesStale.Load()
 	out.Ledger = ent.ledger.Snapshot()
-	return out, true
+	return out, true, nil
 }
 
-// budgetRefreshPrices re-reads the profile prices so a price change shows in the next read. A
-// failure keeps the last prices and flags the snapshot.
-func (e *Engine) budgetRefreshPrices(ent *budgetEntry) {
-	ctx, cancel := context.WithTimeout(context.Background(), budgetSeedTimeout)
+// budgetOneShot returns the finished one-shot entry of a task without a ledger: a recent one, else
+// the result of a seed shared with every concurrent caller.
+func (e *Engine) budgetOneShot(ctx context.Context, taskID string) (*budgetEntry, error) {
+	b := &e.budget
+	if ent := b.snapshots.get(taskID); ent != nil {
+		return ent, nil
+	}
+	ent, err := b.snapFlight.do(ctx, taskID, func(c context.Context) *budgetEntry {
+		ent := e.newBudgetEntry(taskID)
+		e.budgetSeed(c, ent, false, nil)
+		close(ent.ready)
+		return ent
+	})
+	if err != nil {
+		return nil, err
+	}
+	b.snapshots.put(taskID, ent)
+	return ent, nil
+}
+
+// budgetPriceCache is the engine's copy of the profile prices. The zero value has none.
+type budgetPriceCache struct {
+	mu     sync.Mutex
+	at     time.Time // of the last read attempt, successful or not
+	prices map[string]budget.Prices
+	stale  bool // the last read failed: prices (if any) are older
+}
+
+func (c *budgetPriceCache) fresh() (map[string]budget.Prices, bool, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() || time.Since(c.at) >= budgetPriceTTL {
+		return nil, false, false
+	}
+	return c.prices, c.stale, true
+}
+
+// budgetPrices returns the profile prices. They are read from the database at most once per
+// budgetPriceTTL for the whole engine, and concurrent callers share one read. A failed read keeps
+// the last prices and reports stale; no database is neither prices nor stale. The error is the
+// caller's context ending.
+func (e *Engine) budgetPrices(ctx context.Context) (prices map[string]budget.Prices, stale bool, err error) {
+	pc := &e.budget.prices
+	if p, st, ok := pc.fresh(); ok {
+		return p, st, nil
+	}
+	if _, err := e.budget.priceFlight.do(ctx, "prices", func(c context.Context) struct{} {
+		e.budgetReadPrices(c)
+		return struct{}{}
+	}); err != nil {
+		return nil, false, err
+	}
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	return pc.prices, pc.stale, nil
+}
+
+func (e *Engine) budgetReadPrices(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, budgetSeedTimeout)
 	defer cancel()
 	prices, err := e.budgetLoadPrices(ctx)
+	pc := &e.budget.prices
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
 	switch {
 	case errors.Is(err, errBudgetNoDatabase):
+		pc.prices, pc.stale = nil, false
+	case err != nil && errors.Is(err, context.Canceled):
+		return // every caller left: not a failure of the database, and nothing to remember
 	case err != nil:
-		ent.pricesStale.Store(true)
+		pc.stale = true
 		class := budgetErrClass(err)
-		e.budget.limiter.printf("prices:"+class, "[budget] task %s prices unavailable: %s", ent.taskID, class)
+		e.budget.limiter.printf("prices:"+class, "[budget] profile prices unavailable: %s", class)
 	default:
-		ent.ledger.SetPrices(prices)
-		ent.pricesStale.Store(false)
+		pc.prices, pc.stale = prices, false
 	}
+	pc.at = time.Now()
+}
+
+// budgetRefreshPrices applies the current profile prices to a live ledger so a price change shows
+// in a later read. A failure keeps the last prices and flags the snapshot.
+func (e *Engine) budgetRefreshPrices(ctx context.Context, ent *budgetEntry) error {
+	prices, stale, err := e.budgetPrices(ctx)
+	if err != nil {
+		return err
+	}
+	if prices != nil {
+		ent.ledger.SetPrices(prices)
+	}
+	ent.pricesStale.Store(stale)
+	return nil
 }
