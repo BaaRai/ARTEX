@@ -79,7 +79,9 @@ func TestScnRestartContinuesTheRun(t *testing.T) {
 		t.Fatalf("%d fact(s) before the restart, want 1", got)
 	}
 
-	// The process dies.
+	// The process dies. Known limit: the database is closed before the cancel, which emulates a
+	// process death. A graceful cancel with the database still open leaves the intent blocked, and
+	// that case is not covered here.
 	closeFirst()
 	die(agent.AbortShutdown)
 	s1.engine.runtimeMu.Lock()
