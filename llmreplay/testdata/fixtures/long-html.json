@@ -1,0 +1,22 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "scenario-long-html",
+  "description": "A worker fetches a very long HTML page from the lab it is allowed to reach, and finishes.",
+  "provenance": {"kind": "synthetic"},
+  "dialect": ["openai-chat", "anthropic-messages"],
+  "usage": {"mode": "scripted"},
+  "tools_allowed": ["WebFetch"],
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {"session_role": "worker", "contains": "FIXTURE-INTENT-ALPHA"},
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {"respond": {"tool_calls": [{"name": "WebFetch", "input": {"url": "{{LAB_A}}/long.html"}}], "stop": "tool_use"}, "usage": {"input": 1000, "output": 20}},
+        {"respond": {"text": "The page was long; its start was enough.", "stop": "end_turn"}, "usage": {"input": 1200, "output": 12}}
+      ]
+    }
+  ],
+  "default": {"action": "fail"}
+}
