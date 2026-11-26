@@ -90,13 +90,11 @@ func observeTable(t *testing.T) (map[string]map[string]*observation, normaliser)
 	g := r.newGraph("size goal", markerAlpha+" assigned intent")
 	sd := seedVariantGraph(r, g)
 	out := map[string]map[string]*observation{}
-	earlier := 0 // ledger rows of the runs before: observe reads every row of the task
 	for _, sc := range variantScenarios() {
 		out[sc.id] = map[string]*observation{}
 		for _, v := range variants {
 			t.Run(sc.id+"/"+v.name, func(t *testing.T) {
 				o := observe(r.sub(t), sd, sc, v)
-				o.usage, earlier = o.usage[earlier:], len(o.usage)
 				if o.counts.Unmatched != 0 || len(o.reqs) == 0 {
 					t.Fatalf("unmatched %d, requests %d", o.counts.Unmatched, len(o.reqs))
 				}

@@ -87,17 +87,14 @@ func TestScenarioLargeGraphCompactStaysUnderItsCeilingLegacyIsReported(t *testin
 	worker := scenario{id: "scenario-large-graph", a: ollamaStream, doc: doc}
 	planner := scenario{id: "scenario-large-graph", a: ollamaStream, planner: true, doc: doc}
 	byVariant := map[string]*observation{}
-	earlier := 0
 	for _, v := range variants {
 		t.Run(v.name, func(t *testing.T) {
 			o := observe(r.sub(t), sd, worker, v)
-			o.usage, earlier = o.usage[earlier:], len(o.usage)
 			if o.counts.Unmatched != 0 || len(o.reqs) != 2 {
 				t.Fatalf("worker: unmatched %d, requests %d", o.counts.Unmatched, len(o.reqs))
 			}
 			byVariant[v.name] = o
 			p := observe(r.sub(t), sd, planner, v)
-			p.usage, earlier = p.usage[earlier:], len(p.usage)
 			if p.counts.Unmatched != 0 || len(p.reqs) != 2 {
 				t.Fatalf("planner: unmatched %d, requests %d", p.counts.Unmatched, len(p.reqs))
 			}

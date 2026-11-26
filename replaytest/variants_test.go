@@ -140,6 +140,7 @@ func (r *rig) sub(t *testing.T) *rig { return &rig{t: t, d: r.d, dir: r.dir} }
 func observe(r *rig, sd *seeds, sc scenario, v variant) *observation {
 	t := r.t
 	t.Helper()
+	before := len(r.usageRows(sd.g)) // rows of the runs before on this task
 	setFlags(t, v.flags)
 	doc := sc.doc(sd)
 	w := startWire(t, doc, r.placeholders())
@@ -162,7 +163,7 @@ func observe(r *rig, sd *seeds, sc scenario, v variant) *observation {
 		o.reason = out.reason
 	}
 	o.reqs = w.requests(t)
-	o.usage = r.usageRows(sd.g)
+	o.usage = r.usageRows(sd.g)[before:]
 	o.counts = w.srv.Counts()
 	return o
 }
@@ -723,6 +724,22 @@ func TestSDKVersionIsTheOneGoModRequires(t *testing.T) {
 	} {
 		if got := normaVersionIn([]byte(tc.gomod)); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// A second run on the same graph must report the rows of that run only: the
+// usage rows, and the retry and token figures derived from them, may not add
+// up the runs before.
+func TestObserveReportsOnlyTheRowsOfItsRun(t *testing.T) {
+	r := newRig(t)
+	g := r.newGraph("usage slice goal", markerAlpha+" assigned intent")
+	sd := seedVariantGraph(r, g)
+	sc := variantScenarios()[0]
+	for i := 0; i < 3; i++ {
+		o := observe(r.sub(t), sd, sc, variants[0])
+		if len(o.usage) != len(o.reqs) {
+			t.Fatalf("run %d: %d usage rows for %d requests on the wire", i+1, len(o.usage), len(o.reqs))
 		}
 	}
 }
