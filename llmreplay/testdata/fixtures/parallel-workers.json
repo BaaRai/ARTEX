@@ -1,0 +1,392 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "parallel-workers",
+  "description": "Seven worker lanes, each selected by a marker in the intent summary and each with its own step counter per session: six lanes serve one intent each, the seventh serves two intents that share its marker. Every run sleeps for a second first so that the workers overlap.",
+  "provenance": {
+    "kind": "synthetic"
+  },
+  "dialect": "openai-chat",
+  "usage": {
+    "mode": "scripted"
+  },
+  "tools_allowed": [
+    "sleep",
+    "list_facts"
+  ],
+  "lanes": [
+    {
+      "name": "alpha",
+      "match": {
+        "session_role": "worker",
+        "contains": "SCN-INTENT-ALPHA"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "sleep",
+                "input": {
+                  "seconds": 1
+                }
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 1000,
+            "output": 10
+          }
+        },
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "list_facts",
+                "input": {}
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 1001,
+            "output": 11
+          }
+        },
+        {
+          "respond": {
+            "text": "finished on lane alpha",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 1002,
+            "output": 12
+          }
+        }
+      ]
+    },
+    {
+      "name": "bravo",
+      "match": {
+        "session_role": "worker",
+        "contains": "SCN-INTENT-BRAVO"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "sleep",
+                "input": {
+                  "seconds": 1
+                }
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 2000,
+            "output": 10
+          }
+        },
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "list_facts",
+                "input": {}
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 2001,
+            "output": 11
+          }
+        },
+        {
+          "respond": {
+            "text": "finished on lane bravo",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 2002,
+            "output": 12
+          }
+        }
+      ]
+    },
+    {
+      "name": "charlie",
+      "match": {
+        "session_role": "worker",
+        "contains": "SCN-INTENT-CHARLIE"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "sleep",
+                "input": {
+                  "seconds": 1
+                }
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 3000,
+            "output": 10
+          }
+        },
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "list_facts",
+                "input": {}
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 3001,
+            "output": 11
+          }
+        },
+        {
+          "respond": {
+            "text": "finished on lane charlie",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 3002,
+            "output": 12
+          }
+        }
+      ]
+    },
+    {
+      "name": "delta",
+      "match": {
+        "session_role": "worker",
+        "contains": "SCN-INTENT-DELTA"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "sleep",
+                "input": {
+                  "seconds": 1
+                }
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 4000,
+            "output": 10
+          }
+        },
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "list_facts",
+                "input": {}
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 4001,
+            "output": 11
+          }
+        },
+        {
+          "respond": {
+            "text": "finished on lane delta",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 4002,
+            "output": 12
+          }
+        }
+      ]
+    },
+    {
+      "name": "echo",
+      "match": {
+        "session_role": "worker",
+        "contains": "SCN-INTENT-ECHO"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "sleep",
+                "input": {
+                  "seconds": 1
+                }
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 5000,
+            "output": 10
+          }
+        },
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "list_facts",
+                "input": {}
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 5001,
+            "output": 11
+          }
+        },
+        {
+          "respond": {
+            "text": "finished on lane echo",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 5002,
+            "output": 12
+          }
+        }
+      ]
+    },
+    {
+      "name": "foxtrot",
+      "match": {
+        "session_role": "worker",
+        "contains": "SCN-INTENT-FOXTROT"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "sleep",
+                "input": {
+                  "seconds": 1
+                }
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 6000,
+            "output": 10
+          }
+        },
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "list_facts",
+                "input": {}
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 6001,
+            "output": 11
+          }
+        },
+        {
+          "respond": {
+            "text": "finished on lane foxtrot",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 6002,
+            "output": 12
+          }
+        }
+      ]
+    },
+    {
+      "name": "golf",
+      "match": {
+        "session_role": "worker",
+        "contains": "SCN-INTENT-GOLF"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "sleep",
+                "input": {
+                  "seconds": 1
+                }
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 7000,
+            "output": 10
+          }
+        },
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "list_facts",
+                "input": {}
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 7001,
+            "output": 11
+          }
+        },
+        {
+          "respond": {
+            "text": "finished on lane golf",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 7002,
+            "output": 12
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}
