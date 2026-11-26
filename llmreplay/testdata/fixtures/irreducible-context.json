@@ -1,0 +1,21 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "scenario-irreducible-context",
+  "description": "A worker whose context is managed by the host answers with a line of text. Its lane exists so that a request that is wrongly sent finds an answer and shows up in the count instead of failing the run.",
+  "provenance": {"kind": "synthetic"},
+  "dialect": ["openai-chat", "anthropic-messages"],
+  "usage": {"mode": "scripted"},
+  "tools_allowed": [],
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {"session_role": "worker", "contains": "FIXTURE-INTENT-ALPHA"},
+      "per_session": true,
+      "on_exhausted": "end_turn",
+      "steps": [
+        {"respond": {"text": "The context fitted; nothing to add.", "stop": "end_turn"}, "usage": {"input": 1000, "output": 8}}
+      ]
+    }
+  ],
+  "default": {"action": "fail"}
+}
