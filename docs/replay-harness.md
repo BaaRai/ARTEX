@@ -18,6 +18,7 @@ gate is described in the header of `scripts/replay/gate.sh`.
 | `scripts/replay/manifest.sh` | Prints the effective setup of a running instance as fixed `name=value` lines. | Print an environment, the output of `docker inspect`, a base URL, a proxy, a key or a DSN. |
 | `scripts/replay/compare.sql` | Prints one JSON document per section for one task, in a read-only transaction that is rolled back. | Select a prompt, a reply, a finding or goal text, an error message, a host or URL, or anything of an LLM profile. |
 | `scripts/benchmark/run_bench.py` | Deploys the corpus, creates the task, waits, judges the findings, writes the result directory. | Run without an independent judge model. |
+| `llmreplay rows-from-sql` | Turns the sections of `compare.sql`, the manifest and the runner's result into one report row (schema `artex.replay-report/v1`, run total). Every number keeps its source; nothing is divided. | Accept malformed, incomplete or inconsistent input (exit code 2), or quote a value of the input in an error. |
 | `llmreplay compare ...` | Compares rows, derives thresholds from baseline rows, evaluates threshold checks. | Print a ratio for a counted metric. |
 
 Build the `llmreplay` binary by hand (the release build and the image build do not include it):
@@ -87,7 +88,7 @@ the manifest to confirm it. Each run uses a fresh corpus container and a new tas
 1. Dry run (section 5) once for one L and one K run.
 2. Three baseline L runs. Their spread (largest minus smallest) is reported for every metric.
 3. Thresholds. After the third baseline run and before the first K run, derive one absolute threshold per metric
-   from the baseline rows and store the result with the manifests:
+   from the baseline rows (section 4 makes one row per run) and store the result with the manifests:
    `llmreplay compare thresholds [--facts-floor-tenths N] [--turns-ceiling-tenths N] ID=ROW_FILE ...`.
    Goals proven and judge gate points: floor at the baseline median. Duplicate findings: ceiling at the baseline
    median. Facts: floor at nine tenths of the baseline median, rounded down. Turns per intent: ceiling at eleven
@@ -111,10 +112,28 @@ For every run, in order:
 
 1. Start the instance in the cohort's environment (section 2). Run `manifest.sh` and keep its output; stop if a
    flag is not what the cohort needs.
-2. Run `run_bench.py` with the fixed inputs. The runner prints the task id.
-3. When the task has ended, run `manifest.sh --task-id <id>` again (start, end and status are filled in) and run
-   `compare.sql` for the task.
-4. Keep the runner's result directory, the manifest and the sections together in `$RUN_DIR`, one directory per run.
+2. Run `run_bench.py` with the fixed inputs. The runner prints the task id and writes its result directory.
+3. When the task has ended, run `manifest.sh --task-id <id>` again (start, end and status are filled in) and
+   `compare.sql` for the task (section 1).
+4. Make the row: `llmreplay rows-from-sql --sections "$RUN_DIR/sections.jsonl" --manifest "$RUN_DIR/manifest.txt"
+   --bench-result <runner result directory>/results.json --out "$RUN_DIR/row.json"`. The cohort (L or K) comes
+   from `ARTEX_WORKER_CONTEXT` in the manifest: unset or 0 is L, 1 is K, anything else is refused. The judge gate
+   points come from the runner's gate totals with the runner's own weights (component 1, class 2, keywords 1,
+   proof 1); without `--bench-result` they are `unknown` and `compare thresholds` refuses the row. The sections
+   may also be piped in with `--sections -`.
+5. Keep the runner's result directory, the manifest, the sections and the row together in `$RUN_DIR`, one
+   directory per run.
+
+The chain is: manifest, `compare.sql`, `rows-from-sql`, then `compare thresholds` once after the baseline and
+`compare check` after the K runs. Nobody computes a number by hand.
+
+What the row holds: counts of the database as `counted` (calls, retries, turns per intent, goals, facts,
+findings), request sizes as `measured_bytes`, tokens as `provider_reported` only when at least one call reported
+usage, and `unknown` for everything no source gives (wire requests, scope refusals and out-of-scope requests,
+the SDK and Go versions, the dialect, cost). A cache count of zero is `unknown`, not a miss. A task that does not
+exist, a section that is missing or repeated, a number that is negative or not a number, sections that disagree
+on their lanes, and a manifest of another task or another terminal status are refused with exit code 2; the error
+names the option, the line or the field and never quotes a value.
 
 A run that did not finish is kept and counted with its status.
 
@@ -128,7 +147,9 @@ loopback addresses of an instance are its own API and proxy.
 Topology: one `--internal` network (no route out). On it: the throwaway database, the throwaway ARTEX instance
 and the `llmreplay` container. The replay server binds one specific address and admits only that network through
 `--allow-peer`. The dry-run profile carries a dummy key; the provider key variables are not set in the instance;
-the fixture is graph-only (no tool call that reaches a network).
+the fixture is graph-only (no tool call that reaches a network): `llmreplay/testdata/fixtures/dryrun-graph-only.json`
+completes one small task (the planner opens one direction, the worker records one fact, the planner ends the task)
+and the standalone binary serves it without lab mappings.
 
 ```bash
 NET=replay-dry-net; SUBNET=172.30.77.0/24; SRV=172.30.77.10
@@ -142,7 +163,7 @@ docker run -d --name replay-dry-db --network "$NET" \
 docker create --name replay-dry-srv --network "$NET" --ip "$SRV" debian:bookworm-slim \
   /llmreplay --fixture /fixture.json --listen "$SRV:8099" --allow-peer "$SUBNET"
 docker cp "$PRIVATE_DIR/llmreplay" replay-dry-srv:/llmreplay
-docker cp "$PRIVATE_DIR/graph-only.json" replay-dry-srv:/fixture.json
+docker cp llmreplay/testdata/fixtures/dryrun-graph-only.json replay-dry-srv:/fixture.json
 docker start replay-dry-srv
 
 # throwaway instance: image built from this checkout, the flags of the cohort, no provider key variables
@@ -156,13 +177,14 @@ Then, from inside the network (the instance has no published port, so drive its 
 1. Create a profile of format `ollama`, base URL `http://172.30.77.10:8099`, any model name, a dummy key
    (`POST /api/llm/profiles`, or the web UI through `docker exec`). Use the connection test of the profile to
    check that the replay server answers.
-2. Create a task with a goal that matches the fixture's lanes and run it to its end. The runner of section 4
+2. Create a task (any goal text: the fixture's planner lane does not read it) and run it to its end. The runner of section 4
    cannot deploy a corpus on an internal network; for the dry run create the task through the API and skip the
    corpus.
 3. Run `manifest.sh --container replay-dry-artex --task-id <id>` with
    `MANIFEST_PSQL='docker exec -i replay-dry-db psql -U dry -d dry'`, and `compare.sql` the same way. Check that
    the manifest has all 21 lines, that the flags are the ones set above, that every section of `compare.sql`
-   printed a line, and that `provider_usage` is non-zero only where the fixture scripts usage.
+   printed a line, that `provider_usage` is non-zero only where the fixture scripts usage, and that
+   `rows-from-sql` accepts the pair and writes a row.
 4. Repeat once with the other cohort.
 5. Remove everything by name:
 
@@ -186,9 +208,11 @@ values and the number of runs beside it.
 Wording: "no regression beyond the pre-registered thresholds was detectable in n pairs" or "regression in metric X:
 values ...". Never "equivalent" and never "no regression". Every rate carries its denominator.
 
-Row files: `llmreplay compare` reads report rows (schema `artex.replay-report/v1`). `compare.sql` prints sections,
-not rows, and there is no converter yet; until there is, build the row files for the metrics the thresholds use
-from the section output, and keep the section output next to them so the numbers can be checked.
+Notes for the dry run, to be settled by it: the profile's base URL may need a `/v1` suffix, and the instance's
+egress policy may refuse a private address for an LLM endpoint. Also check that the instance offers the tool
+`goal_met` to the planner (it is unbound by default); if it does not, bind it for the dry-run task or change the
+last planner step of the fixture. Findings are reported per task by status, with the count that carry evidence and
+the count that carry a node; the comparison does not need a finer grouping.
 
 Raw outputs (manifests, sections, runner result directories) stay in `$PRIVATE_DIR`, a directory outside this
 repository. Only aggregate tables, stamps and the verdict go into documents and issues: no prompt text, no target
