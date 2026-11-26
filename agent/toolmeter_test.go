@@ -7,15 +7,21 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"iter"
 	"log"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/mkilijanek/artex/db"
+	"github.com/mkilijanek/artex/llmrec"
 )
 
 type meterRec struct {
@@ -242,6 +248,118 @@ func TestExcludedToolsMatchSDKOptions(t *testing.T) {
 	}
 	if !slices.Contains(want, "web_search") {
 		t.Fatal("web_search must be excluded")
+	}
+}
+
+// reqLog records the bytes of every request that reaches the provider (system text, messages, tool
+// list and the other request fields as the request marshals), then hands it to the scripted provider.
+type reqLog struct {
+	*scriptedToolProvider
+	rmu  sync.Mutex
+	reqs [][]byte
+}
+
+func (r *reqLog) note(t *testing.T, req llm.CompletionRequest) {
+	b, err := json.Marshal(req)
+	if err != nil {
+		t.Errorf("marshal request: %v", err)
+	}
+	b = maskNonces(b)
+	r.rmu.Lock()
+	r.reqs = append(r.reqs, b)
+	r.rmu.Unlock()
+}
+
+type reqLogProvider struct {
+	t *testing.T
+	*reqLog
+}
+
+func (r reqLogProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	r.note(r.t, req)
+	return r.scriptedToolProvider.Complete(ctx, req)
+}
+
+func (r reqLogProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	r.note(r.t, req)
+	return r.scriptedToolProvider.Stream(ctx, req)
+}
+
+var nonceRe = regexp.MustCompile(`(?:nonce is|UNTRUSTED_OUTPUT) ([0-9a-f]{16,64})`)
+
+// maskNonces replaces the random nonces of the data envelope and of the untrusted-output frame, everywhere
+// they occur, by a fixed word: it is the only part of a request that differs between two runs of the same fixture.
+func maskNonces(b []byte) []byte {
+	for _, m := range nonceRe.FindAllSubmatch(b, -1) {
+		b = bytes.ReplaceAll(b, m[1], []byte("NONCE"))
+	}
+	return b
+}
+
+func around(b []byte, at int) []byte {
+	return b[max(0, at-60):min(len(b), at+60)]
+}
+
+// With the tool-call hook and the usage hook installed (observe mode) the model must receive exactly what
+// it receives without them: the request bytes of every turn, the offered tool list and the turn limit. The
+// turn limit is seen through the number of requests a script that never stops can make.
+func TestBudgetObserveKeepsPromptBytes(t *testing.T) {
+	prev := ToolAugment()
+	SetToolAugment(func(context.Context, string) ([]actool.CoreTool, DeferredInfo, func()) {
+		return []actool.CoreTool{okTool("ObserveProbe")}, DeferredInfo{}, nil
+	})
+	t.Cleanup(func() { SetToolAugment(prev) })
+	script := make([]scriptCall, 12)
+	for i := range script {
+		script[i] = scriptCall{Name: "ObserveProbe", Input: `{}`}
+	}
+	type outcome struct {
+		reqs  [][]byte
+		tools []string
+	}
+	for _, h := range roleHarnesses(t) {
+		if h.role != "planner" && h.role != "worker" {
+			continue
+		}
+		run := func(hooked bool) outcome {
+			var toolCalls, usageCalls atomic.Int64
+			if hooked {
+				SetToolCallHook(func(RunInfo, string) { toolCalls.Add(1) })
+				llmrec.SetUsageHook(func(db.LLMUsage) { usageCalls.Add(1) })
+			}
+			defer SetToolCallHook(nil)
+			defer llmrec.SetUsageHook(nil)
+			rl := &reqLog{scriptedToolProvider: &scriptedToolProvider{calls: script}}
+			prov := llmrec.Wrap(reqLogProvider{t, rl}, nil, "m", "p", "", "", func() bool { return false })
+			if err := h.run(WithRunInfo(t.Context(), RunInfo{TaskID: 7, ExplorationID: 1, IntentID: 101}), prov); err != nil {
+				t.Fatalf("%s hooked=%v: %v", h.role, hooked, err)
+			}
+			if hooked && (toolCalls.Load() == 0 || usageCalls.Load() == 0) {
+				t.Fatalf("%s: hooks were not exercised (tool calls %d, usage calls %d)", h.role, toolCalls.Load(), usageCalls.Load())
+			}
+			return outcome{rl.reqs, rl.ToolNames()}
+		}
+		t.Run(h.role, func(t *testing.T) {
+			off, on := run(false), run(true)
+			if len(off.reqs) < 2 {
+				t.Fatalf("only %d requests: the script did not run", len(off.reqs))
+			}
+			if len(on.reqs) != len(off.reqs) {
+				t.Fatalf("requests (turn limit): %d with hooks, %d without", len(on.reqs), len(off.reqs))
+			}
+			if !slices.Equal(on.tools, off.tools) {
+				t.Fatalf("tool lists differ:\nhooked %v\nplain  %v", on.tools, off.tools)
+			}
+			for i := range off.reqs {
+				if !bytes.Equal(on.reqs[i], off.reqs[i]) {
+					at := 0
+					for at < len(on.reqs[i]) && at < len(off.reqs[i]) && on.reqs[i][at] == off.reqs[i][at] {
+						at++
+					}
+					t.Fatalf("request %d differs between modes at byte %d (hooked %d bytes, plain %d):\nhooked ...%s\nplain  ...%s", i, at, len(on.reqs[i]), len(off.reqs[i]), around(on.reqs[i], at), around(off.reqs[i], at))
+				}
+			}
+		})
 	}
 }
 
