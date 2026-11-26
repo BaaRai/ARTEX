@@ -2,7 +2,9 @@ package budget
 
 import (
 	"errors"
+	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -116,8 +118,86 @@ func TestLedgerRejectsNegativeUsageAndKeepsState(t *testing.T) {
 	if err := l.AddUsage(t0, 1, 1, "alpha", Usage{Input: -1}); !errors.Is(err, ErrNegativeUsage) {
 		t.Fatalf("err = %v, want ErrNegativeUsage", err)
 	}
-	if got := l.Snapshot().Task; got != (Spend{}) {
-		t.Fatalf("rejected row changed state: %+v", got)
+	snap := l.Snapshot()
+	if snap.Task != (Spend{}) {
+		t.Fatalf("rejected row changed state: %+v", snap.Task)
+	}
+	if snap.RowsRejected != 1 {
+		t.Fatalf("rows rejected = %d, want 1", snap.RowsRejected)
+	}
+}
+
+func TestLedgerClampsNegativeLatency(t *testing.T) {
+	l := NewLedger(Unlimited, Unlimited)
+	if err := l.AddUsage(t0, 1, 1, "alpha", Usage{Input: 10, Output: 5, Latency: -50 * time.Millisecond}); err != nil {
+		t.Fatalf("a negative latency must not drop the row: %v", err)
+	}
+	snap := l.Snapshot()
+	want := Spend{Tokens: 15, Input: 10, FreshInput: 10, Output: 5, LLMCalls: 1}
+	if snap.Task != want || snap.RowsRejected != 0 {
+		t.Fatalf("task %+v rejected %d, want %+v and 0", snap.Task, snap.RowsRejected, want)
+	}
+	seeded := NewLedger(Unlimited, Unlimited)
+	if err := seeded.Seed([]SeedRow{{IntentID: 1, Profile: "alpha", Calls: 1, Input: 10, Output: 5, FreshInput: 10, Latency: -time.Second}}, nil); err != nil {
+		t.Fatalf("a negative seeded latency must not fail the seed: %v", err)
+	}
+	if got := seeded.Snapshot().Task; got != want {
+		t.Fatalf("seeded %+v, want %+v", got, want)
+	}
+}
+
+func TestNoReserveCrossingAtOrBelowTheFloor(t *testing.T) {
+	cross := func(limit int64, calls int) []Crossing {
+		task := Unlimited
+		task.LLMCalls = limit
+		l := NewLedger(task, Unlimited)
+		l.AddToolCall(t0, 0, 0) // checks the lines with zero LLM calls spent
+		for range calls {
+			if err := l.AddUsage(t0, 0, 0, "alpha", Usage{Input: 1}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return l.Snapshot().Crossings
+	}
+	if got := cross(2, 0); len(got) != 0 {
+		t.Fatalf("limit 2 turns, nothing spent: %+v, want no crossing", got)
+	}
+	if got := cross(2, 1); len(got) != 0 {
+		t.Fatalf("limit 2 turns, 1 spent: %+v, want no crossing (there is no reserve line)", got)
+	}
+	got := cross(2, 2)
+	if len(got) != 1 || got[0].Reserve || got[0].Line != 2 {
+		t.Fatalf("limit 2 turns, 2 spent: %+v, want the 100 %% line only", got)
+	}
+	if got := cross(3, 0); len(got) != 0 {
+		t.Fatalf("limit 3 turns, nothing spent: %+v, want no crossing", got)
+	}
+	got = cross(3, 1)
+	if len(got) != 1 || !got[0].Reserve || got[0].Line != 1 || got[0].Spent != 1 {
+		t.Fatalf("limit 3 turns, 1 spent: %+v, want one reserve crossing at 1", got)
+	}
+}
+
+func TestPanicSummaryNamesTheTypeNotTheContent(t *testing.T) {
+	cases := []struct {
+		name string
+		v    any
+		want string
+	}{
+		{"string", "SECRET prompt text", "string"},
+		{"foreign error", errors.New("SECRET query text"), "*errors.errorString"},
+		{"our error", ErrNegativeUsage, "*errors.errorString: budget: negative usage value"},
+		{"wrapped our error", fmt.Errorf("row 4: %w", ErrUsed), "*fmt.wrapError: budget: seed after the ledger was used"},
+		{"nil", nil, "nil"},
+	}
+	for _, c := range cases {
+		got := PanicSummary(c.v)
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+		if strings.Contains(got, "SECRET") {
+			t.Errorf("%s: content leaked: %q", c.name, got)
+		}
 	}
 }
 
@@ -228,10 +308,12 @@ func TestCrossingOnce(t *testing.T) {
 
 	t.Run("65th dropped and counted", func(t *testing.T) {
 		intent := Unlimited
-		intent.ToolCalls = 1 // lines 1 and 0 (reserve exhausted): two crossings per intent
+		intent.ToolCalls = 3 // reserve line 1, limit 3: two crossings per intent
 		l := NewLedger(Unlimited, intent)
 		for id := int64(1); id <= 40; id++ {
-			l.AddToolCall(t0, id, 1)
+			for range 3 {
+				l.AddToolCall(t0, id, 1)
+			}
 		}
 		snap := l.Snapshot()
 		if len(snap.Crossings) != maxCrossings || snap.CrossingsDropped != 80-maxCrossings {
@@ -274,10 +356,12 @@ func TestTakeCrossingsReportsEachOnce(t *testing.T) {
 
 func TestTakeCrossingsCountsDropped(t *testing.T) {
 	intent := Unlimited
-	intent.ToolCalls = 1 // two crossings per intent
+	intent.ToolCalls = 3 // two crossings per intent
 	l := NewLedger(Unlimited, intent)
 	for id := int64(1); id <= 40; id++ {
-		l.AddToolCall(t0, id, 1)
+		for range 3 {
+			l.AddToolCall(t0, id, 1)
+		}
 	}
 	fresh, dropped := l.TakeCrossings()
 	if len(fresh) != maxCrossings || dropped != 80-maxCrossings {
@@ -290,9 +374,9 @@ func TestTakeCrossingsCountsDropped(t *testing.T) {
 
 func TestTakeCrossingsAfterSeedCountsTheSeededOnes(t *testing.T) {
 	task := Unlimited
-	task.Tokens = 1_000
+	task.Tokens = 100_000
 	l := NewLedger(task, Unlimited)
-	if err := l.Seed([]SeedRow{{Calls: 1, Input: 1_500, FreshInput: 1_500}}, nil); err != nil {
+	if err := l.Seed([]SeedRow{{Calls: 1, Input: 150_000, FreshInput: 150_000}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	fresh, dropped := l.TakeCrossings()

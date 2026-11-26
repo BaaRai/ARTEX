@@ -36,8 +36,9 @@ type Ledger struct {
 	crossings []Crossing
 	dropped   int
 	seen      map[crossingKey]bool
-	taken     int // crossings already handed out by TakeCrossings
-	takenDrop int // dropped crossings already reported by TakeCrossings
+	taken     int   // crossings already handed out by TakeCrossings
+	takenDrop int   // dropped crossings already reported by TakeCrossings
+	rejected  int64 // usage rows refused by AddUsage
 }
 
 // Crossing is one line passed at one level. Reserve is true for the reserve line.
@@ -102,6 +103,7 @@ type Snapshot struct {
 	RoundOverflow    Overflow
 	Crossings        []Crossing
 	CrossingsDropped int
+	RowsRejected     int64
 }
 
 type meter struct {
@@ -131,11 +133,17 @@ func (l *Ledger) SetPrices(prices map[string]Prices) {
 	}
 }
 
-// AddUsage counts one LLM call. A call with negative counts is rejected and counts nothing.
+// AddUsage counts one LLM call. A call with negative token counts is rejected, counts nothing and
+// is itself counted in RowsRejected. A negative latency is not a token count: it is clamped to zero
+// so the call is still counted.
 func (l *Ledger) AddUsage(now time.Time, intentID int64, round int, profile string, u Usage) error {
-	if u.Input < 0 || u.Output < 0 || u.CacheRead < 0 || u.CacheWrite < 0 || u.Latency < 0 {
+	if u.Input < 0 || u.Output < 0 || u.CacheRead < 0 || u.CacheWrite < 0 {
+		l.mu.Lock()
+		l.rejected++
+		l.mu.Unlock()
 		return ErrNegativeUsage
 	}
+	u.Latency = max(0, u.Latency)
 	row := Spend{
 		Tokens:     satAdd(u.Input, u.Output),
 		Input:      u.Input,
@@ -163,10 +171,11 @@ func (l *Ledger) AddToolCall(now time.Time, intentID int64, round int) {
 	l.checkCrossings(now, intentID, im)
 }
 
-// Seed adds persisted aggregates to an empty ledger. Crossings found here have no time.
+// Seed adds persisted aggregates to an empty ledger. Crossings found here have no time. A negative
+// latency sum is clamped to zero like a live one; any other negative value fails the seed.
 func (l *Ledger) Seed(rows []SeedRow, tools map[int64]int64) error {
 	for _, r := range rows {
-		if r.Calls < 0 || r.Input < 0 || r.Output < 0 || r.CacheRead < 0 || r.CacheWrite < 0 || r.FreshInput < 0 || r.Latency < 0 {
+		if r.Calls < 0 || r.Input < 0 || r.Output < 0 || r.CacheRead < 0 || r.CacheWrite < 0 || r.FreshInput < 0 {
 			return ErrNegativeUsage
 		}
 	}
@@ -191,7 +200,7 @@ func (l *Ledger) Seed(rows []SeedRow, tools map[int64]int64) error {
 			CacheRead:  r.CacheRead,
 			CacheWrite: r.CacheWrite,
 			LLMCalls:   r.Calls,
-			LLMTime:    r.Latency,
+			LLMTime:    max(0, r.Latency),
 		}
 		l.taskMeter.add(r.Profile, s)
 		if im := l.intentMeter(r.IntentID); im != nil {
@@ -232,6 +241,7 @@ func (l *Ledger) Snapshot() Snapshot {
 		RoundOverflow:    Overflow{Folded: l.roundOvf.folded, Spend: l.roundOvf.spend},
 		Crossings:        append([]Crossing(nil), l.crossings...),
 		CrossingsDropped: l.dropped,
+		RowsRejected:     l.rejected,
 	}
 	for _, id := range sortedIDs(l.intents) {
 		m := l.intents[id]
@@ -331,19 +341,24 @@ func (l *Ledger) crossLevel(now time.Time, level string, id int64, eff Limits, s
 }
 
 // cross records the 100 % line and the reserve line, each once per (level, id, dimension, line).
+// A limit at or below its reserve has no reserve line: it would sit at zero and "cross" with no spend.
 func (l *Ledger) cross(now time.Time, level string, id int64, dim string, limit, spent, reserve float64) {
 	if math.IsInf(limit, 1) || limit >= unlimitedFloat {
 		return
 	}
-	lines := [2]struct {
-		line    float64
+	type line struct {
+		at      float64
 		reserve bool
-	}{{limit, false}, {math.Max(0, limit-reserve), true}}
+	}
+	lines := []line{{limit, false}}
+	if limit-reserve > 0 {
+		lines = append(lines, line{limit - reserve, true})
+	}
 	for _, ln := range lines {
-		if spent < ln.line {
+		if spent < ln.at {
 			continue
 		}
-		k := crossingKey{level: level, dim: dim, id: id, line: ln.line}
+		k := crossingKey{level: level, dim: dim, id: id, line: ln.at}
 		if l.seen[k] {
 			continue
 		}
@@ -352,7 +367,7 @@ func (l *Ledger) cross(now time.Time, level string, id int64, dim string, limit,
 			l.dropped++
 			continue
 		}
-		l.crossings = append(l.crossings, Crossing{Level: level, ID: id, Dimension: dim, Line: ln.line, Reserve: ln.reserve, Spent: spent, At: now})
+		l.crossings = append(l.crossings, Crossing{Level: level, ID: id, Dimension: dim, Line: ln.at, Reserve: ln.reserve, Spent: spent, At: now})
 	}
 }
 
