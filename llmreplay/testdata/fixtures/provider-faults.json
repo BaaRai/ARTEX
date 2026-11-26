@@ -1,0 +1,204 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "provider-faults",
+  "description": "Provider faults seen through the task router: a 503 and a plain 429 that clear on a retry, a stream cut before and after output, a stall, and a 429 that says the quota is exhausted. The quota case runs on two endpoints loaded from this file: the primary profile sends a session header and reaches quota-primary, the backup profile sends none and reaches quota-backup, which has no session to count by and so holds one answer for each of the two runs of the case.",
+  "provenance": {
+    "kind": "synthetic"
+  },
+  "dialect": "openai-chat",
+  "usage": {
+    "mode": "scripted"
+  },
+  "tools_allowed": [],
+  "lanes": [
+    {
+      "name": "unavailable",
+      "match": {
+        "contains": "SCN-FAULT-UNAVAILABLE",
+        "session_role": "worker"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "fault": {
+            "kind": "http_status",
+            "status": 503,
+            "body": "service unavailable"
+          }
+        },
+        {
+          "respond": {
+            "text": "recovered after the 503",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 700,
+            "output": 8
+          }
+        }
+      ]
+    },
+    {
+      "name": "rate-limit",
+      "match": {
+        "contains": "SCN-FAULT-RATELIMIT",
+        "session_role": "worker"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "fault": {
+            "kind": "http_status",
+            "status": 429,
+            "body": "rate limit exceeded: too many requests"
+          }
+        },
+        {
+          "respond": {
+            "text": "recovered after the 429",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 700,
+            "output": 8
+          }
+        }
+      ]
+    },
+    {
+      "name": "cut-early",
+      "match": {
+        "contains": "SCN-FAULT-CUTEARLY",
+        "session_role": "worker"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "fault": {
+            "kind": "truncate_stream",
+            "after_events": 0
+          }
+        },
+        {
+          "respond": {
+            "text": "recovered after an early cut",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 700,
+            "output": 8
+          }
+        }
+      ]
+    },
+    {
+      "name": "cut-late",
+      "match": {
+        "contains": "SCN-FAULT-CUTLATE",
+        "session_role": "worker"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "fault": {
+            "kind": "truncate_stream",
+            "after_events": 3
+          }
+        },
+        {
+          "respond": {
+            "text": "recovered after a late cut",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 700,
+            "output": 8
+          }
+        }
+      ]
+    },
+    {
+      "name": "stall",
+      "match": {
+        "contains": "SCN-FAULT-STALL",
+        "session_role": "worker"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "fault": {
+            "kind": "stall",
+            "ms": 5000
+          }
+        },
+        {
+          "respond": {
+            "text": "answered after the stall",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 700,
+            "output": 8
+          }
+        }
+      ]
+    },
+    {
+      "name": "quota-primary",
+      "match": {
+        "contains": "SCN-FAULT-QUOTA",
+        "session_role": "worker"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "fault": {
+            "kind": "http_status",
+            "status": 429,
+            "body": "insufficient_quota: you exceeded your current quota, check your plan and billing details"
+          }
+        }
+      ]
+    },
+    {
+      "name": "quota-backup",
+      "match": {
+        "contains": "SCN-FAULT-QUOTA",
+        "no_session": true
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "text": "answered by the backup endpoint",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 700,
+            "output": 8
+          }
+        },
+        {
+          "respond": {
+            "text": "answered by the backup endpoint",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 700,
+            "output": 8
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}
