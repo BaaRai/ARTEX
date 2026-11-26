@@ -40,10 +40,32 @@ type budgetWire struct {
 	IntentsOmitted int `json:"intents_omitted"`
 }
 
+// waitEngineRuntimes waits for every task loop of e to return. The caller has cancelled the
+// context the loops were started with.
+func waitEngineRuntimes(e *Engine) {
+	e.runtimeMu.Lock()
+	rts := make([]*taskRuntime, 0, len(e.runtimes))
+	for _, rt := range e.runtimes {
+		rts = append(rts, rt)
+	}
+	e.runtimeMu.Unlock()
+	for _, rt := range rts {
+		rt.wg.Wait()
+	}
+}
+
 // budgetAPIServer starts a server over the fixture manager and returns it with a bearer token.
+// The server restores the fixture task's runtime, so its context ends with the test and the test
+// waits for the loops to return: a planner round of a finished test must not outlive it and take
+// a tool-process lease of a later test.
 func budgetAPIServer(t *testing.T, f *budgetPGFixture) (*Server, string) {
 	t.Helper()
-	s := New(context.Background(), f.m, t.TempDir(), t.TempDir(), t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, f.m, t.TempDir(), t.TempDir(), t.TempDir())
+	t.Cleanup(func() {
+		cancel()
+		waitEngineRuntimes(s.engine)
+	})
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
@@ -273,5 +295,30 @@ func TestBudgetAPICancelledRequestStopsTheSeed(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the seed kept running after its request was cancelled")
+	}
+}
+
+// A server started by a test must leave no task loop behind: one that kept planning would take a
+// tool-process lease of whichever test runs next.
+func TestBudgetAPIServerLeavesNoTaskLoopBehind(t *testing.T) {
+	var e *Engine
+	t.Run("server", func(t *testing.T) {
+		f := newBudgetPGFixture(t)
+		f.newTask()
+		s, _ := budgetAPIServer(t, f)
+		e = s.engine
+		e.runtimeMu.Lock()
+		n := len(e.runtimes)
+		e.runtimeMu.Unlock()
+		if n == 0 {
+			t.Fatal("the server did not restore the fixture task's runtime: nothing to check")
+		}
+	})
+	e.runtimeMu.Lock()
+	defer e.runtimeMu.Unlock()
+	for id, rt := range e.runtimes {
+		if rt.ctx.Err() == nil {
+			t.Errorf("task %s: its loops still run after the test that started the server ended", id)
+		}
 	}
 }
