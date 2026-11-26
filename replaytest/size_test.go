@@ -3,6 +3,9 @@ package replaytest
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -449,4 +452,132 @@ func TestRetriesAreCountedExactlyInTheReport(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ---- tracked fixtures
+
+// trackedFixture reads a fixture file the repository tracks; the scenarios run the
+// file itself, so what the safety walk checks is what the tests serve.
+func trackedFixture(t *testing.T, name string) string {
+	t.Helper()
+	// A rig changes the working directory, so the path is taken from this file's own.
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("the place of the test sources is unknown")
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "llmreplay", "testdata", "fixtures", name+".json"))
+	if err != nil {
+		t.Fatalf("tracked fixture %s: %v", name, err)
+	}
+	return string(b)
+}
+
+// ---- the text of a request
+
+// part is one piece of text of a request body, decoded: the system text, the text of
+// a user or assistant message, the arguments of a tool call, the text of a tool result.
+type part struct {
+	section string // "system", "user", "assistant", "tool_use" or "tool"
+	msg     int    // index of the message; -1 for the system field of the Messages dialect
+	text    string
+}
+
+// blockText reads a content value that is a string or a list of blocks, and returns
+// the text of the blocks: text blocks, and the nested content of tool results.
+func blockText(raw json.RawMessage) (string, bool) {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s, true
+	}
+	var blocks []struct {
+		Type    string          `json:"type"`
+		Text    string          `json:"text"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil {
+		return "", false
+	}
+	var b strings.Builder
+	for _, x := range blocks {
+		b.WriteString(x.Text)
+		if len(x.Content) > 0 {
+			inner, ok := blockText(x.Content)
+			if !ok {
+				return "", false
+			}
+			b.WriteString(inner)
+		}
+	}
+	return b.String(), true
+}
+
+// textParts splits a request body into its texts, in order. The tool schemas are not
+// text of the conversation and are not part of it.
+func textParts(t reporter, dialect string, body []byte) []part {
+	t.Helper()
+	var in struct {
+		System   json.RawMessage `json:"system"`
+		Messages []struct {
+			Role      string          `json:"role"`
+			Content   json.RawMessage `json:"content"`
+			ToolCalls []struct {
+				Function struct {
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		t.Errorf("a request body is not JSON")
+		return nil
+	}
+	var out []part
+	if len(in.System) > 0 {
+		text, ok := blockText(in.System)
+		if !ok {
+			t.Errorf("the system field is neither a string nor a list of blocks")
+		}
+		out = append(out, part{"system", -1, text})
+	}
+	for i, m := range in.Messages {
+		for _, tc := range m.ToolCalls {
+			out = append(out, part{"tool_use", i, tc.Function.Arguments})
+		}
+		if len(m.Content) == 0 || string(m.Content) == "null" {
+			continue
+		}
+		section := m.Role
+		if dialect == "openai-chat" && m.Role == "tool" {
+			section = "tool"
+		}
+		var blocks []struct {
+			Type    string          `json:"type"`
+			Text    string          `json:"text"`
+			Input   json.RawMessage `json:"input"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(m.Content, &blocks) != nil {
+			text, ok := blockText(m.Content)
+			if !ok {
+				t.Errorf("message %d: its content is neither a string nor a list of blocks", i)
+			}
+			out = append(out, part{section, i, text})
+			continue
+		}
+		for _, b := range blocks {
+			switch b.Type {
+			case "tool_use":
+				out = append(out, part{"tool_use", i, string(b.Input)})
+			case "tool_result":
+				text, ok := blockText(b.Content)
+				if !ok {
+					t.Errorf("message %d: a tool result is neither a string nor a list of blocks", i)
+				}
+				out = append(out, part{"tool", i, text})
+			default:
+				out = append(out, part{section, i, b.Text})
+			}
+		}
+	}
+	return out
 }
