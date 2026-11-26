@@ -113,6 +113,19 @@ func (e *Engine) budgetLedgerCount() int {
 	return len(e.budget.ledgers)
 }
 
+// budgetSettle waits until every ledger of the engine has finished seeding.
+func (e *Engine) budgetSettle() {
+	e.budget.mu.Lock()
+	ents := make([]*budgetEntry, 0, len(e.budget.ledgers))
+	for _, ent := range e.budget.ledgers {
+		ents = append(ents, ent)
+	}
+	e.budget.mu.Unlock()
+	for _, ent := range ents {
+		<-ent.ready
+	}
+}
+
 func (e *Engine) budgetHasLedger(taskID string) bool {
 	e.budget.mu.Lock()
 	defer e.budget.mu.Unlock()
@@ -497,8 +510,8 @@ func TestBudgetRejectedAndClampedRows(t *testing.T) {
 }
 
 func TestBudgetFailureLogsOncePerWindowAndClass(t *testing.T) {
-	boom := func(code string) func(context.Context, string) (db.BudgetSeed, error) {
-		return func(context.Context, string) (db.BudgetSeed, error) {
+	boom := func(code string) func(context.Context, string, func() []db.UsageKey) (db.BudgetSeed, error) {
+		return func(context.Context, string, func() []db.UsageKey) (db.BudgetSeed, error) {
 			return db.BudgetSeed{}, fmt.Errorf("select: %w", &pgconn.PgError{Code: code, Message: "SECRET-QUERY-TEXT"})
 		}
 	}
@@ -509,12 +522,15 @@ func TestBudgetFailureLogsOncePerWindowAndClass(t *testing.T) {
 	e.budget.loadSeed = boom("57014")
 	for _, id := range []string{"1", "2", "3", "4"} {
 		e.budgetOnUsage(usageRow(id, 0, 10, 1))
+		e.budgetSettle()
 	}
 	e.budget.loadSeed = boom("08006") // another class: its own line
 	e.budgetOnUsage(usageRow("5", 0, 10, 1))
+	e.budgetSettle()
 	clock = clock.Add(budgetLogWindow + time.Second)
 	e.budget.loadSeed = boom("57014")
 	e.budgetOnUsage(usageRow("6", 0, 10, 1))
+	e.budgetSettle()
 	out := readLog()
 	if n := countLines(out, "rehydration failed: SQLSTATE 57014"); n != 2 {
 		t.Fatalf("lines for one class = %d, want 2 (one per window):\n%s", n, out)
@@ -527,11 +543,134 @@ func TestBudgetFailureLogsOncePerWindowAndClass(t *testing.T) {
 	}
 }
 
+// ---- hooks never wait for the seed ----------------------------------------------------------
+
+// blockingSeed returns a seed seam that blocks until release is closed, then returns seed. started
+// is closed when the seed begins; hooked is what the seed was handed as its fence.
+func blockingSeed(seed db.BudgetSeed) (load func(context.Context, string, func() []db.UsageKey) (db.BudgetSeed, error), started, release chan struct{}) {
+	started, release = make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	load = func(ctx context.Context, _ string, hooked func() []db.UsageKey) (db.BudgetSeed, error) {
+		once.Do(func() { close(started) })
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return db.BudgetSeed{}, ctx.Err()
+		}
+		if hooked != nil {
+			hooked()
+		}
+		return seed, nil
+	}
+	return load, started, release
+}
+
+func TestBudgetHookDoesNotWaitForTheSeed(t *testing.T) {
+	e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks("1")...)
+	seed := db.BudgetSeed{Rows: []budget.SeedRow{{IntentID: 0, Profile: "p", Calls: 4, Input: 400, Output: 40, FreshInput: 400}}}
+	load, started, release := blockingSeed(seed)
+	e.budget.loadSeed = load
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.budgetOnUsage(usageRow("1", 5, 100, 10))                        // creates the ledger and starts the seed
+		e.budgetOnUsage(usageRow("1", 5, 100, 10))                        // finds it being seeded
+		e.budgetOnToolCall(agent.RunInfo{TaskID: 1, IntentID: 5}, "Bash") // so does a tool call
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("a hook call waited for the blocked seed")
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the seed never started")
+	}
+	close(release)
+	snap, ok := e.BudgetSnapshot("1")
+	if !ok || snap.Source != budgetSourceRehydrated || snap.RehydrateError {
+		t.Fatalf("snapshot: ok=%v source=%q rehydrate_error=%v", ok, snap.Source, snap.RehydrateError)
+	}
+	// 4 seeded calls plus the two hooked ones, each once; and the hooked tool call.
+	if got := snap.Ledger.Task; got.LLMCalls != 6 || got.Tokens != 440+220 || got.ToolCalls != 1 {
+		t.Fatalf("task spend %+v, want 6 calls, 660 tokens, 1 tool call", got)
+	}
+	// Later calls go straight to the ledger.
+	e.budgetOnUsage(usageRow("1", 5, 100, 10))
+	if snap, _ := e.BudgetSnapshot("1"); snap.Ledger.Task.LLMCalls != 7 {
+		t.Fatalf("a call after the seed: %+v", snap.Ledger.Task)
+	}
+}
+
+func TestBudgetSeedFenceCountsEachCallOnce(t *testing.T) {
+	e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks("1")...)
+	row := func(call string, attempt int) db.LLMUsage {
+		u := usageRow("1", 0, 100, 10)
+		u.CallID, u.Attempt = call, attempt
+		return u
+	}
+	// The seed read the rows of c1 and c2 (hooked, then inserted before its snapshot). c3 was hooked but
+	// its insert landed after the snapshot, c4 was hooked after the fence was asked for.
+	e.budget.loadSeed = func(ctx context.Context, _ string, hooked func() []db.UsageKey) (db.BudgetSeed, error) {
+		keys := hooked()
+		slices.SortFunc(keys, func(a, b db.UsageKey) int {
+			return strings.Compare(a.CallID+strconv.Itoa(a.Attempt), b.CallID+strconv.Itoa(b.Attempt))
+		})
+		if want := []db.UsageKey{{CallID: "c1"}, {CallID: "c2", Attempt: 1}, {CallID: "c3"}}; !slices.Equal(keys, want) {
+			t.Errorf("fence keys %v, want %v", keys, want)
+		}
+		e.budgetOnUsage(row("c4", 0))
+		return db.BudgetSeed{
+			Rows:   []budget.SeedRow{{Profile: "p", Calls: 3, Input: 300, Output: 30, FreshInput: 300, Latency: 9 * time.Millisecond}}, // c0, c1, c2
+			InSeed: map[db.UsageKey]struct{}{{CallID: "c1"}: {}, {CallID: "c2", Attempt: 1}: {}},
+		}, nil
+	}
+	e.budget.loadPrices = func(context.Context) (map[string]budget.Prices, error) { return nil, nil }
+	e.budgetOnUsage(row("c1", 0))
+	e.budgetOnUsage(row("c2", 1))
+	e.budgetOnUsage(row("c3", 0))
+	e.budgetOnUsage(usageRow("1", 0, 100, 10)) // no call id: cannot be fenced, counted live
+	snap, ok := e.BudgetSnapshot("1")
+	if !ok || snap.RehydrateError {
+		t.Fatalf("snapshot: ok=%v rehydrate_error=%v", ok, snap.RehydrateError)
+	}
+	// seed 3 (c0, c1, c2) + c3 + the call without an id + c4
+	if got := snap.Ledger.Task; got.LLMCalls != 6 || got.Tokens != 330+3*110 {
+		t.Fatalf("task spend %+v, want 6 calls and 660 tokens", got)
+	}
+}
+
+func TestBudgetPendingBufferIsBounded(t *testing.T) {
+	e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks("1")...)
+	load, started, release := blockingSeed(db.BudgetSeed{})
+	e.budget.loadSeed = load
+	readLog := captureBudgetLog(t)
+	for range budgetPendingMax + 5 {
+		e.budgetOnUsage(usageRow("1", 0, 10, 1))
+	}
+	<-started
+	close(release)
+	snap, ok := e.BudgetSnapshot("1")
+	out := readLog()
+	if !ok || !snap.RehydrateError || !snap.ToolCallsPartial {
+		t.Fatalf("a dropped call must flag the totals: ok=%v rehydrate_error=%v partial=%v", ok, snap.RehydrateError, snap.ToolCallsPartial)
+	}
+	if got := snap.Ledger.Task.LLMCalls; got != budgetPendingMax {
+		t.Fatalf("counted %d calls, want the %d the buffer holds", got, budgetPendingMax)
+	}
+	if n := countLines(out, "5 call(s) not counted"); n != 1 {
+		t.Fatalf("overflow lines = %d, want 1:\n%s", n, out)
+	}
+}
+
 // ---- AC8: a failed seed ----------------------------------------------------------------------
 
 func TestBudgetSeedFailureIsLiveOnly(t *testing.T) {
 	boom := func(e *Engine) {
-		e.budget.loadSeed = func(context.Context, string) (db.BudgetSeed, error) {
+		e.budget.loadSeed = func(context.Context, string, func() []db.UsageKey) (db.BudgetSeed, error) {
 			return db.BudgetSeed{}, fmt.Errorf("select: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement SECRET-QUERY-TEXT"})
 		}
 	}
@@ -569,7 +708,7 @@ func TestBudgetSeedFailureIsLiveOnly(t *testing.T) {
 		defer func() { budgetSeedTimeout = old }()
 		readLog := captureBudgetLog(t)
 		e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks("1")...)
-		e.budget.loadSeed = func(ctx context.Context, _ string) (db.BudgetSeed, error) {
+		e.budget.loadSeed = func(ctx context.Context, _ string, _ func() []db.UsageKey) (db.BudgetSeed, error) {
 			<-ctx.Done()
 			return db.BudgetSeed{}, ctx.Err()
 		}
@@ -590,7 +729,7 @@ func TestBudgetSeedFailureIsLiveOnly(t *testing.T) {
 	t.Run("a panic in the seed", func(t *testing.T) {
 		readLog := captureBudgetLog(t)
 		e, _ := newBudgetUnitEngine(budgetEnv{}, runningTasks("1")...)
-		e.budget.loadSeed = func(context.Context, string) (db.BudgetSeed, error) { panic("SECRET-PANIC") }
+		e.budget.loadSeed = func(context.Context, string, func() []db.UsageKey) (db.BudgetSeed, error) { panic("SECRET-PANIC") }
 		check(t, e, readLog, "panic")
 	})
 
@@ -1170,10 +1309,11 @@ func TestBudgetConcurrentSeedExact(t *testing.T) {
 	task := f.newTask()
 	prof := f.profile("concurrent", db.LLMProfile{PriceInputPerM: 1, PriceOutputPerM: 1})
 	e := f.engine(budgetEnv{})
-	// A slow seed keeps the creating call inside the seed while the other goroutines arrive.
-	e.budget.loadSeed = func(ctx context.Context, id string) (db.BudgetSeed, error) {
+	// A slow seed holds the calls of the other goroutines in the buffer while their rows are inserted
+	// before the seed query runs: the fence must keep those rows from being counted twice.
+	e.budget.loadSeed = func(ctx context.Context, id string, hooked func() []db.UsageKey) (db.BudgetSeed, error) {
 		time.Sleep(60 * time.Millisecond)
-		return f.m.pg.TaskBudgetSeed(ctx, id)
+		return f.m.pg.TaskBudgetSeedFenced(ctx, id, hooked)
 	}
 	f.wire(e)
 

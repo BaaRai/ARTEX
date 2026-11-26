@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -418,23 +419,47 @@ func applyCostEur(d *DB, out []ProfileUsage) error {
 type BudgetSeed struct {
 	Rows      []budget.SeedRow
 	ToolCalls map[int64]int64
+	// InSeed holds the keys, out of those a fenced seed was asked about, whose rows are part of Rows.
+	InSeed map[UsageKey]struct{}
+}
+
+// UsageKey names one llm_usage row of a task: the logical call and its attempt.
+type UsageKey struct {
+	CallID  string
+	Attempt int
 }
 
 // TaskBudgetSeed reads the aggregates of one task in two indexed queries (idx_llm_usage_task,
 // idx_tool_usage_task). taskID is the task registry id. FreshInput is summed per row, with the
-// per-row clamp the dashboard uses. Tool rows exist only for catalog tools, so the tool figure is a
-// lower bound. Numbers only; no row content is read.
+// per-row clamp the dashboard uses; the latency of a row is clamped at zero the same way. Tool rows
+// exist only for catalog tools, so the tool figure is a lower bound. Numbers only; no row content
+// is read.
 func (d *DB) TaskBudgetSeed(ctx context.Context, taskID string) (BudgetSeed, error) {
+	return d.TaskBudgetSeedFenced(ctx, taskID, nil)
+}
+
+// TaskBudgetSeedFenced is TaskBudgetSeed in one repeatable-read snapshot, plus a fence for calls
+// that were reported to a live ledger while the seed ran. hooked is called once, after the
+// aggregates were read, and returns the keys of the calls reported so far; InSeed then names those
+// whose rows are in the aggregates. A call reported after hooked returns is inserted after the
+// snapshot, so it cannot be in the aggregates. The ledger counts every reported call once: from the
+// seed when its key is in InSeed, live otherwise. A nil hooked is a plain seed.
+func (d *DB) TaskBudgetSeedFenced(ctx context.Context, taskID string, hooked func() []UsageKey) (BudgetSeed, error) {
 	taskNum, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil {
 		return BudgetSeed{}, fmt.Errorf("budget seed: task id is not a number")
 	}
-	rows, err := d.QueryContext(ctx, `
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return BudgetSeed{}, err
+	}
+	defer func() { _ = tx.Rollback() }() // read-only: nothing to undo
+	rows, err := tx.QueryContext(ctx, `
 SELECT COALESCE(intent_id,0), COALESCE(profile_name,''), COUNT(*),
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
        COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0),
        COALESCE(SUM(GREATEST(0, input_tokens - cache_read - cache_write)),0),
-       COALESCE(SUM(latency_ms),0)
+       COALESCE(SUM(GREATEST(0, latency_ms)),0)
 FROM llm_usage
 WHERE task_id = $1
 GROUP BY 1, 2
@@ -456,7 +481,7 @@ ORDER BY 1, 2`, taskID)
 	if err := rows.Err(); err != nil {
 		return BudgetSeed{}, err
 	}
-	tools, err := d.QueryContext(ctx, `
+	tools, err := tx.QueryContext(ctx, `
 SELECT COALESCE(intent_id,0), COUNT(*)
 FROM tool_usage
 WHERE task_id = $1
@@ -473,7 +498,46 @@ GROUP BY 1`, taskNum)
 		}
 		seed.ToolCalls[intent] = n
 	}
-	return seed, tools.Err()
+	if err := tools.Err(); err != nil {
+		return BudgetSeed{}, err
+	}
+	if hooked == nil {
+		return seed, nil
+	}
+	return d.seedFence(ctx, tx, taskID, seed, hooked())
+}
+
+// seedFence marks which of the reported calls have their row in the snapshot tx reads from.
+func (d *DB) seedFence(ctx context.Context, tx *sql.Tx, taskID string, seed BudgetSeed, keys []UsageKey) (BudgetSeed, error) {
+	seed.InSeed = map[UsageKey]struct{}{}
+	if len(keys) == 0 {
+		return seed, nil
+	}
+	asked := make(map[UsageKey]struct{}, len(keys))
+	ids := make([]string, 0, len(keys))
+	seen := map[string]bool{}
+	for _, k := range keys {
+		asked[k] = struct{}{}
+		if !seen[k.CallID] {
+			seen[k.CallID] = true
+			ids = append(ids, k.CallID)
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT call_id, COALESCE(attempt,0) FROM llm_usage WHERE task_id = $1 AND call_id = ANY($2)`, taskID, ids)
+	if err != nil {
+		return BudgetSeed{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k UsageKey
+		if err := rows.Scan(&k.CallID, &k.Attempt); err != nil {
+			return BudgetSeed{}, err
+		}
+		if _, ok := asked[k]; ok {
+			seed.InSeed[k] = struct{}{}
+		}
+	}
+	return seed, rows.Err()
 }
 
 // ProfilePrices returns the per-profile prices (EUR per 1M tokens) by profile name, read the way the

@@ -81,7 +81,7 @@ func TestBudgetAPI(t *testing.T) {
 	})
 
 	t.Run("404 for an unknown task before any ledger work", func(t *testing.T) {
-		s.engine.budget.loadSeed = func(context.Context, string) (db.BudgetSeed, error) {
+		s.engine.budget.loadSeed = func(context.Context, string, func() []db.UsageKey) (db.BudgetSeed, error) {
 			t.Error("the seed query ran for an unknown task")
 			return db.BudgetSeed{}, nil
 		}

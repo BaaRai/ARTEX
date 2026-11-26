@@ -93,6 +93,59 @@ func TestTaskBudgetSeed(t *testing.T) {
 	}
 }
 
+// TestTaskBudgetSeedFence pins what the ledger needs to count a call exactly once while the seed
+// runs: the aggregates and the fence read one snapshot, so a row committed after the snapshot is
+// neither summed nor reported as present, and a negative latency never lowers the latency sum.
+func TestTaskBudgetSeedFence(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer d.Close()
+	task := strconv.FormatInt(time.Now().UnixNano()%1_000_000_000+9_000_000_000, 10)
+	cleanup := func() { _, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, task) }
+	cleanup()
+	defer cleanup()
+	insert := func(call string, attempt, latency int) {
+		t.Helper()
+		if err := d.InsertLLMUsage(&LLMUsage{TaskID: task, ProfileName: "pf", CallID: call, Attempt: attempt, InputTokens: 10, OutputTokens: 1, LatencyMs: latency, Status: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("call-a", 0, 20)
+	insert("call-b", 1, -50) // a negative latency is clamped in the sum, not subtracted
+	insert("call-c", 0, 5)
+
+	var asked int
+	seed, err := d.TaskBudgetSeedFenced(context.Background(), task, func() []UsageKey {
+		asked++
+		insert("call-late", 0, 1) // committed after the snapshot of the aggregates was taken
+		return []UsageKey{{"call-a", 0}, {"call-b", 0}, {"call-late", 0}, {"call-missing", 0}, {"call-b", 1}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked != 1 {
+		t.Fatalf("the hooked keys were asked for %d times, want once", asked)
+	}
+	if len(seed.Rows) != 1 || seed.Rows[0].Calls != 3 || seed.Rows[0].Latency != 25*time.Millisecond {
+		t.Fatalf("aggregates %+v: want 3 calls (the late row is not in the snapshot) and 25 ms (-50 clamped to 0)", seed.Rows)
+	}
+	want := map[UsageKey]struct{}{{"call-a", 0}: {}, {"call-b", 1}: {}}
+	if !reflect.DeepEqual(seed.InSeed, want) {
+		t.Fatalf("in seed = %v, want %v (same call id with another attempt, the late row and a missing row are not in it)", seed.InSeed, want)
+	}
+
+	plain, err := d.TaskBudgetSeedFenced(context.Background(), task, nil)
+	if err != nil || len(plain.InSeed) != 0 || plain.Rows[0].Calls != 4 {
+		t.Fatalf("without a fence: %+v, %v", plain, err)
+	}
+	empty, err := d.TaskBudgetSeedFenced(context.Background(), task, func() []UsageKey { return nil })
+	if err != nil || len(empty.InSeed) != 0 {
+		t.Fatalf("no keys: %+v, %v", empty.InSeed, err)
+	}
+}
+
 // TestProfilePrices checks that the budget ledger reads the same per-profile prices the dashboard
 // does: the first row of a name wins, a missing price is zero.
 func TestProfilePrices(t *testing.T) {
