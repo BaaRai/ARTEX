@@ -1,0 +1,167 @@
+{
+ "schema": "artex.llmreplay/v1",
+ "id": "scenario-context-window",
+ "description": "A worker reads a local file in pieces with a shell command, six times, and finishes. The usage it reports grows once, to the size (15,000 tokens) that makes a small context window ask for a summary of the earlier turns; the summary lane answers that request, and it is never asked at a large window.",
+ "provenance": {
+  "kind": "synthetic"
+ },
+ "dialect": [
+  "openai-chat",
+  "anthropic-messages"
+ ],
+ "usage": {
+  "mode": "scripted"
+ },
+ "tools_allowed": [
+  "Bash"
+ ],
+ "lanes": [
+  {
+   "name": "summary",
+   "match": {
+    "session_role": "worker",
+    "tools_absent": true
+   },
+   "per_session": false,
+   "on_exhausted": "fail",
+   "steps": [
+    {
+     "respond": {
+      "text": "<analysis>The worker has read the same local file several times.</analysis>\n<summary>\n1. Primary request: read a local file in pieces.\n2. Work so far: several pieces were read; nothing was written.\n3. Next: finish with a closing line.\n</summary>",
+      "stop": "end_turn"
+     },
+     "usage": {
+      "input": 9000,
+      "output": 60
+     }
+    }
+   ]
+  },
+  {
+   "name": "worker-alpha",
+   "match": {
+    "session_role": "worker",
+    "contains": "FIXTURE-INTENT-ALPHA"
+   },
+   "per_session": true,
+   "on_exhausted": "fail",
+   "steps": [
+    {
+     "respond": {
+      "tool_calls": [
+       {
+        "name": "Bash",
+        "input": {
+         "command": "head -c 6000 {{WORKDIR}}/context-source.txt"
+        }
+       }
+      ],
+      "stop": "tool_use"
+     },
+     "usage": {
+      "input": 600,
+      "output": 40
+     }
+    },
+    {
+     "respond": {
+      "tool_calls": [
+       {
+        "name": "Bash",
+        "input": {
+         "command": "head -c 6000 {{WORKDIR}}/context-source.txt"
+        }
+       }
+      ],
+      "stop": "tool_use"
+     },
+     "usage": {
+      "input": 700,
+      "output": 40
+     }
+    },
+    {
+     "respond": {
+      "tool_calls": [
+       {
+        "name": "Bash",
+        "input": {
+         "command": "head -c 6000 {{WORKDIR}}/context-source.txt"
+        }
+       }
+      ],
+      "stop": "tool_use"
+     },
+     "usage": {
+      "input": 800,
+      "output": 40
+     }
+    },
+    {
+     "respond": {
+      "tool_calls": [
+       {
+        "name": "Bash",
+        "input": {
+         "command": "head -c 6000 {{WORKDIR}}/context-source.txt"
+        }
+       }
+      ],
+      "stop": "tool_use"
+     },
+     "usage": {
+      "input": 900,
+      "output": 40
+     }
+    },
+    {
+     "respond": {
+      "tool_calls": [
+       {
+        "name": "Bash",
+        "input": {
+         "command": "head -c 6000 {{WORKDIR}}/context-source.txt"
+        }
+       }
+      ],
+      "stop": "tool_use"
+     },
+     "usage": {
+      "input": 15000,
+      "output": 40
+     }
+    },
+    {
+     "respond": {
+      "tool_calls": [
+       {
+        "name": "Bash",
+        "input": {
+         "command": "head -c 6000 {{WORKDIR}}/context-source.txt"
+        }
+       }
+      ],
+      "stop": "tool_use"
+     },
+     "usage": {
+      "input": 900,
+      "output": 40
+     }
+    },
+    {
+     "respond": {
+      "text": "The file was read in pieces; done.",
+      "stop": "end_turn"
+     },
+     "usage": {
+      "input": 900,
+      "output": 12
+     }
+    }
+   ]
+  }
+ ],
+ "default": {
+  "action": "fail"
+ }
+}
