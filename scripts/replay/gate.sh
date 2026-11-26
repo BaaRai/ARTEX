@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Gate for the replay harness: the llmreplay package and its binary, the replaytest
 # glue that drives real ARTEX code through the replay server, and the in-package
-# scenario tests of ./agent.
+# scenario tests of ./agent and ./server.
 #
 # A green `go test` can hide tests that did not run: a skipped test reads as passed, and
 # a test that was filtered out or never written reads as nothing at all. This script runs
@@ -21,7 +21,8 @@
 #   scripts/replay/gate.sh --self-test      only the self-test; needs go, no database
 #
 # ARTEX_PG_DSN must name a PostgreSQL test server. The replay tests use their own database,
-# <DB>_replay, and the agent tests theirs, <DB>_agent; both are created when missing.
+# <DB>_replay, the agent tests theirs, <DB>_agent, and the server tests theirs, <DB>_server; all
+# are created when missing.
 #
 # Inside a git checkout the gate exports ARTEX_REPLAY_COMMIT=<HEAD>, the commit the rows of a
 # report are stamped with, and it exports NORMA_RIPGREP_NO_INSTALL=1 so that no scripted Grep can
@@ -37,12 +38,13 @@ cd "$(dirname "$0")/../.."
 # it for every process it starts as well.
 export NORMA_RIPGREP_NO_INSTALL=1
 
-# Top-level tests that must have passed: 181, from a run with -json of ./llmreplay/...
-# and ./replaytest plus the TestScenario tests of ./agent. Raise the count with the tests,
-# never lower it to make the gate pass.
-MIN_REPLAY_TESTS=181
+# Top-level tests that must have passed: 186, from a run with -json of ./llmreplay/...
+# and ./replaytest plus the TestScenario tests of ./agent and the TestScn tests of ./server.
+# Raise the count with the tests, never lower it to make the gate pass.
+MIN_REPLAY_TESTS=186
 MAX_SECONDS=180
 AGENT_PATTERN='^TestScenario'
+SERVER_PATTERN='^TestScn'
 
 REQUIRED_TESTS=(
   TestTrackedFixturesAreSafe
@@ -64,6 +66,11 @@ REQUIRED_TESTS=(
   TestEveryRuleHasASample
   TestRipgrepInstallIsOffBeforeAnyHarnessRun
   TestTwoRequestsInFlightTogetherAreReportedNotPaired
+  TestScnPlannerWakeStorm
+  TestScnParallelWorkers
+  TestScnProviderFaults
+  TestScnRestartContinuesTheRun
+  TestScnNoFindingsEndsAndReports
 )
 
 # Output of a failed test that holds one of these is not echoed: a test that leaked a canary
@@ -257,6 +264,9 @@ go test -json -count=1 -p 1 ./llmreplay/... ./replaytest >"$out" || status=$?
 agent_status=0
 go test -json -count=1 -p 1 -run "$AGENT_PATTERN" ./agent >>"$out" || agent_status=$?
 [ "$status" -ne 0 ] || status=$agent_status
+server_status=0
+go test -json -count=1 -p 1 -run "$SERVER_PATTERN" ./server >>"$out" || server_status=$?
+[ "$status" -ne 0 ] || status=$server_status
 ELAPSED=$((SECONDS - start))
 
 evaluate "$out" "$status" "$MIN_REPLAY_TESTS" || exit 1
