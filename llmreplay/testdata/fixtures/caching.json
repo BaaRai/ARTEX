@@ -1,0 +1,22 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "scenario-caching",
+  "description": "A planner answers two rounds and reports, with each answer, how many input tokens it read from a cache and how many it wrote to one.",
+  "provenance": {"kind": "synthetic"},
+  "dialect": ["openai-chat", "anthropic-messages"],
+  "usage": {"mode": "scripted"},
+  "tools_allowed": [],
+  "lanes": [
+    {
+      "name": "planner",
+      "match": {"session_role": "planner"},
+      "per_session": false,
+      "on_exhausted": "fail",
+      "steps": [
+        {"respond": {"text": "Round one: nothing to plan yet.", "stop": "end_turn"}, "usage": {"input": 1200, "output": 40, "cache_read": 800, "cache_write": 100}},
+        {"respond": {"text": "Round two: nothing changed.", "stop": "end_turn"}, "usage": {"input": 1300, "output": 8, "cache_read": 800, "cache_write": 100}}
+      ]
+    }
+  ],
+  "default": {"action": "fail"}
+}
