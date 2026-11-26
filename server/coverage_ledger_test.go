@@ -68,6 +68,31 @@ func TestCoverageAPILedgerField(t *testing.T) {
 		}
 	})
 
+	t.Run("the existing fields are byte-identical to the asset coverage", func(t *testing.T) {
+		id, err := strconv.ParseInt(task.ID, 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cov, err := f.m.Assets().TaskCoverageWithSources(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cov.Enabled = true
+		want, err := json.Marshal(cov)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := getCoverage(s, token, task.ID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+		// The answer is the coverage object with the ledger appended after its last field.
+		head := string(want[:len(want)-1]) + `,"ledger":`
+		if !strings.HasPrefix(rec.Body.String(), head) {
+			t.Fatalf("existing fields changed:\n got: %s\nwant prefix: %s", rec.Body.String(), head)
+		}
+	})
+
 	t.Run("disabled coverage answers enabled false without a ledger", func(t *testing.T) {
 		off := false
 		task2, err := f.m.CreateTaskWithOptions("no coverage", "goal", db.TaskCreateOptions{CoverageEnabled: &off})
