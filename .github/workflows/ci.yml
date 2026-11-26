@@ -88,6 +88,14 @@ jobs:
         env:
           UPGRADE_GATE_REQUIRE_GIT: "1"
         run: bash scripts/upgrade-gate.sh
+      - name: Replay gate
+        # Fails when a replay test is skipped or fails, when fewer than the expected
+        # number ran, when a required test did not pass (the safety walk over every
+        # tracked fixture, the architecture checks, the tests through the real
+        # adapters), and when it takes longer than three minutes. Its own databases
+        # on the postgres service, <database>_replay and <database>_agent.
+        timeout-minutes: 3
+        run: bash scripts/replay/gate.sh
       - name: go test -race
         # Race detector on the packages that pass under -race today. ./server is
         # left out until it has been checked with -race against postgres.
@@ -98,7 +106,7 @@ jobs:
 
         run: >-
           go test -race -p 1 ./agent ./cmd/artex ./config ./db ./db/dbtest ./evidence ./guard
-          ./intercept ./llmpool ./llmrec ./mcphttp ./notify ./sidequestion ./traffic
+          ./intercept ./llmpool ./llmrec ./mcphttp ./notify ./sidequestion ./traffic ./llmreplay/... ./replaytest
       - name: Norma server adapter races
         run: go test -race ./server -run 'TestNormaRetry|TestNormaOpaque|TestFixedEndpointConnection' -timeout=180s
 
