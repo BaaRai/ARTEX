@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"sort"
@@ -383,15 +385,35 @@ func buildCommit() string {
 	return "unknown"
 }
 
-func sdkVersion() string {
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, d := range info.Deps {
-			if d.Path == "github.com/Autumn-27/norma" && d.Version != "" && d.Version != "(devel)" {
-				return d.Version
-			}
-		}
+var reNormaRequire = regexp.MustCompile(`(?m)^[ \t]*(?:require[ \t]+)?github\.com/Autumn-27/norma[ \t]+(v[0-9][^ \t\r\n]*)`)
+
+// normaVersionIn is the version of the SDK module that a go.mod requires; a
+// replace line is not a requirement and is not read.
+func normaVersionIn(gomod []byte) string {
+	if m := reNormaRequire.FindSubmatch(gomod); m != nil {
+		return string(m[1])
 	}
 	return "unknown"
+}
+
+// sdkVersion is the version of the SDK module the harness runs against. A test
+// binary carries no build information about its dependencies, so the version is
+// read from the go.mod above this file.
+func sdkVersion() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return "unknown"
+	}
+	for dir := filepath.Dir(file); ; {
+		if data, err := os.ReadFile(filepath.Join(dir, "go.mod")); err == nil {
+			return normaVersionIn(data)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "unknown"
+		}
+		dir = parent
+	}
 }
 
 func ptr(s string) *string { return &s }
@@ -670,5 +692,25 @@ func TestPositiveAssertionsFailWhenAFlagDoesNothing(t *testing.T) {
 	positive(&rec, "positive", 1)
 	if len(rec.msgs) != 2 {
 		t.Errorf("positive reported %d failures for a zero, a negative and a positive change, want 2", len(rec.msgs))
+	}
+}
+
+// A row states the SDK version it was measured against, and the comparison refuses
+// rows of two versions; a version that reads "unknown" would let two different SDKs
+// pass for the same one. The version is the one go.mod requires.
+func TestSDKVersionIsTheOneGoModRequires(t *testing.T) {
+	if v := sdkVersion(); !regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+`).MatchString(v) {
+		t.Errorf("sdkVersion() = %q, want the version go.mod requires", v)
+	}
+	for name, tc := range map[string]struct{ gomod, want string }{
+		"a require block":        {"module m\n\nrequire (\n\tgithub.com/Autumn-27/norma v0.7.4\n\tother.example/x v1.0.0\n)\n", "v0.7.4"},
+		"a single require":       {"module m\n\nrequire github.com/Autumn-27/norma v0.4.8\n", "v0.4.8"},
+		"a replace is not read":  {"module m\n\nrequire github.com/Autumn-27/norma v0.7.4\nreplace github.com/Autumn-27/norma => /norma\n", "v0.7.4"},
+		"a replace with version": {"module m\n\nrequire github.com/Autumn-27/norma v0.7.4\nreplace github.com/Autumn-27/norma v0.7.4 => ./third_party/norma v0.0.0\n", "v0.7.4"},
+		"no SDK":                 {"module m\n\nrequire other.example/x v1.0.0\n", "unknown"},
+	} {
+		if got := normaVersionIn([]byte(tc.gomod)); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
 	}
 }

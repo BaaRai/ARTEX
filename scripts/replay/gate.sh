@@ -28,10 +28,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-# Top-level tests that must have passed: 162, from a run with -json of ./llmreplay/...
+# Top-level tests that must have passed: 163, from a run with -json of ./llmreplay/...
 # and ./replaytest plus the TestScenario tests of ./agent. Raise the count with the tests,
 # never lower it to make the gate pass.
-MIN_REPLAY_TESTS=162
+MIN_REPLAY_TESTS=163
 MAX_SECONDS=180
 AGENT_PATTERN='^TestScenario'
 
