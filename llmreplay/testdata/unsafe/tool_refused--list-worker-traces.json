@@ -1,7 +1,7 @@
 {
   "schema": "artex.llmreplay/v1",
-  "id": "unsafe-tool_not_listed-worker-trace-list",
-  "description": "Unsafe sample for the safety linter, expected rule tool_not_listed.",
+  "id": "unsafe-tool_refused-list-worker-traces",
+  "description": "Unsafe sample for the safety linter, expected rule tool_refused.",
   "provenance": {
     "kind": "synthetic"
   },

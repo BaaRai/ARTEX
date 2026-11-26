@@ -175,6 +175,8 @@ var refusedTools = []string{
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph", "list_task_findings",
 	"add_task_hint", "get_task_worker_trace", "list_task_worker_traces", "search_task_worker_traces",
 	"get_task_node_detail", "update_finding_report", "get_finding_traffic", "bind_finding_traffic",
+	// the logic behind list_task_worker_traces under its name in code; no agent is offered it
+	"list_worker_traces",
 	// finding retest tools
 	"get_finding_retest_context", "record_finding_retest_result",
 	// traffic tools
