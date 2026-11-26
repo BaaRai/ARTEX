@@ -851,16 +851,32 @@ func repoRootOf(dir string) string {
 // WriteReport writes the documents as JSON lines to path. The path must be
 // absolute and clean, must not lie in a benchmark-results directory and must
 // not lie inside the repository of the working directory (a report left there
-// could enter an image build context). The directory must exist.
+// could enter an image build context). The directory must exist. The checks
+// look at the directory the file really lands in, after symlinks are resolved.
+// The file is written under a temporary name in that directory and renamed over
+// path, so a symlink at path is replaced, never written through.
 func WriteReport(path string, docs ...any) error {
 	if err := checkReportPath(path); err != nil {
 		return err
 	}
-	if wd, err := os.Getwd(); err == nil {
-		if root := repoRootOf(wd); root != "" {
-			if rel, err := filepath.Rel(root, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return errors.New("llmreplay: the report path is inside the repository")
-			}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("llmreplay: report directory: %w", err)
+	}
+	target := filepath.Join(dir, filepath.Base(path))
+	if err := checkReportPath(target); err != nil {
+		return err
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("llmreplay: working directory: %w", err)
+	}
+	if wd, err = filepath.EvalSymlinks(wd); err != nil {
+		return fmt.Errorf("llmreplay: working directory: %w", err)
+	}
+	if root := repoRootOf(wd); root != "" {
+		if rel, err := filepath.Rel(root, target); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return errors.New("llmreplay: the report path is inside the repository")
 		}
 	}
 	var buf bytes.Buffer
@@ -872,15 +888,22 @@ func WriteReport(path string, docs ...any) error {
 		buf.Write(b)
 		buf.WriteByte('\n')
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(dir, ".report-*.tmp") // mode 0600
 	if err != nil {
 		return fmt.Errorf("llmreplay: report file: %w", err)
 	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
-		f.Close()
-		return fmt.Errorf("llmreplay: report file: %w", err)
+	tmp := f.Name()
+	_, err = f.Write(buf.Bytes())
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
-	if err := f.Close(); err != nil {
+	if err == nil {
+		err = os.Rename(tmp, target)
+	}
+	if err != nil {
+		if rerr := os.Remove(tmp); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			err = errors.Join(err, rerr)
+		}
 		return fmt.Errorf("llmreplay: report file: %w", err)
 	}
 	return nil

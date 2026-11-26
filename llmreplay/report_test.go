@@ -866,3 +866,88 @@ func TestWriteReport(t *testing.T) {
 		t.Error("a missing directory was not reported")
 	}
 }
+
+// The checks look at where the file would really land: a symlinked directory leads into the
+// repository or into a benchmark-results directory just as a plain path does.
+func TestWriteReportFollowsSymlinkedDirectoriesBeforeItChecksThePath(t *testing.T) {
+	dir := t.TempDir()
+	root, _ := moduleRoot(t)
+	inRepo := filepath.Join(root, "llmreplay")
+	link := filepath.Join(dir, "to-repo")
+	if err := os.Symlink(inRepo, link); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(inRepo, "must-not-exist-via-link.jsonl")
+	if err := WriteReport(filepath.Join(link, "must-not-exist-via-link.jsonl"), fullRow()); err == nil {
+		t.Error("a path inside the repository, reached through a symlink, was accepted")
+	}
+	if _, err := os.Lstat(target); err == nil {
+		os.Remove(target)
+		t.Error("the file was created inside the repository")
+	}
+
+	results := filepath.Join(dir, "benchmark-results")
+	if err := os.Mkdir(results, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(results, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteReport(filepath.Join(alias, "r.jsonl"), fullRow()); err == nil {
+		t.Error("a benchmark-results directory, reached through a symlink, was accepted")
+	}
+	if _, err := os.Lstat(filepath.Join(results, "r.jsonl")); err == nil {
+		t.Error("the file was created in benchmark-results")
+	}
+}
+
+// The file is written to a temporary name and renamed over the target, so a symlink at the
+// target is replaced and what it pointed at is not written through.
+func TestWriteReportDoesNotWriteThroughASymlinkAtTheTarget(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("keep me\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "report.jsonl")
+	if err := os.Symlink(victim, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteReport(path, fullRow()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(victim); err != nil || string(got) != "keep me\n" {
+		t.Fatalf("the file behind the symlink changed: %q, %v", got, err)
+	}
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the report is %v, %v; want a regular file of mode 0600", fi, err)
+	}
+	// A second write replaces the first.
+	if err := WriteReport(path, map[string]int{"x": 2}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || strings.TrimSpace(string(got)) != `{"x":2}` {
+		t.Fatalf("the report after a second write: %q, %v", got, err)
+	}
+}
+
+// A write that fails leaves no temporary file behind.
+func TestWriteReportLeavesNoTemporaryFileWhenItFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "taken")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteReport(path, fullRow()); err == nil {
+		t.Fatal("a directory at the target was overwritten")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "taken" {
+		t.Errorf("the directory holds %d entries after a failed write, want only the target", len(entries))
+	}
+}
