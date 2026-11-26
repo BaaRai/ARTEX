@@ -1,6 +1,7 @@
 package replaytest
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -38,10 +39,17 @@ SELECT $1, id, 'info', 'finding ' || id, 'low', 'finding ' || id || ' ' || repea
 FROM exploration_nodes WHERE exploration_id = $2 AND kind = 'finding' AND origin = 'fixture'`, g.task.ID, g.task.ExplorationID); err != nil {
 		r.t.Fatalf("seed the findings: %v", err)
 	}
+	// The names carry the task id, and the assets are removed when the test ends: the
+	// deletion of a task leaves assets that were written by a statement of their own.
 	if _, err := r.d.Exec(`INSERT INTO assets(type, domain, root_domain, task_ids)
-SELECT 'subdomain', 'h' || n || '.large.test', 'large.test', ARRAY[$1::bigint] FROM generate_series(1, $2) AS n`, g.task.ID, largeAssets); err != nil {
+SELECT 'subdomain', 'h' || n || '.t' || $3::text || '.large.test', 't' || $3::text || '.large.test', ARRAY[$1::bigint] FROM generate_series(1, $2) AS n`, g.task.ID, largeAssets, strconv.FormatInt(g.task.ID, 10)); err != nil {
 		r.t.Fatalf("seed the assets: %v", err)
 	}
+	r.t.Cleanup(func() {
+		if _, err := r.d.Exec(`DELETE FROM assets WHERE task_ids = ARRAY[$1::bigint]`, g.task.ID); err != nil {
+			r.t.Errorf("remove the assets: %v", err)
+		}
+	})
 	r.t.Logf("seeded %d facts, %d findings and %d assets in %v", largeFacts, largeFindings, largeAssets, time.Since(start).Round(time.Millisecond))
 }
 
