@@ -30,6 +30,7 @@ import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-que
 import { TodoPopover } from "@/components/todo-popover";
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { Transcript } from "@/components/transcript";
+import { nextSelectedIdForAgentFilter, resolveDraftAgentKey } from "@/lib/chat-agent-filter";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -358,22 +359,28 @@ function LLMProfileRow({
 function DraftChat({
   agents,
   profiles,
+  defaultAgentKey = null,
   onStarted,
 }: {
   agents: Agent[];
   profiles: LLMProfile[];
+  defaultAgentKey?: string | null;
   onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }) => void;
 }) {
-  const [agentKey, setAgentKey] = React.useState("");
+  const [agentKey, setAgentKey] = React.useState(() => resolveDraftAgentKey("", agents, defaultAgentKey, true));
   const [llmProfileId, setLlmProfileId] = React.useState<number | null>(null);
   const [input, setInput] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
+  const prevDefaultAgentKey = React.useRef<string | null>(defaultAgentKey);
 
-  // default the agent to Auto once agents load.
+  // Default to the active agent filter (falling back to Auto) on load and
+  // whenever the sidebar agent filter changes.
   React.useEffect(() => {
-    if (!agentKey && agents.some((a) => a.key === "auto")) setAgentKey("auto");
-  }, [agentKey, agents]);
+    const filterChanged = prevDefaultAgentKey.current !== defaultAgentKey;
+    prevDefaultAgentKey.current = defaultAgentKey;
+    setAgentKey((current) => resolveDraftAgentKey(current, agents, defaultAgentKey, filterChanged));
+  }, [agents, defaultAgentKey]);
 
   const agent = agents.find((a) => a.key === agentKey);
 
@@ -1214,6 +1221,9 @@ export default function ChatPage() {
 
   function changeAgentFilter(key: string | null) {
     setAgentFilter(key);
+    if (selectedId !== null && nextSelectedIdForAgentFilter(selectedId, convs, key) === null) {
+      selectConversation(null);
+    }
     setVisibleConversationCount(CONVERSATION_LIST_PAGE);
     setSelectedConversationIds(new Set());
     setBulkDeleteOpen(false);
@@ -1527,6 +1537,7 @@ export default function ChatPage() {
             <DraftChat
               agents={chatAgents}
               profiles={profiles}
+              defaultAgentKey={agentFilter}
               onStarted={(c, pending) => {
                 if (agentFilter !== null && agentFilter !== c.agent_key) changeAgentFilter(null);
                 // Insert the new conversation immediately so `selected` resolves to
