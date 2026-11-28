@@ -59,7 +59,8 @@ func TestLLMTestStoredProfileProxyCredentials(t *testing.T) {
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		header.Store(r.Header.Get("X-Route-Secret"))
-		w.WriteHeader(200)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"m","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
 	}))
 	t.Cleanup(proxy.Close)
 	pid, err := m.pg.SaveProfile(&db.LLMProfile{Name: "route-test", Format: "bedrock-gateway", Model: "m", BaseURL: endpoint.URL, APIKey: "stored-key", CustomHeaders: "X-Route-Secret: stored-header"})
