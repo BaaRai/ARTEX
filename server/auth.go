@@ -303,6 +303,14 @@ func sameOrigin(r *http.Request) bool {
 	if r.Header.Get("Sec-Fetch-Site") == "same-origin" {
 		return true
 	}
+	return originMatchesRequest(r)
+}
+
+// originMatchesRequest checks strictly whether the Origin header matches the
+// request's scheme and host:port, without trusting Sec-Fetch-Site. Used by
+// cors() before echoing Access-Control-Allow-Origin so a non-browser caller or
+// proxy cannot trigger reflection of an arbitrary Origin via Sec-Fetch-Site.
+func originMatchesRequest(r *http.Request) bool {
 	o, err := url.Parse(r.Header.Get("Origin"))
 	if err != nil || o.Host == "" {
 		return false
@@ -311,7 +319,7 @@ func sameOrigin(r *http.Request) bool {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	return o.Scheme == scheme && hostWithPort(o.Host, scheme) == hostWithPort(r.Host, scheme)
+	return strings.EqualFold(o.Scheme, scheme) && hostWithPort(o.Host, scheme) == hostWithPort(r.Host, scheme)
 }
 
 // hostWithPort returns host in lower case with its port, the scheme's default
