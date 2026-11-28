@@ -11,8 +11,8 @@
 // To translate the UI into another language, add locales/<code>.json and register it below.
 
 import tr from "./locales/tr.json";
-import zhCN from "./locales/zh-CN.json";
 import vi from "./locales/vi.json";
+import zhCN from "./locales/zh-CN.json";
 
 export type Locale = "tr" | "en" | "zh-CN" | "vi";
 
@@ -77,11 +77,9 @@ const dict = DICTIONARIES[locale];
 export type TVars = Record<string, string | number>;
 
 export function t(key: string, vars?: TVars): string {
-  const s = Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key;
+  const s = Object.hasOwn(dict, key) ? dict[key] : key;
   if (!vars) return s;
-  return s.replace(/\{(\w+)\}/g, (m, name: string) =>
-    Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : m,
-  );
+  return s.replace(/\{(\w+)\}/g, (m, name: string) => (Object.hasOwn(vars, name) ? String(vars[name]) : m));
 }
 
 export function setLocale(next: Locale) {

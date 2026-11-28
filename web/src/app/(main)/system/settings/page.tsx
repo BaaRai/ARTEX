@@ -259,7 +259,9 @@ export default function SystemSettingsPage() {
       .setSettings({ global_proxy: globalProxyInput.trim() })
       .then((s) => {
         apply(s);
-        toast.success(globalProxyInput.trim() ? t("Saved global proxy") : t("Cleared global proxy (direct connection)"));
+        toast.success(
+          globalProxyInput.trim() ? t("Saved global proxy") : t("Cleared global proxy (direct connection)"),
+        );
       })
       .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
       .finally(() => setSavingGlobalProxy(false));
@@ -279,7 +281,12 @@ export default function SystemSettingsPage() {
       })
       .then((r) => {
         if (r.ok)
-          toast.success(t("Search test succeeded · {backend} returned {count} results", { backend: r.backend ?? "", count: r.count ?? 0 }));
+          toast.success(
+            t("Search test succeeded · {backend} returned {count} results", {
+              backend: r.backend ?? "",
+              count: r.count ?? 0,
+            }),
+          );
         else toast.error(t("Search test failed: {error}", { error: r.error || t("unknown error") }));
       })
       .catch((e) => toast.error(t("Search test failed: {error}", { error: (e as Error).message })))
@@ -323,7 +330,9 @@ export default function SystemSettingsPage() {
           <CardContent className="space-y-2.5">
             <div className="flex items-center justify-between gap-4">
               <Label htmlFor="traffic-capture" className="text-sm font-normal text-muted-foreground">
-                {trafficCapture ? t("On · recording traffic and injecting proxy") : t("Off · no recording, no proxy injection")}
+                {trafficCapture
+                  ? t("On · recording traffic and injecting proxy")
+                  : t("Off · no recording, no proxy injection")}
               </Label>
               <Switch
                 id="traffic-capture"
@@ -334,7 +343,9 @@ export default function SystemSettingsPage() {
             </div>
             {loaded && !trafficCapture && (
               <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
-                {t("Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.")}
+                {t(
+                  "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
+                )}
               </p>
             )}
           </CardContent>
@@ -616,7 +627,9 @@ export default function SystemSettingsPage() {
                 </div>
                 {braveNeedsKey && (
                   <p className="text-xs text-amber-500">
-                    {t("Brave is selected but no key is configured — the search tool stays disabled until you save one.")}
+                    {t(
+                      "Brave is selected but no key is configured — the search tool stays disabled until you save one.",
+                    )}
                   </p>
                 )}
                 <p className="text-muted-foreground text-xs">
@@ -636,7 +649,9 @@ export default function SystemSettingsPage() {
                     id="tavily-key"
                     type="password"
                     autoComplete="off"
-                    placeholder={tavilyKeySet ? t("Configured (leave empty to keep)") : t("Enter Tavily API Key (tvly-…)")}
+                    placeholder={
+                      tavilyKeySet ? t("Configured (leave empty to keep)") : t("Enter Tavily API Key (tvly-…)")
+                    }
                     value={tavilyKeyInput}
                     disabled={!loaded || savingTavilyKey}
                     onChange={(e) => setTavilyKeyInput(e.target.value)}
@@ -651,10 +666,14 @@ export default function SystemSettingsPage() {
                 </div>
                 {webSearch && backend === "tavily" && !tavilyKeySet && (
                   <p className="text-xs text-amber-500">
-                    {t("Tavily is selected but no key is configured — the search tool stays disabled until you save one.")}
+                    {t(
+                      "Tavily is selected but no key is configured — the search tool stays disabled until you save one.",
+                    )}
                   </p>
                 )}
-                <p className="text-muted-foreground text-xs">{t("Register and get an API key at https://tavily.com.")}</p>
+                <p className="text-muted-foreground text-xs">
+                  {t("Register and get an API key at https://tavily.com.")}
+                </p>
               </div>
             )}
 

@@ -1,8 +1,7 @@
 "use client";
 
-import { useQueryState } from "@/hooks/use-query-state";
-
 import * as React from "react";
+
 import {
   DownloadIcon,
   FileIcon,
@@ -18,45 +17,26 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
-  Sheet,
-  SheetContent,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { formatBytes, formatShortDateTime } from "@/lib/format";
-import { cn } from "@/lib/utils";
-import { api } from "@/lib/api";
-import type { WorkspaceEntry } from "@/lib/types";
+import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
+import { api } from "@/lib/api";
+import { formatBytes, formatShortDateTime } from "@/lib/format";
+import type { WorkspaceEntry } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 import { initialWorkspacePageState, workspacePageReducer } from "./_state/workspace-page.reducer";
 
 export default function WorkspacePage() {
   const [urlPath, setUrlPath] = useQueryState("path", "");
-  const [state, dispatch] = React.useReducer(
-    workspacePageReducer,
-    urlPath,
-    (initialPath) => ({ ...initialWorkspacePageState, path: initialPath }),
-  );
+  const [state, dispatch] = React.useReducer(workspacePageReducer, urlPath, (initialPath) => ({
+    ...initialWorkspacePageState,
+    path: initialPath,
+  }));
   React.useEffect(() => {
     dispatch({ type: "pathChanged", path: urlPath });
   }, [urlPath]);
@@ -76,28 +56,27 @@ export default function WorkspacePage() {
   const uploadRef = React.useRef<HTMLInputElement>(null);
 
   const loadSequence = React.useRef(0);
-  const load = React.useCallback(
-    (p: string) => {
-      const sequence = ++loadSequence.current;
-      dispatch({ type: "list/loadStarted" });
-      api
-        .workspaceList(p)
-        .then((r) => {
-          if (sequence === loadSequence.current) {
-            dispatch({ type: "directoryLoaded", path: r.path, entries: r.entries });
-          }
-        })
-        .catch((e) => toast.error(t("Failed to read directory: {error}", { error: (e as Error).message })))
-        .finally(() => {
-          if (sequence === loadSequence.current) dispatch({ type: "list/loadFinished" });
-        });
-    },
-    [],
-  );
+  const load = React.useCallback((p: string) => {
+    const sequence = ++loadSequence.current;
+    dispatch({ type: "list/loadStarted" });
+    api
+      .workspaceList(p)
+      .then((r) => {
+        if (sequence === loadSequence.current) {
+          dispatch({ type: "directoryLoaded", path: r.path, entries: r.entries });
+        }
+      })
+      .catch((e) => toast.error(t("Failed to read directory: {error}", { error: (e as Error).message })))
+      .finally(() => {
+        if (sequence === loadSequence.current) dispatch({ type: "list/loadFinished" });
+      });
+  }, []);
 
   React.useEffect(() => {
     load(path);
-    return () => { loadSequence.current++; };
+    return () => {
+      loadSequence.current++;
+    };
   }, [load, path]);
 
   const crumbs = React.useMemo(() => {
@@ -208,13 +187,7 @@ export default function WorkspacePage() {
           <Button variant="ghost" size="icon" className="size-8" onClick={() => load(path)} title={t("Refresh")}>
             <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
           </Button>
-          <input
-            ref={uploadRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => doUpload(e.target.files)}
-          />
+          <input ref={uploadRef} type="file" multiple className="hidden" onChange={(e) => doUpload(e.target.files)} />
         </div>
       </div>
 
@@ -337,10 +310,7 @@ export default function WorkspacePage() {
                       {edit.dirty ? t("Unsaved changes") : t("In sync")}
                     </span>
                     <div className="flex gap-2">
-                      <Button
-                        variant="outline"
-                        onClick={() => api.workspaceDownload(edit.file.path)}
-                      >
+                      <Button variant="outline" onClick={() => api.workspaceDownload(edit.file.path)}>
                         <DownloadIcon /> {t("Download")}
                       </Button>
                       <Button onClick={saveFile} disabled={!edit.dirty || edit.saving}>
