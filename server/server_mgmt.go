@@ -2159,6 +2159,17 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	p.APIKey = body.APIKey
 	p.CustomHeaders = body.CustomHeaders
 	p.ClearCustomHeaders = body.ClearCustomHeaders
+	// The list returns the proxy masked: resolve it before comparing the
+	// credential route so an unchanged masked proxy keeps stored secrets while
+	// a newly supplied proxy triggers re-entry.
+	if isMaskedSecret(p.Proxy) {
+		stored, err := pg.ProfileByID(p.ID)
+		if p.ID == 0 || err != nil || stored == nil {
+			writeErr(w, 400, "proxy is a masked placeholder but no stored proxy to keep; enter the proxy or clear it")
+			return
+		}
+		p.Proxy = stored.Proxy
+	}
 	if p.Format == "bedrock-gateway" {
 		if _, err := agent.ParseBedrockGatewayHeaders(p.CustomHeaders); err != nil {
 			writeErr(w, 400, err.Error())
@@ -2170,9 +2181,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 500, err.Error())
 				return
 			}
-			if stored != nil && !sameLLMEndpoint(p.Format, p.BaseURL, stored.Format, stored.BaseURL) {
+			if stored != nil && !sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
 				if strings.TrimSpace(p.APIKey) == "" {
-					writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint")
+					writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
 					return
 				}
 				if p.CustomHeaders == "" {
@@ -2187,16 +2198,6 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.ClearCustomHeaders = true
 	}
 	p.Streaming = body.Streaming == nil || *body.Streaming
-	// The list returns the proxy masked: the placeholder sent back keeps the
-	// stored proxy and is never stored itself.
-	if isMaskedSecret(p.Proxy) {
-		stored, err := pg.ProfileByID(p.ID)
-		if p.ID == 0 || err != nil || stored == nil {
-			writeErr(w, 400, "proxy is a masked placeholder but no stored proxy to keep; enter the proxy or clear it")
-			return
-		}
-		p.Proxy = stored.Proxy
-	}
 	// Output cap: negative values are meaningless, clamp to zero (= do not send the
 	// field). The field-name switch only matters for Chat Completions — anthropic and
 	// openai-responses hard-code their field names; storing it would only mislead later readers, so it is cleared for any non-openai format. Unknown values are cleared too, to avoid throwing DB CHECK errors at the user.
@@ -2245,7 +2246,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		validate.CustomHeaders = p.CustomHeaders
 		if p.ID != 0 {
 			stored, _ := pg.ProfileByID(p.ID)
-			if stored != nil && sameLLMEndpoint(p.Format, p.BaseURL, stored.Format, stored.BaseURL) {
+			if stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
 				if validate.APIKey == "" {
 					validate.APIKey = stored.APIKey
 				}
@@ -2697,25 +2698,27 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the Bedrock model ID manually; this gateway has no model-list endpoint"})
 		return
 	}
-	// Resolve API key: form input > profile stored key. The stored key is only
-	// sent to the endpoint it was saved for, since base_url comes from the form.
-	apiKey := strings.TrimSpace(req.APIKey)
-	withheld := false
-	if apiKey == "" && req.ProfileID != nil {
+	var storedProfile *db.LLMProfile
+	if req.ProfileID != nil {
 		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
-			if sameLLMEndpoint(req.Provider, req.BaseURL, p.Format, p.BaseURL) {
-				apiKey = p.APIKey
-			} else {
-				withheld = p.APIKey != ""
-			}
+			storedProfile = p
 		}
 	}
 	if isMaskedSecret(req.Proxy) { // the form echoes the masked proxy: use the stored one
 		req.Proxy = ""
-		if req.ProfileID != nil {
-			if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
-				req.Proxy = p.Proxy
-			}
+		if storedProfile != nil {
+			req.Proxy = storedProfile.Proxy
+		}
+	}
+	// Resolve API key: form input > profile stored key. The stored key is only
+	// sent over the exact endpoint and proxy route it was saved for.
+	apiKey := strings.TrimSpace(req.APIKey)
+	withheld := false
+	if apiKey == "" && storedProfile != nil {
+		if sameLLMRoute(req.Provider, req.BaseURL, req.Proxy, storedProfile.Format, storedProfile.BaseURL, storedProfile.Proxy) {
+			apiKey = storedProfile.APIKey
+		} else {
+			withheld = storedProfile.APIKey != ""
 		}
 	}
 	provider := strings.TrimSpace(req.Provider)
@@ -2723,7 +2726,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	if apiKey == "" && provider != "ollama" {
 		msg := "no API Key provided"
 		if withheld {
-			msg = "no API Key provided: the saved key is only sent to the endpoint it was saved for; enter the key to list models from a different base URL or provider"
+			msg = "no API Key provided: the saved key is only sent over the endpoint and proxy it was saved for; enter the key to list models from a different base URL, provider, or proxy"
 		}
 		writeJSON(w, 200, map[string]any{"ok": false, "error": msg})
 		return
