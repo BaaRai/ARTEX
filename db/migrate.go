@@ -23,8 +23,10 @@ var embeddedMigrationFiles embed.FS
 // Embedded migration files that EnsureLLMRecordsTable / EnsureLLMUsageTable
 // re-run on demand.
 const (
-	llmRecordsMigration = "0001_llm_records.sql"
-	llmUsageMigration   = "0002_llm_usage.sql"
+	llmRecordsMigration         = "0001_llm_records.sql"
+	llmUsageMigration           = "0002_llm_usage.sql"
+	legacySubscriptionMigration = "0016_subscription_profiles.sql"
+	subscriptionMigration       = "0018_subscription_profiles.sql"
 )
 
 // migrationsFS is the embedded migrations directory, rooted so file names are
@@ -110,6 +112,9 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 	if _, err := conn.ExecContext(ctx, schemaMigrationsTable); err != nil {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
+	if err := upgradeLegacySubscriptionMigration(ctx, conn, migrations); err != nil {
+		return fmt.Errorf("upgrade legacy subscription migration: %w", err)
+	}
 
 	type appliedRow struct{ name, checksum string }
 	applied := map[int]appliedRow{}
@@ -174,6 +179,103 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 		}
 	}
 	return nil
+}
+
+// The fork shipped subscription profiles as 0016 before upstream assigned
+// 0016 and 0017 to other changes. Reconcile only that exact published SQL and
+// its complete 0001..0015 history. All three row changes and both upstream SQL
+// migrations share one transaction, so a failure leaves the old fork record
+// intact and a later startup can retry safely.
+func upgradeLegacySubscriptionMigration(ctx context.Context, conn *sql.Conn, migrations []migration) error {
+	byVersion := make(map[int]migration, len(migrations))
+	for _, m := range migrations {
+		byVersion[m.version] = m
+	}
+	subscription, ok := byVersion[18]
+	if !ok || subscription.name != subscriptionMigration {
+		return nil // older/custom manifests, including the old fork manifest
+	}
+	var name, checksum string
+	err := conn.QueryRowContext(ctx, `SELECT COALESCE(name,''), COALESCE(checksum,'') FROM schema_migrations WHERE version=16`).Scan(&name, &checksum)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read version 16: %w", err)
+	}
+	if name != legacySubscriptionMigration {
+		return nil
+	}
+	if checksum != subscription.checksum {
+		return fmt.Errorf("legacy subscription migration checksum differs from %s", subscription.name)
+	}
+	chatBridge, ok16 := byVersion[16]
+	provenance, ok17 := byVersion[17]
+	if !ok16 || chatBridge.name != "0016_chat_bridge_access.sql" || !ok17 || provenance.name != "0017_legacy_fact_capture_provenance.sql" {
+		return fmt.Errorf("current migration manifest lacks upstream versions 16 and 17")
+	}
+
+	rows, err := conn.QueryContext(ctx, `SELECT version, COALESCE(name,''), COALESCE(checksum,'') FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		return fmt.Errorf("read applied migrations: %w", err)
+	}
+	expected := 1
+	for rows.Next() {
+		var version int
+		var appliedName, appliedChecksum string
+		if err := rows.Scan(&version, &appliedName, &appliedChecksum); err != nil {
+			rows.Close()
+			return fmt.Errorf("read applied migrations: %w", err)
+		}
+		if version != expected || version > 16 {
+			rows.Close()
+			return fmt.Errorf("legacy subscription migration requires applied versions 1 through 16 in order")
+		}
+		if version < 16 {
+			m, ok := byVersion[version]
+			if !ok || appliedName != m.name || appliedChecksum != m.checksum {
+				rows.Close()
+				return fmt.Errorf("legacy subscription migration: applied version %04d name or checksum differs from this binary", version)
+			}
+		} else if appliedName != legacySubscriptionMigration || appliedChecksum != subscription.checksum {
+			rows.Close()
+			return fmt.Errorf("legacy subscription migration: version 16 name or checksum changed")
+		}
+		expected++
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("read applied migrations: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("read applied migrations: %w", err)
+	}
+	if expected != 17 {
+		return fmt.Errorf("legacy subscription migration requires applied versions 1 through 16 in order")
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	result, err := tx.ExecContext(ctx, `UPDATE schema_migrations SET version=18, name=$1 WHERE version=16 AND name=$2 AND checksum=$3`, subscription.name, legacySubscriptionMigration, checksum)
+	if err != nil {
+		return fmt.Errorf("move subscription record to version 18: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("move subscription record to version 18: expected one row, got %d (%v)", n, err)
+	}
+	for _, m := range []migration{chatBridge, provenance} {
+		// No args lets pgx execute the migration's multiple SQL statements.
+		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+			return fmt.Errorf("apply %s: %w", m.name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, name, checksum) VALUES ($1, $2, $3)`, m.version, m.name, m.checksum); err != nil {
+			return fmt.Errorf("record %s: %w", m.name, err)
+		}
+	}
+	return tx.Commit()
 }
 
 func applyMigration(ctx context.Context, conn *sql.Conn, m migration) error {
