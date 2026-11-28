@@ -423,6 +423,37 @@ func TestScnPlannerWakeStorm(t *testing.T) {
 			t.Errorf("usage row %d = %+v, want a planner row with the scripted 900/12 tokens", i, r)
 		}
 	}
+	// The size of each planner request on the wire: the kick-off request and the two burst
+	// requests, in arrival order.
+	//
+	// The ceiling is from one measured run: the kick-off request was 54217 bytes and each burst
+	// request 88368 bytes (the two burst requests were equal), plus about 8% headroom on the
+	// larger value, rounded up to 96000. A burst of 200 events must not grow the prompt with
+	// the event count; a request above the ceiling means the trigger lines are no longer
+	// coalesced or bounded.
+	//
+	// A burst request carries the kick-off request plus its trigger lines: 88368 - 54217 =
+	// 34151 bytes were measured. The margin is that difference plus about 15%, rounded up to
+	// 40000, so a second copy of the trigger section or an unbounded line each show up as a
+	// failure while a small change of wording does not.
+	const (
+		requestCeiling = 96000
+		burstMargin    = 40000
+	)
+	reqs := w.requests("planner")
+	if len(reqs) != 3 {
+		t.Fatalf("planner exchanges = %d, want 3", len(reqs))
+	}
+	for i, ex := range reqs {
+		if ex.BodyBytes > requestCeiling {
+			t.Errorf("planner request %d is %d wire bytes, want at most %d", i+1, ex.BodyBytes, requestCeiling)
+		}
+	}
+	for i, ex := range reqs[1:] {
+		if ex.BodyBytes > reqs[0].BodyBytes+burstMargin {
+			t.Errorf("burst request %d is %d wire bytes, more than %d above the kick-off request (%d)", i+1, ex.BodyBytes, burstMargin, reqs[0].BodyBytes)
+		}
+	}
 	if c := w.srv.Counts(); c.Matched != 3 {
 		t.Errorf("the replay server answered %d requests, want 3", c.Matched)
 	}
