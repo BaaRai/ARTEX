@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,14 +27,16 @@ const literalCall = /(?:^|[^\w$.])t\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*
 for (const file of files) {
   const src = readFileSync(file, "utf8");
   for (const m of src.matchAll(literalCall)) {
-    const key =
-      m[1] !== undefined ? JSON.parse(`"${m[1]}"`) : m[2].replace(/\\(['\\])/g, "$1");
+    const key = m[1] !== undefined ? JSON.parse(`"${m[1]}"`) : m[2].replace(/\\(['\\])/g, "$1");
     if (!calls.has(key)) calls.set(key, file.slice(root.length + 1));
   }
 }
 
 function placeholders(s) {
-  return [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(",");
+  return [...s.matchAll(/\{(\w+)\}/g)]
+    .map((m) => m[1])
+    .sort()
+    .join(",");
 }
 
 const allKeys = new Set(dictionaries.flatMap(([, dict]) => Object.keys(dict)));
@@ -42,7 +44,7 @@ const errors = [];
 if (!dictionaries.length) errors.push("No locale dictionaries found");
 for (const [name, dict] of dictionaries) {
   for (const key of new Set([...allKeys, ...calls.keys()])) {
-    if (!Object.prototype.hasOwnProperty.call(dict, key)) {
+    if (!Object.hasOwn(dict, key)) {
       errors.push(`${name}: missing ${JSON.stringify(key)} (${calls.get(key) ?? "dictionary parity"})`);
       continue;
     }
