@@ -210,6 +210,22 @@ var webhookTemplateFuncs = template.FuncMap{
 		// Strip the outer quotes: the caller decides whether to add quotes.
 		return string(quoted[1 : len(quoted)-1]), nil
 	},
+	// jsone returns v JSON-encoded as a string value WITHOUT its surrounding
+	// quotes, i.e. exactly one level of escaping — ready to splice into a
+	// hand-written JSON string literal. Unlike jsons (which double-encodes and
+	// leaves visible \" / \\ artifacts in the rendered message), jsone output
+	// round-trips byte-for-byte: the receiver decodes the body back to v itself.
+	// This is what templates composing Slack/GitHub-style "text" fields want.
+	"jsone": func(v any) (string, error) {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return "", err
+		}
+		if len(raw) < 2 || raw[0] != '"' {
+			return string(raw), nil // non-string scalars need no unquoting
+		}
+		return string(raw[1 : len(raw)-1]), nil
+	},
 }
 
 func newWebhookTemplateData(m Message) webhookTemplateData {
