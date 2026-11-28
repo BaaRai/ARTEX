@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed
+
+- **`docker-compose.yml` and `example-deployment/docker-compose.yml` forward `ARTEX_DATA_ENVELOPE`** to the
+  ARTEX service (default `1`, as before). Setting it to `0` in `.env` now switches the data envelope off as
+  documented; before, the variable did not reach the container.
+
 ### Token documentation and rollout acceptance
 
 Documentation and one documentation check script; no change to the program.

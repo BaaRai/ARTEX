@@ -30,8 +30,7 @@ Results for the code of `v0.7.0m` (`b462710`), run at `3990ab9` (the code is ide
 ## Settings
 
 All are environment variables read by the ARTEX server; restart all ARTEX processes after a change and check the
-effective environment of the deployment. The shipped `docker-compose.yml` forwards each of them to the service
-except `ARTEX_DATA_ENVELOPE` (see its row).
+effective environment of the deployment. The shipped `docker-compose.yml` forwards each of them to the service.
 
 | Setting | Default | What it changes | Enable | Rollback | State left behind | Status |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -39,7 +38,7 @@ except `ARTEX_DATA_ENVELOPE` (see its row).
 | `ARTEX_CACHE_PREFIX` | `0` | Code-owned rules move into a stable cached prefix; planner goal placed after the static rules | `1` | `0` or unset | None | Opt-in; comparison NOT RUN |
 | `ARTEX_COMPACTION_MEMO` | `0` | In-memory memo (64 entries) for source-identical cold-graph summaries | `1` | `0` or unset; restart clears the memo | None | Opt-in; comparison NOT RUN |
 | `ARTEX_WORKER_CONTEXT` | `0` | Compact worker launch data and projected target assets | `1`, `true`, `on` or `yes` | `0` or unset | None | Opt-in; comparison NOT RUN (#1, #2) |
-| `ARTEX_DATA_ENVELOPE` | `1` | Data envelope around derived text and the planner goal anchor; adds bytes per planner round and worker launch | on by default | `0`, `false`, `off` or `no`. `docker-compose.yml` does not forward this variable; add it to the service environment before relying on this rollback | None; the code-owned prompt rules stay | Default on; token effect NOT RUN |
+| `ARTEX_DATA_ENVELOPE` | `1` | Data envelope around derived text and the planner goal anchor; adds bytes per planner round and worker launch | on by default | `0`, `false`, `off` or `no` | None; the code-owned prompt rules stay | Default on; token effect NOT RUN |
 | `ARTEX_UNTRUSTED_BOUNDARY` | `1` | SDK tool-output framing; adds bytes per tool result | on by default | `0`, `false`, `off` or `no`; summary trust rules still apply | None | Default on; token effect NOT RUN |
 | `ARTEX_TOOL_RAG` | observe | Writes one observation row per planner round and worker run; requests are unchanged | on by default | `off` | `tool_rag_observations` rows stay until their task is deleted | Measurement only; see [tool-rag-observation.md](tool-rag-observation.md) |
 
