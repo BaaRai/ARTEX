@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/i18n";
-import { api, sseUrl } from "@/lib/api";
+import { api, openSSE } from "@/lib/api";
 import { MOCK } from "@/lib/mock/enabled";
 import type { SharedBrowserAction, SharedBrowserInput, SharedBrowserStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -92,12 +92,12 @@ export default function SharedBrowserPage() {
   // Live view: status and frame events.
   React.useEffect(() => {
     if (MOCK) return;
-    let es: EventSource | null = null;
+    let es: ReturnType<typeof openSSE> | null = null;
     let closed = false;
     const open = () => {
-      es = new EventSource(sseUrl("/api/browser/stream"));
+      es = openSSE("/api/browser/stream");
       es.onopen = () => setConnected(true);
-      es.onerror = () => setConnected(false); // EventSource reconnects by itself
+      es.onerror = () => setConnected(false); // The stream reconnects by itself.
       es.onmessage = (e) => {
         try {
           const ev = JSON.parse(e.data) as
