@@ -55,13 +55,16 @@ Facts of the fork that shape the design:
 6. **Bounded memory and bounded request cost.** At most 512 ledgers per process, evicted least recently updated, a
    task that is gone or finished first. Deleting or archiving a task drops its ledger. An API request never creates
    or stores a ledger: a task without one gets a one-shot snapshot from the seed queries, shared by concurrent
-   requests and cached for 3 seconds (64 tasks at most). Profile prices are read at most once every 10 seconds. A
-   shared read stops when the last request waiting for it goes away.
+   reads and cached for 3 seconds (64 tasks at most). The coverage answer and the report read the budget the same
+   way. Profile prices are read at most once every 10 seconds. A shared read stops when the last API request waiting
+   for it goes away; a coverage or report read is not tied to its request and ends at the 2 second seed timeout.
 7. **Coverage ledger derived from the graph.** A class is `finding_reported` when a confirmed finding of the class
    exists, `goal_met` (labelled agent-judged) when a goal of the class is met, and `unexamined` otherwise. No status
    is derived from the absence of a finding. The ledger is computed on read, added as the `ledger` field of the
    coverage answer (the other fields keep their bytes) and as a report section; a load failure is reported in
    `ledger_error` and in the report, never dropped. A completeness value and a caveat sentence describe the run.
+   `budget_would_stop` is taken from the budget snapshot of the task (live or one-shot) and is false in mode off or
+   when the snapshot cannot be rebuilt.
 8. **Evaluate limits offline first.** `scripts/budget/report.sql` evaluates any set of candidate limits on existing
    `llm_usage` history, read-only, including what the task still produced after the point where a limit would have
    stopped it.

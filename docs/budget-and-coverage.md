@@ -90,6 +90,9 @@ Every line starts with `[budget]` and holds numbers, ids, profile names and erro
 | `task 42 would stop: tokens 2000310/2000000 (observe)` | the limit was reached. Each line is logged once per level, id, dimension and line |
 | `task 42 rehydrated with 3 crossing(s) already passed (observe)` | the ledger was rebuilt after a restart and the persisted spend had already passed lines; they are not logged one by one |
 | `task 42 rehydration failed: SQLSTATE 57014` (or `timeout`, `negative usage value`, `SQLSTATE unknown`) | the rebuild failed; the ledger is live only (see [After a restart](#after-a-restart)) |
+| `task 42 usage row not counted: negative usage value` | a usage row had a negative token count; it is in no figure and is counted in `rows_rejected` |
+| `task 42 2 crossing(s) not recorded: the record is full` | the task already holds 64 crossings; the rest are counted in `crossings_dropped` |
+| `task 42 3 call(s) not counted: they arrived while the seed ran and the buffer was full` | more than 256 calls arrived during the rebuild; the ledger gets `rehydrate_error` |
 | `profile prices unavailable: <class>` | the prices could not be read; the last prices are used and the answer says `prices_stale: true` |
 | `ledger map full (512): evicted the ledger of task 42 while it was running; ...` | see [Memory bounds](#memory-bounds) |
 | `task 42 started before the budget hooks were installed; ...` | must not happen in a normal start; the first calls of that run can be missing |
@@ -150,7 +153,7 @@ The intent entry is shortened: each intent carries the same spend fields as `tas
 | `source` | `rehydrated`: rebuilt from the persisted rows, then metered live. `live_only`: nothing was rebuilt (no database, or the rebuild failed). `snapshot`: the task has no ledger in this process (never metered since the start, or evicted); the figures were computed from the persisted rows for this answer and are not kept |
 | `since` | the start of this process: live counting begins here |
 | `rehydrate_error` | the rebuild failed or calls were lost while it ran: the totals miss spend from before this ledger existed |
-| `tool_calls_partial` | true when the ledger was rebuilt from persisted rows, or the rebuild failed: the tool figure then misses earlier calls of tools that are not catalog tools (see [After a restart](#after-a-restart)) |
+| `tool_calls_partial` | true when the rebuild found persisted rows (in `llm_usage` or `tool_usage`), or the rebuild failed: the tool figure then misses earlier calls of tools that are not catalog tools (see [After a restart](#after-a-restart)). False for a ledger whose rebuild found no rows, and for a ledger without a database |
 | `prices_stale` | the profile prices could not be read; cost uses the last prices read, or is unknown |
 | `task`, `intents[]` | spend per level. `cost_eur` is `null` when `cost_unknown` is true |
 | `task_limits`, `intent_limits` | the configured candidate limits. **`null` means unlimited** in every limit object |
@@ -165,13 +168,15 @@ The intent entry is shortened: each intent carries the same spend fields as `tas
 No prompt text, tool argument or model output is in the answer.
 
 **Load on the database.** The answer for a task with a live ledger reads nothing but the profile prices. Without a
-live ledger (`source: "snapshot"`) it runs the two seed queries (indexed by task id, 2 second timeout). Three limits
-keep repeated requests cheap:
+live ledger (`source: "snapshot"`) it runs the two seed queries (indexed by task id, 2 second timeout). The coverage
+answer and the task report read the budget the same way to set `budget_would_stop`, so for such a task they run the
+same seed queries. Three limits keep repeated reads cheap:
 
-- concurrent requests for the same task share one seed, and its result is reused for 3 seconds (at most 64 tasks are
+- concurrent reads of the same task share one seed, and its result is reused for 3 seconds (at most 64 tasks are
   cached);
 - the profile prices are read at most once every 10 seconds per process, and concurrent readers share one read;
-- a seed stops when the last request waiting for it goes away.
+- a seed started by the budget API stops when the last request waiting for it goes away. A seed started by a
+  coverage or report read is not tied to the request and ends at the 2 second timeout at the latest.
 
 ### After a restart
 
@@ -185,7 +190,7 @@ while the rebuild runs ([ADR 0012](adr/0012-budget-and-coverage-ledger.md) expla
 |---|---|
 | Task and intent tokens, cache buckets, LLM calls, LLM time | **rebuilt** from `llm_usage` |
 | Cost | **rebuilt**, at the current prices |
-| Tool calls | **approximate**: only catalog tools have persisted rows (`tool_usage`), so MCP, skill and `WebFetch` calls from before the restart are missing, and `tool_calls_partial` is true. A tool call that is stored while the rebuild query runs can also be counted twice. Treat the figure as an estimate |
+| Tool calls | **approximate**: only catalog tools have persisted rows (`tool_usage`), so MCP, skill and `WebFetch` calls from before the restart are missing. `tool_calls_partial` is true when the rebuild found rows or failed. A tool call that is stored while the rebuild query runs can also be counted twice. Treat the figure as an estimate |
 | `web_search` calls | never counted, before or after a restart |
 | Planner-round meters | **reset**: rounds restart, earlier rounds are in the task and intent totals only |
 | Crossings | **reset**, found again from the rebuilt spend without a time (`at: null`) and summarised in one log line |
@@ -354,7 +359,8 @@ Each class has one status, the first that applies:
 | `unexamined` | neither | none |
 
 **A missing finding never means "clean".** No status is derived from the absence of a finding. Every `unexamined`
-class is in the gap list. Goals without a class are counted in `unclassified_goals` and create no class.
+class is in the gap list. Goals without a class are counted in `unclassified_goals` and create no class. A confirmed
+finding without a class is counted under the class `other`.
 
 ### API: the `ledger` field of `GET /api/tasks/{id}/coverage`
 
@@ -386,8 +392,9 @@ With asset coverage off the answer stays `{"enabled":false,...}`, without either
 - Classes are sorted by name. `evidence_ids` are the evidence nodes of the met goals of the class.
 - `intents.left_open` is the sum of the intents in the states `exhausted`, `blocked`, `stopped`, `open` and `paused`.
 - `budget_would_stop` is true when the budget ledger of the task shows a reached limit (a reserve line does not
-  count). It is an observation, not an end reason. It is false in mode off and when the task has no ledger in this
-  process.
+  count). It is an observation, not an end reason. It is always false in mode off. For a task without a live ledger
+  in this process it is computed from the persisted rows, as for `source: "snapshot"`, so a limit that the persisted
+  spend already reached counts. If that rebuild fails, it is false.
 
 ### Completeness and its caveat
 
