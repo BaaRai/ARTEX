@@ -253,7 +253,7 @@ func (p *claudeCodeProvider) Complete(ctx context.Context, req llm.CompletionReq
 	}
 	defer os.Remove(systemFile)
 	args := []string{
-		"-p", "--restricted", "--tools", "", "--strict-mcp-config",
+		"-p", "--restricted", "--tools", "", "--setting-sources", "", "--strict-mcp-config",
 		"--disallowedTools", "mcp__*", "--no-chrome", "--no-session-persistence",
 		"--max-turns", claudeCodeMaxTurns,
 		"--output-format", "json", "--json-schema", claudeCodeSchema,

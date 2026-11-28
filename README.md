@@ -596,11 +596,16 @@ selected model must be available to the signed-in account. This ChatGPT plan
 provider is built into the checkout-built Docker image from this branch; no
 Codex CLI or OpenAI API key is needed. For a local binary, install the official
 Claude Code CLI and run `claude auth login` as the same OS
-user that runs ARTEX. For checkout-built Docker Compose, Claude Code is bundled:
+user that runs ARTEX. To include Claude Code in a checkout-built Docker Compose
+image, add `ARTEX_WITH_CLAUDE_CODE=1` to `.env` before building. The default
+image omits the CLI; the opt-in build verifies npm package integrity from the
+committed lockfile:
 
 ```bash
-docker compose exec artex env -u ANTHROPIC_API_KEY claude auth login
-docker compose exec artex env -u ANTHROPIC_API_KEY claude auth status
+sudo docker compose build artex
+sudo docker compose up -d artex
+sudo docker compose exec artex env -u ANTHROPIC_API_KEY claude auth login
+sudo docker compose exec artex env -u ANTHROPIC_API_KEY claude auth status
 ```
 
 Complete the CLI's browser login and confirm `loggedIn: true` with

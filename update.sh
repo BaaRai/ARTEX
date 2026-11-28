@@ -82,12 +82,13 @@ update_docker(){
   docker compose up -d artex
   local cli_version
   if cli_version=$(docker compose exec -T artex claude --version 2>/dev/null); then
-    info "Bundled Claude Code CLI: $cli_version"
+    info "Opt-in Claude Code CLI: $cli_version"
+    info "Claude subscription login (once per volume): docker compose exec artex env -u ANTHROPIC_API_KEY claude auth login"
   else
-    warn "Claude Code version check unavailable while artex starts; inspect docker compose logs artex"
+    info "Claude Code CLI is optional. To include it, set ARTEX_WITH_CLAUDE_CODE=1 in .env and rebuild."
+    warn "If already opted in, inspect docker compose logs artex while the service starts."
   fi
   ok "Update complete → http://localhost:8787"
-  info "Claude subscription login (once per volume): docker compose exec artex env -u ANTHROPIC_API_KEY claude auth login"
   info "View logs: docker compose logs -f artex"
   info "Clean up old images (optional): docker image prune -f"
 }

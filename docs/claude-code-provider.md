@@ -6,7 +6,7 @@ credential storage; ARTEX does not read Claude credential files or tokens.
 
 1. For a local ARTEX binary, install a current Claude Code CLI (version
    2.1.332 or newer recommended for the model picker) for the OS account that
-   runs ARTEX. The checkout-built Docker Compose image already includes the CLI.
+   runs ARTEX. Docker Compose builds include the CLI only when you opt in.
 2. Run `claude auth login` in a terminal and choose the Claude subscription
    account. `claude auth status` should report `loggedIn: true` and
    `authMethod: "claude.ai"`. ARTEX does not accept `api_key`, `third_party`, or
@@ -20,8 +20,17 @@ credential storage; ARTEX does not read Claude credential files or tokens.
    order. ARTEX can try the next profile when the first returns a recognized
    subscription usage-limit error before emitting a reply.
 
-For the checkout-built Docker Compose image, the published Claude Code CLI is
-installed during the image build. Sign in **inside** the `artex` container:
+For a checkout-built Docker Compose image, add `ARTEX_WITH_CLAUDE_CODE=1` to
+the checkout's `.env`, then build and start `artex`:
+
+```bash
+sudo docker compose build artex
+sudo docker compose up -d artex
+```
+
+The default build and published image omit the CLI. The opt-in build uses an
+exact package version and npm lockfile integrity hashes for both the package
+and its platform-native binary. Sign in **inside** the `artex` container:
 
 ```bash
 sudo docker compose exec artex env -u ANTHROPIC_API_KEY claude auth login
@@ -40,8 +49,9 @@ That volume keeps the login across `docker compose up -d artex` and `./update.sh
 It contains reusable credentials, so protect it and back it up separately from
 ARTEX's PostgreSQL, `data/`, and `keys/` backups.
 
-The adapter runs `claude -p` with restricted tools, no MCP servers, a neutral
-temporary working directory, and no CLI session persistence. It passes ARTEX's
+The adapter runs `claude -p` with restricted tools, no user/project/local
+settings or their hooks, no MCP servers, a neutral temporary working directory, and
+no CLI session persistence. It passes ARTEX's
 conversation through stdin and asks Claude Code for one structured action:
 either a reply or a request for one ARTEX tool. ARTEX executes any requested
 tool and calls the provider again with the result. The adapter removes

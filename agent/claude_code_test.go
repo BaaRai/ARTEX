@@ -37,9 +37,14 @@ func TestClaudeCodeToolRoundTrip(t *testing.T) {
 	if uses := msg.ToolUses(); len(uses) != 1 || uses[0].Name != "read_file" || string(uses[0].Input) != `{"path":"README.md"}` || uses[0].ID == "" {
 		t.Fatalf("tool uses = %+v", uses)
 	}
-	for _, want := range []string{"--restricted", "--tools", "--strict-mcp-config", "--disallowedTools", "--no-session-persistence", "--max-turns", "--json-schema", "--system-prompt-file"} {
+	for _, want := range []string{"--restricted", "--tools", "--setting-sources", "--strict-mcp-config", "--disallowedTools", "--no-session-persistence", "--max-turns", "--json-schema", "--system-prompt-file"} {
 		if !containsString(inferenceArgs, want) {
 			t.Errorf("CLI args missing %q: %v", want, inferenceArgs)
+		}
+	}
+	for i, arg := range inferenceArgs {
+		if arg == "--setting-sources" && (i+1 >= len(inferenceArgs) || inferenceArgs[i+1] != "") {
+			t.Errorf("Claude Code must not load user, project, or local settings; args: %v", inferenceArgs)
 		}
 	}
 	for i, arg := range inferenceArgs {

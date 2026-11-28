@@ -29,6 +29,7 @@ services:
       args:
         ARTEX_VERSION: ${ARTEX_VERSION:-dev}
         ARTEX_REVISION: ${ARTEX_REVISION:-}
+        ARTEX_WITH_CLAUDE_CODE: ${ARTEX_WITH_CLAUDE_CODE:-0}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     image: artex:local
