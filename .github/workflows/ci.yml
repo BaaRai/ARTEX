@@ -220,6 +220,7 @@ jobs:
       - run: npm run test:chat-filter
       - run: npm run test:bash
       - run: npm run test:openai-compatible
+      - run: npm run test:reducers
       - run: npm run build:static
 
   python:

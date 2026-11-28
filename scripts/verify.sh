@@ -140,6 +140,7 @@ if want_web; then
   fi
   run_step "tsc --noEmit" bash -c 'cd web && npx tsc --noEmit'
   run_step "web navigation tests" bash -c 'cd web && npm run test:navigation'
+  run_step "web reducer tests" bash -c 'cd web && npm run test:reducers'
   run_step "web polling tests" bash -c 'cd web && npm run test:polling'
   run_step "web replay tests" bash -c 'cd web && npm run test:replay'
   run_step "web upload tests" bash -c 'cd web && npm run test:upload'
