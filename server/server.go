@@ -4739,15 +4739,18 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 
 // --- utils ---
 
-// cors answers browser preflight only for the console's own origin. The API
-// previously sent Access-Control-Allow-Origin: * on every response; with no
+// cors answers browser preflight only for the console's own origin, plus the
+// loopback console that `next dev` serves on another port. The API previously
+// sent Access-Control-Allow-Origin: * on every response; with no
 // Allow-Credentials and a Content-Type-only allow-list that could not grant a
 // cross-origin session, but it was still the wrong default for an authenticated
-// API. sameOrigin is the same check requireAuth applies to cookie sessions.
+// API. The loopback exception only reflects a loopback Origin against a
+// loopback target, so a remote page cannot read the API through it. sameOrigin
+// is the same check requireAuth applies to cookie sessions and stays strict.
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		allowed := origin != "" && originMatchesRequest(r)
+		allowed := origin != "" && (originMatchesRequest(r) || loopbackOrigin(r))
 		if origin != "" {
 			w.Header().Add("Vary", "Origin")
 		}

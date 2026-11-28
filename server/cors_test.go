@@ -84,3 +84,51 @@ func TestCorsGetForwardsWithoutWildcard(t *testing.T) {
 		t.Fatalf("Allow-Origin = %q, want empty", got)
 	}
 }
+
+// `next dev` serves the console on another loopback port and opens the live
+// streams against the Go backend directly, so both names are loopback even
+// though the origin differs. A remote page, or a loopback page against a
+// remote API host, must stay refused.
+func TestCorsAllowsLoopbackDevOrigin(t *testing.T) {
+	h := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(200)
+	}))
+	cases := []struct {
+		name    string
+		target  string
+		origin  string
+		allowed bool
+	}{
+		{"dev console on another port", "http://localhost:8787/api/tasks", "http://localhost:3000", true},
+		{"dev console on another loopback name", "http://127.0.0.1:8787/api/tasks", "http://localhost:3000", true},
+		{"dev console on ipv4 loopback", "http://127.0.0.1:8787/api/tasks", "http://127.0.0.1:3000", true},
+		{"dev console on ipv6 loopback", "http://[::1]:8787/api/tasks", "http://[::1]:3000", true},
+		{"remote origin against loopback", "http://localhost:8787/api/tasks", "https://evil.example", false},
+		{"loopback origin against remote host", "https://example.com/api/tasks", "http://localhost:3000", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodOptions, tc.target, nil)
+			r.Header.Set("Origin", tc.origin)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+
+			got := w.Header().Get("Access-Control-Allow-Origin")
+			if tc.allowed {
+				if got != tc.origin {
+					t.Fatalf("Allow-Origin = %q, want %q", got, tc.origin)
+				}
+				if w.Code != http.StatusNoContent {
+					t.Fatalf("preflight status = %d, want 204", w.Code)
+				}
+				return
+			}
+			if got != "" {
+				t.Fatalf("Allow-Origin = %q, want empty", got)
+			}
+			if w.Code == http.StatusNoContent {
+				t.Fatal("foreign preflight was answered without auth")
+			}
+		})
+	}
+}
