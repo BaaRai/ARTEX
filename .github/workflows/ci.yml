@@ -219,6 +219,7 @@ jobs:
       - run: npm run test:navigation
       - run: npm run test:chat-filter
       - run: npm run test:bash
+      - run: npm run test:openai-compatible
       - run: npm run build:static
 
   python:
