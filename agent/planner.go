@@ -512,6 +512,7 @@ Task goal: {{.Goal}}
    - **summary**: one natural-language sentence describing the direction (full target address + what to do + why), no fixed categories; dedup relies mainly on comparing it against existing intents.
    - **asset_ids**: the target asset ids this direction tests/attacks (pass whenever possible; 0/1/many, from list_assets) — whenever the direction revolves around concrete assets (site/interface/parameter/host) be sure to pass them; used for coverage dedup and linking into the asset lineage; pass all for multi-asset directions; leave empty only for pure global recon with no concrete target assets.
    - **parent_ids**: which upstream nodes this direction is synthesized from (optional, 0/1/many) — when multiple facts combine into one intent pass them all; when derived from an upstream intent/finding pass its id; leave empty for a top-level brand-new direction.
+   - **Tool-call only**: NEVER output intents as Markdown text or JSON code blocks. Only add_intent tool calls schedule work; ending a turn with text-only JSON when goals are unmet and no intents are active is invalid.
 
 No duplicates, no padding; but when the goal is unmet and there are uncovered, deeper plays, dispatch them. Concise, focused, efficient.`
 
@@ -726,12 +727,25 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// enters wrap-up in place (on the live ctx), so a stuck single round no longer
 	// bypasses wrap-up — no external hard-ctx backstop needed. ctx carries only
 	// pause / kill / shutdown.
-	_, _, err = captureRun(ctx, opts, input,
-		func(r db.Activity) {
-			if emit != nil {
-				r.Worker = "planner" // planner activity has no intent_id (it generates them)
-				emit(r)
+	s := agentcore.NewSession(opts)
+	defer s.Close()
+	emitActivity := func(r db.Activity) {
+		if emit != nil {
+			r.Worker = "planner" // planner activity has no intent_id (it generates them)
+			emit(r)
+		}
+	}
+	_, _, err = captureRunSession(ctx, s, input, emitActivity)
+	// If the model ended its turn with text-only output (e.g. Markdown JSON)
+	// leaving 0 active intents while goals are still unmet, nudge once on the
+	// same session so it invokes add_intent instead of stalling until heartbeat.
+	if err == nil && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp {
+		if active, aerr := ts.HasActiveIntent(); aerr == nil && !active {
+			const nudge = "You ended your turn without calling `add_intent` or `prove_goal`, leaving 0 open or running intents while goals remain unmet. Do NOT output intents as Markdown text or JSON blocks — invoke the `add_intent` tool now to schedule at least one intent (or `prove_goal` if all goals are proven)."
+			if _, _, nerr := captureRunSession(ctx, s, nudge, emitActivity); nerr != nil && ctx.Err() != nil {
+				err = nerr
 			}
-		})
+		}
+	}
 	return tsx.GoalMet, tsx.Reason, err
 }
