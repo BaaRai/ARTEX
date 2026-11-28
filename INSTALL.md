@@ -126,6 +126,18 @@ WSL2 on `/mnt/c`, use the [Desktop overlay](#docker-desktop-on-windows-and-macos
 check that `./data`, `./keys` and `./skills` are on a filesystem that enforces POSIX ownership, not a
 Windows or 9p mount.
 
+### SELinux denies access to `./data`, `./keys` or `./skills`
+
+On Fedora, RHEL, Rocky or Alma with SELinux enforcing, a bind mount needs a label. Layer the opt-in
+overlay, which applies private `:Z` labels so only the ARTEX container can read the keys:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
+```
+
+Do not add `:z` to the base file: a shared label lets other containers on the host read the
+encryption keys.
+
 ### `docker buildx version` fails
 
 Install the buildx plugin:
