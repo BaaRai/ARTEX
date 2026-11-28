@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/Autumn-27/artex/quota"
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
 )
 
@@ -159,7 +160,7 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 		quotaExhausted := false
 		if resp.StatusCode == http.StatusTooManyRequests {
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-			quotaExhausted = IsQuotaExhaustedMessage(string(raw))
+			quotaExhausted = quota.IsQuotaExhaustedMessage(string(raw))
 		}
 		_ = resp.Body.Close()
 		message := fmt.Sprintf("Bedrock gateway returned HTTP %d", resp.StatusCode)
