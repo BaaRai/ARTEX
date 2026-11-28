@@ -48,6 +48,10 @@ services:
       ARTEX_PG_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
       ARTEX_PG_DBNAME: ${POSTGRES_DB:-artex}
       ARTEX_PG_SSLMODE: disable
+      # RSI lessons: off | shadow (writes+logs, no prompt injection) | inject (appends the
+      # lesson block to planner/worker prompts). Read per task-bundle build, so it takes
+      # effect on the next container recreation, not immediately.
+      ARTEX_RSI_LESSONS: ${ARTEX_RSI_LESSONS:-shadow}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ARTEX_LLM_PROVIDER: ${ARTEX_LLM_PROVIDER:-}
