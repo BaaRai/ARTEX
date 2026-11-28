@@ -88,6 +88,16 @@ services:
       ARTEX_TOOL_ISOLATION: ${ARTEX_TOOL_ISOLATION:-}
       # Set to off to stop the start-up sync of the shipped skills into the live skills directory.
       ARTEX_SKILLS_SYNC: ${ARTEX_SKILLS_SYNC:-}
+      # Budget ledger: empty means the default (observe); "off" disables it. Limits are observed,
+      # not enforced; empty or 0 means unlimited. See docs/budget-and-coverage.md.
+      ARTEX_BUDGET: ${ARTEX_BUDGET:-}
+      ARTEX_TASK_BUDGET_TOKENS: ${ARTEX_TASK_BUDGET_TOKENS:-}
+      ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
+      ARTEX_TASK_BUDGET_TOOL_CALLS: ${ARTEX_TASK_BUDGET_TOOL_CALLS:-}
+      ARTEX_TASK_BUDGET_COST_EUR: ${ARTEX_TASK_BUDGET_COST_EUR:-}
+      ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
+      ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
+      ARTEX_INTENT_BUDGET_TOOL_CALLS: ${ARTEX_INTENT_BUDGET_TOOL_CALLS:-}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"

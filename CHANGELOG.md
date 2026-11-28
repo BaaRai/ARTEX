@@ -201,6 +201,56 @@ Documentation and one documentation check script; no change to the program.
 - **`docs/upstream-port-matrix.md`**: status notes for the Tool RAG report, the custom User-Agent, the Telegram
   item and the first real migration.
 
+### Budget ledger (observe only) and coverage ledger
+
+Issue 26. Measurement only: nothing is stopped and no prompt changes. Design:
+`docs/adr/0012-budget-and-coverage-ledger.md`; runbook: `docs/budget-and-coverage.md`.
+
+#### Added
+
+- **Budget ledger, on by default in observe mode.** ARTEX meters what every task spends (tokens with the cache
+  buckets next to them, cost, LLM calls, tool calls, LLM time) per task, intent and planner round, from the same rows
+  it writes to `llm_usage` and from every tool call that passes its tool guard (`WebFetch` included, `web_search`
+  excluded and named). Chat is not counted; the main agent is counted with its task. It logs once per line when a
+  candidate limit would have made a task wrap up or stop (`[budget] task 42 would stop: tokens ... (observe)`). It
+  never stops, slows or changes a run and adds nothing to a prompt.
+- **`ARTEX_BUDGET`** (`observe` by default; `off`, `0`, `false`, `no` switch it off; `enforce` and the other enabling
+  values only observe and log one warning) and the candidate limits `ARTEX_TASK_BUDGET_TOKENS`,
+  `ARTEX_TASK_BUDGET_TURNS`, `ARTEX_TASK_BUDGET_TOOL_CALLS`, `ARTEX_TASK_BUDGET_COST_EUR`,
+  `ARTEX_INTENT_BUDGET_TOKENS`, `ARTEX_INTENT_BUDGET_TURNS`, `ARTEX_INTENT_BUDGET_TOOL_CALLS` (unset, empty or `0` is
+  unlimited; observed, not enforced). Both compose files pass them from `.env`.
+- **`GET /api/tasks/{id}/budget`**: spend, limits (`null` is unlimited), effective intent limits, the task clock,
+  the 20 largest intents plus totals, crossings, `rows_rejected` and flags that say where the figures come from.
+  `{"mode":"off"}` in mode off; 404 before any ledger work for an unknown task; 503 when the request is cancelled.
+  A request never creates a stored ledger; reads of a task without a ledger are shared, cached for 3 seconds, and
+  price reads are throttled to one per 10 seconds.
+- **`scripts/budget/report.sql`**: a read-only report that evaluates candidate limits on the existing `llm_usage`
+  history, per task, intent and round, with the would-stop point of each limit and the facts, findings and assets
+  the task still produced after it. It works on databases written by older releases.
+- **Coverage ledger** derived from the task graph: one status per risk class (`finding_reported`, `goal_met`
+  labelled agent-judged, `unexamined`), a gap list, intents left open, and a completeness value with a caveat ("no
+  finding does not mean no issue"). It appears as the additive `ledger` field of `GET /api/tasks/{id}/coverage`
+  (with `ledger_error` when it cannot be built; the other fields are unchanged) and as the section "Coverage and
+  completeness" of the task report, for tasks with asset coverage on.
+
+#### Changed
+
+- The usage dashboard prices usage through the same function as the budget ledger. The figures are unchanged.
+
+#### Upgrade notes
+
+- **No schema change and no migration.** The budget ledger is kept in memory and rebuilt from `llm_usage` and
+  `tool_usage` after a restart, in the background, with a 2 second limit. If the rebuild fails, the task is metered
+  live only and its answer says `source: "live_only"`, `rehydrate_error: true`. After a restart the tool-call figure
+  is an estimate and planner-round meters start again; the restart table in `docs/budget-and-coverage.md` lists
+  what is rebuilt and what is not.
+- At most 512 task ledgers are kept per process; the least recently updated is dropped first and rebuilt on its
+  next call.
+- Run `scripts/budget/report.sql` with all six variables and `-v ON_ERROR_STOP=1`, on a narrow window first: a wide
+  window reads all of `llm_usage`. A non-zero exit code means no report, even if some sections printed.
+- **Rollback:** set `ARTEX_BUDGET=off` and restart (no hook, no ledger, the budget API answers `{"mode":"off"}`),
+  or go back to the previous image, which runs on the same database unchanged.
+
 ### Signal service `artex-signal` (replaces the signal-cli REST bridge)
 
 The Signal entries further down (the bridge, `signal-proxy.conf`, `ARTEX_SIGNAL_NUMBER`) describe 0.5.19m to 0.6.0m.
