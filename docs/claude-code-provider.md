@@ -33,8 +33,8 @@ exact package version and npm lockfile integrity hashes for both the package
 and its platform-native binary. Sign in **inside** the `artex` container:
 
 ```bash
-sudo docker compose exec artex env -u ANTHROPIC_API_KEY claude auth login
-sudo docker compose exec artex env -u ANTHROPIC_API_KEY claude auth status
+sudo docker compose exec artex env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude auth login
+sudo docker compose exec artex env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude auth status
 ```
 
 Run these from the ARTEX checkout on the host. Omit `sudo` if your user can

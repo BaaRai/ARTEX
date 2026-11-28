@@ -83,7 +83,7 @@ update_docker(){
   local cli_version
   if cli_version=$(docker compose exec -T artex claude --version 2>/dev/null); then
     info "Opt-in Claude Code CLI: $cli_version"
-    info "Claude subscription login (once per volume): docker compose exec artex env -u ANTHROPIC_API_KEY claude auth login"
+    info "Claude subscription login (once per volume): docker compose exec artex env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude auth login"
   else
     info "Claude Code CLI is optional. To include it, set ARTEX_WITH_CLAUDE_CODE=1 in .env and rebuild."
     warn "If already opted in, inspect docker compose logs artex while the service starts."

@@ -80,8 +80,8 @@ const MODEL_PLACEHOLDERS: Partial<Record<ProfileFormat, string>> = {
   "claude-code": "sonnet",
 };
 const CLAUDE_MODEL_SUGGESTIONS = ["sonnet", "opus", "haiku"];
-const CLAUDE_DOCKER_LOGIN_COMMAND = "sudo docker compose exec artex env -u ANTHROPIC_API_KEY claude auth login";
-const CLAUDE_DOCKER_STATUS_COMMAND = "sudo docker compose exec artex env -u ANTHROPIC_API_KEY claude auth status";
+const CLAUDE_DOCKER_LOGIN_COMMAND = "sudo docker compose exec artex env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude auth login";
+const CLAUDE_DOCKER_STATUS_COMMAND = "sudo docker compose exec artex env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude auth status";
 const LOGIN_LABELS: Record<LoginState, string> = {
   connected: t("Connected on this ARTEX server"),
   disconnected: t("Sign-in required"),
