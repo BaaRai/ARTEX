@@ -1,6 +1,6 @@
+import { nextSelectedIdForAgentFilter, resolveDraftAgentKey } from "./chat-agent-filter.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { nextSelectedIdForAgentFilter, resolveDraftAgentKey } from "./chat-agent-filter.ts";
 
 const CONVS = [
   { id: 10, agent_key: "auto" },

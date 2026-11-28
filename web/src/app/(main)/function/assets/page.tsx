@@ -1,7 +1,5 @@
 "use client";
 
-import { useQueryState } from "@/hooks/use-query-state";
-
 import * as React from "react";
 
 import {
@@ -60,6 +58,8 @@ import {
 } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useQueryState } from "@/hooks/use-query-state";
+import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { httpHref } from "@/lib/http-href";
@@ -67,7 +67,6 @@ import { httpStatusTone } from "@/lib/status";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
-import { t } from "@/i18n";
 
 import { assetsPageReducer, initialAssetsPageState } from "./_state/assets-page.reducer";
 
@@ -112,11 +111,10 @@ export default function AssetsPage() {
   // The sidebar's company switcher narrows the data tabs to that company.
   const companyId = useActiveCompanyID();
   const [urlTab, setUrlTab] = useQueryState("tab", "company", TAB_KEYS);
-  const [state, dispatch] = React.useReducer(
-    assetsPageReducer,
-    urlTab,
-    (initialTab) => ({ ...initialAssetsPageState, filters: { ...initialAssetsPageState.filters, tab: initialTab } }),
-  );
+  const [state, dispatch] = React.useReducer(assetsPageReducer, urlTab, (initialTab) => ({
+    ...initialAssetsPageState,
+    filters: { ...initialAssetsPageState.filters, tab: initialTab },
+  }));
   React.useEffect(() => {
     dispatch({ type: "tabChanged", tab: urlTab });
   }, [urlTab]);

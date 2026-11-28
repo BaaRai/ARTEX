@@ -1,8 +1,5 @@
 "use client";
 
-import { useQueryState } from "@/hooks/use-query-state";
-import { updateQuery } from "@/lib/navigation";
-
 import * as React from "react";
 
 import Link from "next/link";
@@ -43,9 +40,13 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useQueryState } from "@/hooks/use-query-state";
+import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
+import { updateQuery } from "@/lib/navigation";
+import { setVisibleInterval } from "@/lib/polling";
 import { statusMeta } from "@/lib/status";
 import type {
   ActiveFindingRetest,
@@ -72,17 +73,14 @@ import {
   VERIFICATION_META,
   VERIFICATION_STATUSES,
 } from "./_components/findings-table";
-import { setVisibleInterval } from "@/lib/polling";
-import { t } from "@/i18n";
-
 import {
+  createInitialFindingsPageState,
   type ExportFormat,
   type ExportScope,
   FINDING_VIEWS,
   type FindingEditUpdate,
   type FindingListPreferences,
   type FindingView,
-  createInitialFindingsPageState,
   findingsPageReducer,
 } from "./_state/findings-page.reducer";
 
@@ -98,11 +96,10 @@ export default function FindingsPage() {
   // Undefined means all companies.
   const company = useActiveCompany();
   const [urlView, setUrlView] = useQueryState("view", "flat", FINDING_VIEWS);
-  const [state, dispatch] = React.useReducer(
-    findingsPageReducer,
-    urlView as FindingView,
-    (initialView) => ({ ...createInitialFindingsPageState(), view: initialView }),
-  );
+  const [state, dispatch] = React.useReducer(findingsPageReducer, urlView as FindingView, (initialView) => ({
+    ...createInitialFindingsPageState(),
+    view: initialView,
+  }));
   React.useEffect(() => {
     dispatch({ type: "viewChanged", view: urlView as FindingView });
   }, [urlView]);
@@ -383,18 +380,7 @@ export default function FindingsPage() {
       dispatch({ type: "assetTreeLoadFailed" });
       toast.error(t("Failed to load the asset tree: {error}", { error: (e as Error).message }));
     }
-  }, [
-    company,
-    filterFingerprint,
-    reportState,
-    severity,
-    status,
-    verificationStatus,
-    vulnclass,
-    task,
-    query,
-    sort,
-  ]);
+  }, [company, filterFingerprint, reportState, severity, status, verificationStatus, vulnclass, task, query, sort]);
 
   const refreshGroups = React.useCallback(async () => {
     const requestFilter = filterFingerprint;
