@@ -80,10 +80,8 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       # Skipped tests, tracked in issue #9:
-      # - TestGraphOverviewExpandsAssociatedCompanyScope,
-      #   TestCaptureApprovalLifecycle: fail on unmodified upstream code with a
-      #   fresh database.
-      # They now skip themselves in code (t.Skip with a pointer to the issue).
+      # - TestCaptureApprovalLifecycle: fails on unmodified upstream code with a
+      #   fresh database and skips itself in code.
       - name: go test
         # -p 1: package test suites share the single postgres service; running
         # them in parallel makes packages delete each other's rows (observed
