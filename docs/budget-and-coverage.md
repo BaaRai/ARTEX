@@ -89,7 +89,9 @@ Every line starts with `[budget]` and holds numbers, ids, profile names and erro
 | `task 42 would wrap up: tokens 1900000/1900000 (observe)` | the reserve line of a task limit was reached. With `intent 7` after the task id: an intent limit |
 | `task 42 would stop: tokens 2000310/2000000 (observe)` | the limit was reached. Each line is logged once per level, id, dimension and line |
 | `task 42 rehydrated with 3 crossing(s) already passed (observe)` | the ledger was rebuilt after a restart and the persisted spend had already passed lines; they are not logged one by one |
-| `task 42 rehydration failed: SQLSTATE 57014` (or `timeout`, `negative usage value`, `SQLSTATE unknown`) | the rebuild failed; the ledger is live only (see [After a restart](#after-a-restart)) |
+| `task 42 rehydration failed: SQLSTATE 57014` (or `timeout`, `negative usage value`, `SQLSTATE unknown`, `panic`) | the rebuild failed; the ledger is live only (see [After a restart](#after-a-restart)). The same line is logged when the rebuild for a one-shot snapshot read fails; that answer then has `rehydrate_error: true` and nothing is kept |
+| `task 42 counting the calls made during the seed failed: <type>` | a fault while the calls buffered during the rebuild were counted; the rest of the buffer is dropped and the ledger gets `rehydrate_error` |
+| `task 42 ledger start failed: panic` | a fault while the ledger was set up at the start of a run; the run goes on unchanged |
 | `task 42 usage row not counted: negative usage value` | a usage row had a negative token count; it is in no figure and is counted in `rows_rejected` |
 | `task 42 2 crossing(s) not recorded: the record is full` | the task already holds 64 crossings; the rest are counted in `crossings_dropped` |
 | `task 42 3 call(s) not counted: they arrived while the seed ran and the buffer was full` | more than 256 calls arrived during the rebuild; the ledger gets `rehydrate_error` |
@@ -255,12 +257,15 @@ echo "exit=$?"
 ```
 
 The bundled PostgreSQL of the Docker deployment has no TCP port. Run the report inside its container, from the
-directory of the compose file:
+directory of the compose file. `POSTGRES_PASSWORD` (and `POSTGRES_USER`, `POSTGRES_DB` if you changed them) must be
+set in the shell; the first line takes them from `.env`. In `example-deployment/` the script is
+`../scripts/budget/report.sql`.
 
 ```sh
+set -a; . ./.env; set +a
 PGPASSWORD="$POSTGRES_PASSWORD" docker compose exec -T -e PGPASSWORD \
   -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=60s' \
-  postgres psql -U artex -d artex -v ON_ERROR_STOP=1 \
+  postgres psql -U "${POSTGRES_USER:-artex}" -d "${POSTGRES_DB:-artex}" -v ON_ERROR_STOP=1 \
   -v t0='2026-11-01 00:00:00+00' \
   -v task_tokens=2000000 -v task_calls=200 -v task_cost=5 \
   -v intent_tokens=500000 -v intent_calls=60 \
