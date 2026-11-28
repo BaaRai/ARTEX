@@ -178,6 +178,12 @@ func TestWorkerOverviewEnvelopeSplit(t *testing.T) {
 	env := newDataEnvelope()
 	out := renderWorkerGraphOverview(envelopeOverview(), env)
 	for _, field := range overviewDerivedFields {
+		if field == "planning_continuations" {
+			if strings.Contains(out, "planning_continuations") {
+				t.Error("planner continuation search leaked into worker overview")
+			}
+			continue
+		}
 		if !strings.Contains(out, dataOpenPrefix+env.nonce+" field="+field+"]]") {
 			t.Errorf("no frame for derived field %s", field)
 		}

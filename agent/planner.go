@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
@@ -25,6 +26,8 @@ import (
 // assets, judges whether the task goal is met, and emits 0..N exploration intents
 // into the frontier. It is the sole intent generator.
 type Planner struct {
+	runTimeout        time.Duration
+	settlementGrace   time.Duration
 	findingRecorder   FindingRecorder
 	triage            TriageClient // advisory decision-model client (agent/triage.go); nil = off
 	prov              llm.Provider
@@ -60,6 +63,8 @@ type Planner struct {
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
 	return &Planner{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, todos: map[int64]*actool.TodoStore{}}
 }
+
+func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
 
@@ -172,7 +177,7 @@ func plannerRoundInputWithClock(lead, situational, todos, goal, constraints stri
 }
 
 func plannerRoundInput(lead, situational, todos, goal, constraints string) string {
-	return lead + situational + "\n\nJudge the goals from the situation above. When a goal is [truly met] (the goal's deliverable obtained / the goal's vulnerability confirmed), mark each with prove_goal. **Hard floor: as long as the goal is unmet and there are currently no open or running intents (frontier_open=0 and running_intents is empty), this round must produce at least one intent advancing toward the goal — at that point there is no running work to wait for and no queued direction, so producing 0 intents = the task stalls. Only when open/running intents are already advancing, or the goal is met, may this round produce no new intents.** Never generate variants of a hypothesis listed in closed_hypotheses unless new evidence justifies reopening it. Plan from capability gaps (goal -> capabilities_required vs capabilities_held -> intent with gains/consumes); never assume a capability in capabilities_closed. A capability here is an exploitation capability: a power obtained over the target (actor can do action on object), not a permission granted to this agent. After a gate_constant fact, never brute-force or sweep more values on that route; switch hypothesis class (source the identity or credential elsewhere) and cite the gate_constant fact id. In strict mode, add_intent requires hypothesis_id or reopen_reason. Never declare a route space exhausted from shallow 404s; require a complete 5-part record_coverage discovery_artifact first (skills/api-recon/wordlists/api.txt, nested_paths, parameters_tested, method_matrix, static_docs_js_reviewed). Before adding a mutating intent on a host that already has an active lease (mutation_leases in graph_overview or lease_status), either pick a read-only direction on that host, skip adding a competing mutating intent until the holder finishes, or call kill_work on the holder if lease_status reports it stale." +
+	return lead + situational + "\n\nJudge the goals from the situation above. When a goal is [truly met] (the goal's deliverable obtained / the goal's vulnerability confirmed), mark each with prove_goal. **Round acceptance: dispatch useful work or register a validated prerequisite wait when the goal remains unmet and the queue is empty.** Never generate variants of a hypothesis listed in closed_hypotheses unless new evidence justifies reopening it. Plan from capability gaps (goal -> capabilities_required vs capabilities_held -> intent with gains/consumes); never assume a capability in capabilities_closed. A capability here is an exploitation capability: a power obtained over the target (actor can do action on object), not a permission granted to this agent. After a gate_constant fact, never brute-force or sweep more values on that route; switch hypothesis class (source the identity or credential elsewhere) and cite the gate_constant fact id. In strict mode, add_intent requires hypothesis_id or reopen_reason. Never declare a route space exhausted from shallow 404s; require a complete 5-part record_coverage discovery_artifact first (skills/api-recon/wordlists/api.txt, nested_paths, parameters_tested, method_matrix, static_docs_js_reviewed). Before adding a mutating intent on a host that already has an active lease (mutation_leases in graph_overview or lease_status), either pick a read-only direction on that host, skip adding a competing mutating intent until the holder finishes, or call kill_work on the holder if lease_status reports it stale." +
 		todos + plannerGoalAnchor(goal, constraints)
 }
 
@@ -281,6 +286,9 @@ func renderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLookup) st
 			b.WriteString(fmt.Sprintf("\n- The human deleted this goal: %s — the goal has been removed; re-judge the remaining goals/directions accordingly (no need to dispatch intents for it anymore).", ev.Detail))
 		case "goal_edited":
 			b.WriteString(fmt.Sprintf("\n- The human edited a goal, from \"%s\" to \"%s\" — please adjust exploration directions to the new goal (stop dispatching the old directions if they no longer apply).", ev.OldGoal, ev.NewGoal))
+		case "planning_recovery":
+			b.WriteString("\nThe previous round left no executable work. Dispatch useful authorized work or report a validated wait.\n")
+			b.WriteString(env.wrap("planning_recovery", ev.Detail))
 		case "finding":
 			b.WriteString(fmt.Sprintf("\n- The worker of intent #%d reported a finding:\n%s\n%s", ev.IntentID,
 				env.wrap("intent_summary", look.intentSummary(ev.IntentID)), env.wrap("finding", ev.Detail)))
@@ -466,8 +474,8 @@ const plannerDefaultTmpl = `You are the "planner" of a network-security platform
 Task goal: {{.Goal}}
 
 **How many intents should this round produce (think this through first)**:
-- **Hard floor (top priority)**: as long as [the goal is unmet] AND [there are currently no open or running intents] (frontier_open=0 and running_intents is empty), this round [must] produce at least one intent advancing toward the goal — with no running work to wait for and no queued direction, producing 0 intents = the task stalls; even if every known direction appears only in recent_done, open a new one or re-dispatch one per the done/exhausted/blocked judgment below.
-- Beyond the hard floor, **producing 0 intents is a normal outcome, but it needs a legitimate reason** (not "fewer is safer" as a default): ①**Already covered** — every direction you can think of is already handled by intents still open/running (re-emitting an existing intent in different wording is a serious error); ②**Waiting on a dependency** — the next step depends on the output of currently running work that isn't out yet (dispatching now would leave the downstream spinning without its prerequisite; wait for the next wake after the graph updates).
+- **Round acceptance**: when the goal is unmet and no ready/running work exists, dispatch useful authorized work or call report_planning_wait with real prerequisite IDs. Never duplicate paused/scheduled work or mark an unmet goal complete.
+- Beyond this acceptance check, **producing 0 intents is a normal outcome, but it needs a legitimate reason** (not "fewer is safer" as a default): ①**Already covered** — every direction you can think of is already handled by intents still open/running (re-emitting an existing intent in different wording is a serious error); ②**Waiting on a dependency** — the next step depends on the output of currently running work that isn't out yet (dispatching now would leave the downstream spinning without its prerequisite; wait for the next wake after the graph updates).
 - Conversely: when there IS a genuinely [uncovered, and not dependent on running work] new direction, or the goal is unmet and untested surfaces remain in scope, dispatch it — don't make 0 intents the lazy default.
 
 **Decision flow for each wake**:
@@ -553,7 +561,7 @@ func hasNonEmptyGoalNodes(ts *db.ExplorationStore) bool {
 	return false
 }
 
-func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, hooks harness.HookRunner, emit func(db.Activity)) (met bool, reason string, err error) {
+func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, hooks harness.HookRunner, emit func(db.Activity)) (met bool, reason string, err error) {
 	if ts == nil {
 		msg := fmt.Sprintf("task %d: refusing to plan on empty context (exploration store is nil)", taskID)
 		log.Printf("[planner] %s", msg)
@@ -576,11 +584,15 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		return false, "", fmt.Errorf("%w: empty task goal and no goals", ErrPlannerEmptyContext)
 	}
 	goal = effectiveGoal
+	before, err := ts.PlanningSnapshot(ctx)
+	if err != nil {
+		return false, "", err
+	}
 	// cold-digest §2.3/§7: advance this task's planner-round counter, maintain the
 	// cold_since_round stamps, and (if a threshold is hit) kick off background
 	// compaction. Synchronous part is cheap (a few queries); the LLM compaction
 	// runs in a detached goroutine so it never adds latency to this round.
-	p.compactor.OnPlannerRound(ctx, ts)
+	// Compactor advances once in Plan, not on an internal retry.
 	tsx := NewToolSet(ts, "planner")
 	tsx.SetFindingRecorder(p.findingRecorder)
 	tsx.SetTriageClient(p.triage)
@@ -614,7 +626,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// risk). situational is spliced into input below.
 	// One envelope (one fresh nonce) per user message (#124, F3).
 	env := newDataEnvelope()
-	situational := plannerSituational(triggers, storeTriggerLookup(ts), tsx.graphOverviewData(), env)
+	situational := plannerSituational(triggers, storeTriggerLookup(ts), tsx.graphOverviewDataFor(ctx, true), env)
 	// Task-level deadline / endgame mode (injected via ctx, see taskclock.go). On the
 	// endgame round, the task-timeout planner wrap-up prompt is spliced into this
 	// round's user input (along with situational) as [this round's operating
@@ -643,13 +655,14 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// The planner has no wall-clock budget of its own; when a deadline exists, clamp
 	// MaxDuration to the remainder so a running planning round enters wrap-up when the
 	// task hits its deadline (timeout → task-timeout prompt; turns → per-run prompt).
-	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, 0)
+	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, p.runTimeout)
 	settle := wrapupSettlement("planner", nil)
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("planner", nil, clamped)
 	}
+	observedProvider := &planningProvider{Provider: p.prov}
 	opts := agentcore.Options{
-		Provider:        p.prov,
+		Provider:        observedProvider,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
 		Tools:           withWebFetch(ctx, tools, p.proxyAddr, p.proxyCACert), // WebFetch: route through the recording proxy for traceability; load the proxy CA to verify MITM-re-signed HTTPS certs; every redirect hop is gated
@@ -717,8 +730,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		// intent at all → exploration has stalled (no worker running, no queued
 		// direction). Tell the planner explicitly and force it to add new directions
 		// this round, rather than spinning a round after only reviewing running intents.
-		if active, err := ts.HasActiveIntent(); err == nil && !active {
-			lead = "This round is a **scheduled patrol (heartbeat)** wake-up, and there are currently **no open or running intents at all** — no worker is running and no direction is queued; exploration has stalled. You **must** produce one or more new intents this round that advance toward the goal and **don't duplicate** existing ones (producing 0 intents is not allowed); first judge from the situation below whether the goal is met, and if not, add directions immediately:"
+		if active, err := ts.HasRunnableOrRunningIntent(); err == nil && !active {
+			lead = "This round is a **scheduled patrol (heartbeat)** wake-up, and there are currently **no open or running intents at all** — no worker is running and no direction is queued; exploration has stalled. Dispatch useful non-duplicate authorized work or call report_planning_wait with real prerequisites; prove_goal is reserved for goals actually met:"
 		}
 	}
 	input := plannerRoundInputWithClock(lead, situational, renderPlannerTodos(opts.Todos.List(), env), goal, constraints, tc)
@@ -726,12 +739,24 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// enters wrap-up in place (on the live ctx), so a stuck single round no longer
 	// bypasses wrap-up — no external hard-ctx backstop needed. ctx carries only
 	// pause / kill / shutdown.
-	_, _, err = captureRun(ctx, opts, input,
+	input += "\n\n" + planningRoundContract
+	var toolErrors []string
+	_, terminal, err := captureRun(ctx, opts, input,
 		func(r db.Activity) {
+			if r.Kind == "tool_result" && len(toolErrors) < 4 && (r.IsError || (r.Tool == "add_intent" && strings.Contains(r.Detail, `"errors"`))) {
+				detail := r.Summary
+				if r.Detail != "" {
+					detail = truncOutput(r.Detail, 2000)
+				}
+				toolErrors = append(toolErrors, r.Tool+": "+detail)
+			}
 			if emit != nil {
 				r.Worker = "planner" // planner activity has no intent_id (it generates them)
 				emit(r)
 			}
 		})
+	if err == nil && !tsx.GoalMet && !tc.Final {
+		err = p.checkPlanningProgress(ctx, ts, tsx, before, terminal, observedProvider.refused.Load(), toolErrors)
+	}
 	return tsx.GoalMet, tsx.Reason, err
 }
