@@ -17,6 +17,32 @@ cd "$(dirname "$0")" || exit 1
 BIN=./artex
 [ -x "$BIN" ] || { echo "[artex] executable $BIN not found" >&2; exit 1; }
 
+# --- Trust-store wiring for the recording proxy's MITM CA ---------------------
+# Worker shells already receive per-process CA/proxy env (agent/worker.go); this
+# extends the same trust to every other process inheriting from start.sh
+# (ad-hoc shells, the shared browser MCP, Go-internal TLS clients). The CA file
+# appears once traffic recording has run at least once.
+#
+# curl/python/git/Go treat these variables as REPLACEMENT trust stores, so the
+# replacement stores must be the system bundle WITH the MITM CA appended (direct
+# egress such as LLM API calls keeps trusting public roots). Node's
+# NODE_EXTRA_CA_CERTS appends to its default store, so the bare CA is enough.
+MITM_CA="/app/data/traffic/_ca/mitmproxy-ca-cert.pem"
+if [ -f "$MITM_CA" ]; then
+	MERGED_CA="/app/data/traffic/_ca/full-ca-bundle.pem"
+	SYSTEM_BUNDLE="/etc/ssl/certs/ca-certificates.crt"
+	if [ -f "$SYSTEM_BUNDLE" ]; then
+		cat "$SYSTEM_BUNDLE" "$MITM_CA" > "$MERGED_CA"
+	else
+		cp "$MITM_CA" "$MERGED_CA"
+	fi
+	export SSL_CERT_FILE="$MERGED_CA"
+	export CURL_CA_BUNDLE="$MERGED_CA"
+	export REQUESTS_CA_BUNDLE="$MERGED_CA"
+	export GIT_SSL_CAINFO="$MERGED_CA"
+	export NODE_EXTRA_CA_CERTS="$MITM_CA"
+fi
+
 MAX_DELAY=60
 
 child=0
