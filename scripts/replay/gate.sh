@@ -58,6 +58,7 @@ REQUIRED_TESTS=(
   TestUsageModesReachTheLedger
   TestWireRequestsAgainstLedgerRows
   TestToolListsCoverWhatTheAgentsOffer
+  TestNormaImportsAreLimitedToTheAllowList
   TestVariantTable
   TestContextBytesStayUnderTheirCeilings
   TestEnlargedGraphFailsTheContextByteCheck
