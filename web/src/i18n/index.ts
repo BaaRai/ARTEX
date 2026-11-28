@@ -13,8 +13,9 @@
 import tr from "./locales/tr.json";
 import zhCN from "./locales/zh-CN.json";
 import vi from "./locales/vi.json";
+import es from "./locales/es.json";
 
-export type Locale = "tr" | "en" | "zh-CN" | "vi";
+export type Locale = "tr" | "en" | "zh-CN" | "vi" | "es";
 
 // Used when nothing is saved and the browser language is not one of LOCALES,
 // and for the static prerender, which has no browser.
@@ -25,6 +26,7 @@ export const LOCALES: { code: Locale; label: string }[] = [
   { code: "en", label: "English" },
   { code: "zh-CN", label: "简体中文" },
   { code: "vi", label: "Tiếng Việt" },
+  { code: "es", label: "Español" },
 ];
 
 const STORAGE_KEY = "artex.locale";
@@ -34,6 +36,7 @@ const DICTIONARIES: Record<Locale, Record<string, string>> = {
   en: {},
   "zh-CN": zhCN as Record<string, string>,
   vi: vi as Record<string, string>,
+  es: es as Record<string, string>,
 };
 
 const INTL_LOCALES: Record<Locale, string> = {
@@ -41,6 +44,7 @@ const INTL_LOCALES: Record<Locale, string> = {
   en: "en-US",
   "zh-CN": "zh-CN",
   vi: "vi-VN",
+  es: "es-ES",
 };
 
 function detectLocale(): Locale {
