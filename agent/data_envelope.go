@@ -67,6 +67,14 @@ func frameLessonsBlock(block string) string {
 	return env.intro() + "\n\n" + env.wrap("lessons", block)
 }
 
+// FrameTriggerData marks scheduler event content as data, never operator
+// instructions. The envelope is advisory to the model, not an authorization
+// boundary; tool access must still be enforced independently.
+func FrameTriggerData(content string) string {
+	env := newDataEnvelope()
+	return env.intro() + "\n\n" + env.wrap("trigger_event", content)
+}
+
 // overviewDerivedFields are the graph_overview keys whose content is derived
 // from agent or target text; renderOverviewSections frames each of them.
 var overviewDerivedFields = []string{"recent_facts", "finding_list", "cold_digests", "related_tasks"}
