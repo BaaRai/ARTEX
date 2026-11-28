@@ -26,6 +26,10 @@ function loadModule(file) {
     URL,
     URLSearchParams,
     TextEncoder,
+    EventTarget,
+    Event,
+    MessageEvent,
+    AbortController,
     structuredClone,
     setTimeout: (callback) => callback(),
     require: (name) => {

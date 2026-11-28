@@ -169,7 +169,7 @@ func (m *Manager) reloadRewriteRules() {
 	}
 	set := rewrite.Compile(rules, rewrite.Options{TraceKey: db.TrafficTraceKey(), Errors: &m.rewriteErrors})
 	for id, reason := range set.LoadErrors() {
-		log.Printf("[traffic] rewrite rule %d not loaded: %s", id, reason)
+		log.Printf("[traffic] rewrite rule %d not loaded: %q", id, reason)
 	}
 	m.rewriteSet.Store(set)
 	if m.traffic != nil {
