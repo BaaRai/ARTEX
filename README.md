@@ -6,7 +6,6 @@
 
 **Autonomous penetration testing that keeps its receipts.**
 
-(upstream: [Autumn-27/ARTEX](https://github.com/Autumn-27), AGPL-3.0)
 
 Self-hosted multi-agent offensive security. A planner explores, workers run real tools,
 and every finding stays bound to the assets and HTTP traffic that prove it.
@@ -15,8 +14,11 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 [![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
 [![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
 [![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
+[![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
-[Quick start](#quick-start) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Install](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
+[Quick start](#quick-start) · [Install guide](INSTALL.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Installation](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
+
+[![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
 </div>
 
@@ -41,6 +43,9 @@ justify it, and every autonomous action passes through scope rules, approval gat
 
 ---
 
+> **Installing ARTEX for the first time?** [INSTALL.md](INSTALL.md) has the three-command Docker
+> setup, the first login with the setup token, and fixes for the most common installation errors.
+
 ## Quick start
 
 ```bash
@@ -56,6 +61,11 @@ printed at startup:
 ```bash
 docker compose logs artex | grep "Setup token"
 ```
+
+> **On Docker Desktop for Windows or macOS**, add the Desktop overlay so agent isolation holds:
+> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build`. Without it the
+> `artex` container crash-loops on the isolation self-test. See
+> [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
 
 > Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
 > Registry at `ghcr.io/baarai/artex` from the next tagged release; v0.7.0 predates the publish
@@ -233,6 +243,22 @@ worker remains confined to the intent it claimed.
   - Press **Stop** when done. Everything stays in your local traffic store.
 
   </details>
+- **Opt-in shared browser with live view and take-over** (Function → Browser): disabled by default
+  (each agent run launches its own private headless browser). Opt in with `-shared-browser` or
+  `ARTEX_SHARED_BROWSER=true` to view the browser live and intervene on CAPTCHAs, email/SMS codes, 2FA,
+  or logins. No anti-bot stealth flags (`AutomationControlled` or `HeadlessChrome` user-agent rewriting)
+  are applied: when a human verification challenge appears, acting tools are refused and the agent hands
+  off via `ask_operator`; press **Take over**, complete it in the view, and **Hand back** so the agent
+  continues in the same tab (an idle operator lock or `ask_operator` hold expires automatically after
+  `-shared-browser-lock-timeout` / `ARTEX_SHARED_BROWSER_LOCK_TIMEOUT`, default `15m`). Profiles are
+  isolated per task or chat session under `<data>/browser-profiles/<scope>`, CDP is isolated over
+  `--remote-debugging-pipe` (Unix) behind a per-run token-authenticated server proxy so agent `Bash`
+  cannot drive Chromium directly, and traffic capture trusts only ARTEX's recording CA SPKI pin rather
+  than disabling certificate verification. Residual risk: because Playwright MCP runs under the same
+  executor UID as agent `Bash`, the per-run token in Playwright MCP's `--cdp-endpoint` argv is readable
+  by same-UID agent processes while the run is active; the token is revoked immediately when the run
+  ends, Chromium binds no TCP port on Unix, and the server CDP proxy enforces the operator hold and
+  active lease on every HTTP request and WebSocket message so operator take-over cannot be bypassed.
 - **Verified findings**: findings carry a POE level, a verification status and a note; a finding is
   `verified` only when a bound proof/response and verbatim evidence quotes support it. Gzip/deflate
   bodies are decoded before the quote check. The findings table supports bulk status updates, and
@@ -345,6 +371,12 @@ docker compose up -d --build
 # → http://localhost:8787
 ```
 
+The checkout build needs the Docker **buildx** plugin (BuildKit). Docker Desktop and
+get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) may not. If
+`docker buildx version` fails, install `docker-buildx-plugin` or `docker-buildx`, or on macOS
+`brew install docker-buildx`. Without it the build stops at the first stage with
+`failed to parse platform`.
+
 The release workflow publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to GitHub
 Container Registry on each `v*` tag, with tags `:latest`, `:v<version>`, and `:<version>`.
 v0.7.0 predates that step, so there is no `artex` package yet: until the next tagged release,
@@ -417,6 +449,60 @@ docker compose -f docker-compose.ghcr.yml up -d
 Pin a version with `ARTEX_IMAGE_TAG=v0.7.1` in `.env` (or `0.7.1`); unset uses `latest`. To use
 custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
 volumes, which overrides the built-in `/app/skills`.
+
+#### Docker Desktop on Windows and macOS
+
+Docker Desktop runs containers inside a Linux VM and serves the project's `./data`, `./keys` and
+`./skills` host directories into the container as bind mounts the server cannot lock down. The
+agent-isolation self-test (the fail-closed privilege drop) then refuses to start, so the `artex`
+container crash-loops at startup with `self-test failed ... Bash can create files in /app/data`. At
+startup the server runs as root and `chown`/`chmod`s those paths so the uid-10001 agent executor
+cannot write to them; on Docker Desktop it cannot: Windows/WSL forces the bind mount world-writable
+(`0777`) and ignores `chown`/`chmod`, while macOS serves it as a `fakeowner` filesystem that reports
+`root:root 0755` inside the container but does not enforce it, so uid 10001 can still create files.
+(That is also why the `chmod -R go-w` workaround helps on WSL but does nothing on a Mac.)
+
+Layer `docker-compose.desktop.yml` over the base file to swap those three host bind mounts for
+Docker-managed named volumes, which live inside the VM's own filesystem where the server's
+permission hardening takes effect, so isolation stays **enabled** (no `-dev-insecure-no-isolation`):
+
+If you are migrating an **existing bind-mount deployment** whose Postgres database already holds
+encrypted secrets, seed the named `keys` and `data` volumes **before the first `up`** (or set
+`ARTEX_SECRET_KEY`), otherwise ARTEX will refuse to start against a database with sealed secrets and
+an empty `keys` volume:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml create artex
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./keys/. artex:/app/keys
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./data/. artex:/app/data
+```
+
+Then start the stack:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
+# or, from the prebuilt image (use -f docker-compose.ghcr.yml in the migration commands above too):
+docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml up -d
+```
+
+Keep the same `-f` pair for every later `docker compose` command (`logs`, `up -d artex`, `down`,
+`cp`): `-f docker-compose.yml -f docker-compose.desktop.yml` for local builds, or
+`-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` when running the prebuilt GHCR image. The
+named volumes persist across rebuilds, but `data` and `keys` are no longer directly browsable at the
+project path — inspect or back them up with
+`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data` (and
+the same for `/app/keys`, substituting `-f docker-compose.ghcr.yml` for GHCR). `/app/skills` is seeded
+from the image's baked skills the first time the volume is created; with a local checkout you can
+refresh it with
+`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills`,
+while GHCR-only installs without a checkout can either stop the stack (`down`) and remove the
+`skills` volume so the next start re-seeds built-in skills from the new image, or bind-mount a host
+directory of custom skills. **Native-Linux installs on a Linux filesystem do not need this overlay**
+— there host bind mounts enforce POSIX ownership and modes, so the default `docker-compose.yml`
+already passes the self-test and keeps `./data`, `./keys` and `./skills` on the host. (Note: Docker
+Engine inside WSL2 with the repository under `/mnt/c` hits the same `0777` bind-mount limitation as
+Docker Desktop — either use this overlay or move the repository onto WSL2's native Linux ext4
+filesystem.)
 
 For remote MCP you can choose `http` (Streamable HTTP) or `sse` (legacy SSE) in system settings.
 Legacy SSE servers usually establish the event stream with `GET /sse` and receive JSON-RPC over
@@ -494,7 +580,7 @@ runtime supports it.
 **LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure it in the UI's
 "LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
 "Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
-`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama`), `ARTEX_LLM_MODEL`,
+`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`.
 
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
@@ -509,6 +595,24 @@ root, paste the key, then click the **↻** button next to *Model* to load the p
 catalog (`GET /v1/models`) and pick a model; models the provider adds later appear on the
 next refresh. For example, [NotHoly](https://notholy.com) (offensive-security models) uses
 base URL `https://api.notholy.com/v1` with an API key from its console.
+
+**Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
+exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts
+bearer-token authentication. Enter the gateway's base URL (for example,
+`https://gateway.example.com/bedrock`), the full Bedrock model ID, and the token
+in **Bearer token**. If required, enter static headers as one `Name: Value` per line
+in **Custom gateway headers**. ARTEX adds `/model/{model}/invoke` (or
+`/invoke-with-response-stream`), sends `anthropic_version: bedrock-2023-05-31`,
+and decodes Bedrock's binary event stream. Enter the model ID manually; this
+gateway format does not have a model-list operation. The token and custom header
+values are encrypted in the database and are write-only in the UI. Editing the
+gateway URL requires re-entering the token, so saved credentials cannot be sent
+to a different host by changing the URL. This format is for bearer-authenticated
+gateways; direct AWS Bedrock with SigV4 credentials is not supported.
+
+For environment-based setup, set `ARTEX_LLM_PROVIDER=bedrock-gateway`,
+`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_MODEL`, and `ARTEX_LLM_API_KEY`. Optional
+`ARTEX_LLM_CUSTOM_HEADERS` uses the same newline-separated `Name: Value` format.
 
 **Task archive storage**: local disk by default. Set `ARTEX_ARCHIVE_STORAGE=s3` to
 store cold task packages in an S3-compatible bucket and release their local
@@ -539,6 +643,10 @@ nothing launched from Bash is paced. The low-and-slow prompt block supplies the 
 every case.
 The **Target noise** card in System settings sets the profile at runtime (no restart) and shows the
 per-host counters; once saved, that setting takes precedence over `ARTEX_NOISE_PROFILE`.
+
+**Scanner User-Agent (opt-in per task)** adds a stable ARTEX User-Agent to supported
+target requests so defenders can correlate them with an approved assessment. See the
+[configuration and WAF triage guide](docs/scanner-user-agent.md).
 
 **Low-and-slow agent guidance (off by default)**: when a noise profile is set, the planner, worker,
 main agent and chat agents receive a code-owned prompt block with the profile's per-host limits and
@@ -635,7 +743,19 @@ default; the Docker container publishes on `127.0.0.1`), and the activity stream
 default, so **no `NEXT_PUBLIC_SSE_BASE` is needed**: expose 443 and keep 8787 internal.
 
 SSE keeps a long-lived connection with continuous pushes, so the proxy **must disable buffering**;
-otherwise the browser connects but never receives events. Nginx example:
+otherwise the browser connects but never receives events.
+
+Redirect plain HTTP first, so a bookmarked `http://` URL never reaches the app unencrypted:
+
+```nginx
+server {
+    listen 80;
+    server_name your.domain.com;
+    return 301 https://$host$request_uri;
+}
+```
+
+Then the TLS server:
 
 ```nginx
 server {
@@ -681,6 +801,13 @@ For a peer in that list, ARTEX reads `X-Forwarded-For` from the right and takes 
 that is not a trusted proxy; from any other peer the header is ignored. Trust only proxies you run:
 a trusted peer can claim any client address.
 
+**Security headers**: every response carries `X-Content-Type-Options: nosniff`, a same-origin
+referrer policy and a `frame-ancestors 'self'` CSP; console documents additionally get a
+`Permissions-Policy` and COOP/CORP. `Strict-Transport-Security` is sent only when the request is
+known to be HTTPS: directly over TLS, or via `X-Forwarded-Proto: https` from a trusted proxy. The
+same list above enables it, so with nginx in front, the 443 server answers with HSTS after you set
+`ARTEX_TRUSTED_PROXIES`.
+
 > Only when SSE needs a different origin from the page (e.g. a dedicated subdomain) should you set
 > `NEXT_PUBLIC_SSE_BASE` **at build time** (it is baked into the static bundle during `next build`;
 > setting it at container runtime has no effect).
@@ -714,9 +841,18 @@ content before sharing.
 timestamped output and rotation:
 
 ```bash
-scripts/backup.sh --with-data          # db dump + data/ archive, keep 14
+scripts/backup.sh --with-data          # db dump + host data/ archive, keep 14
 scripts/backup.sh --keep 7             # db only, keep 7
 ```
+
+> **With `docker-compose.desktop.yml` (named volumes):** `--with-data` archives the host `./data`
+> directory, not the Docker-managed `data` volume. Back up the named volume directly via
+> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data`
+> (use `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` for GHCR), or archive it with
+> `docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .`
+> (where `<project>_data` is the Compose project's `data` volume — inspect volume names with
+> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` and
+> `docker volume ls`; back up the project's `keys` volume the same way).
 
 Restore into a running stack:
 
@@ -725,7 +861,8 @@ gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres 
   psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
 ```
 
-Stored secrets (LLM API keys and proxies, MCP env, task credentials, notification channel config,
+Stored secrets (LLM API keys, proxies and gateway custom headers, MCP env, task credentials, notification channel config,
+the chat bot token,
 Brave/Tavily search keys, web search and global proxies, the execution spec of custom tools, the
 capture-proxy rewrite rules) are
 encrypted in the database with the key in `keys/secret.key` (generated at first start, mode 0600,
@@ -748,6 +885,17 @@ Daily cron example (03:20, operator crontab):
 > `schema.sql` baseline, then any pending numbered migration from `db/migrations/`, in order, each
 > in its own transaction. Restarting the new binary is the upgrade. Back up `./data`, `keys/` and
 > the database before upgrading.
+
+> **On the [Docker Desktop overlay](#docker-desktop-on-windows-and-macos) (Windows/macOS)**, `data`,
+> `keys` and `skills` are named volumes rather than host directories. `data` and `keys` carry across
+> upgrades the same way, but the `skills` volume is seeded from the image only when it is first
+> created, so a newer image's updated built-in skills do not reach an existing volume. After
+> upgrading, either refresh it from a local checkout with `docker compose -f docker-compose.yml -f
+> docker-compose.desktop.yml cp ./skills/. artex:/app/skills`, or — for GHCR installs without a
+> checkout — stop the stack first (`docker compose -f docker-compose.ghcr.yml -f
+> docker-compose.desktop.yml down`, or `-f docker-compose.yml` for local builds) before removing the
+> volume (`docker volume rm <project>_skills`, checking the project's volume name via `docker compose ... config --volumes` / `docker volume ls`) so the next start re-seeds built-in skills from the new
+> image (alternatively, bind-mount a host directory of custom skills).
 
 **Update banner (opt-in, off by default)**: start ARTEX with `ARTEX_UPDATE_CHECK=1` to ask the
 public GitHub releases API for the latest tag, at most once per 24 hours (cached in memory; a
@@ -831,7 +979,8 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 - Backend: `go run ./cmd/artex` (without `-tags embedui`, the frontend is not embedded)
 - Frontend: `cd web && npm run dev` (`/api` is reverse-proxied to the backend, with hot reload)
 - Tests: `go test ./...`
-- Reproduce all CI checks locally: `./scripts/verify.sh` (add `--full` for `-race` and the static web build)
+- Reproduce the fast CI checks locally: `./scripts/verify.sh` (add `--full` for `-race` and the static web build; add `--security` for `govulncheck`)
+- Security scan: install `govulncheck` and run `./scripts/verify.sh --security` (CI runs this on every push and pull request)
 - Mock preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
 
 ---
@@ -912,7 +1061,8 @@ Please report vulnerabilities privately through GitHub Security Advisories; see
 
 Operational security properties:
 
-- **Secrets at rest**: LLM keys/proxies, MCP environment, task credentials, notification config,
+- **Secrets at rest**: LLM keys/proxies/gateway headers, MCP environment, task credentials, notification config,
+  the chat bot token,
   search keys, proxies, custom-tool execution specs, capture-proxy rewrite rules and traffic
   evidence snapshots are encrypted
   with AES-256-GCM using `keys/secret.key` (or `ARTEX_SECRET_KEY`). ARTEX refuses to start when
@@ -927,9 +1077,9 @@ Operational security properties:
 
 ---
 
-## About this fork
+## About this project
 
-This repository is the English translation and continuation of ARTEX, originally by [Autumn-27](https://github.com/Autumn-27). The upstream repository is no longer public, so the link points to the author profile. Changes in this fork are tracked in [CHANGELOG.md](CHANGELOG.md), under the same AGPL-3.0 license.
+This repository is the actively maintained community continuation of ARTEX, originally by [Autumn-27](https://github.com/Autumn-27). It diverges from the original with its own features and fixes, tracked in [CHANGELOG.md](CHANGELOG.md), under the same AGPL-3.0 license. The original repository is no longer public, so the link points to the author profile.
 
 ---
 

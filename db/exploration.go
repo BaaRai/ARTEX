@@ -1211,6 +1211,60 @@ WHERE e.exploration_id=$1 AND e.rel=$2 AND n.kind='finding'`, s.expID, RelYields
 	return out, rows.Err()
 }
 
+// FactOnlyIntent is one intent that yielded facts and no finding — the measurable
+// form of «proved but not registered».
+type FactOnlyIntent struct {
+	IntentID int64
+	Summary  string
+	Facts    int
+}
+
+// FactOnlyIntents returns the intents of this exploration that yielded at least one
+// fact node and zero finding nodes, newest first, capped at limit.
+//
+// Why it exists: on the run record, three runs out of twelve had EVERY
+// fact-producing intent register nothing (3/3, 3/3, 2/2 — llm/agent logs of the
+// 2026-11-22 stand). Facts were proven, findings never reached the registry, and
+// nothing in the graph connected the two, so the planner could not notice.
+// The counter is deliberately about the intent, not the fact: a fact carries no
+// "this is a defect" flag, while an intent that produced facts has finished work
+// whose result the planner can judge.
+//
+// limit<=0 falls back to 10: a planner round acts on a handful, and the whole
+// point is a nudge, not an inventory.
+func (s *ExplorationStore) FactOnlyIntents(limit int) ([]FactOnlyIntent, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := s.db.Query(`SELECT i.id, COALESCE(i.payload->>'summary',''), count(*)
+FROM exploration_edges e
+JOIN exploration_nodes i ON i.id=e.src_id AND i.exploration_id=e.exploration_id
+JOIN exploration_nodes d ON d.id=e.dst_id AND d.exploration_id=e.exploration_id
+WHERE e.exploration_id=$1 AND e.rel=$2 AND d.kind=$3
+  AND i.state IN ('done','blocked','exhausted','stopped')
+  AND NOT EXISTS (
+    SELECT 1 FROM exploration_edges e2
+    JOIN exploration_nodes f ON f.id=e2.dst_id AND f.exploration_id=e2.exploration_id
+    WHERE e2.exploration_id=e.exploration_id AND e2.src_id=e.src_id
+      AND e2.rel=$2 AND f.kind='finding')
+GROUP BY i.id, 2
+ORDER BY i.id DESC
+LIMIT $4`, s.expID, RelYields, KindFact, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FactOnlyIntent
+	for rows.Next() {
+		var r FactOnlyIntent
+		if err := rows.Scan(&r.IntentID, &r.Summary, &r.Facts); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // FindingIntentsTerminal is the inherited-history variant: it returns finding
 // lineage only when the producing intent has reached an immutable terminal
 // state. This keeps a source task's live worker topology private.
@@ -1773,8 +1827,7 @@ FROM activity WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`, s.expID, 
 // row 1). ok is false when no recorded activity carries any of them. The match
 // is literal and case-sensitive: evidence has to quote the recorded output, not
 // paraphrase it. Callers pass only substantive lines, so a command name alone
-// cannot tie a claim to an activity. The activity's timestamp bounds the search
-// for a proxy capture of the same bytes.
+// cannot tie a claim to an activity.
 func (s *ExplorationStore) ActivityContainingEvidence(nodeID int64, lines []string) (id int64, createdAt time.Time, ok bool, err error) {
 	if nodeID <= 0 || len(lines) == 0 {
 		return 0, time.Time{}, false, nil
@@ -1794,6 +1847,65 @@ ORDER BY id DESC LIMIT 1`, s.expID, nodeID, lines).Scan(&id, &createdAt)
 		return 0, time.Time{}, false, err
 	}
 	return id, createdAt, true, nil
+}
+
+// ToolResultActivityContainingEvidence returns the newest tool_result activity
+// recorded for nodeID in THIS exploration whose summary or detail contains one
+// of the given verbatim evidence lines. Restricting to kind='tool_result'
+// ensures assistant prose or thinking rows cannot corroborate tool_output facts.
+func (s *ExplorationStore) ToolResultActivityContainingEvidence(nodeID int64, lines []string) (id int64, createdAt time.Time, ok bool, err error) {
+	if nodeID <= 0 || len(lines) == 0 {
+		return 0, time.Time{}, false, nil
+	}
+	err = s.db.QueryRow(`SELECT id, created_at FROM activity a
+WHERE exploration_id=$1 AND node_id=$2 AND kind='tool_result'
+  AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS line
+              WHERE strpos(COALESCE(a.detail,''), line) > 0
+                 OR strpos(COALESCE(a.summary,''), line) > 0)
+ORDER BY id DESC LIMIT 1`, s.expID, nodeID, lines).Scan(&id, &createdAt)
+	if err == sql.ErrNoRows {
+		return 0, time.Time{}, false, nil
+	}
+	if err != nil {
+		return 0, time.Time{}, false, err
+	}
+	return id, createdAt, true, nil
+}
+
+// ActivityMatchesProvenance checks that activityID exists in THIS task's
+// exploration with the expected provenance kind: when wantOperator is true,
+// the row must be a human turn (worker='user' AND kind='user'); otherwise it
+// must be a recorded tool_result row.
+func (s *ExplorationStore) ActivityMatchesProvenance(activityID int64, wantOperator bool) (bool, error) {
+	if activityID <= 0 {
+		return false, nil
+	}
+	var ok bool
+	var err error
+	if wantOperator {
+		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity
+WHERE exploration_id=$1 AND id=$2 AND worker='user' AND kind='user')`, s.expID, activityID).Scan(&ok)
+	} else {
+		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity
+WHERE exploration_id=$1 AND id=$2 AND kind='tool_result')`, s.expID, activityID).Scan(&ok)
+	}
+	return ok, err
+}
+
+// OperatorActivityContainingQuote matches the full quote in a human turn on
+// this intent. A worker can also emit kind=user when it asks for help.
+func (s *ExplorationStore) OperatorActivityContainingQuote(nodeID int64, quote string) (id int64, err error) {
+	if nodeID <= 0 || quote == "" {
+		return 0, nil
+	}
+	err = s.db.QueryRow(`SELECT id FROM activity
+WHERE exploration_id=$1 AND node_id=$2 AND worker='user' AND kind='user'
+  AND (strpos(summary,$3)>0 OR strpos(detail,$3)>0)
+ORDER BY id DESC LIMIT 1`, s.expID, nodeID, quote).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	return id, err
 }
 
 // ActivityListForTerminalIntent is the inherited, incremental-read boundary.
@@ -2305,4 +2417,10 @@ func (s *ExplorationStore) ActivityByIDsForTerminalIntents(ids []int64) ([]Activ
 // exploration node is deleted). taskID and nodeID may be 0 (stored as NULL).
 func (s *ExplorationStore) AddStandaloneFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {
 	return s.db.AddFinding(taskID, nodeID, vulnclass, name, severity, summary, evidence, worker, assetIDs)
+}
+
+// UpdateNodePayload updates a node's JSON payload and bumps content_version.
+func (s *ExplorationStore) UpdateNodePayload(id int64, raw json.RawMessage) error {
+	_, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1, content_version=content_version+1 WHERE id=$2 AND exploration_id=$3`, string(raw), id, s.expID)
+	return err
 }
