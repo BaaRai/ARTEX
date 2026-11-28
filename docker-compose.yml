@@ -58,6 +58,8 @@ services:
       ARTEX_WORKER_CONTEXT: ${ARTEX_WORKER_CONTEXT:-0}
       ARTEX_CACHE_PREFIX: ${ARTEX_CACHE_PREFIX:-0}
       ARTEX_COMPACTION_MEMO: ${ARTEX_COMPACTION_MEMO:-0}
+      # Data envelope and planner goal anchor: on by default; 0, false, off or no disables both.
+      ARTEX_DATA_ENVELOPE: ${ARTEX_DATA_ENVELOPE:-1}
       # Schema migrations: empty means not set. See docs/schema-upgrade.md before using it.
       ARTEX_SCHEMA_ALLOW_NEWER: ${ARTEX_SCHEMA_ALLOW_NEWER:-}
       # Tool RAG observation: empty means the default (observe); "off" disables it. See docs/tool-rag-observation.md.
