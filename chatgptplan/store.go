@@ -73,6 +73,7 @@ type loginAttempt struct {
 // A Store instance serializes refresh and login for its credential file.
 type Store struct {
 	path      string
+	key       []byte
 	client    *http.Client
 	authority string
 	now       func() time.Time
@@ -80,8 +81,11 @@ type Store struct {
 	pending   *loginAttempt
 }
 
-func NewStore(path string) *Store {
-	return &Store{path: path, client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, authority: "https://auth.openai.com", now: time.Now}
+// NewStore copies the 32-byte key derived from ARTEX's at-rest secret key.
+// The credential path belongs under the private key directory, not data/ or
+// Claude Code's named login volume.
+func NewStore(path string, key []byte) *Store {
+	return &Store{path: path, key: append([]byte(nil), key...), client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, authority: "https://auth.openai.com", now: time.Now}
 }
 
 func (s *Store) read() (credential, error) {
@@ -92,13 +96,20 @@ func (s *Store) read() (credential, error) {
 	if err != nil {
 		return credential{}, err
 	}
-	b, err = unsealCredential(b)
+	b, legacy, err := unsealCredential(s.key, b)
 	if err != nil {
-		return credential{}, fmt.Errorf("unprotect ChatGPT credentials: %w", err)
+		return credential{}, err
 	}
 	var c credential
 	if err := json.Unmarshal(b, &c); err != nil {
 		return credential{}, fmt.Errorf("read ChatGPT credentials: %w", err)
+	}
+	if legacy {
+		// Never use an old plaintext record unless its encrypted replacement was
+		// written successfully. This preserves an existing login during upgrade.
+		if err := s.write(c); err != nil {
+			return credential{}, fmt.Errorf("migrate ChatGPT credentials: %w", err)
+		}
 	}
 	return c, nil
 }
@@ -108,7 +119,7 @@ func (s *Store) write(c credential) error {
 	if err != nil {
 		return err
 	}
-	b, err = sealCredential(b)
+	b, err = sealCredential(s.key, b)
 	if err != nil {
 		return fmt.Errorf("protect ChatGPT credentials: %w", err)
 	}

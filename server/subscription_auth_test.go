@@ -46,7 +46,7 @@ func TestChatGPTCallbackURLRejectsNonLocalOrUnfixedListeners(t *testing.T) {
 }
 
 func TestSubscriptionLoginAPIRoutesRequireARTEXSession(t *testing.T) {
-	s := &Server{chatgptStore: chatgptplan.NewStore(filepath.Join(t.TempDir(), "chatgpt-plan.json"))}
+	s := &Server{chatgptStore: chatgptplan.NewStore(filepath.Join(t.TempDir(), "chatgpt-plan.json"), make([]byte, 32))}
 	handler := s.Handler()
 	for _, path := range []string{"/api/llm/chatgpt/status", "/api/llm/chatgpt/login", "/api/llm/chatgpt/logout", "/api/llm/claude/status"} {
 		method := http.MethodGet

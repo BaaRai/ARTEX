@@ -8,9 +8,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// DPAPI binds stored credentials to the current Windows user. A copied file is
-// insufficient to recover its tokens under another account.
-func sealCredential(plain []byte) ([]byte, error) {
+// DPAPI adds OS-user protection around the AES-GCM credential envelope. A
+// copied file is insufficient to recover its tokens under another account.
+func osSealCredential(plain []byte) ([]byte, error) {
 	if len(plain) == 0 {
 		return nil, errors.New("empty credential record")
 	}
@@ -25,7 +25,7 @@ func sealCredential(plain []byte) ([]byte, error) {
 	return append([]byte(nil), unsafe.Slice(out.Data, out.Size)...), nil
 }
 
-func unsealCredential(cipher []byte) ([]byte, error) {
+func osUnsealCredential(cipher []byte) ([]byte, error) {
 	if len(cipher) == 0 {
 		return nil, errors.New("empty credential record")
 	}

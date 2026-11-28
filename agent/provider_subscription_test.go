@@ -37,7 +37,7 @@ func TestChatGPTPlanFactoryUsesSharedStore(t *testing.T) {
 	if _, err := cfg.NewProvider(); err == nil {
 		t.Fatal("ChatGPT plan profile accepted a missing credential store")
 	}
-	cfg.ChatGPTStore = chatgptplan.NewStore(t.TempDir() + "/chatgpt-plan.json")
+	cfg.ChatGPTStore = chatgptplan.NewStore(t.TempDir()+"/chatgpt-plan.json", make([]byte, 32))
 	if _, err := cfg.NewProvider(); err != nil {
 		t.Fatalf("ChatGPT plan profile could not build with a shared credential store: %v", err)
 	}

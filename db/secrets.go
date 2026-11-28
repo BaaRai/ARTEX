@@ -132,7 +132,12 @@ var activeSecretBox atomic.Pointer[secretBox]
 // secret key it is derived from.
 const trafficTraceDomain = "artex-traffic-trace"
 
+// Separate the ChatGPT credential file key from database encryption and trace
+// fingerprints, even though all are rooted in the same instance secret key.
+const chatgptCredentialDomain = "artex-chatgpt-credentials-v1"
+
 var trafficTraceKey atomic.Pointer[[]byte]
+var chatgptCredentialKey atomic.Pointer[[]byte]
 
 // TrafficTraceKey returns the instance sub-key that fingerprints the sensitive
 // values of the capture proxy's rewrite trace: HMAC-SHA256 of the domain under
@@ -141,6 +146,16 @@ var trafficTraceKey atomic.Pointer[[]byte]
 func TrafficTraceKey() []byte {
 	if k := trafficTraceKey.Load(); k != nil {
 		return *k
+	}
+	return nil
+}
+
+// ChatGPTCredentialKey returns a domain-separated key for the credential file
+// under keyDir. It is available after InitSecrets and stays in memory only.
+// Return a copy so callers cannot mutate the active key.
+func ChatGPTCredentialKey() []byte {
+	if k := chatgptCredentialKey.Load(); k != nil {
+		return append([]byte(nil), (*k)...)
 	}
 	return nil
 }
@@ -312,6 +327,8 @@ func (d *DB) InitSecrets(keyDir string) error {
 		activeSecretBox.Store(box)
 		sub := deriveSubKey(key, trafficTraceDomain)
 		trafficTraceKey.Store(&sub)
+		credentialSub := deriveSubKey(key, chatgptCredentialDomain)
+		chatgptCredentialKey.Store(&credentialSub)
 		return nil
 	})
 }

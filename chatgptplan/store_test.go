@@ -1,6 +1,7 @@
 package chatgptplan
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -74,7 +75,7 @@ func testStore(t *testing.T) (*Store, *httptest.Server, *atomic.Int32, func(stri
 		}
 	}))
 	t.Cleanup(srv.Close)
-	s := NewStore(filepath.Join(t.TempDir(), "auth", "chatgpt-plan.json"))
+	s := NewStore(filepath.Join(t.TempDir(), "auth", "chatgpt-plan.json"), bytes.Repeat([]byte("k"), 32))
 	s.authority, s.client = srv.URL, srv.Client()
 	setNonce := func(n, _ string) string { nonce = n; return nonce }
 	return s, srv, refreshes, setNonce
@@ -122,15 +123,65 @@ func TestLoginValidatesIdentityAndStoresPrivateCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runtime.GOOS == "windows" && strings.Contains(string(b), "access-one") {
-		t.Fatal("Windows credential file contains a plaintext token")
-	}
-	if runtime.GOOS != "windows" && !strings.Contains(string(b), "access-one") {
-		t.Fatal("token was not saved")
+	if strings.Contains(string(b), "access-one") || strings.Contains(string(b), "refresh-one") {
+		t.Fatal("credential file contains plaintext tokens")
 	}
 	got, err := s.AccessToken(context.Background())
 	if err != nil || got != "access-one" {
 		t.Fatalf("token: %q, %v", got, err)
+	}
+}
+
+func TestCredentialCipherRejectsWrongKeyAndTampering(t *testing.T) {
+	key := bytes.Repeat([]byte("k"), 32)
+	plain := []byte(`{"access_token":"access-one","refresh_token":"refresh-one"}`)
+	sealed, err := sealCredential(key, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(sealed, []byte("access-one")) || bytes.Contains(sealed, []byte("refresh-one")) {
+		t.Fatal("sealed credential contains plaintext tokens")
+	}
+	opened, legacy, err := unsealCredential(key, sealed)
+	if err != nil || legacy || !bytes.Equal(opened, plain) {
+		t.Fatalf("credential round trip: legacy=%v error=%v", legacy, err)
+	}
+	if _, _, err := unsealCredential(bytes.Repeat([]byte("x"), 32), sealed); err == nil {
+		t.Fatal("wrong key decrypted credential")
+	}
+	sealed[len(sealed)-1] ^= 1
+	if _, _, err := unsealCredential(key, sealed); err == nil {
+		t.Fatal("tampered credential decrypted")
+	}
+}
+
+func TestLegacyCredentialMigratesBeforeUse(t *testing.T) {
+	key := bytes.Repeat([]byte("k"), 32)
+	s := NewStore(filepath.Join(t.TempDir(), "keys", "chatgpt-plan.json"), key)
+	legacy, err := json.Marshal(credential{ClientID: "oaiapp_test", AccessToken: "access-one", RefreshToken: "refresh-one", Scopes: []string{sharingScope}, ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err = osSealCredential(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicPrivateFile(s.path, legacy); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.Status()
+	if err != nil || !status.Connected {
+		t.Fatalf("legacy status: %+v, %v", status, err)
+	}
+	stored, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(stored, []byte("access-one")) || bytes.Equal(stored, legacy) {
+		t.Fatal("legacy credential was not encrypted in place")
+	}
+	if token, err := s.AccessToken(t.Context()); err != nil || token != "access-one" {
+		t.Fatalf("token after migration: %q, %v", token, err)
 	}
 }
 

@@ -214,7 +214,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
-	s.chatgptStore = chatgptplan.NewStore(filepath.Join(keyDir, "chatgpt-plan.json"))
+	s.chatgptStore = chatgptplan.NewStore(filepath.Join(keyDir, "chatgpt-plan.json"), db.ChatGPTCredentialKey())
+	// Encrypt any legacy plaintext record before serving requests or resuming
+	// agents. A corrupt record or unavailable key must not be used silently.
+	if _, err := s.chatgptStore.Status(); err != nil {
+		log.Fatalf("[auth] ChatGPT credential store: %v", err)
+	}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
