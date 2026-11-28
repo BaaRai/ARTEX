@@ -43,6 +43,32 @@ if [ -f "$MITM_CA" ]; then
 	export NODE_EXTRA_CA_CERTS="$MITM_CA"
 fi
 
+# --- Agent-isolation permission prep (root container over bind mounts) -----------
+# The startup isolation self-test (server/isolation.go) refuses to start when the
+# executor (the uid agents run as) could write under skills/ or plant entries in
+# the data/, keys/ or config roots. On Windows/Docker Desktop those bind mounts
+# present every entry as root-owned 0777, which fails the check even though
+# chmod/chown DO take effect on the mounts. Normalize before the first launch:
+# drop all other-write bits under skills/ (preserving exec bits on scripts) and
+# make the data/ and keys/ roots non-creatable by non-root. The server manages
+# per-file modes itself afterwards (secret.key, jwt.key, mitmproxy-ca.pem are
+# written 0600; task run dirs are group-shared with the executor by design).
+if [ "$(id -u)" = "0" ]; then
+	for d in /app/data /app/keys /app/skills; do
+		[ -d "$d" ] || continue
+		chown 0:0 "$d" 2>/dev/null || true
+		chmod 0755 "$d" 2>/dev/null || true
+	done
+	if [ -d /app/skills ]; then
+		find /app/skills -type d -exec chown 0:0 {} + -exec chmod 0755 {} + 2>/dev/null || true
+		find /app/skills -type f -perm /111 -exec chown 0:0 {} + -exec chmod 0755 {} + 2>/dev/null || true
+		find /app/skills -type f ! -perm /111 -exec chown 0:0 {} + -exec chmod 0644 {} + 2>/dev/null || true
+	fi
+	if [ -f /app/data/traffic/_ca/mitmproxy-ca.pem ]; then
+		chmod 0600 /app/data/traffic/_ca/mitmproxy-ca.pem 2>/dev/null || true
+	fi
+fi
+
 MAX_DELAY=60
 
 child=0
