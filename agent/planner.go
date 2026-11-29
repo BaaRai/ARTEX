@@ -741,7 +741,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// same session so it invokes add_intent instead of stalling until heartbeat.
 	if err == nil && termReason == harness.ReasonCompleted && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp {
 		if active, aerr := ts.HasActiveIntent(); aerr == nil && !active {
-			const nudge = "You ended your turn without calling `add_intent` or `prove_goal`, leaving 0 open or running intents while goals remain unmet. Do NOT output intents as Markdown text or JSON blocks — invoke the `add_intent` tool now to schedule at least one intent (or `prove_goal` if all goals are proven)."
+			const nudge = "You ended your turn without calling `add_intent` or `prove_goal`, leaving 0 open or running intents while goals remain unmet. Do NOT output intents as Markdown text or JSON blocks - invoke the `add_intent` tool now to schedule at least one intent (or `prove_goal` if all goals are proven)."
 			if _, _, nerr := captureRunSession(ctx, s, nudge, emitActivity); nerr != nil && ctx.Err() != nil {
 				err = nerr
 			}
