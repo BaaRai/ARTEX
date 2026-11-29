@@ -1,5 +1,7 @@
 "use client";
 
+import { useQueryState } from "@/hooks/use-query-state";
+
 import * as React from "react";
 
 import {
@@ -30,6 +32,11 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import {
+  OPENAI_COMPATIBLE_BASE_PLACEHOLDER,
+  OPENAI_COMPATIBLE_PRESET,
+  openAICompatiblePresetSelected,
+} from "@/lib/openai-compatible";
 import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -364,6 +371,10 @@ function ProfileSheet({
   const isNew = !profile;
   const [name, setName] = React.useState("");
   const [format, setFormat] = React.useState<ProfileFormat>("anthropic");
+  // The "Custom OpenAI-compatible" preset. UI-only: it selects the openai
+  // format and the expected base-URL shape, and is never stored, so it is
+  // re-derived from the saved base URL when a profile reopens.
+  const [compatPreset, setCompatPreset] = React.useState(false);
   const [model, setModel] = React.useState("");
   const [baseUrl, setBaseUrl] = React.useState("");
   const [proxy, setProxy] = React.useState("");
@@ -411,6 +422,7 @@ function ProfileSheet({
         ? profile.format
         : "anthropic",
     );
+    setCompatPreset(openAICompatiblePresetSelected(profile?.format, profile?.base_url));
     setModel(profile?.model ?? "");
     setBaseUrl(profile?.base_url ?? "");
     setProxy(profile?.proxy ?? "");
@@ -733,6 +745,11 @@ function ProfileSheet({
   } else if (keyHint) {
     keyPlaceholder = t("Set ({hint}); leave empty to keep it", { hint: keyHint });
   }
+  if (compatPreset) {
+    // Shape only — no vendor host is prefilled, and an empty field still saves
+    // as an empty base URL.
+    basePlaceholder = OPENAI_COMPATIBLE_BASE_PLACEHOLDER;
+  }
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -769,20 +786,27 @@ function ProfileSheet({
             </div>
             <div className="grid gap-2">
               <Label>{t("Format")}</Label>
-              <Select value={format} onValueChange={(v) => {
-                const next = v as ProfileFormat;
-                setFormat(next);
-                setLoginState("unknown");
-                modelRequest.current += 1;
-                setModels([]);
-                setModelLabels({});
-                setModelNotes({});
-                setLoadingModels(false);
-                setModelsOpen(false);
-                setModelQuery("");
-                if (next === "chatgpt-plan") setModel("gpt-6.1-sol");
-                if (next === "claude-code") setModel("sonnet");
-              }}>
+              <Select
+                value={compatPreset ? OPENAI_COMPATIBLE_PRESET : format}
+                onValueChange={(v) => {
+                  // The preset is not a wire format: it selects openai and is
+                  // remembered only for the placeholder and the hint below.
+                  const preset = v === OPENAI_COMPATIBLE_PRESET;
+                  const next = preset ? "openai" : (v as ProfileFormat);
+                  setCompatPreset(preset);
+                  setFormat(next);
+                  setLoginState("unknown");
+                  modelRequest.current += 1;
+                  setModels([]);
+                  setModelLabels({});
+                  setModelNotes({});
+                  setLoadingModels(false);
+                  setModelsOpen(false);
+                  setModelQuery("");
+                  if (next === "chatgpt-plan") setModel("gpt-6.1-sol");
+                  if (next === "claude-code") setModel("sonnet");
+                }}
+              >
                 <SelectTrigger>
                   <SelectValue placeholder={t("Select a format")} />
                 </SelectTrigger>
@@ -790,6 +814,7 @@ function ProfileSheet({
                   <SelectItem value="anthropic">Anthropic</SelectItem>
                   <SelectItem value="openai">OpenAI (Chat Completions)</SelectItem>
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
+                  <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
                   <SelectItem value="chatgpt-plan">ChatGPT subscription</SelectItem>
@@ -979,6 +1004,13 @@ function ProfileSheet({
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
               />
+              {compatPreset && (
+                <p className="text-muted-foreground text-xs">
+                  End the base URL at <code className="font-mono">/v1</code> — the provider appends{" "}
+                  <code className="font-mono">/chat/completions</code> itself. A full endpoint URL is accepted and
+                  trimmed. Left empty, this profile uses OpenAI&apos;s public endpoint rather than your own.
+                </p>
+              )}
             </div>
           )}
 
@@ -1276,6 +1308,7 @@ function ProfileSheet({
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function LLMPage() {
+  const [tab, setTab] = useQueryState("tab", "profiles", ["profiles", "retry"]);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [pool, setPool] = React.useState<LLMPoolStatus | null>(null);
   const [loginStates, setLoginStates] = React.useState<Record<SubscriptionFormat, LoginState>>({
@@ -1390,7 +1423,7 @@ export default function LLMPage() {
         </div>
       </div>
 
-      <Tabs defaultValue="profiles" className="flex-1">
+      <Tabs value={tab} onValueChange={setTab} className="flex-1">
         <TabsList>
           <TabsTrigger value="profiles">{t("Model profiles")}</TabsTrigger>
           <TabsTrigger value="retry">{t("Retry & backoff")}</TabsTrigger>

@@ -26,7 +26,7 @@ const (
 	llmRecordsMigration         = "0001_llm_records.sql"
 	llmUsageMigration           = "0002_llm_usage.sql"
 	legacySubscriptionMigration = "0016_subscription_profiles.sql"
-	subscriptionMigration       = "0018_subscription_profiles.sql"
+	subscriptionMigration       = "0020_subscription_profiles.sql"
 )
 
 // migrationsFS is the embedded migrations directory, rooted so file names are
@@ -181,38 +181,57 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 	return nil
 }
 
-// The fork shipped subscription profiles as 0016 before upstream assigned
-// 0016 and 0017 to other changes. Reconcile only that exact published SQL and
-// its complete 0001..0015 history. All three row changes and both upstream SQL
-// migrations share one transaction, so a failure leaves the old fork record
-// intact and a later startup can retry safely.
+// The fork shipped subscription profiles as 0016 and later as 0018 before
+// upstream assigned those versions to other changes. Reconcile only the exact
+// published SQL and complete history up to the subscription version. Moving
+// that row to 0020 and applying the missing upstream migrations share one
+// transaction, so a failure leaves the old fork record intact.
 func upgradeLegacySubscriptionMigration(ctx context.Context, conn *sql.Conn, migrations []migration) error {
 	byVersion := make(map[int]migration, len(migrations))
 	for _, m := range migrations {
 		byVersion[m.version] = m
 	}
-	subscription, ok := byVersion[18]
+	subscription, ok := byVersion[20]
 	if !ok || subscription.name != subscriptionMigration {
 		return nil // older/custom manifests, including the old fork manifest
 	}
-	var name, checksum string
-	err := conn.QueryRowContext(ctx, `SELECT COALESCE(name,''), COALESCE(checksum,'') FROM schema_migrations WHERE version=16`).Scan(&name, &checksum)
-	if err == sql.ErrNoRows {
+	legacyNames := map[int]string{
+		16: legacySubscriptionMigration,
+		18: "0018_subscription_profiles.sql",
+	}
+	upstreamNames := map[int]string{
+		16: "0016_chat_bridge_access.sql",
+		17: "0017_legacy_fact_capture_provenance.sql",
+		18: "0018_chat_bridge_share_text.sql",
+		19: "0019_chat_bridge_approvals.sql",
+	}
+	legacyVersion := 0
+	var legacyChecksum string
+	for _, version := range []int{16, 18} {
+		var name, checksum string
+		err := conn.QueryRowContext(ctx, `SELECT COALESCE(name,''), COALESCE(checksum,'') FROM schema_migrations WHERE version=$1`, version).Scan(&name, &checksum)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read version %d: %w", version, err)
+		}
+		if name == legacyNames[version] {
+			legacyVersion, legacyChecksum = version, checksum
+			break
+		}
+	}
+	if legacyVersion == 0 {
 		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("read version 16: %w", err)
-	}
-	if name != legacySubscriptionMigration {
-		return nil
-	}
-	if checksum != subscription.checksum {
+	if legacyChecksum != subscription.checksum {
 		return fmt.Errorf("legacy subscription migration checksum differs from %s", subscription.name)
 	}
-	chatBridge, ok16 := byVersion[16]
-	provenance, ok17 := byVersion[17]
-	if !ok16 || chatBridge.name != "0016_chat_bridge_access.sql" || !ok17 || provenance.name != "0017_legacy_fact_capture_provenance.sql" {
-		return fmt.Errorf("current migration manifest lacks upstream versions 16 and 17")
+	for version := legacyVersion; version < subscription.version; version++ {
+		m, ok := byVersion[version]
+		if !ok || m.name != upstreamNames[version] {
+			return fmt.Errorf("current migration manifest lacks upstream version %d", version)
+		}
 	}
 
 	rows, err := conn.QueryContext(ctx, `SELECT version, COALESCE(name,''), COALESCE(checksum,'') FROM schema_migrations ORDER BY version`)
@@ -227,19 +246,19 @@ func upgradeLegacySubscriptionMigration(ctx context.Context, conn *sql.Conn, mig
 			rows.Close()
 			return fmt.Errorf("read applied migrations: %w", err)
 		}
-		if version != expected || version > 16 {
+		if version != expected || version > legacyVersion {
 			rows.Close()
-			return fmt.Errorf("legacy subscription migration requires applied versions 1 through 16 in order")
+			return fmt.Errorf("legacy subscription migration requires applied versions 1 through %d in order", legacyVersion)
 		}
-		if version < 16 {
+		if version < legacyVersion {
 			m, ok := byVersion[version]
 			if !ok || appliedName != m.name || appliedChecksum != m.checksum {
 				rows.Close()
 				return fmt.Errorf("legacy subscription migration: applied version %04d name or checksum differs from this binary", version)
 			}
-		} else if appliedName != legacySubscriptionMigration || appliedChecksum != subscription.checksum {
+		} else if appliedName != legacyNames[legacyVersion] || appliedChecksum != subscription.checksum {
 			rows.Close()
-			return fmt.Errorf("legacy subscription migration: version 16 name or checksum changed")
+			return fmt.Errorf("legacy subscription migration: version %d name or checksum changed", legacyVersion)
 		}
 		expected++
 	}
@@ -250,8 +269,8 @@ func upgradeLegacySubscriptionMigration(ctx context.Context, conn *sql.Conn, mig
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("read applied migrations: %w", err)
 	}
-	if expected != 17 {
-		return fmt.Errorf("legacy subscription migration requires applied versions 1 through 16 in order")
+	if expected != legacyVersion+1 {
+		return fmt.Errorf("legacy subscription migration requires applied versions 1 through %d in order", legacyVersion)
 	}
 
 	tx, err := conn.BeginTx(ctx, nil)
@@ -259,14 +278,15 @@ func upgradeLegacySubscriptionMigration(ctx context.Context, conn *sql.Conn, mig
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	result, err := tx.ExecContext(ctx, `UPDATE schema_migrations SET version=18, name=$1 WHERE version=16 AND name=$2 AND checksum=$3`, subscription.name, legacySubscriptionMigration, checksum)
+	result, err := tx.ExecContext(ctx, `UPDATE schema_migrations SET version=20, name=$1 WHERE version=$2 AND name=$3 AND checksum=$4`, subscription.name, legacyVersion, legacyNames[legacyVersion], legacyChecksum)
 	if err != nil {
-		return fmt.Errorf("move subscription record to version 18: %w", err)
+		return fmt.Errorf("move subscription record to version 20: %w", err)
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return fmt.Errorf("move subscription record to version 18: expected one row, got %d (%v)", n, err)
+		return fmt.Errorf("move subscription record to version 20: expected one row, got %d (%v)", n, err)
 	}
-	for _, m := range []migration{chatBridge, provenance} {
+	for version := legacyVersion; version < subscription.version; version++ {
+		m := byVersion[version]
 		// No args lets pgx execute the migration's multiple SQL statements.
 		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 			return fmt.Errorf("apply %s: %w", m.name, err)

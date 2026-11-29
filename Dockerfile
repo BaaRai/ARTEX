@@ -232,16 +232,21 @@ RUN set -eux; \
     test "$templates" -gt 10000
 
 # bbot recursive recon orchestrator (#117): blacklanternsecurity/bbot, AGPL-3.0
-# (same license as ARTEX; standalone CLI dependency, not linked code). Pinned
-# version, own venv to isolate from the image python. Module dependencies are
-# installed with retries where available; the smoke check below covers the
-# listed modules. Other optional modules may still lack dependencies at runtime.
+# (same license as ARTEX; standalone CLI dependency, not linked code). Own venv to
+# isolate it from the image python, installed from a fully hashed lock
+# (requirements-bbot.lock, generated for CPython 3.12). The lock pins the base
+# install; BBOT resolves optional module extras separately. Retry those downloads
+# and smoke-check the listed modules. Other optional modules may still lack
+# dependencies at runtime.
 ARG BBOT_VERSION=3.0.2
+COPY requirements-bbot.lock /tmp/requirements-bbot.lock
 # arm64: bbot's Chrome and retirejs's Node are x86-64; use native builds.
 ENV PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=10
 RUN set -eux; \
     python -m venv /opt/bbot; \
-    /opt/bbot/bin/pip install --no-cache-dir "bbot==${BBOT_VERSION}"; \
+    /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot.lock; \
+    /opt/bbot/bin/python -c 'import bbot, sys; assert bbot.__version__ == sys.argv[1], bbot.__version__' "$BBOT_VERSION"; \
+    rm -f /tmp/requirements-bbot.lock; \
     ln -s /opt/bbot/bin/bbot /usr/local/bin/bbot; \
     if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
       apt-get update; \
