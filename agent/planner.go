@@ -735,11 +735,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			emit(r)
 		}
 	}
-	_, _, err = captureRunSession(ctx, s, input, emitActivity)
-	// If the model ended its turn with text-only output (e.g. Markdown JSON)
+	_, termReason, err := captureRunSession(ctx, s, input, emitActivity)
+	// If the model ended its turn normally with text-only output (e.g. Markdown JSON)
 	// leaving 0 active intents while goals are still unmet, nudge once on the
 	// same session so it invokes add_intent instead of stalling until heartbeat.
-	if err == nil && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp {
+	if err == nil && termReason == harness.ReasonCompleted && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp {
 		if active, aerr := ts.HasActiveIntent(); aerr == nil && !active {
 			const nudge = "You ended your turn without calling `add_intent` or `prove_goal`, leaving 0 open or running intents while goals remain unmet. Do NOT output intents as Markdown text or JSON blocks — invoke the `add_intent` tool now to schedule at least one intent (or `prove_goal` if all goals are proven)."
 			if _, _, nerr := captureRunSession(ctx, s, nudge, emitActivity); nerr != nil && ctx.Err() != nil {
