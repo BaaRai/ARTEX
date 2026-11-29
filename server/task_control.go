@@ -142,10 +142,36 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		}
 		out.Queued = queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[queued]
+	case "resume_planning":
+		// A paused task takes the full resume, which clears the planner
+		// recovery state as well. Otherwise only planning is resumed.
+		if t.lifecycleSnapshot().Paused {
+			return s.applyTaskControlWithCause(t, "resume", pauseCause)
+		}
+		s.concMu.Lock()
+		defer s.concMu.Unlock()
+		current, exists := s.m.Task(t.ID)
+		if !exists || current != t || s.engine.IsDeleting(t.ID) {
+			return out, fmt.Errorf("task is being deleted, control unavailable")
+		}
+		if !s.engine.beginTaskOperation(t.ID) {
+			return out, fmt.Errorf("task is being deleted, control unavailable")
+		}
+		defer s.engine.decInflight(t.ID)
+		lifecycle := t.lifecycleSnapshot()
+		if isTerminalStatus(lifecycle.Status) {
+			return out, fmt.Errorf("a terminal task cannot resume planning")
+		}
+		if lifecycle.Paused {
+			return out, fmt.Errorf("task was paused meanwhile, resume it instead")
+		}
+		s.engine.ResumePlanning(t)
+		out.Queued = lifecycle.Queued
+		out.Status = map[bool]string{true: "queued", false: "running"}[lifecycle.Queued]
 	default:
-		return out, fmt.Errorf("action must be pause|resume")
+		return out, fmt.Errorf("action must be pause|resume|resume_planning")
 	}
-	slog.Info("[task] task state changed", "task_id", t.ID, "action", map[string]string{"pause": "paused", "resume": "resumed"}[action])
+	slog.Info("[task] task state changed", "task_id", t.ID, "action", map[string]string{"pause": "paused", "resume": "resumed", "resume_planning": "planning resumed"}[action])
 	return out, nil
 }
 

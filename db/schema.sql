@@ -554,19 +554,6 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_alive  ON tasks(created_at DESC) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)          WHERE deleted_at IS NULL;
--- Round outcomes are independent of task completion. Failed empty planning
--- retains the unmet goal and survives process restart without an infinite loop.
-CREATE TABLE IF NOT EXISTS planner_progress (
-    exploration_id BIGINT PRIMARY KEY REFERENCES explorations(id) ON DELETE CASCADE,
-    state TEXT NOT NULL CHECK(state IN ('active','waiting','stalled','needs_attention','retrying')),
-    reason TEXT NOT NULL,
-    fingerprint TEXT NOT NULL,
-    failures INTEGER NOT NULL DEFAULT 0,
-    next_check_at TIMESTAMPTZ,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-ALTER TABLE planner_progress DROP CONSTRAINT IF EXISTS planner_progress_state_check;
-ALTER TABLE planner_progress ADD CONSTRAINT planner_progress_state_check CHECK(state IN ('active','waiting','stalled','needs_attention','retrying'));
 DROP TRIGGER IF EXISTS trg_tasks_upd ON tasks;
 CREATE TRIGGER trg_tasks_upd BEFORE UPDATE ON tasks
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();

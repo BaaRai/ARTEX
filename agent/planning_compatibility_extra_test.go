@@ -9,16 +9,32 @@ import (
 	"time"
 )
 
-func TestPlanningTransientFailureEventuallyRechecks(t *testing.T) {
+// A provider failure on unchanged input is retried after 30 s, 5 min and
+// 30 min; the failure after the 30 min wait stops consuming provider calls
+// until new input or a Resume, like an empty round: a bounded retry budget,
+// not a 30 s retry forever. Needs PostgreSQL (ARTEX_PG_DSN); skipped without it.
+func TestPlanningPersistentFailureStopsUntilNewInput(t *testing.T) {
 	_, s, id := impactFixture(t)
 	provider := &impactProvider{response: func(context.Context, int, llm.CompletionRequest) (llm.Message, string, error) {
 		return llm.Message{}, "", errors.New("fixture temporary transport failure")
 	}}
 	p := NewPlanner(provider, "fixture-default-profile", t.TempDir(), nil, 100000, 4)
 	p.SetNonStreaming(func() bool { return true })
-	for range 3 {
+	for attempt := 1; attempt <= len(retryBackoff)+1; attempt++ {
+		start := time.Now()
 		if _, _, err := p.Plan(t.Context(), id, nil, s, "Keep fixture goal open", nil, nil, nil); err == nil {
 			t.Fatal("fixture expected a transport error")
+		}
+		end := time.Now()
+		if attempt > len(retryBackoff) {
+			break
+		}
+		state, err := s.PlanningProgress(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wait := retryBackoff[attempt-1]; state.State != "retrying" || state.Failures != attempt || !nextCheckAfter(state, start, end, wait) {
+			t.Fatalf("attempt %d: state=%+v, want retrying with next_check %v after the failure", attempt, state, wait)
 		}
 	}
 	state, err := s.PlanningProgress(t.Context())
@@ -30,13 +46,14 @@ func TestPlanningTransientFailureEventuallyRechecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	impactRecord(t, map[string]any{"state": state.State, "failures": state.Failures, "next_check": state.NextCheck, "allowed_after_24h": allowed, "provider_calls": provider.calls})
-	if !allowed {
-		t.Error("temporary provider failure permanently suppresses polling without a graph change or Resume")
+	if allowed || state.State != "needs_attention" || state.NextCheck != nil || provider.calls != 4 {
+		t.Error("a persistent provider failure keeps retrying without a graph change or Resume")
 	}
 }
 
 func TestPlanningCredentialUpdateReopensPlanning(t *testing.T) {
-	_, s, id := impactFixture(t)
+	d, s, id := impactFixture(t)
+	ensureTestSecrets(t, d)
 	before, err := s.PlanningSnapshot(t.Context())
 	if err != nil {
 		t.Fatal(err)

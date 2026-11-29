@@ -64,6 +64,30 @@ type TaskDTO struct {
 	CoverageEnabled    bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
 	PlanQuietMode      bool               `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
 	TargetGate         bool               `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
+	// Planner recovery state; task detail only, absent without a planner_progress row.
+	Planning *PlanningDTO `json:"planning,omitempty"`
+}
+
+// PlanningDTO is a task's planner_progress row: state, why, the consecutive
+// failures on unchanged input, and when planning is next checked (null when
+// it waits for new input or a Resume).
+type PlanningDTO struct {
+	State       string  `json:"state"`
+	Reason      string  `json:"reason"`
+	Failures    int     `json:"failures"`
+	NextCheckAt *string `json:"next_check_at"`
+}
+
+func planningDTO(p db.PlanningProgress) *PlanningDTO {
+	if p.State == "" {
+		return nil
+	}
+	out := &PlanningDTO{State: p.State, Reason: p.Reason, Failures: p.Failures}
+	if p.NextCheck != nil {
+		next := rfc3339(*p.NextCheck)
+		out.NextCheckAt = &next
+	}
+	return out
 }
 
 // FindingSeverityDTO is the per-severity finding count shown in the task list (critical/high/medium/low).
