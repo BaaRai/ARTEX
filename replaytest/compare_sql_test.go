@@ -648,6 +648,32 @@ func TestCompareSQLNumbers(t *testing.T) {
 	}
 }
 
+// TestCompareSQLEachSectionIsOneLine checks the shape psql -t -A prints: one value per section, and a value
+// that holds no line break, so that the output is one JSON document per line. llmreplay rows-from-sql refuses
+// a document that spans lines. json_agg puts a line break between array elements; the script must not print it.
+func TestCompareSQLEachSectionIsOneLine(t *testing.T) {
+	f := newCompareFixture(t)
+	got := runCompareSQL(t, f.d, f.a)
+	var lines []string
+	for id := range compareSections {
+		doc := got[id]
+		if strings.ContainsAny(doc, "\r\n") {
+			t.Errorf("section %s spans lines: %q", id, doc)
+		}
+		lines = append(lines, doc)
+	}
+	text := strings.Join(lines, "\n") + "\n"
+	if n := strings.Count(text, "\n"); n != len(compareSections) {
+		t.Errorf("the output has %d lines, want %d, one per section", n, len(compareSections))
+	}
+	for i, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		var v map[string]any
+		if err := json.Unmarshal([]byte(line), &v); err != nil {
+			t.Errorf("line %d is not a JSON document: %v", i+1, err)
+		}
+	}
+}
+
 // TestCompareSQLOtherTaskIsKeptApart reports B and checks that A's rows are absent from it.
 func TestCompareSQLOtherTaskIsKeptApart(t *testing.T) {
 	f := newCompareFixture(t)
