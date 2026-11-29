@@ -385,7 +385,21 @@ func (e *Engine) Resume(t *Task) {
 		return
 	}
 	e.paused.Delete(t.ID)
+	e.ResumePlanning(t)
+}
+
+// ResumePlanning clears the planner recovery state (planner_progress) and
+// nudges a fresh planning round, leaving the pause and admission state alone.
+// Resume calls it after lifting the pause, under deleteMu; the
+// resume_planning task control calls it for a task that is not paused.
+func (e *Engine) ResumePlanning(t *Task) {
+	if t == nil || e.IsDeleting(t.ID) {
+		return
+	}
 	if t.Store != nil {
+		// A round still running can save its failure after this reset; it
+		// sees the counter change and clears the state again (plannerLoop).
+		t.planResets.Add(1)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		if err := t.Store.ResetPlanningProgress(ctx); err != nil {
 			log.Printf("[planner] task %s could not clear recovery state on resume: %v", t.ID, err)
@@ -945,6 +959,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	// cannot keep postponing the periodic supervision of an otherwise idle task.
 	heartbeat := time.NewTicker(interval)
 	defer heartbeat.Stop()
+	// lastRoundEnd is when the last real planning round returned. A ticker
+	// holds a tick that fires while a round runs; delivered when the round
+	// ends, it would start a second round at once (staleHeartbeat).
+	var lastRoundEnd time.Time
 	recovery := time.NewTimer(time.Hour)
 	recovery.Stop()
 	defer recovery.Stop()
@@ -1072,9 +1090,20 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false)
+		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
 		e.EndLLMCall(t.ID)
+		lastRoundEnd = time.Now()
+		// A Resume during this round cleared the recovery state, and the
+		// round's failure may have written it back afterwards. The operator's
+		// reset wins: clear it again and plan once more.
+		if t.planResets.Load() != resets {
+			if err := t.Store.ResetPlanningProgress(ctx); err != nil {
+				log.Printf("[planner] task %s could not clear recovery state after a resume: %v", t.ID, err)
+			}
+			t.Notify()
+		}
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
@@ -1109,8 +1138,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			return
 		case <-t.notify:
 			runRound("edge") // worker finish / finding / kill / resume / seed first round
-		case <-heartbeat.C:
+		case tick := <-heartbeat.C:
 			// Periodic safety net: deadlock fallback + wake up to supervise in-flight workers (steer/kill) + periodic recheck.
+			if staleHeartbeat(tick, lastRoundEnd) {
+				break // fired during a round that has just planned: wait for the next one
+			}
 			runRound("heartbeat")
 		case <-recoveryC:
 			runRound("recovery")
@@ -1119,6 +1151,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// either it or the independent heartbeat indefinitely.
 		armRecovery()
 	}
+}
+
+// staleHeartbeat reports whether a heartbeat tick fired before the last real
+// planning round ended. time.Ticker keeps one tick for a slow receiver, so a
+// round longer than the interval would otherwise be followed by a second
+// round immediately. Rounds skipped by a guard (quiet mode, paused, no
+// planner) do not move lastRoundEnd, so they never swallow a heartbeat.
+func staleHeartbeat(tick, lastRoundEnd time.Time) bool {
+	return !lastRoundEnd.IsZero() && tick.Before(lastRoundEnd)
 }
 
 // claimSweepLoop periodically returns this task's expired intent claims (no

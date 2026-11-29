@@ -106,8 +106,15 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		ctx, cancel = context.WithTimeout(ctx, p.runTimeout+grace)
 		defer cancel()
 	}
+	// A failed round is recorded against the input it was given. Input that
+	// arrives while it runs (a goal edit, a hint, a worker fact) then differs
+	// from the recorded fingerprint and reopens planning, instead of being
+	// absorbed into the failure.
+	start, err := ts.PlanningSnapshot(ctx)
+	if err != nil {
+		return false, "", err
+	}
 	var reason string
-	var err error
 	for attempt := 0; attempt < 2; attempt++ {
 		var met bool
 		met, reason, err = p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
@@ -150,8 +157,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		}
 		return false, reason, err // Do not hide provider/storage errors because unrelated work exists.
 	}
+	now := time.Now()
 	state := "retrying"
-	next := time.Now().Add(30 * time.Second)
+	next := now.Add(30 * time.Second)
 	var nextPtr *time.Time = &next
 	var empty *PlanningNoProgressError
 	if errors.As(err, &empty) {
@@ -161,7 +169,16 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			nextPtr = nil
 		}
 	}
-	if saveErr := ts.SavePlanningProgress(ctx, snap, state, err.Error(), nextPtr); saveErr != nil {
+	snap.Fingerprint = start.Fingerprint
+	var saveErr error
+	if state == "retrying" {
+		// A provider, storage or timeout error: the store schedules the backoff
+		// from the failures already recorded, then needs_attention.
+		saveErr = ts.RecordPlanningRetry(ctx, snap, err.Error(), now)
+	} else {
+		saveErr = ts.SavePlanningProgress(ctx, snap, state, err.Error(), nextPtr)
+	}
+	if saveErr != nil {
 		return false, reason, errors.Join(err, saveErr)
 	}
 	if emit != nil {
