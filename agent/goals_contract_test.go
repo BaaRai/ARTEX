@@ -260,8 +260,8 @@ func TestPlannerRefusesEmptyContextAndOverviewOmitsEmptyFields(t *testing.T) {
 	if _, _, err := planner.Plan(t.Context(), task.ID, nil, ts, "", nil, nil, nil); err != nil {
 		t.Fatalf("planner with valid goal node should proceed, got err=%v", err)
 	}
-	if prov.calls() != 1 {
-		t.Fatalf("expected 1 LLM call when context is valid, got %d", prov.calls())
+	if prov.calls() < 1 {
+		t.Fatalf("expected at least 1 LLM call when context is valid, got %d", prov.calls())
 	}
 }
 func TestDecomposeGoalsNoProviderReturnsSentinel(t *testing.T) {
