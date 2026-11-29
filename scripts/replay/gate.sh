@@ -38,7 +38,7 @@ cd "$(dirname "$0")/../.."
 # it for every process it starts as well.
 export NORMA_RIPGREP_NO_INSTALL=1
 
-# Top-level tests that must have passed: 235, from a run with -json of ./llmreplay/...
+# Top-level tests that must have passed: 236, from a run with -json of ./llmreplay/...
 # and ./replaytest plus the TestScenario tests of ./agent and the TestScn tests of ./server.
 # Raise the count with the tests, never lower it to make the gate pass.
 MIN_REPLAY_TESTS=236
