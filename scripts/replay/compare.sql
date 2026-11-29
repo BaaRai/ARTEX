@@ -44,7 +44,7 @@ WHERE id = :'task_id'::bigint;
 SELECT json_build_object(
   'section', 'calls',
   'run_kind', 'live',
-  'rows', coalesce(json_agg(r ORDER BY r.lane COLLATE "C", r.purpose COLLATE "C"), '[]'::json)
+  'rows', coalesce(jsonb_agg(r ORDER BY r.lane COLLATE "C", r.purpose COLLATE "C"), '[]'::jsonb)
 ) AS doc
 FROM (
   SELECT coalesce(worker, '') AS lane,
@@ -83,7 +83,7 @@ FROM per_intent;
 SELECT json_build_object(
   'section', 'provider_usage',
   'run_kind', 'live',
-  'rows', coalesce(json_agg(r ORDER BY r.lane COLLATE "C"), '[]'::json)
+  'rows', coalesce(jsonb_agg(r ORDER BY r.lane COLLATE "C"), '[]'::jsonb)
 ) AS doc
 FROM (
   SELECT coalesce(worker, '') AS lane,
@@ -104,7 +104,7 @@ FROM (
 SELECT json_build_object(
   'section', 'neutral_bytes',
   'run_kind', 'live',
-  'rows', coalesce(json_agg(r ORDER BY r.lane COLLATE "C"), '[]'::json)
+  'rows', coalesce(jsonb_agg(r ORDER BY r.lane COLLATE "C"), '[]'::jsonb)
 ) AS doc
 FROM (
   SELECT coalesce(worker, '') AS lane,
@@ -125,7 +125,7 @@ FROM (
 SELECT json_build_object(
   'section', 'errors',
   'run_kind', 'live',
-  'rows', coalesce(json_agg(r ORDER BY r.lane COLLATE "C", r.status COLLATE "C", r.reason COLLATE "C"), '[]'::json)
+  'rows', coalesce(jsonb_agg(r ORDER BY r.lane COLLATE "C", r.status COLLATE "C", r.reason COLLATE "C"), '[]'::jsonb)
 ) AS doc
 FROM (
   SELECT coalesce(worker, '') AS lane,
@@ -160,7 +160,7 @@ SELECT json_build_object(
                          FROM exploration_edges e
                          JOIN facts f ON f.id = e.dst_id AND f.state = 'confirmed'
                          WHERE e.rel = 'yields'),
-  'by_source', (SELECT coalesce(json_agg(s ORDER BY s.source COLLATE "C"), '[]'::json)
+  'by_source', (SELECT coalesce(jsonb_agg(s ORDER BY s.source COLLATE "C"), '[]'::jsonb)
                 FROM (SELECT source, count(*) AS facts FROM facts WHERE state = 'confirmed' GROUP BY source) s)
 ) AS doc;
 
@@ -172,7 +172,7 @@ SELECT json_build_object(
   'with_evidence', (SELECT count(*) FROM findings WHERE task_id = :'task_id'::bigint AND evidence <> ''),
   'with_node', (SELECT count(*) FROM findings WHERE task_id = :'task_id'::bigint AND node_id IS NOT NULL),
   'duplicates', (SELECT count(*) FROM findings WHERE task_id = :'task_id'::bigint AND status = 'duplicate'),
-  'by_status', (SELECT coalesce(json_agg(s ORDER BY s.status COLLATE "C"), '[]'::json)
+  'by_status', (SELECT coalesce(jsonb_agg(s ORDER BY s.status COLLATE "C"), '[]'::jsonb)
                 FROM (SELECT CASE WHEN status IN ('pending', 'in_progress', 'confirmed', 'resolved', 'fixed',
                                                   'false_positive', 'ignored', 'duplicate', 'risk_accepted')
                                   THEN status ELSE 'other' END AS status,
@@ -196,7 +196,7 @@ SELECT json_build_object(
   'run_kind', 'live',
   'goals', (SELECT count(*) FROM goals),
   'goals_proven', (SELECT count(*) FROM goals WHERE state = 'met'),
-  'by_state', (SELECT coalesce(json_agg(s ORDER BY s.state COLLATE "C"), '[]'::json)
+  'by_state', (SELECT coalesce(jsonb_agg(s ORDER BY s.state COLLATE "C"), '[]'::jsonb)
                FROM (SELECT state, count(*) AS goals FROM goals GROUP BY state) s)
 ) AS doc;
 
@@ -204,7 +204,7 @@ SELECT json_build_object(
 SELECT json_build_object(
   'section', 'tool_calls',
   'run_kind', 'live',
-  'rows', coalesce(json_agg(r ORDER BY r.agent COLLATE "C", r.tool COLLATE "C"), '[]'::json)
+  'rows', coalesce(jsonb_agg(r ORDER BY r.agent COLLATE "C", r.tool COLLATE "C"), '[]'::jsonb)
 ) AS doc
 FROM (
   SELECT coalesce(agent_key, '') AS agent, tool_key AS tool, count(*) AS calls
