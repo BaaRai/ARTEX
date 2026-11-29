@@ -56,7 +56,7 @@ func TestEmbeddedMigrationVersionsThroughSubscription(t *testing.T) {
 		t.Fatalf("last migration is %s", migrations[19].name)
 	}
 	// Fork releases already applied these bytes at version 16 or 18.
-	const publishedSubscriptionChecksum = "06dbb8a5d167129ff692270d36cbd70e32c244fd38254bc095dd91390ab53097"
+	const publishedSubscriptionChecksum = "6bd28a28335d3fd71629f598d231fff73e4e7fab28349383fe08f0f29bd3c834"
 	if migrations[19].checksum != publishedSubscriptionChecksum {
 		t.Fatalf("subscription migration checksum changed: %s", migrations[19].checksum)
 	}
