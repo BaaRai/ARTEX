@@ -19,9 +19,12 @@ export const auth = {
 
   setToken(token: string): void {
     localStorage.setItem(TOKEN_KEY, token);
-    // Also write a cookie for the Next.js middleware to read server-side
+    // Also write a cookie for the Next.js route guard (src/proxy.ts), which only
+    // checks that it is present. It holds a marker, not the token: the API takes
+    // the session from the Authorization header only, and a cookie the browser
+    // sends on its own must not carry a credential.
     const secure = window.location.protocol === "https:" ? "; Secure" : "";
-    document.cookie = `${TOKEN_KEY}=${encodeURIComponent(token)}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax${secure}`;
+    document.cookie = `${TOKEN_KEY}=1; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax${secure}`;
   },
 
   clearToken(): void {
