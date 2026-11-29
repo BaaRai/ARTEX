@@ -171,6 +171,7 @@
   "587 uses STARTTLS; for 465 turn 'Implicit TLS' on": "587 走 STARTTLS；465 请把「隐式 TLS」打开",
   "6mo": "6月",
   "7d": "7天",
+  "A custom endpoint needs a base URL": "自定义端点需要填写基础 URL",
   "A dedicated egress proxy used only to reach search endpoints (VPN/SOCKS etc.). Unrelated to the traffic-recording MITM proxy; use it to reach endpoints when the network is blocked.": "独立出口代理，仅用于访问搜索端点（VPN/SOCKS 等）。与记录流量的 MITM 代理无关；网络不通时经此代理访问。",
   "A failed model call passes through five retry layers in turn, innermost to outermost: <b>connect → empty response → same-provider safe window → pool breaker → intent rerun</b>. An outer layer only gets what the inner ones exhausted, so the attempt counts <b>multiply</b> — max out every layer and a single hiccup can burn dozens of requests. Leaving everything empty keeps the current defaults, identical to the behavior before this page existed. The first three layers can be overridden per model profile.": "模型调用失败后，按从内到外的顺序经过五层重试：<b>连接 → 空响应 → 同提供商安全窗口 → 模型池熔断 → 意图重跑</b>。内层耗尽后才会进入外层，因此尝试次数会<b>相乘</b>——每一层都设到最大值，一次短暂故障也可能消耗数十次请求。全部留空会保留当前默认值，与此页面引入前的行为一致。前三层可按模型配置单独覆盖。",
   "A priority-10 worker intent will be created in the original task #{id} to run secondary verification based on this vulnerability:": "将在原任务 #{id} 中创建优先级为 10 的执行器意图，基于此漏洞进行二次验证：",
