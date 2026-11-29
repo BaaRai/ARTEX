@@ -1,6 +1,7 @@
 import {
   isCustomOpenAIBaseURL,
   OPENAI_COMPATIBLE_BASE_PLACEHOLDER,
+  openAICompatiblePresetMissingBaseURL,
   openAICompatiblePresetSelected,
 } from "./openai-compatible.ts";
 import assert from "node:assert/strict";
@@ -52,4 +53,21 @@ test("the preset placeholder names no vendor and bakes in no endpoint", () => {
   assert.equal(OPENAI_COMPATIBLE_BASE_PLACEHOLDER, "https://<host>/v1");
   assert.ok(!OPENAI_COMPATIBLE_BASE_PLACEHOLDER.includes("openai.com"));
   assert.ok(OPENAI_COMPATIBLE_BASE_PLACEHOLDER.endsWith("/v1"));
+});
+
+test("openAICompatiblePresetMissingBaseURL flags the preset saved with no base URL", () => {
+  assert.equal(openAICompatiblePresetMissingBaseURL(true, ""), true);
+  assert.equal(openAICompatiblePresetMissingBaseURL(true, "   "), true);
+  assert.equal(openAICompatiblePresetMissingBaseURL(true, null), true);
+  assert.equal(openAICompatiblePresetMissingBaseURL(true, undefined), true);
+});
+
+test("openAICompatiblePresetMissingBaseURL accepts a base URL under the preset", () => {
+  assert.equal(openAICompatiblePresetMissingBaseURL(true, "https://gw.example/v1"), false);
+  assert.equal(openAICompatiblePresetMissingBaseURL(true, "  https://gw.example/v1  "), false);
+});
+
+test("openAICompatiblePresetMissingBaseURL leaves the plain openai format alone", () => {
+  assert.equal(openAICompatiblePresetMissingBaseURL(false, ""), false);
+  assert.equal(openAICompatiblePresetMissingBaseURL(false, "https://api.openai.com/v1"), false);
 });
