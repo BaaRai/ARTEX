@@ -53,3 +53,17 @@ export function openAICompatiblePresetSelected(
 ): boolean {
   return format === "openai" && isCustomOpenAIBaseURL(baseURL);
 }
+
+/**
+ * openAICompatiblePresetMissingBaseURL reports whether the Custom
+ * OpenAI-compatible preset is selected with no base URL. The preset exists to
+ * reach a self-hosted endpoint, so an empty base URL would silently fall back
+ * to the public OpenAI endpoint; the form rejects that save. The plain `openai`
+ * format keeps the fallback and is not covered here.
+ */
+export function openAICompatiblePresetMissingBaseURL(
+  presetSelected: boolean,
+  baseURL: string | null | undefined,
+): boolean {
+  return presetSelected && (baseURL ?? "").trim() === "";
+}
