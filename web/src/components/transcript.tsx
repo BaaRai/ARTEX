@@ -19,6 +19,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { intlLocale, t } from "@/i18n";
 import { Markdown } from "@/components/markdown";
+import { ChatGPTUsageError } from "@/components/chatgpt-usage-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -557,6 +558,7 @@ function MessageBlock({
           {hasThinking && <span className="ml-1 text-[10px] text-muted-foreground">· {t("includes thinking")}</span>}
         </span>
       </button>
+      {isError && <ChatGPTUsageError value={`${body} ${detail ?? ""}`} />}
       {open && (
         <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
           {detail ?? t("Loading…")}
@@ -688,6 +690,7 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
           <Markdown text={full ?? step.summary} />
         )}
       </div>
+      {step.is_error && <ChatGPTUsageError value={full ?? step.summary} />}
       <ActivityTime ts={step.ts} />
     </div>
   );

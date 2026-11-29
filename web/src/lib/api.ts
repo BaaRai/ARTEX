@@ -1209,6 +1209,13 @@ export const api = {
       custom_headers,
       max_tokens_field,
     }),
+  testStoredLLM: (profile_id: number) => post<{ ok: boolean; error?: string; error_code?: string; latency_ms?: number; model?: string; reply?: string }>("/llm/test", { profile_id }),
+  chatGPTAccounts: () => get<{ accounts: import("./types").ChatGPTAccount[] }>("/chatgpt/accounts"),
+  chatGPTConnect: (account_id?: string, retry_attempt_id?: string) => post<{ authorization_url: string; attempt_id: string }>("/chatgpt/connect", { account_id, retry_attempt_id }),
+  chatGPTClaim: (attempt_id: string) => post<{ status: "pending" | "failed" | "complete" | "plan_disabled" | "retry_available" | "callback_rejected"; account?: import("./types").ChatGPTAccount }>("/chatgpt/claim", { attempt_id }),
+  chatGPTCancel: (attempt_id: string) => post("/chatgpt/cancel", { attempt_id }),
+  chatGPTSignOut: (account_id: string) => post<{ status: string; remote_revocation_confirmed: boolean }>("/chatgpt/signout", { account_id }),
+  chatGPTModels: (account_id: string) => get<{ models: { slug: string; display_name: string }[] }>(`/chatgpt/models?account_id=${encodeURIComponent(account_id)}`),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
     id?: number; // omit/0 = create; set = update that profile
@@ -1217,6 +1224,7 @@ export const api = {
     model: string;
     base_url?: string;
     proxy?: string;
+    chatgpt_account_id?: number;
     api_key?: string; // blank on update keeps the existing key
     rate_per_second?: number;
     rate_per_minute?: number;

@@ -8,7 +8,7 @@ import {
   Loader2Icon,
   PlugZapIcon,
   PlusIcon,
-  RefreshCwIcon,
+  ChevronDownIcon,
   RotateCcwIcon,
   SaveIcon,
   StarIcon,
@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ChatGPTUsageError, chatGPTUsageError } from "@/components/chatgpt-usage-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -29,13 +30,13 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import {
   OPENAI_COMPATIBLE_BASE_PLACEHOLDER,
   OPENAI_COMPATIBLE_PRESET,
   openAICompatiblePresetSelected,
 } from "@/lib/openai-compatible";
-import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride } from "@/lib/types";
+import type { ChatGPTAccount, LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
@@ -74,7 +75,7 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
 };
 // LLM profile formats. The default in the create form is "anthropic"; "ollama" is the
 // keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1).
-type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway";
+type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway" | "chatgpt-plan" | "openrouter";
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1";
 const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: NONE, label: t("Not sent (default)") },
@@ -96,7 +97,7 @@ function cooldownText(secs: number) {
 // records (with polling off no new records appear, so "healthy" = no known failure).
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
-  if (!p.api_key_hint && p.format !== "ollama") {
+  if (!p.api_key_hint && p.format !== "ollama" && p.format !== "chatgpt-plan") {
     return {
       label: t("No Key configured"),
       cls: "border-muted-foreground/40 text-muted-foreground",
@@ -343,6 +344,95 @@ function ProfileSheet({
 }) {
   const isNew = !profile;
   const [name, setName] = React.useState("");
+  const [accounts, setAccounts] = React.useState<ChatGPTAccount[]>([]);
+  const accountCount = React.useRef(0);
+  accountCount.current = accounts.length;
+  const [accountId, setAccountId] = React.useState("");
+  const [attempt, setAttempt] = React.useState("");
+  const [retryAvailable, setRetryAvailable] = React.useState(false);
+  const [signInMessage, setSignInMessage] = React.useState("");
+  const cancelRequested = React.useRef(false);
+  const [connecting, setConnecting] = React.useState(false);
+  const [localConsole, setLocalConsole] = React.useState(false);
+  const [welcome, setWelcome] = React.useState(false);
+  const loadAccounts = React.useCallback(async () => {
+    const result = await api.chatGPTAccounts();
+    setAccounts(result.accounts ?? []);
+  }, []);
+  React.useEffect(() => {
+    if (!open) return;
+    setLocalConsole(window.location.protocol === "http:" && window.location.hostname === "127.0.0.1");
+    void loadAccounts().catch(() => setAccounts([]));
+  }, [open, loadAccounts]);
+  React.useEffect(() => {
+    if (!open || !attempt) return;
+    let cancelled = false;
+    let completed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const slowTimer = setTimeout(() => {
+      if (!cancelled) setSignInMessage(t("Sign-in is taking longer than expected. Finish in the browser, then return here. You can cancel and start again."));
+    }, 60000);
+    const expiryTimer = setTimeout(() => {
+      if (!cancelled) {
+        cancelled = true;
+        clearTimeout(timer);
+        setSignInMessage(t("The sign-in attempt timed out. Cancel it and start again."));
+      }
+    }, 10 * 60 * 1000);
+    const poll = async () => {
+      try {
+        const result = await api.chatGPTClaim(attempt);
+        if (cancelled) return;
+        if (cancelRequested.current) { timer = setTimeout(poll, 1500); return; }
+        if (result.status === "retry_available") { setRetryAvailable(true); return; }
+        if (result.status === "pending") { timer = setTimeout(poll, 1500); return; }
+        completed = true;
+        if (result.status === "complete" && result.account) {
+          setAccountId(String(result.account.id));
+          if (accountCount.current === 0) setWelcome(true);
+          toast.success(t("ChatGPT account connected"));
+          void loadAccounts();
+        } else if (result.status === "plan_disabled" && result.account) {
+          setAccountId(String(result.account.id));
+          void loadAccounts();
+          toast.warning(t("Signed in, but ChatGPT plan usage is not enabled. Reconnect to grant permission."));
+        } else if (result.status === "callback_rejected") {
+          setSignInMessage(t("Sign-in could not be verified. Start again and complete sign-in in the browser."));
+        } else setSignInMessage(t("ChatGPT sign-in failed. Please try again."));
+        setAttempt("");
+      } catch (e) {
+        if (cancelled) return;
+        if (e instanceof ApiError && e.status === 409) { timer = setTimeout(poll, 1500); return; }
+        setSignInMessage(e instanceof ApiError && e.status === 404
+          ? t("The sign-in attempt expired. Start again.")
+          : t("Could not check sign-in status. Start again and try connecting.") );
+        setAttempt("");
+      }
+    };
+    void poll();
+    return () => { cancelled = true; clearTimeout(timer); clearTimeout(slowTimer); clearTimeout(expiryTimer); if (!completed && !cancelRequested.current) void api.chatGPTCancel(attempt).catch(() => {}); };
+  }, [attempt, open, loadAccounts]);
+  async function cancelSignIn() {
+    if (!attempt) return;
+    cancelRequested.current = true;
+    try { await api.chatGPTCancel(attempt); setRetryAvailable(false); setSignInMessage(""); setAttempt(""); }
+    catch (e) { cancelRequested.current = false; if (e instanceof ApiError && e.status === 404) { setRetryAvailable(false); setAttempt(""); toast.error(t("The sign-in attempt expired. Start again.")); } else toast.error(e instanceof ApiError && e.status === 409 ? t("Sign-in is being saved. Please wait and try again.") : (e as Error).message); }
+  }
+  async function connect(account?: string, retryAttempt?: string) {
+    if (!localConsole || connecting) return;
+    const popup = window.open("", "_blank");
+    if (!popup) { toast.error(t("Allow pop-ups to continue with ChatGPT.")); return; }
+    setConnecting(true);
+    try {
+      const result = await api.chatGPTConnect(account, retryAttempt);
+      popup.location.href = result.authorization_url;
+      cancelRequested.current = false;
+      setRetryAvailable(false);
+      setSignInMessage("");
+      setAttempt(result.attempt_id);
+    } catch (e) { popup.close(); if (retryAttempt && e instanceof ApiError && e.status === 404) { setRetryAvailable(false); setAttempt(""); toast.error(t("The sign-in attempt expired. Start again.")); } else toast.error((e as Error).message); }
+    finally { setConnecting(false); }
+  }
   const [format, setFormat] = React.useState<ProfileFormat>("anthropic");
   // The "Custom OpenAI-compatible" preset. UI-only: it selects the openai
   // format and the expected base-URL shape, and is never stored, so it is
@@ -370,10 +460,13 @@ function ProfileSheet({
   const [clearCustomHeaders, setClearCustomHeaders] = React.useState(false);
   const [retry, setRetry] = React.useState<LLMRetryOverride>(ZERO_OVERRIDE); // retry override for this profile; all 0 = follow the global
   const [testing, setTesting] = React.useState(false);
+  const [testUsageError, setTestUsageError] = React.useState("");
   const [saving, setSaving] = React.useState(false);
   const [models, setModels] = React.useState<string[]>([]);
   const [loadingModels, setLoadingModels] = React.useState(false);
   const [modelsOpen, setModelsOpen] = React.useState(false);
+  const [modelsError, setModelsError] = React.useState("");
+  const modelsRequest = React.useRef(0);
   const [modelQuery, setModelQuery] = React.useState(""); // filter text for the loaded model list; reset on open/close
 
   // Every time it opens, the form is re-filled from the passed-in profile (reset to defaults when creating). Closing and reopening
@@ -382,12 +475,13 @@ function ProfileSheet({
     if (!open) return;
     setName(profile?.name ?? "");
     setFormat(
-      profile?.format === "openai" || profile?.format === "openai-responses" || profile?.format === "ollama" || profile?.format === "bedrock-gateway"
+      profile?.format === "openrouter" || profile?.format === "chatgpt-plan" || profile?.format === "openai" || profile?.format === "openai-responses" || profile?.format === "ollama" || profile?.format === "bedrock-gateway"
         ? profile.format
         : "anthropic",
     );
     setCompatPreset(openAICompatiblePresetSelected(profile?.format, profile?.base_url));
     setModel(profile?.model ?? "");
+    setAccountId(profile?.chatgpt_account_id ? String(profile.chatgpt_account_id) : "");
     setBaseUrl(profile?.base_url ?? "");
     setProxy(profile?.proxy ?? "");
     setRps(String(profile?.rate_per_second ?? 0));
@@ -413,12 +507,26 @@ function ProfileSheet({
     setRetry(profile?.retry ?? ZERO_OVERRIDE);
     setApiKey("");
     setKeyHint(profile?.api_key_hint ?? "");
+    modelsRequest.current += 1;
+    setLoadingModels(false);
     setModels([]);
+    setModelsError("");
+    setTestUsageError("");
     setModelsOpen(false);
     setModelQuery("");
   }, [open, profile]);
 
+  // Invalidate results when the credentials or endpoint change while a request is in flight.
+  React.useEffect(() => {
+    modelsRequest.current += 1;
+    setLoadingModels(false);
+    setModels([]);
+    setModelsError("");
+    setModelsOpen(false);
+  }, [open, format, baseUrl, apiKey, proxy, accountId]);
+
   const profileId = profile ? Number(profile.id) : undefined;
+  const selectedAccount = accounts.find((account) => String(account.id) === accountId);
 
   // Case-insensitive substring filter, so a provider prefix ("deepseek/") or a
   // fragment ("flash") is enough to narrow a 400-entry list.
@@ -430,32 +538,39 @@ function ProfileSheet({
 
   async function loadModels() {
     if (loadingModels) return;
+    const request = ++modelsRequest.current;
     setLoadingModels(true);
+    setModelsError("");
     setModels([]);
     setModelQuery("");
     try {
-      const r = await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId);
+      const r = format === "chatgpt-plan"
+        ? { ok: true, models: (await api.chatGPTModels(accountId)).models.map((m) => m.slug), error: undefined }
+        : await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profile?.format === format ? profileId : undefined);
+      if (request !== modelsRequest.current) return;
       if (r.ok && r.models && r.models.length > 0) {
         setModels(r.models);
-        setModelsOpen(true);
-        toast.success(t("Loaded {count} models", { count: r.models.length }));
+
       } else {
-        toast.error(t("Failed to load models: {error}", { error: r.error ?? t("no models returned") }));
+        setModelsError(t("Failed to load models: {error}", { error: r.error ?? t("no models returned") }));
       }
     } catch (e) {
-      toast.error(t("Error loading models: {error}", { error: (e as Error).message }));
+      if (request === modelsRequest.current) setModelsError(t("Error loading models: {error}", { error: (e as Error).message }));
     } finally {
-      setLoadingModels(false);
+      if (request === modelsRequest.current) setLoadingModels(false);
     }
   }
 
   async function testConnection() {
     if (testing) return;
     setTesting(true);
+    setTestUsageError("");
     try {
       // Test with the thinking parameters the profile would actually run, so a model that does not support the field fails here,
       // not when a task is already running. Pass the profile id: with the Key input left empty, the stored Key is used.
-      const r = await api.testLLM(
+      const r = format === "chatgpt-plan" && profileId
+        ? await api.testStoredLLM(profileId)
+        : await api.testLLM(
         format,
         model,
         baseUrl,
@@ -476,6 +591,7 @@ function ProfileSheet({
         toast.success(t("Connected · {latency}ms · {model}", { latency: r.latency_ms ?? "?", model: r.model ?? model }), {
           description: r.reply ? t("Reply: {reply}", { reply: r.reply }) : undefined,
         });
+      else if ("error_code" in r && typeof r.error_code === "string" && chatGPTUsageError(r.error_code)) setTestUsageError(r.error_code);
       else toast.error(t("Connection failed: {error}", { error: r.error ?? t("unknown") }));
     } catch (e) {
       toast.error(t("Test error: {error}", { error: (e as Error).message }));
@@ -489,6 +605,7 @@ function ProfileSheet({
       toast.error(t("Please fill in a name and a model"));
       return;
     }
+    if (format === "chatgpt-plan" && !selectedAccount?.connected) { toast.error(t("Select a connected ChatGPT account")); return; }
     if (saving) return;
     setSaving(true);
     try {
@@ -496,30 +613,31 @@ function ProfileSheet({
         ...(profile ? { id: Number(profile.id) } : {}),
         name: name.trim(),
         format,
+        chatgpt_account_id: format === "chatgpt-plan" ? Number(accountId) : undefined,
         model: model.trim(),
-        base_url: baseUrl.trim(),
-        proxy: proxy.trim(),
-        api_key: apiKey,
-        rate_per_second: Number(rps) || 0,
-        rate_per_minute: Number(rpm) || 0,
+        base_url: format === "chatgpt-plan" ? "" : baseUrl.trim(),
+        proxy: format === "chatgpt-plan" ? "" : proxy.trim(),
+        api_key: format === "chatgpt-plan" ? "" : apiKey,
+        rate_per_second: format === "chatgpt-plan" ? 0 : Number(rps) || 0,
+        rate_per_minute: format === "chatgpt-plan" ? 0 : Number(rpm) || 0,
         context_window_k: Number(cw) || 0,
         price_input_per_m: Math.max(0, Number(prices.input) || 0),
         price_output_per_m: Math.max(0, Number(prices.output) || 0),
         price_cache_read_per_m: Math.max(0, Number(prices.cacheRead) || 0),
         price_cache_write_per_m: Math.max(0, Number(prices.cacheWrite) || 0),
-        thinking_type: toStore(thinkingType),
-        reasoning_effort: toStore(effort),
+        thinking_type: format === "chatgpt-plan" ? "" : toStore(thinkingType),
+        reasoning_effort: format === "chatgpt-plan" ? "" : toStore(effort),
         priority: Number(priority) || 0,
         pool_exclude: poolExclude,
-        streaming,
-        max_tokens: Math.max(0, Number(maxTokens) || 0),
+        streaming: format === "chatgpt-plan" ? true : streaming,
+        max_tokens: format === "chatgpt-plan" ? 0 : Math.max(0, Number(maxTokens) || 0),
         // The field-name switch only matters for openai (Chat Completions); every other format falls back to the default,
         // and the backend re-applies the same normalization; this just keeps the UI from sending contradictory values.
         max_tokens_field: format === "openai" ? toStore(maxTokensField) : "",
-        session_header_key: sessionHeaderKey.trim(),
-        user_agent: userAgent.trim(),
+        session_header_key: format === "chatgpt-plan" ? "" : sessionHeaderKey.trim(),
+        user_agent: format === "chatgpt-plan" ? "" : userAgent.trim(),
         custom_headers: format === "bedrock-gateway" ? customHeaders : "",
-        clear_custom_headers: clearCustomHeaders,
+        clear_custom_headers: format === "chatgpt-plan" ? false : clearCustomHeaders,
         retry,
       });
       if (isNew) toast.success(t('Created: {name} (use "Set as active" on its card to enable it)', { name: name.trim() }));
@@ -543,6 +661,9 @@ function ProfileSheet({
     keyPlaceholder = t("optional — a local Ollama server runs keyless");
     keyLabel = t("API Key (optional for Ollama)");
     basePlaceholder = OLLAMA_DEFAULT_BASE_URL;
+  } else if (format === "openrouter") {
+    basePlaceholder = "https://openrouter.ai/api/v1";
+    if (keyHint) keyPlaceholder = t("Set ({hint}); leave empty to keep it", { hint: keyHint });
   } else if (format === "bedrock-gateway") {
     keyLabel = "Bearer token";
     basePlaceholder = "https://gateway.example.com/bedrock";
@@ -596,6 +717,11 @@ function ProfileSheet({
                 onValueChange={(v) => {
                   // The preset is not a wire format: it selects openai and is
                   // remembered only for the placeholder and the hint below.
+                  modelsRequest.current += 1;
+                  setLoadingModels(false);
+                  setModels([]);
+                  setModelsError("");
+                  if (v === "openrouter" && !model.trim()) setModel("openrouter/auto");
                   const preset = v === OPENAI_COMPATIBLE_PRESET;
                   setCompatPreset(preset);
                   setFormat(preset ? "openai" : (v as ProfileFormat));
@@ -607,22 +733,45 @@ function ProfileSheet({
                 <SelectContent>
                   <SelectItem value="anthropic">Anthropic</SelectItem>
                   <SelectItem value="openai">OpenAI (Chat Completions)</SelectItem>
+                  <SelectItem value="openrouter">OpenRouter</SelectItem>
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
+                  <SelectItem value="chatgpt-plan">{t("ChatGPT plan")}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
           </div>
 
+          {format === "chatgpt-plan" && (
+            <div className="grid gap-3 rounded-lg border p-3">
+              <p className="text-sm font-medium">{t("Use your ChatGPT plan")}</p>
+              <p className="text-muted-foreground text-xs">{t("Eligible AI requests use your ChatGPT plan or credits balance. This is separate from any app charges.")}</p>
+              {!localConsole && <p className="text-destructive text-sm">{t("Open the console at {url} to connect an account.").split("{url}").map((part, i) => <React.Fragment key={i}>{i > 0 && <a className="underline" href="http://127.0.0.1:8787">http://127.0.0.1:8787</a>}{part}</React.Fragment>)}</p>}
+              {accounts.length > 0 && <Select value={accountId} onValueChange={(value) => { modelsRequest.current += 1; setLoadingModels(false); setModelsError(""); setAccountId(value); setModels([]); setModel(""); }}><SelectTrigger><SelectValue placeholder={t("Select a ChatGPT account")} /></SelectTrigger><SelectContent>{accounts.map((a) => <SelectItem key={a.id} value={String(a.id)}>{a.label || a.email || t("Account {id}", { id: a.id })}{a.email && a.label ? ` (${a.email})` : ""} · {a.connected ? t("Connected") : t("Signed out")}</SelectItem>)}</SelectContent></Select>}
+              {selectedAccount && <p className="text-sm">{selectedAccount.connected ? t("Connected (local credentials available)") : t("Signed out — reconnect to use this account.")}</p>}
+              <div className="flex flex-wrap gap-2">
+                <Button data-oai-siwc-button="" variant="outline" disabled={!localConsole || connecting || !!attempt} onClick={() => void connect()}>{t("Continue with ChatGPT")}</Button>
+                {accountId && <Button variant="outline" disabled={!localConsole || connecting || !!attempt} onClick={() => void connect(accountId)}>{t("Reconnect")}</Button>}
+                {selectedAccount?.connected && <Button variant="outline" disabled={!!attempt} onClick={() => void api.chatGPTSignOut(accountId).then(async (result) => { setAccountId(""); setModels([]); await loadAccounts(); if (!result.remote_revocation_confirmed) toast.warning(t("Signed out locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings.")); else toast.success(t("Signed out of ChatGPT")); }).catch((e) => toast.error((e as Error).message))}>{t("Sign out")}</Button>}
+                {attempt && <Button variant="outline" onClick={() => void cancelSignIn()}>{t("Cancel sign-in")}</Button>}
+              </div>
+              {signInMessage && <p role="status" className="text-sm">{signInMessage}</p>}
+              {attempt && (retryAvailable ? <div className="grid gap-2"><p className="text-sm">{t("Sign-in could not finish. Retry with the existing registration or cancel.")}</p><Button variant="outline" disabled={connecting} onClick={() => void connect(undefined, attempt)}>{t("Retry sign-in")}</Button></div> : <p className="text-sm">{t("Finish signing in in the browser window, then return to ARTEX. This page will update automatically.")}</p>)}
+              {welcome && <div className="rounded border p-3 text-sm">{t("You’re using your ChatGPT plan. Eligible usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT settings.")} <Button variant="ghost" size="sm" onClick={() => setWelcome(false)}>{t("Got it")}</Button></div>}
+              <p className="text-sm">{t("Using ChatGPT plan")} · <a className="underline" href="https://chatgpt.com/#settings/usage" target="_blank" rel="noreferrer">{t("Manage usage")}</a></p>
+              <p className="text-muted-foreground text-xs">{t("Streaming is required. Per-profile rate limits, output caps, and reasoning controls are not supported.")}</p>
+            </div>
+          )}
+
           <div className="grid gap-2">
             <Label htmlFor="p-model">{t("Model")}</Label>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Input
                 id="p-model"
-                className="font-mono"
-                placeholder={format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
+                className="min-w-0 flex-1 font-mono"
+                placeholder={format === "openrouter" ? "openrouter/auto" : format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
               />
@@ -640,18 +789,18 @@ function ProfileSheet({
                   <Button
                     type="button"
                     variant="outline"
-                    size="icon"
                     className="shrink-0"
-                    disabled={loadingModels || format === "bedrock-gateway"}
-                    onClick={loadModels}
+                    disabled={format === "bedrock-gateway" || (format === "chatgpt-plan" && !selectedAccount?.connected)}
+                    onClick={() => { if (!modelsOpen) void loadModels(); }}
                     title={t("Load available models from the API")}
                   >
-                    {loadingModels ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+                    {loadingModels && <Loader2Icon className="animate-spin" />}
+                    {t("Browse models")}
+                    <ChevronDownIcon aria-hidden="true" />
                   </Button>
                 </PopoverTrigger>
-                {models.length > 0 && (
                   <PopoverContent className="w-80 gap-0 p-0" align="end">
-                    <div className="border-b p-1">
+                    {loadingModels ? <p className="p-3 text-sm">{t("Loading models…")}</p> : modelsError ? <p className="p-3 text-sm text-destructive">{modelsError}</p> : <div className="border-b p-1">
                       <Input
                         autoFocus
                         className="h-8 border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
@@ -661,8 +810,8 @@ function ProfileSheet({
                         spellCheck={false}
                         aria-label={t("Search models")}
                       />
-                    </div>
-                    <div className="max-h-64 overflow-y-auto overscroll-contain p-1">
+                    </div>}
+                    {!loadingModels && !modelsError && <div className="max-h-64 overflow-y-auto overscroll-contain p-1">
                       {filteredModels.length === 0 ? (
                         <p className="px-2 py-6 text-center text-muted-foreground text-xs">
                           {t("No model matches “{query}”", { query: modelQuery.trim() })}
@@ -682,14 +831,14 @@ function ProfileSheet({
                           </button>
                         ))
                       )}
-                    </div>
+                    </div>}
+                    <p className="border-t p-2 text-muted-foreground text-xs">{t("You can also enter a model ID manually.")}</p>
                   </PopoverContent>
-                )}
               </Popover>
             </div>
           </div>
 
-          <div className="grid gap-2">
+          {format !== "chatgpt-plan" && <div className="grid gap-2">
             <Label htmlFor="p-base-url">{format === "bedrock-gateway" ? "Gateway base URL (required)" : t("Base URL (optional)")}</Label>
             <Input
               id="p-base-url"
@@ -706,6 +855,8 @@ function ProfileSheet({
               </p>
             )}
           </div>
+
+          }
 
           {format === "bedrock-gateway" && (
             <div className="grid gap-2">
@@ -768,7 +919,7 @@ function ProfileSheet({
             </p>
           </div>
 
-          <div className="grid gap-2">
+          {format !== "chatgpt-plan" && <div className="grid gap-2">
             <Label htmlFor="p-api-key">
               {keyLabel}
             </Label>
@@ -788,14 +939,16 @@ function ProfileSheet({
             />
           </div>
 
+          }
+
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="grid gap-2">
               <Label htmlFor="p-rps">{t("Rate limit per second")}</Label>
-              <Input id="p-rps" type="number" min={0} value={rps} onChange={(e) => setRps(e.target.value)} />
+              <Input id="p-rps" type="number" min={0} disabled={format === "chatgpt-plan"} value={format === "chatgpt-plan" ? "0" : rps} onChange={(e) => setRps(e.target.value)} />
             </div>
             <div className="grid gap-2">
               <Label htmlFor="p-rpm">{t("Rate limit per minute")}</Label>
-              <Input id="p-rpm" type="number" min={0} value={rpm} onChange={(e) => setRpm(e.target.value)} />
+              <Input id="p-rpm" type="number" min={0} disabled={format === "chatgpt-plan"} value={format === "chatgpt-plan" ? "0" : rpm} onChange={(e) => setRpm(e.target.value)} />
             </div>
             <div className="grid gap-2">
               <Label htmlFor="p-cw">{t("Context window (K)")}</Label>
@@ -882,7 +1035,7 @@ function ProfileSheet({
                   )}
                 </p>
               </div>
-              <Switch checked={streaming} onCheckedChange={setStreaming} aria-label={t("Streaming output")} />
+              <Switch checked={format === "chatgpt-plan" || streaming} disabled={format === "chatgpt-plan"} onCheckedChange={setStreaming} aria-label={t("Streaming output")} />
             </div>
           </div>
 
@@ -903,7 +1056,8 @@ function ProfileSheet({
                 type="number"
                 min={0}
                 className="w-28 shrink-0"
-                value={maxTokens}
+                disabled={format === "chatgpt-plan"}
+                value={format === "chatgpt-plan" ? "0" : maxTokens}
                 onChange={(e) => setMaxTokens(e.target.value)}
                 placeholder="0"
               />
@@ -942,7 +1096,7 @@ function ProfileSheet({
                   )}
                 </p>
               </div>
-              <Select value={thinkingType} onValueChange={setThinkingType}>
+              <Select value={format === "chatgpt-plan" ? NONE : thinkingType} disabled={format === "chatgpt-plan"} onValueChange={setThinkingType}>
                 <SelectTrigger className="w-32 shrink-0">
                   <SelectValue />
                 </SelectTrigger>
@@ -964,7 +1118,7 @@ function ProfileSheet({
                   )}
                 </p>
               </div>
-              <Select value={effort} onValueChange={setEffort}>
+              <Select value={format === "chatgpt-plan" ? NONE : effort} disabled={format === "chatgpt-plan"} onValueChange={setEffort}>
                 <SelectTrigger className="w-32 shrink-0">
                   <SelectValue />
                 </SelectTrigger>
@@ -979,11 +1133,13 @@ function ProfileSheet({
             </div>
           </div>
 
+          {format === "chatgpt-plan" && <p className="text-muted-foreground text-xs">{t("Save a ChatGPT plan profile before testing. The test uses the saved profile, including its account and model.")}</p>}
+          <ChatGPTUsageError value={testUsageError} />
           <ProfileRetryFields value={retry} onChange={setRetry} />
         </div>
 
         <div className="flex gap-2 border-t px-4 py-3">
-          <Button variant="outline" onClick={testConnection} disabled={testing}>
+          <Button variant="outline" onClick={testConnection} disabled={testing || (format === "chatgpt-plan" && profile?.format !== "chatgpt-plan")}>
             {testing ? <Loader2Icon className="animate-spin" /> : <PlugZapIcon />}
             {testing ? t("Testing…") : t("Test connection")}
           </Button>

@@ -614,20 +614,21 @@ func agentDTOs(in []*db.Agent) []AgentDTO {
 // ---- LLMProfile (frontend "LLMProfile") — string id ----
 
 type LLMProfileDTO struct {
-	ID              string  `json:"id"`
-	Name            string  `json:"name"`
-	Format          string  `json:"format"`
-	BaseURL         string  `json:"base_url,omitempty"`
-	Proxy           string  `json:"proxy,omitempty"` // masked: the placeholder when set
-	ProxySet        bool    `json:"proxy_set"`
-	Model           string  `json:"model"`
-	APIKeyHint      string  `json:"api_key_hint,omitempty"`
-	RatePerSecond   float64 `json:"rate_per_second"`
-	RatePerMinute   float64 `json:"rate_per_minute"`
-	ContextWindowK  int     `json:"context_window_k"`
-	ThinkingType    string  `json:"thinking_type"`
-	ReasoningEffort string  `json:"reasoning_effort"`
-	IsDefault       bool    `json:"is_default"`
+	ID               string  `json:"id"`
+	Name             string  `json:"name"`
+	Format           string  `json:"format"`
+	BaseURL          string  `json:"base_url,omitempty"`
+	Proxy            string  `json:"proxy,omitempty"` // masked: the placeholder when set
+	ProxySet         bool    `json:"proxy_set"`
+	Model            string  `json:"model"`
+	ChatGPTAccountID string  `json:"chatgpt_account_id,omitempty"`
+	APIKeyHint       string  `json:"api_key_hint,omitempty"`
+	RatePerSecond    float64 `json:"rate_per_second"`
+	RatePerMinute    float64 `json:"rate_per_minute"`
+	ContextWindowK   int     `json:"context_window_k"`
+	ThinkingType     string  `json:"thinking_type"`
+	ReasoningEffort  string  `json:"reasoning_effort"`
+	IsDefault        bool    `json:"is_default"`
 	// Pooling (failover) parameters: higher priority is picked first (the active
 	// profile is always the chain head); pool_exclude=true excludes it as a failover target, though agents/tasks can still bind it explicitly.
 	Priority    int  `json:"priority"`
@@ -658,7 +659,7 @@ type LLMProfileDTO struct {
 }
 
 func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
-	return LLMProfileDTO{
+	dto := LLMProfileDTO{
 		ID:               i64s(p.ID),
 		Name:             p.Name,
 		Format:           p.Format,
@@ -688,6 +689,10 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		PriceCacheReadPerM:  p.PriceCacheReadPerM,
 		PriceCacheWritePerM: p.PriceCacheWritePerM,
 	}
+	if p.ChatGPTAccountID != nil {
+		dto.ChatGPTAccountID = i64s(*p.ChatGPTAccountID)
+	}
+	return dto
 }
 
 func llmProfileDTOs(in []*db.LLMProfile) []LLMProfileDTO {

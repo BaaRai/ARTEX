@@ -27,6 +27,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
+	"github.com/Autumn-27/artex/chatgptauth"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -58,6 +59,12 @@ type Server struct {
 
 	execPriv  ExecPrivilege   // identity agent processes run under; zero keeps the server's own
 	isolation IsolationStatus // result of the startup isolation self-test (isolation.go); zero when not run
+
+	chatGPTRequests chatGPTLifecycle
+	oauthOnce       sync.Once
+	oauth           *chatGPTOAuthManager
+	oauthStore      chatGPTOAuthStore
+	oauthKeyDir     string
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
@@ -204,7 +211,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{oauthKeyDir: keyDir, m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
@@ -644,6 +651,23 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
 	s.applyProfileRetry(&cfg, p)
+	if cfg.Format == agent.FormatChatGPTPlan {
+		if p.ChatGPTAccountID == nil || *p.ChatGPTAccountID <= 0 || !p.Streaming || p.MaxTokens != 0 || p.RatePerSecond != 0 || p.RatePerMinute != 0 || p.ThinkingType != "" || p.ReasoningEffort != "" || strings.TrimSpace(p.Model) == "" {
+			return cfg, false
+		}
+		cfg.ChatGPTAccountID = *p.ChatGPTAccountID
+		connected := false
+		if err := s.m.pg.WithChatGPTTokens(s.ctx, cfg.ChatGPTAccountID, func(_ db.ChatGPTAccount, tokens db.ChatGPTTokens) (*db.ChatGPTTokens, error) {
+			for _, scope := range strings.Fields(tokens.Scope) {
+				if scope == chatgptauth.DirectScope && tokens.AccessToken != "" && tokens.ExpiresAt != nil && strings.EqualFold(tokens.TokenType, "Bearer") {
+					connected = true
+				}
+			}
+			return nil, nil
+		}); err != nil || !connected {
+			return cfg, false
+		}
+	}
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false
 	}
@@ -710,7 +734,16 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 	if !ok {
 		return nil, agent.Config{}, false
 	}
-	prov, err := cfg.NewProvider()
+	var prov llm.Provider
+	var err error
+	if cfg.Format == agent.FormatChatGPTPlan {
+		accountID := cfg.ChatGPTAccountID
+		prov = &chatGPTLifecycleProvider{lifecycle: &s.chatGPTRequests, accountID: accountID, provider: &agent.ChatGPTPlanProvider{Model: cfg.Model, AccountID: strconv.FormatInt(accountID, 10), Token: func(ctx context.Context) (string, error) {
+			return chatGPTAccessToken(ctx, s.m.pg, chatgptauth.NewClient(chatgptauth.Config{}), accountID, time.Now())
+		}}}
+	} else {
+		prov, err = cfg.NewProvider()
+	}
 	if err != nil {
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
 		return nil, agent.Config{}, false
@@ -797,6 +830,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/login", s.authLogin)
 	mux.HandleFunc("POST /api/auth/change-password", s.authChangePassword)
 
+	mux.HandleFunc("GET /api/chatgpt/accounts", s.chatGPTAccounts)
+	mux.HandleFunc("GET /api/chatgpt/models", s.chatGPTModels)
+	mux.HandleFunc("POST /api/chatgpt/connect", s.chatGPTConnect)
+	mux.HandleFunc("POST /api/chatgpt/claim", s.chatGPTClaim)
+	mux.HandleFunc("POST /api/chatgpt/cancel", s.chatGPTCancel)
+	mux.HandleFunc("POST /api/chatgpt/signout", s.chatGPTSignout)
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/ready", s.ready)
 	mux.HandleFunc("GET /api/stats", s.stats)
@@ -1120,6 +1159,7 @@ func (s *Server) Handler() http.Handler {
 	api := cors(s.requireAuth(mux))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
+	root.HandleFunc("/auth/callback", s.chatGPTCallback)
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Document-only headers; the shared ones come from securityHeaders.
@@ -1632,6 +1672,32 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			stored = p
 		}
 	}
+	if stored != nil && stored.Format == "chatgpt-plan" {
+		if (req.Provider != "" && req.Provider != stored.Format) || (req.Model != "" && req.Model != stored.Model) || req.BaseURL != "" || req.Proxy != "" || req.APIKey != "" {
+			writeErr(w, 400, "test the saved ChatGPT plan profile without endpoint or model overrides")
+			return
+		}
+		provider, _, ok := s.providerForProfile(stored.ID)
+		if !ok {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "ChatGPT account or profile is unavailable"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		start := time.Now()
+		msg, stop, _, err := provider.Complete(ctx, llm.CompletionRequest{Messages: []llm.Message{llm.UserText("Reply with OK.")}})
+		if err != nil {
+			message, code := chatGPTFailure(err)
+			writeJSON(w, 200, map[string]any{"ok": false, "error": message, "error_code": code})
+			return
+		}
+		if agent.IsRefusalStop(stop) || strings.TrimSpace(msg.Text()) == "" {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "ChatGPT plan test did not return a completed text response"})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "latency_ms": time.Since(start).Milliseconds(), "reply": msg.Text()})
+		return
+	}
 	if isMaskedSecret(req.Proxy) { // the form echoes the masked proxy: test with the stored one
 		req.Proxy = ""
 		if stored == nil {
@@ -1683,7 +1749,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	} else if stored != nil {
 		cfg.MaxTokensField = stored.MaxTokensField
 	}
-	if cfg.Format != llm.FormatOpenAI || cfg.MaxTokensField != llm.MaxTokensFieldCompletion {
+	if (cfg.Format != llm.FormatOpenAI && cfg.Format != agent.FormatOpenRouter) || cfg.MaxTokensField != llm.MaxTokensFieldCompletion {
 		cfg.MaxTokensField = ""
 	}
 	// The custom session header name follows that profile too: when non-empty, the test request also sends it (value is a one-off random session id,

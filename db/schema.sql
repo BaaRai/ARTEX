@@ -370,7 +370,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS llm_profiles (
     id               BIGSERIAL PRIMARY KEY,
     name             TEXT NOT NULL UNIQUE,
-    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway')),
+    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway','chatgpt-plan','openrouter')),
     base_url         TEXT,
     proxy            TEXT,
     model            TEXT NOT NULL,
@@ -431,7 +431,7 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS streaming    BOOLEAN NOT NULL 
 -- Runs at every startup, idempotent: drop the old CHECK first, then create the current format CHECK.
 ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_format_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_format_check
-    CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway'));
+    CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway','chatgpt-plan','openrouter'));
 
 -- Output cap and its field name; backfills old databases. Defaults 0 / '' = send no cap and keep the max_tokens field name;
 -- old configs behave exactly as before.
@@ -1623,3 +1623,26 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+
+-- Independent ChatGPT OAuth registrations; no LLM profile binding.
+CREATE TABLE IF NOT EXISTS chatgpt_accounts (
+    id BIGSERIAL PRIMARY KEY,
+    client_id TEXT NOT NULL UNIQUE CHECK (client_id <> ''),
+    subject TEXT NOT NULL CHECK (subject <> ''),
+    label TEXT NOT NULL CHECK (label <> ''),
+    email TEXT NOT NULL DEFAULT '',
+    access_token TEXT NOT NULL DEFAULT '',
+    refresh_token TEXT NOT NULL DEFAULT '',
+    id_token TEXT NOT NULL DEFAULT '',
+    expires_at TIMESTAMPTZ,
+    scope TEXT NOT NULL DEFAULT '',
+    token_type TEXT NOT NULL DEFAULT '',
+    version BIGINT NOT NULL DEFAULT 0,
+    UNIQUE (client_id, subject)
+);
+
+ALTER TABLE chatgpt_accounts ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT '';
+ALTER TABLE chatgpt_accounts ADD COLUMN IF NOT EXISTS token_type TEXT NOT NULL DEFAULT '';
+
+-- Keep profiles if an account is removed; an unlinked plan profile is ineligible.
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS chatgpt_account_id BIGINT REFERENCES chatgpt_accounts(id) ON DELETE SET NULL;

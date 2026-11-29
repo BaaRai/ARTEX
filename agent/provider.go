@@ -39,6 +39,9 @@ type Config struct {
 	BaseURL string
 	APIKey  string
 	Model   string
+	// ChatGPTAccountID identifies an independently authorized plan account.
+	// Its tokens are acquired by the server on each request, not stored here.
+	ChatGPTAccountID int64
 	// Proxy routes all LLM requests through the given proxy URL (http/https/socks5,
 	// optionally with user:pass@ credentials). Empty means direct — it does NOT
 	// fall back to the standard *_PROXY environment variables.
@@ -145,7 +148,10 @@ const (
 // forcing our base-URL/key defaults so an empty key never falls back to
 // OpenAI's public endpoint).
 const FormatOllama llm.Format = "ollama"
+const FormatOpenRouter llm.Format = "openrouter"
+const DefaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
 const FormatBedrockGateway llm.Format = "bedrock-gateway"
+const FormatChatGPTPlan llm.Format = "chatgpt-plan"
 
 // DefaultOllamaBaseURL is the base of Ollama's OpenAI-compatible endpoint the
 // provider appends /chat/completions to. Must never end up empty: with an
@@ -177,7 +183,7 @@ func normalizeOllamaBaseURL(raw string) string {
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
 // usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama && c.Format != FormatChatGPTPlan }
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
@@ -224,11 +230,11 @@ func compactionConfig(windowTokens int) *compaction.Config {
 
 // FromEnv resolves the LLM provider config:
 //
-//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama (default: inferred from keys)
+//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|openrouter|ollama (default: inferred from keys)
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
 //	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
-//	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama)
+//	ANTHROPIC_API_KEY / OPENAI_API_KEY / OPENROUTER_API_KEY = credentials (unused for ollama)
 func FromEnv() (Config, bool) {
 	// Case- and space-insensitive: "Ollama" used to miss every case below and
 	// fall through to anthropic, sending ANTHROPIC_API_KEY to the Ollama base URL.
@@ -268,6 +274,12 @@ func FromEnv() (Config, bool) {
 		if c.Model == "" {
 			c.Model = "gpt-5"
 		}
+	case "openrouter":
+		c = ConfigFrom("openrouter", c.Model, c.BaseURL, os.Getenv("OPENROUTER_API_KEY"), c.Proxy)
+		c.Stream = !isFalsy(os.Getenv("ARTEX_LLM_STREAM"))
+	case "chatgpt-plan":
+		// ChatGPT plan access requires a saved, authorized account, not env keys.
+		return Config{}, false
 	case "ollama":
 		c.Format = FormatOllama
 		// Deliberately NOT inheriting OPENAI_API_KEY: a local Ollama ignores the
@@ -312,12 +324,25 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		Stream:  true, // streaming by default; the caller overrides per profile
 	}
 	switch strings.TrimSpace(provider) {
+	case "chatgpt-plan":
+		c.Format = FormatChatGPTPlan
+		// Only the server's authorized account token source may supply credentials.
+		c.BaseURL, c.APIKey, c.Proxy = "", "", ""
 	case "openai":
 		c.Format = llm.FormatOpenAI
 		// provider appends "/chat/completions"; tolerate a full endpoint URL.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
 		if c.Model == "" {
 			c.Model = "gpt-4o"
+		}
+	case "openrouter":
+		c.Format = FormatOpenRouter
+		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
+		if c.BaseURL == "" {
+			c.BaseURL = DefaultOpenRouterBaseURL
+		}
+		if c.Model == "" {
+			c.Model = "openrouter/auto"
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
@@ -362,7 +387,7 @@ func isFalsy(s string) bool {
 }
 
 // Provider returns the short provider name
-// ("anthropic"/"openai"/"openai-responses"/"ollama").
+// ("anthropic"/"openai"/"openai-responses"/"openrouter"/"ollama").
 func (c Config) Provider() string {
 	switch c.Format {
 	case llm.FormatOpenAI:
@@ -371,8 +396,12 @@ func (c Config) Provider() string {
 		return "openai-responses"
 	case FormatOllama:
 		return "ollama"
+	case FormatOpenRouter:
+		return "openrouter"
 	case FormatBedrockGateway:
 		return "bedrock-gateway"
+	case FormatChatGPTPlan:
+		return "chatgpt-plan"
 	}
 	return "anthropic"
 }
@@ -381,6 +410,9 @@ func (c Config) Provider() string {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	if c.Format == FormatChatGPTPlan {
+		return nil, errors.New("ChatGPT plan profiles require an authorized account managed by the server")
+	}
 	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent)
 	if err != nil {
 		return nil, err
@@ -393,6 +425,15 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	// driven fallbacks: BaseURL to OpenAI's public endpoint, APIKey to
 	// OPENAI_API_KEY. A local Ollama ignores the placeholder token; a gateway
 	// that requires one carries a real key in the profile.
+	if wireFormat == FormatOpenRouter {
+		if strings.TrimSpace(apiKey) == "" {
+			return nil, errors.New("OpenRouter API key is required")
+		}
+		if strings.TrimSpace(baseURL) == "" {
+			baseURL = DefaultOpenRouterBaseURL
+		}
+		wireFormat = llm.FormatOpenAI
+	}
 	if wireFormat == FormatOllama {
 		wireFormat = llm.FormatOpenAI
 		if strings.TrimSpace(baseURL) == "" {

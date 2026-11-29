@@ -30,6 +30,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/chatgptauth"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
@@ -2198,6 +2199,53 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.ClearCustomHeaders = true
 	}
 	p.Streaming = body.Streaming == nil || *body.Streaming
+	if p.ID != 0 {
+		previous, err := pg.ProfileByID(p.ID)
+		if err != nil {
+			writeErr(w, 500, "profile lookup failed")
+			return
+		}
+		if previous != nil && ((previous.Format == "chatgpt-plan") != (p.Format == "chatgpt-plan")) {
+			writeErr(w, 400, "create a separate profile when switching to or from ChatGPT plan")
+			return
+		}
+	}
+	if p.Format == "chatgpt-plan" {
+		if p.ChatGPTAccountID == nil || *p.ChatGPTAccountID <= 0 || strings.TrimSpace(p.Model) == "" {
+			writeErr(w, 400, "select a connected ChatGPT account and model")
+			return
+		}
+		if !p.Streaming || p.MaxTokens != 0 || p.RatePerSecond != 0 || p.RatePerMinute != 0 || p.ThinkingType != "" || p.ReasoningEffort != "" || p.APIKey != "" || p.BaseURL != "" || p.Proxy != "" || p.SessionHeaderKey != "" || p.UserAgent != "" {
+			writeErr(w, 400, "ChatGPT plan profiles require streaming and do not support API keys, custom endpoints, proxies, headers, output caps, request-rate limits, or reasoning controls")
+			return
+		}
+		connected := false
+		err := pg.WithChatGPTTokens(r.Context(), *p.ChatGPTAccountID, func(_ db.ChatGPTAccount, tokens db.ChatGPTTokens) (*db.ChatGPTTokens, error) {
+			for _, scope := range strings.Fields(tokens.Scope) {
+				if scope == chatgptauth.DirectScope && tokens.AccessToken != "" && strings.EqualFold(tokens.TokenType, "Bearer") {
+					connected = true
+				}
+			}
+			return nil, nil
+		})
+		if err != nil || !connected {
+			writeErr(w, 400, "the selected ChatGPT account is not connected for plan usage")
+			return
+		}
+	} else if p.ChatGPTAccountID != nil {
+		writeErr(w, 400, "a ChatGPT account can only be used with a ChatGPT plan profile")
+		return
+	}
+	// The list returns the proxy masked: the placeholder sent back keeps the
+	// stored proxy and is never stored itself.
+	if isMaskedSecret(p.Proxy) {
+		stored, err := pg.ProfileByID(p.ID)
+		if p.ID == 0 || err != nil || stored == nil {
+			writeErr(w, 400, "proxy is a masked placeholder but no stored proxy to keep; enter the proxy or clear it")
+			return
+		}
+		p.Proxy = stored.Proxy
+	}
 	// Output cap: negative values are meaningless, clamp to zero (= do not send the
 	// field). The field-name switch only matters for Chat Completions — anthropic and
 	// openai-responses hard-code their field names; storing it would only mislead later readers, so it is cleared for any non-openai format. Unknown values are cleared too, to avoid throwing DB CHECK errors at the user.
@@ -2230,7 +2278,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	price(body.PriceOutputPerM, &p.PriceOutputPerM, old.PriceOutputPerM)
 	price(body.PriceCacheReadPerM, &p.PriceCacheReadPerM, old.PriceCacheReadPerM)
 	price(body.PriceCacheWritePerM, &p.PriceCacheWritePerM, old.PriceCacheWritePerM)
-	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
+	if (p.Format != "openai" && p.Format != "openrouter") || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
 	}
 	// Custom User-Agent: trim and reject control characters / over-long values so a
@@ -2758,11 +2806,15 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 
 	var candidates []candidate
 	switch provider {
-	case "openai", "openai-responses":
+	case "openai", "openai-responses", "openrouter":
 		// Responses API shares the OpenAI model list at /v1/models; tolerate a full
 		// endpoint URL of either format.
 		if baseURL == "" {
-			baseURL = "https://api.openai.com/v1"
+			if provider == "openrouter" {
+				baseURL = agent.DefaultOpenRouterBaseURL
+			} else {
+				baseURL = "https://api.openai.com/v1"
+			}
 		}
 		b := strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(baseURL, "/chat/completions"), "/responses"), "/")
 		candidates = append(candidates, candidate{b + "/models", bearerHdr()})

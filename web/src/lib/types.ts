@@ -1162,14 +1162,17 @@ export interface NotificationDelivery {
 }
 
 // ---- LLM config ----
+export interface ChatGPTAccount { id: string; label: string; email?: string; version: number; connected: boolean }
+
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway";
+  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway" | "chatgpt-plan" | "openrouter";
   base_url?: string;
   proxy?: string;
   model: string;
   api_key_hint?: string;
+  chatgpt_account_id?: string;
   rate_per_second: number;
   rate_per_minute: number;
   context_window_k?: number;
