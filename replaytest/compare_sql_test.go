@@ -157,8 +157,8 @@ func literals(s string) []string {
 var sqlWords = setOf(
 	"select", "from", "where", "and", "or", "not", "in", "is", "null", "distinct", "group", "by", "order", "as",
 	"with", "filter", "within", "case", "when", "then", "else", "end", "join", "on", "at", "time", "zone",
-	"collate", "begin", "read", "only", "rollback", "bigint", "json",
-	"coalesce", "count", "sum", "max", "json_build_object", "json_agg", "percentile_disc", "to_char",
+	"collate", "begin", "read", "only", "rollback", "bigint", "json", "jsonb",
+	"coalesce", "count", "sum", "max", "json_build_object", "json_agg", "jsonb_agg", "percentile_disc", "to_char",
 )
 
 // compareTables are the tables the script reads. llm_profiles is not among them.
