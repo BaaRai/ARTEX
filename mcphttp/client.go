@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -726,7 +727,10 @@ func parseSSE(r io.Reader, wantID int) (*rpcResponse, error) {
 	return nil, fmt.Errorf("mcp: no matching response in event stream")
 }
 
+// readSnippet returns the start of an error response body, quoted: the body is
+// remote input and ends up in log lines and the health status, where a raw CR
+// or LF would let the server forge a line.
 func readSnippet(r io.Reader) string {
 	b, _ := io.ReadAll(io.LimitReader(r, 2048))
-	return strings.TrimSpace(string(b))
+	return strconv.Quote(strings.TrimSpace(string(b)))
 }

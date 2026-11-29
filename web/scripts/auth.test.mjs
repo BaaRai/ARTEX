@@ -26,3 +26,19 @@ test("HTTPS marks the session cookie Secure while local HTTP remains usable", ()
     assert.ok(document.cookie.includes("SameSite=Lax"));
   }
 });
+
+test("the route-guard cookie is a marker and never carries the session token", () => {
+  const storage = new Map();
+  const document = { cookie: "" };
+  const exports = {};
+  vm.runInNewContext(output, {
+    exports,
+    document,
+    window: { location: { protocol: "https:" } },
+    localStorage: { setItem: (k, v) => storage.set(k, v) },
+  });
+  exports.auth.setToken("synthetic.session.token");
+  assert.equal(storage.get("artex_token"), "synthetic.session.token");
+  assert.ok(document.cookie.startsWith("artex_token=1;"), document.cookie);
+  assert.ok(!document.cookie.includes("synthetic"), document.cookie);
+});

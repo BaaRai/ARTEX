@@ -64,6 +64,11 @@ Back up the key directory as well: without it, JWTs cannot be verified and seale
 secrets cannot be decrypted. Keep it outside the database backup but under the same
 access controls.
 
+Schema migrations are forward-only (`db/migrations/`, rules in `db/db.go`): there are
+no down migrations. An older binary refuses to start against a database that has a
+migration it does not ship. To roll back an upgrade, take a dump before upgrading,
+then restore that dump into an empty database and start the previous release.
+
 ## 4. Key rotation
 
 - **`jwt.key`** — signing key for the 7-day HS256 session tokens. Replacing it

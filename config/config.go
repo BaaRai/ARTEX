@@ -254,7 +254,15 @@ func (d Database) buildDSN() string {
 	return u.String()
 }
 
-var libpqPassword = regexp.MustCompile(`(?i)\bpassword\s*=\s*`)
+// libpqPassword matches the libpq secret keywords: password, and sslpassword
+// (the passphrase of an encrypted client key), in any letter case.
+var libpqPassword = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*`)
+
+// isDSNSecretParam reports whether a URL query parameter carries a secret.
+func isDSNSecretParam(key string) bool {
+	k := strings.ToLower(key)
+	return k == "password" || k == "sslpassword"
+}
 
 // redactKeywordPasswords consumes escaped characters as part of the password,
 // including escaped whitespace and quotes. An unterminated quoted value consumes
@@ -262,13 +270,13 @@ var libpqPassword = regexp.MustCompile(`(?i)\bpassword\s*=\s*`)
 func redactKeywordPasswords(dsn string) string {
 	var out strings.Builder
 	for {
-		loc := libpqPassword.FindStringIndex(dsn)
+		loc := libpqPassword.FindStringSubmatchIndex(dsn)
 		if loc == nil {
 			out.WriteString(dsn)
 			return out.String()
 		}
 		out.WriteString(dsn[:loc[0]])
-		out.WriteString("password=****")
+		out.WriteString(strings.ToLower(dsn[loc[2]:loc[3]]) + "=****")
 		i := loc[1]
 		var quote byte
 		if i < len(dsn) && (dsn[i] == '\'' || dsn[i] == '"') {
@@ -301,7 +309,8 @@ func redactKeywordPasswords(dsn string) string {
 }
 
 // Redact is a log-safe view of a PostgreSQL DSN. It masks URL userinfo
-// passwords, `?password=` query values, and libpq `password=` keywords.
+// passwords, `?password=` and `?sslpassword=` query values, and libpq
+// `password=` and `sslpassword=` keywords, in any letter case.
 // Unrecognised input still runs the userinfo and keyword masks so a parse
 // failure cannot print the secret.
 func Redact(dsn string) string {
@@ -318,8 +327,14 @@ func Redact(dsn string) string {
 			}
 		}
 		q := u.Query()
-		if q.Has("password") {
-			q.Set("password", "****")
+		masked := false
+		for k := range q {
+			if isDSNSecretParam(k) {
+				q[k] = []string{"****"}
+				masked = true
+			}
+		}
+		if masked {
 			u.RawQuery = q.Encode()
 		}
 		return u.String()
