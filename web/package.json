@@ -24,7 +24,11 @@
     "test:auth": "node --test scripts/auth.test.mjs",
     "test:navigation": "node --test src/lib/navigation.test.mjs",
     "test:chat-filter": "node --test src/lib/chat-agent-filter.test.mjs",
-    "test:openai-compatible": "node --test src/lib/openai-compatible.test.mjs"
+    "test:openai-compatible": "node --test src/lib/openai-compatible.test.mjs",
+    "test:activity-merge": "node --test src/lib/activity-merge.test.mjs",
+    "test:chat-mentions": "node --test src/lib/chat-mentions.test.mjs",
+    "test:format": "node --test src/lib/format.test.mjs",
+    "test:http-href": "node --test src/lib/http-href.test.mjs"
   },
   "lint-staged": {
     "*.{js,ts,jsx,tsx}": [
