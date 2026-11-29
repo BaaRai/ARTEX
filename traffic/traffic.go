@@ -1322,17 +1322,39 @@ func (t *Traffic) decodedResponseContains(id, line string) bool {
 }
 
 // decodedResponse returns the stored head and the decoded body of a compressed
-// response. ok is false when the body is not one decodeBody handles.
+// text response. ok is false when the body is not one decodeBody handles or
+// when it is binary, judged as indexBody judges it. The head is checked before
+// the spilled body is read, so an exchange with nothing to decode costs one
+// row lookup.
 func (t *Traffic) decodedResponse(id string) (head string, body []byte, ok bool) {
-	_, _, respHead, respBody, err := t.loadFullExchange(id, "")
-	if err != nil {
+	var respHead string
+	var respBody []byte
+	var respBlob sql.NullString
+	if err := t.db.QueryRow(`SELECT resp_head,resp_body,resp_blob FROM exchange_bodies WHERE id=?`, id).
+		Scan(&respHead, &respBody, &respBlob); err != nil {
 		return "", nil, false
 	}
 	_, _, headers := parseStoredResponseHead(respHead)
 	h := http.Header{}
 	h.Set("Content-Encoding", findHeaderValue(headers, "Content-Encoding"))
+	ct := findHeaderValue(headers, "Content-Type")
+	if h.Get("Content-Encoding") == "" || isBinaryBody(ct, nil) {
+		return "", nil, false
+	}
+	if respBlob.Valid && respBlob.String != "" {
+		p, err := t.blobPath(respBlob.String)
+		if err != nil {
+			return "", nil, false
+		}
+		if respBody, err = os.ReadFile(p); err != nil {
+			return "", nil, false
+		}
+	}
 	dec, ok := decodeBody(h, respBody, maxIndexBody)
-	return respHead, dec, ok
+	if !ok || isBinaryBody(ct, dec) {
+		return "", nil, false
+	}
+	return respHead, dec, true
 }
 
 // ftsFilter builds the SQL condition restricting rows to those whose indexed
@@ -2711,7 +2733,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 				head = fmt.Sprintf("=== REWRITTEN === rewrite rules %v changed this exchange in the proxy. Shown below: the request as the client sent it and the response as the target sent it, not the rewritten values.\n\n", ruleIDs)
 			}
 			respTitle := "=== RESPONSE ==="
-			if respHead, dec, ok := t.decodedResponse(a.ID); ok && !isBinaryBody("", dec) {
+			if respHead, dec, ok := t.decodedResponse(a.ID); ok {
 				// Body search matches the decoded text, so show that text rather
 				// than the compressed bytes.
 				respTitle = "=== RESPONSE (body decoded from its Content-Encoding) ==="
