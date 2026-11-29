@@ -18,8 +18,6 @@ import type {
   Asset,
   AssetInterceptRule,
   AssetInterceptRuleInput,
-  TaskCredential,
-  TaskCredentialInput,
   Audit,
   BatchCategoryItem,
   BatchControlItem,
@@ -46,8 +44,8 @@ import type {
   FindingDeepenResponse,
   FindingGroupsPage,
   FindingQuery,
-  FindingRetest,
   FindingReportState,
+  FindingRetest,
   FindingStats,
   FindingStatus,
   FindingsPage,
@@ -81,6 +79,9 @@ import type {
   SessionTokenUsage,
   Settings,
   Severity,
+  SharedBrowserAction,
+  SharedBrowserInput,
+  SharedBrowserStatus,
   SkillCall,
   SkillItem,
   SSProject,
@@ -99,6 +100,8 @@ import type {
   TaskAssetScopeMutation,
   TaskCategory,
   TaskConstraint,
+  TaskCredential,
+  TaskCredentialInput,
   TaskGoal,
   TaskLLMResolutions,
   TaskNode,
@@ -122,9 +125,6 @@ import type {
   UsageStats,
   WorkspaceFile,
   WorkspaceListing,
-  SharedBrowserAction,
-  SharedBrowserInput,
-  SharedBrowserStatus,
 } from "@/lib/types";
 
 // Combined file data per attachment upload; matches maxChatUpload in server/chatupload.go.
@@ -396,7 +396,13 @@ export const api = {
   controlTask: (id: string, action: "pause" | "resume") =>
     post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
   extendTask: (id: string, seconds: number) =>
-    post<{ id: string; added_seconds: number; timeout_seconds: number; deadline_at: number; remaining_seconds: number }>(`/tasks/${id}/extend`, { seconds }),
+    post<{
+      id: string;
+      added_seconds: number;
+      timeout_seconds: number;
+      deadline_at: number;
+      remaining_seconds: number;
+    }>(`/tasks/${id}/extend`, { seconds }),
   // ---- shared browser (Function → Browser) ----
   browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
   browserStart: () => post<SharedBrowserStatus>("/browser/start"),
@@ -780,7 +786,13 @@ export const api = {
   // Save a vulnerability's name/class/severity in one call (inline edit in the findings list); only present fields are sent.
   updateFinding: (
     id: string,
-    fields: { name?: string; vulnclass?: string; severity?: Severity; status?: FindingStatus; report_state?: FindingReportState },
+    fields: {
+      name?: string;
+      vulnclass?: string;
+      severity?: Severity;
+      status?: FindingStatus;
+      report_state?: FindingReportState;
+    },
   ) => patch<Finding>(`/exploration/findings/${id}`, fields),
   // Delete a vulnerability: removes the findings record + the source exploration node (gone from the findings list, the task findings tab, and the exploration graph together).
   deleteFinding: (id: string) => del<{ deleted: boolean; id: number }>(`/exploration/findings/${id}`),
@@ -1051,8 +1063,7 @@ export const api = {
   // Channels are multi-instance resources (several bots of the same kind, each with its own
   // filter rules), so they form their own group instead of the flat settings key/value store.
   notifyMeta: () => get<NotificationMeta>(`/notify/meta`),
-  notifyChannels: () =>
-    get<{ channels: NotificationChannel[] }>(`/notify/channels`).then((r) => arr(r.channels)),
+  notifyChannels: () => get<{ channels: NotificationChannel[] }>(`/notify/channels`).then((r) => arr(r.channels)),
   notifyCreateChannel: (payload: {
     name: string;
     kind: string;
@@ -1106,7 +1117,9 @@ export const api = {
   ) => put<ChatBridge>(`/chat-bridges/${encodeURIComponent(kind)}`, payload),
   // Asks the chat app which bot the stored token belongs to; sends no message.
   chatBridgeTest: (kind: string) =>
-    post<{ ok: boolean; bot: ChatBridgeIdentity; latency_ms: number }>(`/chat-bridges/${encodeURIComponent(kind)}/test`),
+    post<{ ok: boolean; bot: ChatBridgeIdentity; latency_ms: number }>(
+      `/chat-bridges/${encodeURIComponent(kind)}/test`,
+    ),
   report: async (task?: string) => {
     if (MOCK) return mockReport(task);
     const token = getToken();
@@ -1359,8 +1372,12 @@ export const api = {
     t: Pick<Tool, "description" | "schema" | "agents" | "enabled" | "kind" | "exec" | "deferred">,
   ) => put<{ ok: boolean }>(`/tools/custom/${key}`, t),
   deleteCustomTool: (key: string) => del<{ deleted: string }>(`/tools/custom/${key}`),
-  testCustomTool: (body: { key?: string; kind: string; exec: Record<string, unknown>; params: Record<string, unknown> }) =>
-    post<{ output: string; is_error: boolean }>("/tools/custom/test", body),
+  testCustomTool: (body: {
+    key?: string;
+    kind: string;
+    exec: Record<string, unknown>;
+    params: Record<string, unknown>;
+  }) => post<{ output: string; is_error: boolean }>("/tools/custom/test", body),
   detectPython: () => post<{ python_interpreter: string }>("/settings/python/detect", {}),
 
   // ---- mcp ----
