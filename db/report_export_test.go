@@ -616,14 +616,17 @@ func TestReportSnapshotIsolatesTasksThatShareAssets(t *testing.T) {
 	}
 	a1 := asset("ip", "ip", "192.0.2.1", nil)
 	a2 := asset("ip", "ip", "192.0.2.2", []int64{a})
-	a3 := asset("subdomain", "domain", "a3.example.com", []int64{a})
+	asset("subdomain", "domain", "a3.example.com", []int64{a})
 	s1 := asset("subdomain", "domain", "shared.example.com", nil)
-	rexec(t, d, `INSERT INTO assets(type, url, method, task_ids) VALUES ('endpoint','https://example.com/shared','GET',$1::bigint[])`, fmt.Sprintf("{%d,%d}", a, b))
+	s2 := rid(t, d, `INSERT INTO assets(type, url, method, task_ids) VALUES ('endpoint','https://example.com/shared','GET',$1::bigint[]) RETURNING id`, fmt.Sprintf("{%d,%d}", a, b))
 	b1 := asset("ip", "ip", "192.0.2.3", nil)
-	for _, l := range []struct{ task, asset int64 }{{a, a1}, {a, a3}, {a, s1}, {b, s1}, {b, b1}} {
+	// Writing task_ids makes the database add the link rows. Remove them for
+	// a2 and the shared endpoint, so that those two are known by task_ids only;
+	// a1 and the shared subdomain are known by link only; a3 by both.
+	rexec(t, d, `DELETE FROM task_asset_links WHERE asset_id IN ($1, $2)`, a2, s2)
+	for _, l := range []struct{ task, asset int64 }{{a, a1}, {a, s1}, {b, s1}, {b, b1}} {
 		rexec(t, d, `INSERT INTO task_asset_links(task_id, asset_id) VALUES ($1,$2)`, l.task, l.asset)
 	}
-	_ = a2
 
 	check := func(me int64, tag string, wantIntent, wantFid, otherIntent, otherFinding int64, wantCounts map[string]int) {
 		t.Helper()
