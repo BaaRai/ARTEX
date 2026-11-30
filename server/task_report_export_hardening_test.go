@@ -1,11 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
-	"bytes"
 	"log"
 	"net/url"
 	"os"
