@@ -108,14 +108,14 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				}
 				cl, err := connectMCP(ctx, dial, priv)
 				if err != nil {
-					log.Printf("[mcp] %s connect failed: %v", m.Name, err)
+					logMCPFailure(m.Name, "connect", err)
 					_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
 					continue
 				}
 				closers = append(closers, cl)
 				ts, err := cl.Tools(ctx)
 				if err != nil {
-					log.Printf("[mcp] %s tools/list failed: %v", m.Name, err)
+					logMCPFailure(m.Name, "tools/list", err)
 					_ = pg.UpdateMCPHealth(m.ID, false, "tools/list: "+err.Error())
 					continue
 				}
@@ -225,6 +225,13 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		}
 		return extra, def, cleanup
 	})
+}
+
+// logMCPFailure logs a failed MCP connect or tools/list. The error text can
+// carry the remote server's response, so it is quoted: a CR or LF in it must
+// not start a forged log line.
+func logMCPFailure(name, stage string, err error) {
+	log.Printf("[mcp] %s %s failed: %q", name, stage, err.Error())
 }
 
 func idSet(ids []int64) map[int64]bool {

@@ -2170,26 +2170,35 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Proxy = stored.Proxy
 	}
+	// A blank api_key keeps the stored key (db.SaveProfile). That key may only
+	// stay with the provider, endpoint and proxy it was saved for, whatever the
+	// format: a changed route needs the key entered again.
+	if p.ID != 0 {
+		stored, err := pg.ProfileByID(p.ID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if stored != nil && !sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
+			if strings.TrimSpace(p.APIKey) == "" {
+				if p.Format == "bedrock-gateway" {
+					writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
+					return
+				}
+				if stored.APIKey != "" {
+					writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
+					return
+				}
+			}
+			if p.Format == "bedrock-gateway" && p.CustomHeaders == "" {
+				p.ClearCustomHeaders = true
+			}
+		}
+	}
 	if p.Format == "bedrock-gateway" {
 		if _, err := agent.ParseBedrockGatewayHeaders(p.CustomHeaders); err != nil {
 			writeErr(w, 400, err.Error())
 			return
-		}
-		if p.ID != 0 {
-			stored, err := pg.ProfileByID(p.ID)
-			if err != nil {
-				writeErr(w, 500, err.Error())
-				return
-			}
-			if stored != nil && !sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
-				if strings.TrimSpace(p.APIKey) == "" {
-					writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
-					return
-				}
-				if p.CustomHeaders == "" {
-					p.ClearCustomHeaders = true
-				}
-			}
 		}
 	} else if p.CustomHeaders != "" {
 		writeErr(w, 400, "custom headers require the Bedrock gateway format")
