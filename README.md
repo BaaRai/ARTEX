@@ -391,6 +391,10 @@ The "Comments" panel in the vulnerability details lets analysts add plain-text, 
 
 In this version, history is viewed via vulnerability details and sessions; it is not yet included in vulnerability report exports or task archive packages, and is not automatically linked to traffic captures. Demo mode only generates clearly labeled simulated records and never requests real targets.
 
+### Task report export (CSV)
+
+On the task details page, the "Report" tab has an "Export CSV" menu: "Linked steps" (the activity of the intents behind the findings) or "Full activity". After a confirmation that the file contains confidential client data, including raw evidence, ARTEX downloads a ZIP with one CSV file per relation: the task, the findings with their latest retest status and dates, all retests, each finding's dependencies in the exploration graph, the tool calls (commands) behind each finding, the activity, the graph, and the task's test accounts without passwords. Known secrets are scrubbed and spreadsheet formulas are defused. API: `GET /api/tasks/{id}/report/export?activity=linked|full|none`, token in the `Authorization` header only. Files, columns, limits, the secret scrub and its limits, and the log lines: [docs/report-export.md](docs/report-export.md).
+
 ### Running and testing locally
 
 ```bash
