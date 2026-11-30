@@ -43,7 +43,7 @@ var wantHeaders = map[string]string{
 		"detail_bytes,detail_guarded,metadata,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens",
 	"graph_nodes.csv": "id,kind,state,priority,origin,owner,blocked_reason,delete_reason,created_at,updated_at,completed_at,summary," +
 		"payload,payload_truncated,payload_bytes,payload_guarded,asset_ids,finding_id,activity_rows,first_activity_id,last_activity_id",
-	"graph_edges.csv":  "src_id,rel,dst_id,created_at",
+	"graph_edges.csv": "src_id,rel,dst_id,created_at",
 	"credentials.csv": "id,domain,username,source,note,created_at,updated_at,password_present,password_len,scrubbed",
 }
 
@@ -368,7 +368,10 @@ func TestReportExportAuthenticationAndTaskResolution(t *testing.T) {
 		want int
 	}{
 		{"no credentials", func(r *http.Request) { r.Header.Del("Authorization") }, 401},
-		{"cookie only", func(r *http.Request) { r.Header.Del("Authorization"); r.AddCookie(&http.Cookie{Name: "artex_token", Value: e.token}) }, 401},
+		{"cookie only", func(r *http.Request) {
+			r.Header.Del("Authorization")
+			r.AddCookie(&http.Cookie{Name: "artex_token", Value: e.token})
+		}, 401},
 		{"token in the query only", func(r *http.Request) { r.Header.Del("Authorization"); r.URL.RawQuery = "token=" + e.token }, 401},
 		{"invalid token in the header", func(r *http.Request) { r.Header.Set("Authorization", "Bearer not-a-token") }, 401},
 		{"token with another key", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+forgedToken(t)) }, 401},

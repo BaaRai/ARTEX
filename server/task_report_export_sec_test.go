@@ -21,13 +21,13 @@ import (
 // The canaries are synthetic secrets with the characters that change under escaping: a double
 // quote, a backslash, angle brackets, an ampersand and non-ASCII letters.
 const (
-	canaryCurrent  = `Cur"rent\pw<&é1`   // declared through the HTTP API, still current
-	canaryRotated  = `Rot"ated\pw<&é2`   // saved by the agent, then overwritten by canarySecond
-	canarySecond   = `Seco"nd\pw<&é3`    // the current password of the rotated credential
-	canaryDeleted  = `Del"eted\pw<&é4`   // saved by the agent, then deleted through the HTTP API
+	canaryCurrent  = `Cur"rent\pw<&é1` // declared through the HTTP API, still current
+	canaryRotated  = `Rot"ated\pw<&é2` // saved by the agent, then overwritten by canarySecond
+	canarySecond   = `Seco"nd\pw<&é3`  // the current password of the rotated credential
+	canaryDeleted  = `Del"eted\pw<&é4` // saved by the agent, then deleted through the HTTP API
 	canaryProfile  = `sk-prof"ile\key<&é5`
 	canaryEnvKey   = `sk-env"ironment\key<&é6`
-	canaryProxyPw    = `Prox"y\pw<&é7`
+	canaryProxyPw  = `Prox"y\pw<&é7`
 	canaryComment  = `Comm"ent\body<&é8`
 	canaryAuth     = `Aut"h\token<&é9`   // asset authentication, only in the retest snapshot
 	canaryDeclared = `Decl"ared\pw<&é10` // declared through the HTTP API, seen by graph_overview, then deleted
@@ -149,11 +149,11 @@ func (e *exportEnv) runWorker(task *Task, intent int64, script *scriptedProvider
 }
 
 type secretFx struct {
-	task                                          *Task
-	taskID                                        int64
-	intent, node, finding, asset                  int64
-	alice, carol, dave, erin                      int64
-	boundaryFragment                              string
+	task                         *Task
+	taskID                       int64
+	intent, node, finding, asset int64
+	alice, carol, dave, erin     int64
+	boundaryFragment             string
 }
 
 // buildSecretFixture plants the canaries through the real paths: the HTTP API for declared
