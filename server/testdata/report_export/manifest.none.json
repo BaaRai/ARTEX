@@ -62,14 +62,18 @@
   "findings_without_node": 4,
   "finding_nodes_without_finding_row": 1,
   "short_secrets_not_scrubbed": 1,
+  "unparseable_proxy_urls": 0,
   "omitted_payloads": {},
   "notes": [
     "Lineage is declared provenance: it follows the dependencies the agents recorded as graph edges, not what a worker actually read.",
     "The stored activity log can be incomplete: activity writes that cannot be persisted are dropped at record time.",
     "A finding without steps may have lost its rows at record time, may belong to a planner or main-agent session (not part of this bundle), or may depend on work outside its lineage.",
-    "Secret scrubbing covers the secrets ARTEX knows (LLM keys, task credentials including rotated and deleted ones that a tool saw, environment keys) as raw text, JSON-escaped, URL-escaped and as basic-authentication base64. A password no tool ever saw cannot be scrubbed. Other encodings, secrets ARTEX does not know and secrets shorter than 8 characters remain (see short_secrets_not_scrubbed).",
+    "Secret scrubbing covers the secrets ARTEX knows (LLM keys, task credentials including rotated and deleted ones that a tool saw, environment keys) as raw text, JSON-escaped (with and without HTML escaping), URL-escaped for a query and for a path, as the password part of URL userinfo (user:password@host) and as basic-authentication base64 of user:password with and without padding; the percent-escaped forms are also matched with lowercase hex digits. The proxy passwords of the environment and of the LLM profiles are covered the same way (a profile proxy URL that cannot be parsed is skipped and counted in unparseable_proxy_urls). A password no tool ever saw cannot be scrubbed. Other encodings, secrets ARTEX does not know and secrets shorter than 8 characters remain (see short_secrets_not_scrubbed).",
     "The tool payloads of insert_assets inputs and list_assets results can contain asset authentication data (auth, params, extra).",
     "Findings inherited from source tasks are not walked: their lineage lives in the source task.",
+    "reproduction.csv lists one row per tool_use. Tool_result rows without a matching tool_use, and repeated results of the same call, appear only in finding_steps.csv.",
+    "result_excerpt is cut at 2,000 characters without a truncation flag.",
+    "With activity=none the step-related columns of findings.csv (step_count, finding_anchor_activity_id and anchor_method) are still filled, although activity.csv, finding_steps.csv and reproduction.csv are not part of the bundle.",
     "A string cell that starts with a formula character, or has one after a semicolon, got a leading apostrophe; the long-text columns say so in <column>_guarded. The unmodified text is in ARTEX."
   ]
 }
