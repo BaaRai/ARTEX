@@ -526,7 +526,7 @@ func (e *exportEnv) buildExportFixture() *exportFx {
 	otherID, _ := strconv.ParseInt(other.ID, 10, 64)
 	x.assetIP1 = e.id(`INSERT INTO assets(type, ip) VALUES ('ip','192.0.2.50') RETURNING id`)
 	x.assetIP2 = e.id(`INSERT INTO assets(type, ip, task_ids) VALUES ('ip','192.0.2.51', ARRAY[$1::bigint]) RETURNING id`, x.task)
-	x.assetDomain = e.id(`INSERT INTO assets(type, domain, task_ids) VALUES ('domain','example.com', ARRAY[$1::bigint]) RETURNING id`, x.task)
+	x.assetDomain = e.id(`INSERT INTO assets(type, domain, task_ids) VALUES ('root_domain','example.com', ARRAY[$1::bigint]) RETURNING id`, x.task)
 	x.assetForeignIP = e.id(`INSERT INTO assets(type, ip, task_ids) VALUES ('ip','192.0.2.52', ARRAY[$1::bigint]) RETURNING id`, otherID)
 	e.exec(`INSERT INTO task_asset_links(task_id, asset_id) VALUES ($1,$2),($1,$3) ON CONFLICT DO NOTHING`, x.task, x.assetIP1, x.assetDomain)
 	e.pinTimes()

@@ -106,7 +106,7 @@ func TestReportExportBundleMatchesTheManifest(t *testing.T) {
 	if m.ShortSecretsNotScrubbed != 1 || m.TruncatedCells != 0 || m.GuardedCells < 3 || m.Sidecars != 0 || m.SidecarsCut != 0 {
 		t.Errorf("counters: short=%d truncated=%d guarded=%d sidecars=%d/%d", m.ShortSecretsNotScrubbed, m.TruncatedCells, m.GuardedCells, m.Sidecars, m.SidecarsCut)
 	}
-	if len(m.AssetCountsByType) != 2 || m.AssetCountsByType["ip"] != 2 || m.AssetCountsByType["domain"] != 1 {
+	if len(m.AssetCountsByType) != 2 || m.AssetCountsByType["ip"] != 2 || m.AssetCountsByType["root_domain"] != 1 {
 		t.Errorf("asset_counts_by_type: %v", m.AssetCountsByType)
 	}
 	if m.OmittedPayloads == nil {
