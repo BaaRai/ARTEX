@@ -32,6 +32,7 @@ import { api } from "@/lib/api";
 import {
   OPENAI_COMPATIBLE_BASE_PLACEHOLDER,
   OPENAI_COMPATIBLE_PRESET,
+  openAICompatiblePresetMissingBaseURL,
   openAICompatiblePresetSelected,
 } from "@/lib/openai-compatible";
 import { setVisibleInterval } from "@/lib/polling";
@@ -497,6 +498,10 @@ function ProfileSheet({
   async function save() {
     if (!name.trim() || !model.trim()) {
       toast.error(t("Please fill in a name and a model"));
+      return;
+    }
+    if (openAICompatiblePresetMissingBaseURL(compatPreset, baseUrl)) {
+      toast.error(t("A custom endpoint needs a base URL"));
       return;
     }
     if (saving) return;
