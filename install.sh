@@ -212,7 +212,9 @@ install_local(){
   }
 }
 JSON
-  ok "config.json generated"
+  # config.json carries the database password: never leave it group/world readable.
+  chmod 600 config.json
+  ok "config.json generated (mode 0600)"
 
   # go environment check
   command -v go >/dev/null 2>&1 || die "Go not detected; please install Go (>=1.26) first: https://go.dev/dl/"

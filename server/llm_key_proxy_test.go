@@ -23,7 +23,8 @@ func TestLLMTestDoesNotSendSavedCredentialsThroughChangedProxy(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"m","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
 	}))
 	t.Cleanup(proxy.Close)
-	s := &Server{llmCfg: agent.ConfigFrom("bedrock-gateway", "m", endpoint.URL, "saved-key", "")}
+	// The fake endpoint and proxy listen on loopback (test-only guard seam).
+	s := &Server{llmCfg: agent.ConfigFrom("bedrock-gateway", "m", endpoint.URL, "saved-key", ""), allowLoopbackModels: true}
 	s.llmCfg.CustomHeaders = "X-Route-Secret: saved-header"
 	form := map[string]any{"provider": "bedrock-gateway", "model": "m", "base_url": endpoint.URL, "proxy": proxy.URL, "streaming": false}
 	resp := postJSON(t, s.testLLM, "/api/llm/test", form)
@@ -52,6 +53,7 @@ func TestLLMTestStoredProfileProxyCredentials(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	s.allowLoopbackModels = true // the fake endpoint and proxy listen on loopback (test-only guard seam)
 	s.llmCfg = agent.Config{}
 	endpoint, _, _ := keyRecorder(t)
 	var hits atomic.Int32
