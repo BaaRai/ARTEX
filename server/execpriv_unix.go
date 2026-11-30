@@ -260,13 +260,21 @@ func prepareExecScript(p ExecPrivilege, path string) error {
 // group too (shareTaskDir). Command-output spills leave the run directories for
 // <data>/spill, which the
 // executor group reads and cannot change (makeSpillDir). The key files and the
-// config file (which can hold the database DSN) are restricted to root. Nothing
+// config file (which can hold the database DSN) are restricted to root; the config
+// file is forced to 0600 even when the executor drop is disabled. Nothing
 // else under the data directory changes; directories a
 // root-only path needs are left as they are. It sets p.ScriptDir to the script
 // directory it creates, and creates the directory of Norma's background-task output
 // under the temp directory (prepareNormaTaskDir); it fails when that directory is
 // already there and the executor can write in it or replace it.
 func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) error {
+	// The config file can hold the database DSN, so tighten it on every start,
+	// including a non-root local start with the executor drop disabled. Only a
+	// root server can also force root ownership; otherwise owner-only 0600 is
+	// the best this process can do.
+	if err := restrictConfigFile(configPath, p.Enabled); err != nil {
+		return err
+	}
 	if !p.Enabled {
 		return nil
 	}
@@ -312,23 +320,40 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 			}
 		}
 	}
-	if configPath != "" {
-		if _, err := os.Stat(configPath); err == nil {
-			if err := ownByRoot(configPath); err != nil {
-				return fmt.Errorf("restrict %s to root: %w", configPath, err)
-			}
-		}
-		if fi, err := os.Stat(configPath); err == nil && fi.Mode().Perm()&0o077 != 0 {
-			if err := os.Chmod(configPath, 0o600); err != nil {
-				return fmt.Errorf("restrict %s to root: %w", configPath, err)
-			}
-			log.Printf("[exec] %s set to 0600: it can hold the database DSN", configPath)
-		}
-	}
 	// Files and directories the server creates from now on are group-writable, so
 	// the executor can write what the server puts in a run directory.
 	syscall.Umask(0o002)
 	log.Printf("[exec] agent processes run as uid %d gid %d; the run directories under %s are shared with that group", p.UID, p.GID, tasks)
+	return nil
+}
+
+// restrictConfigFile narrows the config file (which can hold the database DSN) to
+// mode 0600. rootOwned additionally makes root its owner: mode 0600 alone leaves
+// the file readable by a non-root owner, which is why an enabled executor drop
+// (a root server) insists on root ownership too. A missing file is fine.
+func restrictConfigFile(path string, rootOwned bool) error {
+	if path == "" {
+		return nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil // absent: the server may be configured by environment instead
+	}
+	if rootOwned {
+		if err := ownByRoot(path); err != nil {
+			return fmt.Errorf("restrict %s to root: %w", path, err)
+		}
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	if fi.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("restrict %s to 0600: %w", path, err)
+	}
+	log.Printf("[config] %s set to 0600: it can hold the database DSN", path)
 	return nil
 }
 
