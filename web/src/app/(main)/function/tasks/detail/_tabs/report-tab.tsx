@@ -2,19 +2,39 @@
 
 import * as React from "react";
 
-import { CheckIcon, CopyIcon, FileTextIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, DownloadIcon, FileTextIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Markdown } from "@/components/markdown";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { api } from "@/lib/api";
+import { REPORT_EXPORT_NOTICE } from "@/lib/report-export.mjs";
 import { copyText } from "@/lib/utils";
 
 export function ReportTab({ taskId }: { taskId: string }) {
   const [report, setReport] = React.useState<string>("");
   const [loading, setLoading] = React.useState(true);
   const [copied, setCopied] = React.useState(false);
+  // exportMode is the export the user chose and must confirm; downloading is true while the request is in flight.
+  const [exportMode, setExportMode] = React.useState<"linked" | "full" | null>(null);
+  const [downloading, setDownloading] = React.useState(false);
 
   React.useEffect(() => {
     let active = true;
@@ -47,6 +67,19 @@ export function ReportTab({ taskId }: { taskId: string }) {
     }
   }
 
+  async function exportReport(mode: "linked" | "full") {
+    setDownloading(true);
+    try {
+      await api.exportTaskReport(taskId, mode);
+      toast.success("Export download started");
+    } catch (e) {
+      toast.error(`Export failed: ${(e as Error).message}`);
+    } finally {
+      setDownloading(false);
+      setExportMode(null);
+    }
+  }
+
   let content: React.ReactNode;
   if (loading) {
     content = (
@@ -71,20 +104,53 @@ export function ReportTab({ taskId }: { taskId: string }) {
   }
 
   return (
-    <Card>
-      <CardHeader className="flex-row items-center justify-between">
-        <CardTitle className="flex items-center gap-2 text-sm">
-          <FileTextIcon className="size-4" /> Penetration test report (Markdown)
-        </CardTitle>
-        <div className="flex gap-2">
-          {report && (
-            <Button size="sm" variant="outline" onClick={copy}>
-              {copied ? <CheckIcon /> : <CopyIcon />} Copy
-            </Button>
-          )}
-        </div>
-      </CardHeader>
-      <CardContent>{content}</CardContent>
-    </Card>
+    <>
+      <Card>
+        <CardHeader className="flex-row items-center justify-between">
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <FileTextIcon className="size-4" /> Penetration test report (Markdown)
+          </CardTitle>
+          <div className="flex gap-2">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" variant="outline" disabled={downloading}>
+                  <DownloadIcon /> {downloading ? "Exporting…" : "Export CSV"}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => setExportMode("linked")}>Linked steps</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setExportMode("full")}>Full activity</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {report && (
+              <Button size="sm" variant="outline" onClick={copy}>
+                {copied ? <CheckIcon /> : <CopyIcon />} Copy
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent>{content}</CardContent>
+      </Card>
+      <AlertDialog open={exportMode !== null} onOpenChange={(open) => !open && !downloading && setExportMode(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Export task report?</AlertDialogTitle>
+            <AlertDialogDescription className="[overflow-wrap:anywhere]">{REPORT_EXPORT_NOTICE}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={downloading}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={downloading}
+              onClick={(event) => {
+                event.preventDefault();
+                if (exportMode) void exportReport(exportMode);
+              }}
+            >
+              {downloading ? "Exporting" : "Export"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   );
 }
