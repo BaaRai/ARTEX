@@ -60,13 +60,13 @@ test("reportExportUrl rejects modes outside the offered list", () => {
 });
 
 test("reportExportFilename returns a quoted server filename that matches the pattern", () => {
-  const disp = 'attachment; filename="artex-task-5-report-20261130150405Z.zip"';
-  assert.equal(reportExportFilename(disp, 5), "artex-task-5-report-20261130150405Z.zip");
+  const disp = 'attachment; filename="artex-task-5-report-20261130-150405Z.zip"';
+  assert.equal(reportExportFilename(disp, 5), "artex-task-5-report-20261130-150405Z.zip");
 });
 
 test("reportExportFilename returns a plain unquoted server filename that matches the pattern", () => {
-  const disp = "attachment; filename=artex-task-5-report-20261130150405Z.zip";
-  assert.equal(reportExportFilename(disp, 5), "artex-task-5-report-20261130150405Z.zip");
+  const disp = "attachment; filename=artex-task-5-report-20261130-150405Z.zip";
+  assert.equal(reportExportFilename(disp, 5), "artex-task-5-report-20261130-150405Z.zip");
 });
 
 test("reportExportFilename falls back when the header is missing or empty", () => {
@@ -79,8 +79,10 @@ test("reportExportFilename falls back when the header is missing or empty", () =
 test("reportExportFilename falls back when the name does not match the pattern", () => {
   const names = [
     "findings.zip",
-    "artex-task-5-report-20261130150405Z.zip.exe",
+    "artex-task-5-report-20261130-150405Z.zip.exe",
     "artex-task-5-report-20261130150405.zip",
+    "artex-task-5-report-20261130150405Z.zip",
+    "artex-task-5-report-2026113-150405Z.zip",
     "artex-task-x-report-1Z.zip",
     "artex-task-5-report-1Z.zip ",
     "evil.html",

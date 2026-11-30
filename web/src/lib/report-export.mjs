@@ -7,7 +7,7 @@ export const REPORT_EXPORT_MODES = ["linked", "full"];
 
 // The server name is "artex-task-<id>-report-<timestamp>Z.zip". Anything else is replaced by the fallback,
 // so a header value can never put a separator or a ".." into the saved file name.
-const SERVER_FILENAME = /^artex-task-\d+-report-\d+Z\.zip$/;
+const SERVER_FILENAME = /^artex-task-\d+-report-\d{8}-\d{6}Z\.zip$/;
 
 // parseTaskId accepts a positive safe integer, or a digit-only string of one.
 function parseTaskId(taskId) {
