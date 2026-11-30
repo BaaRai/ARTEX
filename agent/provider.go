@@ -100,6 +100,16 @@ type Config struct {
 	// global policy → built-in default, resolved server-side). See RetryConfig for
 	// the per-layer semantics; zero values = fully inherit the built-in defaults.
 	Retry RetryConfig
+	// HTTPTransport, when non-nil, is the base transport of the HTTP client built
+	// from this config, in place of a clone of http.DefaultTransport. Proxy is
+	// then not applied: the transport carries its own. The server's connection
+	// test sets it to dial through its model URL guard.
+	HTTPTransport http.RoundTripper
+	// RedirectPolicy, when non-nil, vets each redirect that HTTP client follows.
+	// An interface rather than a func field keeps Config comparable.
+	RedirectPolicy interface {
+		CheckRedirect(req *http.Request, via []*http.Request) error
+	}
 }
 
 // RetryConfig holds the retry parameters that travel with one LLM config. The
@@ -384,6 +394,14 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent)
 	if err != nil {
 		return nil, err
+	}
+	if c.HTTPTransport != nil {
+		qt := client.Transport.(quotaAwareTransport)
+		qt.base = c.HTTPTransport
+		client.Transport = qt
+	}
+	if c.RedirectPolicy != nil {
+		client.CheckRedirect = c.RedirectPolicy.CheckRedirect
 	}
 	wireFormat := c.Format
 	baseURL := c.BaseURL
