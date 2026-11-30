@@ -299,9 +299,9 @@ func (g *lineageGraph) resolveOne(p findingPlan, byProducer map[int64][]db.DBFin
 // walk runs the bounded backward walk from root. It follows yields and
 // derived_from edges, and spawns edges that end at an intent. Covers and proves
 // are never followed. Nodes in excluded (follow-up intents) are never entered.
-// A node is reached by the shortest path; among equal paths the edge with the
-// lowest From, then the lowest relation name, is recorded. Each node is visited
-// once, so cycles terminate.
+// A node is reached by the shortest path; among equal paths the edge whose To
+// (the node one hop closer to root) has the lowest id, then the lowest relation
+// name, is recorded. Each node is visited once, so cycles terminate.
 func (g *lineageGraph) walk(root int64, excluded map[int64]bool, producing map[int64]bool) ([]LineageNode, bool) {
 	type reach struct {
 		depth int
