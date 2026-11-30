@@ -291,6 +291,14 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
 # cache, which /root's 0711 lets the executor reach.
 ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
 WORKDIR /app
+# A passwd and group entry for the agent executor (the default -exec-uid and
+# -exec-gid, 10001). Agent processes and stdio MCP servers run as that uid, and
+# programs that look their own user up refuse to start without an entry: ssh
+# exits with "No user exists for uid 10001". The home is the executor home the
+# server prepares under the data directory. A custom -exec-uid needs its own entry.
+RUN groupadd --gid 10001 artex-exec \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app/data/exec-home \
+       --shell /usr/sbin/nologin artex-exec
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
