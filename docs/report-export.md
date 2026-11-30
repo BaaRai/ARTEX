@@ -183,8 +183,8 @@ call folded in.
 `id`, `created_at`, `node_id`, `node_kind`, `worker`, `main_seg`, `kind`, `tool`, `tool_use_id`, `is_error`,
 `summary`, `detail` (L), `metadata` (JSON text), `input_tokens`, `output_tokens`, `cache_read_tokens`,
 `cache_write_tokens`. The row set depends on the activity mode. `detail` is scrubbed or replaced by a fixed marker
-(see "Secrets"); `summary` is rebuilt from the exported `detail` with the recorder's rule (first line, 200
-characters; `<tool> <first line>` for a `tool_use`). The stored summary is used, scrubbed, only when `detail` is empty.
+(see "Secrets"); `summary` is rebuilt from the exported `detail` with the recorder's rule (first line,
+trimmed, cut at 200 characters with `…` appended when cut; `<tool> <first line>` for a `tool_use`). The stored summary is used, scrubbed, only when `detail` is empty.
 
 ### `graph_nodes.csv` (order: `id`) and `graph_edges.csv` (order: `src_id`, `rel`, `dst_id`)
 
@@ -334,7 +334,7 @@ proxies, finding comments, the retest snapshot, settings, notification channels,
 | Limit | Value | On breach |
 |---|---|---|
 | Uncompressed bundle size | 2 GiB | `413`, no file |
-| Request deadline | 10 minutes | `500`, `class=deadline` in the error line |
+| Request deadline | 10 minutes | `500`; the error line usually shows `class=deadline`, or `class=sqlstate=57014` when PostgreSQL cancels the statement first |
 | Cell cap | 32,000 UTF-16 code units | cell cut, `_truncated=true`, counted |
 | Lineage per finding | depth 64, 5,000 nodes | `lineage_truncated=true` |
 
