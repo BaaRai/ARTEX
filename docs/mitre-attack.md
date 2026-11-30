@@ -21,7 +21,7 @@ catalog with their flags set, so historical evidence can still be resolved.
   Navigator-layer download, capability registry and manual evidence mapping, plus a dedicated
   **MITRE ATT&CK ICS** tab for the ordered ICS matrix and asset browsing; see
   [MITRE ATT&CK ICS](attack-ics.md).
-- `mitre_attack_mappings` (migration `0020_mitre_attack.sql`) persists local mappings of
+- `mitre_attack_mappings` (migration `0029_mitre_attack.sql`) persists local mappings of
   findings, facts, goals, intents, assets, traffic, tasks and QRT evidence to ATT&CK techniques.
 
 ## Enterprise object kinds

@@ -15,7 +15,7 @@ relationships.
   `POST/DELETE` for profiles and mappings.
 - A task-detail **MITRE EMB3D** tab for catalog search, asset-based property inference, saved
   device profiles, threat/mitigation assessment, coverage, capability registry and manual mapping.
-- `emb3d_profiles` and `emb3d_mappings` (migration `0021_emb3d.sql`) persist device property
+- `emb3d_profiles` and `emb3d_mappings` (migration `0030_emb3d.sql`) persist device property
   profiles and local mappings of findings, facts, goals, intents, assets, tasks, traffic and QRT
   evidence to EMB3D properties, threats and mitigations.
 

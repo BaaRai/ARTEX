@@ -55,7 +55,7 @@ involved.
 
 ## Persistence
 
-Migration `0023_atlas.sql` adds `atlas_profiles` and `atlas_mappings`. Profiles store ordered ATLAS
+Migration `0032_atlas.sql` adds `atlas_profiles` and `atlas_mappings`. Profiles store ordered ATLAS
 object IDs per task, asset and name. Mappings attach an ATLAS technique to a finding, fact, goal,
 intent, asset, task, traffic or QRT entity with source, confidence, evidence and status. Coverage
 and Navigator layers are computed from saved mappings.

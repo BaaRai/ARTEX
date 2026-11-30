@@ -219,7 +219,7 @@ export default function ReportsPage() {
           {!loadingModels && models.length === 0 ? (
             <Card>
               <CardContent className="py-8 text-center text-muted-foreground text-sm">
-                {t("No report models found. Apply migration 0047_reports.sql.")}
+                {t("No report models found. Apply migration 0056_reports.sql.")}
               </CardContent>
             </Card>
           ) : null}

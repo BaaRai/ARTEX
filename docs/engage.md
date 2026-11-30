@@ -75,7 +75,7 @@ All endpoints require the normal ARTEX bearer session. Profile and mapping write
 
 ## Persistence
 
-Schema changes are available in `db/migrations/0025_engage.sql` and `db/schema.sql`:
+Schema changes are available in `db/migrations/0034_engage.sql` and `db/schema.sql`:
 
 - `engage_profiles(task_id, asset_id, name, objects)` with a unique task/asset/name key.
 - `engage_mappings(task_id, entity_type, entity_id, activity_id, activity_name, goal_ids,

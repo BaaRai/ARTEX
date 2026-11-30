@@ -3074,7 +3074,7 @@
   "Generate": "生成",
   "Models are seeded from public Bishop Fox and Julio Cesar Fort reports": "模型来自 Bishop Fox 与 Julio Cesar Fort 的公开报告",
   "Use model": "使用模型",
-  "No report models found. Apply migration 0047_reports.sql.": "未找到报告模型。请应用迁移 0047_reports.sql。",
+  "No report models found. Apply migration 0056_reports.sql.": "未找到报告模型。请应用迁移 0056_reports.sql。",
   "Report workbench": "报告工作台",
   "No model selected": "未选择模型",
   "Report model": "报告模型",

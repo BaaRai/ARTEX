@@ -188,7 +188,7 @@ maximum 5 min). A synchronous vendor response is stored as a completed job with 
 - Config-only options (`auth`, `proxy`, `access_key_id`, `secret_access_key`, OAuth/API-key
   settings, subscription/workspace) are stripped from the program payload.
 - Provider profiles, endpoints and job payloads are stored in `qai_providers` / `qai_jobs`
-  (migration `0015_quartex.sql`) and survive restarts.
+  (migration `0024_quartex.sql`) and survive restarts.
 - Vendor API shapes are approximate defaults. Before using a new vendor in production, verify the
   adapter path against that vendor's current API docs and point it at your own gateway if needed.
 
@@ -204,7 +204,7 @@ maximum 5 min). A synchronous vendor response is stored as a completed job with 
 
 ## QUARTEX-QRT: live crypto dependency twin
 
-QUARTEX-QRT (`qaiqrt/`, migration `0016_quartex_qrt.sql`) turns captured cryptographic evidence into
+QUARTEX-QRT (`qaiqrt/`, migration `0025_quartex_qrt.sql`) turns captured cryptographic evidence into
 a scoped dependency graph and prioritizes harvest-now, decrypt-later migration paths.
 
 ### Evidence model
@@ -272,7 +272,7 @@ graph can be exported as a CycloneDX-shaped CBOM following arXiv:2503.19531; see
 
 ## QUARTEX-QDT: crypto decryption twin
 
-QUARTEX-QDT (`qaiqrt/qdt.go`, migration `0017_quartex_qdt.sql`) turns the QRT graph into a temporal
+QUARTEX-QDT (`qaiqrt/qdt.go`, migration `0026_quartex_qdt.sql`) turns the QRT graph into a temporal
 migration model. Instead of asking only "is this primitive weak?", it asks "when does captured data
 become decryptable, and is there still a migration window before that?". The evidence register,
 ownership and migration-wave layer follows arXiv:2605.16549; see

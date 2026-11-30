@@ -70,7 +70,7 @@ operator supplies; no external threat-intel service or LLM judge is involved.
 
 ## Storage
 
-Migration `db/migrations/0029_opsec_ueba.sql` adds `opsec_signals`, `opsec_assessments`,
+Migration `db/migrations/0038_opsec_ueba.sql` adds `opsec_signals`, `opsec_assessments`,
 `opsec_canaries`, `opsec_canary_hits`, `ueba_events`, `ueba_baselines`, `ueba_anomalies` and
 `ueba_incidents`. The same DDL is mirrored in `db/schema.sql`. JSONB columns keep findings,
 fingerprints, recommendations, baselines and incident evidence without a second schema change.

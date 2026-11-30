@@ -54,7 +54,7 @@ involved.
 
 ## Persistence
 
-Migration `0022_d3fend.sql` adds `d3fend_profiles` and `d3fend_mappings`. Profiles store ordered
+Migration `0031_d3fend.sql` adds `d3fend_profiles` and `d3fend_mappings`. Profiles store ordered
 D3FEND object IDs per task, asset and name. Mappings attach a D3FEND object to a finding, fact,
 goal, intent, asset, task, traffic or QRT entity with source, confidence, evidence and status.
 Coverage is computed from saved mappings.

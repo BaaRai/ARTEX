@@ -68,7 +68,7 @@ unknown pattern IDs are rejected before persistence.
 
 ## Persistence
 
-Schema changes are available in `db/migrations/0026_capec.sql` and `db/schema.sql`:
+Schema changes are available in `db/migrations/0035_capec.sql` and `db/schema.sql`:
 
 - `capec_mappings(task_id, entity_type, entity_id, pattern_id, pattern_name, weaknesses, taxonomy,
   source, confidence, evidence, status)` with a unique task/entity/pattern/source key.

@@ -64,7 +64,7 @@ involved.
 
 ## Persistence
 
-Migration `0024_fight.sql` adds `fight_profiles` and `fight_mappings`. Profiles store ordered FiGHT
+Migration `0033_fight.sql` adds `fight_profiles` and `fight_mappings`. Profiles store ordered FiGHT
 object IDs per task, asset and name. Mappings attach a FiGHT technique to a finding, fact, goal,
 intent, asset, task, traffic or QRT entity with source, confidence, evidence and status. Coverage
 and Navigator layers are computed from saved mappings.

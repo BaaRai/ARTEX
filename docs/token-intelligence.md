@@ -48,7 +48,7 @@ The local token estimator is deterministic: `ceil(runes / 4) + ceil(words / 10)`
 
 ## Storage
 
-Migration `0027_token_intelligence.sql` creates `token_metrics`, `token_quality_events`, `rag_documents`, `rag_chunks`, `rag_query_stats`, `prompt_cache_entries`, `semantic_cache_entries`, `learning_samples` and `learning_insights`. The same DDL is mirrored in `db/schema.sql`.
+Migration `0036_token_intelligence.sql` creates `token_metrics`, `token_quality_events`, `rag_documents`, `rag_chunks`, `rag_query_stats`, `prompt_cache_entries`, `semantic_cache_entries`, `learning_samples` and `learning_insights`. The same DDL is mirrored in `db/schema.sql`.
 
 ## Configuration
 
