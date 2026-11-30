@@ -250,6 +250,12 @@ type countingWriter struct {
 	err error
 }
 
+// WriteHeader restores no-store, which http.ServeContent drops from its error responses.
+func (c *countingWriter) WriteHeader(code int) {
+	c.ResponseWriter.Header().Set("Cache-Control", "no-store")
+	c.ResponseWriter.WriteHeader(code)
+}
+
 func (c *countingWriter) Write(p []byte) (int, error) {
 	n, err := c.ResponseWriter.Write(p)
 	if err != nil && c.err == nil {
