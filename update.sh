@@ -11,6 +11,7 @@ ok(){   printf '\033[32m[+]\033[0m %s\n' "$*"; }
 warn(){ printf '\033[33m[!]\033[0m %s\n' "$*"; }
 die(){  printf '\033[31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 ask(){  local p="$1" d="${2:-}" a; read -rp "$p${d:+ [$d]}: " a; echo "${a:-$d}"; }
+rand(){ head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
 
 # ── Build identity: keep .env and the binary in step with the checkout ─────────
 BUILD_VERSION="dev"
@@ -46,6 +47,16 @@ stamp_version(){
   ok "Build identity: ${BUILD_VERSION}${BUILD_REVISION:+ (${BUILD_REVISION:0:12})}"
 }
 
+# ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once. The panel and the
+# runner authenticate the internal execution API with it; an empty value makes
+# the panel fail closed, so an existing .env gets one before the upgrade.
+ensure_runner_token(){
+  [ -f .env ] || return 0
+  grep -q '^ARTEX_RUNNER_TOKEN=.' .env && return 0
+  set_env ARTEX_RUNNER_TOKEN "$(rand)"
+  ok "ARTEX_RUNNER_TOKEN generated"
+}
+
 # ── Optional: sync the repo to the latest code (compose/scripts/local build sources all update through it) ───────
 sync_repo(){
   [ -d .git ] && command -v git >/dev/null 2>&1 || { warn "not a git working copy, skipping git pull"; return 0; }
@@ -73,12 +84,15 @@ update_docker(){
     || die "docker buildx not detected; the image build needs it (see the Docker section of the README)"
   [ -f .env ] || die ".env not found; run ./install.sh first to complete the initial deployment"
 
-  # Touch only artex: postgres is pinned to 16-alpine and does not need upgrading along
-  # (pulling it wastes bandwidth, and a major version bump risks compatibility). artex
-  # declares depends_on postgres, so an up with the service name starts pg if needed and leaves a running one untouched.
-  info "Building the image from this checkout (artex only)…"
-  docker compose build artex
-  info "Recreating artex (schema migrates automatically on restart)…"
+  ensure_runner_token
+  # Touch only artex and artex-runner: postgres is pinned to 16-alpine and does not
+  # need upgrading along (pulling it wastes bandwidth, and a major version bump
+  # risks compatibility). The worker and proxy images are built locally because the
+  # runner creates one container of each per task.
+  info "Building the panel and the sandbox images from this checkout…"
+  docker compose build artex artex-runner
+  docker compose --profile build-only build artex-worker artex-egress-proxy
+  info "Recreating artex and artex-runner (schema migrates automatically on restart)…"
   docker compose up -d artex
   ok "Update complete → http://localhost:8787"
   info "View logs: docker compose logs -f artex"
