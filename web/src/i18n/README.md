@@ -6,7 +6,7 @@ to English. Keep keys, `{name}` placeholders, HTML formatting tags, Go template
 actions and literal command/API examples intact when adding translations.
 
 The registered locales are English (`en`), Turkish (`tr`), Brazilian Portuguese
-(`pt-BR`) and Simplified Chinese (`zh-CN`). The Preferences language control renders
+(`pt-BR`), Simplified Chinese (`zh-CN`) and Vietnamese (`vi`). The Preferences language control renders
 `LOCALES` directly. A saved
 `artex.locale` browser preference takes priority over browser language detection;
 otherwise an exact language tag, then its base language, is matched. Chinese
@@ -28,3 +28,7 @@ repository's parent of commit `e233c02` (the English translation migration), wit
 additional translations for current functionality and normalized UI terminology.
 This only localizes interface text; backend data, user content, model responses,
 protocol identifiers and tool output are not rewritten.
+
+The Vietnamese dictionary was translated from the English source keys by a
+native Vietnamese speaker, with terminology normalized to the terms Vietnamese
+security practitioners use. It has the same interface-only scope.

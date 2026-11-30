@@ -92,6 +92,7 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 		{`DELETE FROM task_asset_links WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_llm_profiles WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_scope WHERE task_id=$1`, []any{taskID}},
+		{`DELETE FROM planner_progress WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM task_constraints WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM activity WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM exploration_nodes WHERE exploration_id=$1`, []any{expID}},
@@ -246,6 +247,11 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
+	}
+	// Archives can predate migration 0016. Repair the graph and its digests
+	// before any restored node becomes visible to readers.
+	if _, err := tx.Exec(`SELECT repair_legacy_fact_captures($1)`, expID); err != nil {
+		return nil, fmt.Errorf("restore fact provenance: %w", err)
 	}
 	if warning, err := restoreTaskRelations(tx, taskID, remappedTables["task_relations"]); err != nil {
 		return nil, err
@@ -645,6 +651,9 @@ func restoreTaskScopes(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 		if companyID, ok := jsonInt64(row["company_id"]); ok && companyID > 0 && !rowExists(tx, "companies", companyID) {
 			warnings = append(warnings, fmt.Sprintf("company %d has been deleted; associated scope skipped", companyID))
 			continue
+		}
+		if _, ok := row["approved_by_operator"]; !ok {
+			row["approved_by_operator"] = false
 		}
 		kept = append(kept, row)
 	}

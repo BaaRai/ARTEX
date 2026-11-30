@@ -99,6 +99,14 @@ if [ -z "${ARTEX_BUILD_VERSION:-}" ]; then
 fi
 # Release tags are commonly passed with a v prefix; keep the binary version consistent.
 ARTEX_BUILD_VERSION="${ARTEX_BUILD_VERSION#v}"
+# Source revision, shown by /health and the UI next to the version. Docker builds
+# pass it explicitly because the build context has no .git; a local build derives
+# it from the checkout.
+ARTEX_REVISION="${ARTEX_REVISION:-}"
+if [ -z "$ARTEX_REVISION" ] && command -v git >/dev/null 2>&1 \
+   && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  ARTEX_REVISION="$(git rev-parse HEAD 2>/dev/null || true)"
+fi
 ARTEX_OUTPUT_DIR="${ARTEX_OUTPUT_DIR:-dist}"
 ARTEX_PACKAGE_DIR="${ARTEX_PACKAGE_DIR:-$ARTEX_OUTPUT_DIR}"
 ARTEX_UPX_ARGS="${ARTEX_UPX_ARGS:---best --lzma}"
@@ -115,6 +123,12 @@ if [ "${ARTEX_SKIP_FRONTEND:-0}" = "1" ]; then
   [ -d server/webui/dist ] || die "ARTEX_SKIP_FRONTEND=1 but server/webui/dist does not exist"
 else
   command -v npm >/dev/null 2>&1 || die "npm not detected (building the frontend static assets requires Node.js/npm)"
+  # Next.js 16 requires Node >= 20.9; CI and the Dockerfile use Node 22.
+  node_ver="$(node --version 2>/dev/null | sed 's/^v//')"
+  node_major="${node_ver%%.*}"; node_rest="${node_ver#*.}"; node_minor="${node_rest%%.*}"
+  if [ -z "$node_major" ] || [ "$node_major" -lt 20 ] || { [ "$node_major" -eq 20 ] && [ "${node_minor:-0}" -lt 9 ]; }; then
+    die "Node.js >= 20.9 is required to build the frontend (found ${node_ver:-none}); Node 22 LTS recommended. Install via nvm/fnm/NodeSource, or set ARTEX_SKIP_FRONTEND=1 to reuse server/webui/dist."
+  fi
   command -v rsync >/dev/null 2>&1 || die "rsync not detected"
   info "Building frontend static assets"
   if [ "${ARTEX_SKIP_NPM_CI:-0}" != "1" ]; then
@@ -213,7 +227,9 @@ build_target() {
   fi
   mkdir -p "$(dirname "$output")"
 
-  info "Compiling ${goos}/${goarch}, version ${ARTEX_BUILD_VERSION}"
+  info "Compiling ${goos}/${goarch}, version ${ARTEX_BUILD_VERSION}${ARTEX_REVISION:+ (${ARTEX_REVISION:0:12})}"
+  LDFLAGS="-s -w -buildid= -X main.version=${ARTEX_BUILD_VERSION}"
+  [ -n "${ARTEX_REVISION:-}" ] && LDFLAGS="${LDFLAGS} -X main.revision=${ARTEX_REVISION}"
   GOSUMDB="$ARTEX_GOSUMDB" \
   CGO_ENABLED=0 \
   GOOS="$goos" \
@@ -221,7 +237,7 @@ build_target() {
   go build \
     -tags embedui \
     -trimpath \
-    -ldflags "-s -w -buildid= -X main.version=${ARTEX_BUILD_VERSION}" \
+    -ldflags "${LDFLAGS}" \
     -o "$output" \
     ./cmd/artex
 

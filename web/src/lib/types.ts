@@ -40,6 +40,15 @@ export interface Task {
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
+  planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
+}
+
+// TaskPlanning is the planner_progress row of GET /tasks/{id}.
+export interface TaskPlanning {
+  state: "active" | "waiting" | "stalled" | "retrying" | "needs_attention" | string;
+  reason: string;
+  failures: number;
+  next_check_at: string | null; // RFC3339; null while waiting for new input or a Resume
 }
 
 export interface TaskCategory {
@@ -1142,6 +1151,11 @@ export interface TrafficResp {
 
 // Full raw request/response of one exchange (lazy-loaded on row select).
 export interface TrafficDetail {
+  // Which exchange these bodies belong to, and when it was captured (Unix
+  // seconds). The benchmark's R2 check uses them to prove a finding references a
+  // capture from the run window.
+  id?: string;
+  ts?: number;
   req: string;
   resp: string;
   // WebSocket/SSE exchanges carry their messages separately (trafficStream);
@@ -3106,4 +3120,85 @@ export interface CapecCapability {
   abstraction?: string;
   description: string;
   guardrails: string[];
+}
+
+// ---- Inbound chat bridge (drive ARTEX from a chat app) ----
+export interface ChatBridgeIdentity {
+  id: string;
+  username: string;
+  name: string;
+}
+
+export interface ChatBridgeStatus {
+  // off: disabled or not configured; connecting: checking the token; online: polling; error: see last_error.
+  state: "off" | "connecting" | "online" | "error";
+  bot?: ChatBridgeIdentity;
+  last_error?: string;
+  last_error_at?: string;
+  last_poll_at?: string;
+  last_update_at?: string;
+}
+
+export interface ChatBridge {
+  kind: string;
+  configured: boolean;
+  enabled: boolean;
+  // Masked: credential fields come back as "__masked__…"; sending them back unchanged keeps the stored value.
+  config: Record<string, unknown>;
+  allowed_chats: string[];
+  allowed_users: string[];
+  share_text: boolean;
+  secret_keys: string[];
+  status: ChatBridgeStatus;
+  updated_at?: string;
+}
+
+// ---- shared browser (Function → Browser; server/sharedbrowser.go) ----
+export interface SharedBrowserTab {
+  id: string;
+  url: string;
+  title: string;
+}
+
+export interface SharedBrowserStatus {
+  enabled: boolean;
+  running: boolean;
+  error?: string;
+  tabs: SharedBrowserTab[];
+  viewed: string;
+  // The operator holds control; the agent's browser tools wait.
+  operator: boolean;
+  // Label of the agent run driving the browser, empty when idle.
+  agent: string;
+  profile_scope?: string;
+  captcha?: { kind: string; url: string; since: string };
+  width: number;
+  height: number;
+}
+
+export type SharedBrowserAction =
+  | "take"
+  | "release"
+  | "select_tab"
+  | "goto"
+  | "back"
+  | "forward"
+  | "reload"
+  | "new_tab"
+  | "close_tab";
+
+export interface SharedBrowserInput {
+  kind: "mouse" | "wheel" | "key" | "text";
+  type?: string;
+  x?: number;
+  y?: number;
+  button?: "left" | "middle" | "right" | "none";
+  clickCount?: number;
+  deltaX?: number;
+  deltaY?: number;
+  modifiers?: number;
+  key?: string;
+  code?: string;
+  text?: string;
+  keyCode?: number;
 }

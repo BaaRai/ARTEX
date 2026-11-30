@@ -6,7 +6,51 @@ on:
   pull_request:
 
 jobs:
+  # Which areas a pull request changes. Each job below runs only for its area;
+  # pushes to main, and any failure of this job, run every job.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      web: ${{ steps.filter.outputs.web }}
+      python: ${{ steps.filter.outputs.python }}
+      shell: ${{ steps.filter.outputs.shell }}
+    steps:
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: |
+            go:
+              - '**'
+              - '!web/**'
+              - '!docs/**'
+              - '!extension/**'
+              - '!screenshots/**'
+              - '!scripts/benchmark/**'
+              - '!scripts/posture_check*'
+              - '!*.md'
+            web:
+              - 'web/**'
+              - '.github/**'
+            python:
+              - '**/*.py'
+              - 'scripts/benchmark/**'
+              - '.github/**'
+            # Added files too: a new top-level directory must appear in the bot summary.
+            shell:
+              - '**/*.sh'
+              - 'scripts/**'
+              - 'CHANGELOG.md'
+              - '.github/**'
+              - added: '**'
+
   go:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -25,8 +69,8 @@ jobs:
     env:
       ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
       - name: gofmt
@@ -35,11 +79,6 @@ jobs:
           if [ -n "$files" ]; then echo "gofmt required:"; echo "$files"; exit 1; fi
       - run: go build ./...
       - run: go vet ./...
-      # Skipped tests, tracked in issue #9:
-      # - TestGraphOverviewExpandsAssociatedCompanyScope,
-      #   TestCaptureApprovalLifecycle: fail on unmodified upstream code with a
-      #   fresh database.
-      # They now skip themselves in code (t.Skip with a pointer to the issue).
       - name: go test
         # -p 1: package test suites share the single postgres service; running
         # them in parallel makes packages delete each other's rows (observed
@@ -85,6 +124,8 @@ jobs:
   # day it lands. Once the pinned floor is raised, drop continue-on-error and
   # this becomes a required check.
   go-stable:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-latest
     continue-on-error: true
     services:
@@ -104,8 +145,8 @@ jobs:
     env:
       ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: stable
       - name: toolchain in use
@@ -117,21 +158,25 @@ jobs:
       - run: go test -p 1 ./...
 
   govulncheck:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       # The official action uses the Go version declared by go.mod and reports
       # only vulnerabilities reachable from this module's packages.
-      - uses: golang/govulncheck-action@v1
+      - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with:
           go-version-file: go.mod
           go-package: ./...
 
   shell:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.shell == 'true') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # shellcheck is preinstalled on the ubuntu runners. -S warning: the scripts
       # currently have only info-level notes (intentional A && B || C chains in
       # update.sh, an unquoted glob in backup.sh's prune), so fail on warnings.
@@ -143,32 +188,48 @@ jobs:
       - run: bash scripts/test-bot-context.sh
 
   web:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      - run: npx biome ci .
       - run: npx tsc --noEmit
       - run: npm run test:polling
       - run: npm run test:replay
       - run: npm run test:upload
       - run: npm run test:traffic-stream
+      - run: npm run test:sse
+      - run: npm run test:auth
+      - run: npm run test:tamper-hooks
       - run: npm run test:i18n
+      - run: npm run test:navigation
+      - run: npm run test:chat-filter
       - run: npm run test:bash
+      - run: npm run test:openai-compatible
+      - run: npm run test:reducers
+      - run: npm run test:activity-merge
+      - run: npm run test:chat-mentions
+      - run: npm run test:format
+      - run: npm run test:http-href
       - run: npm run build:static
 
   python:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: python3 scripts/posture_check_test.py

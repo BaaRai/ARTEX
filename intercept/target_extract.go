@@ -22,13 +22,16 @@ var noTargetTools = toolSet(
 	"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
 	"TodoWrite", "sleep", "TaskOutput", "TaskStop", "TaskList",
 	// exploration graph, assets, findings, goals (agent.ToolSet)
-	"graph_overview", "list_findings", "list_facts", "node_detail", "expand_digest",
+	"report_planning_wait", "list_planning_continuations", "get_intent_context",
+	"graph_overview", "lease_status", "wait_for_lease", "task_brief", "list_findings", "list_facts", "node_detail", "expand_digest",
 	"get_worker_output", "get_worker_trace", "search_all_worker_traces",
-	"add_hint", "add_intent", "steer_work", "kill_work",
+	"add_hint", "add_intent", "upsert_hypothesis", "record_capability", "steer_work", "kill_work",
 	"set_goals", "set_constraints", "list_goals", "prove_goal", "goal_met",
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "record_coverage",
+	// taxonomy lookup: the input is an id or a keyword, never a connection
+	"knowledge_lookup",
 	// cross-task orchestration, findings and retests (server)
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",
@@ -36,6 +39,9 @@ var noTargetTools = toolSet(
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
+	// local static analysis: inputs are paths, job ids and filters, never a connection
+	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
+	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// recorded traffic

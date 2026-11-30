@@ -177,8 +177,14 @@ type TaskCreateOptions struct {
 	// chain instead of the single active head. nil = off (default), preserving
 	// the ordered-failover semantics.
 	LLMRotate *bool
-	// TargetGate opts the task into the approval gate for asset targets; nil = off.
+	// TargetGate controls the approval gate for asset targets. When nil, it
+	// defaults ON for any task with a scope (CompanyIDs or InterceptRules) and
+	// OFF for unscoped tasks; pass an explicit false pointer to opt out.
 	TargetGate *bool
+	// CompanyScopeByAgent marks CompanyIDs supplied by an LLM orchestration tool
+	// (spawn_task) rather than an authenticated operator, leaving task_scope
+	// approved_by_operator=false (coverage-only) to prevent scope drift.
+	CompanyScopeByAgent bool
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -258,17 +264,24 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		rotate = *opts.LLMRotate
 	}
 	t.LLMRotate = rotate
-	t.TargetGate = opts.TargetGate != nil && *opts.TargetGate
+	hasScope := len(opts.CompanyIDs) > 0 || len(opts.InterceptRules) > 0
+	targetGateOptOut := false
+	if opts.TargetGate != nil {
+		t.TargetGate = *opts.TargetGate
+		targetGateOptOut = !*opts.TargetGate
+	} else {
+		t.TargetGate = hasScope
+	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
 		return nil, err
 	}
-	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs); err != nil {
+	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs, !opts.CompanyScopeByAgent); err != nil {
 		return nil, err
 	}
 	if err := insertTaskLLMProfiles(tx, t.ID, opts.LLMProfileIDs); err != nil {
@@ -285,7 +298,7 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	return t, tx.Commit()
 }
 
-func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64) error {
+func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64, approvedByOperator bool) error {
 	if len(companyIDs) == 0 {
 		return nil
 	}
@@ -294,20 +307,24 @@ func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64) error {
 	if err := lockCompanyScopeMutation(tx); err != nil {
 		return err
 	}
+	src := "manual"
+	if !approvedByOperator {
+		src = "agent"
+	}
 	var inserted int
 	err := tx.QueryRow(`
 WITH requested(company_id, position) AS (
     SELECT company_id, position
     FROM unnest($2::bigint[]) WITH ORDINALITY AS requested(company_id, position)
 ), inserted AS (
-    INSERT INTO task_scope(task_id, kind, company_id, source, reason)
-    SELECT $1, 'company', companies.id, 'manual', 'associated with company at task creation'
+    INSERT INTO task_scope(task_id, kind, company_id, source, reason, approved_by_operator)
+    SELECT $1, 'company', companies.id, $3, 'associated with company at task creation', $4
     FROM requested
     JOIN companies ON companies.id=requested.company_id
     ORDER BY requested.position
     RETURNING company_id
 )
-SELECT count(*) FROM inserted`, taskID, companyIDs).Scan(&inserted)
+SELECT count(*) FROM inserted`, taskID, companyIDs, src, approvedByOperator).Scan(&inserted)
 	if err != nil {
 		return err
 	}
@@ -443,7 +460,8 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 		ELSE NULL
 	END,
 	plan_quiet_mode = CASE WHEN $5::boolean THEN $6 ELSE plan_quiet_mode END,
-	target_gate = CASE WHEN $7::boolean THEN $8 ELSE target_gate END
+	target_gate = CASE WHEN $7::boolean THEN $8 ELSE target_gate END,
+	target_gate_opt_out = CASE WHEN $7::boolean THEN (NOT $8) ELSE target_gate_opt_out END
 WHERE id=$1 AND deleted_at IS NULL
 RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate))
 	if err == sql.ErrNoRows {
@@ -710,4 +728,26 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 		return result, err
 	}
 	return result, tx.Commit()
+}
+
+// ExtendTaskTimeout increases timeout_seconds and pushes deadline_at forward by
+// addSeconds (or sets deadline_at to now + addSeconds if the task already started).
+func (d *DB) ExtendTaskTimeout(id int64, addSeconds int) (int, *time.Time, error) {
+	if addSeconds <= 0 {
+		return 0, nil, fmt.Errorf("seconds must be positive")
+	}
+	var timeoutSeconds int
+	var deadline *time.Time
+	err := d.QueryRow(`
+UPDATE tasks
+   SET timeout_seconds = CASE
+           WHEN timeout_seconds > 0 THEN timeout_seconds + $2
+           ELSE $2 END,
+       deadline_at = CASE
+           WHEN deadline_at IS NOT NULL THEN GREATEST(deadline_at, now()) + make_interval(secs => $2)
+           WHEN first_run_at IS NOT NULL THEN now() + make_interval(secs => $2)
+           ELSE NULL END
+ WHERE id = $1 AND deleted_at IS NULL
+ RETURNING timeout_seconds, deadline_at`, id, addSeconds).Scan(&timeoutSeconds, &deadline)
+	return timeoutSeconds, deadline, err
 }

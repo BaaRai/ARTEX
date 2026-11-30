@@ -17,6 +17,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -28,6 +29,7 @@ import (
 	"unicode"
 
 	"github.com/Autumn-27/artex/intercept"
+	"golang.org/x/net/idna"
 )
 
 // Profile is one noise level. The zero Profile is off. Later levers (scanner
@@ -177,10 +179,23 @@ func (g *Governor) off() bool { return g.p.RPS <= 0 }
 // Profile is the profile g was built for.
 func (g *Governor) Profile() Profile { return g.p }
 
-// HostKey is the lowercased host, with the port when it is not the default.
+// HostKey groups equivalent DNS names and IP literals into one pacing bucket.
+// It does not resolve DNS: distinct virtual hosts keep independent budgets.
 func HostKey(u *url.URL) string {
-	h, p := strings.ToLower(u.Hostname()), u.Port()
-	if p == "" || (u.Scheme == "http" && p == "80") || (u.Scheme == "https" && p == "443") {
+	h, p := u.Hostname(), u.Port()
+	if addr, err := netip.ParseAddr(h); err == nil {
+		h = addr.Unmap().String() // preserve a scoped IPv6 address's zone
+	} else {
+		h = strings.TrimSuffix(strings.ToLower(h), ".")
+		if ascii, err := idna.Lookup.ToASCII(h); err == nil {
+			h = strings.TrimSuffix(ascii, ".")
+		}
+	}
+	if port, err := strconv.ParseUint(p, 10, 16); err == nil {
+		p = strconv.FormatUint(port, 10)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if p == "" || (scheme == "http" && p == "80") || (scheme == "https" && p == "443") {
 		return h
 	}
 	return net.JoinHostPort(h, p)

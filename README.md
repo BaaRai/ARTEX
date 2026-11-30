@@ -16,7 +16,7 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 [![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
-[Quick start](#quick-start) · [QUARTEX](docs/quartex.md) · [MITRE ATT&CK](docs/mitre-attack.md) · [MITRE ATT&CK ICS](docs/attack-ics.md) · [MITRE CAPEC](docs/capec.md) · [MITRE EMB3D](docs/emb3d.md) · [MITRE D3FEND](docs/d3fend.md) · [MITRE ATLAS](docs/atlas.md) · [MITRE FiGHT](docs/fight.md) · [MITRE Engage](docs/engage.md) · [Token Intelligence](docs/token-intelligence.md) · [Harness^2 Paper](docs/papers/2610.14224.md) · [RRSI Paper](docs/papers/2609.24972.md) · [ModularRSI Paper](docs/papers/2609.14857.md) · [SEABench Paper](docs/papers/2609.35596.md) · [Agentic Harness Eng. Paper](docs/papers/2604.25850.md) · [Safe Evolution Paper](docs/papers/2610.00093.md) · [SelfOp Paper](docs/papers/2609.22792.md) · [ADAS Paper](docs/papers/2408.08435.md) · [TextGrad Paper](docs/papers/2406.07496.md) · [LATS Paper](docs/papers/2310.04406.md) · [OPRO Paper](docs/papers/2309.03409.md) · [Promptbreeder Paper](docs/papers/2309.16797.md) · [STOP Paper](docs/papers/2310.02304.md) · [DSPy Paper](docs/papers/2310.03714.md) · [ACE Paper](docs/papers/2510.04618.md) · [AnchorGUI Paper](docs/papers/2609.15457.md) · [OPSEC / UEBA](docs/opsec-ueba.md) · [Pentest Web Agent](docs/pentest-web-agent.md) · [Pentest Infra Agent](docs/pentest-infra-agent.md) · [Pentest Mobile Agent](docs/pentest-mobile-agent.md) · [Redteam Mobile Agent](docs/redteam-mobile-agent.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Install](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
+[Quick start](#quick-start) · [Install guide](INSTALL.md) · [QUARTEX](docs/quartex.md) · [MITRE ATT&CK](docs/mitre-attack.md) · [MITRE ATT&CK ICS](docs/attack-ics.md) · [MITRE CAPEC](docs/capec.md) · [MITRE EMB3D](docs/emb3d.md) · [MITRE D3FEND](docs/d3fend.md) · [MITRE ATLAS](docs/atlas.md) · [MITRE FiGHT](docs/fight.md) · [MITRE Engage](docs/engage.md) · [Token Intelligence](docs/token-intelligence.md) · [Harness^2 Paper](docs/papers/2610.14224.md) · [RRSI Paper](docs/papers/2609.24972.md) · [ModularRSI Paper](docs/papers/2609.14857.md) · [SEABench Paper](docs/papers/2609.35596.md) · [Agentic Harness Eng. Paper](docs/papers/2604.25850.md) · [Safe Evolution Paper](docs/papers/2610.00093.md) · [SelfOp Paper](docs/papers/2609.22792.md) · [ADAS Paper](docs/papers/2408.08435.md) · [TextGrad Paper](docs/papers/2406.07496.md) · [LATS Paper](docs/papers/2310.04406.md) · [OPRO Paper](docs/papers/2309.03409.md) · [Promptbreeder Paper](docs/papers/2309.16797.md) · [STOP Paper](docs/papers/2310.02304.md) · [DSPy Paper](docs/papers/2310.03714.md) · [ACE Paper](docs/papers/2510.04618.md) · [AnchorGUI Paper](docs/papers/2609.15457.md) · [OPSEC / UEBA](docs/opsec-ueba.md) · [Pentest Web Agent](docs/pentest-web-agent.md) · [Pentest Infra Agent](docs/pentest-infra-agent.md) · [Pentest Mobile Agent](docs/pentest-mobile-agent.md) · [Redteam Mobile Agent](docs/redteam-mobile-agent.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Install](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
 
 [![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
@@ -71,6 +71,9 @@ justify it, and every autonomous action passes through scope rules, approval gat
 
 ---
 
+> **Installing ARTEX for the first time?** [INSTALL.md](INSTALL.md) has the three-command Docker
+> setup, the first login with the setup token, and fixes for the most common installation errors.
+
 ## Quick start
 
 ```bash
@@ -86,6 +89,11 @@ printed at startup:
 ```bash
 docker compose logs artex | grep "Setup token"
 ```
+
+> **On Docker Desktop for Windows or macOS**, add the Desktop overlay so agent isolation holds:
+> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build`. Without it the
+> `artex` container crash-loops on the isolation self-test. See
+> [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
 
 > Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
 > Registry at `ghcr.io/baarai/artex` from the next tagged release; v0.7.0 predates the publish
@@ -263,6 +271,22 @@ worker remains confined to the intent it claimed.
   - Press **Stop** when done. Everything stays in your local traffic store.
 
   </details>
+- **Opt-in shared browser with live view and take-over** (Function → Browser): disabled by default
+  (each agent run launches its own private headless browser). Opt in with `-shared-browser` or
+  `ARTEX_SHARED_BROWSER=true` to view the browser live and intervene on CAPTCHAs, email/SMS codes, 2FA,
+  or logins. No anti-bot stealth flags (`AutomationControlled` or `HeadlessChrome` user-agent rewriting)
+  are applied: when a human verification challenge appears, acting tools are refused and the agent hands
+  off via `ask_operator`; press **Take over**, complete it in the view, and **Hand back** so the agent
+  continues in the same tab (an idle operator lock or `ask_operator` hold expires automatically after
+  `-shared-browser-lock-timeout` / `ARTEX_SHARED_BROWSER_LOCK_TIMEOUT`, default `15m`). Profiles are
+  isolated per task or chat session under `<data>/browser-profiles/<scope>`, CDP is isolated over
+  `--remote-debugging-pipe` (Unix) behind a per-run token-authenticated server proxy so agent `Bash`
+  cannot drive Chromium directly, and traffic capture trusts only ARTEX's recording CA SPKI pin rather
+  than disabling certificate verification. Residual risk: because Playwright MCP runs under the same
+  executor UID as agent `Bash`, the per-run token in Playwright MCP's `--cdp-endpoint` argv is readable
+  by same-UID agent processes while the run is active; the token is revoked immediately when the run
+  ends, Chromium binds no TCP port on Unix, and the server CDP proxy enforces the operator hold and
+  active lease on every HTTP request and WebSocket message so operator take-over cannot be bypassed.
 - **Verified findings**: findings carry a POE level, a verification status and a note; a finding is
   `verified` only when a bound proof/response and verbatim evidence quotes support it. Gzip/deflate
   bodies are decoded before the quote check. The findings table supports bulk status updates, and
@@ -331,6 +355,9 @@ worker remains confined to the intent it claimed.
   for every call.
 - **MCP servers, skills, memory and a workspace**: extend the agent with remote tools and reusable
   prompt/playbook material.
+- **Optional Ghidra static analysis**: a self-hosted sidecar gives the agent `ghidra_*` tools to
+  decompile functions, extract strings and rank attack surface in native binaries; see
+  [`docs/ghidra.md`](docs/ghidra.md).
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
   through its own proxy.
@@ -454,9 +481,80 @@ Pin a version with `ARTEX_IMAGE_TAG=v0.7.1` in `.env` (or `0.7.1`); unset uses `
 custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
 volumes, which overrides the built-in `/app/skills`.
 
+#### Docker Desktop on Windows and macOS
+
+Docker Desktop runs containers inside a Linux VM and serves the project's `./data`, `./keys` and
+`./skills` host directories into the container as bind mounts the server cannot lock down. The
+agent-isolation self-test (the fail-closed privilege drop) then refuses to start, so the `artex`
+container crash-loops at startup with `self-test failed ... Bash can create files in /app/data`. At
+startup the server runs as root and `chown`/`chmod`s those paths so the uid-10001 agent executor
+cannot write to them; on Docker Desktop it cannot: Windows/WSL forces the bind mount world-writable
+(`0777`) and ignores `chown`/`chmod`, while macOS serves it as a `fakeowner` filesystem that reports
+`root:root 0755` inside the container but does not enforce it, so uid 10001 can still create files.
+(That is also why the `chmod -R go-w` workaround helps on WSL but does nothing on a Mac.)
+
+Layer `docker-compose.desktop.yml` over the base file to swap those three host bind mounts for
+Docker-managed named volumes, which live inside the VM's own filesystem where the server's
+permission hardening takes effect, so isolation stays **enabled** (no `-dev-insecure-no-isolation`):
+
+If you are migrating an **existing bind-mount deployment** whose Postgres database already holds
+encrypted secrets, seed the named `keys` and `data` volumes **before the first `up`** (or set
+`ARTEX_SECRET_KEY`), otherwise ARTEX will refuse to start against a database with sealed secrets and
+an empty `keys` volume:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml create artex
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./keys/. artex:/app/keys
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./data/. artex:/app/data
+```
+
+Then start the stack:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
+# or, from the prebuilt image (use -f docker-compose.ghcr.yml in the migration commands above too):
+docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml up -d
+```
+
+Keep the same `-f` pair for every later `docker compose` command (`logs`, `up -d artex`, `down`,
+`cp`): `-f docker-compose.yml -f docker-compose.desktop.yml` for local builds, or
+`-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` when running the prebuilt GHCR image. The
+named volumes persist across rebuilds, but `data` and `keys` are no longer directly browsable at the
+project path — inspect or back them up with
+`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data` (and
+the same for `/app/keys`, substituting `-f docker-compose.ghcr.yml` for GHCR). `/app/skills` is seeded
+from the image's baked skills the first time the volume is created; with a local checkout you can
+refresh it with
+`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills`,
+while GHCR-only installs without a checkout can either stop the stack (`down`) and remove the
+`skills` volume so the next start re-seeds built-in skills from the new image, or bind-mount a host
+directory of custom skills. **Native-Linux installs on a Linux filesystem do not need this overlay**
+— there host bind mounts enforce POSIX ownership and modes, so the default `docker-compose.yml`
+already passes the self-test and keeps `./data`, `./keys` and `./skills` on the host. (Note: Docker
+Engine inside WSL2 with the repository under `/mnt/c` hits the same `0777` bind-mount limitation as
+Docker Desktop — either use this overlay or move the repository onto WSL2's native Linux ext4
+filesystem.)
+
 For remote MCP you can choose `http` (Streamable HTTP) or `sse` (legacy SSE) in system settings.
 Legacy SSE servers usually establish the event stream with `GET /sse` and receive JSON-RPC over
 `/message?sessionId=...`; configure the URL as `/sse` and send `Authorization: Bearer <token>`.
+
+### Optional: Ghidra static binary analysis
+
+An optional sidecar adds Ghidra's `analyzeHeadless` behind the built-in `ghidra_*` tools and the
+`ghidra` skill: upload a binary from the run directory, poll the analysis, then decompile functions,
+list strings and rank the attack surface. Binaries are analyzed, never executed.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
+```
+
+The opt-in overlay starts the digest-pinned `ghidra-headless-rest` image on an isolated
+`internal: true` Compose network (no host port, no outbound egress, `read_only`, `cap_drop: ALL`,
+`no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) and attaches `artex` to both `default` and
+`ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Without the overlay nothing changes and
+the tools report that the service is not configured. See [`docs/ghidra.md`](docs/ghidra.md) for the
+trust boundary, tool list, resource use and troubleshooting.
 
 ### Option 3: prebuilt binaries (Releases)
 
@@ -484,6 +582,8 @@ gh attestation verify <zip> --repo BaaRai/ARTEX   # built by this repository's r
 ```
 
 ### Option 4: build the single binary from source
+
+Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16) and Go. `./build.sh` checks the Node version up front.
 
 ```bash
 cd web && npm ci && npm run build:static && cd ..
@@ -553,7 +653,13 @@ bearer-token authentication. Enter the gateway's base URL (for example,
 in **Bearer token**. If required, enter static headers as one `Name: Value` per line
 in **Custom gateway headers**. ARTEX adds `/model/{model}/invoke` (or
 `/invoke-with-response-stream`), sends `anthropic_version: bedrock-2023-05-31`,
-and decodes Bedrock's binary event stream. Enter the model ID manually; this
+and decodes Bedrock's binary event stream. InvokeModel may return either an
+Anthropic message or an OpenAI chat completion (`choices[].message.content`,
+with reasoning in `message.reasoning`); ARTEX adapts the chat completion into
+the same message shape, including when it arrives as `chat.completion.chunk`
+frames. If the gateway rejects the Anthropic request body with HTTP 400, ARTEX
+retries once with an OpenAI chat-completion body and keeps that format for later
+requests. Enter the model ID manually; this
 gateway format does not have a model-list operation. The token and custom header
 values are encrypted in the database and are write-only in the UI. Editing the
 gateway URL requires re-entering the token, so saved credentials cannot be sent
@@ -884,9 +990,18 @@ content before sharing.
 timestamped output and rotation:
 
 ```bash
-scripts/backup.sh --with-data          # db dump + data/ archive, keep 14
+scripts/backup.sh --with-data          # db dump + host data/ archive, keep 14
 scripts/backup.sh --keep 7             # db only, keep 7
 ```
+
+> **With `docker-compose.desktop.yml` (named volumes):** `--with-data` archives the host `./data`
+> directory, not the Docker-managed `data` volume. Back up the named volume directly via
+> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data`
+> (use `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` for GHCR), or archive it with
+> `docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .`
+> (where `<project>_data` is the Compose project's `data` volume — inspect volume names with
+> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` and
+> `docker volume ls`; back up the project's `keys` volume the same way).
 
 Restore into a running stack:
 
@@ -896,6 +1011,7 @@ gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres 
 ```
 
 Stored secrets (LLM API keys, proxies and gateway custom headers, MCP env, task credentials, notification channel config,
+the chat bot token,
 Brave/Tavily search keys, web search and global proxies, the execution spec of custom tools, the
 capture-proxy rewrite rules) are
 encrypted in the database with the key in `keys/secret.key` (generated at first start, mode 0600,
@@ -918,6 +1034,17 @@ Daily cron example (03:20, operator crontab):
 > `schema.sql` baseline, then any pending numbered migration from `db/migrations/`, in order, each
 > in its own transaction. Restarting the new binary is the upgrade. Back up `./data`, `keys/` and
 > the database before upgrading.
+
+> **On the [Docker Desktop overlay](#docker-desktop-on-windows-and-macos) (Windows/macOS)**, `data`,
+> `keys` and `skills` are named volumes rather than host directories. `data` and `keys` carry across
+> upgrades the same way, but the `skills` volume is seeded from the image only when it is first
+> created, so a newer image's updated built-in skills do not reach an existing volume. After
+> upgrading, either refresh it from a local checkout with `docker compose -f docker-compose.yml -f
+> docker-compose.desktop.yml cp ./skills/. artex:/app/skills`, or — for GHCR installs without a
+> checkout — stop the stack first (`docker compose -f docker-compose.ghcr.yml -f
+> docker-compose.desktop.yml down`, or `-f docker-compose.yml` for local builds) before removing the
+> volume (`docker volume rm <project>_skills`, checking the project's volume name via `docker compose ... config --volumes` / `docker volume ls`) so the next start re-seeds built-in skills from the new
+> image (alternatively, bind-mount a host directory of custom skills).
 
 **Update banner (opt-in, off by default)**: start ARTEX with `ARTEX_UPDATE_CHECK=1` to ask the
 public GitHub releases API for the latest tag, at most once per 24 hours (cached in memory; a
@@ -1085,6 +1212,7 @@ Please report vulnerabilities privately through GitHub Security Advisories; see
 Operational security properties:
 
 - **Secrets at rest**: LLM keys/proxies/gateway headers, MCP environment, task credentials, notification config,
+  the chat bot token,
   search keys, proxies, custom-tool execution specs, capture-proxy rewrite rules and traffic
   evidence snapshots are encrypted
   with AES-256-GCM using `keys/secret.key` (or `ARTEX_SECRET_KEY`). ARTEX refuses to start when
@@ -1163,3 +1291,23 @@ This project is provided "as is", without any express or implied warranty. The a
 contributors are not liable for any direct or indirect loss, data loss, system damage or legal
 dispute caused by the use of this tool (whether used properly or not). **Downloading, installing or
 using this project means you have read, understood and agreed to all of the above terms.**
+
+## Container Sandbox (`ARTEX_SANDBOX=required` default)
+
+> **Breaking change:** `ARTEX_SANDBOX` defaults to `required`. Agent commands
+> (`Bash`, shell, custom command/script tools) execute inside disposable per-task
+> `artex-worker` containers via `artex-runner` rather than on the panel container.
+> If `artex-runner` is unavailable, ARTEX refuses to start tasks and pauses
+> running tasks with no local fallback. To explicitly opt out for local
+> development, set `ARTEX_SANDBOX=off` (logs a loud startup banner and writes
+> `sandbox=off` into each task's event log).
+
+Launch with the sandbox overlay:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.sandbox.yml --profile build-only build
+docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d
+```
+
+See [`docs/SANDBOX.md`](docs/SANDBOX.md) for the runner API, per-task internal
+network, HTTP/SOCKS5 egress allowlist proxy, and security boundary.

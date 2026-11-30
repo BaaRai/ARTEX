@@ -111,6 +111,13 @@ const delivery: Record<string, StatusMeta> = {
   skipped: { label: t("Skipped"), tone: "neutral" },
 };
 
+// Planner recovery states shown on the task detail page (planner_progress).
+const planning: Record<string, StatusMeta> = {
+  stalled: { label: t("Planning stalled"), tone: "amber" },
+  retrying: { label: t("Planning retrying"), tone: "amber" },
+  needs_attention: { label: t("Planning needs attention"), tone: "red" },
+};
+
 const maps = {
   intent,
   task,
@@ -121,10 +128,20 @@ const maps = {
   audit,
   node,
   delivery,
+  planning,
 } as const;
 
 export type StatusDomain = keyof typeof maps;
 
 export function statusMeta(domain: StatusDomain, key: string): StatusMeta {
   return maps[domain][key] ?? { label: t(key), tone: "neutral" };
+}
+
+// HTTP response status code → text colour (5xx red, 4xx amber, 3xx blue, 2xx green).
+export function httpStatusTone(code: number): string {
+  if (code >= 500) return "text-red-500";
+  if (code >= 400) return "text-amber-500";
+  if (code >= 300) return "text-blue-500";
+  if (code >= 200) return "text-emerald-500";
+  return "text-muted-foreground";
 }

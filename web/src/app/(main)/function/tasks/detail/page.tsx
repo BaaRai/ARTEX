@@ -36,6 +36,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
@@ -249,10 +250,15 @@ function TaskDetailInner() {
   const [task, setTask] = React.useState<Task | null>(null);
   const [paused, setPaused] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
-  const [tab, setTab] = React.useState("sessions");
+  const [tab, setTab] = useQueryState(
+    "tab",
+    "sessions",
+    TABS.map((tab) => tab.value),
+  );
   const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [archiving, setArchiving] = React.useState(false);
+  const [resumingPlanning, setResumingPlanning] = React.useState(false);
 
   React.useEffect(() => {
     api
@@ -327,6 +333,33 @@ function TaskDetailInner() {
     }
   }
 
+  // resume_planning clears the planner recovery state of a running task; the
+  // server turns it into the full resume for a paused one.
+  async function resumePlanning() {
+    setResumingPlanning(true);
+    try {
+      await api.controlTask(id, "resume_planning");
+      setPaused(false);
+      toast.success(t("Exploration resumed"));
+      load();
+    } catch (e) {
+      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setResumingPlanning(false);
+    }
+  }
+
+  async function extendTaskTimeout(seconds: number) {
+    if (!task || ["done", "failed", "timeout"].includes(task.status)) return;
+    try {
+      await api.extendTask(id, seconds);
+      toast.success(t("Task extended by +{minutes}m", { minutes: Math.round(seconds / 60) }));
+      load();
+    } catch (e) {
+      toast.error(t("Extend failed: {error}", { error: (e as Error).message }));
+    }
+  }
+
   async function archiveTask() {
     if (!task || archiving) return;
     setArchiving(true);
@@ -370,6 +403,11 @@ function TaskDetailInner() {
       { id: task.archive_blocked_by_task_id },
     );
   }
+  // Planner recovery states worth an operator's eye; a terminal task no longer plans.
+  const planning =
+    !terminal && task.planning && ["stalled", "retrying", "needs_attention"].includes(task.planning.state)
+      ? task.planning
+      : null;
   const engineMode = paused ? "paused" : (task.engine_mode ?? "idle");
   let controlVariant: "default" | "secondary" | "outline" = "outline";
   let controlIcon = <PauseIcon data-icon="inline-start" />;
@@ -414,6 +452,25 @@ function TaskDetailInner() {
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
           <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
+          {planning && (
+            <>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex">
+                    <StatusBadge domain="planning" value={planning.state} dot />
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-sm break-words">{planning.reason}</TooltipContent>
+              </Tooltip>
+              {/* A paused task has the normal resume in the control button. */}
+              {!paused && (
+                <Button size="sm" variant="outline" onClick={() => void resumePlanning()} disabled={resumingPlanning}>
+                  {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
+                  {t("Resume planning")}
+                </Button>
+              )}
+            </>
+          )}
           {canArchive ? (
             <AlertDialog>
               <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
@@ -440,6 +497,15 @@ function TaskDetailInner() {
               <TooltipContent>{archiveDisabledReason}</TooltipContent>
             </Tooltip>
           )}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void extendTaskTimeout(900)}
+            disabled={terminal}
+            title={t("Extend task timeout by 15 minutes")}
+          >
+            {t("+15m")}
+          </Button>
           <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
             {controlIcon}
             {controlLabel}

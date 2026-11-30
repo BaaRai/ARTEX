@@ -3,13 +3,15 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,12 +20,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -242,7 +246,7 @@ func (s *Server) seedPythonInterpreter() {
 	}
 	if p := detectPython(); p != "" {
 		_ = s.m.pg.SetSetting(settingPythonInterp, p)
-		log.Printf("[custom-tool] auto-detected python interpreter: %s", p)
+		slog.Info("[custom-tool] auto-detected python interpreter", "path", p)
 	}
 }
 
@@ -453,6 +457,9 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 	if res := intercept.GateRenderedCommand(ctx, key, cmd, renderTemplate(spec.Command, params, identity)); res.Code != "" {
 		return actool.Errorf(guard.TargetBlockMessage(res)), nil
 	}
+	if err := intercept.CheckStatefulTool(ctx, key, nil, cmd, ""); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	// Reuse the low-level run Bash also uses (via the Bash CoreTool.Call): it
 	// automatically inherits the safety floor/timeout/proxy env/output overflow. The tool is a peer of Bash sharing that low level, not routed through the Bash tool for the model to call.
 	bashIn, _ := json.Marshal(map[string]any{"command": cmd})
@@ -461,7 +468,36 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 		ctx, cancel = context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 120000))
 		defer cancel()
 	}
-	return actool.NewBash().Call(ctx, bashIn, tc)
+	var res actool.Result
+	var err error
+	if agent.SandboxRequired() {
+		workDir := ""
+		var env []string
+		if tc != nil {
+			workDir = tc.WorkingDir
+			env = tc.Env
+		}
+		sresp, serr := agent.ExecInSandbox(ctx, []string{"bash", "-c", cmd}, workDir, spec.TimeoutMs, env)
+		if serr != nil {
+			res = actool.Errorf(fmt.Sprintf("sandbox command tool failed (ARTEX_SANDBOX=required, no local fallback): %v", serr))
+		} else {
+			out := sresp.Stdout
+			if sresp.Stderr != "" {
+				out += "\n" + sresp.Stderr
+			}
+			if sresp.ExitCode != 0 || sresp.TimedOut {
+				res = actool.Errorf(fmt.Sprintf("%s\n\n[exit code %d]", actool.Capture(tc, out), sresp.ExitCode))
+			} else {
+				res = actool.Text(actool.Capture(tc, out))
+			}
+		}
+	} else {
+		res, err = actool.NewBash().Call(ctx, bashIn, tc)
+	}
+	if err == nil && !res.IsError {
+		intercept.RecordStatefulReadOnly(ctx, key, nil, cmd, "")
+	}
+	return res, err
 }
 
 // ---------- script (Python only): temp file + stdin JSON + env ----------
@@ -484,10 +520,34 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 		}
 		sessionEnv = tc.Env
 	}
-	body, err := execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv)
+	rawParams, _ := json.Marshal(params)
+	if err := intercept.CheckStatefulTool(ctx, key, rawParams, spec.Code, ""); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	var body string
+	var err error
+	if agent.SandboxRequired() {
+		// Stage script code and params JSON as temporary workspace files (via os.OpenRoot
+		// to block symlink escape) so large scripts/params never hit argv E2BIG.
+		sresp, serr := execScriptInSandbox(ctx, key, spec.Code, rawParams, workDir, spec.TimeoutMs, sessionEnv)
+		if serr != nil {
+			err = fmt.Errorf("sandbox script tool failed (ARTEX_SANDBOX=required, no local fallback): %w", serr)
+		} else {
+			body = sresp.Stdout
+			if sresp.Stderr != "" {
+				body += "\n" + sresp.Stderr
+			}
+			if sresp.ExitCode != 0 || sresp.TimedOut {
+				err = fmt.Errorf("%s\n[exit code %d]", strings.TrimSpace(body), sresp.ExitCode)
+			}
+		}
+	} else {
+		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv)
+	}
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
+	intercept.RecordStatefulReadOnly(ctx, key, rawParams, spec.Code, "")
 	return actool.Text(actool.Capture(tc, body)), nil
 }
 
@@ -565,6 +625,9 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if res := intercept.GateRenderedURL(ctx, key, rawURL); res.Code != "" {
 		return actool.Errorf(guard.TargetBlockMessage(res)), nil
 	}
+	if err := intercept.CheckStatefulTool(ctx, key, nil, rawURL, method); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	var bodyReader io.Reader
 	if spec.Body != "" {
 		bodyReader = strings.NewReader(renderTemplate(spec.Body, params, identity))
@@ -597,6 +660,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		return actool.Errorf("request failed: " + err.Error()), nil
 	}
 	defer resp.Body.Close()
+	intercept.RecordStatefulReadOnly(ctx, key, nil, rawURL, method)
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	out := map[string]any{"status": resp.StatusCode, "body": string(respBody)}
 	b, _ := json.Marshal(out)
@@ -692,13 +756,35 @@ func identity(s string) string { return s }
 // shellQuote single-quotes a value for safe shell interpolation.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// renderTemplate replaces {name} placeholders with each param's rendered value.
+// renderTemplate replaces each {name} in the original template. The inserted
+// text is not scanned again, so a value that contains {other} stays literal.
 func renderTemplate(tmpl string, params map[string]any, quote func(string) string) string {
-	out := tmpl
-	for k, v := range params {
-		out = strings.ReplaceAll(out, "{"+k+"}", quote(valToStr(v)))
+	var b strings.Builder
+	b.Grow(len(tmpl))
+	for i := 0; i < len(tmpl); {
+		start := strings.IndexByte(tmpl[i:], '{')
+		if start < 0 {
+			b.WriteString(tmpl[i:])
+			break
+		}
+		start += i
+		b.WriteString(tmpl[i:start])
+		end := strings.IndexByte(tmpl[start+1:], '}')
+		if end < 0 {
+			b.WriteString(tmpl[start:])
+			break
+		}
+		end += start + 1
+		name := tmpl[start+1 : end]
+		if v, ok := params[name]; ok {
+			b.WriteString(quote(valToStr(v)))
+			i = end + 1
+			continue
+		}
+		b.WriteByte('{')
+		i = start + 1
 	}
-	return out
+	return b.String()
 }
 
 // valToStr renders a param value: scalars as-is, arrays/objects as compact JSON.
@@ -727,4 +813,57 @@ func scalarStr(v any) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// execScriptInSandbox stages a custom Python script and its JSON parameters into
+// symlink-confined temporary files inside the task workspace and invokes python3
+// with a short fixed-length argv (preventing E2BIG on large scripts or inputs).
+func execScriptInSandbox(ctx context.Context, key, code string, rawParams []byte, workDir string, timeoutMS int, sessionEnv []string) (sandbox.ExecResponse, error) {
+	info, ok := agent.SandboxRunInfoFromContext(ctx)
+	baseDir := info.TaskDir
+	if !ok || strings.TrimSpace(baseDir) == "" {
+		baseDir = workDir
+	}
+	if strings.TrimSpace(baseDir) == "" {
+		return sandbox.ExecResponse{}, errors.New("sandbox script tool: missing task workspace directory")
+	}
+	if err := os.MkdirAll(baseDir, 0o775); err != nil {
+		return sandbox.ExecResponse{}, fmt.Errorf("sandbox script tool: mkdir workspace: %w", err)
+	}
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return sandbox.ExecResponse{}, fmt.Errorf("sandbox script tool: open workspace root: %w", err)
+	}
+	defer root.Close()
+
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:])
+	tag := hex.EncodeToString(nonce[:])
+	scriptName := ".artex-tool-" + tag + ".py"
+	paramsName := ".artex-tool-" + tag + ".json"
+
+	writeFile := func(name string, data []byte) error {
+		f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		_, werr := f.Write(data)
+		cerr := f.Close()
+		if werr != nil {
+			return werr
+		}
+		return cerr
+	}
+	if err := writeFile(scriptName, []byte(code)); err != nil {
+		return sandbox.ExecResponse{}, fmt.Errorf("sandbox script tool: stage script: %w", err)
+	}
+	defer root.Remove(scriptName)
+	if err := writeFile(paramsName, rawParams); err != nil {
+		return sandbox.ExecResponse{}, fmt.Errorf("sandbox script tool: stage params: %w", err)
+	}
+	defer root.Remove(paramsName)
+
+	wrapper := "import sys; p, s = sys.argv[1], sys.argv[2]; sys.stdin = open(p, 'r', encoding='utf-8'); code = open(s, 'r', encoding='utf-8').read(); exec(compile(code, '<custom-tool>', 'exec'), {'__name__': '__main__'})"
+	argv := []string{"python3", "-c", wrapper, "/workspace/" + paramsName, "/workspace/" + scriptName}
+	return agent.ExecInSandbox(ctx, argv, workDir, timeoutMS, sessionEnv)
 }

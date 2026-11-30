@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"log"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -106,18 +106,18 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			}
 			lastErr = failed
 			if tripped, msg := p.health.RecordCall(ctx, m.ID, true, false, failed); tripped {
-				log.Printf("[llmpool] profile %q(%s) breaker tripped: %s", m.Name, m.Model, msg)
+				slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
 			}
 			if i+1 < len(order) {
 				n := order[i+1]
-				log.Printf("[llmpool] LLM failover: %q(%s) → %q(%s), reason: %s",
-					m.Name, m.Model, n.Name, n.Model, trimErr(failed))
+				slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
+					"to_profile", n.Name, "to_model", n.Model, "reason", trimErr(failed))
 			}
 		}
 		if lastErr == nil {
 			lastErr = ErrExhausted
 		}
-		log.Printf("[llmpool] failover chain exhausted (all %d profiles failed), last error: %s", len(order), trimErr(lastErr))
+		slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", trimErr(lastErr))
 		yield(llm.StreamEvent{}, fmt.Errorf("%w: %v", ErrExhausted, lastErr))
 	}
 }
@@ -145,18 +145,18 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 		}
 		lastErr = err
 		if tripped, msg := p.health.RecordCall(ctx, m.ID, false, false, err); tripped {
-			log.Printf("[llmpool] profile %q(%s) breaker tripped: %s", m.Name, m.Model, msg)
+			slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
 		}
 		if i+1 < len(order) {
 			n := order[i+1]
-			log.Printf("[llmpool] LLM failover: %q(%s) → %q(%s), reason: %s",
-				m.Name, m.Model, n.Name, n.Model, trimErr(err))
+			slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
+				"to_profile", n.Name, "to_model", n.Model, "reason", trimErr(err))
 		}
 	}
 	if lastErr == nil {
 		lastErr = ErrExhausted
 	}
-	log.Printf("[llmpool] failover chain exhausted (all %d profiles failed), last error: %s", len(order), trimErr(lastErr))
+	slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", trimErr(lastErr))
 	return llm.Message{}, "", llm.Usage{}, fmt.Errorf("%w: %v", ErrExhausted, lastErr)
 }
 
@@ -275,6 +275,11 @@ func trimErr(err error) string {
 // estimateTokens roughly sizes a request so members whose context window clearly
 // can't hold it are skipped. Deliberately crude (~3.5 chars/token) and biased to
 // over-estimate slightly; it only needs to tell "fits" from "nowhere near".
+//
+// The response budget counts as part of the request: a provider rejects a call
+// whose prompt plus max_tokens exceeds the window, and shouldFailover never
+// retries a 400, so a member that can hold only the prompt is a member that
+// fails the whole call.
 func estimateTokens(req llm.CompletionRequest) int {
 	n := 0
 	for _, s := range req.System {
@@ -287,6 +292,9 @@ func estimateTokens(req llm.CompletionRequest) int {
 		// InputSchema is a decoded map, so its serialized size isn't available
 		// cheaply — charge a flat ~120 chars per top-level property instead.
 		n += len(t.Name) + len(t.Description) + len(t.InputSchema)*120
+	}
+	if req.MaxTokens > 0 {
+		n += req.MaxTokens * 7 / 2 // max_tokens is in tokens; n accumulates chars
 	}
 	return n * 2 / 7 // ≈ len/3.5
 }

@@ -123,7 +123,7 @@ func readApplied(t *testing.T, d *DB) []appliedMigration {
 // embedded migration is recorded with the SHA-256 of its file.
 func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 	t.Helper()
-	for _, table := range []string{"llm_records", "llm_usage", "llm_context", "traffic_tamper_hooks", "traffic_tamper_hook_versions", "emb3d_profiles", "emb3d_mappings", "d3fend_profiles", "d3fend_mappings", "atlas_profiles", "atlas_mappings", "fight_profiles", "fight_mappings", "engage_profiles", "engage_mappings", "capec_mappings", "token_metrics", "token_quality_events", "rag_documents", "rag_chunks", "rag_query_stats", "prompt_cache_entries", "semantic_cache_entries", "learning_samples", "learning_insights", "harness_proposals", "harness_probe_runs", "harness_bundles", "opsec_signals", "opsec_assessments", "opsec_canaries", "opsec_canary_hits", "ueba_events", "ueba_baselines", "ueba_anomalies", "ueba_incidents", "rrsi_rounds", "rrsi_budget_runs", "modrsi_observations", "modrsi_reports", "seabench_pairs", "seabench_reports", "harnessobs_edits", "harnessobs_observations", "harnessobs_reports", "safeevo_properties", "safeevo_edits", "safeevo_assessments", "safeevo_reports", "selfop_versions", "selfop_instances", "selfop_gradients", "selfop_reports", "adas_designs", "adas_proposals", "adas_evaluations", "adas_reports", "textgrad_variables", "textgrad_feedback", "textgrad_reports", "bugbounty_programs", "bugbounty_scope_assets", "bugbounty_reports", "bugbounty_reward_tiers", "report_models", "report_documents"} {
+	for _, table := range []string{"llm_records", "llm_usage", "llm_context", "traffic_tamper_hooks", "traffic_tamper_hook_versions", "chat_bridges", "chat_bridge_chats", "chat_bridge_approvals", "planner_progress", "emb3d_profiles", "emb3d_mappings", "d3fend_profiles", "d3fend_mappings", "atlas_profiles", "atlas_mappings", "fight_profiles", "fight_mappings", "engage_profiles", "engage_mappings", "capec_mappings", "token_metrics", "token_quality_events", "rag_documents", "rag_chunks", "rag_query_stats", "prompt_cache_entries", "semantic_cache_entries", "learning_samples", "learning_insights", "harness_proposals", "harness_probe_runs", "harness_bundles", "opsec_signals", "opsec_assessments", "opsec_canaries", "opsec_canary_hits", "ueba_events", "ueba_baselines", "ueba_anomalies", "ueba_incidents", "rrsi_rounds", "rrsi_budget_runs", "modrsi_observations", "modrsi_reports", "seabench_pairs", "seabench_reports", "harnessobs_edits", "harnessobs_observations", "harnessobs_reports", "safeevo_properties", "safeevo_edits", "safeevo_assessments", "safeevo_reports", "selfop_versions", "selfop_instances", "selfop_gradients", "selfop_reports", "adas_designs", "adas_proposals", "adas_evaluations", "adas_reports", "textgrad_variables", "textgrad_feedback", "textgrad_reports", "bugbounty_programs", "bugbounty_scope_assets", "bugbounty_reports", "bugbounty_reward_tiers", "report_models", "report_documents"} {
 		var exists bool
 		if err := d.QueryRow(`SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil {
 			t.Fatal(err)
@@ -133,39 +133,41 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 		}
 	}
 	applied := readApplied(t, d)
-	want := []struct {
-		version int
-		name    string
-	}{{1, llmRecordsMigration}, {2, llmUsageMigration}, {3, "0003_task_scope_icp_index.sql"}, {4, "0004_llm_usage_ts_index.sql"},
-		{5, "0005_traffic_rewrite_rules.sql"}, {6, "0006_activity_outbox.sql"}, {7, "0007_finding_report_state.sql"},
-		{8, "0008_traffic_evidence_rewrite_flag.sql"}, {9, "0009_llm_context.sql"}, {10, "0010_dashboard_usage_indexes.sql"},
-		{11, "0011_traffic_tamper_hooks.sql"}, {12, "0012_lesson_withdrawn.sql"},
-		{13, "0013_lesson_evidence_history.sql"}, {14, "0014_bedrock_gateway_profiles.sql"},
-		{15, "0015_quartex.sql"}, {16, "0016_quartex_qrt.sql"}, {17, "0017_quartex_qdt.sql"},
-		{18, "0018_qdt_exposure_register.sql"}, {19, "0019_dynamic_migration.sql"},
-		{20, "0020_mitre_attack.sql"}, {21, "0021_emb3d.sql"}, {22, "0022_d3fend.sql"},
-		{23, "0023_atlas.sql"}, {24, "0024_fight.sql"}, {25, "0025_engage.sql"},
-		{26, "0026_capec.sql"}, {27, "0027_token_intelligence.sql"}, {28, "0028_harness2.sql"},
-		{29, "0029_opsec_ueba.sql"}, {30, "0030_rrsi.sql"}, {31, "0031_modular_rsi.sql"}, {32, "0032_seabench.sql"},
-		{33, "0033_harness_observability.sql"}, {34, "0034_safe_evolution.sql"},
-		{35, "0035_selfop.sql"}, {36, "0036_adas.sql"}, {37, "0037_textgrad.sql"}, {38, "0038_lats.sql"}, {39, "0039_opro.sql"}, {40, "0040_promptbreeder.sql"},
-		{41, "0041_stop.sql"}, {42, "0042_dspy.sql"}, {43, "0043_ace.sql"}, {44, "0044_anchorgui.sql"}, {45, "0045_mitre_tool_rename.sql"},
-		{46, "0046_bugbounty.sql"}, {47, "0047_reports.sql"}}
+	want, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(applied) != len(want) {
-		t.Fatalf("schema_migrations = %+v, want versions 1 to %d", applied, len(want))
+		t.Fatalf("schema_migrations = %+v, want the %d embedded migrations", applied, len(want))
 	}
 	for i, w := range want {
-		content, err := fs.ReadFile(migrationsFS(), w.name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(content)
 		got := applied[i]
-		if got.version != w.version || got.name != w.name || got.checksum != hex.EncodeToString(sum[:]) {
-			t.Errorf("schema_migrations row %d = %+v, want version %d name %s checksum %x", i, got, w.version, w.name, sum)
+		if got.version != w.version || got.name != w.name || got.checksum != w.checksum {
+			t.Errorf("schema_migrations row %d = %+v, want version %d name %s checksum %s", i, got, w.version, w.name, w.checksum)
 		}
 	}
 	return applied
+}
+
+// The embedded migrations are numbered 1..N with no gap. Open applies them in
+// version order, so a missing number is a migration left out of the tree.
+func TestEmbeddedMigrationsContiguous(t *testing.T) {
+	ms, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) == 0 {
+		t.Fatal("no embedded migrations")
+	}
+	versions := make([]int, len(ms))
+	for i, m := range ms {
+		versions[i] = m.version
+	}
+	for i, m := range ms {
+		if m.version != i+1 {
+			t.Fatalf("embedded migration versions %v are not contiguous: %s is at position %d, want version %d", versions, m.name, i+1, i+1)
+		}
+	}
 }
 
 // assertReopenIsNoop opens dsn again and checks that no migration row was added

@@ -84,11 +84,43 @@ func IsolationSelfTest(p ExecPrivilege, t IsolationTargets) error {
 	return nil
 }
 
+// LockDownKeyDir ensures keyDir exists with mode 0700 and tightens an existing
+// directory (such as a host bind mount whose default 0755 masks the image's
+// 0700) plus any existing jwt.key / secret.key files inside it to 0600.
+func LockDownKeyDir(keyDir string) error {
+	if strings.TrimSpace(keyDir) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		return fmt.Errorf("create key dir %s: %w", keyDir, err)
+	}
+	if err := os.Chmod(keyDir, 0o700); err != nil {
+		return fmt.Errorf("chmod 0700 key dir %s: %w", keyDir, err)
+	}
+	for _, name := range []string{jwtKeyFilename, "secret.key"} {
+		p := filepath.Join(keyDir, name)
+		fi, err := os.Lstat(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("stat key file %s: %w", p, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("key file %s must not be a symlink", p)
+		}
+		if err := os.Chmod(p, 0o600); err != nil {
+			return fmt.Errorf("chmod 0600 key file %s: %w", p, err)
+		}
+	}
+	return nil
+}
+
 // isolationSpec builds the probe's checks from the server's paths.
 func isolationSpec(p ExecPrivilege, t IsolationTargets) isolationProbeSpec {
 	spec := isolationProbeSpec{UID: p.UID, GID: p.GID, ServerPID: os.Getpid()}
 	if t.KeyDir != "" {
-		spec.Unreadable = append(spec.Unreadable, filepath.Join(t.KeyDir, "jwt.key"), filepath.Join(t.KeyDir, "secret.key"))
+		spec.Unreadable = append(spec.Unreadable, t.KeyDir, filepath.Join(t.KeyDir, "jwt.key"), filepath.Join(t.KeyDir, "secret.key"))
 	}
 	if t.ConfigPath != "" {
 		spec.Unreadable = append(spec.Unreadable, t.ConfigPath)

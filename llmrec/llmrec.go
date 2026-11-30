@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"iter"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -365,7 +365,7 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		Status:        status,
 	})
 	if err != nil {
-		log.Printf("[llmusage] insert: %v", err)
+		slog.Error("[llmusage] insert failed", "err", err)
 	}
 	localIn, localOut := localTokenEstimate(req)
 	promptVersion := tokenintel.PromptVersion(r.model, len(req.Tools), systemBytes(req))
@@ -378,7 +378,7 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		PromptVersion: promptVersion, CacheHit: usage.CacheReadTokens > 0, Status: status,
 	})
 	if err != nil {
-		log.Printf("[tokenmetrics] insert: %v", err)
+		slog.Error("[tokenmetrics] insert failed", "err", err)
 	}
 	if usage.CacheReadTokens > 0 || usage.CacheWriteTokens > 0 {
 		key := intelcache.PromptKey(r.model, r.prof, taskID, promptVersion)
@@ -388,7 +388,7 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 			SavedTokens: tokenintel.EstimateSavedTokens(localIn, usage.CacheReadTokens),
 		}, usage.CacheReadTokens > 0)
 		if err != nil {
-			log.Printf("[promptcache] record: %v", err)
+			slog.Error("[promptcache] record failed", "err", err)
 		}
 	}
 }
@@ -475,7 +475,7 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 	}
 
 	if err := r.pg.InsertLLMRecord(rec); err != nil {
-		log.Printf("[llmrec] insert: %v", err)
+		slog.Error("[llmrec] insert failed", "err", err)
 	}
 }
 

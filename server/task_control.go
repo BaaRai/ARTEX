@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -136,16 +136,54 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		out.Paused, out.Status = true, "paused"
 		go s.reconcileConcurrency()
 	case "resume":
+		// Admission lifts the pause through Engine.Resume, or keeps it as the
+		// queue barrier until the task is dequeued. Then the operator's resume
+		// also clears the planner recovery state.
 		queued, err := s.admitPausedTask(t)
 		if err != nil {
 			return out, err
 		}
+		if s.engine.beginTaskOperation(t.ID) {
+			s.engine.ResumePlanning(t)
+			s.engine.decInflight(t.ID)
+		}
 		out.Queued = queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[queued]
+	case "resume_planning":
+		// A paused task takes the full resume, which clears the planner
+		// recovery state as well. Otherwise only planning is resumed.
+		if t.lifecycleSnapshot().Paused {
+			return s.applyTaskControlWithCause(t, "resume", pauseCause)
+		}
+		s.concMu.Lock()
+		defer s.concMu.Unlock()
+		current, exists := s.m.Task(t.ID)
+		if !exists || current != t || s.engine.IsDeleting(t.ID) {
+			return out, fmt.Errorf("task is being deleted, control unavailable")
+		}
+		if !s.engine.beginTaskOperation(t.ID) {
+			return out, fmt.Errorf("task is being deleted, control unavailable")
+		}
+		defer s.engine.decInflight(t.ID)
+		lifecycle := t.lifecycleSnapshot()
+		if isTerminalStatus(lifecycle.Status) {
+			return out, fmt.Errorf("a terminal task cannot resume planning")
+		}
+		if lifecycle.Paused {
+			return out, fmt.Errorf("task was paused meanwhile, resume it instead")
+		}
+		// A queued task keeps its Engine pause: it is the admission barrier,
+		// lifted when the task is dequeued.
+		if !lifecycle.Queued {
+			s.engine.Resume(t)
+		}
+		s.engine.ResumePlanning(t)
+		out.Queued = lifecycle.Queued
+		out.Status = map[bool]string{true: "queued", false: "running"}[lifecycle.Queued]
 	default:
-		return out, fmt.Errorf("action must be pause|resume")
+		return out, fmt.Errorf("action must be pause|resume|resume_planning")
 	}
-	log.Printf("[task] #%s %s", t.ID, map[string]string{"pause": "paused", "resume": "resumed"}[action])
+	slog.Info("[task] task state changed", "task_id", t.ID, "action", map[string]string{"pause": "paused", "resume": "resumed", "resume_planning": "planning resumed"}[action])
 	return out, nil
 }
 
@@ -179,12 +217,18 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 		return out, fmt.Errorf("node is not an intent")
 	}
 	switch action {
-	case "pause":
+	case "pause", "pause_handoff":
 		if node.State != "running" {
 			return out, fmt.Errorf("only running intents can be paused")
 		}
-		if err := s.engine.ControlWork(ctx, iid, "pause"); err != nil {
-			return out, err
+		var ctrlErr error
+		if action == "pause_handoff" {
+			ctrlErr = s.engine.ControlWorkWithCause(ctx, iid, "pause", agent.AbortOperatorHandoff)
+		} else {
+			ctrlErr = s.engine.ControlWork(ctx, iid, "pause")
+		}
+		if ctrlErr != nil {
+			return out, ctrlErr
 		}
 		out.State = "paused"
 	case "resume":
