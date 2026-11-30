@@ -1219,7 +1219,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if fp, err := t.Store.OpenGoalFingerprint(); err == nil {
 			e.goalFP.Store(t.ID, fp)
 		}
-		if e.budgetBlocksClaim(t.ID) {
+		if e.budgetBlocksPlan(t.ID) {
 			t.Notify() // this round crossed the budget: settle on the next round, not at the next heartbeat
 		}
 		e.touch(t.ID)

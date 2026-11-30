@@ -2,12 +2,15 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -130,4 +133,148 @@ func TestResetSettledRunReseedsBudgetFromUsage(t *testing.T) {
 		t.Fatalf("reseed still past the wrap-up margin: remaining=%d margin=%d dispatch=%v",
 			got.Remaining.Tokens, got.Margin.Tokens, got.Dispatch)
 	}
+}
+
+// Repro for #705: a task whose lifetime spend has already exceeded its budget
+// plus wrap-up reserve must cancel any in-flight exec and skip the final
+// planner round during settleTask (0 additional LLM calls).
+func TestHardExhaustedBudgetSkipsFinalPlannerRound(t *testing.T) {
+	for _, k := range []string{"ARTEX_TASK_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "250000")
+	e := NewEngine(nil)
+	plannerCalls := 0
+	e.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
+		plannerCalls++
+		return nil, nil
+	})
+	task := &Task{ID: "705"}
+	execCtx := e.execContextFor(context.Background(), task.ID)
+	l := e.budgetFor(task.ID)
+	// Exact scale from #705: 347,003 tokens spent against a 250,000 token cap.
+	l.RestoreSpend(agent.Spend{Tokens: 347_003, Turns: 12})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if !e.budgetStop(ctx, task) {
+		t.Fatal("budgetStop did not stop a hard-exhausted task")
+	}
+	if plannerCalls != 0 {
+		t.Fatalf("hard-exhausted budgetStop attempted final planner round (resolver called %d times)", plannerCalls)
+	}
+	if !errors.Is(context.Cause(execCtx), agent.AbortSettleDrainTimeout) {
+		t.Fatalf("hard-exhausted settle did not cancel in-flight exec context: cause=%v", context.Cause(execCtx))
+	}
+}
+
+// budgetStop must account for the planner round's own estimated cost, not just
+// the next worker's estimate, so it stops before starting a planner round whose
+// cost would leave too little budget to dispatch any worker.
+func TestBudgetStopReservesPlannerRoundCost(t *testing.T) {
+	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "250000")
+	t.Setenv("ARTEX_TASK_BUDGET_TURNS", "150")
+	t.Setenv("ARTEX_INTENT_BUDGET_TOKENS", "30000")
+	t.Setenv("ARTEX_INTENT_BUDGET_TURNS", "10")
+
+	e := NewEngine(nil)
+	task := &Task{ID: "706"}
+	// Run one metered planner round via budgetRoundCtx + llmrec.Wrap (40k tokens).
+	rctx := e.budgetRoundCtx(context.Background(), task, false)
+	rec := llmrec.Wrap(stopReasonProvider{stop: "end_turn"}, nil, "model", "profile", "", "", func() bool { return false })
+	for _, err := range rec.Stream(rctx, llm.CompletionRequest{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate a 40k-token planner round and finish its meter.
+	l := e.budgetFor(task.ID)
+	pm := l.StartPlannerRound(false)
+	pm.Record(llm.Usage{InputTokens: 39_959}) // +41 from stream = 40,000 total
+	pm.Finish()
+
+	// Add 155k worker/other spend -> 195k spent, 55k remaining:
+	// Worker estimate (30k) still fits (budgetBlocksClaim == false),
+	// but planner (40k) + worker (30k) = 70k > 55k (budgetBlocksPlan == true).
+	l.Record(llm.Usage{InputTokens: 155_000})
+	if e.budgetBlocksClaim(task.ID) {
+		t.Fatal("worker claim should still fit at 55k remaining vs 30k intent cap")
+	}
+	if !e.budgetBlocksPlan(task.ID) {
+		t.Fatal("budgetBlocksPlan must stop new planner round when planner+worker estimate exceeds remaining")
+	}
+	// budgetStop must reach the same decision from Plan alone, without a pre-marked
+	// wrap-up. The bounded context only shortens the settle sequence's final-round
+	// wait; it does not affect the gate under test.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if !e.budgetStop(ctx, task) {
+		t.Fatal("budgetStop did not stop a planner round that cannot afford planner+worker")
+	}
+}
+
+// Repro for #705: agent-triggered revival (set_goals / add_intent via
+// reviveTaskFromAgent) must not revive timed-out, settling, or budget-exhausted
+// tasks, and admitTask must refuse reviving any terminal task whose configured
+// run budget is already exhausted.
+func TestReviveGuardsPreventTimeoutSettlingAndBudgetLoops(t *testing.T) {
+	newTestServer := func(task *Task) *Server {
+		e := NewEngine(nil)
+		m := &Manager{tasks: map[string]*Task{task.ID: task}}
+		return &Server{m: m, engine: e, ctx: context.Background()}
+	}
+
+	t.Run("agent revival refuses timed-out task even without token budget", func(t *testing.T) {
+		for _, k := range []string{"ARTEX_TASK_BUDGET_TOKENS", "ARTEX_TASK_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS"} {
+			t.Setenv(k, "")
+		}
+		task := &Task{ID: "101", Status: "timeout"}
+		s := newTestServer(task)
+		if _, err := s.admitTaskWhen(task, "resume", false, true); err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("agent revival of timed-out task = %v, want timed-out refusal", err)
+		}
+		s.reviveTaskFromAgent(task)
+		if got := task.lifecycleSnapshot().Status; got != "timeout" {
+			t.Fatalf("status after reviveTaskFromAgent = %q, want timeout", got)
+		}
+	})
+
+	t.Run("admission refuses while in-flight settlement is active", func(t *testing.T) {
+		for _, k := range []string{"ARTEX_TASK_BUDGET_TOKENS", "ARTEX_TASK_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS"} {
+			t.Setenv(k, "")
+		}
+		task := &Task{ID: "102", Status: "running"}
+		s := newTestServer(task)
+		s.engine.settling.Store(task.ID, true)
+		if _, err := s.admitTask(task, "resume"); err == nil || !strings.Contains(err.Error(), "settling") {
+			t.Fatalf("admitTask during in-flight settle = %v, want settling refusal", err)
+		}
+		if _, err := s.admitTaskWhen(task, "resume", false, true); err == nil || !strings.Contains(err.Error(), "settling") {
+			t.Fatalf("agent revival during in-flight settle = %v, want settling refusal", err)
+		}
+		if !s.engine.isSettling(task.ID) {
+			t.Fatal("refused revival cleared settling barrier")
+		}
+	})
+
+	t.Run("terminal task with exhausted budget cannot be revived", func(t *testing.T) {
+		t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "250000")
+		t.Setenv("ARTEX_TASK_BUDGET_TURNS", "")
+		t.Setenv("ARTEX_INTENT_BUDGET_TOKENS", "30000")
+		t.Setenv("ARTEX_INTENT_BUDGET_TURNS", "")
+		for _, status := range []string{"timeout", "done"} {
+			task := &Task{ID: "103", Status: status}
+			s := newTestServer(task)
+			l := s.engine.budgetFor(task.ID)
+			l.RestoreSpend(agent.Spend{Tokens: 250_000, Turns: 20})
+			if _, err := s.admitTask(task, "resume"); err == nil || !strings.Contains(err.Error(), "budget is exhausted") {
+				t.Fatalf("admitTask on budget-exhausted %s task = %v, want budget exhaustion refusal", status, err)
+			}
+			if _, err := s.admitTaskWhen(task, "resume", false, true); err == nil {
+				t.Fatalf("agent revival on budget-exhausted %s task succeeded, want refusal", status)
+			}
+			if got := s.engine.budgetFor(task.ID); got != l {
+				t.Fatal("refused revival dropped or replaced the budget ledger")
+			}
+		}
+	})
 }
