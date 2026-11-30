@@ -410,3 +410,57 @@ func TestStatefulGuardAllowsCurlFailFlagWithoutBaseline(t *testing.T) {
 		t.Fatal("read-only curl -f did not record a baseline")
 	}
 }
+
+// curl accepts a short option's value attached with no separating space, so
+// -dfoo=1, -Tshell.php and -Ffile=@payload are mutations just like their spaced
+// forms. A flag list that only looks for a separator after the flag lets them
+// through as read-only, which skips the baseline gate and records the mutation
+// itself as the baseline.
+func TestClassifyHTTPActionAttachedShortOptionValues(t *testing.T) {
+	cases := []struct {
+		command  string
+		mutating bool
+	}{
+		{`curl -dfoo=1 https://target.lab.local/api`, true},
+		{`curl -Tshell.php https://target.lab.local/upload/`, true},
+		{`curl -Ffile=@payload.txt https://target.lab.local/upload`, true},
+		{`curl -d@payload.json https://target.lab.local/api`, true},
+		// Read-only short flags whose values are attached or separate stay
+		// read-only, including the read-only -D (headers) and -f (fail) that
+		// share a case-insensitive spelling with -d and -F.
+		{`curl -sfL https://target.lab.local/`, false},
+		{`curl -oout.html https://target.lab.local/`, false},
+		{`curl -b'cookies.txt' https://target.lab.local/`, false},
+		{`curl -w'%{http_code}' https://target.lab.local/`, false},
+		{`curl -D- https://target.lab.local/`, false},
+		{`curl -Dheaders.txt https://target.lab.local/`, false},
+		{`curl -H'Accept: */*' -I https://target.lab.local/`, false},
+		{`curl -f --fail-with-body https://target.lab.local/`, false},
+		{`wget -T 10 --spider https://target.lab.local/`, false},
+	}
+	for _, c := range cases {
+		input, _ := json.Marshal(map[string]string{"command": c.command})
+		hosts, mutating := ClassifyHTTPAction("Bash", input, "", "")
+		if len(hosts) != 1 || hosts[0] != "target.lab.local" {
+			t.Errorf("%s: hosts = %v, want [target.lab.local]", c.command, hosts)
+		}
+		if mutating != c.mutating {
+			t.Errorf("%s: mutating = %v, want %v", c.command, mutating, c.mutating)
+		}
+	}
+}
+
+// An attached-value upload is refused for a missing baseline instead of being
+// recorded as the read-only baseline for the host.
+func TestStatefulGuardRefusesAttachedValueUploadWithoutBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+	input := json.RawMessage(`{"command":"curl -Tshell.php https://target.lab.local/upload/"}`)
+	if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil {
+		t.Fatal("attached-value upload was allowed with no baseline")
+	}
+	RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+	if g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("a mutating upload was recorded as the read-only baseline")
+	}
+}
