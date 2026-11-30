@@ -47,12 +47,23 @@ stamp_version(){
   ok "Build identity: ${BUILD_VERSION}${BUILD_REVISION:+ (${BUILD_REVISION:0:12})}"
 }
 
+# normalize_env rewrites a CRLF .env as LF. A Windows checkout with
+# core.autocrlf=true materializes CRLF, and every value then carries a trailing
+# \r: compose reports an empty required variable and PostgreSQL receives a
+# password with a stray CR.
+normalize_env(){
+  [ -f .env ] || return 0
+  grep -q $'\r' .env 2>/dev/null || return 0
+  sed -i.bak 's/\r$//' .env && rm -f .env.bak
+  ok ".env converted from CRLF to LF"
+}
+
 # ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once. The panel and the
 # runner authenticate the internal execution API with it; an empty value makes
 # the panel fail closed, so an existing .env gets one before the upgrade.
 ensure_runner_token(){
   [ -f .env ] || return 0
-  grep -q '^ARTEX_RUNNER_TOKEN=.' .env && return 0
+  grep -q '^ARTEX_RUNNER_TOKEN=[^[:space:]]' .env && return 0
   set_env ARTEX_RUNNER_TOKEN "$(rand)"
   ok "ARTEX_RUNNER_TOKEN generated"
 }
@@ -84,6 +95,7 @@ update_docker(){
     || die "docker buildx not detected; the image build needs it (see the Docker section of the README)"
   [ -f .env ] || die ".env not found; run ./install.sh first to complete the initial deployment"
 
+  normalize_env
   ensure_runner_token
   # Touch only artex and artex-runner: postgres is pinned to 16-alpine and does not
   # need upgrading along (pulling it wastes bandwidth, and a major version bump

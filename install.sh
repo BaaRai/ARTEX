@@ -43,12 +43,23 @@ stamp_version(){
   fi
   ok "Build identity: ${BUILD_VERSION}${BUILD_REVISION:+ (${BUILD_REVISION:0:12})}"
 }
+# normalize_env rewrites a CRLF .env as LF. A Windows checkout with
+# core.autocrlf=true materializes CRLF, and every value then carries a trailing
+# \r: compose reports an empty required variable and PostgreSQL receives a
+# password with a stray CR. One conversion keeps the rest of the script simple.
+normalize_env(){
+  [ -f .env ] || return 0
+  grep -q $'\r' .env 2>/dev/null || return 0
+  sed -i.bak 's/\r$//' .env && rm -f .env.bak
+  ok ".env converted from CRLF to LF"
+}
+
 # ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once. The panel and the
 # runner authenticate the internal execution API with it; an empty value makes
 # the panel fail closed, so the token is generated with the rest of the setup.
 ensure_runner_token(){
   [ -f .env ] || return 0
-  grep -q '^ARTEX_RUNNER_TOKEN=.' .env && return 0
+  grep -q '^ARTEX_RUNNER_TOKEN=[^[:space:]]' .env && return 0
   set_env ARTEX_RUNNER_TOKEN "$(rand)"
   ok "ARTEX_RUNNER_TOKEN generated"
 }
@@ -153,6 +164,7 @@ ensure_buildx(){
 install_docker(){
   ensure_docker
   ensure_buildx
+  normalize_env
   if [ ! -f .env ]; then
     cp .env.example .env 2>/dev/null || true
     local pw key
@@ -161,6 +173,7 @@ install_docker(){
     sed -i.bak "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(sed_repl "$pw")|" .env
     sed -i.bak "s|^ANTHROPIC_API_KEY=.*|ANTHROPIC_API_KEY=$(sed_repl "$key")|" .env
     rm -f .env.bak
+    normalize_env
     ok ".env generated (POSTGRES_PASSWORD set)"
   else
     info "reusing existing .env"
