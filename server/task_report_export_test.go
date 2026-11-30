@@ -283,6 +283,7 @@ type manifestDoc struct {
 	FindingsWithoutNode           int            `json:"findings_without_node"`
 	FindingNodesWithoutFindingRow int            `json:"finding_nodes_without_finding_row"`
 	ShortSecretsNotScrubbed       int            `json:"short_secrets_not_scrubbed"`
+	UnparseableProxyURLs          int            `json:"unparseable_proxy_urls"`
 	OmittedPayloads               map[string]int `json:"omitted_payloads"`
 	Notes                         []string       `json:"notes"`
 }

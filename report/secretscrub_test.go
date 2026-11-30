@@ -3,6 +3,7 @@ package report
 import (
 	"encoding/base64"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -427,4 +428,96 @@ func ExampleScrubber_Scrub() {
 	out, _ := s.Scrub("key=sk-example-12345")
 	fmt.Println(out)
 	// Output: key=[REDACTED:llm_api_key]
+}
+
+func TestScrubUserinfoFormOfSecret(t *testing.T) {
+	const secret = "S3cret+key@2024!"
+	userinfo := strings.TrimPrefix(url.UserPassword("x", secret).String(), "x:")
+	if userinfo != "S3cret+key%402024!" {
+		t.Fatalf("fixture: userinfo form is %q", userinfo)
+	}
+	s := mustBuild(t, SecretSources{LLMAPIKeys: []string{secret}})
+	got := mustScrub(t, s, "GET http://u:"+userinfo+"@192.0.2.10/ and "+secret)
+	want := "GET http://u:[REDACTED:llm_api_key]@192.0.2.10/ and [REDACTED:llm_api_key]"
+	if got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}
+
+func TestScrubPercentEscapesAnyCase(t *testing.T) {
+	const secret = "S3cret+key@2024!/x?y:z"
+	s := mustBuild(t, SecretSources{LLMAPIKeys: []string{secret}})
+	forms := []string{
+		url.QueryEscape(secret), url.PathEscape(secret),
+		strings.TrimPrefix(url.UserPassword("x", secret).String(), "x:"),
+	}
+	for _, f := range forms {
+		for _, variant := range []string{f, lowerPercent(f)} {
+			if got := mustScrub(t, s, "a "+variant+" b"); got != "a [REDACTED:llm_api_key] b" {
+				t.Errorf("form %q: got %q", variant, got)
+			}
+		}
+	}
+	// the lowercase variants really differ from the escaped forms (precondition)
+	if lowerPercent(url.QueryEscape(secret)) == url.QueryEscape(secret) {
+		t.Fatal("fixture has no uppercase percent escape")
+	}
+	// plain "%2b" typed by hand
+	if got := mustScrub(t, s, "S3cret%2bkey%402024%21%2fx%3fy%3az"); got != "[REDACTED:llm_api_key]" {
+		t.Errorf("lowercase escapes: got %q", got)
+	}
+}
+
+func TestScrubRawFormStaysCaseSensitive(t *testing.T) {
+	s := mustBuild(t, SecretSources{LLMAPIKeys: []string{"SecretKEYvalue1"}})
+	if got := mustScrub(t, s, "secretkeyvalue1"); got != "secretkeyvalue1" {
+		t.Errorf("raw form matched case-insensitively: %q", got)
+	}
+}
+
+// lowerPercent lowercases the hex digits of every %XX escape in s.
+func lowerPercent(s string) string {
+	b := []byte(s)
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] == '%' {
+			b[i+1], b[i+2] = byte(strings.ToLower(string(b[i+1]))[0]), byte(strings.ToLower(string(b[i+2]))[0])
+		}
+	}
+	return string(b)
+}
+
+func TestScrubEnvProxyBasicAuthBase64(t *testing.T) {
+	const user, pw = "proxyuser", "Pr0xy-Secret-9"
+	s := mustBuild(t, SecretSources{EnvProxy: "http://" + user + ":" + pw + "@proxy.example.com:3128"})
+	raw := []byte(user + ":" + pw)
+	for _, enc := range []string{base64.StdEncoding.EncodeToString(raw), base64.RawStdEncoding.EncodeToString(raw)} {
+		got := mustScrub(t, s, "Proxy-Authorization: Basic "+enc+"\r\n")
+		if got != "Proxy-Authorization: Basic [REDACTED:llm_proxy_credential]\r\n" {
+			t.Errorf("got %q", got)
+		}
+	}
+}
+
+func TestScrubProfileProxies(t *testing.T) {
+	const user, pw = "profuser", "Pr0file-Proxy-7"
+	src := SecretSources{LLMProxies: []string{
+		"http://" + user + ":" + pw + "@proxy.example.com:8080",
+		"http://noauth.example.com:8080",
+		"http://a b:pw@host/%zz", // unparseable: skipped and counted
+		"http://onlyuser@proxy.example.com:8080",
+	}}
+	s, err := NewScrubberBuilder(src).Build()
+	if err != nil {
+		t.Fatalf("an unparseable profile proxy must not fail the build: %v", err)
+	}
+	raw := []byte(user + ":" + pw)
+	text := "pw " + pw + " basic " + base64.StdEncoding.EncodeToString(raw) + " raw " + base64.RawStdEncoding.EncodeToString(raw)
+	got := mustScrub(t, s, text)
+	want := "pw [REDACTED:llm_proxy_credential] basic [REDACTED:llm_proxy_credential] raw [REDACTED:llm_proxy_credential]"
+	if got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+	if n := s.Stats().UnparseableProxyURLs; n != 1 {
+		t.Errorf("UnparseableProxyURLs=%d want 1", n)
+	}
 }

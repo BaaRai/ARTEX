@@ -1381,3 +1381,36 @@ func TestReportSnapshotSetsItsOwnTimeouts(t *testing.T) {
 		t.Fatalf("the idle timeout leaked out of the snapshot: %v", got)
 	}
 }
+
+func TestReportSnapshotSecretSourcesReadsProfileProxies(t *testing.T) {
+	d, _ := newReportDB(t, "rptproxy")
+	f := buildSecretsFixture(t, d)
+	rexec(t, d, `UPDATE llm_profiles SET proxy='http://pu:proxy-pass-EEEE@192.0.2.9:3128' WHERE name='p1'`)
+	rexec(t, d, `UPDATE llm_profiles SET proxy='http://192.0.2.10:3128' WHERE name='p2'`)
+	rexec(t, d, `UPDATE llm_profiles SET proxy='' WHERE name='p3'`)
+	s := beginReport(t, d, f.a)
+
+	src, err := s.SecretSources("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(src.LLMProxies)
+	if fmt.Sprint(src.LLMProxies) != "[http://192.0.2.10:3128 http://pu:proxy-pass-EEEE@192.0.2.9:3128]" {
+		t.Fatalf("llm proxies: %v", src.LLMProxies)
+	}
+}
+
+func TestReportSnapshotGraphRejectsEdgeToAnotherExploration(t *testing.T) {
+	d, _ := newReportDB(t, "rptedge")
+	taskA, expA := newReportTask(t, d, "edge-a")
+	_, expB := newReportTask(t, d, "edge-b")
+	nodeA := addNode(t, d.Exploration(expA), "goal", "open", "goal a")
+	nodeB := addNode(t, d.Exploration(expB), "goal", "open", "goal b")
+	rexec(t, d, `INSERT INTO exploration_edges(exploration_id, src_id, dst_id, rel) VALUES ($1,$2,$3,'spawns')`, expA, nodeA, nodeB)
+	s := beginReport(t, d, taskA)
+
+	_, err := s.Graph()
+	if !errors.Is(err, db.ErrReportEdgeOutsideExploration) {
+		t.Fatalf("Graph: got %v, want ErrReportEdgeOutsideExploration", err)
+	}
+}

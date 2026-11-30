@@ -103,6 +103,14 @@ func reportErrorClass(err error) string {
 	return "class=" + class
 }
 
+// reportRemoveAll removes the staging directory; a test seam.
+var reportRemoveAll = os.RemoveAll
+
+// reportErrorReason names a known internal failure by a fixed code.
+func reportErrorReason(err error) string {
+	return "unknown"
+}
+
 func reportHook(point string) error {
 	if h := reportExportHook; h != nil {
 		return h(point)
@@ -161,7 +169,7 @@ func (s *Server) runReportExport(w http.ResponseWriter, r *http.Request, a *repo
 		fail(step("staging", err))
 		return
 	}
-	defer os.RemoveAll(dir)
+	defer reportRemoveAll(dir)
 
 	ctx, cancel := context.WithTimeout(r.Context(), reportExportDeadline)
 	defer cancel()

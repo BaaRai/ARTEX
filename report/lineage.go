@@ -1,6 +1,7 @@
 package report
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 
@@ -105,6 +106,9 @@ type Lineage struct {
 // acts are one exploration's snapshot; an edge whose endpoint is not in nodes
 // is an error. A finding whose node is missing from nodes gets
 // DependencyNodeMissing rather than an error.
+// ErrEdgeOutsideExploration is returned by Resolve when an edge joins a node that is not in the exploration.
+var ErrEdgeOutsideExploration = errors.New("lineage: edge joins a node outside the exploration")
+
 func Resolve(findings []db.DBFinding, nodes []db.Node, edges []db.Edge, acts []db.Activity) ([]Lineage, error) {
 	g, err := newLineageGraph(nodes, edges, acts)
 	if err != nil {

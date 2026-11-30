@@ -40,6 +40,8 @@ var (
 	ErrReportBusy = errors.New("report export: snapshot used while a result set is open")
 	// ErrReportClosed is returned when the snapshot is used after Close.
 	ErrReportClosed = errors.New("report export: snapshot is closed")
+	// ErrReportEdgeOutsideExploration is returned when an edge of the exploration joins a node of another one.
+	ErrReportEdgeOutsideExploration = errors.New("report export: edge joins a node outside the exploration")
 )
 
 // Activity row sets of ForEachActivity.
@@ -113,6 +115,7 @@ type ReportSecretSources struct {
 	LLMAPIKeys  []string
 	EnvAPIKey   string
 	EnvProxy    string
+	LLMProxies  []string
 	Credentials []ReportCredentialSecret
 }
 

@@ -74,6 +74,14 @@ var reportNotes = []string{
 
 const reportClassification = "confidential client data, including raw evidence"
 
+// Errors of the builder that the error log names by a fixed code (see reportErrorReason).
+var (
+	errStepCountMismatch  = errors.New("report export: step row count mismatch")
+	errUnexpectedStepKind = errors.New("report export: unexpected step row kind")
+	errOrphanToolResult   = errors.New("report export: tool_result without tool_use")
+	errScrubFailed        = errors.New("report export: scrubber failure")
+)
+
 // stepRef points at one step of one finding's lineage.
 type stepRef struct{ fi, idx int }
 

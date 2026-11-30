@@ -61,6 +61,7 @@ type SecretSources struct {
 	LLMAPIKeys  []string           // every non-empty llm_profiles.api_key
 	EnvAPIKey   string             // the environment LLM key
 	EnvProxy    string             // the environment LLM proxy URL; its userinfo password is scrubbed
+	LLMProxies  []string           // every non-empty llm_profiles.proxy; handled like EnvProxy, but an unparseable one is counted
 	Credentials []CredentialSecret // task_credentials of this task
 }
 
@@ -75,6 +76,7 @@ type ActivityRow struct {
 // ScrubStats are the counters the manifest reports.
 type ScrubStats struct {
 	ShortSecretsNotScrubbed int
+	UnparseableProxyURLs    int            // profile proxy URLs that could not be parsed and so were not scrubbed
 	OmittedPayloads         map[string]int // per marker
 }
 

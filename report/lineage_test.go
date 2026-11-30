@@ -1,6 +1,7 @@
 package report
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -672,6 +673,9 @@ func TestResolveRejectsEdgeToMissingNode(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "4711") {
 		t.Errorf("error %q does not name the missing node 4711", err)
+	}
+	if !errors.Is(err, ErrEdgeOutsideExploration) {
+		t.Errorf("error %q is not ErrEdgeOutsideExploration", err)
 	}
 }
 
