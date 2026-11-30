@@ -1,0 +1,61 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "dryrun-graph-only",
+  "description": "Dry run of a small task with graph tools only: the planner opens one intent and, after the worker has recorded one fact, ends the task. No shell, no network tool, no placeholder.",
+  "provenance": {"kind": "synthetic"},
+  "dialect": ["openai-chat"],
+  "usage": {"mode": "scripted"},
+  "tools_allowed": ["add_intent", "record_fact", "goal_met"],
+  "lanes": [
+    {
+      "name": "planner",
+      "match": {"session_role": "planner"},
+      "per_session": false,
+      "on_exhausted": "end_turn",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [{"name": "add_intent", "input": {"intents": [{"summary": "DRYRUN-INTENT-ONE: record what the graph already holds", "priority": 5}]}}],
+            "stop": "tool_use"
+          },
+          "usage": {"input": 1200, "output": 60, "cache_read": 0, "cache_write": 0}
+        },
+        {
+          "respond": {"text": "One direction is open; waiting for its result.", "stop": "end_turn"},
+          "usage": {"input": 1300, "output": 20, "cache_read": 400, "cache_write": 0}
+        },
+        {
+          "respond": {
+            "tool_calls": [{"name": "goal_met", "input": {"reason": "The one direction was explored and its fact is recorded."}}],
+            "stop": "tool_use"
+          },
+          "usage": {"input": 1500, "output": 40, "cache_read": 800, "cache_write": 0}
+        },
+        {
+          "respond": {"text": "The task is complete.", "stop": "end_turn"},
+          "usage": {"input": 1600, "output": 10, "cache_read": 800, "cache_write": 0}
+        }
+      ]
+    },
+    {
+      "name": "worker-one",
+      "match": {"session_role": "worker", "contains": "DRYRUN-INTENT-ONE"},
+      "per_session": true,
+      "on_exhausted": "end_turn",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [{"name": "record_fact", "input": {"summary": "Dry run fact: the graph holds the task root only.", "detail": "Written by the replay fixture.", "confidence": "observed", "source": "inference"}}],
+            "stop": "tool_use"
+          },
+          "usage": {"input": 900, "output": 50, "cache_read": 0, "cache_write": 0}
+        },
+        {
+          "respond": {"text": "The fact is recorded.", "stop": "end_turn"},
+          "usage": {"input": 1000, "output": 10, "cache_read": 300, "cache_write": 0}
+        }
+      ]
+    }
+  ],
+  "default": {"action": "fail"}
+}

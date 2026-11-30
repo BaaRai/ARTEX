@@ -1,0 +1,30 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "scenario-many-tools",
+  "description": "A worker and a planner that are offered two hundred more tools than usual; each answers with a line of text and stops.",
+  "provenance": {"kind": "synthetic"},
+  "dialect": ["openai-chat", "anthropic-messages"],
+  "usage": {"mode": "scripted"},
+  "tools_allowed": [],
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {"session_role": "worker", "contains": "FIXTURE-INTENT-ALPHA"},
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {"respond": {"text": "A long tool list was offered; none was needed.", "stop": "end_turn"}, "usage": {"input": 1100, "output": 12}}
+      ]
+    },
+    {
+      "name": "planner",
+      "match": {"session_role": "planner"},
+      "per_session": false,
+      "on_exhausted": "fail",
+      "steps": [
+        {"respond": {"text": "No new direction this round.", "stop": "end_turn"}, "usage": {"input": 1200, "output": 8}}
+      ]
+    }
+  ],
+  "default": {"action": "fail"}
+}

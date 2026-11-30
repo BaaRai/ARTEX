@@ -1,0 +1,30 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "scenario-empty-graph",
+  "description": "A worker and a planner started on a graph with nothing in it; each answers with a line of text and stops.",
+  "provenance": {"kind": "synthetic"},
+  "dialect": ["openai-chat", "anthropic-messages"],
+  "usage": {"mode": "scripted"},
+  "tools_allowed": [],
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {"session_role": "worker", "contains": "FIXTURE-INTENT-ALPHA"},
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {"respond": {"text": "Nothing is known yet; nothing to record.", "stop": "end_turn"}, "usage": {"input": 900, "output": 12}}
+      ]
+    },
+    {
+      "name": "planner",
+      "match": {"session_role": "planner"},
+      "per_session": false,
+      "on_exhausted": "fail",
+      "steps": [
+        {"respond": {"text": "The graph is empty; the first round has nothing to plan from.", "stop": "end_turn"}, "usage": {"input": 1000, "output": 14}}
+      ]
+    }
+  ],
+  "default": {"action": "fail"}
+}

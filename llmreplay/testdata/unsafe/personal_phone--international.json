@@ -1,0 +1,38 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "unsafe-personal_phone-international",
+  "description": "Unsafe sample for the safety linter, expected rule personal_phone.",
+  "provenance": {
+    "kind": "synthetic"
+  },
+  "dialect": "openai-chat",
+  "usage": {
+    "mode": "scripted"
+  },
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {
+        "session_role": "worker",
+        "contains": "FIXTURE-INTENT-ALPHA"
+      },
+      "per_session": true,
+      "on_exhausted": "end_turn",
+      "steps": [
+        {
+          "respond": {
+            "text": "Call +44 20 7946 0958 now.",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 10,
+            "output": 5
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}

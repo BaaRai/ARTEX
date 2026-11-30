@@ -1,0 +1,63 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "unsafe-stamp_lane_unknown-digest-for-unknown-lane",
+  "description": "Unsafe sample for the safety linter, expected rule stamp_lane_unknown.",
+  "provenance": {
+    "kind": "recorded",
+    "stamp": {
+      "model_id": "beam:cloud",
+      "model_reported": "beam",
+      "model_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "sdk_version": "v0.7.4",
+      "source_commit": "0123456789abcdef0123456789abcdef01234567",
+      "flags": {
+        "ARTEX_WORKER_CONTEXT": "",
+        "ARTEX_BOUNDED_CONTEXT": ""
+      },
+      "dialect": "openai-chat",
+      "stream": true,
+      "date": "2026-01-02",
+      "recorder_version": "1",
+      "lanes": {
+        "worker-alpha": {
+          "system_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "tool_schema_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        "lane-that-does-not-exist": {
+          "system_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "tool_schema_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }
+      }
+    }
+  },
+  "dialect": "openai-chat",
+  "usage": {
+    "mode": "recorded"
+  },
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {
+        "session_role": "worker",
+        "contains": "FIXTURE-INTENT-ALPHA"
+      },
+      "per_session": true,
+      "on_exhausted": "end_turn",
+      "steps": [
+        {
+          "respond": {
+            "text": "hello",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 10,
+            "output": 5
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}

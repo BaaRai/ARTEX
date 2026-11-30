@@ -158,6 +158,39 @@ This block supersedes them. Design: `docs/adr/0011-signal-sidecar-with-database-
 - The service can reach the LAN and cloud metadata addresses; ARTEX does not warn about it. Block them in the host
   firewall if that matters.
 
+### Replay harness and live comparison protocol
+
+Test and measurement tooling only: no change to the server, the image, the release archives, the schema or the
+configuration. Runbook: `docs/replay-harness.md`. Design: `docs/adr/0014-replay-harness.md`.
+
+#### Added
+
+- **Wire replay package `llmreplay`**: a scripted HTTP server that speaks OpenAI Chat Completions and Anthropic
+  Messages (streaming included), so ARTEX is tested through its real provider adapters. Standard library only, no
+  outbound connection; a request no lane matches is answered with status 599. Scripted faults (HTTP status,
+  stall, connection reset, cut stream, empty and malformed answer), observations per request, and the source-tagged report row
+  `artex.replay-report/v1`.
+- **Fixture format `artex.llmreplay/v1` and its safety linter.** Lanes are selected by session or content, never by
+  arrival order. The linter refuses real hosts, paths outside the work directory, shell commands beyond a short
+  read-only list, shell metacharacters, server-operating tools, secrets, personal data and dates, and names the rule
+  and position, never the value. Every tracked fixture is linted by a test; refused samples live in
+  `llmreplay/testdata/unsafe/`.
+- **Scenario suite** (`replaytest`, plus `TestScenario*` in `./agent` and `TestScn*` in `./server`): empty and
+  large graph, many tools, missing tool, large shell output, long HTML page, planner wake storm, parallel workers,
+  provider faults at SDK and server level, restart, framing of untrusted data, out-of-scope redirect, no findings,
+  irreducible context, small and large context window, caching. Variants B, C1 to C4 and C-all of the four
+  optimisation flags, each C variant with a positive assertion, and size ceilings per scenario and lane.
+- **Replay gate in CI**: the step "Replay gate" runs `scripts/replay/gate.sh`, which fails on any skipped or failed
+  test, on fewer than 236 passed top-level tests, on a missing required test, or after 300 s. `./llmreplay/...`
+  and `./replaytest` join the `go test -race` step.
+- **Compare tooling for live runs**: `scripts/replay/manifest.sh` (the effective setup of a running instance, no
+  environment dump, no URL or key), `scripts/replay/compare.sql` (read-only counts per task, one JSON document per
+  section), and the `llmreplay` binary with `rows-from-sql`, `compare thresholds` and `compare check`. The binary
+  is built by hand and is not part of a release.
+- **Live comparison protocol** in `docs/replay-harness.md`: cohorts with `ARTEX_WORKER_CONTEXT` unset and set,
+  three baseline runs, thresholds fixed before the compared runs, five alternating pairs, and a dry run against the
+  replay server on an internal network before any model time is spent.
+
 ### Added
 
 - **ARTEX User-Agent family and a global "Hide ARTEX user agent" switch** (System settings, "Advanced settings"; keys

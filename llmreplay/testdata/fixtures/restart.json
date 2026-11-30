@@ -1,0 +1,98 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "restart",
+  "description": "One worker intent that records a fact, starts a one-second sleep and is interrupted by a restart of the server, then finishes on the same lane after the restart; and one planner round after it.",
+  "provenance": {
+    "kind": "synthetic"
+  },
+  "dialect": "openai-chat",
+  "usage": {
+    "mode": "scripted"
+  },
+  "tools_allowed": [
+    "record_fact",
+    "sleep"
+  ],
+  "lanes": [
+    {
+      "name": "worker-restart",
+      "match": {
+        "session_role": "worker",
+        "contains": "SCN-INTENT-RESTART"
+      },
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "record_fact",
+                "input": {
+                  "summary": "SCN-FACT-BEFORE-RESTART the first branch was explored",
+                  "confidence": "observed",
+                  "source": "tool_output"
+                }
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 1000,
+            "output": 20
+          }
+        },
+        {
+          "respond": {
+            "tool_calls": [
+              {
+                "name": "sleep",
+                "input": {
+                  "seconds": 1
+                }
+              }
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {
+            "input": 1100,
+            "output": 10
+          }
+        },
+        {
+          "respond": {
+            "text": "finished after the restart",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 1200,
+            "output": 12
+          }
+        }
+      ]
+    },
+    {
+      "name": "planner",
+      "match": {
+        "session_role": "planner"
+      },
+      "per_session": false,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "text": "Nothing to add after the restart.",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 900,
+            "output": 12
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}

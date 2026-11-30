@@ -1,0 +1,38 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "unsafe-contains_hex_run-hex-uppercase",
+  "description": "Unsafe sample for the safety linter, expected rule contains_hex_run.",
+  "provenance": {
+    "kind": "synthetic"
+  },
+  "dialect": "openai-chat",
+  "usage": {
+    "mode": "scripted"
+  },
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {
+        "session_role": "worker",
+        "contains": "run 0123456789ABCDEF end"
+      },
+      "per_session": true,
+      "on_exhausted": "end_turn",
+      "steps": [
+        {
+          "respond": {
+            "text": "hello",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 10,
+            "output": 5
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}

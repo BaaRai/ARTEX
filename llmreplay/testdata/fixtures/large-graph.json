@@ -1,0 +1,32 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "scenario-large-graph",
+  "description": "A worker and a planner on a graph of thousands of facts, hundreds of findings and thousands of assets: the worker lists the task credentials once and stops, the planner answers two rounds.",
+  "provenance": {"kind": "synthetic"},
+  "dialect": ["openai-chat", "anthropic-messages"],
+  "usage": {"mode": "scripted"},
+  "tools_allowed": ["list_task_credentials"],
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {"session_role": "worker", "contains": "FIXTURE-INTENT-ALPHA"},
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {"respond": {"tool_calls": [{"name": "list_task_credentials", "input": {}}], "stop": "tool_use"}, "usage": {"input": 1200, "output": 20}},
+        {"respond": {"text": "The overview was read; nothing to add.", "stop": "end_turn"}, "usage": {"input": 1500, "output": 10}}
+      ]
+    },
+    {
+      "name": "planner",
+      "match": {"session_role": "planner"},
+      "per_session": false,
+      "on_exhausted": "fail",
+      "steps": [
+        {"respond": {"text": "Round one: the graph is large and covered.", "stop": "end_turn"}, "usage": {"input": 1300, "output": 12}},
+        {"respond": {"text": "Round two: nothing changed.", "stop": "end_turn"}, "usage": {"input": 1300, "output": 8}}
+      ]
+    }
+  ],
+  "default": {"action": "fail"}
+}

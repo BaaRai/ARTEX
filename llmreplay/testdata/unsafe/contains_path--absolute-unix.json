@@ -1,0 +1,38 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "unsafe-contains_path-absolute-unix",
+  "description": "Unsafe sample for the safety linter, expected rule contains_path.",
+  "provenance": {
+    "kind": "synthetic"
+  },
+  "dialect": "openai-chat",
+  "usage": {
+    "mode": "scripted"
+  },
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {
+        "session_role": "worker",
+        "contains": "dir /var/lib/data"
+      },
+      "per_session": true,
+      "on_exhausted": "end_turn",
+      "steps": [
+        {
+          "respond": {
+            "text": "hello",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 10,
+            "output": 5
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}

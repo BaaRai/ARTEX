@@ -1,0 +1,38 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "unsafe-contains_uuid-uuid",
+  "description": "Unsafe sample for the safety linter, expected rule contains_uuid.",
+  "provenance": {
+    "kind": "synthetic"
+  },
+  "dialect": "openai-chat",
+  "usage": {
+    "mode": "scripted"
+  },
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {
+        "session_role": "worker",
+        "contains": "epoch 123e4567-e89b-12d3-a456-426614174000"
+      },
+      "per_session": true,
+      "on_exhausted": "end_turn",
+      "steps": [
+        {
+          "respond": {
+            "text": "hello",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 10,
+            "output": 5
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}

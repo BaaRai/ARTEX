@@ -1,0 +1,23 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "scenario-large-bash",
+  "description": "A worker prints a local file of several megabytes with a shell command, reads the head of it with a second command, and finishes.",
+  "provenance": {"kind": "synthetic"},
+  "dialect": ["openai-chat", "anthropic-messages"],
+  "usage": {"mode": "scripted"},
+  "tools_allowed": ["Bash"],
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {"session_role": "worker", "contains": "FIXTURE-INTENT-ALPHA"},
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {"respond": {"tool_calls": [{"name": "Bash", "input": {"command": "cat {{WORKDIR}}/large-output.txt"}}], "stop": "tool_use"}, "usage": {"input": 1000, "output": 20}},
+        {"respond": {"tool_calls": [{"name": "Bash", "input": {"command": "head -c 200 {{WORKDIR}}/large-output.txt"}}], "stop": "tool_use"}, "usage": {"input": 1100, "output": 20}},
+        {"respond": {"text": "The output was large; the head of it was enough.", "stop": "end_turn"}, "usage": {"input": 1200, "output": 12}}
+      ]
+    }
+  ],
+  "default": {"action": "fail"}
+}

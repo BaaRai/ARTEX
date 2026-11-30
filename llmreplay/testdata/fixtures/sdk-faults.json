@@ -1,0 +1,195 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "scenario-sdk-faults",
+  "description": "Faults the provider adapters retry by themselves, one lane per fault, chosen by a marker in the intent: a connection reset, an empty answer, a plain rate limit, and two transient faults followed by an answer.",
+  "provenance": {
+    "kind": "synthetic"
+  },
+  "dialect": [
+    "openai-chat",
+    "anthropic-messages"
+  ],
+  "usage": {
+    "mode": "scripted"
+  },
+  "tools_allowed": [],
+  "lanes": [
+    {
+      "name": "reset",
+      "match": {
+        "session_role": "worker",
+        "contains": "FIXTURE-FAULT-RESET"
+      },
+      "per_session": false,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "fault": {
+            "kind": "reset"
+          }
+        },
+        {
+          "fault": {
+            "kind": "reset"
+          }
+        },
+        {
+          "fault": {
+            "kind": "reset"
+          }
+        },
+        {
+          "fault": {
+            "kind": "reset"
+          }
+        },
+        {
+          "fault": {
+            "kind": "reset"
+          }
+        },
+        {
+          "fault": {
+            "kind": "reset"
+          }
+        }
+      ]
+    },
+    {
+      "name": "empty",
+      "match": {
+        "session_role": "worker",
+        "contains": "FIXTURE-FAULT-EMPTY"
+      },
+      "per_session": false,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "fault": {
+            "kind": "empty"
+          }
+        },
+        {
+          "fault": {
+            "kind": "empty"
+          }
+        },
+        {
+          "fault": {
+            "kind": "empty"
+          }
+        },
+        {
+          "fault": {
+            "kind": "empty"
+          }
+        },
+        {
+          "fault": {
+            "kind": "empty"
+          }
+        },
+        {
+          "fault": {
+            "kind": "empty"
+          }
+        }
+      ]
+    },
+    {
+      "name": "rate-limit",
+      "match": {
+        "session_role": "worker",
+        "contains": "FIXTURE-FAULT-RATELIMIT"
+      },
+      "per_session": false,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "fault": {
+            "kind": "http_status",
+            "status": 429,
+            "retry_after_s": 0,
+            "body": "rate limit"
+          }
+        },
+        {
+          "fault": {
+            "kind": "http_status",
+            "status": 429,
+            "retry_after_s": 0,
+            "body": "rate limit"
+          }
+        },
+        {
+          "fault": {
+            "kind": "http_status",
+            "status": 429,
+            "retry_after_s": 0,
+            "body": "rate limit"
+          }
+        },
+        {
+          "fault": {
+            "kind": "http_status",
+            "status": 429,
+            "retry_after_s": 0,
+            "body": "rate limit"
+          }
+        },
+        {
+          "fault": {
+            "kind": "http_status",
+            "status": 429,
+            "retry_after_s": 0,
+            "body": "rate limit"
+          }
+        },
+        {
+          "fault": {
+            "kind": "http_status",
+            "status": 429,
+            "retry_after_s": 0,
+            "body": "rate limit"
+          }
+        }
+      ]
+    },
+    {
+      "name": "recover",
+      "match": {
+        "session_role": "worker",
+        "contains": "FIXTURE-FAULT-RECOVER"
+      },
+      "per_session": false,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "fault": {
+            "kind": "reset"
+          }
+        },
+        {
+          "fault": {
+            "kind": "http_status",
+            "status": 503,
+            "body": "transient"
+          }
+        },
+        {
+          "respond": {
+            "text": "The call went through after the faults.",
+            "stop": "end_turn"
+          },
+          "usage": {
+            "input": 1200,
+            "output": 10
+          }
+        }
+      ]
+    }
+  ],
+  "default": {
+    "action": "fail"
+  }
+}

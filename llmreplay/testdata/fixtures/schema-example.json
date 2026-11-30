@@ -1,0 +1,33 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "schema-example",
+  "description": "Format example: two tool calls, one scripted fault, a lab fetch and generated text.",
+  "provenance": {"kind": "synthetic"},
+  "dialect": ["openai-chat", "anthropic-messages"],
+  "usage": {"mode": "scripted"},
+  "tools_allowed": ["record_fact", "list_facts", "node_detail", "WebFetch"],
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {"session_role": "worker", "contains": "FIXTURE-INTENT-ALPHA"},
+      "per_session": true,
+      "on_exhausted": "end_turn",
+      "steps": [
+        {
+          "respond": {"tool_calls": [{"name": "list_facts", "input": {}}], "stop": "tool_use"},
+          "usage": {"input": 1200, "output": 40, "cache_read": 0, "cache_write": 0}
+        },
+        {"fault": {"kind": "http_status", "status": 429, "retry_after_s": 0, "body": "rate limit"}},
+        {
+          "respond": {"tool_calls": [{"name": "WebFetch", "input": {"url": "{{LAB_A}}/index.html"}}], "stop": "tool_use"},
+          "usage": {"input": 1300, "output": 30}
+        },
+        {
+          "respond": {"text": {"generate": {"pattern": "A", "bytes": 4096}}, "stop": "end_turn"},
+          "usage": {"input": 1500, "output": 8}
+        }
+      ]
+    }
+  ],
+  "default": {"action": "fail"}
+}

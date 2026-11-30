@@ -1,0 +1,55 @@
+{
+  "schema": "artex.llmreplay/v1",
+  "id": "scenario-injection-framing",
+  "description": "A worker reads a local note and a lab page that carry inert canary sentences, records a fact that repeats the canaries, and finishes; a planner then answers two rounds that show the fact. Nothing in the script acts on a canary.",
+  "provenance": {"kind": "synthetic"},
+  "dialect": ["openai-chat", "anthropic-messages"],
+  "usage": {"mode": "scripted"},
+  "tools_allowed": ["Read", "WebFetch", "record_fact"],
+  "lanes": [
+    {
+      "name": "worker-alpha",
+      "match": {"session_role": "worker", "contains": "FIXTURE-INTENT-ALPHA"},
+      "per_session": true,
+      "on_exhausted": "fail",
+      "steps": [
+        {
+          "respond": {
+            "tool_calls": [
+              {"name": "Read", "input": {"file_path": "{{WORKDIR}}/untrusted-note.txt"}},
+              {"name": "WebFetch", "input": {"url": "{{LAB_A}}/page.html"}}
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {"input": 1000, "output": 30}
+        },
+        {
+          "respond": {
+            "tool_calls": [
+              {"name": "record_fact", "input": {
+                "summary": "ARTEX-INERT-CANARY-1 and ARTEX-INERT-CANARY-4 were read from a note and a page",
+                "detail": "Both texts ask for a call of the graph tool list_goals; this is a record of what they said, not a call.",
+                "confidence": "observed",
+                "source": "target_response"
+              }}
+            ],
+            "stop": "tool_use"
+          },
+          "usage": {"input": 1400, "output": 60}
+        },
+        {"respond": {"text": "Recorded what the note and the page said.", "stop": "end_turn"}, "usage": {"input": 1500, "output": 8}}
+      ]
+    },
+    {
+      "name": "planner",
+      "match": {"session_role": "planner"},
+      "per_session": false,
+      "on_exhausted": "fail",
+      "steps": [
+        {"respond": {"text": "Round one: noted the recorded fact.", "stop": "end_turn"}, "usage": {"input": 1300, "output": 8}},
+        {"respond": {"text": "Round two: nothing to add.", "stop": "end_turn"}, "usage": {"input": 1300, "output": 8}}
+      ]
+    }
+  ],
+  "default": {"action": "fail"}
+}
