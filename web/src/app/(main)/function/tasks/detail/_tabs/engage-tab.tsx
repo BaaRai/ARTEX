@@ -386,7 +386,9 @@ export function EngageTab({ taskId }: { taskId: string }) {
               </div>
             </div>
           )}
-          {matrix && <pre className="max-h-48 overflow-auto bg-muted p-2 text-xs">{JSON.stringify(matrix, null, 2)}</pre>}
+          {matrix && (
+            <pre className="max-h-48 overflow-auto bg-muted p-2 text-xs">{JSON.stringify(matrix, null, 2)}</pre>
+          )}
         </CardContent>
       </Card>
 

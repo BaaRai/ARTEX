@@ -97,12 +97,7 @@ export function AttackICSTab({ taskId }: { taskId: string }) {
                     <div className="max-h-52 space-y-1 overflow-y-auto pr-1">
                       {techniques.map(({ technique, subtechniques }) => (
                         <div key={technique.id} className="text-xs">
-                          <a
-                            href={technique.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="underline"
-                          >
+                          <a href={technique.url} target="_blank" rel="noreferrer" className="underline">
                             {technique.external_id}
                           </a>{" "}
                           {technique.name}
@@ -145,20 +140,13 @@ export function AttackICSTab({ taskId }: { taskId: string }) {
               {assets.map((asset) => (
                 <div key={asset.id} className="rounded-lg border p-3 text-sm">
                   <div className="flex items-start justify-between gap-2">
-                    <a
-                      href={asset.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="font-medium underline"
-                    >
+                    <a href={asset.url} target="_blank" rel="noreferrer" className="font-medium underline">
                       {asset.name}
                     </a>
                     <Badge variant="outline">{asset.external_id}</Badge>
                   </div>
                   {asset.description ? (
-                    <p className="mt-2 line-clamp-3 text-xs text-muted-foreground">
-                      {asset.description}
-                    </p>
+                    <p className="mt-2 line-clamp-3 text-xs text-muted-foreground">{asset.description}</p>
                   ) : null}
                 </div>
               ))}

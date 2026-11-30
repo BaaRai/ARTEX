@@ -154,8 +154,12 @@ export function D3fendTab({ taskId }: { taskId: string }) {
   async function assess() {
     const objects = splitIDs(selectedText);
     const hasEvidence = Boolean(
-      assessmentInput.attack_id || assessmentInput.tactic || assessmentInput.artifact || assessmentInput.text ||
-        objects.length || Number(profileID) > 0,
+      assessmentInput.attack_id ||
+        assessmentInput.tactic ||
+        assessmentInput.artifact ||
+        assessmentInput.text ||
+        objects.length ||
+        Number(profileID) > 0,
     );
     if (!hasEvidence) {
       toast.error(t("Task ID and evidence are required"));
@@ -349,12 +353,7 @@ export function D3fendTab({ taskId }: { taskId: string }) {
                 <span className="font-medium">{detail.object.external_id || detail.object.id}</span>
                 <span>{detail.object.name}</span>
                 <Badge>{detail.object.kind}</Badge>
-                <a
-                  className="text-sm underline"
-                  href="https://d3fend.mitre.org/"
-                  target="_blank"
-                  rel="noreferrer"
-                >
+                <a className="text-sm underline" href="https://d3fend.mitre.org/" target="_blank" rel="noreferrer">
                   {t("Open on d3fend.mitre.org")}
                 </a>
               </div>
@@ -428,8 +427,16 @@ export function D3fendTab({ taskId }: { taskId: string }) {
             <Button onClick={assess} disabled={busy}>
               {t("Assess evidence")}
             </Button>
-            {report && <Badge>{t("Candidates")}: {String(report.summary.candidates ?? 0)}</Badge>}
-            {report && <Badge variant="outline">{t("Selected objects")}: {String(report.summary.selected ?? 0)}</Badge>}
+            {report && (
+              <Badge>
+                {t("Candidates")}: {String(report.summary.candidates ?? 0)}
+              </Badge>
+            )}
+            {report && (
+              <Badge variant="outline">
+                {t("Selected objects")}: {String(report.summary.selected ?? 0)}
+              </Badge>
+            )}
           </div>
           {report && (
             <div className="max-h-80 space-y-2 overflow-auto">
