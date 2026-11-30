@@ -32,10 +32,16 @@ var errWorkspaceTargetIsDir = errors.New("target is a directory")
 // deterministic TOCTOU regression tests (always nil in production).
 var wsBeforeWriteHook func()
 
-// wsConfinedRel converts cp.realPath into a clean path relative to cp.realRoot
-// suitable for os.Root operations. It returns "." when cp.realPath == cp.realRoot.
-func wsConfinedRel(cp confinedPath) (string, error) {
-	rel, err := filepath.Rel(cp.realRoot, cp.realPath)
+// wsBeforeIOHook is an optional test hook invoked after wsResolveConfined
+// succeeds and immediately before the root-anchored read/list/delete/download
+// executes, allowing deterministic TOCTOU regression tests (always nil in
+// production).
+var wsBeforeIOHook func()
+
+// wsRelToRoot converts an absolute path into a clean name relative to realRoot
+// suitable for os.Root operations. It returns "." when path == realRoot.
+func wsRelToRoot(realRoot, path string) (string, error) {
+	rel, err := filepath.Rel(realRoot, path)
 	if err != nil {
 		return "", errPathEscape
 	}
@@ -43,6 +49,19 @@ func wsConfinedRel(cp confinedPath) (string, error) {
 		return "", errPathEscape
 	}
 	return rel, nil
+}
+
+// wsConfinedRel converts cp.realPath into a clean path relative to cp.realRoot
+// suitable for os.Root operations. It returns "." when cp.realPath == cp.realRoot.
+func wsConfinedRel(cp confinedPath) (string, error) {
+	return wsRelToRoot(cp.realRoot, cp.realPath)
+}
+
+// wsEntryRel converts cp.entryPath into a clean path relative to cp.realRoot.
+// Unlike cp.realPath, entryPath keeps a symlink in the final component, so a
+// delete removes the link itself rather than the target it points at.
+func wsEntryRel(cp confinedPath) (string, error) {
+	return wsRelToRoot(cp.realRoot, cp.entryPath)
 }
 
 // verifyRootRealDir verifies that every path component of relDir beneath root
@@ -248,21 +267,45 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	abs := cp.realPath
-	fi, err := os.Stat(abs)
+	rel, err := wsConfinedRel(cp)
 	if err != nil {
-		writeErr(w, 404, "path does not exist")
+		writeErr(w, 400, "invalid path")
+		return
+	}
+	if wsBeforeIOHook != nil {
+		wsBeforeIOHook()
+	}
+	root, err := os.OpenRoot(cp.realRoot)
+	if err != nil {
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	defer root.Close()
+	dir, err := root.Open(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, 404, "path does not exist")
+			return
+		}
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	defer dir.Close()
+	fi, err := dir.Stat()
+	if err != nil {
+		writeErr(w, 500, safeFSErr(err))
 		return
 	}
 	if !fi.IsDir() {
 		writeErr(w, 400, "not a directory")
 		return
 	}
-	ents, err := os.ReadDir(abs)
+	ents, err := dir.ReadDir(-1)
 	if err != nil {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
+	abs := cp.realPath
 	out := make([]wsEntry, 0, len(ents))
 	for _, e := range ents {
 		info, err := e.Info()
@@ -296,9 +339,27 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	abs := cp.realPath
-	fi, err := os.Stat(abs)
+	rel, err := wsConfinedRel(cp)
 	if err != nil {
-		writeErr(w, 404, "file does not exist")
+		writeErr(w, 400, "invalid path")
+		return
+	}
+	if wsBeforeIOHook != nil {
+		wsBeforeIOHook()
+	}
+	root, err := os.OpenRoot(cp.realRoot)
+	if err != nil {
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	defer root.Close()
+	fi, err := root.Stat(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, 404, "file does not exist")
+			return
+		}
+		writeErr(w, 500, safeFSErr(err))
 		return
 	}
 	if fi.IsDir() {
@@ -309,7 +370,7 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"path": s.wsRel(abs), "size": fi.Size(), "too_large": true, "binary": true})
 		return
 	}
-	data, err := os.ReadFile(abs)
+	data, err := root.ReadFile(rel)
 	if err != nil {
 		writeErr(w, 500, safeFSErr(err))
 		return
@@ -406,7 +467,21 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "path does not exist")
 		return
 	}
-	if err := os.RemoveAll(cp.entryPath); err != nil {
+	rel, err := wsEntryRel(cp)
+	if err != nil {
+		writeErr(w, 400, "invalid path")
+		return
+	}
+	if wsBeforeIOHook != nil {
+		wsBeforeIOHook()
+	}
+	root, err := os.OpenRoot(cp.realRoot)
+	if err != nil {
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	defer root.Close()
+	if err := root.RemoveAll(rel); err != nil {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
@@ -420,8 +495,31 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	abs := cp.realPath
-	fi, err := os.Stat(abs)
+	rel, err := wsConfinedRel(cp)
+	if err != nil {
+		writeErr(w, 400, "invalid path")
+		return
+	}
+	if wsBeforeIOHook != nil {
+		wsBeforeIOHook()
+	}
+	root, err := os.OpenRoot(cp.realRoot)
+	if err != nil {
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	defer root.Close()
+	file, err := root.Open(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, 404, "file does not exist")
+			return
+		}
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	defer file.Close()
+	fi, err := file.Stat()
 	if err != nil || fi.IsDir() {
 		writeErr(w, 404, "file does not exist")
 		return
@@ -429,7 +527,7 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 	name := filepath.Base(cp.entryPath)
 	// RFC 5987 filename* keeps non-ASCII names intact; plain filename is the fallback.
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+sanitizeFilename(name)+"\"; filename*=UTF-8''"+url.PathEscape(name))
-	http.ServeFile(w, r, abs)
+	http.ServeContent(w, r, name, fi.ModTime(), file)
 }
 
 // POST /api/workspace/upload?path=<dir> — multipart form field "file" (one or more).
