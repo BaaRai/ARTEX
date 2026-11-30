@@ -8,7 +8,7 @@ import (
 )
 
 // The on-disk sort orders records by (k1, k2, part) across fixed-size chunks.
-func TestExtSorterMergesChunksInKeyOrder(t *testing.T) {
+func TestReportExportSorterMergesChunksInKeyOrder(t *testing.T) {
 	dir := t.TempDir()
 	x := newExtSorter(dir, 200)
 	type rec struct {
@@ -76,7 +76,7 @@ func TestExtSorterMergesChunksInKeyOrder(t *testing.T) {
 	}
 }
 
-func TestExtSorterEmptyAndSingleChunk(t *testing.T) {
+func TestReportExportSorterEmptyAndSingleChunk(t *testing.T) {
 	x := newExtSorter(t.TempDir(), 1<<20)
 	n := 0
 	if err := x.each(func(int64, int64, byte, []byte) error { n++; return nil }); err != nil || n != 0 || x.chunkCount() != 0 {
@@ -100,7 +100,7 @@ func TestExtSorterEmptyAndSingleChunk(t *testing.T) {
 }
 
 // A failing consumer stops the merge and the error comes back unchanged.
-func TestExtSorterPropagatesTheConsumerError(t *testing.T) {
+func TestReportExportSorterPropagatesTheConsumerError(t *testing.T) {
 	x := newExtSorter(t.TempDir(), 64)
 	for k := int64(0); k < 50; k++ {
 		if err := x.add(k, 0, 0, bytes.Repeat([]byte{'x'}, 30)); err != nil {
