@@ -90,7 +90,7 @@ type Task struct {
 	trigMu          sync.Mutex
 	pendingTriggers []agent.TriggerEvent
 
-	// planResets counts Engine.ResumePlanning calls (Resume makes one). A
+	// planResets counts Engine.ResumePlanning calls (operator resumes). A
 	// planning round that sees it change clears the recovery state its own
 	// failure may have written after the reset did (Engine.plannerLoop).
 	planResets atomic.Uint64

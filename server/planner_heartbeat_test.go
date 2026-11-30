@@ -98,6 +98,7 @@ func TestPlannerProgressResumeDuringFailingRound(t *testing.T) {
 		switch call {
 		case 1:
 			e.Resume(task) // the operator presses Resume while this round runs
+			e.ResumePlanning(task)
 			return planningText("Request refused."), "content_filter", nil
 		case 2:
 			return planningTool("add_intent", map[string]any{"summary": "Compare supplied fixture A=2 and B=3 offline"}), "tool_use", nil

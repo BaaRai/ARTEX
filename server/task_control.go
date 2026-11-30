@@ -136,9 +136,16 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		out.Paused, out.Status = true, "paused"
 		go s.reconcileConcurrency()
 	case "resume":
+		// Admission lifts the pause through Engine.Resume, or keeps it as the
+		// queue barrier until the task is dequeued. Then the operator's resume
+		// also clears the planner recovery state.
 		queued, err := s.admitPausedTask(t)
 		if err != nil {
 			return out, err
+		}
+		if s.engine.beginTaskOperation(t.ID) {
+			s.engine.ResumePlanning(t)
+			s.engine.decInflight(t.ID)
 		}
 		out.Queued = queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[queued]
@@ -164,6 +171,11 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		}
 		if lifecycle.Paused {
 			return out, fmt.Errorf("task was paused meanwhile, resume it instead")
+		}
+		// A queued task keeps its Engine pause: it is the admission barrier,
+		// lifted when the task is dequeued.
+		if !lifecycle.Queued {
+			s.engine.Resume(t)
 		}
 		s.engine.ResumePlanning(t)
 		out.Queued = lifecycle.Queued

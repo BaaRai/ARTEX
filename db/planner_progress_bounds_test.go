@@ -200,6 +200,43 @@ func TestPlanningFingerprintPlannerWritesVersusNewInput(t *testing.T) {
 	})
 }
 
+// Saving the same credential twice seals its password again with a new
+// ciphertext; the fingerprint must not change, or the save re-arms the breaker.
+func TestPlanningFingerprintIgnoresCredentialResave(t *testing.T) {
+	d, s, taskID := planningFixture(t)
+	in := TaskCredentialInput{Domain: "fixture.invalid", Username: "fixture-user", Password: "fixture-only-not-a-real-secret", Source: "user"}
+	sealed := func() string {
+		t.Helper()
+		var v string
+		if err := d.QueryRow(`SELECT password FROM task_credentials WHERE task_id=$1`, taskID).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if _, err := d.UpsertTaskCredential(taskID, in); err != nil {
+		t.Fatal(err)
+	}
+	first, firstSealed := snapshotFingerprint(t, s), sealed()
+	if _, err := d.UpsertTaskCredential(taskID, in); err != nil {
+		t.Fatal(err)
+	}
+	if sealed() == firstSealed {
+		t.Fatal("fixture: the second save kept the same ciphertext")
+	}
+	if second := snapshotFingerprint(t, s); second != first {
+		t.Fatalf("fingerprint changed on an identical credential save: %s -> %s", first, second)
+	}
+}
+
+func snapshotFingerprint(t *testing.T, s *ExplorationStore) string {
+	t.Helper()
+	snap, err := s.PlanningSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap.Fingerprint
+}
+
 // planner_progress is created by a numbered migration, not schema.sql, and the
 // migration replaces a state constraint written by the earlier boot-time DDL.
 func TestPlannerProgressMigration(t *testing.T) {

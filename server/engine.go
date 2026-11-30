@@ -371,7 +371,10 @@ func (e *Engine) cancelExec(taskID string, cause error) {
 }
 
 // Resume un-pauses a task and nudges a fresh planning round. The next exec under
-// it gets a fresh (uncancelled) context.
+// it gets a fresh (uncancelled) context. It leaves the planner recovery state
+// (planner_progress) alone: automatic resumes (a compensated pause or
+// admission, a queue start) must not clear needs_attention. An operator resume
+// calls ResumePlanning after it.
 func (e *Engine) Resume(t *Task) {
 	// BeginDelete owns the pause barrier once deletion starts. A concurrent
 	// resume must never clear it and let a planner/worker re-enter while cleanup
@@ -385,13 +388,13 @@ func (e *Engine) Resume(t *Task) {
 		return
 	}
 	e.paused.Delete(t.ID)
-	e.ResumePlanning(t)
+	t.Notify()
 }
 
 // ResumePlanning clears the planner recovery state (planner_progress) and
 // nudges a fresh planning round, leaving the pause and admission state alone.
-// Resume calls it after lifting the pause, under deleteMu; the
-// resume_planning task control calls it for a task that is not paused.
+// Only operator actions call it, after Resume: the resume task control (whose
+// admission resumes the task, or queues it) and resume_planning.
 func (e *Engine) ResumePlanning(t *Task) {
 	if t == nil || e.IsDeleting(t.ID) {
 		return
