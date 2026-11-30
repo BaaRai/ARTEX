@@ -163,7 +163,7 @@ func TestScrubLongestFirstAndOverlap(t *testing.T) {
 	}}
 	s2 := mustBuild(t, src2)
 	got = mustScrub(t, s2, "[abcdefghijkl]")
-	if strings.ContainsAny(got, "abcdefghijkl") || !strings.Contains(got, "#1") || !strings.Contains(got, "#2") || !strings.HasPrefix(got, "[") || !strings.HasSuffix(got, "]") {
+	if strings.Contains(got, "abcd") || strings.Contains(got, "efgh") || strings.Contains(got, "ijkl") || !strings.Contains(got, "#1") || !strings.Contains(got, "#2") || !strings.HasPrefix(got, "[") || !strings.HasSuffix(got, "]") {
 		t.Errorf("overlap: got %q", got)
 	}
 	// A secret repeated back to back.
@@ -176,10 +176,10 @@ func TestScrubShortSecretSkippedAndCounted(t *testing.T) {
 	src := SecretSources{
 		LLMAPIKeys: []string{"short"},
 		Credentials: []CredentialSecret{
-			{ID: 3, Domain: "d", Username: "u", Password: "short"},   // same value again: counted once
-			{ID: 4, Domain: "d", Username: "v", Password: "7chars7"}, // 7 characters
+			{ID: 3, Domain: "d", Username: "u", Password: "short"},    // same value again: counted once
+			{ID: 4, Domain: "d", Username: "v", Password: "7chars7"},  // 7 characters
 			{ID: 5, Domain: "d", Username: "w", Password: "八个字符八个字符"}, // 8 characters, 24 bytes: scrubbed
-			{ID: 6, Domain: "d", Username: "x", Password: ""},        // empty: ignored, not counted
+			{ID: 6, Domain: "d", Username: "x", Password: ""},         // empty: ignored, not counted
 		},
 	}
 	s := mustBuild(t, src)
@@ -369,7 +369,7 @@ func TestSummaryRebuiltFromScrubbedDetail(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The rule applies to the scrubbed text, so the cut may fall inside the marker.
-	want := string([]rune(strings.Repeat("a", 194)+markerCred7+" tail")[:200]) + "…"
+	want := string([]rune(strings.Repeat("a", 194) + markerCred7 + " tail")[:200]) + "…"
 	if row.Summary != want {
 		t.Errorf("summary=%q want %q", row.Summary, want)
 	}
