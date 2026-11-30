@@ -1313,6 +1313,11 @@ func TestReportSnapshotSetsItsOwnTimeouts(t *testing.T) {
 	task, _ := newReportTask(t, d, "A")
 	admin := tmp.Conn(t)
 	ident := pgx.Identifier{tmp.Name}.Sanitize()
+	var plainStmt, plainIdle string
+	if err := admin.QueryRow(`SELECT current_setting('statement_timeout'), current_setting('idle_in_transaction_session_timeout')`).Scan(&plainStmt, &plainIdle); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("server defaults before the test sets any: statement_timeout=%s idle_in_transaction_session_timeout=%s", plainStmt, plainIdle)
 	if _, err := admin.Exec(`ALTER DATABASE ` + ident + ` SET statement_timeout='7s'`); err != nil {
 		t.Fatal(err)
 	}
