@@ -266,6 +266,10 @@ func TestReportExportContainsNoKnownSecretInAnyForm(t *testing.T) {
 	e := newExportEnv(t, "rx_sec", WithEnvLLM(cfg, true))
 	x := e.buildSecretFixture()
 
+	// free text of the task and of a finding goes through the scrubber like a tool payload
+	e.exec(`UPDATE findings SET evidence='proof '||$2, summary=$2 WHERE id=$1`, x.finding, canaryCurrent)
+	e.exec(`UPDATE tasks SET description='declared '||$2, goal=$2 WHERE id=$1`, x.taskID, canaryRotated)
+
 	// the fixture really holds the secrets where the export reads them
 	var stored int
 	if err := e.pg.QueryRow(`SELECT count(*) FROM activity WHERE exploration_id=$1 AND (detail LIKE '%'||$2||'%' OR detail LIKE '%'||$3||'%')`,
@@ -318,6 +322,13 @@ func TestReportExportContainsNoKnownSecretInAnyForm(t *testing.T) {
 	assertAbsent(t, b2, "environment key after the late row", canaryForms(canaryEnvKey, ""))
 	assertAbsent(t, b2, "proxy password after the late row", canaryForms(canaryProxyPw, "proxyuser"))
 	assertAbsent(t, b2, "profile key after the late row", canaryForms(canaryProfile, ""))
+
+	if f := b.table(t, "findings.csv").rows[0]; f["evidence"] != fmt.Sprintf("proof [REDACTED:task_credential#%d]", x.alice) || f["summary"] != fmt.Sprintf("[REDACTED:task_credential#%d]", x.alice) {
+		t.Errorf("finding text is not scrubbed: evidence %q summary %q", f["evidence"], f["summary"])
+	}
+	if tk := b.table(t, "task.csv").rows[0]; tk["description"] != fmt.Sprintf("declared [REDACTED:task_credential#%d]", x.carol) || tk["goal"] != fmt.Sprintf("[REDACTED:task_credential#%d]", x.carol) {
+		t.Errorf("task text is not scrubbed: description %q goal %q", tk["description"], tk["goal"])
+	}
 
 	// the summary of the long command is rebuilt from the scrubbed payload
 	var row map[string]string
