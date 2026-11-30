@@ -27,7 +27,7 @@ const (
 	canaryDeleted  = `Del"eted\pw<&é4`   // saved by the agent, then deleted through the HTTP API
 	canaryProfile  = `sk-prof"ile\key<&é5`
 	canaryEnvKey   = `sk-env"ironment\key<&é6`
-	canaryProxy    = `Prox"y\pw<&é7`
+	canaryProxyPw    = `Prox"y\pw<&é7`
 	canaryComment  = `Comm"ent\body<&é8`
 	canaryAuth     = `Aut"h\token<&é9`   // asset authentication, only in the retest snapshot
 	canaryDeclared = `Decl"ared\pw<&é10` // declared through the HTTP API, seen by graph_overview, then deleted
@@ -173,7 +173,7 @@ func (e *exportEnv) buildSecretFixture() *secretFx {
 	x.node = e.addNode(es, "finding", "confirmed", "Synthetic finding node")
 	e.link(es, x.intent, "yields", x.node)
 	x.asset = e.id(`INSERT INTO assets(type, ip, auth) VALUES ('ip','192.0.2.60', ARRAY[$1::jsonb]) RETURNING id`,
-		`{"type":"basic","username":"svc","password":`+mustJSON(canaryAuth)+`}`)
+		`{"type":"basic","username":"svc","password":`+jsonString(canaryAuth)+`}`)
 	x.finding = e.addFinding(x.taskID, x.node, "high", "Synthetic finding")
 	e.exec(`UPDATE findings SET asset_ids=$2::jsonb WHERE id=$1`, x.finding, fmt.Sprintf("[%d]", x.asset))
 	e.exec(`INSERT INTO llm_profiles(name,format,model,api_key) VALUES ('synthetic','openai','m',$1)`, canaryProfile)
@@ -231,7 +231,7 @@ func (e *exportEnv) buildSecretFixture() *secretFx {
 	return x
 }
 
-func mustJSON(s string) string {
+func jsonString(s string) string {
 	b, err := json.Marshal(s)
 	if err != nil {
 		panic(err)
@@ -240,7 +240,7 @@ func mustJSON(s string) string {
 }
 
 func TestReportExportContainsNoKnownSecretInAnyForm(t *testing.T) {
-	cfg := agent.Config{APIKey: canaryEnvKey, Proxy: (&url.URL{Scheme: "http", User: url.UserPassword("proxyuser", canaryProxy), Host: "proxy.example.com:3128"}).String()}
+	cfg := agent.Config{APIKey: canaryEnvKey, Proxy: (&url.URL{Scheme: "http", User: url.UserPassword("proxyuser", canaryProxyPw), Host: "proxy.example.com:3128"}).String()}
 	e := newExportEnv(t, "rx_sec", WithEnvLLM(cfg, true))
 	x := e.buildSecretFixture()
 
@@ -267,7 +267,7 @@ func TestReportExportContainsNoKnownSecretInAnyForm(t *testing.T) {
 		assertAbsent(t, b, "declared then deleted "+query, canaryForms(canaryDeclared, "erin"))
 		assertAbsent(t, b, "profile key "+query, canaryForms(canaryProfile, ""))
 		assertAbsent(t, b, "environment key "+query, canaryForms(canaryEnvKey, ""))
-		assertAbsent(t, b, "proxy password "+query, canaryForms(canaryProxy, "proxyuser"))
+		assertAbsent(t, b, "proxy password "+query, canaryForms(canaryProxyPw, "proxyuser"))
 		assertAbsent(t, b, "comment body "+query, canaryForms(canaryComment, ""))
 		assertAbsent(t, b, "retest snapshot "+query, canaryForms(canaryAuth, ""))
 		assertAbsent(t, b, "cut summary "+query, []string{x.boundaryFragment})
@@ -284,7 +284,7 @@ func TestReportExportContainsNoKnownSecretInAnyForm(t *testing.T) {
 		}
 	}
 	// the markers of the environment secrets: plant them where a tool result would carry them
-	e.act(x.task, x.intent, "work#1", "tool_result", "bash", "env1", "key "+canaryEnvKey+" via "+(&url.URL{Scheme: "http", User: url.UserPassword("proxyuser", canaryProxy), Host: "proxy.example.com:3128"}).String()+" and "+canaryProfile, false)
+	e.act(x.task, x.intent, "work#1", "tool_result", "bash", "env1", "key "+canaryEnvKey+" via "+(&url.URL{Scheme: "http", User: url.UserPassword("proxyuser", canaryProxyPw), Host: "proxy.example.com:3128"}).String()+" and "+canaryProfile, false)
 	b2 := e.mustExport(x.taskID, "activity=linked")
 	act := string(b2.files["activity.csv"])
 	for _, marker := range []string{"[REDACTED:llm_api_key]", "[REDACTED:llm_proxy_credential]"} {
@@ -293,7 +293,7 @@ func TestReportExportContainsNoKnownSecretInAnyForm(t *testing.T) {
 		}
 	}
 	assertAbsent(t, b2, "environment key after the late row", canaryForms(canaryEnvKey, ""))
-	assertAbsent(t, b2, "proxy password after the late row", canaryForms(canaryProxy, "proxyuser"))
+	assertAbsent(t, b2, "proxy password after the late row", canaryForms(canaryProxyPw, "proxyuser"))
 	assertAbsent(t, b2, "profile key after the late row", canaryForms(canaryProfile, ""))
 
 	// the summary of the long command is rebuilt from the scrubbed payload
@@ -332,7 +332,7 @@ func TestReportExportContainsNoKnownSecretInAnyForm(t *testing.T) {
 func TestReportExportScrubsEnvironmentSecretsWhetherOrNotConfigured(t *testing.T) {
 	for _, ok := range []bool{true, false} {
 		t.Run(fmt.Sprintf("configured=%v", ok), func(t *testing.T) {
-			cfg := agent.Config{APIKey: canaryEnvKey, Proxy: (&url.URL{Scheme: "http", User: url.UserPassword("proxyuser", canaryProxy), Host: "proxy.example.com"}).String()}
+			cfg := agent.Config{APIKey: canaryEnvKey, Proxy: (&url.URL{Scheme: "http", User: url.UserPassword("proxyuser", canaryProxyPw), Host: "proxy.example.com"}).String()}
 			e := newExportEnv(t, "rx_env", WithEnvLLM(cfg, ok))
 			task, err := e.m.CreateTaskWithOptions("Synthetic description", "Synthetic goal", db.TaskCreateOptions{Name: "Synthetic env"})
 			if err != nil {
@@ -345,10 +345,10 @@ func TestReportExportScrubsEnvironmentSecretsWhetherOrNotConfigured(t *testing.T
 			n := e.addNode(es, "finding", "confirmed", "Synthetic finding node")
 			e.link(es, intent, "yields", n)
 			e.addFinding(id, n, "low", "Synthetic finding")
-			e.act(task, intent, "work#1", "tool_result", "bash", "e1", "key "+canaryEnvKey+" proxy "+canaryProxy, false)
+			e.act(task, intent, "work#1", "tool_result", "bash", "e1", "key "+canaryEnvKey+" proxy "+canaryProxyPw, false)
 			b := e.mustExport(id, "")
 			assertAbsent(t, b, "environment key", canaryForms(canaryEnvKey, ""))
-			assertAbsent(t, b, "proxy password", canaryForms(canaryProxy, "proxyuser"))
+			assertAbsent(t, b, "proxy password", canaryForms(canaryProxyPw, "proxyuser"))
 			act := string(b.files["activity.csv"])
 			if !strings.Contains(act, "[REDACTED:llm_api_key]") || !strings.Contains(act, "[REDACTED:llm_proxy_credential]") {
 				t.Errorf("markers missing: %s", act)

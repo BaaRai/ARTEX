@@ -72,7 +72,7 @@ func TestReportExportOrdersFindingsAndSteps(t *testing.T) {
 
 	// severity rank (critical, high, medium, low, other; case-insensitive), then id
 	f := b.table(t, "findings.csv")
-	sameList(t, "findings.csv order", f.col("id"), i64s(x.fCrit2, x.fCrit1, x.fHigh, x.fMed, x.fMed2, x.fLow, x.fInfo, x.fBlank))
+	sameList(t, "findings.csv order", f.col("id"), idStrs(x.fCrit2, x.fCrit1, x.fHigh, x.fMed, x.fMed2, x.fLow, x.fInfo, x.fBlank))
 	sameList(t, "severities as stored", f.col("severity"), []string{"critical", "critical", "High", "medium", "Medium", "LOW", "Informational", ""})
 	if got := f.find("id", id(x.fBlank))["title"]; got != "synthetic-class" {
 		t.Errorf("title of a finding without a name: %q", got)
@@ -80,7 +80,7 @@ func TestReportExportOrdersFindingsAndSteps(t *testing.T) {
 
 	// retests: (finding_id, id), the latest and the latest completed one
 	r := b.table(t, "retests.csv")
-	sameList(t, "retests.csv order", r.col("id"), i64s(x.retestStopped, x.retestPending, x.retestA, x.retestB))
+	sameList(t, "retests.csv order", r.col("id"), idStrs(x.retestStopped, x.retestPending, x.retestA, x.retestB))
 	if row := r.find("id", id(x.retestA)); row["duration_ms"] != "300000" || row["started_at"] != "2026-03-01 10:00:00" || row["finished_at"] != "2026-03-01 10:05:00" ||
 		row["summary"] != "summary r-a" || row["evidence"] != "evidence r-a" || row["conversation_id"] != "" {
 		t.Errorf("retest row: %v", row)

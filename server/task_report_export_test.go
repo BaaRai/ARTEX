@@ -234,7 +234,7 @@ func (tb table) find(col, value string) map[string]string {
 	return nil
 }
 
-func i64s(ids ...int64) []string {
+func idStrs(ids ...int64) []string {
 	out := make([]string, len(ids))
 	for i, id := range ids {
 		out[i] = strconv.FormatInt(id, 10)

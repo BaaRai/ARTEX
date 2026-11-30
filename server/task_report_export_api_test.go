@@ -131,12 +131,12 @@ func TestReportExportActivityParameter(t *testing.T) {
 
 	// linked: every row of every lineage intent except thinking and usage; rows with a NULL kind stay.
 	a := x.a
-	wantLinked := i64s(a["i1Use"], a["i1Res"], a["delUse"], a["delRes"], a["i2Use1"], a["i2Res1"], a["i2Null"], a["i2Report"], a["i2ReportRes"],
+	wantLinked := idStrs(a["i1Use"], a["i1Res"], a["delUse"], a["delRes"], a["i2Use1"], a["i2Res1"], a["i2Null"], a["i2Report"], a["i2ReportRes"],
 		a["i2Text"], a["i2Use3"], a["medUse"], a["medRes"])
 	sameList(t, "linked activity ids", linked.table(t, "activity.csv").col("id"), wantLinked)
 	sameList(t, "default activity ids", def.table(t, "activity.csv").col("id"), wantLinked)
 	// full: every row that has a node (the follow-up and unrelated intents too); no planner row.
-	wantFull := i64s(a["i1Use"], a["i1Res"], a["delUse"], a["delRes"], a["i2Use1"], a["i2Res1"], a["i2Null"], a["i2Report"], a["i2ReportRes"],
+	wantFull := idStrs(a["i1Use"], a["i1Res"], a["delUse"], a["delRes"], a["i2Use1"], a["i2Res1"], a["i2Null"], a["i2Report"], a["i2ReportRes"],
 		a["i2Text"], a["i2Use3"], a["medUse"], a["medRes"], a["unrelUse"], a["followUse"])
 	sameList(t, "full activity ids", full.table(t, "activity.csv").col("id"), wantFull)
 	for _, row := range full.table(t, "activity.csv").rows {
@@ -272,10 +272,10 @@ func TestReportExportDependenciesEndToEnd(t *testing.T) {
 	for _, n := range order {
 		wantIDs = append(wantIDs, a[n])
 	}
-	sameList(t, "critical steps", colOf(crit1, "activity_id"), i64s(wantIDs...))
+	sameList(t, "critical steps", colOf(crit1, "activity_id"), idStrs(wantIDs...))
 	sameList(t, "critical seq", colOf(crit1, "seq"), []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"})
 	sameList(t, "critical phases", colOf(crit1, "phase"), []string{"before", "before", "before", "before", "before", "before", "before", "after", "after"})
-	sameList(t, "critical intents", colOf(crit1, "intent_node_id"), i64s(x.i1, x.i1, x.iDel, x.iDel, x.i2, x.i2, x.i2, x.i2, x.i2))
+	sameList(t, "critical intents", colOf(crit1, "intent_node_id"), idStrs(x.i1, x.i1, x.iDel, x.iDel, x.i2, x.i2, x.i2, x.i2, x.i2))
 	sameList(t, "critical depths", colOf(crit1, "depth"), []string{"3", "3", "3", "3", "1", "1", "1", "1", "1"})
 	sameList(t, "critical roles", colOf(crit1, "role"), []string{"ancestor_intent", "ancestor_intent", "ancestor_intent", "ancestor_intent",
 		"producing_intent", "producing_intent", "producing_intent", "producing_intent", "producing_intent"})
@@ -293,7 +293,7 @@ func TestReportExportDependenciesEndToEnd(t *testing.T) {
 			seen = append(seen, r["finding_id"])
 		}
 	}
-	sameList(t, "finding order of finding_steps.csv", seen, i64s(x.fMed, x.fHigh, x.fCrit1))
+	sameList(t, "finding order of finding_steps.csv", seen, idStrs(x.fMed, x.fHigh, x.fCrit1))
 }
 
 func tupleLess(a, b []string) bool {
