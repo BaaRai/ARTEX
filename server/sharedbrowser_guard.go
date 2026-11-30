@@ -8,6 +8,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/google/uuid"
 )
@@ -135,10 +136,86 @@ type sharedBrowserTool struct {
 }
 
 func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	if refusal := t.b.AgentGate(ctx, t.holder, t.label, t.Name()); refusal != "" {
-		return actool.Errorf(refusal), nil
+	if agent.SandboxRequired() {
+		if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
+			return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
+		}
+	}
+	if t.b != nil {
+		if refusal := t.b.AgentGate(ctx, t.holder, t.label, t.Name()); refusal != "" {
+			return actool.Errorf(refusal), nil
+		}
 	}
 	return t.CoreTool.Call(ctx, in, tc)
+}
+
+// sandboxCheckBrowserInput extracts every URL argument from a browser MCP tool
+// invocation and enforces the task's sandbox.EgressPolicy (deny by default;
+// blocks non-scope IPs, IMDS, loopback, RFC1918, non-scope domains, and
+// dangerous schemes like file:// or chrome://).
+func sandboxCheckBrowserInput(ctx context.Context, toolName string, raw json.RawMessage) error {
+	info, _ := agent.SandboxRunInfoFromContext(ctx)
+	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
+	if err != nil {
+		return fmt.Errorf("invalid task egress policy: %w", err)
+	}
+	urls := extractBrowserInputURLs(toolName, raw)
+	for _, u := range urls {
+		if err := policy.CheckURL(ctx, u); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func extractBrowserInputURLs(toolName string, raw json.RawMessage) []string {
+	var parsed any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	navTool := strings.Contains(strings.ToLower(toolName), "navigat") ||
+		strings.Contains(strings.ToLower(toolName), "goto") ||
+		strings.Contains(strings.ToLower(toolName), "open")
+	var walk func(key string, v any)
+	walk = func(key string, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				walk(strings.ToLower(k), val)
+			}
+		case []any:
+			for _, item := range x {
+				walk(key, item)
+			}
+		case string:
+			s := strings.TrimSpace(x)
+			if s == "" {
+				return
+			}
+			if key == "url" || key == "href" || key == "uri" || key == "target_url" || key == "target" {
+				add(s)
+				return
+			}
+			low := strings.ToLower(s)
+			if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") ||
+				strings.HasPrefix(low, "ws://") || strings.HasPrefix(low, "wss://") ||
+				strings.HasPrefix(low, "file://") || strings.HasPrefix(low, "chrome://") ||
+				strings.HasPrefix(low, "javascript:") || (navTool && strings.Contains(s, "://")) {
+				add(s)
+			}
+		}
+	}
+	walk("", parsed)
+	return out
 }
 
 // AcceptsRawInput forwards the wrapped tool's opt-out of the harness schema check.

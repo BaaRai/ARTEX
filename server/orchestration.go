@@ -359,6 +359,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
 				SourceTaskIDs:        sourceIDs,
 				CompanyIDs:           companyIDs,
+				CompanyScopeByAgent:  true,
 				LLMProfileIDs:        llmIDs,
 				TimeoutSeconds:       a.TimeoutSeconds,
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
