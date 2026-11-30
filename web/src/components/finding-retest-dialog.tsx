@@ -22,14 +22,15 @@ import { api } from "@/lib/api";
 import type { FindingRetest } from "@/lib/types";
 
 interface FindingRetestDialogProps {
-  findingId: string;
+  /** One id for a single retest; several for a bulk retest from the list selection. */
+  findingIds: string[];
   findingName?: string;
   onClose: () => void;
   onStarted?: (retest: FindingRetest) => void;
 }
 
 // Mounted only while open; notes cleared on close. The list and detail share the submit lock and error handling; stays on the current page after starting.
-export function FindingRetestDialog({ findingId, findingName, onClose, onStarted }: FindingRetestDialogProps) {
+export function FindingRetestDialog({ findingIds, findingName, onClose, onStarted }: FindingRetestDialogProps) {
   const notesId = React.useId();
   const [notes, setNotes] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
@@ -39,28 +40,53 @@ export function FindingRetestDialog({ findingId, findingName, onClose, onStarted
     if (submitLock.current) return;
     submitLock.current = true;
     setSubmitting(true);
-    try {
-      const result = await api.startFindingRetest(findingId, notes.trim());
-      onStarted?.(result.retest);
-      onClose();
-      toast.success(
-        result.created
-          ? t("Retest started; click 'Retesting' to view the session")
-          : t("This vulnerability is already being retested; view the existing session"),
-      );
-    } catch (e) {
-      toast.error(t("Failed to start retest: {error}", { error: (e as Error).message }));
-    } finally {
-      submitLock.current = false;
-      setSubmitting(false);
+    let started = 0;
+    let existing = 0;
+    let failed = 0;
+    let lastError = "";
+    // Sequential: each request only queues a background session, and this keeps the server from a burst of N parallel creates.
+    for (const id of findingIds) {
+      try {
+        const result = await api.startFindingRetest(id, notes.trim());
+        onStarted?.(result.retest);
+        if (result.created) started++;
+        else existing++;
+      } catch (e) {
+        failed++;
+        lastError = (e as Error).message;
+      }
     }
+    if (failed === 0) onClose();
+    if (findingIds.length === 1) {
+      if (failed > 0) toast.error(t("Failed to start retest: {error}", { error: lastError }));
+      else
+        toast.success(
+          started > 0
+            ? t("Retest started; click 'Retesting' to view the session")
+            : t("This vulnerability is already being retested; view the existing session"),
+        );
+    } else {
+      const summary = t("Retests started: {started}, already running: {existing}, failed: {failed}", {
+        started,
+        existing,
+        failed,
+      });
+      if (failed > 0) toast.error(`${summary}. ${t("Failed to start retest: {error}", { error: lastError })}`);
+      else toast.success(summary);
+    }
+    submitLock.current = false;
+    setSubmitting(false);
   }
 
   return (
     <Dialog open onOpenChange={(open) => !open && !submitLock.current && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{t("Retest vulnerability #{id}", { id: findingId })}</DialogTitle>
+          <DialogTitle>
+            {findingIds.length === 1
+              ? t("Retest vulnerability #{id}", { id: findingIds[0] })
+              : t("Retest {count} vulnerabilities", { count: findingIds.length })}
+          </DialogTitle>
           <DialogDescription className="break-words">
             {findingName ? <span className="mb-2 block">{findingName}</span> : null}
             {t(

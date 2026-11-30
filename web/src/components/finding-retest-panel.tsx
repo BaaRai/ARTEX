@@ -174,7 +174,7 @@ export function FindingRetestPanel({
       </CardContent>
       {open ? (
         <FindingRetestDialog
-          findingId={findingId}
+          findingIds={[findingId]}
           findingName={findingName}
           onClose={() => setOpen(false)}
           onStarted={(retest) => {

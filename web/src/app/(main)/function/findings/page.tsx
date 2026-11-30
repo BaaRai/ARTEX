@@ -13,6 +13,7 @@ import {
   DownloadIcon,
   FileUpIcon,
   InfoIcon,
+  RotateCcwIcon,
   SearchIcon,
   ShieldAlertIcon,
   TriangleAlertIcon,
@@ -125,6 +126,9 @@ export default function FindingsPage() {
     .map((item) => item.id)
     .join(",");
   const retestRefreshVersion = React.useRef(0);
+  // Finding ids queued for a bulk retest from the selection toolbar; null while the dialog is closed.
+  const [bulkRetestIds, setBulkRetestIds] = React.useState<string[] | null>(null);
+  const retestIds = retestFinding?.finding_id ? [retestFinding.finding_id] : bulkRetestIds;
   const filterFingerprint = JSON.stringify([
     severity,
     status,
@@ -1133,6 +1137,15 @@ export default function FindingsPage() {
                     ))}
                   </SelectContent>
                 </Select>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={bulkBusy}
+                  onClick={() => setBulkRetestIds([...selectedIds])}
+                  title={t("Retest the selected findings")}
+                >
+                  <RotateCcwIcon /> {t("Retest")}
+                </Button>
               </div>
             )}
             <Button size="sm" variant="outline" onClick={openExport}>
@@ -1319,24 +1332,28 @@ export default function FindingsPage() {
         )}
       </div>
 
-      {retestFinding?.finding_id ? (
+      {retestIds ? (
         <FindingRetestDialog
-          key={retestFinding.finding_id}
-          findingId={retestFinding.finding_id}
-          findingName={retestFinding.name || retestFinding.vulnclass || retestFinding.summary}
+          key={retestIds.join(",")}
+          findingIds={retestIds}
+          findingName={
+            retestFinding ? retestFinding.name || retestFinding.vulnclass || retestFinding.summary : undefined
+          }
           onStarted={(retest) => {
-            const findingId = retestFinding.finding_id;
-            if (!findingId || retest.conversation_id == null || !["pending", "running"].includes(retest.status)) return;
+            if (retest.conversation_id == null || !["pending", "running"].includes(retest.status)) return;
             retestRefreshVersion.current++;
             const active: ActiveFindingRetest = {
               id: retest.id,
-              finding_id: findingId,
+              finding_id: String(retest.finding_id),
               conversation_id: retest.conversation_id,
               status: retest.status === "pending" ? "pending" : "running",
             };
             dispatch({ type: "retestStarted", retest: active });
           }}
-          onClose={() => setRetestFinding(null)}
+          onClose={() => {
+            setRetestFinding(null);
+            setBulkRetestIds(null);
+          }}
         />
       ) : null}
 
