@@ -15,6 +15,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -96,6 +97,9 @@ func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
 type Engine struct {
 	statefulGuardOnce sync.Once
 	statefulGuard     *intercept.StatefulTargetGuard
+	sandboxClient     SandboxClient
+	sandboxMode       string
+	sandboxDataDir    string
 	m                 *Manager
 	debounce          time.Duration
 
@@ -186,6 +190,35 @@ func (e *Engine) nextPlannerRound(taskID string) int {
 	return n
 }
 
+// SetSandbox configures the runner client and mode used by the engine.
+func (e *Engine) SetSandbox(client SandboxClient, mode, dataDir string) {
+	e.sandboxClient = client
+	e.sandboxMode = mode
+	e.sandboxDataDir = dataDir
+}
+
+func (e *Engine) killSandboxTask(taskID string) {
+	if e.sandboxClient == nil || e.sandboxMode != sandbox.ModeRequired {
+		return
+	}
+	kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := e.sandboxClient.Kill(kctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+		log.Printf("[sandbox] kill task %s: %v", taskID, err)
+	}
+}
+
+func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
+	if e.sandboxMode != sandbox.ModeRequired {
+		return ctx
+	}
+	var pg *db.DB
+	if e.m != nil {
+		pg = e.m.pg
+	}
+	return agent.WithSandboxRunInfo(ctx, taskSandboxRunInfo(pg, e.sandboxDataDir, taskID))
+}
+
 // Pause stops a task: marks it paused AND cancels any in-flight planner/worker run
 // for it (a long worker.Execute would otherwise keep going until it finishes).
 // SetKillSwitchConfig configures the data directory and executor privilege used
@@ -206,7 +239,11 @@ func (e *Engine) killLocalTask(taskID string) {
 func (e *Engine) Pause(taskID string, cause error) {
 	e.paused.Store(taskID, true)
 	e.cancelExec(taskID, cause)
-	e.killLocalTask(taskID)
+	if e.sandboxMode == sandbox.ModeRequired {
+		e.killSandboxTask(taskID)
+	} else {
+		e.killLocalTask(taskID)
+	}
 }
 
 // BeginDelete installs an execution barrier before task data/files are removed.
@@ -222,7 +259,11 @@ func (e *Engine) BeginDelete(taskID string) bool {
 	e.paused.Store(taskID, true)
 	e.deleteMu.Unlock()
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
-	e.killLocalTask(taskID)
+	if e.sandboxMode == sandbox.ModeRequired {
+		e.killSandboxTask(taskID)
+	} else {
+		e.killLocalTask(taskID)
+	}
 	return true
 }
 
@@ -338,6 +379,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.deleteMu.Unlock()
 
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
+	e.killSandboxTask(taskID)
 	e.runtimeMu.Lock()
 	rt := e.runtimes[taskID]
 	if rt != nil {
@@ -889,6 +931,33 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if e.sandboxMode == sandbox.ModeRequired {
+		if e.sandboxClient == nil {
+			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (ARTEX_SANDBOX=required)", t.ID)
+			e.paused.Store(t.ID, true)
+			return
+		}
+		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		h, err := e.sandboxClient.Health(hctx)
+		cancel()
+		if err != nil || !h.OK || !h.Docker {
+			log.Printf("[sandbox] refusing to start task %s: runner unavailable (err=%v ok=%v docker=%v)", t.ID, err, h.OK, h.Docker)
+			e.paused.Store(t.ID, true)
+			if t.Store != nil {
+				_, _ = t.Store.AppendActivity(db.Activity{
+					Kind:    "system",
+					IsError: true,
+					Summary: "sandbox runner unavailable (ARTEX_SANDBOX=required): task paused, no local fallback",
+				})
+			}
+			return
+		}
+	} else if e.sandboxMode == sandbox.ModeOff && t.Store != nil {
+		_, _ = t.Store.AppendActivity(db.Activity{
+			Kind:    "system",
+			Summary: "sandbox=off: task running without container sandbox (ARTEX_SANDBOX=off)",
+		})
+	}
 	workers := e.m.Workers()
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
@@ -1113,7 +1182,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
-		pctx := e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false)
+		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false), t.ID)
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
@@ -1365,6 +1434,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	label := fmt.Sprintf("%s · #%d", name, iid)
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
+	workCtx = e.withTaskSandbox(workCtx, t.ID)
 	if sg := e.statefulGuardForTask(); sg != nil {
 		workCtx = intercept.WithStatefulGuard(workCtx, sg)
 		workCtx = intercept.WithStatefulActor(workCtx, t.ID, iid)

@@ -50,6 +50,8 @@ func defaultTools(base string) []actool.CoreTool {
 	for _, t := range all {
 		if run, ok := confinedFileToolNames[t.Name()]; ok {
 			t = &confinedFileTool{CoreTool: t, base: base, run: run}
+		} else if t.Name() == "Bash" {
+			t = &sandboxBashTool{CoreTool: t}
 		}
 		out = append(out, t)
 	}
