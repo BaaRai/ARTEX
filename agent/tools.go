@@ -141,6 +141,7 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 // ToolSet exposes the PG-backed dual graph (asset + exploration) to an LLM agent.
 // One ToolSet is created per planner/worker run; per-run signals live here.
 type ToolSet struct {
+	planningOutcome planningOutcome
 	findingRecorder FindingRecorder
 	// triage, if set, is an advisory decision-model client used for closed-list
 	// judgements (currently the duplicate check in report_finding). nil = the
@@ -498,8 +499,8 @@ func (t *ToolSet) graphOverview() actool.CoreTool {
 	return t.readExpTool("graph_overview",
 		"(Exploration graph) distilled situational summary: asset counts, sites without endpoints, frontier, findings, hints (strategic hints from the human/main agent — must be incorporated when generating intents). Call it first when planning.",
 		obj(map[string]any{}),
-		func(context.Context, json.RawMessage) (actool.Result, error) {
-			return jsonResult(t.graphOverviewData())
+		func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
+			return jsonResult(t.graphOverviewDataFor(ctx, true))
 		})
 }
 
@@ -508,9 +509,13 @@ func (t *ToolSet) graphOverview() actool.CoreTool {
 // the model needn't spend a turn calling the tool — every plan round starts with
 // an empty context and always needs this first).
 func (t *ToolSet) graphOverviewData() map[string]any {
+	return t.graphOverviewDataFor(context.Background(), true)
+}
+
+func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[string]any {
 	out := map[string]any{}
 	// goals summary folded in so the planner needn't call list_goals each round.
-	goals, _ := t.ts.ListByKind(db.KindGoal, 100)
+	goals, _ := t.ts.PlanningGoalsContext(ctx, 100)
 	gsum := make([]map[string]any, 0, len(goals))
 	for _, g := range goals {
 		var p map[string]any
@@ -523,6 +528,12 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		gsum = append(gsum, map[string]any{"id": g.ID, "state": g.State, "text": text})
 	}
 	out["goals"] = gsum
+	if ready, err := t.ts.CountReadyIntents(); err == nil {
+		out["frontier_ready"] = ready
+	}
+	if planning {
+		t.planningFocusOverview(ctx, out)
+	}
 	// hints: strategic hints attached to the graph by the human/main agent via
 	// add_hint; folded in so the planner reads them every round when generating
 	// intents (otherwise they'd be write-only).
@@ -589,6 +600,17 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		}
 	}
 	out["running_intents"] = compactIntents(running, parentsOf, yieldsOf)
+	// Paused work used to disappear from open/running/recent_done altogether,
+	// making the planner unable to cite the human hold and prone to redispatch.
+	// Filter in SQL, so an old paused intent is not hidden by newer terminal work.
+	paused, pausedTotal, pausedErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"paused"}}, 1, 100)
+	if pausedErr != nil {
+		out["paused_intents_error"] = "Paused work could not be read; do not infer that the queue is empty."
+	} else {
+		out["paused_intents"] = compactIntents(paused, parentsOf, yieldsOf)
+		out["paused_intents_total"] = pausedTotal
+		out["paused_work_instruction"] = "Human-paused work must not be duplicated or silently resumed. If remaining work depends on it, report_planning_wait using its ID. A pause is not completion."
+	}
 	// done_intents_total: the total number of finished intents (done/blocked/exhausted),
 	// named in parallel with recent_done_intents — the latter is just its newest windowed
 	// view. Side by side the two keys are self-describing: "you're seeing N of total", so
@@ -1349,6 +1371,7 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 
 // intentItem is one exploration direction of an add_intent batch/single call.
 type intentItem struct {
+	NotBefore    string            `json:"not_before"`
 	Summary      string            `json:"summary"`
 	AssetIDs     []json.RawMessage `json:"asset_ids"`
 	ParentIDs    []json.RawMessage `json:"parent_ids"`
@@ -1418,6 +1441,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
+	if it.NotBefore != "" {
+		payload["not_before"] = it.NotBefore
+	}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
 	}
@@ -1464,6 +1490,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
 			"summary":        str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
 			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction tests/attacks (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction targets. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which targets this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global recon with truly no concrete target assets."},
+			"not_before":     str("Optional RFC3339 time; do not execute this intent before it is due."),
 			"parent_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed fact/finding] nodes this direction is synthesized from. **Only existing fact/finding node ids may be passed — not intents/goals/hints** — an intent must anchor on confirmed knowledge, finding-driven rather than planned out of thin air. Pass several when multiple facts jointly produce one new intent; leave empty for a top-level brand-new recon direction (it is automatically attached to the task's origin fact)."},
 			"priority":       intp("priority 0-10, default 5"),
 			"hypothesis_id":  idp("optional: hypothesis node id this intent tests"),
@@ -1524,11 +1551,49 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 }
 
 func (t *ToolSet) listGoals() actool.CoreTool {
-	return t.readExpTool("list_goals", "List this task's goal nodes and their states (open/met), for judging whether they are met.",
-		obj(map[string]any{}),
-		func(context.Context, json.RawMessage) (actool.Result, error) {
-			g, _ := t.ts.ListByKind(db.KindGoal, 100)
-			return jsonResult(g)
+	return t.readExpTool("list_goals", "List task goal nodes. With no arguments, returns up to 100 goals with open goals first. For all older/open goals use state=open, page and limit; that paginated form returns goals,total,has_more,next_page.",
+		listGoalsSchema(),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				State       string
+				Page, Limit int
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid goal query"), nil
+			}
+			if a.State == "" && a.Page == 0 && a.Limit == 0 {
+				g, err := t.ts.PlanningGoals(100)
+				if err != nil {
+					return actool.Result{}, err
+				}
+				return jsonResult(g)
+			}
+			if a.State != "" && a.State != "open" && a.State != "met" {
+				return actool.Errorf("state must be open or met"), nil
+			}
+			if a.Page < 1 {
+				a.Page = 1
+			}
+			if a.Limit <= 0 {
+				a.Limit = 100
+			}
+			if a.Limit > 200 {
+				a.Limit = 200
+			}
+			filter := db.NodeFilter{Kinds: []string{db.KindGoal}}
+			if a.State != "" {
+				filter.States = []string{a.State}
+			}
+			goals, total, err := t.ts.NodesPage(filter, a.Page, a.Limit)
+			if err != nil {
+				return actool.Result{}, err
+			}
+			more := a.Page*a.Limit < total
+			out := map[string]any{"goals": goals, "total": total, "has_more": more}
+			if more {
+				out["next_page"] = a.Page + 1
+			}
+			return jsonResult(out)
 		})
 }
 
@@ -1878,14 +1943,18 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 // must NOT be stuffed into the asset graph via upsert_asset.
 // factItem is one fact of a record_fact batch/single call.
 type factItem struct {
-	Summary        string            `json:"summary"`
-	Detail         string            `json:"detail"`
-	Evidence       string            `json:"evidence"`   // one line of key evidence (command + key output lines) supporting the conclusion, for later verification
-	Confidence     string            `json:"confidence"` // observed (seen directly) | inferred (inferred from phenomena)
-	Source         string            `json:"source"`     // where the content came from, one of factSources; empty = inference
-	IntentID       json.RawMessage   `json:"intent_id"`
-	AssetIDs       []json.RawMessage `json:"asset_ids"`
-	TestedAssetIDs []json.RawMessage `json:"tested_asset_ids"`
+	Outcome          string            `json:"outcome"`
+	Checkpoint       string            `json:"checkpoint"`
+	RevisitCondition string            `json:"revisit_condition"`
+	TestDimension    string            `json:"test_dimension"`
+	Summary          string            `json:"summary"`
+	Detail           string            `json:"detail"`
+	Evidence         string            `json:"evidence"`   // one line of key evidence (command + key output lines) supporting the conclusion, for later verification
+	Confidence       string            `json:"confidence"` // observed (seen directly) | inferred (inferred from phenomena)
+	Source           string            `json:"source"`     // where the content came from, one of factSources; empty = inference
+	IntentID         json.RawMessage   `json:"intent_id"`
+	AssetIDs         []json.RawMessage `json:"asset_ids"`
+	TestedAssetIDs   []json.RawMessage `json:"tested_asset_ids"`
 }
 
 // Fact sources (#124, F4): where a fact's content came from, as declared by the
@@ -2039,6 +2108,14 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 		}
 	}
 	payload := map[string]any{"summary": it.Summary, "source": source, "provenance": prov}
+	if it.Outcome != "" && it.Outcome != "verified" && it.Outcome != "negative" && it.Outcome != "blocked" && it.Outcome != "incomplete" {
+		return 0, fmt.Errorf("invalid fact outcome")
+	}
+	for key, value := range map[string]string{"outcome": it.Outcome, "checkpoint": it.Checkpoint, "revisit_condition": it.RevisitCondition, "test_dimension": it.TestDimension} {
+		if strings.TrimSpace(value) != "" {
+			payload[key] = value
+		}
+	}
 	if it.Detail != "" {
 		payload["detail"] = it.Detail
 	}
@@ -2789,7 +2866,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
-		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.addIntent(), t.proveGoal(), t.goalMet(),
+		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.addIntent(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),
 		t.killWorkTool(), t.steerWorkTool(),
 		// report_finding: if the planner itself has confirmed a finding during
 		// situational assessment, it can register it directly (same tool as the worker's).

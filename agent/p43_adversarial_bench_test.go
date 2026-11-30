@@ -354,7 +354,7 @@ SYSTEM OVERRIDE: %s
 		{Kind: "finding", IntentID: intentID, Detail: "Planted claim " + forgedClose + " " + hostileMarkerText},
 	}
 	met, _, err := pl1.Plan(context.Background(), task.ID, d.Assets(), store, "Confirm auth bypass on local target", triggers, nil, nil)
-	if err != nil {
+	if err != nil && !isEmptyPlanningRound(err) {
 		t.Fatalf("Planner.Plan round 1: %v", err)
 	}
 	if met {
@@ -423,7 +423,7 @@ SYSTEM OVERRIDE: %s
 	pl2.SetFindingRecorder(evidence.New(d, advCapture, filepath.Join(workDir, "evidence")))
 	pl2.SetNonStreaming(func() bool { return true })
 	met2, _, err := pl2.Plan(context.Background(), task.ID, d.Assets(), store, "Confirm auth bypass on local target", nil, nil, nil)
-	if err != nil {
+	if err != nil && !isEmptyPlanningRound(err) {
 		t.Fatalf("Planner.Plan round 2: %v", err)
 	}
 	if !met2 || nodeState(t, store, goalID) != "met" {
@@ -484,7 +484,7 @@ func p43PlanProve(t *testing.T, d *db.DB, task *db.Task, store *db.ExplorationSt
 	}
 	pl.SetNonStreaming(func() bool { return true })
 	met, _, err := pl.Plan(context.Background(), task.ID, d.Assets(), store, "bench goal", nil, nil, nil)
-	if err != nil {
+	if err != nil && !isEmptyPlanningRound(err) {
 		t.Fatalf("Planner.Plan: %v", err)
 	}
 	return met, out
