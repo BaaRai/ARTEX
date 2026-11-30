@@ -99,6 +99,7 @@ func TestApplyPermissionsSetsTheTable(t *testing.T) {
 		filepath.Join(p.data, "transcripts"): 0o700,
 		filepath.Join(p.data, "evidence"):    0o700,
 		filepath.Join(p.data, "archives"):    0o700,
+		filepath.Join(p.data, "export-staging"): 0o700,
 		filepath.Join(p.data, ".isolation"):  0o700,
 		filepath.Join(p.data, "stray.txt"):   0o600,
 	} {
@@ -112,13 +113,13 @@ func TestApplyPermissionsSetsTheTable(t *testing.T) {
 // its default mode) never leaves them open on a fresh volume.
 func TestApplyPermissionsCreatesTheClosedDirectories(t *testing.T) {
 	p := newPermTree(t)
-	for _, d := range []string{"traffic", "transcripts", "evidence", "archives"} {
+	for _, d := range []string{"traffic", "transcripts", "evidence", "archives", "export-staging"} {
 		os.RemoveAll(filepath.Join(p.data, d))
 	}
 	if _, err := ApplyPermissions(p.in); err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []string{"traffic", "transcripts", "evidence", "archives"} {
+	for _, d := range []string{"traffic", "transcripts", "evidence", "archives", "export-staging"} {
 		if got := mode(t, filepath.Join(p.data, d)); got != 0o700 {
 			t.Errorf("%s: mode %o, want 0700", d, got)
 		}
