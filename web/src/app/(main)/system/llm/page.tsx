@@ -78,6 +78,33 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
 // keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1).
 type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway";
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1";
+// Provider templates (ported from ScopeWeaver's docs/llm-providers.md, provider docs checked 2026-10/11).
+// A template only fills form fields on a new profile; nothing is saved, activated or requested.
+// Empty thinking/effort/max_tokens_field = not sent / default. Output cap 16384, context 0 = 200K default.
+type ProfileTemplate = {
+  label: string;
+  format: ProfileFormat;
+  base_url: string;
+  model: string;
+  thinking: string;
+  effort: string;
+  max_tokens_field: string;
+  session_header_key?: string;
+};
+const PROFILE_TEMPLATES: Record<string, ProfileTemplate> = {
+  "zai-general": { label: "Z.ai GLM-5.3 · General API", format: "openai", base_url: "https://api.z.ai/api/paas/v4", model: "glm-5.3", thinking: "enabled", effort: "low", max_tokens_field: "" },
+  // Z.ai limits Coding Plan to its listed tools; use only with Z.ai's authorization.
+  "zai-coding": { label: "Z.ai GLM-5.3 · Coding Plan (reference)", format: "openai", base_url: "https://api.z.ai/api/coding/paas/v4", model: "glm-5.3", thinking: "enabled", effort: "low", max_tokens_field: "" },
+  deepseek: { label: "DeepSeek (economy)", format: "openai", base_url: "https://api.deepseek.com", model: "deepseek-flash", thinking: "", effort: "low", max_tokens_field: "" },
+  claude: { label: "Anthropic Claude (economy)", format: "anthropic", base_url: "https://api.anthropic.com", model: "claude-haiku-5-5", thinking: "disabled", effort: "low", max_tokens_field: "" },
+  openai: { label: "OpenAI (economy)", format: "openai-responses", base_url: "https://api.openai.com/v1", model: "gpt-6-luna", thinking: "", effort: "low", max_tokens_field: "" },
+  qwen: { label: "Alibaba Qwen · international (economy)", format: "openai", base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", model: "qwen3.8-flash", thinking: "", effort: "low", max_tokens_field: "max_completion_tokens" },
+  kimi: { label: "Moonshot Kimi (economy)", format: "openai", base_url: "https://api.moonshot.ai/v1", model: "kimi-k3", thinking: "", effort: "low", max_tokens_field: "max_completion_tokens" },
+  openrouter: { label: "OpenRouter (economy)", format: "openai", base_url: "https://openrouter.ai/api/v1", model: "deepseek/deepseek-v4.1-flash", thinking: "", effort: "low", max_tokens_field: "" },
+  // The gateway answers 400 MissingSessionID without this header.
+  "opencode-go": { label: "OpenCode Go · glm-5.3-flash", format: "openai", base_url: "https://opencode.ai/zen/go/v1", model: "glm-5.3-flash", thinking: "", effort: "max", max_tokens_field: "", session_header_key: "x-opencode-session" },
+  "cheaper-inference": { label: "Cheaper Inference · gpt-5.4-mini", format: "openai", base_url: "https://api.cheaperinference.com/v1", model: "gpt-5.4-mini", thinking: "", effort: "", max_tokens_field: "max_completion_tokens" },
+};
 const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: NONE, label: t("Not sent (default)") },
   { value: "low", label: "low" },
@@ -380,6 +407,27 @@ function ProfileSheet({
   const [loadingModels, setLoadingModels] = React.useState(false);
   const [modelsOpen, setModelsOpen] = React.useState(false);
   const [modelQuery, setModelQuery] = React.useState(""); // filter text for the loaded model list; reset on open/close
+  const [template, setTemplate] = React.useState(""); // chosen provider template (create form only); "" = none
+
+  // Fill the form from a template. Name, proxy, rates, prices and retry are kept. The entered key is
+  // cleared: it belongs to the previous endpoint and must not be sent to the template's provider.
+  function applyTemplate(id: string) {
+    const tpl = PROFILE_TEMPLATES[id];
+    if (!tpl) return;
+    setTemplate(id);
+    setFormat(tpl.format);
+    setBaseUrl(tpl.base_url);
+    setModel(tpl.model);
+    setThinkingType(fromStore(tpl.thinking));
+    setEffort(fromStore(tpl.effort));
+    setMaxTokensField(fromStore(tpl.max_tokens_field));
+    setMaxTokens("16384");
+    setCw("0");
+    if (tpl.session_header_key) setSessionHeaderKey(tpl.session_header_key);
+    setApiKey("");
+    setModels([]);
+    setModelsOpen(false);
+  }
 
   // Every time it opens, the form is re-filled from the passed-in profile (reset to defaults when creating). Closing and reopening
   // the drawer is a clean start, leaving no leftovers from the previous profile.
@@ -424,6 +472,7 @@ function ProfileSheet({
     setModels([]);
     setModelsOpen(false);
     setModelQuery("");
+    setTemplate("");
   }, [open, profile]);
 
   const profileId = profile ? Number(profile.id) : undefined;
@@ -595,6 +644,28 @@ function ProfileSheet({
         </SheetHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
+          {isNew && (
+            <div className="grid gap-2">
+              <Label>{t("Configuration template (optional)")}</Label>
+              <Select value={template} onValueChange={applyTemplate}>
+                <SelectTrigger>
+                  <SelectValue placeholder={t("Start from a provider template")} />
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(PROFILE_TEMPLATES).map(([id, tpl]) => (
+                    <SelectItem key={id} value={id}>
+                      {tpl.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Fills format, base URL, model, thinking, effort and output settings; clears an entered API key. Nothing is saved or requested. Confirm model access, billing and terms with the provider.",
+                )}
+              </p>
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-2">
               <Label htmlFor="p-name">{t("Name")}</Label>
