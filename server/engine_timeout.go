@@ -233,6 +233,14 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 		log.Printf("[deadline] task %s reached the timeout limit, entering the settle sequence", t.ID)
 	}
 
+	hardBudget := budget && e.budgetHardExhausted(t.ID)
+	if hardBudget {
+		// Lifetime spend already exceeded budget + wrap-up reserve: cancel any
+		// in-flight planner/worker calls immediately instead of letting them burn
+		// through the full drain grace window.
+		e.cancelExec(t.ID, agent.AbortSettleDrainTimeout)
+	}
+
 	// ④ wait for running workers/planners to drain (running runs enter wrap-up on their own
 	// via the clamped MaxDuration); if not drained within the grace period, hard-cancel the
 	// task's exec ctx (the settling-aware branches classify it correctly).
@@ -250,7 +258,16 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 	}
 
 	// ⑤ one final planner round (task-timeout words, final goal judgment, no new intents).
-	met := e.runFinalPlannerRound(ctx, t, budget)
+	// Circuit breaker: once lifetime spend has already exceeded the task budget plus
+	// its wrap-up reserve, skip the final planner round so an over-budget task never
+	// burns extra LLM calls while settling.
+	var met bool
+	if hardBudget || (budget && e.budgetHardExhausted(t.ID)) {
+		hardBudget = true
+		log.Printf("[budget] task %s lifetime spend exceeded hard ceiling, skipping final planner round", t.ID)
+	} else {
+		met = e.runFinalPlannerRound(ctx, t, budget)
+	}
 	if !e.beginTaskOperation(t.ID) {
 		return
 	}
@@ -269,8 +286,16 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 	endReason := ""
 	if budget {
 		endReason = db.EndReasonBudget
-		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-			Summary: "Task run budget exhausted: forced wrap-up done, task stopped (final state " + status + ")"})
+		if t.Store != nil {
+			summary := "Task run budget exhausted: forced wrap-up done, task stopped (final state " + status + ")"
+			if hardBudget {
+				summary = "Task run budget exhausted beyond wrap-up reserve: skipped final planner round, task stopped (final state " + status + ")"
+			}
+			e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
+		}
+	}
+	if e.m == nil {
+		return
 	}
 	won, err := e.m.SetTaskStatusGuarded(t.ID, status, endReason)
 	switch {
