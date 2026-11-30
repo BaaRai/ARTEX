@@ -7,6 +7,7 @@ import (
 
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -25,9 +26,26 @@ import (
 func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert string) []actool.CoreTool {
 	scope, scoped := intercept.TargetScopeFromContext(ctx)
 	gated := scoped && scope.Enabled != nil && scope.Enabled()
+	dialer := intercept.PinnedDialer("WebFetch", scoped)
+	disableDirect := gated
+	var sbPolicy *sandbox.EgressPolicy
+	if SandboxRequired() {
+		info, _ := SandboxRunInfoFromContext(ctx)
+		pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
+		if err != nil {
+			pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
+		}
+		sbPolicy = pol
+		dialer = sandboxScopeDialContext(pol, dialer)
+		disableDirect = true
+	}
 	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: intercept.RedirectCheck("WebFetch"),
-		DialContext: intercept.PinnedDialer("WebFetch", scoped), DisableDirectRetry: gated})
-	return append(tools[:len(tools):len(tools)], governedFetch{webFetch})
+		DialContext: dialer, DisableDirectRetry: disableDirect})
+	var wrapped actool.CoreTool = governedFetch{webFetch}
+	if SandboxRequired() {
+		wrapped = &sandboxScopeWebFetchTool{CoreTool: wrapped, policy: sbPolicy}
+	}
+	return append(tools[:len(tools):len(tools)], wrapped)
 }
 
 // egressGovernor resolves the governor of a WebFetch call, once per call so a
@@ -59,4 +77,11 @@ func (f governedFetch) Call(ctx context.Context, input json.RawMessage, tc *acto
 	return egress.Do(egressGovernor(), ctx, u, func() (actool.Result, error) {
 		return f.CoreTool.Call(ctx, input, tc)
 	})
+}
+
+// NewWebFetchTool builds a WebFetch tool configured for ctx (including
+// ARTEX_SANDBOX=required scope enforcement when SandboxRequired() is true).
+func NewWebFetchTool(ctx context.Context, proxy, caCert string) actool.CoreTool {
+	tools := withWebFetch(ctx, nil, proxy, caCert)
+	return tools[len(tools)-1]
 }
