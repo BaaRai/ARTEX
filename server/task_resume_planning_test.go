@@ -115,6 +115,59 @@ func TestResumePlanningTerminalTaskConflict(t *testing.T) {
 	}
 }
 
+// A pause whose persistent write fails is compensated with Engine.Resume. That
+// automatic resume lifts the Engine pause but must keep needs_attention: only
+// an operator resume clears it. Needs PostgreSQL (ARTEX_PG_DSN); skipped
+// without it.
+func TestFailedPauseKeepsNeedsAttention(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	seedNeedsAttention(t, g, task)
+	// The row is already paused in PostgreSQL but not in memory, so
+	// ApplyTaskPause fails after the Engine pause was installed.
+	if _, err := g.m.pg.Exec(`UPDATE tasks SET paused=true WHERE exploration_id=$1`, task.ExpID); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, body := g.do(t, "POST", "/api/tasks/"+task.ID+"/control", `{"action":"pause"}`); code == 200 {
+		t.Fatalf("pause: %d %v, want the persistent write to fail", code, body)
+	}
+	if g.s.engine.IsPaused(task.ID) {
+		t.Fatal("the failed pause was not compensated: Engine still paused")
+	}
+	if n := planningRows(t, g, task); n != 1 {
+		t.Fatalf("planner_progress rows=%d after a failed pause, want 1 (needs_attention kept)", n)
+	}
+}
+
+// An operator resume of a paused task clears needs_attention. Needs
+// PostgreSQL (ARTEX_PG_DSN); skipped without it.
+func TestOperatorResumeClearsNeedsAttention(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/tasks/" + task.ID + "/control"
+	if code, body := g.do(t, "POST", path, `{"action":"pause"}`); code != 200 || body["paused"] != true {
+		t.Fatalf("pause: %d %v", code, body)
+	}
+	seedNeedsAttention(t, g, task)
+
+	if code, body := g.do(t, "POST", path, `{"action":"resume"}`); code != 200 {
+		t.Fatalf("resume: %d %v, want 200", code, body)
+	}
+	if n := planningRows(t, g, task); n != 0 {
+		t.Fatalf("planner_progress rows=%d after an operator resume, want 0", n)
+	}
+	if task.lifecycleSnapshot().Paused || g.s.engine.IsPaused(task.ID) {
+		t.Fatalf("task still paused after resume: %+v", task.lifecycleSnapshot())
+	}
+}
+
 // The batch control endpoint keeps accepting only pause and resume.
 func TestBatchControlRefusesResumePlanning(t *testing.T) {
 	s := &Server{}

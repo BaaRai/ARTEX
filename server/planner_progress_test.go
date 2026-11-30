@@ -134,7 +134,8 @@ func TestPlannerProgressEngineRestartAndResume(t *testing.T) {
 	if provider.calls.Load() != 0 {
 		t.Fatal("restart ignored durable stalled state")
 	}
-	e.Resume(task)
+	e.Resume(task) // an operator resume: lift the pause, then clear the recovery state
+	e.ResumePlanning(task)
 	waitPlanning(t, 3*time.Second, func() bool { return provider.calls.Load() >= 2 })
 	e.StopTask(task.ID)
 }
