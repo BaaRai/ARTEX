@@ -43,6 +43,16 @@ stamp_version(){
   fi
   ok "Build identity: ${BUILD_VERSION}${BUILD_REVISION:+ (${BUILD_REVISION:0:12})}"
 }
+# ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once. The panel and the
+# runner authenticate the internal execution API with it; an empty value makes
+# the panel fail closed, so the token is generated with the rest of the setup.
+ensure_runner_token(){
+  [ -f .env ] || return 0
+  grep -q '^ARTEX_RUNNER_TOKEN=.' .env && return 0
+  set_env ARTEX_RUNNER_TOKEN "$(rand)"
+  ok "ARTEX_RUNNER_TOKEN generated"
+}
+
 # json_str prints $1 as a JSON string literal: backslash, double quote and the
 # control characters read -r can return are escaped.
 json_str(){
@@ -156,8 +166,12 @@ install_docker(){
     info "reusing existing .env"
   fi
   stamp_version
-  info "building the image from this checkout and starting..."
-  docker compose up -d --build
+  ensure_runner_token
+  info "building the panel and the sandbox images from this checkout..."
+  docker compose build artex artex-runner
+  docker compose --profile build-only build artex-worker artex-egress-proxy
+  info "starting..."
+  docker compose up -d
   ok "started → http://localhost:8787"
   info "view logs: docker compose logs -f artex"
 }

@@ -315,7 +315,10 @@ worker remains confined to the intent it claimed.
 - **Budgets**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a whole task (planner and
   workers); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Near the
   limit the task enters a forced wrap-up; a worker is not started when the remaining budget cannot
-  cover it. Spend already in `llm_usage` is restored after a restart. A task that is already inside
+  cover it. A normal planner round is only started when the remaining budget covers the planner
+  estimate and the next worker; past the task budget plus the reserve the final goal judgment is
+  skipped, so an over-budget task cannot spend more. Spend already in `llm_usage` is restored
+  after a restart. A task that is already inside
   the wrap-up reserve only has that reserve left, so the revived run wraps up instead of starting
   another worker. The per-worker cost estimate starts again from the defaults (50,000 tokens and
   10 turns) until a worker finishes in this process.
@@ -809,11 +812,17 @@ started when the remaining task budget cannot cover its estimated cost (the aver
 workers, else 50,000 tokens and 10 turns). Near the wrap-up reserve (the larger of 5% and 20,000
 tokens, and 2 turns) the task enters a forced wrap-up: the planner writes a summary and final goal
 judgment, and workers may only write back. The task then ends `done` if its goals are met, else
-`timeout`. Practical floor: below 50,000 tokens no worker starts; 50,000-70,000 typically gives one
+`timeout`. A normal planner round is only started when the remaining budget covers the planner
+estimate and the next worker's; once spend exceeds the task budget plus the reserve, the final
+planner round is skipped and the task settles without a final goal judgment (`timeout`).
+Practical floor: below 50,000 tokens no worker starts; 50,000-70,000 typically gives one
 worker then wrap-up; pick well above 70,000 for real exploration. Planner, worker, judge, and
 compactor rows in `llm_usage` are counted back into the cap when a ledger is created, including
 after a restart and after a revived run drops its ledger. A restored task already inside the
 wrap-up reserve does not get another worker: only that reserve remains, and the run wraps up.
+Automatic revival from agent tools (`set_goals`, `add_intent`) refuses timed-out, settling and
+budget-exhausted tasks; an operator resume from the console or the chat still works while no run
+budget is exhausted.
 Chat, goal decomposition, and side questions are stored on the same task and are not counted.
 The per-worker average is not restored (usage rows have no run boundary), so the estimate starts
 from the defaults until a worker finishes in this process.
@@ -1302,12 +1311,34 @@ using this project means you have read, understood and agreed to all of the abov
 > development, set `ARTEX_SANDBOX=off` (logs a loud startup banner and writes
 > `sandbox=off` into each task's event log).
 
-Launch with the sandbox overlay:
+The runner, worker and proxy services are part of `docker-compose.yml` and the
+GHCR compose file. `install.sh` and `update.sh` generate `ARTEX_RUNNER_TOKEN` and
+build the three images:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.sandbox.yml --profile build-only build
-docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d
+./install.sh          # first install
+./update.sh           # existing checkout
 ```
+
+Manual, from a source checkout:
+
+```bash
+# Put ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32) in .env once.
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose up -d
+```
+
+From the published images:
+
+```bash
+# ARTEX_RUNNER_TOKEN must be set in .env.
+docker compose -f docker-compose.ghcr.yml --profile build-only pull
+docker compose -f docker-compose.ghcr.yml up -d
+```
+
+`docker-compose.sandbox.yml` remains as a compatibility overlay for existing
+commands; it is no longer required.
 
 See [`docs/SANDBOX.md`](docs/SANDBOX.md) for the runner API, per-task internal
 network, HTTP/SOCKS5 egress allowlist proxy, and security boundary.
