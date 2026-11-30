@@ -204,7 +204,7 @@ that token and a new password sets the password and returns a JWT (valid for 7 d
 does. The password is random and thrown away with the instance.
 
 ```bash
-for i in $(seq 60); do
+for _ in $(seq 60); do
   SETUP=$(docker logs replay-dry-artex 2>&1 | sed -n 's/.*Setup token for the \/setup page: \([0-9a-f]*\).*/\1/p' | tail -n 1)
   [ -n "$SETUP" ] && break; sleep 2
 done
@@ -267,7 +267,7 @@ API and has no corpus. The task starts by itself.
 ### 5.5 Wait, then collect
 
 ```bash
-for i in $(seq 60); do
+for _ in $(seq 60); do
   ST=$(docker exec replay-dry-db psql -U dry -d dry -X -q -A -t -c "select status from tasks where id = 1")
   echo "$ST"; case "$ST" in done|failed) break ;; esac; sleep 3
 done
