@@ -33,6 +33,7 @@ func planningTool(name string, input any) llm.Message {
 }
 func planningLoopFixture(t *testing.T) (*Manager, *Task, *Engine) {
 	t.Helper()
+	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
