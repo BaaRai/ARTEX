@@ -96,3 +96,29 @@ When Postgres is not configured, database-dependent tests skip themselves; that 
 expected. Set `ARTEX_PG_DSN` to run them. CI uses `go test -p 1 ./...` because test
 packages share a Postgres service and use suffixed per-package databases
 (`SuffixTestDatabase`).
+
+## Rotating `jwt.key` and `secret.key`
+
+Run `scripts/rotate-secrets.sh` whenever key material may have been exposed (for
+example after running unisolated or after an incident):
+
+```bash
+# With PostgreSQL (re-encrypts all enc:v1:* rows and bumps auth.password_version atomically):
+ARTEX_PG_DSN="$ARTEX_PG_DSN" scripts/rotate-secrets.sh --key-dir ./keys
+
+# Inside Docker Compose:
+docker compose exec artex /app/scripts/rotate-secrets.sh --key-dir /app/keys --dsn "$ARTEX_PG_DSN" --artex-bin /app/artex
+docker compose restart artex
+```
+
+What the script does:
+1. Tightens `--key-dir` to `0700` and stages new `jwt.key` and `secret.key` files
+   in the same directory with `umask 077` (`0600`).
+2. Re-encrypts every sealed column and secret setting in PostgreSQL from the old
+   `secret.key` to the new `secret.key` and increments `auth.password_version`
+   inside a single database transaction **before** moving `secret.key` into place.
+   If the database transaction fails, neither key file changes.
+3. Atomically replaces `secret.key` and `jwt.key` via `mv` and `fsync`s the directory.
+4. Invalidates all existing JWT sessions (both by replacing `jwt.key` and by
+   incrementing `auth.password_version`). Restart ARTEX immediately afterwards so
+   the running server loads the new keys.
