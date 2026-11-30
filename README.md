@@ -400,6 +400,7 @@ In this version, history is viewed via vulnerability details and sessions; it is
 - Backend: `go run ./cmd/artex` (without `-tags embedui`, the frontend is not embedded)
 - Frontend: `cd web && npm run dev` (`/api` is reverse-proxied to the backend, with hot reload)
 - Tests: `go test ./...`. Database tests take the database **only** from the `ARTEX_PG_DSN` environment variable (`postgres://USER:PASS@HOST:5432/DB?sslmode=disable`, a throw-away PostgreSQL 16 server) and never read `config.json`, so a test run cannot touch your own database; without the variable they skip, and the schema upgrade tests fail. Schema upgrade checks: `scripts/upgrade-gate.sh`, see [docs/schema-upgrade.md](docs/schema-upgrade.md).
+- Replay suite (scripted model answers through the real provider adapters) and the live comparison protocol: `scripts/replay/gate.sh`, see [docs/replay-harness.md](docs/replay-harness.md).
 - Mock preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
 
 ---

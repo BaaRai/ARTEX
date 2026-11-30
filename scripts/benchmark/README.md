@@ -130,6 +130,12 @@ DROST_REPO=/path/to/drost-benchmarks python3 run_bench.py \
 `--deploy-only` brings a challenge up and prints its URL and flag without
 creating a task, to validate an install.
 
+## Comparing two configurations
+
+To compare runs with and without a flag (cohorts, thresholds, pairs, the dry
+run first), follow the live comparison protocol in
+[docs/replay-harness.md](../../docs/replay-harness.md), sections 2 to 6.
+
 ## What this does not measure
 
 Single-run results are noisy (the fork of VulnHunter measured a 14x spread in
