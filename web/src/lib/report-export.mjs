@@ -36,6 +36,6 @@ export function reportExportFilename(contentDisposition, taskId) {
   if (typeof contentDisposition !== "string") return fallback;
   const m = /filename=(?:"([^"]*)"|([^;]*))/i.exec(contentDisposition);
   if (!m) return fallback;
-  const name = m[1] !== undefined ? m[1] : m[2];
+  const name = m[1] ?? m[2];
   return SERVER_FILENAME.test(name) ? name : fallback;
 }

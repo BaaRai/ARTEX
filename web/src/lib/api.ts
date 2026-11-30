@@ -6,6 +6,7 @@
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
+import { reportExportFilename, reportExportUrl } from "@/lib/report-export.mjs";
 import { signalRequest } from "@/lib/signal-account";
 import type {
   ActiveFindingRetest,
@@ -615,6 +616,36 @@ export const api = {
     const disp = r.headers.get("Content-Disposition") ?? "";
     const m = disp.match(/filename="?([^"]+)"?/);
     const filename = m?.[1] ?? `findings-export`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+  // exportTaskReport downloads the ZIP report of one task. mode is the activity scope: linked or full.
+  // The server reads the Bearer header only. Callers must confirm with the user before calling.
+  exportTaskReport: async (taskId: number | string, mode: "linked" | "full") => {
+    const token = getToken();
+    const r = await fetch(reportExportUrl(taskId, mode), {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) {
+      let message = `export: ${r.status}`;
+      try {
+        const payload = (await r.json()) as { error?: unknown };
+        if (typeof payload.error === "string" && payload.error.trim()) {
+          message = payload.error.trim();
+        }
+      } catch {
+        // Keep the status-based message for empty or non-JSON error responses.
+      }
+      throw new Error(message);
+    }
+    const blob = await r.blob();
+    const filename = reportExportFilename(r.headers.get("Content-Disposition"), taskId);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;

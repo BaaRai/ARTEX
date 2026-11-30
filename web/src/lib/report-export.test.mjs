@@ -1,17 +1,9 @@
-import {
-  REPORT_EXPORT_MODES,
-  REPORT_EXPORT_NOTICE,
-  reportExportFilename,
-  reportExportUrl,
-} from "./report-export.mjs";
+import { REPORT_EXPORT_MODES, REPORT_EXPORT_NOTICE, reportExportFilename, reportExportUrl } from "./report-export.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 
 test("the confidentiality notice is the exact agreed sentence", () => {
-  assert.equal(
-    REPORT_EXPORT_NOTICE,
-    "The export contains confidential client data, including raw evidence",
-  );
+  assert.equal(REPORT_EXPORT_NOTICE, "The export contains confidential client data, including raw evidence");
 });
 
 test("the export modes offered in the UI are linked and full", () => {
