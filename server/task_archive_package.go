@@ -164,32 +164,65 @@ func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explo
 	return stage, nil
 }
 
+// archiveRelUnder returns path as a clean name relative to root, refusing
+// names that are not strictly beneath root. Both the staging source and the
+// payload destination live under the data directory, so a single os.Root can
+// anchor every rename.
+func archiveRelUnder(root, path string) (string, error) {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	if err != nil {
+		return "", err
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("path %s escapes %s", path, root)
+	}
+	return rel, nil
+}
+
 // applyMoves performs the renames recorded in the journal. Entries already sitting
 // in the payload are skipped, so an interrupted staging round can be resumed in
-// place without moving anything twice.
+// place without moving anything twice. The renames run through
+// os.OpenRoot(dataDir) so a path component swapped for an escaping symlink after
+// validation cannot move data outside the data directory.
 func (s *taskArchiveFileStage) applyMoves() error {
-	if err := validateArchiveStageJournal(s.resolvedDataDir(), 0, "", 0, s.journal); err != nil {
+	dataDir := s.resolvedDataDir()
+	if err := validateArchiveStageJournal(dataDir, 0, "", 0, s.journal); err != nil {
 		return fmt.Errorf("invalid task archive staging journal: %w", err)
 	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for _, move := range s.journal.Moves {
 		destination := filepath.Join(s.payload, move.Relative)
-		if _, err := os.Lstat(destination); err == nil {
-			continue
-		} else if !os.IsNotExist(err) {
+		destinationRel, err := archiveRelUnder(dataDir, destination)
+		if err != nil {
 			return err
 		}
-		if _, err := os.Lstat(move.Source); err != nil {
-			if os.IsNotExist(err) {
+		if _, err := root.Lstat(destinationRel); err == nil {
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		sourceRel, err := archiveRelUnder(dataDir, move.Source)
+		if err != nil {
+			return err
+		}
+		if _, err := root.Lstat(sourceRel); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
 				// Neither side exists: the path was removed outside the archive flow
 				// after the journal was written. Nothing can be staged for it.
 				continue
 			}
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(destination), archiveDirMode); err != nil {
-			return err
+		if parent := filepath.Dir(destinationRel); parent != "." {
+			if err := root.MkdirAll(parent, archiveDirMode); err != nil {
+				return err
+			}
 		}
-		if err := os.Rename(move.Source, destination); err != nil {
+		if err := root.Rename(sourceRel, destinationRel); err != nil {
 			return fmt.Errorf("stage task archive path %s: %w", move.Source, err)
 		}
 	}
@@ -209,32 +242,52 @@ func (s *taskArchiveFileStage) rollback() error {
 }
 
 // Keep the journal until the caller has also cleaned temporary packages.
+// Like applyMoves, every rename runs through os.OpenRoot(dataDir) so a swapped
+// path component cannot restore data outside the data directory.
 func (s *taskArchiveFileStage) rollbackFiles() error {
-	if err := validateArchiveStageJournal(s.resolvedDataDir(), 0, "", 0, s.journal); err != nil {
+	dataDir := s.resolvedDataDir()
+	if err := validateArchiveStageJournal(dataDir, 0, "", 0, s.journal); err != nil {
 		return fmt.Errorf("invalid task archive staging journal: %w", err)
 	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	var errs []error
 	for i := len(s.journal.Moves) - 1; i >= 0; i-- {
 		move := s.journal.Moves[i]
 		staged := filepath.Join(s.payload, move.Relative)
-		if _, err := os.Lstat(staged); os.IsNotExist(err) {
+		stagedRel, err := archiveRelUnder(dataDir, staged)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if _, err := root.Lstat(stagedRel); errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if _, err := os.Lstat(move.Source); err == nil {
+		sourceRel, err := archiveRelUnder(dataDir, move.Source)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if _, err := root.Lstat(sourceRel); err == nil {
 			errs = append(errs, fmt.Errorf("archive rollback destination exists: %s", move.Source))
 			continue
-		} else if !os.IsNotExist(err) {
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(move.Source), 0o755); err != nil {
-			errs = append(errs, err)
-			continue
+		if parent := filepath.Dir(sourceRel); parent != "." {
+			if err := root.MkdirAll(parent, 0o755); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
-		if err := os.Rename(staged, move.Source); err != nil {
+		if err := root.Rename(stagedRel, sourceRel); err != nil {
 			errs = append(errs, err)
 		}
 	}
