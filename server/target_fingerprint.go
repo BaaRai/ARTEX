@@ -131,8 +131,11 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 
 	var redirects []string
 	var crossHostRedirect string
+	transport := fingerprintTransport()
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
-		Timeout: 3 * time.Second,
+		Transport: transport,
+		Timeout:   3 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			req.URL.User = nil
 			req.Header.Del("Authorization")
@@ -310,6 +313,26 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		})
 	}
 	return fp, factID, nil
+}
+
+// fingerprintTransport is the transport of the fingerprint client. It never
+// reads the *_PROXY environment: a proxy would be dialled instead of the target
+// and would resolve the name itself. It connects through the target gate's
+// pinned dialer: in a gated scope every connection (the goal URL, a redirect
+// hop, a probe path) resolves the name again at the dial and goes only to the
+// addresses a pin covers, so a name that answers another address after the
+// gate check (loopback, private, instance metadata) is not reached. The
+// fingerprint always runs with the task's scope on its context; a scope lost
+// on the way fails the dial closed.
+func fingerprintTransport() *http.Transport {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		base = &http.Transport{}
+	}
+	tr := base.Clone()
+	tr.Proxy = nil
+	tr.DialContext = intercept.PinnedDialer("target_fingerprint", true)
+	return tr
 }
 
 func probeHeadThenGet(ctx context.Context, client *http.Client, target string) int {

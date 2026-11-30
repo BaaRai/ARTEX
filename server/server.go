@@ -82,7 +82,7 @@ type Server struct {
 	authHashKey    string
 	authVersionKey string
 
-	// Test-only seams for pgListModels SSRF checks. All remain zero/nil in
+	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in
 	// ARTEX_LLM_PRIVATE_ENDPOINTS may resolve to private addresses).
 	allowLoopbackModels bool
@@ -196,6 +196,10 @@ type triggeredRun struct {
 	taskDesc  string // task description (task-level, same across one task); rendered once when merged
 	taskGoal  string // task goal (task-level, same across one task); rendered once when merged
 	mergeable bool   // true for finding/goal event triggers (merge by taskID)
+	// sourceTaskIDs are every task that fired this run (one per item, deduped when
+	// merged). The chat turn carries them as a server-owned ctx value so finding
+	// tools can scope writes to the originating task(s); empty for interval fires.
+	sourceTaskIDs []int64
 	// targetGate: the source task had the target gate on when the event fired; a
 	// merged run is gated if any of its fires is. Never carries pins.
 	targetGate bool
@@ -1774,6 +1778,32 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The test sends a real request to the base URL and proxy the form names and
+	// returns the reply or the error text. Same guard as POST /api/llm/models:
+	// both URLs are validated before anything is sent (only public addresses,
+	// or an exact host:port listed in ARTEX_LLM_PRIVATE_ENDPOINTS), and every
+	// connection and redirect goes through it, so the button cannot reach
+	// loopback, private or instance-metadata addresses.
+	guard := newModelURLGuard(s)
+	var proxyURL *url.URL
+	if p := strings.TrimSpace(cfg.Proxy); p != "" {
+		if proxyURL, err = guard.validateURL(r.Context(), p, "proxy"); err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+	}
+	if cfg.Format == agent.FormatOllama && strings.TrimSpace(req.BaseURL) == "" {
+		guard.allowDefaultOllama()
+	} else if strings.TrimSpace(cfg.BaseURL) != "" {
+		if _, err := guard.validateURL(r.Context(), cfg.BaseURL, "endpoint"); err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+	}
+	transport := s.modelTransport(guard, proxyURL)
+	defer transport.CloseIdleConnections()
+	cfg.HTTPTransport = transport
+	cfg.RedirectPolicy = guard
 	// Retry params do [not] go into the connection test: the test has a 30s hard timeout, and stacking the configured retry counts/long intervals on top
 	// would only turn a perfectly usable endpoint into a "timeout failure". The test asks "does this endpoint work at all"; retry pacing
 	// is a runtime concern.
