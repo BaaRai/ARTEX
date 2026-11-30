@@ -1199,7 +1199,7 @@ func TestReportSnapshotRefusesUseWhileAResultSetIsOpen(t *testing.T) {
 		}
 	}
 	// The snapshot is usable again after the stopped iteration.
-	if _, err := s.Findings(); err != nil {
+	if _, _, err := s.SessionTimeouts(); err != nil {
 		t.Fatalf("after a stopped iteration: %v", err)
 	}
 }
