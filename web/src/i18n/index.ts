@@ -10,10 +10,11 @@
 //
 // To translate the UI into another language, add locales/<code>.json and register it below.
 
+import ptBR from "./locales/pt-BR.json";
 import tr from "./locales/tr.json";
 import zhCN from "./locales/zh-CN.json";
 
-export type Locale = "tr" | "en" | "zh-CN";
+export type Locale = "tr" | "en" | "pt-BR" | "zh-CN";
 
 // Used when nothing is saved and the browser language is not one of LOCALES,
 // and for the static prerender, which has no browser.
@@ -22,6 +23,7 @@ export const DEFAULT_LOCALE: Locale = "en";
 export const LOCALES: { code: Locale; label: string }[] = [
   { code: "tr", label: "Türkçe" },
   { code: "en", label: "English" },
+  { code: "pt-BR", label: "Português" },
   { code: "zh-CN", label: "简体中文" },
 ];
 
@@ -30,12 +32,14 @@ const STORAGE_KEY = "artex.locale";
 const DICTIONARIES: Record<Locale, Record<string, string>> = {
   tr: tr as Record<string, string>,
   en: {},
+  "pt-BR": ptBR as Record<string, string>,
   "zh-CN": zhCN as Record<string, string>,
 };
 
 const INTL_LOCALES: Record<Locale, string> = {
   tr: "tr-TR",
   en: "en-US",
+  "pt-BR": "pt-BR",
   "zh-CN": "zh-CN",
 };
 
@@ -73,11 +77,9 @@ const dict = DICTIONARIES[locale];
 export type TVars = Record<string, string | number>;
 
 export function t(key: string, vars?: TVars): string {
-  const s = Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key;
+  const s = Object.hasOwn(dict, key) ? dict[key] : key;
   if (!vars) return s;
-  return s.replace(/\{(\w+)\}/g, (m, name: string) =>
-    Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : m,
-  );
+  return s.replace(/\{(\w+)\}/g, (m, name: string) => (Object.hasOwn(vars, name) ? String(vars[name]) : m));
 }
 
 export function setLocale(next: Locale) {

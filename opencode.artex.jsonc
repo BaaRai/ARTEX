@@ -1,0 +1,20 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "ollama-local/qwen2.5-coder:7b",
+  "provider": {
+    "ollama-local": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Ollama local (ARTEX host GPU)",
+      "options": {
+        "baseURL": "http://host.containers.internal:11434/v1",
+        "apiKey": "ollama"
+      },
+      "models": {
+        "qwen2.5-coder:7b": {
+          "name": "Qwen2.5 Coder 7B (local Ollama)",
+          "tools": true
+        }
+      }
+    }
+  }
+}

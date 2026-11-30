@@ -27,12 +27,24 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
+	"github.com/Autumn-27/artex/atlas"
+	"github.com/Autumn-27/artex/bugbounty"
+	"github.com/Autumn-27/artex/capec"
+	"github.com/Autumn-27/artex/d3fend"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/emb3d"
+	"github.com/Autumn-27/artex/engage"
+	"github.com/Autumn-27/artex/fight"
+	"github.com/Autumn-27/artex/intelcache"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/mitreattack"
+	"github.com/Autumn-27/artex/qai"
+	"github.com/Autumn-27/artex/qaiqrt"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/reportmodels"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
@@ -98,6 +110,25 @@ type Server struct {
 	llmProv   llm.Provider
 	llmDirect llm.Provider // concrete global provider, before any failover pool
 	llmCfg    agent.Config // current LLM config (key not exposed)
+
+	// qai is the QUARTEX Quantum AI engine (vendors, providers, job ledger).
+	qai *qai.Engine
+	// qrt is the QUARTEX-QRT crypto dependency graph and migration engine.
+	qrt       *qaiqrt.Engine
+	mitre     *mitreattack.Engine
+	emb3d     *emb3d.Engine
+	d3fend    *d3fend.Engine
+	atlas     *atlas.Engine
+	fight     *fight.Engine
+	engage    *engage.Engine
+	capec     *capec.Engine
+	bugbounty *bugbounty.Engine
+	reports   *reportmodels.Engine
+
+	ragEngine  *ragEngine
+	semCache   *intelcache.SemanticCache
+	semLoaded  bool
+	promptStat intelcache.PromptStats
 	// llmHealthProfileID is the llm_profiles row llmProv was built from, or 0
 	// when it came from environment settings. Task selections use it to key
 	// breaker health for the global fallback path.
@@ -204,6 +235,17 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
+	s.initQAI()
+	s.initQRT()
+	s.initMITRE()
+	s.initEMB3D()
+	s.initD3FEND()
+	s.initATLAS()
+	s.initFIGHT()
+	s.initENGAGE()
+	s.initCAPEC()
+	s.initBUGBOUNTY()
+	s.initREPORTS()
 	for _, o := range opts {
 		o(s)
 	}
@@ -277,7 +319,18 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		})
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := buildDomainReg(m.Assets())
-		wireTools(m.pg, domainReg)   // built-in tools table: filter per agent + override description/schema + inject defaults
+		wireTools(m.pg, domainReg) // built-in tools table: filter per agent + override description/schema + inject defaults
+		s.seedQAITools()
+		s.seedQRTTools()
+		s.seedMITRETools()
+		s.seedEMB3DTools()
+		s.seedD3FENDTools()
+		s.seedATLASTools()
+		s.seedFIGHTTools()
+		s.seedENGAGETools()
+		s.seedCAPECTools()
+		s.seedBUGBOUNTYTools()
+		s.seedREPORTSTools()
 		seedPrompts(m.pg)            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
 		warnBrokenSkills(s.skillDir) // surface skills whose frontmatter silently failed to parse
 		s.seedOrchestrationTools()   // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
@@ -291,6 +344,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		// differ from the triggers' business cadence, and neither's failures drag the other down — a stuck push must not affect agent triggers.
 		go newNotifier(s).Run(s.ctx)
 		logSink.SetDB(ctx, m.pg) // restore last 100 log rows and enable async persistence
+		if err := seedOpenCodeConsoleProfile(m.pg); err != nil {
+			log.Printf("[opencode-console] bootstrap failed — engine keeps the previous LLM config: %v", err)
+		}
 	}
 	// precedence: persisted DB config > env.
 	if cfg, ok := s.loadLLMConfig(); ok {
@@ -766,6 +822,24 @@ func (s *Server) chatAgentRef() *agent.ChatAgent {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerSideRoutes(mux)
+	s.registerTokenIntelligence(mux)
+	s.registerHarness2(mux)
+	s.registerOpsecUeba(mux)
+	s.registerRRSI(mux)
+	s.registerModrsi(mux)
+	s.registerSeabench(mux)
+	s.registerHarnessObs(mux)
+	s.registerSafeEvo(mux)
+	s.registerSelfOp(mux)
+	s.registerAdaS(mux)
+	s.registerTextGrad(mux)
+	s.registerLATS(mux)
+	s.registerOPRO(mux)
+	s.registerPromptBreeder(mux)
+	s.registerStop(mux)
+	s.registerDspy(mux)
+	s.registerAce(mux)
+	s.registerAnchorGUI(mux)
 
 	// Auth routes — exempt from JWT check (handled in requireAuth)
 	mux.HandleFunc("GET /api/auth/status", s.authStatus)
@@ -1024,6 +1098,167 @@ func (s *Server) Handler() http.Handler {
 	// Skill visibility (by name, more specific, takes priority over the wildcard routes above)
 	mux.HandleFunc("GET /api/visibility/skill/{name}", s.pgSkillVisibility)
 	mux.HandleFunc("POST /api/visibility/skill/toggle", s.pgToggleSkillVisibility)
+	// QUARTEX (Quantum AI)
+	mux.HandleFunc("GET /api/qai/vendors", s.pgQAIListVendors)
+	mux.HandleFunc("GET /api/qai/providers", s.pgQAIListProviders)
+	mux.HandleFunc("POST /api/qai/providers", s.pgQAISaveProvider)
+	mux.HandleFunc("DELETE /api/qai/providers/{id}", s.pgQAIDeleteProvider)
+	mux.HandleFunc("POST /api/qai/providers/active", s.pgQAIActivateProvider)
+	mux.HandleFunc("POST /api/qai/providers/{id}/test", s.pgQAITestProvider)
+	mux.HandleFunc("GET /api/qai/status", s.pgQAIStatus)
+	mux.HandleFunc("GET /api/qai/jobs", s.pgQAIListJobs)
+	mux.HandleFunc("GET /api/qai/jobs/{id}", s.pgQAIGetJob)
+	mux.HandleFunc("POST /api/qai/jobs/{id}/cancel", s.pgQAICancelJob)
+	mux.HandleFunc("POST /api/qai/run", s.pgQAIRun)
+	mux.HandleFunc("POST /api/qai/pqc", s.pgQAIPQC)
+	mux.HandleFunc("GET /api/qai/pqc/rules", s.pgQAIPQCRules)
+
+	// QUARTEX-QRT (crypto dependency graph + quantum prioritization)
+	mux.HandleFunc("GET /api/qrt/graphs", s.pgQRTListGraphs)
+	mux.HandleFunc("GET /api/qrt/graphs/{id}/cbom", s.pgQRTCBOM)
+	mux.HandleFunc("POST /api/qrt/build", s.pgQRTBuild)
+	mux.HandleFunc("POST /api/qrt/optimize", s.pgQRTOptimize)
+	mux.HandleFunc("GET /api/qrt/runs", s.pgQRTListRuns)
+	mux.HandleFunc("GET /api/qrt/runs/{id}", s.pgQRTGetRun)
+	mux.HandleFunc("GET /api/qrt/runs/{id}/report", s.pgQRTReport)
+	mux.HandleFunc("GET /api/qrt/halflife", s.pgQDTList)
+	mux.HandleFunc("POST /api/qrt/halflife", s.pgQDTCompute)
+	mux.HandleFunc("GET /api/qrt/halflife/{id}", s.pgQDTGet)
+	mux.HandleFunc("GET /api/qrt/halflife/{id}/report", s.pgQDTReport)
+	mux.HandleFunc("GET /api/qrt/dynamic", s.pgQRTDynamicList)
+	mux.HandleFunc("POST /api/qrt/dynamic", s.pgQRTDynamicCreate)
+	mux.HandleFunc("GET /api/qrt/dynamic/{id}", s.pgQRTDynamicGet)
+	mux.HandleFunc("GET /api/qrt/dynamic/{id}/report", s.pgQRTDynamicReport)
+	mux.HandleFunc("POST /api/qrt/intent", s.pgQRTIntent)
+
+	mux.HandleFunc("GET /api/mitre/dashboard", s.pgMITREDashboard)
+	mux.HandleFunc("GET /api/bug-bounty/dashboard", s.pgBugBountyDashboard)
+	mux.HandleFunc("GET /api/reports/models", s.pgReportModels)
+	mux.HandleFunc("POST /api/reports/generate", s.pgReportGenerate)
+	mux.HandleFunc("GET /api/reports/documents", s.pgReportDocuments)
+	mux.HandleFunc("GET /api/reports/documents/{id}", s.pgReportDocument)
+	mux.HandleFunc("GET /api/attack/catalog", s.pgMITRECatalog)
+	mux.HandleFunc("GET /api/attack/search", s.pgMITRESearch)
+	mux.HandleFunc("GET /api/attack/objects/{id}", s.pgMITREObject)
+	mux.HandleFunc("GET /api/attack/matrix", s.pgMITREMatrix)
+	mux.HandleFunc("GET /api/attack/capabilities", s.pgMITRECapabilities)
+	mux.HandleFunc("GET /api/attack/mappings", s.pgMITREListMappings)
+	mux.HandleFunc("POST /api/attack/mappings", s.pgMITRECreateMapping)
+	mux.HandleFunc("DELETE /api/attack/mappings/{id}", s.pgMITREDeleteMapping)
+	mux.HandleFunc("GET /api/attack/coverage", s.pgMITRECoverage)
+	mux.HandleFunc("GET /api/attack/navigator", s.pgMITRENavigator)
+
+	mux.HandleFunc("GET /api/emb3d/catalog", s.pgEMB3DCatalog)
+	mux.HandleFunc("GET /api/emb3d/search", s.pgEMB3DSearch)
+	mux.HandleFunc("GET /api/emb3d/objects/{id}", s.pgEMB3DObject)
+	mux.HandleFunc("GET /api/emb3d/threats", s.pgEMB3DThreats)
+	mux.HandleFunc("GET /api/emb3d/mitigations", s.pgEMB3DMitigations)
+	mux.HandleFunc("POST /api/emb3d/assess", s.pgEMB3DAssess)
+	mux.HandleFunc("GET /api/emb3d/capabilities", s.pgEMB3DCapabilities)
+	mux.HandleFunc("GET /api/emb3d/infer", s.pgEMB3DInfer)
+	mux.HandleFunc("GET /api/emb3d/profiles", s.pgEMB3DListProfiles)
+	mux.HandleFunc("POST /api/emb3d/profiles", s.pgEMB3DSaveProfile)
+	mux.HandleFunc("DELETE /api/emb3d/profiles/{id}", s.pgEMB3DDeleteProfile)
+	mux.HandleFunc("GET /api/emb3d/mappings", s.pgEMB3DListMappings)
+	mux.HandleFunc("POST /api/emb3d/mappings", s.pgEMB3DCreateMapping)
+	mux.HandleFunc("DELETE /api/emb3d/mappings/{id}", s.pgEMB3DDeleteMapping)
+	mux.HandleFunc("GET /api/emb3d/coverage", s.pgEMB3DCoverage)
+
+	mux.HandleFunc("GET /api/d3fend/catalog", s.pgD3FENDCatalog)
+	mux.HandleFunc("GET /api/d3fend/search", s.pgD3FENDSearch)
+	mux.HandleFunc("GET /api/d3fend/objects/{id}", s.pgD3FENDObject)
+	mux.HandleFunc("GET /api/d3fend/related", s.pgD3FENDRelated)
+	mux.HandleFunc("GET /api/d3fend/descendants", s.pgD3FENDDescendants)
+	mux.HandleFunc("GET /api/d3fend/tactics", s.pgD3FENDTactics)
+	mux.HandleFunc("GET /api/d3fend/countermeasures", s.pgD3FENDCountermeasures)
+	mux.HandleFunc("POST /api/d3fend/assess", s.pgD3FENDAssess)
+	mux.HandleFunc("GET /api/d3fend/capabilities", s.pgD3FENDCapabilities)
+	mux.HandleFunc("GET /api/d3fend/profiles", s.pgD3FENDListProfiles)
+	mux.HandleFunc("POST /api/d3fend/profiles", s.pgD3FENDSaveProfile)
+	mux.HandleFunc("DELETE /api/d3fend/profiles/{id}", s.pgD3FENDDeleteProfile)
+	mux.HandleFunc("GET /api/d3fend/mappings", s.pgD3FENDListMappings)
+	mux.HandleFunc("POST /api/d3fend/mappings", s.pgD3FENDCreateMapping)
+	mux.HandleFunc("DELETE /api/d3fend/mappings/{id}", s.pgD3FENDDeleteMapping)
+	mux.HandleFunc("GET /api/d3fend/coverage", s.pgD3FENDCoverage)
+
+	mux.HandleFunc("GET /api/atlas/catalog", s.pgATLASCatalog)
+	mux.HandleFunc("GET /api/atlas/search", s.pgATLASSearch)
+	mux.HandleFunc("GET /api/atlas/objects/{id}", s.pgATLASObject)
+	mux.HandleFunc("GET /api/atlas/tactics", s.pgATLASTactics)
+	mux.HandleFunc("GET /api/atlas/techniques", s.pgATLASTechniques)
+	mux.HandleFunc("GET /api/atlas/mitigations", s.pgATLASMitigations)
+	mux.HandleFunc("GET /api/atlas/case-studies", s.pgATLASCaseStudies)
+	mux.HandleFunc("GET /api/atlas/capabilities", s.pgATLASCapabilities)
+	mux.HandleFunc("GET /api/atlas/profiles", s.pgATLASListProfiles)
+	mux.HandleFunc("POST /api/atlas/profiles", s.pgATLASSaveProfile)
+	mux.HandleFunc("DELETE /api/atlas/profiles/{id}", s.pgATLASDeleteProfile)
+	mux.HandleFunc("GET /api/atlas/mappings", s.pgATLASListMappings)
+	mux.HandleFunc("POST /api/atlas/mappings", s.pgATLASCreateMapping)
+	mux.HandleFunc("DELETE /api/atlas/mappings/{id}", s.pgATLASDeleteMapping)
+	mux.HandleFunc("GET /api/atlas/coverage", s.pgATLASCoverage)
+	mux.HandleFunc("GET /api/atlas/navigator", s.pgATLASNavigator)
+
+	mux.HandleFunc("GET /api/fight/catalog", s.pgFIGHTCatalog)
+	mux.HandleFunc("GET /api/fight/search", s.pgFIGHTSearch)
+	mux.HandleFunc("GET /api/fight/objects/{id}", s.pgFIGHTObject)
+	mux.HandleFunc("GET /api/fight/tactics", s.pgFIGHTTactics)
+	mux.HandleFunc("GET /api/fight/techniques", s.pgFIGHTTechniques)
+	mux.HandleFunc("GET /api/fight/mitigations", s.pgFIGHTMitigations)
+	mux.HandleFunc("GET /api/fight/data-sources", s.pgFIGHTDataSources)
+	mux.HandleFunc("GET /api/fight/groups", s.pgFIGHTGroups)
+	mux.HandleFunc("GET /api/fight/campaigns", s.pgFIGHTCampaigns)
+	mux.HandleFunc("GET /api/fight/case-studies", s.pgFIGHTCaseStudies)
+	mux.HandleFunc("GET /api/fight/capabilities", s.pgFIGHTCapabilities)
+	mux.HandleFunc("GET /api/fight/profiles", s.pgFIGHTListProfiles)
+	mux.HandleFunc("POST /api/fight/profiles", s.pgFIGHTSaveProfile)
+	mux.HandleFunc("DELETE /api/fight/profiles/{id}", s.pgFIGHTDeleteProfile)
+	mux.HandleFunc("GET /api/fight/mappings", s.pgFIGHTListMappings)
+	mux.HandleFunc("POST /api/fight/mappings", s.pgFIGHTCreateMapping)
+	mux.HandleFunc("DELETE /api/fight/mappings/{id}", s.pgFIGHTDeleteMapping)
+	mux.HandleFunc("GET /api/fight/coverage", s.pgFIGHTCoverage)
+	mux.HandleFunc("GET /api/fight/navigator", s.pgFIGHTNavigator)
+
+	mux.HandleFunc("GET /api/engage/catalog", s.pgENGAGECatalog)
+	mux.HandleFunc("GET /api/engage/search", s.pgENGAGESearch)
+	mux.HandleFunc("GET /api/engage/objects/{id}", s.pgENGAGEObject)
+	mux.HandleFunc("GET /api/engage/goals", func(w http.ResponseWriter, r *http.Request) { s.pgENGAGEByKind(w, r, engage.KindGoal, "goals") })
+	mux.HandleFunc("GET /api/engage/approaches", func(w http.ResponseWriter, r *http.Request) {
+		s.pgENGAGEByKind(w, r, engage.KindApproach, "approaches")
+	})
+	mux.HandleFunc("GET /api/engage/activities", func(w http.ResponseWriter, r *http.Request) {
+		s.pgENGAGEByKind(w, r, engage.KindActivity, "activities")
+	})
+	mux.HandleFunc("GET /api/engage/vulnerabilities", func(w http.ResponseWriter, r *http.Request) {
+		s.pgENGAGEByKind(w, r, engage.KindVulnerability, "vulnerabilities")
+	})
+	mux.HandleFunc("GET /api/engage/references", func(w http.ResponseWriter, r *http.Request) {
+		s.pgENGAGEByKind(w, r, engage.KindReference, "references")
+	})
+	mux.HandleFunc("GET /api/engage/attack-mappings", s.pgENGAGEAttackMappings)
+	mux.HandleFunc("GET /api/engage/matrix", s.pgENGAGEMatrix)
+	mux.HandleFunc("GET /api/engage/capabilities", s.pgENGAGECapabilities)
+	mux.HandleFunc("GET /api/engage/profiles", s.pgENGAGEListProfiles)
+	mux.HandleFunc("POST /api/engage/profiles", s.pgENGAGESaveProfile)
+	mux.HandleFunc("DELETE /api/engage/profiles/{id}", s.pgENGAGEDeleteProfile)
+	mux.HandleFunc("GET /api/engage/mappings", s.pgENGAGEListMappings)
+	mux.HandleFunc("POST /api/engage/mappings", s.pgENGAGECreateMapping)
+	mux.HandleFunc("DELETE /api/engage/mappings/{id}", s.pgENGAGEDeleteMapping)
+	mux.HandleFunc("GET /api/engage/coverage", s.pgENGAGECoverage)
+	mux.HandleFunc("GET /api/engage/layer", s.pgENGAGELayer)
+
+	mux.HandleFunc("GET /api/capec/catalog", s.pgCAPECCatalog)
+	mux.HandleFunc("GET /api/capec/search", s.pgCAPECSearch)
+	mux.HandleFunc("GET /api/capec/objects/{id}", s.pgCAPECObject)
+	mux.HandleFunc("GET /api/capec/patterns", func(w http.ResponseWriter, r *http.Request) { s.pgCAPECByKind(w, r, capec.KindPattern, "patterns") })
+	mux.HandleFunc("GET /api/capec/categories", func(w http.ResponseWriter, r *http.Request) { s.pgCAPECByKind(w, r, capec.KindCategory, "categories") })
+	mux.HandleFunc("GET /api/capec/views", func(w http.ResponseWriter, r *http.Request) { s.pgCAPECByKind(w, r, capec.KindView, "views") })
+	mux.HandleFunc("GET /api/capec/related", s.pgCAPECRelated)
+	mux.HandleFunc("GET /api/capec/capabilities", s.pgCAPECCapabilities)
+	mux.HandleFunc("GET /api/capec/mappings", s.pgCAPECListMappings)
+	mux.HandleFunc("POST /api/capec/mappings", s.pgCAPECCreateMapping)
+	mux.HandleFunc("DELETE /api/capec/mappings/{id}", s.pgCAPECDeleteMapping)
+	mux.HandleFunc("GET /api/capec/coverage", s.pgCAPECCoverage)
+
 	// LLM multi-profile
 	mux.HandleFunc("GET /api/llm/profiles", s.pgListProfiles)
 	mux.HandleFunc("POST /api/llm/profiles", s.pgSaveProfile)

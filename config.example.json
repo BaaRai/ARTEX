@@ -22,5 +22,7 @@
   "skill_dir": "/opt/artex/skills",
 
   "_comment_task_user_agents": "Leave empty to disable. To opt in, map a live task ID to an object with a nonempty origins list and an optional public reference. See docs/scanner-user-agent.md.",
-  "task_user_agents": {}
+  "task_user_agents": {},
+
+  "_comment_quartex": "Quantum AI vendors are configured at System > QUARTEX in the UI or with the ARTEX_QAI_* / ARTEX_QAI_PROVIDERS environment variables (see .env.example and docs/quartex.md). Credentials are encrypted in PostgreSQL, never in this file."
 }

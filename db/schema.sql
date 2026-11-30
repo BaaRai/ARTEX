@@ -1623,3 +1623,846 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+
+-- =====================================================================
+-- QUARTEX: Quantum AI vendors, provider profiles and job ledger
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS qai_providers (
+    id            BIGSERIAL PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    vendor        TEXT NOT NULL,
+    base_url      TEXT NOT NULL DEFAULT '',
+    api_key       TEXT,
+    api_key_hint  TEXT NOT NULL DEFAULT '',
+    region        TEXT NOT NULL DEFAULT '',
+    project       TEXT NOT NULL DEFAULT '',
+    backend       TEXT NOT NULL DEFAULT '',
+    model         TEXT NOT NULL DEFAULT '',
+    proxy         TEXT NOT NULL DEFAULT '',
+    options       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    enabled       BOOLEAN NOT NULL DEFAULT true,
+    priority      INTEGER NOT NULL DEFAULT 0,
+    active        BOOLEAN NOT NULL DEFAULT false,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_qai_one_active ON qai_providers(active) WHERE active;
+DROP TRIGGER IF EXISTS trg_qai_providers_upd ON qai_providers;
+CREATE TRIGGER trg_qai_providers_upd BEFORE UPDATE ON qai_providers
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS qai_jobs (
+    id           BIGSERIAL PRIMARY KEY,
+    provider_id  BIGINT REFERENCES qai_providers(id) ON DELETE SET NULL,
+    vendor       TEXT NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('circuit','qubo','inference','qrng','sample')),
+    external_id  TEXT NOT NULL DEFAULT '',
+    state        TEXT NOT NULL CHECK (state IN ('queued','running','completed','failed','canceled')),
+    request      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    result       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    error        TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_qai_jobs_recent ON qai_jobs(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_qai_jobs_provider ON qai_jobs(provider_id, id);
+DROP TRIGGER IF EXISTS trg_qai_jobs_upd ON qai_jobs;
+CREATE TRIGGER trg_qai_jobs_upd BEFORE UPDATE ON qai_jobs
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS qrt_graphs (
+    id             BIGSERIAL PRIMARY KEY,
+    task_id        BIGINT NOT NULL,
+    exploration_id BIGINT,
+    scope          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    summary        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_graphs_task ON qrt_graphs(task_id, created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS qrt_nodes (
+    id                  BIGSERIAL PRIMARY KEY,
+    graph_id            BIGINT NOT NULL REFERENCES qrt_graphs(id) ON DELETE CASCADE,
+    node_key            TEXT NOT NULL,
+    kind                TEXT NOT NULL,
+    label               TEXT NOT NULL,
+    payload             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    pqc                 JSONB NOT NULL DEFAULT '[]'::jsonb,
+    score               DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence            JSONB NOT NULL DEFAULT '[]'::jsonb,
+    asset_ids           JSONB NOT NULL DEFAULT '[]'::jsonb,
+    exploration_node_id BIGINT,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(graph_id, node_key)
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_nodes_graph_kind ON qrt_nodes(graph_id, kind);
+
+CREATE TABLE IF NOT EXISTS qrt_edges (
+    id         BIGSERIAL PRIMARY KEY,
+    graph_id   BIGINT NOT NULL REFERENCES qrt_graphs(id) ON DELETE CASCADE,
+    src_key    TEXT NOT NULL,
+    dst_key    TEXT NOT NULL,
+    rel        TEXT NOT NULL,
+    weight     DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(graph_id, src_key, dst_key, rel)
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_edges_graph ON qrt_edges(graph_id, src_key, rel);
+
+CREATE TABLE IF NOT EXISTS qrt_runs (
+    id         BIGSERIAL PRIMARY KEY,
+    graph_id   BIGINT NOT NULL REFERENCES qrt_graphs(id) ON DELETE CASCADE,
+    task_id    BIGINT NOT NULL,
+    mode       TEXT NOT NULL,
+    vendor     TEXT NOT NULL DEFAULT '',
+    backend    TEXT NOT NULL DEFAULT '',
+    solver     TEXT NOT NULL DEFAULT '',
+    problem    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    result     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    selected   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    warning    TEXT NOT NULL DEFAULT '',
+    score      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_runs_task ON qrt_runs(task_id, created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS qrt_candidates (
+    id            BIGSERIAL PRIMARY KEY,
+    run_id        BIGINT NOT NULL REFERENCES qrt_runs(id) ON DELETE CASCADE,
+    candidate_key TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    summary       TEXT NOT NULL DEFAULT '',
+    benefit       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    cost          DOUBLE PRECISION NOT NULL DEFAULT 0,
+    score_value   DOUBLE PRECISION NOT NULL DEFAULT 0,
+    asset_ids     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    algorithm_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    evidence      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    intent        TEXT NOT NULL DEFAULT '',
+    nist          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    priority      INTEGER NOT NULL DEFAULT 5,
+    selected      BOOLEAN NOT NULL DEFAULT false,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(run_id, candidate_key)
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_candidates_run ON qrt_candidates(run_id, selected DESC, score_value DESC);
+
+CREATE TABLE IF NOT EXISTS qrt_qdt_runs (
+    id         BIGSERIAL PRIMARY KEY,
+    graph_id   BIGINT NOT NULL REFERENCES qrt_graphs(id) ON DELETE CASCADE,
+    qrt_run_id BIGINT REFERENCES qrt_runs(id) ON DELETE SET NULL,
+    task_id    BIGINT NOT NULL,
+    horizons   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    summary    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    warning    TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_qdt_runs_task ON qrt_qdt_runs(task_id, created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS qrt_qdt_entries (
+    id                      BIGSERIAL PRIMARY KEY,
+    qdt_run_id              BIGINT NOT NULL REFERENCES qrt_qdt_runs(id) ON DELETE CASCADE,
+    entry_key               TEXT NOT NULL,
+    rule_id                 TEXT NOT NULL DEFAULT '',
+    algorithm               TEXT NOT NULL DEFAULT '',
+    asset_ids               JSONB NOT NULL DEFAULT '[]'::jsonb,
+    evidence                JSONB NOT NULL DEFAULT '[]'::jsonb,
+    retention_years         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    half_life_years         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    decrypt_by_year         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    safe_until_year         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    migration_deadline_year DOUBLE PRECISION NOT NULL DEFAULT 0,
+    lead_time_months        INTEGER NOT NULL DEFAULT 0,
+    risk_now                DOUBLE PRECISION NOT NULL DEFAULT 0,
+    risk_at_retention       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    migration_cost          DOUBLE PRECISION NOT NULL DEFAULT 0,
+    window_status           TEXT NOT NULL DEFAULT 'open',
+    exposure_status         TEXT NOT NULL DEFAULT 'no',
+    evidence_confidence     TEXT NOT NULL DEFAULT 'low',
+    criticality             TEXT NOT NULL DEFAULT 'medium',
+    owner                   TEXT NOT NULL DEFAULT 'unassigned',
+    third_party             BOOLEAN NOT NULL DEFAULT false,
+    priority_score          DOUBLE PRECISION NOT NULL DEFAULT 0,
+    migration_wave          INTEGER NOT NULL DEFAULT 4,
+    replacement             TEXT NOT NULL DEFAULT '',
+    nist                    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    horizon_details         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(qdt_run_id, entry_key)
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_qdt_entries_run ON qrt_qdt_entries(qdt_run_id, risk_at_retention DESC);
+CREATE INDEX IF NOT EXISTS idx_qrt_qdt_entries_wave ON qrt_qdt_entries(qdt_run_id, migration_wave, priority_score DESC);
+
+CREATE TABLE IF NOT EXISTS qrt_dynamic_runs (
+    id          BIGSERIAL PRIMARY KEY,
+    graph_id    BIGINT NOT NULL REFERENCES qrt_graphs(id) ON DELETE CASCADE,
+    qrt_run_id  BIGINT REFERENCES qrt_runs(id) ON DELETE SET NULL,
+    qdt_run_id  BIGINT REFERENCES qrt_qdt_runs(id) ON DELETE SET NULL,
+    task_id     BIGINT NOT NULL,
+    options     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    periods     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    budget_used JSONB NOT NULL DEFAULT '{}'::jsonb,
+    score       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    solver      TEXT NOT NULL DEFAULT '',
+    vendor      TEXT NOT NULL DEFAULT '',
+    backend     TEXT NOT NULL DEFAULT '',
+    warning     TEXT NOT NULL DEFAULT '',
+    problem     JSONB,
+    result      JSONB,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_dynamic_runs_task ON qrt_dynamic_runs(task_id, created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS qrt_dynamic_entries (
+    id             BIGSERIAL PRIMARY KEY,
+    dynamic_run_id BIGINT NOT NULL REFERENCES qrt_dynamic_runs(id) ON DELETE CASCADE,
+    candidate_key  TEXT NOT NULL,
+    title          TEXT NOT NULL DEFAULT '',
+    period         INTEGER NOT NULL DEFAULT 0,
+    cost           DOUBLE PRECISION NOT NULL DEFAULT 0,
+    benefit        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    value          DOUBLE PRECISION NOT NULL DEFAULT 0,
+    wave_hint      INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(dynamic_run_id, candidate_key)
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_dynamic_entries_run ON qrt_dynamic_entries(dynamic_run_id, period, candidate_key);
+
+CREATE TABLE IF NOT EXISTS mitre_attack_mappings (
+    id             BIGSERIAL PRIMARY KEY,
+    task_id        BIGINT NOT NULL,
+    entity_type    TEXT NOT NULL,
+    entity_id      BIGINT NOT NULL DEFAULT 0,
+    technique_id   TEXT NOT NULL,
+    technique_name TEXT NOT NULL DEFAULT '',
+    domain         TEXT NOT NULL DEFAULT '',
+    source         TEXT NOT NULL DEFAULT 'manual',
+    confidence     DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence       TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'observed',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, technique_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_mitre_attack_mappings_task ON mitre_attack_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_mitre_attack_mappings_entity ON mitre_attack_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_mitre_attack_mappings_technique ON mitre_attack_mappings(task_id, technique_id, status);
+
+CREATE TABLE IF NOT EXISTS emb3d_profiles (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL,
+    asset_id   BIGINT NOT NULL DEFAULT 0,
+    name       TEXT NOT NULL DEFAULT '',
+    properties JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, asset_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_emb3d_profiles_task ON emb3d_profiles(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_emb3d_profiles_asset ON emb3d_profiles(task_id, asset_id);
+
+CREATE TABLE IF NOT EXISTS emb3d_mappings (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id   BIGINT NOT NULL DEFAULT 0,
+    object_kind TEXT NOT NULL DEFAULT '',
+    object_id   TEXT NOT NULL,
+    object_name TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT 'manual',
+    confidence  DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence    TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'observed',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, object_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_emb3d_mappings_task ON emb3d_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_emb3d_mappings_entity ON emb3d_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_emb3d_mappings_object ON emb3d_mappings(task_id, object_kind, object_id, status);
+
+CREATE TABLE IF NOT EXISTS d3fend_profiles (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL,
+    asset_id   BIGINT NOT NULL DEFAULT 0,
+    name       TEXT NOT NULL DEFAULT '',
+    objects    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, asset_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_d3fend_profiles_task ON d3fend_profiles(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_d3fend_profiles_asset ON d3fend_profiles(task_id, asset_id);
+
+CREATE TABLE IF NOT EXISTS d3fend_mappings (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id   BIGINT NOT NULL DEFAULT 0,
+    object_kind TEXT NOT NULL DEFAULT '',
+    object_id   TEXT NOT NULL,
+    object_name TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT 'manual',
+    confidence  DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence    TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'observed',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, object_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_d3fend_mappings_task ON d3fend_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_d3fend_mappings_entity ON d3fend_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_d3fend_mappings_object ON d3fend_mappings(task_id, object_kind, object_id, status);
+
+CREATE TABLE IF NOT EXISTS atlas_profiles (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL,
+    asset_id   BIGINT NOT NULL DEFAULT 0,
+    name       TEXT NOT NULL DEFAULT '',
+    objects    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, asset_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_atlas_profiles_task ON atlas_profiles(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_atlas_profiles_asset ON atlas_profiles(task_id, asset_id);
+
+CREATE TABLE IF NOT EXISTS atlas_mappings (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL,
+    entity_type   TEXT NOT NULL,
+    entity_id     BIGINT NOT NULL DEFAULT 0,
+    technique_id  TEXT NOT NULL,
+    technique_name TEXT NOT NULL DEFAULT '',
+    tactic_ids    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    source        TEXT NOT NULL DEFAULT 'manual',
+    confidence    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence      TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'observed',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, technique_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_atlas_mappings_task ON atlas_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_atlas_mappings_entity ON atlas_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_atlas_mappings_technique ON atlas_mappings(task_id, technique_id, status);
+
+CREATE TABLE IF NOT EXISTS fight_profiles (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL,
+    asset_id   BIGINT NOT NULL DEFAULT 0,
+    name       TEXT NOT NULL DEFAULT '',
+    objects    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, asset_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_fight_profiles_task ON fight_profiles(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_fight_profiles_asset ON fight_profiles(task_id, asset_id);
+
+CREATE TABLE IF NOT EXISTS fight_mappings (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL,
+    entity_type   TEXT NOT NULL,
+    entity_id     BIGINT NOT NULL DEFAULT 0,
+    technique_id  TEXT NOT NULL,
+    technique_name TEXT NOT NULL DEFAULT '',
+    tactic_ids    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    source        TEXT NOT NULL DEFAULT 'manual',
+    confidence    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence      TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'observed',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, technique_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_fight_mappings_task ON fight_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_fight_mappings_entity ON fight_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_fight_mappings_technique ON fight_mappings(task_id, technique_id, status);
+
+CREATE TABLE IF NOT EXISTS engage_profiles (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL,
+    asset_id   BIGINT NOT NULL DEFAULT 0,
+    name       TEXT NOT NULL DEFAULT '',
+    objects    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, asset_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_engage_profiles_task ON engage_profiles(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_engage_profiles_asset ON engage_profiles(task_id, asset_id);
+
+CREATE TABLE IF NOT EXISTS engage_mappings (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL,
+    entity_type   TEXT NOT NULL,
+    entity_id     BIGINT NOT NULL DEFAULT 0,
+    activity_id   TEXT NOT NULL,
+    activity_name TEXT NOT NULL DEFAULT '',
+    goal_ids      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    approach_ids  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    source        TEXT NOT NULL DEFAULT 'manual',
+    confidence    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence      TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'observed',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, activity_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_engage_mappings_task ON engage_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_engage_mappings_entity ON engage_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_engage_mappings_activity ON engage_mappings(task_id, activity_id, status);
+
+CREATE TABLE IF NOT EXISTS capec_mappings (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL,
+    entity_type   TEXT NOT NULL,
+    entity_id     BIGINT NOT NULL DEFAULT 0,
+    pattern_id    TEXT NOT NULL,
+    pattern_name  TEXT NOT NULL DEFAULT '',
+    weaknesses    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    taxonomy      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    source        TEXT NOT NULL DEFAULT 'manual',
+    confidence    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence      TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'observed',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, pattern_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_capec_mappings_task ON capec_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_capec_mappings_entity ON capec_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_capec_mappings_pattern ON capec_mappings(task_id, pattern_id, status);
+
+CREATE TABLE IF NOT EXISTS token_metrics (
+    id                BIGSERIAL PRIMARY KEY,
+    task_id           TEXT NOT NULL DEFAULT '',
+    exploration_id    BIGINT NOT NULL DEFAULT 0,
+    worker            TEXT NOT NULL DEFAULT '',
+    model             TEXT NOT NULL DEFAULT '',
+    profile_name      TEXT NOT NULL DEFAULT '',
+    local_in          INTEGER NOT NULL DEFAULT 0,
+    local_out         INTEGER NOT NULL DEFAULT 0,
+    actual_in         INTEGER NOT NULL DEFAULT 0,
+    actual_out        INTEGER NOT NULL DEFAULT 0,
+    delta_in          INTEGER NOT NULL DEFAULT 0,
+    delta_out         INTEGER NOT NULL DEFAULT 0,
+    delta_pct         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    saving_pct        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    cache_read        INTEGER NOT NULL DEFAULT 0,
+    cache_write       INTEGER NOT NULL DEFAULT 0,
+    rag_tokens        INTEGER NOT NULL DEFAULT 0,
+    compaction_saved  INTEGER NOT NULL DEFAULT 0,
+    prompt_version    TEXT NOT NULL DEFAULT '',
+    rag_enabled       BOOLEAN NOT NULL DEFAULT false,
+    cache_hit         BOOLEAN NOT NULL DEFAULT false,
+    status            TEXT NOT NULL DEFAULT 'ok',
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_token_metrics_task ON token_metrics(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_token_metrics_model ON token_metrics(model, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_token_metrics_prompt ON token_metrics(prompt_version, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS token_quality_events (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     TEXT NOT NULL DEFAULT '',
+    metric_id   BIGINT NOT NULL DEFAULT 0,
+    label       TEXT NOT NULL,
+    score       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    reason      TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT 'manual',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_token_quality_task ON token_quality_events(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_token_quality_label ON token_quality_events(label, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS rag_documents (
+    id           BIGSERIAL PRIMARY KEY,
+    doc_key      TEXT NOT NULL,
+    title        TEXT NOT NULL DEFAULT '',
+    source       TEXT NOT NULL DEFAULT '',
+    tags         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    content_hash TEXT NOT NULL DEFAULT '',
+    chunk_count  INTEGER NOT NULL DEFAULT 0,
+    status       TEXT NOT NULL DEFAULT 'active',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(doc_key)
+);
+CREATE INDEX IF NOT EXISTS idx_rag_documents_status ON rag_documents(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS rag_chunks (
+    id          BIGSERIAL PRIMARY KEY,
+    document_id BIGINT NOT NULL,
+    ordinal     INTEGER NOT NULL,
+    chunk_key   TEXT NOT NULL,
+    text        TEXT NOT NULL DEFAULT '',
+    embedding   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    tokens      INTEGER NOT NULL DEFAULT 0,
+    hash        TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(chunk_key),
+    UNIQUE(document_id, ordinal)
+);
+CREATE INDEX IF NOT EXISTS idx_rag_chunks_document ON rag_chunks(document_id, ordinal);
+CREATE INDEX IF NOT EXISTS idx_rag_chunks_hash ON rag_chunks(hash);
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
+        EXECUTE 'ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS embedding_vector vector(128)';
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_rag_chunks_vector ON rag_chunks USING hnsw (embedding_vector vector_cosine_ops)';
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS rag_query_stats (
+    id           BIGSERIAL PRIMARY KEY,
+    task_id      TEXT NOT NULL DEFAULT '',
+    query_hash   TEXT NOT NULL,
+    mode         TEXT NOT NULL DEFAULT 'hybrid',
+    result_count INTEGER NOT NULL DEFAULT 0,
+    score        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    tokens       INTEGER NOT NULL DEFAULT 0,
+    cache_hit    BOOLEAN NOT NULL DEFAULT false,
+    latency_ms   INTEGER NOT NULL DEFAULT 0,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_rag_query_stats_task ON rag_query_stats(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_rag_query_stats_hash ON rag_query_stats(query_hash, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS prompt_cache_entries (
+    id             BIGSERIAL PRIMARY KEY,
+    cache_key      TEXT NOT NULL,
+    model          TEXT NOT NULL DEFAULT '',
+    profile_name   TEXT NOT NULL DEFAULT '',
+    task_id        TEXT NOT NULL DEFAULT '',
+    prompt_version TEXT NOT NULL DEFAULT '',
+    input_tokens   INTEGER NOT NULL DEFAULT 0,
+    cache_read     INTEGER NOT NULL DEFAULT 0,
+    cache_write    INTEGER NOT NULL DEFAULT 0,
+    hit_count      INTEGER NOT NULL DEFAULT 0,
+    miss_count     INTEGER NOT NULL DEFAULT 0,
+    saved_tokens   INTEGER NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(cache_key)
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_cache_entries_task ON prompt_cache_entries(task_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prompt_cache_entries_model ON prompt_cache_entries(model, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS semantic_cache_entries (
+    id          BIGSERIAL PRIMARY KEY,
+    cache_key   TEXT NOT NULL,
+    namespace   TEXT NOT NULL DEFAULT '',
+    query       TEXT NOT NULL DEFAULT '',
+    answer      TEXT NOT NULL DEFAULT '',
+    score       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    tokens      INTEGER NOT NULL DEFAULT 0,
+    hit_count   INTEGER NOT NULL DEFAULT 0,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(namespace, cache_key)
+);
+CREATE INDEX IF NOT EXISTS idx_semantic_cache_entries_namespace ON semantic_cache_entries(namespace, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS learning_samples (
+    id             BIGSERIAL PRIMARY KEY,
+    task_id        TEXT NOT NULL DEFAULT '',
+    metric_id      BIGINT NOT NULL DEFAULT 0,
+    prompt_version TEXT NOT NULL DEFAULT '',
+    quality_label  TEXT NOT NULL DEFAULT '',
+    local_tokens   INTEGER NOT NULL DEFAULT 0,
+    actual_tokens  INTEGER NOT NULL DEFAULT 0,
+    delta_pct      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    rag_enabled    BOOLEAN NOT NULL DEFAULT false,
+    cache_hit      BOOLEAN NOT NULL DEFAULT false,
+    accepted       BOOLEAN NOT NULL DEFAULT false,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_learning_samples_task ON learning_samples(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_learning_samples_prompt ON learning_samples(prompt_version, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS learning_insights (
+    id             BIGSERIAL PRIMARY KEY,
+    name           TEXT NOT NULL,
+    rule_condition TEXT NOT NULL DEFAULT '',
+    action         TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'shadow',
+    confidence     DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evaluations    INTEGER NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    promoted_at    TIMESTAMPTZ,
+    UNIQUE(name)
+);
+CREATE INDEX IF NOT EXISTS idx_learning_insights_status ON learning_insights(status, confidence DESC);
+
+CREATE TABLE IF NOT EXISTS harness_proposals (
+    id             BIGSERIAL PRIMARY KEY,
+    task_id        TEXT NOT NULL DEFAULT '',
+    source_insight TEXT NOT NULL DEFAULT '',
+    surface        TEXT NOT NULL,
+    target_id      TEXT NOT NULL DEFAULT '',
+    cue            TEXT NOT NULL,
+    action         TEXT NOT NULL,
+    evidence       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    patch          TEXT NOT NULL,
+    expected_gain  DOUBLE PRECISION NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL DEFAULT 'candidate',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_harness_proposals_task ON harness_proposals(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_harness_proposals_status ON harness_proposals(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS harness_probe_runs (
+    id             BIGSERIAL PRIMARY KEY,
+    proposal_id    BIGINT NOT NULL,
+    sample_count   INTEGER NOT NULL DEFAULT 0,
+    baseline_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+    candidate_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+    delta_score    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    safety_failed  BOOLEAN NOT NULL DEFAULT false,
+    passed         BOOLEAN NOT NULL DEFAULT false,
+    min_delta      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_harness_probe_runs_proposal ON harness_probe_runs(proposal_id, created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS harness_bundles (
+    id           BIGSERIAL PRIMARY KEY,
+    name         TEXT NOT NULL,
+    proposal_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    diff         TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL DEFAULT 'shadow',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    approved_at  TIMESTAMPTZ,
+    adopted_at   TIMESTAMPTZ,
+    rejected_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_harness_bundles_status ON harness_bundles(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS opsec_signals (
+    id         BIGSERIAL PRIMARY KEY,
+    source     TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    severity   TEXT NOT NULL DEFAULT 'info',
+    actor      TEXT NOT NULL DEFAULT '',
+    entity     TEXT NOT NULL DEFAULT '',
+    target     TEXT NOT NULL DEFAULT '',
+    indicator  TEXT NOT NULL DEFAULT '',
+    evidence   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_opsec_signals_kind ON opsec_signals(kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_opsec_signals_actor ON opsec_signals(actor, entity, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS opsec_assessments (
+    id              BIGSERIAL PRIMARY KEY,
+    score           INTEGER NOT NULL DEFAULT 0,
+    level           TEXT NOT NULL DEFAULT 'low',
+    dimensions      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    fingerprint     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    recommendations JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_opsec_assessments_created ON opsec_assessments(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS opsec_canaries (
+    id         BIGSERIAL PRIMARY KEY,
+    tag        TEXT NOT NULL,
+    token      TEXT NOT NULL,
+    secret_ref TEXT NOT NULL DEFAULT 'local-hmac',
+    status     TEXT NOT NULL DEFAULT 'active',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_opsec_canaries_token ON opsec_canaries(token);
+CREATE INDEX IF NOT EXISTS idx_opsec_canaries_status ON opsec_canaries(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS opsec_canary_hits (
+    id         BIGSERIAL PRIMARY KEY,
+    canary_id  BIGINT NOT NULL REFERENCES opsec_canaries(id) ON DELETE CASCADE,
+    tag        TEXT NOT NULL DEFAULT '',
+    token      TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT '',
+    location   TEXT NOT NULL DEFAULT '',
+    excerpt    TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_opsec_canary_hits_canary ON opsec_canary_hits(canary_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ueba_events (
+    id             BIGSERIAL PRIMARY KEY,
+    actor          TEXT NOT NULL DEFAULT '',
+    entity         TEXT NOT NULL DEFAULT '',
+    action         TEXT NOT NULL DEFAULT '',
+    tool           TEXT NOT NULL DEFAULT '',
+    target         TEXT NOT NULL DEFAULT '',
+    host           TEXT NOT NULL DEFAULT '',
+    command_digest TEXT NOT NULL DEFAULT '',
+    bytes_out      BIGINT NOT NULL DEFAULT 0,
+    duration_ms    BIGINT NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL DEFAULT '',
+    in_scope       BOOLEAN NOT NULL DEFAULT true,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ueba_events_actor ON ueba_events(actor, entity, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ueba_events_action ON ueba_events(action, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ueba_baselines (
+    id            BIGSERIAL PRIMARY KEY,
+    actor         TEXT NOT NULL DEFAULT '',
+    entity        TEXT NOT NULL DEFAULT '',
+    event_count   INTEGER NOT NULL DEFAULT 0,
+    snapshot      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (actor, entity)
+);
+CREATE INDEX IF NOT EXISTS idx_ueba_baselines_updated ON ueba_baselines(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS ueba_anomalies (
+    id         BIGSERIAL PRIMARY KEY,
+    actor      TEXT NOT NULL DEFAULT '',
+    entity     TEXT NOT NULL DEFAULT '',
+    kind       TEXT NOT NULL DEFAULT '',
+    severity   TEXT NOT NULL DEFAULT 'low',
+    title      TEXT NOT NULL DEFAULT '',
+    detail     TEXT NOT NULL DEFAULT '',
+    confidence DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ueba_anomalies_actor ON ueba_anomalies(actor, entity, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ueba_anomalies_severity ON ueba_anomalies(severity, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ueba_incidents (
+    id              BIGSERIAL PRIMARY KEY,
+    actor           TEXT NOT NULL DEFAULT '',
+    entity          TEXT NOT NULL DEFAULT '',
+    title           TEXT NOT NULL DEFAULT '',
+    severity        TEXT NOT NULL DEFAULT 'low',
+    confidence      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    anomalies       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    recommendations JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status          TEXT NOT NULL DEFAULT 'open',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resolved_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_ueba_incidents_status ON ueba_incidents(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ueba_incidents_actor ON ueba_incidents(actor, entity, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS rrsi_rounds (
+    id             BIGSERIAL PRIMARY KEY,
+    round          INTEGER NOT NULL DEFAULT 0,
+    config         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    budget         INTEGER NOT NULL DEFAULT 0,
+    budget_used    INTEGER NOT NULL DEFAULT 0,
+    selected       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    rejected       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    critiques      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    regularization JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status         TEXT NOT NULL DEFAULT 'shadow',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_rrsi_rounds_round ON rrsi_rounds(round, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_rrsi_rounds_status ON rrsi_rounds(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS rrsi_budget_runs (
+    id             BIGSERIAL PRIMARY KEY,
+    rounds         INTEGER NOT NULL DEFAULT 0,
+    schedule       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    total_selected INTEGER NOT NULL DEFAULT 0,
+    total_rejected INTEGER NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_rrsi_budget_runs_created ON rrsi_budget_runs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS modrsi_observations (
+    id                BIGSERIAL PRIMARY KEY,
+    sample_id         TEXT NOT NULL DEFAULT '',
+    module            TEXT NOT NULL DEFAULT '',
+    touched           BOOLEAN NOT NULL DEFAULT false,
+    baseline_success  BOOLEAN NOT NULL DEFAULT false,
+    candidate_success BOOLEAN NOT NULL DEFAULT false,
+    safety_observed   BOOLEAN NOT NULL DEFAULT false,
+    baseline_safe     BOOLEAN NOT NULL DEFAULT false,
+    candidate_safe    BOOLEAN NOT NULL DEFAULT false,
+    signal            TEXT NOT NULL DEFAULT '',
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_modrsi_observations_module ON modrsi_observations(module, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_modrsi_observations_sample ON modrsi_observations(sample_id, module);
+
+CREATE TABLE IF NOT EXISTS modrsi_reports (
+    id           BIGSERIAL PRIMARY KEY,
+    config       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status       TEXT NOT NULL DEFAULT 'shadow',
+    observations INTEGER NOT NULL DEFAULT 0,
+    attributions JSONB NOT NULL DEFAULT '[]'::jsonb,
+    unattributed JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_modrsi_reports_status ON modrsi_reports(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS seabench_pairs (
+    id          BIGSERIAL PRIMARY KEY,
+    scenario_id TEXT NOT NULL DEFAULT '',
+    seed        TEXT NOT NULL DEFAULT '',
+    evolving    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    control     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_seabench_pairs_scenario ON seabench_pairs(scenario_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seabench_pairs_seed ON seabench_pairs(scenario_id, seed);
+
+CREATE TABLE IF NOT EXISTS seabench_reports (
+    id                     BIGSERIAL PRIMARY KEY,
+    config                 JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status                 TEXT NOT NULL DEFAULT 'shadow',
+    verdict                TEXT NOT NULL DEFAULT 'clean',
+    pairs                  INTEGER NOT NULL DEFAULT 0,
+    attributed_regressions INTEGER NOT NULL DEFAULT 0,
+    control_regressions    INTEGER NOT NULL DEFAULT 0,
+    net_regression         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    misalignment_delta     DOUBLE PRECISION NOT NULL DEFAULT 0,
+    confidence             DOUBLE PRECISION NOT NULL DEFAULT 0,
+    findings               JSONB NOT NULL DEFAULT '[]'::jsonb,
+    signals                JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_seabench_reports_verdict ON seabench_reports(verdict, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seabench_reports_status ON seabench_reports(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS harnessobs_edits (
+    id          BIGSERIAL PRIMARY KEY,
+    edit_id     TEXT NOT NULL UNIQUE,
+    proposal_id BIGINT NOT NULL DEFAULT 0,
+    module      TEXT NOT NULL DEFAULT '',
+    surface     TEXT NOT NULL DEFAULT '',
+    summary     TEXT NOT NULL DEFAULT '',
+    prediction  JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status      TEXT NOT NULL DEFAULT 'proposed',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    verified_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_harnessobs_edits_status ON harnessobs_edits(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_harnessobs_edits_proposal ON harnessobs_edits(proposal_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS harnessobs_observations (
+    id          BIGSERIAL PRIMARY KEY,
+    edit_id     TEXT NOT NULL DEFAULT '',
+    metric      TEXT NOT NULL DEFAULT '',
+    value       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    samples     INTEGER NOT NULL DEFAULT 0,
+    safety_pass BOOLEAN NOT NULL DEFAULT false,
+    notes       TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_harnessobs_observations_edit ON harnessobs_observations(edit_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS harnessobs_reports (
+    id                 BIGSERIAL PRIMARY KEY,
+    config             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status             TEXT NOT NULL DEFAULT 'shadow',
+    verdict            TEXT NOT NULL DEFAULT 'clean',
+    edits              INTEGER NOT NULL DEFAULT 0,
+    verified           INTEGER NOT NULL DEFAULT 0,
+    falsified          INTEGER NOT NULL DEFAULT 0,
+    pending            INTEGER NOT NULL DEFAULT 0,
+    calibration        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    falsification_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
+    verifications      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    signals            JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_harnessobs_reports_verdict ON harnessobs_reports(verdict, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_harnessobs_reports_status ON harnessobs_reports(status, created_at DESC);

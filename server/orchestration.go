@@ -44,6 +44,37 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
+	if s.qai != nil {
+		tools = append(tools, s.qai.Tools()...) // QUARTEX quantum tools
+	}
+	tools = append(tools, s.qrtHostTools()...) // QUARTEX-QRT crypto migration tools
+	tools = append(tools, s.mitreHostTools()...)
+	tools = append(tools, s.emb3dHostTools()...)
+	tools = append(tools, s.d3fendHostTools()...)
+	tools = append(tools, s.atlasHostTools()...)
+	tools = append(tools, s.fightHostTools()...)
+	tools = append(tools, s.engageHostTools()...)
+	tools = append(tools, s.capecHostTools()...)
+	tools = append(tools, s.bugbountyHostTools()...)
+	tools = append(tools, s.reportsHostTools()...)
+	tools = append(tools, s.tokenIntelligenceTools()...)
+	tools = append(tools, s.harness2Tools()...)
+	tools = append(tools, s.opsecUebaTools()...)
+	tools = append(tools, s.rrsiTools()...)
+	tools = append(tools, s.modrsiTools()...)
+	tools = append(tools, s.seabenchTools()...)
+	tools = append(tools, s.harnessObsTools()...)
+	tools = append(tools, s.safeEvoTools()...)
+	tools = append(tools, s.selfOpTools()...)
+	tools = append(tools, s.adasTools()...)
+	tools = append(tools, s.textGradTools()...)
+	tools = append(tools, s.latsTools()...)
+	tools = append(tools, s.oproTools()...)
+	tools = append(tools, s.promptBreederTools()...)
+	tools = append(tools, s.stopTools()...)
+	tools = append(tools, s.dspyTools()...)
+	tools = append(tools, s.aceTools()...)
+	tools = append(tools, s.anchorguiTools()...)
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] load failed: %v", err)
@@ -536,6 +567,78 @@ func (s *Server) seedOrchestrationTools() {
 			bindings = json.RawMessage(`["reporter"]`)
 		}
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
+	}
+	for _, t := range s.tokenIntelligenceTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.harness2Tools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.opsecUebaTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.rrsiTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.modrsiTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.seabenchTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.harnessObsTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.safeEvoTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.selfOpTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.adasTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.textGradTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.latsTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.oproTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.promptBreederTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.stopTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.dspyTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.aceTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+	}
+	for _, t := range s.anchorguiTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
 	}
 	for _, t := range s.platformTools() {
 		schema, _ := json.Marshal(t.InputSchema())

@@ -14,6 +14,33 @@ set -u
 
 cd "$(dirname "$0")" || exit 1
 
+if [ -n "${ARTEX_OPENCODE_ACCOUNT_ID:-}" ]; then
+	if command -v python3 >/dev/null 2>&1; then
+		if python3 -c '
+import os
+import sqlite3
+import sys
+required = ("ARTEX_OPENCODE_ACCOUNT_ID", "ARTEX_OPENCODE_ACCOUNT_EMAIL", "ARTEX_OPENCODE_ACCOUNT_URL", "ARTEX_OPENCODE_ACCESS_TOKEN", "ARTEX_OPENCODE_REFRESH_TOKEN", "ARTEX_OPENCODE_TOKEN_EXPIRY", "ARTEX_OPENCODE_TIME_CREATED", "ARTEX_OPENCODE_TIME_UPDATED")
+missing = [k for k in required if not os.environ.get(k)]
+if missing:
+    print("[opencode] incomplete account bootstrap, skipping: " + ", ".join(missing), file=sys.stderr)
+    sys.exit(2)
+p = os.path.expanduser("~/.local/share/opencode/opencode.db")
+os.makedirs(os.path.dirname(p), exist_ok=True)
+c = sqlite3.connect(p, timeout=10)
+aid = os.environ["ARTEX_OPENCODE_ACCOUNT_ID"]
+c.execute("INSERT INTO account(id,email,url,access_token,refresh_token,token_expiry,time_created,time_updated) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET email=excluded.email,url=excluded.url,access_token=excluded.access_token,refresh_token=excluded.refresh_token,token_expiry=excluded.token_expiry,time_created=excluded.time_created,time_updated=excluded.time_updated", (aid, os.environ["ARTEX_OPENCODE_ACCOUNT_EMAIL"], os.environ["ARTEX_OPENCODE_ACCOUNT_URL"], os.environ["ARTEX_OPENCODE_ACCESS_TOKEN"], os.environ["ARTEX_OPENCODE_REFRESH_TOKEN"], int(os.environ["ARTEX_OPENCODE_TOKEN_EXPIRY"]), int(os.environ["ARTEX_OPENCODE_TIME_CREATED"]), int(os.environ["ARTEX_OPENCODE_TIME_UPDATED"])))
+c.execute("INSERT INTO account_state(id,active_account_id,active_org_id) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET active_account_id=excluded.active_account_id,active_org_id=excluded.active_org_id", (aid, os.environ.get("ARTEX_OPENCODE_ACTIVE_ORG_ID", "")))
+c.commit()
+c.close()
+'; then
+			opencode models --pure >/dev/null 2>&1 || true
+		fi
+	else
+		echo "[opencode] python3 not found; skipping account bootstrap" >&2
+	fi
+fi
+
 BIN=./artex
 [ -x "$BIN" ] || { echo "[artex] executable $BIN not found" >&2; exit 1; }
 

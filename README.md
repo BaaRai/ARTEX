@@ -16,7 +16,7 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 [![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
-[Quick start](#quick-start) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Install](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
+[Quick start](#quick-start) · [QUARTEX](docs/quartex.md) · [MITRE ATT&CK](docs/mitre-attack.md) · [MITRE ATT&CK ICS](docs/attack-ics.md) · [MITRE CAPEC](docs/capec.md) · [MITRE EMB3D](docs/emb3d.md) · [MITRE D3FEND](docs/d3fend.md) · [MITRE ATLAS](docs/atlas.md) · [MITRE FiGHT](docs/fight.md) · [MITRE Engage](docs/engage.md) · [Token Intelligence](docs/token-intelligence.md) · [Harness^2 Paper](docs/papers/2610.14224.md) · [RRSI Paper](docs/papers/2609.24972.md) · [ModularRSI Paper](docs/papers/2609.14857.md) · [SEABench Paper](docs/papers/2609.35596.md) · [Agentic Harness Eng. Paper](docs/papers/2604.25850.md) · [Safe Evolution Paper](docs/papers/2610.00093.md) · [SelfOp Paper](docs/papers/2609.22792.md) · [ADAS Paper](docs/papers/2408.08435.md) · [TextGrad Paper](docs/papers/2406.07496.md) · [LATS Paper](docs/papers/2310.04406.md) · [OPRO Paper](docs/papers/2309.03409.md) · [Promptbreeder Paper](docs/papers/2309.16797.md) · [STOP Paper](docs/papers/2310.02304.md) · [DSPy Paper](docs/papers/2310.03714.md) · [ACE Paper](docs/papers/2510.04618.md) · [AnchorGUI Paper](docs/papers/2609.15457.md) · [OPSEC / UEBA](docs/opsec-ueba.md) · [Pentest Web Agent](docs/pentest-web-agent.md) · [Pentest Infra Agent](docs/pentest-infra-agent.md) · [Pentest Mobile Agent](docs/pentest-mobile-agent.md) · [Redteam Mobile Agent](docs/redteam-mobile-agent.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Install](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
 
 [![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
@@ -38,6 +38,34 @@ justify it, and every autonomous action passes through scope rules, approval gat
   findings, evidence quotes and retests are tied to the exact request/response.
 - **Autonomy with brakes.** Human-in-the-loop approvals, argv-prefix rules, scope/deny gates,
   token and turn budgets, a target noise governor, and prompt-injection framing on tool output.
+- **Quantum-ready (QUARTEX).** One vendor-neutral layer for quantum circuits, annealing/QUBO,
+  quantum ML inference, quantum randomness and post-quantum migration analysis, with encrypted
+  credentials and an auditable job ledger. QUARTEX-QRT turns captured TLS/JWT/certificate/config
+  evidence into a scoped crypto dependency graph and prioritizes migration paths with QUBO/QAOA.
+  QUARTEX-QDT then estimates crypto half-life, migration deadlines and retention-aware risk.
+- **MITRE ATT&CK-aware.** A complete embedded Enterprise catalog, plus Mobile and ICS, maps
+  captured evidence and planner intent to techniques, analytics and detection strategies, with
+  coverage reports, Navigator layers and a guarded capability registry. No turnkey offensive
+  modules are enabled by default.
+- **MITRE ATT&CK for ICS-aware.** A complete embedded ICS matrix with tactics, techniques,
+  mitigations, assets, analytics and detection strategies, with matrix browsing and guarded
+   evidence mapping.
+- **MITRE CAPEC-aware.** A complete embedded CAPEC v3.9 catalog covers attack patterns, categories,
+   views, mitigations, CWE mappings and taxonomy mappings, with evidence mappings, coverage reports
+   and a guarded capability registry.
+- **MITRE EMB3D-aware.** An embedded property/threat/mitigation catalog turns device evidence into
+  property profiles and threat assessments, with local inference, coverage and guarded mappings.
+- **MITRE D3FEND-aware.** An embedded defensive knowledge graph maps ATT&CK IDs, tactics and
+  artifacts to candidate countermeasures, with local profiles, coverage and guarded mappings.
+- **MITRE ATLAS-aware.** A complete embedded ATLAS catalog covers tactics, techniques and
+  sub-techniques, mitigations, case studies, entities and software, with evidence mappings,
+  coverage reports, Navigator layers and a guarded capability registry.
+- **MITRE FiGHT-aware.** A complete embedded FiGHT 5G threat catalog covers tactics, techniques,
+  sub-techniques, mitigations, data sources, software, groups and campaigns, with evidence mappings,
+  coverage reports, Navigator layers and a guarded capability registry.
+- **MITRE Engage-aware.** A complete embedded Engage v1.0 catalog covers goals, approaches,
+  activities, adversary vulnerabilities, references and ATT&CK mappings, with local operation
+  profiles, evidence mappings, coverage reports and a planning-only capability registry.
 - **Self-hosted and model-agnostic.** One Go binary with the Next.js UI embedded, PostgreSQL,
   your own Anthropic/OpenAI-compatible endpoint, or a local Ollama.
 
@@ -536,6 +564,99 @@ For environment-based setup, set `ARTEX_LLM_PROVIDER=bedrock-gateway`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_MODEL`, and `ARTEX_LLM_API_KEY`. Optional
 `ARTEX_LLM_CUSTOM_HEADERS` uses the same newline-separated `Name: Value` format.
 
+**Local CUDA model / OpenCode Console**: a host Ollama process can serve a 7B Q4_K_M model on an
+NVIDIA GPU while ARTEX calls it over `http://host.containers.internal:11434/v1` (Docker/Linux:
+`host.docker.internal`); both compose files now add that host-gateway alias. For remote models,
+`ARTEX_OPENCODE_CONSOLE_API_KEY=oc_sk_...` plus `ARTEX_OPENCODE_CONSOLE_PLAN=payg|go` creates and
+activates an encrypted `opencode-console` LLM profile at startup; the Go plan sends
+`x-opencode-session` automatically. The OpenCode CLI account token only seeds the bundled CLI and
+does not configure the ARTEX engine. Targets reached by WebFetch must use container DNS names
+(for example `http://finbot-target-app:8000/`), never `127.0.0.1`. See
+[Local CUDA AI models](docs/ai-model-local-cuda.md).
+
+**QUARTEX (Quantum AI)**: System → QUARTEX configures quantum compute / quantum-ML vendors
+(IBM Quantum, Azure Quantum, AWS Braket, D-Wave, IonQ, Rigetti, Quantinuum, Xanadu, QuEra,
+Pasqal, AQT, Fujitsu, Toshiba, 1QBit, CUDA Quantum, Qiskit Aer and custom gateways). Credentials
+are encrypted in PostgreSQL, jobs are audited in `qai_jobs`, and the agent receives the
+`qai_*` host tools. For environment setup use `ARTEX_QAI_VENDOR`, `ARTEX_QAI_BASE_URL`,
+`ARTEX_QAI_API_KEY`, `ARTEX_QAI_BACKEND`, `ARTEX_QAI_PROJECT`, `ARTEX_QAI_REGION`,
+`ARTEX_QAI_OPTIONS`, or the `ARTEX_QAI_PROVIDERS` JSON array for multiple backends. Setting
+`ARTEX_LLM_PROVIDER=quantum` also makes a QAI gateway available as an LLM profile format.
+See [QUARTEX](docs/quartex.md) for the vendor catalogue, wire protocol and examples. The
+**QRT crypto graph** tab on a task builds a crypto dependency twin from captured evidence, runs
+QUBO/QAOA prioritization, generates a NIST migration report and can create approved planner
+follow-ups. The same tab computes a **QDT** timeline with crypto half-life, migration deadlines and
+a retention-aware NIST report, exports a CycloneDX-shaped **CBOM**, and builds a **dynamic**
+multi-period migration plan with budget and precedence constraints.
+
+**MITRE ATT&CK**: the **MITRE ATT&CK** tab on a task browses the complete embedded Enterprise
+STIX catalog plus Mobile and ICS, inspects technique, analytic and detection-strategy
+relationships, reports technique/tactic coverage from saved mappings, downloads an ATT&CK
+Navigator layer, lists guarded capability descriptors and records manual evidence mappings. The
+agent receives the same catalog and mapping tools. See
+[MITRE ATT&CK](docs/mitre-attack.md) for endpoints, persistence and guardrails.
+
+**MITRE ATT&CK ICS**: the dedicated **MITRE ATT&CK ICS** tab presents the embedded v20.1 ICS
+matrix in official tactic order, with technique/subtechnique counts, asset browsing and the mapped
+evidence count for the task. The agent gets `mitre_attack_matrix`, ICS-aware search and the existing
+guarded mapping tools. See [MITRE ATT&CK ICS](docs/attack-ics.md) for sources and details.
+
+**Token Intelligence**: ARTEX can ingest local text into a chunked RAG index, search it with lexical,
+vector or hybrid ranking, and reuse answers through a semantic cache. Every LLM call is metered with
+a local-vs-online token diff, qualitative labels and prompt-cache counters. Learning insights are
+derived locally and stay in shadow until explicitly promoted. See
+[Token Intelligence](docs/token-intelligence.md) for endpoints, storage and guardrails.
+
+**MITRE EMB3D**: the **MITRE EMB3D** tab on a task browses the embedded property/threat/mitigation
+catalog, infers properties from an existing asset, saves device profiles, expands properties into
+threats and mitigations, reports local mapping coverage and records confirmed mappings. The agent
+receives the same catalog, inference and mapping tools. See [MITRE EMB3D](docs/emb3d.md) for
+endpoints, persistence and guardrails.
+
+**MITRE D3FEND**: the **MITRE D3FEND** tab on a task browses the embedded 1.6.0 ontology,
+inspects technique/artifact relationships, evaluates ATT&CK IDs, tactics and evidence against
+countermeasures, reports local mapping coverage and records confirmed mappings. The agent
+receives the same catalog, assessment and mapping tools. See [MITRE D3FEND](docs/d3fend.md) for
+endpoints, persistence and guardrails.
+
+**MITRE ATLAS**: the **MITRE ATLAS** tab on a task browses the embedded 2026.10 STIX catalog,
+inspects ATLAS objects and relationships, saves object profiles, reports local technique/tactic
+coverage and Navigator layers, and records confirmed evidence mappings. The agent receives the
+same catalog, coverage and mapping tools. See [MITRE ATLAS](docs/atlas.md) for endpoints,
+persistence and guardrails.
+
+**OPSEC / UEBA**: ARTEX scores OPSEC posture from explicit signals and sampled traffic, detects
+deanonymizing fingerprints, mints local canary tokens, and builds UEBA baselines from operator and
+agent behavior events. Anomalies are correlated with posture into owner-reviewed incidents; nothing
+is blocked or changed automatically. See [OPSEC / UEBA](docs/opsec-ueba.md) for formulas, endpoints,
+storage and guardrails.
+
+**Pentest Web agent**: the custom `pentest_web` agent in **System → Agents** guides authorized web
+application assessments across authentication, authorization, input validation, business logic,
+sessions, APIs and common vulnerability classes, with evidence, impact and remediation in every
+finding. It uses the standard prompt/visibility/tool-binding surfaces and keeps scope and
+authorization under operator control. See [Pentest Web Agent](docs/pentest-web-agent.md) for details.
+
+**Pentest Infra agent**: the custom `pentest_infra` agent in **System → Agents** guides authorized
+infrastructure assessments across networks, hosts, services, identity, cloud and container
+configurations, with evidence, impact and remediation in every finding. It uses the standard
+prompt/visibility/tool-binding surfaces and keeps scope and authorization under operator control.
+See [Pentest Infra Agent](docs/pentest-infra-agent.md) for details.
+
+**Pentest Mobile agent**: the custom `pentest_mobile` agent in **System → Agents** guides authorized
+mobile application assessments across platform APIs, local storage, transport security,
+authentication, authorization, certificate validation, IPC, deep links and mobile vulnerability
+classes, with evidence, impact and remediation in every finding. It uses the standard
+prompt/visibility/tool-binding surfaces and keeps scope and authorization under operator control.
+See [Pentest Mobile Agent](docs/pentest-mobile-agent.md) for details.
+
+**Redteam Mobile agent**: the custom `redteam_mobile` agent in **System → Agents** guides authorized
+adversarial mobile testing across platform APIs, storage, transport security, authentication,
+certificate validation, IPC, deep links, backend APIs and mobile-specific abuse cases, with
+evidence, impact and remediation in every finding. It uses the standard
+prompt/visibility/tool-binding surfaces and keeps scope and authorization under operator control.
+See [Redteam Mobile Agent](docs/redteam-mobile-agent.md) for details.
+
 **Task archive storage**: local disk by default. Set `ARTEX_ARCHIVE_STORAGE=s3` to
 store cold task packages in an S3-compatible bucket and release their local
 package space after verification. Existing local archives remain usable. See
@@ -951,7 +1072,8 @@ flowchart TB
 
 For the code-level map (execution flow, trust boundaries, decisions) see
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); for startup, configuration precedence,
-backup and key rotation see [docs/OPS.md](docs/OPS.md).
+backup and key rotation see [docs/OPS.md](docs/OPS.md). For host-GPU Ollama and remote
+OpenCode model setup see [Local CUDA AI models](docs/ai-model-local-cuda.md).
 
 ---
 
@@ -972,6 +1094,8 @@ Operational security properties:
 - **Login protection**: 10 attempts per minute per client IP, with `ARTEX_TRUSTED_PROXIES` for
   correct client attribution behind a reverse proxy.
 - **Untrusted tool output**: framed as data for every agent by default (prompt-injection boundary).
+- **OPSEC / UEBA telemetry**: local posture scoring, traffic-fingerprint checks, canary leak
+  detection and behavior anomalies; advisory only, with owner-reviewed incidents.
 - **Release integrity**: SHA-256 sums, CycloneDX SBOM and GitHub build provenance attestations for
   release archives.
 

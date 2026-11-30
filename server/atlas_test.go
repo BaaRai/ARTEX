@@ -1,0 +1,165 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Autumn-27/artex/atlas"
+	"github.com/Autumn-27/artex/db"
+)
+
+func TestATLASHostTools(t *testing.T) {
+	c, err := atlas.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{atlas: atlas.NewWithCatalog(c, nil)}
+	got := map[string]bool{}
+	for _, tool := range s.atlasHostTools() {
+		got[tool.Name()] = true
+	}
+	for _, name := range []string{
+		"mitre_atlas_catalog", "mitre_atlas_search", "mitre_atlas_object", "mitre_atlas_tactics", "mitre_atlas_techniques",
+		"mitre_atlas_mitigations", "mitre_atlas_case_studies", "mitre_atlas_coverage", "mitre_atlas_navigator",
+		"mitre_atlas_capabilities", "mitre_atlas_profile_save", "mitre_atlas_profiles", "mitre_atlas_profile_delete",
+		"mitre_atlas_map", "mitre_atlas_unmap",
+	} {
+		if !got[name] {
+			t.Fatalf("missing host tool %s", name)
+		}
+	}
+}
+
+func TestATLASRoutesPG(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	td := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, td, td, td)
+	defer stopTestServer(t, s, cancel)
+	h := s.Handler()
+	tok, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path string, body any, auth bool) (int, map[string]any) {
+		var r *http.Request
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = httptest.NewRequest(method, path, bytes.NewReader(b))
+		} else {
+			r = httptest.NewRequest(method, path, nil)
+		}
+		if auth {
+			r.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	if code, _ := do("GET", "/api/atlas/catalog", nil, false); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated catalog status = %d", code)
+	}
+	if code, out := do("GET", "/api/atlas/catalog", nil, true); code != http.StatusOK || out["stats"] == nil {
+		t.Fatalf("catalog status = %d, body = %v", code, out)
+	}
+	if code, out := do("GET", "/api/atlas/objects/AML.T0000", nil, true); code != http.StatusOK {
+		t.Fatalf("object status = %d, body = %v", code, out)
+	} else if obj, ok := out["object"].(map[string]any); !ok || obj["external_id"] != "AML.T0000" {
+		t.Fatalf("unexpected object body: %v", out["object"])
+	}
+	if code, _ := do("GET", "/api/atlas/objects/not-a-real-id", nil, true); code != http.StatusNotFound {
+		t.Fatalf("invalid object status = %d", code)
+	}
+	if code, out := do("GET", "/api/atlas/search?text=prompt&kind=technique&limit=10", nil, true); code != http.StatusOK {
+		t.Fatalf("search status = %d, body = %v", code, out)
+	} else if objects, ok := out["objects"].([]any); !ok || len(objects) == 0 {
+		t.Fatalf("unexpected search results: %v", out["objects"])
+	}
+	if code, out := do("GET", "/api/atlas/tactics", nil, true); code != http.StatusOK {
+		t.Fatalf("tactics status = %d, body = %v", code, out)
+	} else if rows, ok := out["tactics"].([]any); !ok || len(rows) != 16 {
+		t.Fatalf("unexpected tactics: %v", out["tactics"])
+	}
+	if code, out := do("GET", "/api/atlas/techniques?limit=10", nil, true); code != http.StatusOK {
+		t.Fatalf("techniques status = %d, body = %v", code, out)
+	} else if rows, ok := out["techniques"].([]any); !ok || len(rows) != 10 {
+		t.Fatalf("unexpected techniques: %v", out["techniques"])
+	}
+	if code, out := do("GET", "/api/atlas/case-studies?limit=10", nil, true); code != http.StatusOK {
+		t.Fatalf("case studies status = %d, body = %v", code, out)
+	} else if rows, ok := out["case_studies"].([]any); !ok || len(rows) != 10 {
+		t.Fatalf("unexpected case studies: %v", out["case_studies"])
+	}
+	if code, out := do("GET", "/api/atlas/capabilities?limit=10", nil, true); code != http.StatusOK {
+		t.Fatalf("capabilities status = %d, body = %v", code, out)
+	} else if caps, ok := out["capabilities"].([]any); !ok || len(caps) != 10 {
+		t.Fatalf("unexpected capabilities: %v", out["capabilities"])
+	}
+
+	taskID := int64(987654324)
+	profileBody := map[string]any{
+		"task_id": taskID, "asset_id": 42, "name": "atlas profile",
+		"objects": []string{"AML.T0000", "AML.M0000"},
+	}
+	if code, _ := do("POST", "/api/atlas/profiles", profileBody, true); code != http.StatusBadRequest {
+		t.Fatalf("unconfirmed profile status = %d", code)
+	}
+	profileBody["confirm"] = true
+	code, out := do("POST", "/api/atlas/profiles", profileBody, true)
+	if code != http.StatusOK {
+		t.Fatalf("create profile status = %d, body = %v", code, out)
+	}
+	profile, ok := out["profile"].(map[string]any)
+	if !ok || profile["id"] == nil {
+		t.Fatalf("unexpected profile body: %v", out["profile"])
+	}
+	profileID := int64(profile["id"].(float64))
+	defer do("DELETE", fmt.Sprintf("/api/atlas/profiles/%d?task=%d&confirm=true", profileID, taskID), nil, true)
+	if code, out := do("GET", fmt.Sprintf("/api/atlas/profiles?task=%d&asset_id=42", taskID), nil, true); code != http.StatusOK {
+		t.Fatalf("list profiles status = %d, body = %v", code, out)
+	} else if rows, ok := out["profiles"].([]any); !ok || len(rows) == 0 {
+		t.Fatalf("unexpected profiles: %v", out["profiles"])
+	}
+
+	mappingBody := map[string]any{
+		"task_id": taskID, "entity_type": "finding", "entity_id": 7, "technique_id": "AML.T0000",
+		"source": "manual", "confidence": 0.9, "evidence": "public source review", "status": "observed",
+	}
+	if code, _ := do("POST", "/api/atlas/mappings", mappingBody, true); code != http.StatusBadRequest {
+		t.Fatalf("unconfirmed mapping status = %d", code)
+	}
+	mappingBody["confirm"] = true
+	code, out = do("POST", "/api/atlas/mappings", mappingBody, true)
+	if code != http.StatusOK {
+		t.Fatalf("create mapping status = %d, body = %v", code, out)
+	}
+	mapping, ok := out["mapping"].(map[string]any)
+	if !ok || mapping["technique_name"] == nil {
+		t.Fatalf("unexpected mapping body: %v", out["mapping"])
+	}
+	mappingID := int64(mapping["id"].(float64))
+	defer do("DELETE", fmt.Sprintf("/api/atlas/mappings/%d?task=%d&confirm=true", mappingID, taskID), nil, true)
+	if code, out := do("GET", fmt.Sprintf("/api/atlas/mappings?task=%d&technique_id=AML.T0000", taskID), nil, true); code != http.StatusOK {
+		t.Fatalf("list mappings status = %d, body = %v", code, out)
+	} else if rows, ok := out["mappings"].([]any); !ok || len(rows) == 0 {
+		t.Fatalf("unexpected mappings: %v", out["mappings"])
+	}
+	if code, out := do("GET", fmt.Sprintf("/api/atlas/coverage?task=%d", taskID), nil, true); code != http.StatusOK || out["rows"] == nil {
+		t.Fatalf("coverage status = %d, body = %v", code, out)
+	}
+	if code, out := do("GET", fmt.Sprintf("/api/atlas/navigator?task=%d", taskID), nil, true); code != http.StatusOK || out["domain"] != "ATLAS" {
+		t.Fatalf("navigator status = %d, body = %v", code, out)
+	}
+}

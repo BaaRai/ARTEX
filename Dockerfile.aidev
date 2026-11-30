@@ -1,0 +1,59 @@
+FROM nvidia/cuda:12.6.3-devel-ubuntu22.04@sha256:d49bb8a4ff97fb5fe477947a3f02aa8c0a53eae77e11f00ec28618a0bcaa2ad1
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG OLLAMA_VERSION=v0.40.18
+ARG OLLAMA_ASSET=ollama-linux-amd64.tar.zst
+ARG LLAMA_CPP_VERSION=v1.1.0
+ARG TORCH_VERSION=2.14.1
+
+ENV OLLAMA_HOST=0.0.0.0:11434 \
+    OLLAMA_MODELS=/models \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+    LIBRARY_PATH=/usr/local/cuda/lib64/stubs
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl git python3 python3-pip python3-venv \
+      build-essential cmake ninja-build zstd \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    base="https://github.com/ollama/ollama/releases/download/${OLLAMA_VERSION}"; \
+    curl -fsSL "${base}/sha256sum.txt" -o /tmp/ollama-sha256sum.txt; \
+    curl -fsSL "${base}/${OLLAMA_ASSET}" -o "/tmp/${OLLAMA_ASSET}"; \
+    python3 -c 'import sys; asset=sys.argv[1]; line=next(l for l in open("/tmp/ollama-sha256sum.txt") if l.rstrip().endswith(asset)); open("/tmp/ollama.sha256","w").write(line)' "$OLLAMA_ASSET"; \
+    cd /tmp && sha256sum -c ollama.sha256; \
+    tar --zstd -xf "/tmp/${OLLAMA_ASSET}" -C /usr; \
+    rm -f "/tmp/${OLLAMA_ASSET}" /tmp/ollama-sha256sum.txt /tmp/ollama.sha256; \
+    ollama --version
+
+RUN python3 -m pip install --no-cache-dir --upgrade pip \
+    && python3 -m pip install --no-cache-dir \
+      "torch==${TORCH_VERSION}" \
+      --index-url https://download.pytorch.org/whl/cu126 \
+    && python3 -m pip install --no-cache-dir \
+      transformers safetensors accelerate huggingface-hub sentencepiece numpy pillow jinja2
+
+RUN set -eux; \
+    ln -sf libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1; \
+    git clone --quiet --depth 1 --branch "${LLAMA_CPP_VERSION}" https://github.com/ggml-org/llama.cpp /src/llama.cpp; \
+    cmake -S /src/llama.cpp -B /src/llama.cpp/build \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DGGML_CUDA=ON \
+      -DGGML_NATIVE=OFF \
+      -DCMAKE_CUDA_ARCHITECTURES=61-real \
+      -DGGML_CUDA_FORCE_MMQ=ON \
+      -DGGML_CUDA_F16=OFF \
+      -DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,/usr/local/cuda/lib64/stubs \
+      -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-rpath-link,/usr/local/cuda/lib64/stubs; \
+    cmake --build /src/llama.cpp/build --config Release --parallel "$(nproc)" --target llama-server llama-cli; \
+    install -m 0755 /src/llama.cpp/build/bin/llama-server /usr/local/bin/llama-server; \
+    install -m 0755 /src/llama.cpp/build/bin/llama-cli /usr/local/bin/llama-cli; \
+    install -m 0755 /src/llama.cpp/build/bin/lib*.so* /usr/local/lib/; \
+    ldconfig; \
+    rm -rf /src/llama.cpp
+
+VOLUME ["/models"]
+WORKDIR /workspace
+EXPOSE 11434
+CMD ["ollama", "serve"]
