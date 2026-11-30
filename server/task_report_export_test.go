@@ -478,7 +478,7 @@ func (e *exportEnv) buildExportFixture() *exportFx {
 	x.fCrit1 = e.addFinding(x.task, x.nCrit, "critical", fxQuotedName)
 	x.fBlank = e.addFinding(x.task, x.nBlank, "", "")
 	x.fMed2 = e.addFinding(x.task, 0, "Medium", "Synthetic finding medium two")
-	e.exec(`UPDATE findings SET status='fixed', ticket_id='TCK-1', asset_ids='[]', report='Report of the critical finding' WHERE id=$1`, x.fCrit1)
+	e.exec(`UPDATE findings SET status='fixed', ticket_id='TCK-1', asset_ids='[]', report='Report of the critical finding', evidence_version=3, report_evidence_version=2 WHERE id=$1`, x.fCrit1)
 
 	use := func(node int64, name, tool, tuid, detail string) {
 		x.a[name] = e.act(task, node, "work#1", "tool_use", tool, tuid, detail, false)

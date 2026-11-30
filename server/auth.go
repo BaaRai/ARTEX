@@ -519,11 +519,13 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 		}
 		tok := extractToken(r)
 		if tok == "" {
+			w.Header().Set("Cache-Control", "no-store")
 			writeErr(w, 401, "Unauthorized")
 			return
 		}
 		sub, ok := verifyJWTSubject(tok, s.jwtKey)
 		if !ok {
+			w.Header().Set("Cache-Control", "no-store")
 			writeErr(w, 401, "token is invalid or expired")
 			return
 		}

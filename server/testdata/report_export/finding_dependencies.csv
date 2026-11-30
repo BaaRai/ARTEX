@@ -1,0 +1,17 @@
+﻿finding_id,node_id,depth,role,via_rel,from_node_id,node_kind,node_state
+3,13,0,finding,,,finding,confirmed
+3,8,1,producing_intent,yields,13,intent,done
+4,14,0,finding,,,finding,confirmed
+4,9,1,producing_intent,yields,14,intent,done
+4,11,2,ancestor_fact,derived_from,9,fact,confirmed
+4,3,3,ancestor_intent,yields,11,intent,done
+4,4,3,ancestor_intent,yields,11,intent,deleted
+4,1,4,ancestor_fact,derived_from,3,fact,origin
+6,12,0,finding,,,finding,confirmed
+6,5,1,producing_intent,yields,12,intent,done
+6,11,2,ancestor_fact,derived_from,5,fact,confirmed
+6,3,3,ancestor_intent,yields,11,intent,done
+6,4,3,ancestor_intent,yields,11,intent,deleted
+6,1,4,ancestor_fact,derived_from,3,fact,origin
+7,15,0,finding,,,finding,confirmed
+7,10,1,producing_intent,yields,15,intent,done

@@ -1,0 +1,18 @@
+﻿id,kind,state,priority,origin,owner,blocked_reason,delete_reason,created_at,updated_at,completed_at,summary,payload,payload_truncated,payload_bytes,payload_guarded,asset_ids,finding_id,activity_rows,first_activity_id,last_activity_id
+1,fact,origin,0,system,,,,2026-01-01 00:01:00,2026-01-01 00:02:00,,Task origin: Synthetic description of the task; Goal: Synthetic goal of the task,"{""goal"": ""Synthetic goal of the task"", ""summary"": ""Task origin: Synthetic description of the task; Goal: Synthetic goal of the task"", ""description"": ""Synthetic description of the task""}",false,185,false,,,0,,
+2,goal,open,1,planner,,,,2026-01-01 00:02:00,2026-01-01 00:04:00,,Synthetic goal node,"{""summary"": ""Synthetic goal node""}",false,34,false,,,0,,
+3,intent,done,1,planner,,,,2026-01-01 00:03:00,2026-01-01 00:06:00,2026-01-01 00:09:00,Synthetic intent one,"{""summary"": ""Synthetic intent one""}",false,35,false,,,2,1,2
+4,intent,deleted,1,planner,,,superseded,2026-01-01 00:04:00,2026-01-01 00:08:00,,Synthetic intent deleted,"{""summary"": ""Synthetic intent deleted""}",false,39,false,,,2,3,4
+5,intent,done,1,planner,,,,2026-01-01 00:05:00,2026-01-01 00:10:00,2026-01-01 00:15:00,Synthetic intent two,"{""summary"": ""Synthetic intent two""}",false,35,false,,,7,5,13
+6,intent,open,1,planner,,,,2026-01-01 00:06:00,2026-01-01 00:12:00,,Synthetic follow-up intent,"{""summary"": ""Synthetic follow-up intent""}",false,41,false,,,1,18,18
+7,intent,done,1,planner,,,,2026-01-01 00:07:00,2026-01-01 00:14:00,2026-01-01 00:21:00,Synthetic unrelated intent,"{""summary"": ""Synthetic unrelated intent""}",false,41,false,,,1,16,16
+8,intent,done,1,planner,,,,2026-01-01 00:08:00,2026-01-01 00:16:00,2026-01-01 00:24:00,Synthetic intent for the medium finding,"{""summary"": ""Synthetic intent for the medium finding""}",false,54,false,,,2,14,15
+9,intent,done,1,planner,,,,2026-01-01 00:09:00,2026-01-01 00:18:00,2026-01-01 00:27:00,Synthetic intent for the high finding,"{""summary"": ""Synthetic intent for the high finding""}",false,52,false,,,0,,
+10,intent,done,1,planner,,,,2026-01-01 00:10:00,2026-01-01 00:20:00,2026-01-01 00:30:00,Synthetic intent for the blank finding,"{""summary"": ""Synthetic intent for the blank finding""}",false,53,false,,,0,,
+11,fact,confirmed,1,planner,,,,2026-01-01 00:11:00,2026-01-01 00:22:00,,Synthetic fact X,"{""summary"": ""Synthetic fact X""}",false,31,false,,,0,,
+12,finding,confirmed,1,planner,,,,2026-01-01 00:12:00,2026-01-01 00:24:00,,Synthetic finding node critical,"{""summary"": ""Synthetic finding node critical""}",false,46,false,,6,0,,
+13,finding,confirmed,1,planner,,,,2026-01-01 00:13:00,2026-01-01 00:26:00,,Synthetic finding node medium,"{""summary"": ""Synthetic finding node medium""}",false,44,false,,3,0,,
+14,finding,confirmed,1,planner,,,,2026-01-01 00:14:00,2026-01-01 00:28:00,,Synthetic finding node high,"{""summary"": ""Synthetic finding node high""}",false,42,false,,4,0,,
+15,finding,confirmed,1,planner,,,,2026-01-01 00:15:00,2026-01-01 00:30:00,,Synthetic finding node blank,"{""summary"": ""Synthetic finding node blank""}",false,43,false,,7,0,,
+16,finding,confirmed,1,planner,,,,2026-01-01 00:16:00,2026-01-01 00:32:00,,Synthetic finding node without a row,"{""summary"": ""Synthetic finding node without a row""}",false,51,false,,,0,,
+17,digest,active,1,planner,,,,2026-01-01 00:17:00,2026-01-01 00:34:00,,Synthetic digest,"{""summary"": ""Synthetic digest""}",false,31,false,,,0,,

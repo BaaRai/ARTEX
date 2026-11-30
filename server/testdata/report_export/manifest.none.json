@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "release": "r1",
+  "generated_at": "GENERATED_AT",
+  "artex_version": "dev",
+  "task_id": 1,
+  "exploration_id": 1,
+  "parameters": {
+    "activity": "none"
+  },
+  "limits": {
+    "max_bundle_bytes": 2147483648,
+    "cell_cap_utf16": 32000,
+    "lineage_max_depth": 64,
+    "lineage_max_nodes": 5000,
+    "request_deadline_seconds": 600
+  },
+  "time_zone": "UTC",
+  "formula_guard": "apostrophe-prefix, also after ';'",
+  "list_joiner": "|",
+  "classification": "confidential client data, including raw evidence",
+  "files": {
+    "credentials.csv": {
+      "rows": 3,
+      "sha256": "c239f32ab54c62e294caaff3aa9f066afcc45569a454b52a29562277744e791a"
+    },
+    "finding_dependencies.csv": {
+      "rows": 16,
+      "sha256": "449adb240beed55bce6d50fc0286ed74e0e5544357833772cf8558e17301b97f"
+    },
+    "findings.csv": {
+      "rows": 8,
+      "sha256": "a4f7e08873f2e58bc3c3a8a60c68c449c25562799149edfa63d97f032842f47a"
+    },
+    "graph_edges.csv": {
+      "rows": 13,
+      "sha256": "cb214f3c817a8a53c8653c477a1e1a4e59a7720b133efa785b11f4ff950b6dd3"
+    },
+    "graph_nodes.csv": {
+      "rows": 17,
+      "sha256": "f64806bbcec30d6d1b881490e2264b9e3b1d49f0c2ff31c7aaa5ff7b708f81b7"
+    },
+    "retests.csv": {
+      "rows": 4,
+      "sha256": "0275e12c5061b4c7b0a1228ae043e103dc6913a756ee3fc50c8830bdc973b23b"
+    },
+    "task.csv": {
+      "rows": 1,
+      "sha256": "ddaff55e8ad75b79490ef44f57c6032b081e57416ca6d7fa6a8adf00a37c1c6b"
+    }
+  },
+  "asset_counts_by_type": {
+    "ip": 2,
+    "root_domain": 1
+  },
+  "truncated_cells": 0,
+  "guarded_cells": 4,
+  "sidecars": 0,
+  "sidecars_cut": 0,
+  "lineage_truncated_findings": 0,
+  "findings_without_steps": 5,
+  "findings_without_node": 4,
+  "finding_nodes_without_finding_row": 1,
+  "short_secrets_not_scrubbed": 1,
+  "omitted_payloads": {},
+  "notes": [
+    "Lineage is declared provenance: it follows the dependencies the agents recorded as graph edges, not what a worker actually read.",
+    "The stored activity log can be incomplete: activity writes that cannot be persisted are dropped at record time.",
+    "A finding without steps may have lost its rows at record time, may belong to a planner or main-agent session (not part of this bundle), or may depend on work outside its lineage.",
+    "Secret scrubbing covers the secrets ARTEX knows (LLM keys, task credentials including rotated and deleted ones that a tool saw, environment keys) as raw text, JSON-escaped, URL-escaped and as basic-authentication base64. A password no tool ever saw cannot be scrubbed. Other encodings, secrets ARTEX does not know and secrets shorter than 8 characters remain (see short_secrets_not_scrubbed).",
+    "The tool payloads of insert_assets inputs and list_assets results can contain asset authentication data (auth, params, extra).",
+    "Findings inherited from source tasks are not walked: their lineage lives in the source task.",
+    "A string cell that starts with a formula character, or has one after a semicolon, got a leading apostrophe; the long-text columns say so in <column>_guarded. The unmodified text is in ARTEX."
+  ]
+}

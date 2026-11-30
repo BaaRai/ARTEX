@@ -1,0 +1,2 @@
+﻿id,name,category_id,status,company_id,parent_ref,created_at,first_run_at,deadline_at,completed_at,updated_at,timeout_seconds,exploration_id,exploration_status,round_no,description,description_truncated,description_bytes,description_guarded,goal,goal_truncated,goal_bytes,goal_guarded,source_task_ids
+1,Synthetic task,,created,,,2026-01-01 00:00:00,2026-01-01 01:00:00,,,2026-01-02 00:00:00,0,1,open,0,Synthetic description of the task,false,33,false,Synthetic goal of the task,false,26,false,

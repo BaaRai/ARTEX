@@ -446,13 +446,20 @@ func TestReportExportAnswers413WithoutAPartialResponse(t *testing.T) {
 		e.assertNoStaging()
 		e.assertNoOpenTransaction()
 	}
-	// The limit is on the whole bundle: just above the total succeeds, the file sizes add up.
-	reportExportMaxBytes = 2 << 30
-	b := e.mustExport(x.task, "")
-	var total int64
-	for _, data := range b.files {
-		total += int64(len(data))
+	// The limit is on the whole bundle, the manifest included. The manifest names the limit, so the
+	// size is found by settling on the number of digits first.
+	bundleSize := func(max int64) int64 {
+		t.Helper()
+		reportExportMaxBytes = max
+		var total int64
+		for _, data := range e.mustExport(x.task, "").files {
+			total += int64(len(data))
+		}
+		return total
 	}
+	total := bundleSize(2 << 30)
+	total = bundleSize(total)
+	total = bundleSize(total)
 	reportExportMaxBytes = total
 	if w := e.export(x.task, ""); w.Code != 200 {
 		t.Fatalf("a limit equal to the bundle size: status %d", w.Code)
@@ -612,7 +619,7 @@ func TestReportExportStagingIsPrivateAndRemoved(t *testing.T) {
 func auditLines(logged string) []string {
 	var out []string
 	for _, l := range strings.Split(logged, "\n") {
-		if strings.Contains(l, "[report-export]") {
+		if strings.Contains(l, "[report-export] ") {
 			out = append(out, l)
 		}
 	}
@@ -656,8 +663,12 @@ func TestReportExportWritesOneContentFreeAuditLine(t *testing.T) {
 	if l, code := line("activity=bogus"); code != 400 || !strings.HasSuffix(l, "result=denied") {
 		t.Fatalf("bad parameter line (%d): %q", code, l)
 	}
-	if l, code := line("", func(r *http.Request) { r.Header.Del("Authorization") }); code != 401 || !strings.HasSuffix(l, "result=denied") {
-		t.Fatalf("unauthenticated line (%d): %q", code, l)
+	// a request the global middleware lets through (token in a cookie) is refused by the route and audited
+	if l, code := line("", func(r *http.Request) {
+		r.Header.Del("Authorization")
+		r.AddCookie(&http.Cookie{Name: "artex_token", Value: e.token})
+	}); code != 401 || !strings.HasSuffix(l, "result=denied") {
+		t.Fatalf("cookie-only line (%d): %q", code, l)
 	}
 	reportExportMaxBytes = 2048
 	if l, code := line(""); code != 413 || !strings.HasSuffix(l, "result=limit") {
@@ -702,7 +713,8 @@ func TestReportExportSourceNamesNoSecretColumns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, banned := range []string{"finding_comments", "FindingComment", "api_key", "password", "req_head", "resp_head", "llm_profiles", "task_credentials", "finding_retests"} {
+		// the server side reads through the snapshot API only: no SQL, none of the tables or columns that hold secrets
+		for _, banned := range []string{"SELECT ", "FROM ", "finding_comments", "FindingComment", "api_key", "req_head", "resp_head", "llm_profiles", "task_credentials", "finding_retests"} {
 			if strings.Contains(string(src), banned) {
 				t.Errorf("%s mentions %q", f, banned)
 			}

@@ -1,0 +1,14 @@
+﻿finding_id,severity,status,title,last_retest_verdict,last_retest_finished_at,seq,phase,intent_node_id,intent_summary,depth,activity_id,created_at,tool,is_error,command,command_truncated,command_bytes,command_guarded,result_activity_id,result_is_error,result_excerpt
+5,critical,pending,Synthetic finding critical two,,,,,,,,,,,,,,,,,,
+6,critical,fixed,"'=1+1 ""quoted""; '@cmd",,2026-03-02 10:01:00,1,before,3,Synthetic intent one,3,1,2026-01-01 00:00:01,bash,false,echo i1,false,7,false,2,false,i1
+6,critical,fixed,"'=1+1 ""quoted""; '@cmd",,2026-03-02 10:01:00,3,before,4,Synthetic intent deleted,3,3,2026-01-01 00:00:03,bash,false,echo del,false,8,false,4,false,del
+6,critical,fixed,"'=1+1 ""quoted""; '@cmd",,2026-03-02 10:01:00,5,before,5,Synthetic intent two,1,5,2026-01-01 00:00:05,bash,false,curl -u alice:[REDACTED:task_credential#1] http://192.0.2.10/,false,61,false,6,false,ok
+6,critical,fixed,"'=1+1 ""quoted""; '@cmd",,2026-03-02 10:01:00,7,before,5,Synthetic intent two,1,9,2026-01-01 00:00:09,report_finding,false,"{""name"":""Synthetic finding""}",false,28,false,10,false,recorded
+6,critical,fixed,"'=1+1 ""quoted""; '@cmd",,2026-03-02 10:01:00,9,after,5,Synthetic intent two,1,13,2026-01-01 00:00:13,bash,false,echo after,false,10,false,,,
+4,High,pending,Synthetic finding high,,,1,before,3,Synthetic intent one,3,1,2026-01-01 00:00:01,bash,false,echo i1,false,7,false,2,false,i1
+4,High,pending,Synthetic finding high,,,3,before,4,Synthetic intent deleted,3,3,2026-01-01 00:00:03,bash,false,echo del,false,8,false,4,false,del
+3,medium,pending,Synthetic finding medium,,,1,before,8,Synthetic intent for the medium finding,1,14,2026-01-01 00:00:14,bash,false,"'=HYPERLINK(""http://example.com/x"",""y"")",false,38,true,15,true,Result; '=1+1 after semicolon
+8,Medium,pending,Synthetic finding medium two,,,,,,,,,,,,,,,,,,
+2,LOW,pending,Synthetic finding low,,,,,,,,,,,,,,,,,,
+1,Informational,pending,Synthetic finding info,,,,,,,,,,,,,,,,,,
+7,,pending,synthetic-class,,,,,,,,,,,,,,,,,,

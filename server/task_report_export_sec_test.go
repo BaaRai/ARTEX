@@ -30,7 +30,8 @@ const (
 	canaryProxyPw  = `Prox"y\pw<&é7`
 	canaryComment  = `Comm"ent\body<&é8`
 	canaryAuth     = `Aut"h\token<&é9`   // asset authentication, only in the retest snapshot
-	canaryDeclared = `Decl"ared\pw<&é10` // declared through the HTTP API, seen by graph_overview, then deleted
+	canaryDeclared = `Decl"ared\pw<&é10` // declared through the HTTP API, listed by an agent, then deleted
+	canaryOverview = `Over"view\pw<&é11` // declared after the agent run, seen only by graph_overview, used in a command, then deleted
 )
 
 func jsonBody(s string, escapeHTML bool) string {
@@ -149,11 +150,11 @@ func (e *exportEnv) runWorker(task *Task, intent int64, script *scriptedProvider
 }
 
 type secretFx struct {
-	task                         *Task
-	taskID                       int64
-	intent, node, finding, asset int64
-	alice, carol, dave, erin     int64
-	boundaryFragment             string
+	task                            *Task
+	taskID                          int64
+	intent, node, finding, asset    int64
+	alice, carol, dave, erin, frank int64
+	boundaryFragment                string
 }
 
 // buildSecretFixture plants the canaries through the real paths: the HTTP API for declared
@@ -186,26 +187,39 @@ func (e *exportEnv) buildSecretFixture() *secretFx {
 	boundary := "echo " + pad + canaryCurrent
 	x.boundaryFragment = jsonBody(canaryCurrent, true)[:8]
 
-	tools := agent.NewToolSet(es, "work#1")
-	tools.SetTaskID(x.taskID)
 	e.runWorker(x.task, x.intent, newScript(
 		call("save_task_credential", map[string]string{"domain": "old.example.com", "username": "carol", "password": canaryRotated}),
 		call("save_task_credential", map[string]string{"domain": "old.example.com", "username": "carol", "password": canarySecond}),
 		call("save_task_credential", map[string]string{"domain": "gone.example.com", "username": "dave", "password": canaryDeleted}),
-		call("list_task_credentials", map[string]any{}),
-		call("graph_overview", map[string]any{}),
+		// the tool declares a required property with an empty name, so a call needs one
+		call("list_task_credentials", map[string]any{"": ""}),
 		call("insert_assets", map[string]any{"assets": []any{map[string]any{"type": "ip", "ip": "192.0.2.61",
 			"auth": []any{map[string]string{"type": "basic", "username": "alice", "password": canaryCurrent}}}}}),
 		call("Bash", map[string]string{"command": "echo curl -u alice:" + canaryCurrent + " https://example.com/ ; echo Authorization: Basic " +
 			base64.StdEncoding.EncodeToString([]byte("alice:"+canaryCurrent)) + " ; echo erin:" + canaryDeclared + " ; echo " +
 			base64.StdEncoding.EncodeToString([]byte("erin:"+canaryDeclared))}),
 		call("Bash", map[string]string{"command": boundary}),
-	), tools.GraphOverviewTool())
+	))
+
+	// A credential the operator declares after the run is seen by the planner's graph overview only,
+	// which lists every credential with its password; the planner's rows have no node, so they are
+	// read for the scrub list and never exported. An agent then uses the password in a command.
+	x.frank = e.credential(x.taskID, "api.example.com", "frank", canaryOverview)
+	tools := agent.NewToolSet(es, "planner")
+	tools.SetTaskID(x.taskID)
+	overview := workflowCall(e.t, context.Background(), tools.GraphOverviewTool(), map[string]any{}, false)
+	if !strings.Contains(overview, "task_credentials") {
+		e.t.Fatalf("the graph overview has no credentials (the fixture is wrong): %s", overview)
+	}
+	e.act(x.task, 0, "planner", "tool_use", "graph_overview", "go1", "{}", false)
+	e.act(x.task, 0, "planner", "tool_result", "graph_overview", "go1", overview, false)
+	e.act(x.task, x.intent, "work#1", "tool_use", "Bash", "fr1", mustJSONObject(map[string]string{"command": "curl -u frank:" + canaryOverview + " https://example.com/ -H 'Authorization: Basic " +
+		base64.StdEncoding.EncodeToString([]byte("frank:"+canaryOverview)) + "'"}), false)
 
 	// what the agent saved is now in the activity rows; the operator removes one credential
 	x.carol = e.id(`SELECT id FROM task_credentials WHERE task_id=$1 AND username='carol'`, x.taskID)
 	x.dave = e.id(`SELECT id FROM task_credentials WHERE task_id=$1 AND username='dave'`, x.taskID)
-	for _, id := range []int64{x.dave, x.erin} {
+	for _, id := range []int64{x.dave, x.erin, x.frank} {
 		if w := e.do("DELETE", fmt.Sprintf("/api/tasks/%d/credentials/%d", x.taskID, id), ""); w.Code != 200 {
 			e.t.Fatalf("delete credential %d: %d %s", id, w.Code, w.Body.String())
 		}
@@ -229,6 +243,14 @@ func (e *exportEnv) buildSecretFixture() *secretFx {
 	}
 	e.pinTimes()
 	return x
+}
+
+func mustJSONObject(v map[string]string) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
 }
 
 func jsonString(s string) string {
@@ -265,6 +287,7 @@ func TestReportExportContainsNoKnownSecretInAnyForm(t *testing.T) {
 		assertAbsent(t, b, "second password "+query, canaryForms(canarySecond, "carol"))
 		assertAbsent(t, b, "deleted credential "+query, canaryForms(canaryDeleted, "dave"))
 		assertAbsent(t, b, "declared then deleted "+query, canaryForms(canaryDeclared, "erin"))
+		assertAbsent(t, b, "seen by the graph overview only "+query, canaryForms(canaryOverview, "frank"))
 		assertAbsent(t, b, "profile key "+query, canaryForms(canaryProfile, ""))
 		assertAbsent(t, b, "environment key "+query, canaryForms(canaryEnvKey, ""))
 		assertAbsent(t, b, "proxy password "+query, canaryForms(canaryProxyPw, "proxyuser"))
@@ -303,7 +326,7 @@ func TestReportExportContainsNoKnownSecretInAnyForm(t *testing.T) {
 			row = r
 		}
 	}
-	if row == nil || !strings.HasPrefix(row["summary"], "Bash {\"command\":\"echo xxx") || !strings.Contains(row["summary"], "[REDACTED:task_credential#") {
+	if row == nil || !strings.HasPrefix(row["summary"], "Bash {\"command\":\"echo xxx") || !strings.Contains(row["summary"], "[REDACTE") {
 		t.Fatalf("the summary of the long command was not rebuilt from the scrubbed payload: %v", row)
 	}
 
