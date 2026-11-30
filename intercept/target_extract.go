@@ -71,18 +71,32 @@ func ExtractTargets(toolName string, input []byte) []Target {
 	return extractDeclared(toolName, input).targets
 }
 
+// UnwrapExtraTool returns the tool an ExecuteExtraTool call runs and that
+// tool's input. The hook and the target gate see the wrapper, never the inner
+// name: the target gate reads the inner call through this function, and the
+// guard evaluates the intercept rules on it. ok is false when toolName is not
+// the wrapper, or when the wrapper input declares no inner tool (the wrapper
+// then runs nothing).
+func UnwrapExtraTool(toolName string, input []byte) (inner string, innerInput []byte, ok bool) {
+	if toolName != executeExtraTool {
+		return toolName, input, false
+	}
+	var in struct {
+		ToolName string          `json:"tool_name"`
+		Params   json.RawMessage `json:"params"`
+	}
+	if json.Unmarshal(input, &in) != nil || in.ToolName == "" || in.ToolName == executeExtraTool {
+		return toolName, input, false
+	}
+	return in.ToolName, in.Params, true
+}
+
 // extractDeclared reads what a tool call declares: its targets, as
 // ExtractTargets returns them, and the URLs it writes, as written, for the URL
 // block rules. A URL is kept only when it names a target.
 func extractDeclared(toolName string, input []byte) targetList {
-	if toolName == executeExtraTool {
-		var in struct {
-			ToolName string          `json:"tool_name"`
-			Params   json.RawMessage `json:"params"`
-		}
-		if json.Unmarshal(input, &in) == nil && in.ToolName != "" && in.ToolName != executeExtraTool {
-			toolName, input = in.ToolName, in.Params
-		}
+	if inner, innerInput, ok := UnwrapExtraTool(toolName, input); ok {
+		toolName, input = inner, innerInput
 	}
 	if noTargetTools[toolName] {
 		return targetList{}
