@@ -1,0 +1,5 @@
+﻿id,finding_id,conversation_id,status,verdict,created_at,started_at,finished_at,duration_ms,notes,error,summary,summary_truncated,summary_bytes,summary_guarded,evidence,evidence_truncated,evidence_bytes,evidence_guarded
+1,2,,stopped,,2026-01-01 02:01:00,2026-03-01 10:00:00,,,r-stopped,,summary r-stopped,false,17,false,evidence r-stopped,false,18,false
+2,4,,pending,,2026-01-01 02:02:00,,,,r-pending,,summary r-pending,false,17,false,evidence r-pending,false,18,false
+3,6,,completed,reproduced,2026-01-01 02:03:00,2026-03-01 10:00:00,2026-03-01 10:05:00,300000,r-a,,summary r-a,false,11,false,evidence r-a,false,12,false
+4,6,,failed,,2026-01-01 02:04:00,2026-03-02 10:00:00,2026-03-02 10:01:00,60000,r-b,,summary r-b,false,11,false,evidence r-b,false,12,false

@@ -853,6 +853,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerSignalRoutes(mux)
 	mux.HandleFunc("POST /api/settings/web-search/test", s.testWebSearch)
 	mux.HandleFunc("GET /api/report", s.getReport)
+	mux.HandleFunc("GET /api/tasks/{id}/report/export", s.taskReportExport)
 	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
 	mux.HandleFunc("POST /api/chat", s.chat)
 	mux.HandleFunc("POST /api/chat/upload", s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
@@ -2367,8 +2368,13 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		setDownload("application/zip", "findings-"+stamp+".zip")
 		http.ServeContent(w, r, "findings.zip", now, file)
 	case "csv":
+		data, err := report.FindingsCSV(fs)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 		setDownload("text/csv; charset=utf-8", "findings-"+stamp+".csv")
-		_, _ = w.Write(report.FindingsCSV(fs))
+		_, _ = w.Write(data)
 	case "json":
 		assets := s.resolveFindingAssets(fs)
 		out := make([]FindingDTO, 0, len(fs))

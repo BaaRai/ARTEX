@@ -2,7 +2,6 @@ package report
 
 import (
 	"bytes"
-	"encoding/csv"
 	"fmt"
 	"path"
 	"regexp"
@@ -149,30 +148,36 @@ func FindingFilename(f *db.DBFinding) string {
 
 // FindingsCSV renders a batch of findings as CSV (with a UTF-8 BOM so Excel detects the encoding correctly).
 // It omits the long report/evidence full text and keeps only summary-level fields; use Markdown/JSON export for full text.
-func FindingsCSV(fs []*db.DBFinding) []byte {
+func FindingsCSV(fs []*db.DBFinding) ([]byte, error) {
 	items := append([]*db.DBFinding(nil), fs...)
 	sortFindingsForExport(items)
 
 	var buf bytes.Buffer
-	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
-	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs", "Ticket ID"})
-	for _, f := range items {
-		_ = w.Write([]string{
-			fmt.Sprintf("%d", f.ID),
-			findingTitle(f),
-			f.VulnClass,
-			nz(f.Severity, "info"),
-			nz(f.Status, "pending"),
-			f.TaskDescription,
-			f.CreatedAt.Format("2006-01-02 15:04:05"),
-			strings.TrimSpace(f.Summary),
-			fmt.Sprint(len(f.TrafficBindings)), findingTrafficIDs(f),
-			f.TicketID,
-		})
+	w := NewWriter(&buf, 0)
+	if err := w.Write(Str("ID"), Str("Name"), Str("Class"), Str("Severity"), Str("Status"), Str("Task"), Str("Found At"), Str("Summary"), Str("Traffic Evidence Count"), Str("Traffic Evidence IDs"), Str("Ticket ID")); err != nil {
+		return nil, err
 	}
-	w.Flush()
-	return buf.Bytes()
+	for _, f := range items {
+		err := w.Write(
+			Int(f.ID),
+			Str(findingTitle(f)),
+			Str(f.VulnClass),
+			Str(nz(f.Severity, "info")),
+			Str(nz(f.Status, "pending")),
+			Str(f.TaskDescription),
+			Str(f.CreatedAt.Format("2006-01-02 15:04:05")),
+			Str(strings.TrimSpace(f.Summary)),
+			Int(int64(len(f.TrafficBindings))), Str(findingTrafficIDs(f)),
+			Str(f.TicketID),
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func findingTrafficIDs(f *db.DBFinding) string {

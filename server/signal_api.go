@@ -262,26 +262,16 @@ func signalOn() bool { return notify.SignalSocketPath() != "" }
 
 // ---- route wrapper and registration ----
 
-// signalRoute is the wrapper of every Signal route.
+// signalRoute is the wrapper of every Signal route: header-only bearer authentication, then a JSON
+// media type for requests with a body.
 func (s *Server) signalRoute(h http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		auth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, "Bearer ") {
-			writeErr(w, http.StatusUnauthorized, "Unauthorized")
-			return
-		}
-		sub, ok := verifyJWTSubject(strings.TrimPrefix(auth, "Bearer "), s.jwtKey)
-		if !ok || sub == "" {
-			writeErr(w, http.StatusUnauthorized, "Unauthorized")
-			return
-		}
+	return s.requireBearerHeader(func(w http.ResponseWriter, r *http.Request) {
 		if (r.Method == http.MethodPost || r.ContentLength != 0) && !jsonMediaType(r) {
 			writeErr(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 			return
 		}
-		h(w, r.WithContext(context.WithValue(r.Context(), operatorSubjectKey, sub)))
-	}
+		h(w, r)
+	})
 }
 
 func (s *Server) registerSignalRoutes(mux *http.ServeMux) {

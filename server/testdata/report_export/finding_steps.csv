@@ -1,0 +1,16 @@
+﻿finding_id,seq,intent_node_id,depth,role,activity_id,created_at,worker,kind,tool,tool_use_id,paired_activity_id,is_error,phase,command,command_truncated,command_bytes,command_guarded
+3,1,8,1,producing_intent,14,2026-01-01 00:00:14,work#1,tool_use,bash,m1,15,false,before,"'=HYPERLINK(""http://example.com/x"",""y"")",false,38,true
+3,2,8,1,producing_intent,15,2026-01-01 00:00:15,work#1,tool_result,bash,m1,14,true,before,,false,0,false
+4,1,3,3,ancestor_intent,1,2026-01-01 00:00:01,work#1,tool_use,bash,a1,2,false,before,echo i1,false,7,false
+4,2,3,3,ancestor_intent,2,2026-01-01 00:00:02,work#1,tool_result,bash,a1,1,false,before,,false,0,false
+4,3,4,3,ancestor_intent,3,2026-01-01 00:00:03,work#1,tool_use,bash,d1,4,false,before,echo del,false,8,false
+4,4,4,3,ancestor_intent,4,2026-01-01 00:00:04,work#1,tool_result,bash,d1,3,false,before,,false,0,false
+6,1,3,3,ancestor_intent,1,2026-01-01 00:00:01,work#1,tool_use,bash,a1,2,false,before,echo i1,false,7,false
+6,2,3,3,ancestor_intent,2,2026-01-01 00:00:02,work#1,tool_result,bash,a1,1,false,before,,false,0,false
+6,3,4,3,ancestor_intent,3,2026-01-01 00:00:03,work#1,tool_use,bash,d1,4,false,before,echo del,false,8,false
+6,4,4,3,ancestor_intent,4,2026-01-01 00:00:04,work#1,tool_result,bash,d1,3,false,before,,false,0,false
+6,5,5,1,producing_intent,5,2026-01-01 00:00:05,work#1,tool_use,bash,t1,6,false,before,curl -u alice:[REDACTED:task_credential#1] http://192.0.2.10/,false,61,false
+6,6,5,1,producing_intent,6,2026-01-01 00:00:06,work#1,tool_result,bash,t1,5,false,before,,false,0,false
+6,7,5,1,producing_intent,9,2026-01-01 00:00:09,work#1,tool_use,report_finding,t2,10,false,before,"{""name"":""Synthetic finding""}",false,28,false
+6,8,5,1,producing_intent,10,2026-01-01 00:00:10,work#1,tool_result,report_finding,t2,9,false,after,,false,0,false
+6,9,5,1,producing_intent,13,2026-01-01 00:00:13,work#1,tool_use,bash,t3,,false,after,echo after,false,10,false

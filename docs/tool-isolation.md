@@ -69,7 +69,8 @@ The `__` subcommands are internal stages of the `artex` binary. Do not call them
 | `ARTEX_USER_AGENT` | passed when the server has set it (only while the User-Agent switch resolves a value for API Recon); not a secret |
 | Proxy variables that contain `@` in the server's environment | dropped before a tool starts |
 | Workspaces (`<data>/tasks/<id>`, `<data>/sessions/<id>`) | owned by uid 30002, mode 0700 |
-| Other top-level directories of the data directory | `traffic`, `transcripts`, `evidence`, `archives`: root 0700. `spill`, `drafts`, `noa`, `tasks`, `sessions`: root 0711 (search only) |
+| Report export staging (`<data>/export-staging`) | root 0700, not readable by tools. Each export builds its files in its own `export-*` directory (0700, files 0600) and removes it when the request ends ([report-export.md](report-export.md)) |
+| Other top-level directories of the data directory | `traffic`, `transcripts`, `evidence`, `archives`, `export-staging`: root 0700. `spill`, `drafts`, `noa`, `tasks`, `sessions`: root 0711 (search only) |
 | `/tmp`, `/dev/shm`, `/home/artex-tool` | writable |
 | Capabilities, raw sockets | none: `nmap -sS`, `-sU` and `-O` and packet capture do not work in this release; `nmap -sT` and `ping` (ICMP datagram sockets) do |
 

@@ -35,7 +35,7 @@ var (
 	dataWorkspaces = []string{"tasks", "sessions"}      // root 0711, children owned by the tool user
 	// dataClosedDirs exist from the first start, root 0700, so the server's later MkdirAll finds
 	// them already closed instead of creating them with the default mode.
-	dataClosedDirs = []string{"traffic", "transcripts", "evidence", "archives"}
+	dataClosedDirs = []string{"traffic", "transcripts", "evidence", "archives", "export-staging"}
 )
 
 // ApplyPermissions applies the permission table at every start. Every change goes through a

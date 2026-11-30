@@ -301,6 +301,53 @@ to go further):
   file. `ARTEX_SIGNAL_DB_PASSWORD` is visible in `.env` and `docker inspect`, like
   `POSTGRES_PASSWORD`.
 
+### Task report export
+
+`GET /api/tasks/{id}/report/export` (the "Export CSV" menu of the Report tab)
+returns a ZIP of CSV files for one task. Reference:
+[docs/report-export.md](docs/report-export.md); design:
+[docs/adr/0013-task-report-export.md](docs/adr/0013-task-report-export.md).
+
+- **The bundle is confidential client data, including raw evidence**: commands,
+  tool output and target responses as stored, findings with evidence and reports.
+  The UI asks for confirmation; store and share a bundle like the database.
+- **Header-only authentication.** The route accepts the token only in
+  `Authorization: Bearer`, never from a cookie or `?token=`, and requires a token
+  subject, so a link or a cross-site request cannot start an export and the token
+  never lands in a URL log.
+- **No caching.** Every response of the route carries `Cache-Control: no-store`,
+  including range, conditional and error answers written by `net/http`. The `401`
+  answers of the global authentication on every route carry it as well.
+- **Secret scrub.** Before any string cell is written, the secrets ARTEX knows are
+  replaced by markers: LLM profile keys and the environment LLM key, the proxy
+  passwords of the LLM profiles and of the environment, the task's credential
+  passwords, and earlier credential passwords harvested from credential tool calls.
+  Each is matched raw, JSON-escaped (with and without HTML escaping), URL
+  query- and path-escaped, as URL userinfo password, with lowercase percent
+  escapes, and, where the username is known, as Basic-authentication base64 of
+  `username:password`. Retest context and credential list results are replaced as
+  a whole. `credentials.csv` has no passwords; asset `auth`, `params` and `extra`
+  are not exported as columns.
+- **What the scrub does not cover:** secrets shorter than 8 characters (counted in
+  the manifest), passwords no tool ever saw (for example, only in a prompt), the
+  cut-off start of a secret in a stored truncated summary, mixed-case percent
+  escapes, other JSON encoders' `\uXXXX` forms and other encodings, secrets ARTEX
+  does not know such as target-side tokens and cookies, and asset authentication
+  data inside `insert_assets` and `list_assets` tool payloads.
+- **Spreadsheet safety.** Every string cell is formula-guarded (leading
+  apostrophe, also after `;` and for full-width `＝＋－＠`) and control characters
+  are made visible.
+- **Audit.** Each request that reaches the route logs one
+  `[report-export] task=… operator=… remote=… activity=… … result=…` line;
+  failures log `[report-export-error]` with fixed codes and never the error text.
+  Requests refused by the global authentication (no valid token) are not audited.
+- **Staging on disk.** The bundle is built under `<data>/export-staging` (root
+  0700, closed to agent tools; files 0600) and removed after each request. After a
+  crash during an export, leftover `export-staging/export-*` directories hold
+  client data until removed by hand.
+- **No limit on concurrent exports yet.** An authenticated operator can start
+  several large exports at once; each is bounded by 2 GiB and 10 minutes.
+
 ## In Scope
 
 Examples of issues we want to hear about:

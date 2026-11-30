@@ -4,6 +4,37 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Task report export (CSV)
+
+Reference: `docs/report-export.md`. Design: `docs/adr/0013-task-report-export.md`.
+
+#### Added
+
+- **Report export per task**: `GET /api/tasks/{id}/report/export?activity=linked|full|none` and an "Export CSV" menu
+  on the task's Report tab ("Linked steps", "Full activity") with a confidentiality notice and a confirmation. The
+  ZIP holds `manifest.json`, `task.csv`, `findings.csv` (with latest and latest completed retest columns),
+  `retests.csv`, `finding_dependencies.csv` (graph lineage of each finding), `finding_steps.csv` and
+  `reproduction.csv` (the tool calls of the lineage intents, with commands), `activity.csv`, `graph_nodes.csv`,
+  `graph_edges.csv` and `credentials.csv` (no passwords). `activity=none` leaves out the three activity files.
+  Everything comes from one read-only `REPEATABLE READ` snapshot; the bundle is built in `<data>/export-staging`
+  (root 0700, closed to agent tools), checked, served and removed. Limits: 2 GiB uncompressed (`413`), 10 minutes.
+- Header-only bearer authentication on the route (no cookie, no `?token=`), `Cache-Control: no-store` on every
+  answer, a secret scrub with stated limits, a formula guard on every string cell, and the log lines
+  `[report-export]` (one per request that reaches the route) and `[report-export-error]`.
+
+#### Changed
+
+- The `401` answers of the global authentication (all API routes) carry `Cache-Control: no-store`.
+
+#### Upgrade notes
+
+- **Findings CSV export** (`GET /api/exploration/findings/export?format=csv`): the file now has CRLF record ends
+  instead of LF, cells that start with `=`, `+`, `-`, `@`, TAB, CR or their full-width forms, or have one after a
+  `;`, get a leading `'`, and a write error answers `500` instead of being ignored. The 11 columns are
+  unchanged. Scripts that compare the file byte for byte or read guarded cells need adjusting.
+- After an unclean stop during an export, remove leftover `<data>/export-staging/export-*` directories by hand; they
+  hold client data. Removal at start is not implemented yet.
+
 ### Fixed
 
 - **`docker-compose.yml` and `example-deployment/docker-compose.yml` forward `ARTEX_DATA_ENVELOPE`** to the
