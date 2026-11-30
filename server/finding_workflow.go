@@ -152,6 +152,46 @@ func (s *Server) agentFindingTrafficAccess(ctx context.Context, id int64, write 
 	return nil
 }
 
+// findingCallerTaskIDs returns the task ids the current tool call may act for:
+// the task run's own TaskID, else the task(s) whose trigger started this chat run
+// (agent.SourceTasksFrom, the server-owned value attached at run start). Empty
+// means the caller has no task context at all (manual chat) and must fail closed.
+func findingCallerTaskIDs(ctx context.Context) []int64 {
+	if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
+		return []int64{ri.TaskID}
+	}
+	return agent.SourceTasksFrom(ctx)
+}
+
+// findingReportWritableByCaller refuses update_finding_report for a finding the
+// caller's task does not own: another task's finding, a finding inherited into
+// the caller's task (the existing read-only model), or an unknown caller task.
+func (s *Server) findingReportWritableByCaller(ctx context.Context, f *db.DBFinding) error {
+	ids := findingCallerTaskIDs(ctx)
+	if len(ids) == 0 {
+		return errors.New("update_finding_report requires a task context; manual chats cannot write a finding's report")
+	}
+	inherited := false
+	for _, id := range ids {
+		task := s.m.ResolveTask(strconv.FormatInt(id, 10))
+		if task == nil {
+			continue
+		}
+		_, in, allowed := findingProvenanceInTask(task, f.TaskID)
+		if !allowed {
+			continue
+		}
+		if !in {
+			return nil // the finding belongs to this caller task
+		}
+		inherited = true
+	}
+	if inherited {
+		return errors.New("findings inherited from another task are read-only; update the report in the source task")
+	}
+	return fmt.Errorf("the current task cannot update finding %d: it belongs to another task", f.ID)
+}
+
 func (s *Server) toolBindFindingTraffic() actool.CoreTool {
 	return wrTool("bind_finding_traffic", "Bind verified real HTTP traffic to an already-registered finding. finding_id is the standalone finding record ID; do not pass an exploration node ID. All refs in a batch succeed or fail together; duplicate refs do not overwrite existing notes. Binding marks any existing report as pending update; do not re-probe or create duplicate findings just to attach more evidence.",
 		objSchema(map[string]any{"finding_id": strParam("standalone finding record ID, read from the finding_id field of list_task_findings / get_task_node_detail"), "traffic_refs": agent.HintTrafficSchema()}, "finding_id", "traffic_refs"),
