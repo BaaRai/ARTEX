@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -94,6 +95,56 @@ func TestResumePlanningPausedTaskTakesFullResume(t *testing.T) {
 	if code != 200 || viaPlanning["status"] != viaResume["status"] || viaPlanning["queued"] != viaResume["queued"] ||
 		viaPlanning["paused"] != viaResume["paused"] {
 		t.Fatalf("resume_planning=%v, resume=%d %v; want the same result", viaPlanning, code, viaResume)
+	}
+}
+
+// resume_planning on a queued task clears its planner recovery state but
+// keeps the Engine pause, the admission barrier: the task stays queued and
+// paused until it is dequeued. Admission then lifts the pause and starts the
+// planner. Needs PostgreSQL (ARTEX_PG_DSN); skipped without it.
+func TestResumePlanningQueuedTaskKeepsAdmissionBarrier(t *testing.T) {
+	g := newGateServer(t)
+	defer restoreConcurrencySetting(t, g.m)()
+	task := g.newTask(t, db.TaskCreateOptions{})
+	t.Cleanup(func() { g.s.engine.StopTask(task.ID) })
+	if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.m.EnqueueTask(task.ID, "resume"); err != nil {
+		t.Fatal(err)
+	}
+	g.s.engine.Pause(task.ID, agent.AbortPausedByOrchestrator)
+	seedNeedsAttention(t, g, task)
+
+	code, body := g.do(t, "POST", "/api/tasks/"+task.ID+"/control", `{"action":"resume_planning"}`)
+	if code != 200 || body["status"] != "queued" || body["queued"] != true {
+		t.Fatalf("resume_planning: %d %v, want 200 with status queued", code, body)
+	}
+	if n := planningRows(t, g, task); n != 0 {
+		t.Fatalf("planner_progress rows=%d after resume_planning, want 0", n)
+	}
+	if !task.lifecycleSnapshot().Queued || !g.s.engine.IsPaused(task.ID) {
+		t.Fatalf("lifecycle=%+v enginePaused=%v, want queued and still paused", task.lifecycleSnapshot(), g.s.engine.IsPaused(task.ID))
+	}
+	if resets := task.planResets.Load(); resets != 1 {
+		t.Fatalf("planResets=%d after resume_planning, want 1", resets)
+	}
+
+	// Admission through the FIFO promotion. With the limit off, the queued
+	// task is dequeued whether or not an LLM is configured.
+	if err := g.m.SetConcurrency(false, 1); err != nil {
+		t.Fatal(err)
+	}
+	g.s.reconcileConcurrency()
+	if task.lifecycleSnapshot().Queued || g.s.engine.IsPaused(task.ID) || !g.s.engine.Started(task.ID) {
+		t.Fatalf("lifecycle=%+v enginePaused=%v started=%v, want admitted, unpaused and started",
+			task.lifecycleSnapshot(), g.s.engine.IsPaused(task.ID), g.s.engine.Started(task.ID))
+	}
+	if n := planningRows(t, g, task); n != 0 {
+		t.Fatalf("planner_progress rows=%d after admission, want 0", n)
+	}
+	if resets := task.planResets.Load(); resets != 1 {
+		t.Fatalf("planResets=%d after admission, want 1 (admission adds no reset)", resets)
 	}
 }
 
