@@ -107,7 +107,7 @@ type Lineage struct {
 // is an error. A finding whose node is missing from nodes gets
 // DependencyNodeMissing rather than an error.
 // ErrEdgeOutsideExploration is returned by Resolve when an edge joins a node that is not in the exploration.
-var ErrEdgeOutsideExploration = errors.New("lineage: edge joins a node outside the exploration")
+var ErrEdgeOutsideExploration = errors.New("lineage: edge outside the exploration")
 
 func Resolve(findings []db.DBFinding, nodes []db.Node, edges []db.Edge, acts []db.Activity) ([]Lineage, error) {
 	g, err := newLineageGraph(nodes, edges, acts)
@@ -165,10 +165,10 @@ func newLineageGraph(nodes []db.Node, edges []db.Edge, acts []db.Activity) (*lin
 	}
 	for _, e := range edges {
 		if _, ok := g.nodes[e.From]; !ok {
-			return nil, fmt.Errorf("lineage: %s edge from node %d: source is not in the exploration", e.Rel, e.From)
+			return nil, fmt.Errorf("%w: %s edge from node %d: source is not in the exploration", ErrEdgeOutsideExploration, e.Rel, e.From)
 		}
 		if _, ok := g.nodes[e.To]; !ok {
-			return nil, fmt.Errorf("lineage: %s edge to node %d: target is not in the exploration", e.Rel, e.To)
+			return nil, fmt.Errorf("%w: %s edge to node %d: target is not in the exploration", ErrEdgeOutsideExploration, e.Rel, e.To)
 		}
 		g.incoming[e.To] = append(g.incoming[e.To], e)
 		g.outgoing[e.From] = append(g.outgoing[e.From], e)

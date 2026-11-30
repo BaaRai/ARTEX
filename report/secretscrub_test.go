@@ -433,7 +433,7 @@ func ExampleScrubber_Scrub() {
 func TestScrubUserinfoFormOfSecret(t *testing.T) {
 	const secret = "S3cret+key@2024!"
 	userinfo := strings.TrimPrefix(url.UserPassword("x", secret).String(), "x:")
-	if userinfo != "S3cret+key%402024!" {
+	if userinfo != "S3cret+key%402024%21" {
 		t.Fatalf("fixture: userinfo form is %q", userinfo)
 	}
 	s := mustBuild(t, SecretSources{LLMAPIKeys: []string{secret}})

@@ -66,9 +66,12 @@ var reportNotes = []string{
 	"Lineage is declared provenance: it follows the dependencies the agents recorded as graph edges, not what a worker actually read.",
 	"The stored activity log can be incomplete: activity writes that cannot be persisted are dropped at record time.",
 	"A finding without steps may have lost its rows at record time, may belong to a planner or main-agent session (not part of this bundle), or may depend on work outside its lineage.",
-	"Secret scrubbing covers the secrets ARTEX knows (LLM keys, task credentials including rotated and deleted ones that a tool saw, environment keys) as raw text, JSON-escaped, URL-escaped and as basic-authentication base64. A password no tool ever saw cannot be scrubbed. Other encodings, secrets ARTEX does not know and secrets shorter than 8 characters remain (see short_secrets_not_scrubbed).",
+	"Secret scrubbing covers the secrets ARTEX knows (LLM keys, task credentials including rotated and deleted ones that a tool saw, environment keys) as raw text, JSON-escaped (with and without HTML escaping), URL-escaped for a query and for a path, as the password part of URL userinfo (user:password@host) and as basic-authentication base64 of user:password with and without padding; the percent-escaped forms are also matched with lowercase hex digits. The proxy passwords of the environment and of the LLM profiles are covered the same way (a profile proxy URL that cannot be parsed is skipped and counted in unparseable_proxy_urls). A password no tool ever saw cannot be scrubbed. Other encodings, secrets ARTEX does not know and secrets shorter than 8 characters remain (see short_secrets_not_scrubbed).",
 	"The tool payloads of insert_assets inputs and list_assets results can contain asset authentication data (auth, params, extra).",
 	"Findings inherited from source tasks are not walked: their lineage lives in the source task.",
+	"reproduction.csv lists one row per tool_use. Tool_result rows without a matching tool_use, and repeated results of the same call, appear only in finding_steps.csv.",
+	"result_excerpt is cut at 2,000 characters without a truncation flag.",
+	"With activity=none the step-related columns of findings.csv (step_count, finding_anchor_activity_id and anchor_method) are still filled, although activity.csv, finding_steps.csv and reproduction.csv are not part of the bundle.",
 	"A string cell that starts with a formula character, or has one after a semicolon, got a leading apostrophe; the long-text columns say so in <column>_guarded. The unmodified text is in ARTEX.",
 }
 
@@ -211,7 +214,7 @@ func (b *reportBuilder) readSnapshot(snap *db.ReportSnapshot, envKey, envProxy s
 	if err != nil {
 		return step("secrets", err)
 	}
-	rs := report.SecretSources{LLMAPIKeys: src.LLMAPIKeys, EnvAPIKey: src.EnvAPIKey, EnvProxy: src.EnvProxy}
+	rs := report.SecretSources{LLMAPIKeys: src.LLMAPIKeys, EnvAPIKey: src.EnvAPIKey, EnvProxy: src.EnvProxy, LLMProxies: src.LLMProxies}
 	for _, c := range src.Credentials {
 		rs.Credentials = append(rs.Credentials, report.CredentialSecret{ID: c.ID, Domain: c.Domain, Username: c.Username, Password: c.Password})
 	}
@@ -336,7 +339,7 @@ func (b *reportBuilder) streams(snap *db.ReportSnapshot) error {
 		return err
 	}
 	if b.refsSeen != b.refsExpected {
-		return fmt.Errorf("the activity stream delivered %d of the %d step rows of the lineages", b.refsSeen, b.refsExpected)
+		return fmt.Errorf("%w: the activity stream delivered %d of the %d step rows of the lineages", errStepCountMismatch, b.refsSeen, b.refsExpected)
 	}
 	return b.proc.failed()
 }
@@ -435,7 +438,7 @@ func (b *reportBuilder) stepRows(a db.Activity, row report.ActivityRow, detail r
 		excerpt = p.w.Text(firstRunesOf(row.Detail, resultExcerptRunes))
 		cmd = b.emptyText
 	default:
-		return fmt.Errorf("a step row of kind %q", a.Kind)
+		return fmt.Errorf("%w: a step row of kind %q", errUnexpectedStepKind, a.Kind)
 	}
 	for _, r := range refs {
 		f, lin := b.findings[r.fi], b.lineages[r.fi]
@@ -789,7 +792,7 @@ func (b *reportBuilder) mergeReproduction() error {
 			return nil
 		}
 		if !havePending || pk1 != k1 || pk2 != k2 {
-			return fmt.Errorf("a result record of finding %d step %d has no tool_use record", k1, k2)
+			return fmt.Errorf("%w: a result record of finding %d step %d has no tool_use record", errOrphanToolResult, k1, k2)
 		}
 		return emit(string(data))
 	}); err != nil {
@@ -838,6 +841,7 @@ type reportManifest struct {
 	FindingsWithoutNode           int                     `json:"findings_without_node"`
 	FindingNodesWithoutFindingRow int                     `json:"finding_nodes_without_finding_row"`
 	ShortSecretsNotScrubbed       int                     `json:"short_secrets_not_scrubbed"`
+	UnparseableProxyURLs          int                     `json:"unparseable_proxy_urls"`
 	OmittedPayloads               map[string]int          `json:"omitted_payloads"`
 	Notes                         []string                `json:"notes"`
 }
@@ -881,6 +885,7 @@ func (b *reportBuilder) manifest() reportManifest {
 	}
 	st := b.scrub.Stats()
 	m.ShortSecretsNotScrubbed = st.ShortSecretsNotScrubbed
+	m.UnparseableProxyURLs = st.UnparseableProxyURLs
 	m.OmittedPayloads = st.OmittedPayloads
 	return m
 }

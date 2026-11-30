@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/mkilijanek/artex/db"
+	"github.com/mkilijanek/artex/report"
 )
 
 // Task report export: GET /api/tasks/{id}/report/export builds a ZIP of CSV files for one task from
@@ -98,9 +99,9 @@ func reportErrorClass(err error) string {
 	}
 	var se *stepError
 	if errors.As(err, &se) {
-		return "step=" + strings.ReplaceAll(se.step, " ", "_") + " class=" + class
+		return "step=" + strings.ReplaceAll(se.step, " ", "_") + " class=" + class + " reason=" + reportErrorReason(err)
 	}
-	return "class=" + class
+	return "class=" + class + " reason=" + reportErrorReason(err)
 }
 
 // reportRemoveAll removes the staging directory; a test seam.
@@ -108,6 +109,20 @@ var reportRemoveAll = os.RemoveAll
 
 // reportErrorReason names a known internal failure by a fixed code.
 func reportErrorReason(err error) string {
+	switch {
+	case errors.Is(err, report.ErrEdgeOutsideExploration):
+		return "lineage_edge_outside_exploration"
+	case errors.Is(err, errStepCountMismatch):
+		return "step_count_mismatch"
+	case errors.Is(err, errUnexpectedStepKind):
+		return "unexpected_step_kind"
+	case errors.Is(err, errOrphanToolResult):
+		return "orphan_tool_result"
+	case errors.Is(err, errScrubFailed):
+		return "scrub_failed"
+	case errors.Is(err, db.ErrReportEdgeOutsideExploration):
+		return "edge_outside_exploration"
+	}
 	return "unknown"
 }
 
@@ -169,7 +184,11 @@ func (s *Server) runReportExport(w http.ResponseWriter, r *http.Request, a *repo
 		fail(step("staging", err))
 		return
 	}
-	defer reportRemoveAll(dir)
+	defer func() {
+		if err := reportRemoveAll(dir); err != nil {
+			log.Printf("[report-export-error] task=%s cleanup failed %s", a.task, reportErrorClass(err))
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(r.Context(), reportExportDeadline)
 	defer cancel()

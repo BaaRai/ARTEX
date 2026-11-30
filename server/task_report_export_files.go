@@ -184,7 +184,7 @@ func longCells(t report.Text) []report.Cell {
 // failed returns the error of the scrubber, if one occurred while cells were processed.
 func (p *cellProc) failed() error {
 	if p.err != nil {
-		return fmt.Errorf("scrub: %w", p.err)
+		return fmt.Errorf("%w: %w", errScrubFailed, p.err)
 	}
 	return nil
 }

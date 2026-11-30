@@ -398,7 +398,7 @@ func (s *ReportSnapshot) TransactionMode() (isolation string, readOnly bool, err
 	return isolation, readOnly, nil
 }
 
-// SecretSources reads the keys of every LLM profile and the credentials of the
+// SecretSources reads the keys and proxy URLs of every LLM profile and the credentials of the
 // task, and carries the environment values through.
 func (s *ReportSnapshot) SecretSources(envAPIKey, envProxy string) (ReportSecretSources, error) {
 	out := ReportSecretSources{EnvAPIKey: envAPIKey, EnvProxy: envProxy}
@@ -412,6 +412,17 @@ func (s *ReportSnapshot) SecretSources(envAPIKey, envProxy string) (ReportSecret
 				return s.scanErr("read llm keys", err)
 			}
 			out.LLMAPIKeys = append(out.LLMAPIKeys, key)
+			return nil
+		}); err != nil {
+		return ReportSecretSources{}, err
+	}
+	if err := s.each("read llm proxies", `SELECT proxy FROM llm_profiles WHERE proxy IS NOT NULL AND proxy <> '' ORDER BY id`, nil,
+		func(r *sql.Rows) error {
+			var proxy string
+			if err := r.Scan(&proxy); err != nil {
+				return s.scanErr("read llm proxies", err)
+			}
+			out.LLMProxies = append(out.LLMProxies, proxy)
 			return nil
 		}); err != nil {
 		return ReportSecretSources{}, err
@@ -518,6 +529,12 @@ SELECT src_id, rel, dst_id, created_at FROM exploration_edges WHERE exploration_
 			var e ReportEdge
 			if err := r.Scan(&e.From, &e.Rel, &e.To, &e.CreatedAt); err != nil {
 				return s.scanErr("read edges", err)
+			}
+			if _, ok := index[e.From]; !ok {
+				return fmt.Errorf("%w: an edge starts at node %d", ErrReportEdgeOutsideExploration, e.From)
+			}
+			if _, ok := index[e.To]; !ok {
+				return fmt.Errorf("%w: an edge ends at node %d", ErrReportEdgeOutsideExploration, e.To)
 			}
 			e.CreatedAt = e.CreatedAt.UTC()
 			g.Edges = append(g.Edges, e)

@@ -174,15 +174,31 @@ func (b *ScrubberBuilder) Build() (*Scrubber, error) {
 		add(k, markerLLMAPIKey, "")
 	}
 	add(b.src.EnvAPIKey, markerLLMAPIKey, "")
-	if b.src.EnvProxy != "" {
-		u, err := url.Parse(b.src.EnvProxy)
+	addProxy := func(raw string) error {
+		u, err := url.Parse(raw)
 		if err != nil {
-			return nil, fmt.Errorf("report: cannot parse the environment LLM proxy URL: %w", err)
+			return err
 		}
 		if u.User != nil {
 			if pw, ok := u.User.Password(); ok {
-				add(pw, markerLLMProxyCredential, "")
+				add(pw, markerLLMProxyCredential, u.User.Username())
 			}
+		}
+		return nil
+	}
+	if b.src.EnvProxy != "" {
+		if err := addProxy(b.src.EnvProxy); err != nil {
+			return nil, fmt.Errorf("report: cannot parse the environment LLM proxy URL: %w", err)
+		}
+	}
+	// A profile proxy that cannot be parsed does not stop the export; it is counted.
+	unparseableProxies := 0
+	for _, p := range b.src.LLMProxies {
+		if p == "" {
+			continue
+		}
+		if err := addProxy(p); err != nil {
+			unparseableProxies++
 		}
 	}
 
@@ -204,7 +220,7 @@ func (b *ScrubberBuilder) Build() (*Scrubber, error) {
 		add(h.Password, marker, h.Username)
 	}
 
-	s := &Scrubber{omitted: map[string]int{}}
+	s := &Scrubber{omitted: map[string]int{}, unparseableProxies: unparseableProxies}
 	seenForm := map[string]bool{}
 	shortSeen := map[string]bool{}
 	addForm := func(form, marker string) {
@@ -244,11 +260,44 @@ func credMarker(id int64) string {
 }
 
 // secretForms returns the raw secret and its escaped forms: JSON string with
-// and without HTML escaping, URL query and URL path.
+// and without HTML escaping, URL query, URL path and the password part of URL
+// userinfo. Each escaped form that holds a %XX escape is also returned with the
+// hex digits in lowercase, because encoders differ in their case. The raw form
+// is matched case-sensitively only.
 func secretForms(v string) []string {
 	forms := []string{v}
-	forms = append(forms, jsonEscaped(v, true), jsonEscaped(v, false), url.QueryEscape(v), url.PathEscape(v))
+	escaped := []string{jsonEscaped(v, true), jsonEscaped(v, false), url.QueryEscape(v), url.PathEscape(v), userinfoPassword(v)}
+	for _, f := range escaped {
+		forms = append(forms, f)
+		if lower := lowerPercentEscapes(f); lower != f {
+			forms = append(forms, lower)
+		}
+	}
 	return forms
+}
+
+// userinfoPassword is the secret as it is written after the colon of the
+// userinfo of a URL.
+func userinfoPassword(v string) string {
+	return strings.TrimPrefix(url.UserPassword("x", v).String(), "x:")
+}
+
+// lowerPercentEscapes lowercases the hex digits of every %XX escape in s.
+func lowerPercentEscapes(s string) string {
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		out.WriteByte(s[i])
+		if s[i] == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]) {
+			out.WriteString(strings.ToLower(s[i+1 : i+3]))
+			i += 2
+		}
+	}
+	return out.String()
+}
+
+func isHex(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
 // jsonEscaped returns v as the body of a JSON string (without the quotes).
@@ -266,8 +315,9 @@ type scrubForm struct{ form, marker string }
 
 // Scrubber replaces known secrets. It is safe for concurrent use.
 type Scrubber struct {
-	forms []scrubForm // longest first
-	short int
+	forms              []scrubForm // longest first
+	short              int
+	unparseableProxies int
 
 	mu      sync.Mutex
 	omitted map[string]int
@@ -284,7 +334,7 @@ func (s *Scrubber) Stats() ScrubStats {
 	for k, v := range s.omitted {
 		om[k] = v
 	}
-	return ScrubStats{ShortSecretsNotScrubbed: s.short, OmittedPayloads: om}
+	return ScrubStats{ShortSecretsNotScrubbed: s.short, UnparseableProxyURLs: s.unparseableProxies, OmittedPayloads: om}
 }
 
 func (s *Scrubber) countOmitted(marker string) {
