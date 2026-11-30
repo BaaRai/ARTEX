@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
@@ -98,7 +100,15 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go).
 				dial, shared := m, false
+				if agent.SandboxRequired() && (m.Transport == "" || m.Transport == "stdio") {
+					log.Printf("[sandbox] skipping local stdio MCP %q on panel (ARTEX_SANDBOX=required: panel never runs local agent subprocesses)", m.Name)
+					continue
+				}
 				if browser != nil && isSharedBrowserMCP(m) {
+					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
+						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
+						continue
+					}
 					var revoke func()
 					dial, shared, revoke = prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
 					if revoke != nil {
@@ -366,7 +376,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		// web_search), NOT by tools-table binding. Orchestration-only agents (auto,
 		// mainagent) have no shell execution tools and never receive shell_* even if
 		// an older DB had interactive_shell=true. See docs/interactive-shell-design.md §14.2.
-		if agentKey != "auto" && agentKey != "mainagent" && !actool.InteractiveShellDisabled() {
+		if agentKey != "auto" && agentKey != "mainagent" && !actool.InteractiveShellDisabled() && !agent.SandboxRequired() {
 			if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil && a.InteractiveShell {
 				out = append(out, actool.ShellSessionTools()...)
 				for i, t := range out {
@@ -427,4 +437,25 @@ func jsonStrMap(raw json.RawMessage) map[string]string {
 		_ = json.Unmarshal(raw, &out)
 	}
 	return out
+}
+
+// sharedBrowserAllowedInSandbox requires either the task's target gate to be
+// enabled or an explicit proxy to be configured on the browser/panel before
+// attaching the opt-in panel-hosted shared browser in ARTEX_SANDBOX=required mode.
+func sharedBrowserAllowedInSandbox(ctx context.Context, m *db.MCPServer) bool {
+	if scope, ok := intercept.TargetScopeFromContext(ctx); ok && scope.Enabled != nil && scope.Enabled() {
+		return true
+	}
+	if m != nil {
+		proxy, _ := browserMCPProxy(jsonStrSlice(m.Args), jsonStrMap(m.Env))
+		if strings.TrimSpace(proxy) != "" {
+			return true
+		}
+	}
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ARTEX_EGRESS_PROXY"} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return true
+		}
+	}
+	return false
 }

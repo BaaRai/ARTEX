@@ -181,6 +181,10 @@ type TaskCreateOptions struct {
 	// defaults ON for any task with a scope (CompanyIDs or InterceptRules) and
 	// OFF for unscoped tasks; pass an explicit false pointer to opt out.
 	TargetGate *bool
+	// CompanyScopeByAgent marks CompanyIDs supplied by an LLM orchestration tool
+	// (spawn_task) rather than an authenticated operator, leaving task_scope
+	// approved_by_operator=false (coverage-only) to prevent scope drift.
+	CompanyScopeByAgent bool
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -277,7 +281,7 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
 		return nil, err
 	}
-	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs); err != nil {
+	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs, !opts.CompanyScopeByAgent); err != nil {
 		return nil, err
 	}
 	if err := insertTaskLLMProfiles(tx, t.ID, opts.LLMProfileIDs); err != nil {
@@ -294,7 +298,7 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	return t, tx.Commit()
 }
 
-func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64) error {
+func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64, approvedByOperator bool) error {
 	if len(companyIDs) == 0 {
 		return nil
 	}
@@ -303,20 +307,24 @@ func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64) error {
 	if err := lockCompanyScopeMutation(tx); err != nil {
 		return err
 	}
+	src := "manual"
+	if !approvedByOperator {
+		src = "agent"
+	}
 	var inserted int
 	err := tx.QueryRow(`
 WITH requested(company_id, position) AS (
     SELECT company_id, position
     FROM unnest($2::bigint[]) WITH ORDINALITY AS requested(company_id, position)
 ), inserted AS (
-    INSERT INTO task_scope(task_id, kind, company_id, source, reason)
-    SELECT $1, 'company', companies.id, 'manual', 'associated with company at task creation'
+    INSERT INTO task_scope(task_id, kind, company_id, source, reason, approved_by_operator)
+    SELECT $1, 'company', companies.id, $3, 'associated with company at task creation', $4
     FROM requested
     JOIN companies ON companies.id=requested.company_id
     ORDER BY requested.position
     RETURNING company_id
 )
-SELECT count(*) FROM inserted`, taskID, companyIDs).Scan(&inserted)
+SELECT count(*) FROM inserted`, taskID, companyIDs, src, approvedByOperator).Scan(&inserted)
 	if err != nil {
 		return err
 	}
