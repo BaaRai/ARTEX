@@ -1198,7 +1198,7 @@ func TestQueryDSLInScopeMembership(t *testing.T) {
 		{src.ID, "root_domain", srcRoot, ""},
 		{task.ID, "ip", "", "198.51.100.0/24"},
 	} {
-		if err := assets.upsertTaskScope(TaskScope{TaskID: sc.tid, Kind: sc.kind, Domain: sc.dom, Net: sc.net}); err != nil {
+		if err := assets.upsertTaskScope(TaskScope{TaskID: sc.tid, Kind: sc.kind, Domain: sc.dom, Net: sc.net, ApprovedByOperator: true}); err != nil {
 			t.Fatalf("seed scope: %v", err)
 		}
 	}

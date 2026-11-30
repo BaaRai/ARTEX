@@ -41,7 +41,7 @@ func TestQueryDSLInScopeOrDoesNotEscape(t *testing.T) {
 	out := fmt.Sprintf("x%d.invalid", stamp)
 	marker := fmt.Sprintf("or%d", stamp)
 
-	if err := assets.upsertTaskScope(TaskScope{TaskID: task.ID, Kind: "root_domain", Domain: root}); err != nil {
+	if err := assets.upsertTaskScope(TaskScope{TaskID: task.ID, Kind: "root_domain", Domain: root, ApprovedByOperator: true}); err != nil {
 		t.Fatalf("seed scope: %v", err)
 	}
 
