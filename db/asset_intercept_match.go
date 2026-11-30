@@ -3,14 +3,44 @@ package db
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
+
+	"golang.org/x/net/idna"
 )
 
 // Matching/enforcement layer for asset interception rules. asset_intercept.go only
 // stores rules; this file matches a target asset's domain/IP/URL candidates against
 // the enabled rules. Called by agent tools (add_intent, insert_assets) before
 // dispatching an intent / inserting assets; a hit means rejection.
+
+// CanonicalInterceptDomain canonicalizes one side of a domain comparison: trim,
+// lower-case, drop one trailing dot, and map to IDNA ASCII (a name IDNA cannot
+// map, such as a fuzzy pattern with a leading dot, is compared as written).
+// Targets are canonicalized by the intercept layer with the same spelling, so a
+// rule stored as "Example.COM." must still match "example.com".
+func CanonicalInterceptDomain(s string) string {
+	d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
+	if d == "" {
+		return ""
+	}
+	if ascii, err := idna.Lookup.ToASCII(d); err == nil && ascii != "" {
+		return ascii
+	}
+	return d
+}
+
+// CanonicalInterceptIP canonicalizes one side of an IP comparison: IPv4-mapped
+// IPv6 addresses are unmapped and any zone is dropped, so "0:0:0:0:0:0:0:1"
+// and "::1" compare equal. ok is false when s is not an IP literal.
+func CanonicalInterceptIP(s string) (string, bool) {
+	a, err := netip.ParseAddr(strings.TrimSpace(s))
+	if err != nil {
+		return "", false
+	}
+	return a.Unmap().WithZone("").String(), true
+}
 
 // AssetInterceptKindLabel returns the human-readable label for kind, used in
 // explanatory messages to the agent.
@@ -46,6 +76,12 @@ func (r AssetInterceptRule) Reason() string {
 // matchOne checks whether a single enabled rule matches the given domain/IP/URL
 // candidates, and returns the concrete matched value.
 //
+// Domains and IPs are canonicalized on BOTH sides before comparing: the target
+// candidates come from the intercept layer in canonical form (lower-case IDNA
+// names, unmapped IP literals), but an operator rule can be stored with any
+// equivalent spelling (upper case, a trailing dot, a fully expanded IPv6
+// address). Comparing the raw strings let such a block rule silently fail open.
+//
 // URL rules match the URL string as given, with no normalisation. Known limit:
 // exact_url misses any other spelling of the same URL (case, percent-encoding
 // such as %2F, a trailing slash, an added query, /./), and fuzzy_url misses an
@@ -58,14 +94,22 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 	}
 	switch r.Kind {
 	case "exact_domain":
+		want := CanonicalInterceptDomain(p)
+		if want == "" {
+			return "", false
+		}
 		for _, d := range domains {
-			if strings.EqualFold(strings.TrimSpace(d), p) {
+			if CanonicalInterceptDomain(d) == want {
 				return d, true
 			}
 		}
 	case "exact_ip":
+		want, ok := CanonicalInterceptIP(p)
+		if !ok {
+			return "", false
+		}
 		for _, ip := range ips {
-			if strings.TrimSpace(ip) == p {
+			if got, ok := CanonicalInterceptIP(ip); ok && got == want {
 				return ip, true
 			}
 		}
@@ -76,15 +120,19 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 			}
 		}
 	case "fuzzy_domain":
-		lp := strings.ToLower(p)
+		lp := CanonicalInterceptDomain(p)
+		if lp == "" {
+			return "", false
+		}
 		for _, d := range domains {
-			if d != "" && strings.Contains(strings.ToLower(d), lp) {
+			if cd := CanonicalInterceptDomain(d); cd != "" && strings.Contains(cd, lp) {
 				return d, true
 			}
 		}
 	case "fuzzy_ip":
+		lp := strings.ToLower(p)
 		for _, ip := range ips {
-			if ip != "" && strings.Contains(ip, p) {
+			if ip != "" && strings.Contains(strings.ToLower(strings.TrimSpace(ip)), lp) {
 				return ip, true
 			}
 		}
