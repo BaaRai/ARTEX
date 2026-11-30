@@ -107,12 +107,38 @@ func validateSerializedHost(host string) error {
 		}
 		return nil
 	}
+	// The Fetch host parser runs the IPv4 parser whenever the last label is a
+	// number, and rejects the host when that fails. Legacy spellings such as
+	// 0x7f.1, 1.2.3.4.5 or 2130706433 are parsed by a browser into a dotted
+	// quad and serialized in that form, so they never appear as an origin. A
+	// numeric host is therefore only serialized when it is already canonical.
+	if labels := strings.Split(host, "."); isNumericLabel(labels[len(labels)-1]) {
+		addr, err := netip.ParseAddr(host)
+		if err != nil || !addr.Is4() || addr.String() != host {
+			return fmt.Errorf("origin IPv4 host is not canonical")
+		}
+		return nil
+	}
 	for _, label := range strings.Split(host, ".") {
 		if label == "" || !isSerializedDomainLabel(label) {
 			return fmt.Errorf("origin host is not a serialized domain")
 		}
 	}
 	return nil
+}
+
+// isNumericLabel reports whether label is one or more ASCII digits. A
+// non-empty all-digit label sends the Fetch host parser down the IPv4 path.
+func isNumericLabel(label string) bool {
+	if label == "" {
+		return false
+	}
+	for i := 0; i < len(label); i++ {
+		if label[i] < '0' || label[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func isSerializedDomainLabel(label string) bool {
