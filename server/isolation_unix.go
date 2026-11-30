@@ -226,8 +226,8 @@ func skillTreeFailures(root string, execUID, execGID uint32) []string {
 	return failures
 }
 
-// fileToolIsolationFailures opens each existing secret through the file tool
-// identity (agent/filetools_identity.go): the open must be refused.
+// fileToolIsolationFailures reads each existing secret through the file tool
+// identity (agent/filetools_identity.go): reading must be refused.
 func fileToolIsolationFailures(secrets []string) []string {
 	if !agent.FileToolIdentitySupported() {
 		return []string{"the agent's file tools run with the server's identity on this platform"}
@@ -237,18 +237,14 @@ func fileToolIsolationFailures(secrets []string) []string {
 		if _, err := os.Stat(path); err != nil {
 			continue
 		}
-		var openErr error
+		var readable bool
 		if err := agent.RunAsFileToolIdentity(func() {
-			f, err := os.Open(path)
-			if err == nil {
-				f.Close()
-			}
-			openErr = err
+			readable = isolationSecretReadable(path)
 		}); err != nil {
 			failures = append(failures, fmt.Sprintf("the file tool identity cannot be applied: %v", err))
 			break
 		}
-		if openErr == nil {
+		if readable {
 			failures = append(failures, fmt.Sprintf("the file tools can read %s", path))
 		}
 	}
@@ -318,8 +314,7 @@ func checkIsolationAsExecutor(spec isolationProbeSpec) []string {
 		fail("Bash has the supplementary groups %v, want only the executor gid %d", groups, spec.GID)
 	}
 	for _, path := range spec.Unreadable {
-		if f, err := os.Open(path); err == nil {
-			f.Close()
+		if isolationSecretReadable(path) {
 			fail("Bash can read %s", path)
 		}
 	}
