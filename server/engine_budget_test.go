@@ -202,10 +202,13 @@ func TestBudgetStopReservesPlannerRoundCost(t *testing.T) {
 	if !e.budgetBlocksPlan(task.ID) {
 		t.Fatal("budgetBlocksPlan must stop new planner round when planner+worker estimate exceeds remaining")
 	}
-	// Pre-mark wrap-up so budgetStop exercises its gate without entering settleTask.
-	l.BeginWrapup()
-	if !e.budgetStop(context.Background(), task) {
-		t.Fatal("budgetStop did not stop planner round")
+	// budgetStop must reach the same decision from Plan alone, without a pre-marked
+	// wrap-up. The bounded context only shortens the settle sequence's final-round
+	// wait; it does not affect the gate under test.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if !e.budgetStop(ctx, task) {
+		t.Fatal("budgetStop did not stop a planner round that cannot afford planner+worker")
 	}
 }
 
