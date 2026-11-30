@@ -580,6 +580,13 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	if strings.TrimSpace(spec.Code) == "" {
 		return actool.Errorf("script code is empty"), nil
 	}
+	// The script's code can name a target (a URL or an IP literal in it); the hook
+	// read only the call's parameters. The target gate reads the script here, as
+	// the command tool's rendered command is read, and refuses a target the task
+	// has not approved before any of the script runs.
+	if res := intercept.GateRenderedCommand(ctx, key, spec.Code); res.Code != "" {
+		return actool.Errorf(guard.TargetBlockMessage(res)), nil
+	}
 	interp := s.pythonInterpreter()
 	if interp == "" {
 		return actool.Errorf("no python interpreter configured or detected (set it in system settings)"), nil
