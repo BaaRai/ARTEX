@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,7 +101,7 @@ func TestIsolationSecretProbesRequireRead(t *testing.T) {
 			if !hasFailure(failures, "can read "+secret) {
 				t.Errorf("readable secret was missed: %q", failures)
 			}
-			if hasFailure(failures, "can read "+dir) {
+			if slices.Contains(failures, "the file tools can read "+dir) || slices.Contains(failures, "Bash can read "+dir) {
 				t.Errorf("openable but unreadable directory was reported as readable: %q", failures)
 			}
 		})
