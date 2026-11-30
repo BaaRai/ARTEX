@@ -1058,6 +1058,11 @@ export const api = {
     tavily_search_api_key?: string;
     keenable_search_api_key?: string;
   }) => post<{ ok: boolean; error?: string; count?: number; backend?: string }>(`/settings/web-search/test`, patch),
+  // Fetch a public endpoint through the given (or, when masked, the saved) global proxy. Saves nothing.
+  testGlobalProxy: (global_proxy: string) =>
+    post<{ ok: boolean; error?: string; latency_ms?: number; ip?: string }>(`/settings/global-proxy/test`, {
+      global_proxy,
+    }),
 
   // ---- Vulnerability IM push ----
   // Channels are multi-instance resources (several bots of the same kind, each with its own

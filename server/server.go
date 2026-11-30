@@ -969,6 +969,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/chat-bridges/{kind}", s.chatBridgeSave)
 	mux.HandleFunc("POST /api/chat-bridges/{kind}/test", s.chatBridgeTest)
 	mux.HandleFunc("POST /api/settings/web-search/test", s.testWebSearch)
+	mux.HandleFunc("POST /api/settings/global-proxy/test", s.testGlobalProxy)
 	mux.HandleFunc("GET /api/report", s.getReport)
 	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
 	mux.HandleFunc("POST /api/chat", s.chat)
@@ -4408,6 +4409,65 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "count": len(results), "backend": backend})
+}
+
+// globalProxyTestURL is fetched through the proxy by testGlobalProxy: a cheap
+// HTTPS GET whose plain-text body is the caller's (the proxy's egress) IP.
+var globalProxyTestURL = "https://api.ipify.org"
+
+// testGlobalProxy checks that a request through the global proxy works, without
+// saving anything. It uses the proxy from the form, or the saved one when the
+// form echoes the masked placeholder, and reports latency and the egress IP.
+// The proxy address itself is never echoed back: it may carry credentials.
+func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Proxy string `json:"global_proxy"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	proxy := strings.TrimSpace(req.Proxy)
+	if isMaskedSecret(proxy) {
+		proxy = s.m.GlobalProxy()
+	}
+	if proxy == "" {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "no proxy configured"})
+		return
+	}
+	pu, err := traffic.ValidateProxyURL(proxy)
+	if err != nil {
+		// The validation error quotes the raw address, credentials included.
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "invalid proxy address: use http://, https:// or socks5://host:port"})
+		return
+	}
+	tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, globalProxyTestURL, nil)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	start := time.Now()
+	resp, err := (&http.Client{Transport: tr}).Do(hreq)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
+	latency := time.Since(start).Milliseconds()
+	if resp.StatusCode != http.StatusOK {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "unexpected response: " + resp.Status, "latency_ms": latency})
+		return
+	}
+	ip := ""
+	if addr, err := netip.ParseAddr(strings.TrimSpace(string(body))); err == nil {
+		ip = addr.String()
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "latency_ms": latency, "ip": ip})
 }
 
 // mainSessions lists the task's main-agent conversation segments (newest-first) and
