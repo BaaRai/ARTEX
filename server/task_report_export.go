@@ -133,8 +133,10 @@ func reportHook(point string) error {
 	return nil
 }
 
-// taskReportExport is the route handler. The audit line is written for every request, including
-// the ones the authentication refuses.
+// taskReportExport is the route handler. The audit line is written for every request that reaches
+// it, including the ones refused here (cookie or query token, bad parameters, unknown task).
+// Requests without a valid bearer token are answered by the global authentication middleware
+// first and get no audit line.
 func (s *Server) taskReportExport(w http.ResponseWriter, r *http.Request) {
 	a := &reportAudit{start: time.Now(), task: "-", operator: "-", remote: auditField(r.RemoteAddr), activity: "-", result: "denied"}
 	defer a.log()
