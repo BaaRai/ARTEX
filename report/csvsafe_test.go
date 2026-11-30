@@ -32,7 +32,9 @@ func parse(t *testing.T, b []byte) [][]string {
 	if !bytes.HasPrefix(b, []byte("\xEF\xBB\xBF")) {
 		t.Fatalf("missing BOM: %q", b)
 	}
-	recs, err := csv.NewReader(bytes.NewReader(b[3:])).ReadAll()
+	r := csv.NewReader(bytes.NewReader(b[3:]))
+	r.FieldsPerRecord = -1
+	recs, err := r.ReadAll()
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -41,7 +43,8 @@ func parse(t *testing.T, b []byte) [][]string {
 
 func oneCell(t *testing.T, s string) string {
 	t.Helper()
-	return parse(t, render(t, 0, []Cell{Str(s)}))[0][0]
+	// A second cell keeps the record from being a lone empty field, which encoding/csv reads as a blank line.
+	return parse(t, render(t, 0, []Cell{Str(s), Str("end")}))[0][0]
 }
 
 func TestCSV1_BOMCRLFQuotingRoundTripTime(t *testing.T) {
@@ -298,7 +301,7 @@ func TestCSV4_ListJoiner(t *testing.T) {
 
 func oneCellRow(t *testing.T, c Cell) string {
 	t.Helper()
-	return parse(t, render(t, 0, []Cell{c}))[0][0]
+	return parse(t, render(t, 0, []Cell{c, Str("end")}))[0][0]
 }
 
 func TestOLD_FindingsCSV(t *testing.T) {
