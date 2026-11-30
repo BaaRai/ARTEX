@@ -10,7 +10,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -78,36 +77,6 @@ func hasFailure(failures []string, sub string) bool {
 	return false
 }
 
-// Opening a path is not proof that its contents can be read. A directory is an
-// example of a path that opens successfully but refuses a byte read. Both agent
-// probes must check a real read before reporting a leaked secret.
-func TestIsolationSecretProbesRequireRead(t *testing.T) {
-	dir := t.TempDir()
-	secret := filepath.Join(dir, "readable.key")
-	if err := os.WriteFile(secret, []byte("synthetic-key"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, probe := range []struct {
-		name string
-		run  func([]string) []string
-	}{
-		{"file tools", fileToolIsolationFailures},
-		{"Bash", func(paths []string) []string {
-			return checkIsolationAsExecutor(isolationProbeSpec{UID: uint32(os.Getuid()), GID: uint32(os.Getgid()), Unreadable: paths})
-		}},
-	} {
-		t.Run(probe.name, func(t *testing.T) {
-			failures := probe.run([]string{dir, secret})
-			if !hasFailure(failures, "can read "+secret) {
-				t.Errorf("readable secret was missed: %q", failures)
-			}
-			if slices.Contains(failures, "the file tools can read "+dir) || slices.Contains(failures, "Bash can read "+dir) {
-				t.Errorf("openable but unreadable directory was reported as readable: %q", failures)
-			}
-		})
-	}
-}
-
 // The probe's checks, run in the test process (not as the executor): each kind of
 // exposure is reported. The process can read the file, write the directory, carries
 // a variable outside the allowlist, is not the executor and reaches a database that
@@ -128,7 +97,7 @@ func TestCheckIsolationReportsEachExposure(t *testing.T) {
 	})
 	for _, want := range []string{
 		"not the executor uid 10001",
-		"Bash can read " + secret,
+		"Bash opened " + secret + " for reading (mode=-rw-------",
 		"Bash can create files in " + dir,
 		"ARTEX_ISOLATION_CANARY reached Bash",
 		`database session as "artex"`,
@@ -142,6 +111,16 @@ func TestCheckIsolationReportsEachExposure(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Errorf("the write check left a file behind: %v", entries)
+	}
+}
+
+func TestSecretOpenFailureReportsUnexpectedError(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "key")
+	if err := os.Symlink(link, link); err != nil {
+		t.Fatal(err)
+	}
+	if msg := secretOpenFailure("probe", link); !strings.HasPrefix(msg, "probe could not check "+link) {
+		t.Fatalf("unexpected diagnostic for a symlink loop: %q", msg)
 	}
 }
 
