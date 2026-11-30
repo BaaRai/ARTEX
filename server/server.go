@@ -196,6 +196,10 @@ type triggeredRun struct {
 	taskDesc  string // task description (task-level, same across one task); rendered once when merged
 	taskGoal  string // task goal (task-level, same across one task); rendered once when merged
 	mergeable bool   // true for finding/goal event triggers (merge by taskID)
+	// sourceTaskIDs are every task that fired this run (one per item, deduped when
+	// merged). The chat turn carries them as a server-owned ctx value so finding
+	// tools can scope writes to the originating task(s); empty for interval fires.
+	sourceTaskIDs []int64
 	// targetGate: the source task had the target gate on when the event fired; a
 	// merged run is gated if any of its fires is. Never carries pins.
 	targetGate bool

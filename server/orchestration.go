@@ -476,8 +476,10 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 
 // toolUpdateFindingReport writes/overwrites a finding's detailed Markdown report.
 // finding_id is the id report_finding returned ("finding recorded: <id>", the
-// finding node id). The write (SetFindingReportByNodeID) is keyed by node_id and
-// task-agnostic, so this host tool needs no task_id / exploration store.
+// finding node id). The write is keyed by node_id, so ownership comes from the
+// run's task (RunInfo / SourceTasks), never the arguments: only the finding's
+// own task may write it, inherited findings stay read-only, and an unknown
+// caller task fails closed.
 func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 	return wrTool("update_finding_report",
 		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: vulnerability overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations.",
@@ -514,6 +516,20 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				return notFound, nil
 			}
 			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			// The write below is keyed by node id and task-agnostic; refuse it
+			// unless the finding belongs to the caller's task (the source task
+			// of this run). Inherited findings stay read-only here as in the
+			// traffic tools, and an unknown caller task fails closed.
+			finding, err := s.m.pg.GetFinding(findingID)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if finding == nil {
+				return notFound, nil
+			}
+			if err := s.findingReportWritableByCaller(ctx, finding); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
