@@ -26,6 +26,7 @@ func TestBedrockGatewaySavedProfileAndConnection(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	s.allowLoopbackModels = true // the fake endpoint listens on loopback (test-only guard seam)
 	const token = "synthetic-gateway-token"
 	const header = "X-Example-Route: synthetic-route"
 	var calls atomic.Int32

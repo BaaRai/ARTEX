@@ -63,7 +63,7 @@ func postJSON(t *testing.T, h http.HandlerFunc, path string, body map[string]any
 func TestLLMTestGlobalKeyOnlyForGlobalEndpoint(t *testing.T) {
 	saved, savedHits, savedKey := keyRecorder(t)
 	other, otherHits, _ := keyRecorder(t)
-	s := &Server{}
+	s := &Server{allowLoopbackModels: true} // the fake endpoints listen on loopback (test-only guard seam)
 	s.llmCfg = agent.ConfigFrom("anthropic", "m", saved.URL, "global-secret", "")
 
 	resp := postJSON(t, s.testLLM, "/api/llm/test", map[string]any{
@@ -94,7 +94,7 @@ func TestLLMTestValidatesUserAgent(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"m","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
 	}))
 	t.Cleanup(fake.Close)
-	s := &Server{}
+	s := &Server{allowLoopbackModels: true} // the fake endpoint listens on loopback (test-only guard seam)
 	post := func(ua string) *httptest.ResponseRecorder {
 		b, _ := json.Marshal(map[string]any{
 			"provider": "anthropic", "model": "m", "base_url": fake.URL, "api_key": "k", "streaming": false, "user_agent": ua,
