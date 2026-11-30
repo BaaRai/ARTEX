@@ -246,9 +246,9 @@ Why each setting:
 
 - `session_header_key` is `X-Session-Id`. The replay server picks a lane by the session id in that header (the
   binary's default for `--session-header`); without it no request matches a lane and every answer is status 599.
-- `base_url` has no `/v1` suffix. The adapter of an `ollama` profile posts to `<base>/chat/completions`, and the
-  replay server answers `/chat/completions` and `/v1/chat/completions` alike, so either form works; the dry run
-  was run without the suffix. The instance reaches the private address of the replay server on the internal
+- `base_url` has no `/v1` suffix. ARTEX appends `/v1` to the base of an `ollama` profile when it is missing, so the
+  replay server sees `/v1/chat/completions`; a base that already ends in `/v1` works the same. The dry run was
+  run without the suffix. The instance reaches the private address of the replay server on the internal
   network; nothing refused it.
 - `goal_met` is not bound to any agent by default. The last planner step of the fixture calls it; unbound, the
   tool is not offered and the task does not end. `PUT /api/tools/goal_met` replaces the description, schema,
