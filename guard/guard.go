@@ -358,6 +358,10 @@ func systemBlockMessage(reason string) string {
 		"Reason: " + capBlockReason(reason) + ". This operation is forbidden."
 }
 
+// BlockMessage is systemBlockMessage for a caller outside the hook (the custom
+// tool test endpoint): a rule block reads the same there as it does to a model.
+func BlockMessage(reason string) string { return systemBlockMessage(reason) }
+
 // maxBlockReasonRunes bounds the reason a block message carries back to the
 // model. Rule messages are operator text and judge or target reasons can embed
 // command input, so a reason has no natural bound; 4000 runes keeps every
