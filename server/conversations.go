@@ -503,8 +503,12 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 // run ends (clearing busyKey). runConversation wraps it in a goroutine for the
 // fire-and-forget chat path; the P3 trigger queue calls it directly so it can wait
 // for completion before starting the next queued fire for the same agent.
-func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string) {
+func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, sourceTaskIDs []int64) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	// A triggered chat turn acts on behalf of the task(s) that fired it. Attach
+	// them as a server-owned value (never from tool arguments) so finding tools
+	// can scope writes to the originating task; no source task = no task context.
+	ctx = agent.WithSourceTasks(ctx, sourceTaskIDs)
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
@@ -652,7 +656,11 @@ func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64
 	}
 	s.queueMu.Lock()
 	s.triggerCfg[agentKey] = cfg
-	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], triggeredRun{agentKey: agentKey, title: title, message: message, taskID: taskID, taskDesc: taskDesc, taskGoal: taskGoal, mergeable: mergeable, targetGate: gated})
+	var sourceTaskIDs []int64
+	if taskID > 0 {
+		sourceTaskIDs = []int64{taskID}
+	}
+	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], triggeredRun{agentKey: agentKey, title: title, message: message, taskID: taskID, taskDesc: taskDesc, taskGoal: taskGoal, mergeable: mergeable, sourceTaskIDs: sourceTaskIDs, targetGate: gated})
 	s.pumpLocked(agentKey)
 	s.queueMu.Unlock()
 }
@@ -779,14 +787,31 @@ func mergeTriggeredRuns(items []triggeredRun) triggeredRun {
 		fmt.Fprintf(&b, "\n── trigger %d ──\n%s\n", i+1, it.message)
 	}
 	return triggeredRun{
-		agentKey:   first.agentKey,
-		title:      fmt.Sprintf("Merged triggers · task#%d · %d items", first.taskID, len(items)),
-		message:    b.String(),
-		taskID:     first.taskID,
-		mergeable:  true,
-		targetGate: anyTriggerGated(items),
+		agentKey:      first.agentKey,
+		title:         fmt.Sprintf("Merged triggers · task#%d · %d items", first.taskID, len(items)),
+		message:       b.String(),
+		taskID:        first.taskID,
+		mergeable:     true,
+		sourceTaskIDs: triggerSourceTasks(items),
+		targetGate:    anyTriggerGated(items),
 		// taskDesc/taskGoal left empty: header already embedded above.
 	}
+}
+
+// triggerSourceTasks returns the deduped, first-seen-ordered tasks whose events
+// fired one (possibly merged) run.
+func triggerSourceTasks(items []triggeredRun) []int64 {
+	var out []int64
+	seen := map[int64]bool{}
+	for _, it := range items {
+		for _, id := range it.sourceTaskIDs {
+			if id > 0 && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	return out
 }
 
 // anyTriggerGated reports whether any fire of a merged run came from a gated task.
@@ -832,12 +857,13 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 		}
 	}
 	return triggeredRun{
-		agentKey:   first.agentKey,
-		title:      fmt.Sprintf("Merged triggers · all · %d items", len(items)),
-		message:    b.String(),
-		taskID:     first.taskID,
-		mergeable:  true,
-		targetGate: anyTriggerGated(items),
+		agentKey:      first.agentKey,
+		title:         fmt.Sprintf("Merged triggers · all · %d items", len(items)),
+		message:       b.String(),
+		taskID:        first.taskID,
+		mergeable:     true,
+		sourceTaskIDs: triggerSourceTasks(items),
+		targetGate:    anyTriggerGated(items),
 		// taskDesc/taskGoal left empty: per-task headers already embedded above.
 	}
 }
@@ -865,7 +891,7 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	s.chatMu.Lock()
 	s.chatBusy[busyKey] = true
 	s.chatMu.Unlock()
-	s.runConversationSync(c, msg, busyKey)
+	s.runConversationSync(c, msg, busyKey, item.sourceTaskIDs)
 }
 
 // firstLine returns a single-line, length-capped preview (shared with summaries).
