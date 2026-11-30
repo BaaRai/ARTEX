@@ -525,8 +525,9 @@ type stored struct {
 
 // send makes one request within the host's limits. A 429/503 pauses the host
 // and, for a bodiless GET/HEAD/OPTIONS, is retried up to MaxRetries times; a
-// request that may change state is never retried. The slots are held until
-// the response body is closed.
+// request that may change state is never retried. JS bot checkpoints on
+// 403/429/503 instead close the body and return a BotCheckpoint error before
+// backoff. The slots are held until the response body is closed.
 func (t *transport) send(req *http.Request) (*http.Response, error) {
 	host := HostKey(req.URL)
 	for attempt := 0; ; attempt++ {
@@ -540,6 +541,10 @@ func (t *transport) send(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		resp.Body = &releaseBody{resp.Body, release}
+		if checkpoint, ok := detectResponseBotCheckpoint(resp); ok {
+			resp.Body.Close()
+			return nil, checkpoint
+		}
 		if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable {
 			return resp, nil
 		}
