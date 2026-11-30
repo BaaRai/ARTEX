@@ -149,8 +149,18 @@ func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request
 	if !ok || s.m.interceptor == nil {
 		return chatbridge.CallbackReply{Toast: "This button is not recognized."}
 	}
+	// The poller authorized this batch with the allowlist it read at the time.
+	// Re-read the bridge before spending the button: a member removed, a chat
+	// unlisted, or the bridge disabled since that snapshot must not count. The
+	// consume statement below also requires this exact config_version, so a
+	// save between this read and the press is refused instead of raced.
+	b, err := s.m.PG().ChatBridgeByKind(ctx, req.Kind)
+	if err != nil || !b.Enabled || !stillAllowed(b, req) {
+		log.Printf("%s refused approval press in chat %s from user %s: bridge access changed", tag, req.ChatID, req.UserID)
+		return chatbridge.CallbackReply{Toast: "This button no longer works. Decide in ARTEX."}
+	}
 	by := bridgeApprover(req)
-	a, err := s.m.PG().UseChatBridgeApproval(ctx, req.Kind, req.ChatID, req.MessageID, approvalNonceHash(nonce), by)
+	a, err := s.m.PG().UseChatBridgeApproval(ctx, req.Kind, req.ChatID, req.MessageID, approvalNonceHash(nonce), by, b.ConfigVersion)
 	if err != nil {
 		log.Printf("%s check approval button in chat %s: %v", tag, req.ChatID, err)
 		return chatbridge.CallbackReply{Toast: "Could not check the button. Try again."}
