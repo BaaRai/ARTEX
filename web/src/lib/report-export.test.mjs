@@ -91,7 +91,7 @@ test("reportExportFilename falls back when the name does not match the pattern",
     "artex-task-5-report-20261130150405.zip",
     "artex-task-x-report-1Z.zip",
     "artex-task-5-report-1Z.zip ",
-    'attachment; filename="evil.html"',
+    "evil.html",
   ];
   for (const name of names) {
     const disp = `attachment; filename="${name}"`;
