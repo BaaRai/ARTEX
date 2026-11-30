@@ -220,8 +220,8 @@ func TestCSV3_CapBoundaries(t *testing.T) {
 	if r.Truncated || cellText(r.Cell) != "ab\U0001F600c" {
 		t.Errorf("astral exact fit: %+v", r)
 	}
-	r = w.Text("abc\U0001F600")
-	if !r.Truncated || cellText(r.Cell) != "abc" || r.Bytes != 3+4 {
+	r = w.Text("abcd\U0001F600")
+	if !r.Truncated || cellText(r.Cell) != "abcd" || r.Bytes != 4+4 {
 		t.Errorf("surrogate pair must not be split: %+v %q", r, cellText(r.Cell))
 	}
 	// No cut when at the cap.
