@@ -333,12 +333,12 @@ func (s *Scrubber) Scrub(text string) (string, error) {
 		markers := []string{s.forms[h.rank].marker}
 		i++
 		for i < len(hits) && hits[i].start < end {
+			// A match wholly inside the region adds no marker; a partial overlap does.
 			if hits[i].end > end {
 				end = hits[i].end
-			}
-			m := s.forms[hits[i].rank].marker
-			if !containsString(markers, m) {
-				markers = append(markers, m)
+				if m := s.forms[hits[i].rank].marker; !containsString(markers, m) {
+					markers = append(markers, m)
+				}
 			}
 			i++
 		}

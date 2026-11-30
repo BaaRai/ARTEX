@@ -368,7 +368,8 @@ func TestSummaryRebuiltFromScrubbedDetail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := strings.Repeat("a", 194) + markerCred7 + " tail"
+	// The rule applies to the scrubbed text, so the cut may fall inside the marker.
+	want := string([]rune(strings.Repeat("a", 194)+markerCred7+" tail")[:200]) + "…"
 	if row.Summary != want {
 		t.Errorf("summary=%q want %q", row.Summary, want)
 	}
