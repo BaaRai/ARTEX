@@ -155,3 +155,76 @@ func TestParseApprovalData(t *testing.T) {
 		}
 	}
 }
+
+// TestChatBridgeApprovalRechecksAccess covers the batch-dispatch race: the
+// poller authorized the button with the allowlist it loaded, and the sender is
+// removed before the queued press is handled. The handler must re-read the
+// bridge, refuse the press, and leave the button open for the current members.
+func TestChatBridgeApprovalRechecksAccess(t *testing.T) {
+	s, task, fake := bridgeCommandServer(t)
+	ctx := context.Background()
+	pg := s.m.PG()
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true, Config: json.RawMessage(`{"bot_token":"x"}`),
+		AllowedChats: []string{"-100"}, AllowedUsers: []string{"7"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetChatBridgeTask(ctx, fakeBridgeKind, "-100", "supergroup", tid); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := pg.CreateInterceptPending(0, 0, task.ID, "worker-1", "bash", []byte(`{"command":"id"}`), "rule says ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending) })
+
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 1 || fake.buttons[0].chatID != "-100" {
+		t.Fatalf("pushes = %+v, want one to the group", fake.buttons)
+	}
+	msg := fake.buttons[0]
+	allowData := msg.rows[0][0].Data
+
+	// The member is removed while the update is queued. The stale dispatcher
+	// still reaches the handler; the handler must not spend the button.
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true, Config: json.RawMessage(`{"bot_token":"x"}`),
+		AllowedChats: []string{"-100"}, AllowedUsers: []string{},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	reply := s.bridgeApprovalPress(ctx, chatbridge.Request{
+		Kind: fakeBridgeKind, ChatID: "-100", ChatType: "supergroup", UserID: "7",
+		Args: allowData, MessageID: msg.messageID,
+	})
+	if !strings.Contains(reply.Toast, "no longer works") {
+		t.Fatalf("removed member press = %+v", reply)
+	}
+	if p, _ := pg.GetInterceptPending(pending); p == nil || p.Status != "pending" {
+		t.Fatalf("removed member decided the request: %+v", p)
+	}
+	var open bool
+	if err := pg.QueryRow(`SELECT closed_at IS NULL FROM chat_bridge_approvals WHERE pending_id=$1`, pending).Scan(&open); err != nil || !open {
+		t.Fatalf("button after removed member press: open=%v err=%v", open, err)
+	}
+
+	// A current member can still use the same button.
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true, Config: json.RawMessage(`{"bot_token":"x"}`),
+		AllowedChats: []string{"-100"}, AllowedUsers: []string{"7"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	reply = s.bridgeApprovalPress(ctx, chatbridge.Request{
+		Kind: fakeBridgeKind, ChatID: "-100", ChatType: "supergroup", UserID: "7",
+		Args: allowData, MessageID: msg.messageID,
+	})
+	if !strings.Contains(reply.Toast, "Allowed") {
+		t.Fatalf("current member press = %+v", reply)
+	}
+	if p, _ := pg.GetInterceptPending(pending); p == nil || p.Status != "allowed" {
+		t.Fatalf("current member did not decide: %+v", p)
+	}
+}
