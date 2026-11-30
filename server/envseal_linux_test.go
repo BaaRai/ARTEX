@@ -61,6 +61,9 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		// Proxy and endpoint URLs can carry credentials in their userinfo.
 		"ARTEX_LLM_PROXY":                    "http://proxyuser:proxypass@proxy.internal:3128",
 		"ARTEX_LLM_BASE_URL":                 "https://apiuser:apipass@llm.internal/v1",
+		"ARTEX_OPENCODE_CONSOLE_API_KEY":     "oc_sk_test_only",
+		"ARTEX_OPENCODE_ACCESS_TOKEN":        "oc_access_test",
+		"ARTEX_OPENCODE_REFRESH_TOKEN":       "oc_refresh_test",
 		"ARTEX_ARCHIVE_S3_ACCESS_KEY_ID":     "AKIATESTONLY",
 		"ARTEX_ARCHIVE_S3_SECRET_ACCESS_KEY": "s3-secret-test",
 		"ARTEX_ARCHIVE_S3_SESSION_TOKEN":     "",
