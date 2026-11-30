@@ -123,7 +123,7 @@ func readApplied(t *testing.T, d *DB) []appliedMigration {
 // embedded migration is recorded with the SHA-256 of its file.
 func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 	t.Helper()
-	for _, table := range []string{"llm_records", "llm_usage", "llm_context", "traffic_tamper_hooks", "traffic_tamper_hook_versions", "chat_bridges", "chat_bridge_chats", "chat_bridge_approvals"} {
+	for _, table := range []string{"llm_records", "llm_usage", "llm_context", "traffic_tamper_hooks", "traffic_tamper_hook_versions", "chat_bridges", "chat_bridge_chats", "chat_bridge_approvals", "planner_progress"} {
 		var exists bool
 		if err := d.QueryRow(`SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil {
 			t.Fatal(err)
@@ -133,35 +133,41 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 		}
 	}
 	applied := readApplied(t, d)
-	want := []struct {
-		version int
-		name    string
-	}{{1, llmRecordsMigration}, {2, llmUsageMigration}, {3, "0003_task_scope_icp_index.sql"}, {4, "0004_llm_usage_ts_index.sql"},
-		{5, "0005_traffic_rewrite_rules.sql"}, {6, "0006_activity_outbox.sql"}, {7, "0007_finding_report_state.sql"},
-		{8, "0008_traffic_evidence_rewrite_flag.sql"}, {9, "0009_llm_context.sql"}, {10, "0010_dashboard_usage_indexes.sql"},
-		{11, "0011_traffic_tamper_hooks.sql"}, {12, "0012_lesson_withdrawn.sql"},
-		{13, "0013_lesson_evidence_history.sql"}, {14, "0014_bedrock_gateway_profiles.sql"},
-		{15, "0015_chat_bridges.sql"},
-		{16, "0016_chat_bridge_access.sql"},
-		{17, "0017_legacy_fact_capture_provenance.sql"},
-		{18, "0018_chat_bridge_share_text.sql"},
-		{19, "0019_chat_bridge_approvals.sql"},
-		{20, "0020_chat_bridge_chat_type_backfill.sql"}}
+	want, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(applied) != len(want) {
-		t.Fatalf("schema_migrations = %+v, want versions 1 to 20", applied)
+		t.Fatalf("schema_migrations = %+v, want the %d embedded migrations", applied, len(want))
 	}
 	for i, w := range want {
-		content, err := fs.ReadFile(migrationsFS(), w.name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(content)
 		got := applied[i]
-		if got.version != w.version || got.name != w.name || got.checksum != hex.EncodeToString(sum[:]) {
-			t.Errorf("schema_migrations row %d = %+v, want version %d name %s checksum %x", i, got, w.version, w.name, sum)
+		if got.version != w.version || got.name != w.name || got.checksum != w.checksum {
+			t.Errorf("schema_migrations row %d = %+v, want version %d name %s checksum %s", i, got, w.version, w.name, w.checksum)
 		}
 	}
 	return applied
+}
+
+// The embedded migrations are numbered 1..N with no gap. Open applies them in
+// version order, so a missing number is a migration left out of the tree.
+func TestEmbeddedMigrationsContiguous(t *testing.T) {
+	ms, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) == 0 {
+		t.Fatal("no embedded migrations")
+	}
+	versions := make([]int, len(ms))
+	for i, m := range ms {
+		versions[i] = m.version
+	}
+	for i, m := range ms {
+		if m.version != i+1 {
+			t.Fatalf("embedded migration versions %v are not contiguous: %s is at position %d, want version %d", versions, m.name, i+1, i+1)
+		}
+	}
 }
 
 // assertReopenIsNoop opens dsn again and checks that no migration row was added

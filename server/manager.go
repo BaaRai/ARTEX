@@ -89,6 +89,11 @@ type Task struct {
 	// a burst into one round, so several may pile up before drainTriggers() clears them.
 	trigMu          sync.Mutex
 	pendingTriggers []agent.TriggerEvent
+
+	// planResets counts Engine.ResumePlanning calls (operator resumes). A
+	// planning round that sees it change clears the recovery state its own
+	// failure may have written after the reset did (Engine.plannerLoop).
+	planResets atomic.Uint64
 }
 
 // taskLifecycleState is an internally consistent view of the mutable task

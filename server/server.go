@@ -1331,7 +1331,8 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }
 
-// control pauses/resumes a task's autonomous execution (planner + workers).
+// control pauses/resumes a task's autonomous execution (planner + workers);
+// resume_planning clears the planner recovery state of a running task.
 func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
@@ -1345,8 +1346,8 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.Action != "pause" && req.Action != "resume" {
-		writeErr(w, 400, "action must be pause|resume")
+	if req.Action != "pause" && req.Action != "resume" && req.Action != "resume_planning" {
+		writeErr(w, 400, "action must be pause|resume|resume_planning")
 		return
 	}
 	result, err := s.applyTaskControl(t, req.Action)
@@ -2151,6 +2152,14 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	blocker, _ := s.m.PG().TaskArchiveBlocker(taskID)
 	applyTaskArchiveBlockerID(&dto, blocker)
+	// Best effort: a failed read leaves planning out, as when no row exists.
+	if t.Store != nil {
+		if progress, err := t.Store.PlanningProgress(r.Context()); err != nil {
+			log.Printf("[tasks] detail planning state query failed for %s: %v", t.ID, err)
+		} else {
+			dto.Planning = planningDTO(progress)
+		}
+	}
 	writeJSON(w, 200, dto)
 }
 

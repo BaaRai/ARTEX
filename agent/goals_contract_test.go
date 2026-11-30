@@ -255,6 +255,10 @@ func TestPlannerRefusesEmptyContextAndOverviewOmitsEmptyFields(t *testing.T) {
 	if len(goals) != 1 || goals[0]["text"] != "Audit /admin" {
 		t.Fatalf("expected 1 non-empty goal in overview, got %+v", overview["goals"])
 	}
+	// Existing executable work makes this a valid no-dispatch planning round.
+	if _, err := ts.AddIntent(map[string]any{"summary": "Audit the fixture admin endpoint"}, 0, nil, "fixture"); err != nil {
+		t.Fatal(err)
+	}
 	// With a valid goal node present, Planner.Plan proceeds even if the explicit
 	// goal arg was empty.
 	if _, _, err := planner.Plan(t.Context(), task.ID, nil, ts, "", nil, nil, nil); err != nil {

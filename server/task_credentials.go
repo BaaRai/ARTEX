@@ -82,6 +82,9 @@ func (s *Server) addTaskCredential(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if task, ok := s.m.Task(r.PathValue("id")); ok {
+		task.Notify()
+	}
 	writeJSON(w, 201, taskCredentialDTO(c))
 }
 
@@ -98,6 +101,9 @@ func (s *Server) deleteTaskCredential(w http.ResponseWriter, r *http.Request) {
 	if err := s.m.PG().DeleteTaskCredential(id, cid); err != nil {
 		writeErr(w, 404, err.Error())
 		return
+	}
+	if task, ok := s.m.Task(r.PathValue("id")); ok {
+		task.Notify()
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
