@@ -28,12 +28,32 @@ from disposable per-task **worker** containers (`artex-worker:local`).
 
 ## Running with the sandbox
 
+The runner, worker and proxy are part of `docker-compose.yml` and
+`docker-compose.ghcr.yml`. `install.sh` and `update.sh` generate
+`ARTEX_RUNNER_TOKEN` and build the three images:
+
 ```bash
-export ARTEX_RUNNER_TOKEN="$(openssl rand -hex 32)"
-docker compose -f docker-compose.yml -f docker-compose.sandbox.yml --profile build-only build
-docker compose -f docker-compose.yml -f docker-compose.sandbox.yml build
-docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d
+./install.sh   # first install
+./update.sh    # existing checkout
 ```
+
+Manual, from a source checkout (put `ARTEX_RUNNER_TOKEN` in `.env` once):
+
+```bash
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose up -d
+```
+
+From the published images:
+
+```bash
+docker compose -f docker-compose.ghcr.yml --profile build-only pull
+docker compose -f docker-compose.ghcr.yml up -d
+```
+
+`docker-compose.sandbox.yml` is kept as a compatibility overlay; it is no longer
+required.
 
 ## Breaking change: `ARTEX_SANDBOX=required` by default
 

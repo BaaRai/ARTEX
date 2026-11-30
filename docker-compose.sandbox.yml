@@ -1,7 +1,10 @@
-# ARTEX Sandbox MVP overlay (CONTRACT.md §§1-6).
-# Usage:
-#   docker compose -f docker-compose.yml -f docker-compose.sandbox.yml build
-#   docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d
+# ARTEX sandbox compatibility overlay.
+#
+# Since 0.7.1 the runner, worker and egress proxy are part of
+# docker-compose.yml and docker-compose.ghcr.yml, so a plain
+# `docker compose up -d` runs the sandbox. This file is kept so existing
+# `-f docker-compose.yml -f docker-compose.sandbox.yml` commands keep working;
+# it is no longer required.
 #
 # Security boundary:
 # - artex (panel): holds DB credentials, keys, LLM keys; never mounts docker.sock;
