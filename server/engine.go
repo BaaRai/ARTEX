@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,6 +110,8 @@ type Engine struct {
 	goalFP   sync.Map // taskID -> string (sorted open-goal ids joined)
 	paused   sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
 	deleting sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
+	killDataDir  string
+	killExecPriv ExecPrivilege
 	dropCnt  sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
 
 	// deleteMu makes installing the delete barrier atomic with registering a new
@@ -185,9 +188,25 @@ func (e *Engine) nextPlannerRound(taskID string) int {
 
 // Pause stops a task: marks it paused AND cancels any in-flight planner/worker run
 // for it (a long worker.Execute would otherwise keep going until it finishes).
+// SetKillSwitchConfig configures the data directory and executor privilege used
+// by Pause/BeginDelete to terminate escaped local child trees (setsid/nohup/daemons).
+func (e *Engine) SetKillSwitchConfig(dataDir string, priv ExecPrivilege) {
+	e.killDataDir = dataDir
+	e.killExecPriv = priv
+}
+
+func (e *Engine) killLocalTask(taskID string) {
+	taskDir := ""
+	if e.killDataDir != "" && taskID != "" {
+		taskDir = filepath.Join(e.killDataDir, "tasks", taskID)
+	}
+	_ = KillLocalTaskProcesses(taskDir, e.killExecPriv)
+}
+
 func (e *Engine) Pause(taskID string, cause error) {
 	e.paused.Store(taskID, true)
 	e.cancelExec(taskID, cause)
+	e.killLocalTask(taskID)
 }
 
 // BeginDelete installs an execution barrier before task data/files are removed.
@@ -203,6 +222,7 @@ func (e *Engine) BeginDelete(taskID string) bool {
 	e.paused.Store(taskID, true)
 	e.deleteMu.Unlock()
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
+	e.killLocalTask(taskID)
 	return true
 }
 
@@ -480,6 +500,7 @@ func (e *Engine) ActiveLLMCalls(taskID string) int64 {
 func (e *Engine) touch(taskID string) { e.lastAct.Store(taskID, time.Now().Unix()) }
 
 func NewEngine(m *Manager) *Engine {
+	enableLocalKillSubreaper()
 	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
 		work: map[int64]*workExecution{}, steerBox: map[int64][]string{},

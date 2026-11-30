@@ -97,3 +97,14 @@ We welcome ethical security research. If you follow this policy and test only wi
 - If you do not receive a response within a reasonable time, please ping the contact channel above before disclosing.
 
 Thank you for helping make ARTEX safer.
+
+## Key rotation & fail-closed startup
+
+- **Fail-closed startup**: ARTEX tightens the key directory to `0700` on startup
+  (counteracting host bind mounts that mask the image's `0700`), verifies in
+  `IsolationSelfTest` that `keys/`, `jwt.key`, `secret.key`, and `config.json`
+  are unreadable by the executor UID, and refuses to start if isolation checks
+  fail unless `ARTEX_ALLOW_UNISOLATED=1` is explicitly set.
+- **Secret rotation**: Use `scripts/rotate-secrets.sh` (see `docs/OPS.md`) to
+  atomically rotate `jwt.key` and `secret.key`, re-encrypt all database secrets
+  at rest in one transaction, and invalidate all active JWT sessions.

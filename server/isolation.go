@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"log"
+	"os"
 	"strings"
 )
 
@@ -27,8 +28,17 @@ import (
 // state in GET /api/health to a signed-in caller, which the web UI shows as a
 // banner on every page.
 
-// DevNoIsolationFlag is the command-line flag of the development escape.
+// DevNoIsolationFlag is the legacy command-line flag alias of the development escape.
 const DevNoIsolationFlag = "dev-insecure-no-isolation"
+
+// AllowUnisolatedEnv is the explicit environment opt-out that lets ARTEX start
+// when IsolationSelfTest fails. Must be set to "1" to bypass fail-closed startup.
+const AllowUnisolatedEnv = "ARTEX_ALLOW_UNISOLATED"
+
+// AllowUnisolatedFromEnv reports whether ARTEX_ALLOW_UNISOLATED=1 is set.
+func AllowUnisolatedFromEnv() bool {
+	return strings.TrimSpace(os.Getenv(AllowUnisolatedEnv)) == "1"
+}
 
 // The isolation modes the server reports.
 const (
@@ -60,19 +70,20 @@ type IsolationTargets struct {
 	DSN string
 }
 
-// EnforceIsolation decides the start from the self-test result, the platform goos
-// and the privilege drop p (see the rules above). It returns the status to report,
-// or an error when the start must stop.
-func EnforceIsolation(goos string, p ExecPrivilege, selfTest error, devEscape bool) (IsolationStatus, error) {
+// EnforceIsolation decides the start from the self-test result. Startup is
+// fail-closed on every platform and privilege mode: a failed self-test stops
+// the server unless ARTEX_ALLOW_UNISOLATED=1 (or -dev-insecure-no-isolation)
+// is explicitly set.
+func EnforceIsolation(goos string, p ExecPrivilege, selfTest error, allowUnisolated bool) (IsolationStatus, error) {
 	if selfTest == nil {
 		log.Printf("[isolation] self-test passed: agent processes and file tools run as the executor and cannot reach the server's secrets")
-		if devEscape {
-			log.Printf("[isolation] -%s is set and not needed: the self-test passed", DevNoIsolationFlag)
+		if allowUnisolated {
+			log.Printf("[isolation] %s=1 / -%s is set and not needed: the self-test passed", AllowUnisolatedEnv, DevNoIsolationFlag)
 		}
 		return IsolationStatus{Mode: IsolationIsolated}, nil
 	}
-	if isolationRequired(goos, p) && !devEscape {
-		return IsolationStatus{}, fmt.Errorf("agent isolation self-test failed: %v. A Linux server running as root with the privilege drop does not start without agent isolation: fix the cause above, or pass -%s for development only", selfTest, DevNoIsolationFlag)
+	if !allowUnisolated {
+		return IsolationStatus{}, fmt.Errorf("agent isolation self-test failed: %v. Startup is fail-closed: fix the isolation error above, or set %s=1 (or pass -%s) for explicit development-only opt-out", selfTest, AllowUnisolatedEnv, DevNoIsolationFlag)
 	}
 	logDegradedBanner(selfTest, isolationRequired(goos, p))
 	return IsolationStatus{Mode: IsolationDegraded, Reason: selfTest.Error()}, nil
@@ -84,14 +95,13 @@ func isolationRequired(goos string, p ExecPrivilege) bool {
 	return goos == "linux" && p.Enabled
 }
 
-// degradedBanner is the warning a degraded start logs. escaped is set when the start
-// went on only through the development escape.
-func degradedBanner(cause error, escaped bool) []string {
+// degradedBanner is the warning a degraded start logs when ARTEX_ALLOW_UNISOLATED=1
+// (or -dev-insecure-no-isolation) explicitly overrides fail-closed startup.
+func degradedBanner(cause error, canIsolate bool) []string {
 	bar := strings.Repeat("!", 78)
-	why := "!! This host cannot isolate agents: that needs Linux and a root server with the" +
-		"\n!! privilege drop (-exec-uid), as in the Docker image."
-	if escaped {
-		why = "!! -" + DevNoIsolationFlag + " is set. DEVELOPMENT ONLY."
+	why := "!! " + AllowUnisolatedEnv + "=1 is set (host cannot isolate agents without Linux root + -exec-uid). DEVELOPMENT ONLY."
+	if canIsolate {
+		why = "!! " + AllowUnisolatedEnv + "=1 / -" + DevNoIsolationFlag + " is set. DEVELOPMENT ONLY."
 	}
 	lines := []string{bar, "!! AGENT ISOLATION IS DEGRADED."}
 	lines = append(lines, strings.Split(why, "\n")...)
@@ -109,4 +119,52 @@ func logDegradedBanner(cause error, escaped bool) {
 	for _, line := range degradedBanner(cause, escaped) {
 		log.Print("[isolation] " + line)
 	}
+}
+
+// SecurityPostureCheck describes startup posture warnings for target gating and egress enforcement.
+type SecurityPostureCheck struct {
+	EgressMode         string
+	UngatedActiveTasks int
+	TargetGateOptedOut bool
+}
+
+// SecurityStartupWarnings builds loud operator warnings when egress enforcement
+// or target gating is disabled. Returns nil when both protections are active.
+func SecurityStartupWarnings(c SecurityPostureCheck) []string {
+	var warnings []string
+	mode := strings.ToLower(strings.TrimSpace(c.EgressMode))
+	if mode != "enforce" {
+		if mode == "" {
+			mode = "unset/off"
+		}
+		warnings = append(warnings,
+			fmt.Sprintf("EGRESS ENFORCEMENT IS OFF (EGRESS_MODE=%s): outbound connections from agent commands are not restricted by egress-guard. Enable docker-compose.egress.yml with EGRESS_MODE=enforce and populate egress-guard/lists/scope-domains.txt.", mode),
+		)
+	}
+	if c.TargetGateOptedOut {
+		warnings = append(warnings,
+			"TARGET GATE IS OFF BY OPT-OUT: agent commands may contact unapproved hosts without operator confirmation.",
+		)
+	}
+	if c.UngatedActiveTasks > 0 {
+		warnings = append(warnings,
+			fmt.Sprintf("TARGET GATE IS OFF ON %d ACTIVE TASK(S): those tasks can contact arbitrary hosts without target-gate approval. Enable target_gate on scoped tasks.", c.UngatedActiveTasks),
+		)
+	}
+	return warnings
+}
+
+// LogSecurityStartupWarnings logs a prominent warning banner for each active posture gap.
+func LogSecurityStartupWarnings(c SecurityPostureCheck) {
+	warnings := SecurityStartupWarnings(c)
+	if len(warnings) == 0 {
+		return
+	}
+	bar := strings.Repeat("!", 78)
+	log.Print("[security] " + bar)
+	log.Print("[security] !! SECURITY POSTURE WARNING")
+	for _, w := range warnings {
+		log.Print("[security] !! " + w)
+	}
+	log.Print("[security] " + bar)
 }

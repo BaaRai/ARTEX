@@ -17,7 +17,6 @@
 # guard comes up cleanly. In monitor/off mode a setup failure is non-fatal by design (log only).
 set -Eeuo pipefail   # -E so the ERR trap fires for failures inside functions (apply_rules)
 
-MODE="${EGRESS_MODE:-monitor}"
 SUBNET="${ARTEX_SUBNET:?ARTEX_SUBNET required}"
 GW="${ARTEX_GATEWAY:?ARTEX_GATEWAY required}"
 SUBNET6="${ARTEX_SUBNET6:-}"
@@ -38,10 +37,26 @@ V6_CMT="artex-egress-v6-deny"
 
 log() { echo "[egress-guard] $*"; }
 
-case "$MODE" in monitor|enforce|off) ;; *) log "invalid EGRESS_MODE=$MODE"; exit 1;; esac
-
 # Read a list file: strip comments/blank lines, lowercase, drop leading dots/wildcards.
 read_list() { [ -f "$1" ] || return 0; sed -e 's/#.*//' -e 's/[[:space:]]//g' "$1" | tr 'A-Z' 'a-z' | sed -e 's/^\*\.//' -e 's/^\.//' | grep -v '^$' || true; }
+
+# Default EGRESS_MODE=enforce whenever scope lists contain entries; fall back to
+# monitor (with a loud warning) only when scope lists are empty.
+MODE="${EGRESS_MODE:-}"
+if [ -z "$MODE" ]; then
+  if [ -n "$(read_list "$LISTS/scope-domains.txt")" ] || [ -n "$(read_list "$LISTS/scope-cidrs.txt")" ]; then
+    MODE="enforce"
+    log "EGRESS_MODE unset and scope lists are populated: defaulting to EGRESS_MODE=enforce"
+  else
+    MODE="monitor"
+    log "WARN: EGRESS_MODE unset and scope lists are empty: defaulting to EGRESS_MODE=monitor (NO EGRESS BLOCKING)"
+  fi
+fi
+
+case "$MODE" in monitor|enforce|off) ;; *) log "invalid EGRESS_MODE=$MODE"; exit 1;; esac
+if [ "$MODE" != "enforce" ]; then
+  log "WARNING: EGRESS_MODE=$MODE — outbound traffic is NOT blocked. Populate scope lists or set EGRESS_MODE=enforce."
+fi
 
 ensure_docker_user() {
   # DOCKER-USER exists whenever dockerd runs; create it only for standalone tests.
