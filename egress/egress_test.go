@@ -2,6 +2,7 @@ package egress
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -148,6 +149,80 @@ func TestBackoff(t *testing.T) {
 	// A huge second count used to wrap Duration and look like an immediate retry.
 	if d, ok := g.backoff(http.Header{"Retry-After": {"9223372036854775807"}}, 0); ok || d != 0 {
 		t.Fatalf("overflow Retry-After: %s %v, want refuse", d, ok)
+	}
+}
+
+func TestBotCheckpointStopsRetries(t *testing.T) {
+	for _, code := range []int{http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			for _, tc := range []struct {
+				name, header, value, body, provider string
+			}{
+				{"vercel", "X-Vercel-Mitigated", "challenge", "checkpoint body", "vercel"},
+				{"vercel deny", "X-Vercel-Mitigated", "deny", "checkpoint body", "vercel"},
+				{"cloudflare", "Cf-Mitigated", "ChAlLeNgE", "checkpoint body", "cloudflare"},
+				{"aws waf", "X-Amzn-Waf-Action", "CHALLENGE", "checkpoint body", "aws-waf"},
+				{"vercel title", "", "", "<title>Vercel Security Checkpoint</title>", "vercel"},
+				{"vercel script", "", "", `<script src="/.well-known/vercel/security/request-challenge"></script>`, "vercel"},
+				{"ordinary error", "", "", "ordinary error body", ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					for _, shared := range []bool{false, true} {
+						name := "unshared"
+						ctx := t.Context()
+						if shared {
+							name, ctx = "task", task("checkpoint")
+						}
+						t.Run(name, func(t *testing.T) {
+							g := New(open)
+							s := newServer(t, 0, func(_ int64, w http.ResponseWriter, _ *http.Request) {
+								w.Header().Set("Retry-After", "0")
+								if tc.header != "" {
+									w.Header().Set(tc.header, tc.value)
+								}
+								w.WriteHeader(code)
+								_, _ = io.WriteString(w, tc.body)
+							})
+							req, _ := http.NewRequestWithContext(ctx, http.MethodGet, s.URL, nil)
+							resp, err := (&http.Client{Transport: g.Transport("test", nil)}).Do(req)
+							wantAttempts := int64(1)
+							if tc.provider != "" {
+								var checkpoint BotCheckpoint
+								if resp != nil || !errors.As(err, &checkpoint) || checkpoint.Provider != tc.provider {
+									t.Fatalf("response=%v error=%v; want %s checkpoint error", resp, err, tc.provider)
+								}
+								for _, hint := range []string{"non-retryable", "stop raw HTTP retries", "playwright-cli", "Playwright MCP"} {
+									if !strings.Contains(err.Error(), hint) {
+										t.Errorf("error %q missing guidance %q", err, hint)
+									}
+								}
+							} else {
+								if err != nil {
+									t.Fatal(err)
+								}
+								got, readErr := io.ReadAll(resp.Body)
+								resp.Body.Close()
+								if resp.StatusCode != code || string(got) != tc.body || readErr != nil {
+									t.Fatalf("ordinary response changed: status=%d body=%q error=%v", resp.StatusCode, got, readErr)
+								}
+								if code != http.StatusForbidden {
+									wantAttempts += int64(open.MaxRetries)
+								}
+							}
+							if s.hits.Load() != wantAttempts {
+								t.Errorf("attempts=%d; want %d", s.hits.Load(), wantAttempts)
+							}
+							if snapshot := g.Snapshot(); len(snapshot) != 1 || snapshot[0].RPM != int(wantAttempts) || snapshot[0].Inflight != 0 {
+								t.Errorf("snapshot=%+v; want %d sends and no occupied slots", snapshot, wantAttempts)
+							}
+							if h := g.host(HostKey(req.URL)); (tc.provider != "" || code == http.StatusForbidden) && !h.notBefore.IsZero() {
+								t.Errorf("unexpected host backoff: %v", h.notBefore)
+							}
+						})
+					}
+				})
+			}
+		})
 	}
 }
 
