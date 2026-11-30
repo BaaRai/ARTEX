@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/mkilijanek/artex/db"
 	"github.com/mkilijanek/artex/db/dbtest"
