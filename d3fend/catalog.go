@@ -19,7 +19,7 @@ var dataFS embed.FS
 
 const (
 	d3fendJSONURL     = "https://d3fend.mitre.org/ontologies/d3fend.json"
-	d3fendMappingsURL = "https://d3fend.mitre.org/api/ontology/inference/d3fend-full-mappings.csv"
+	d3fendMappingsURL = "https://d3fend.mitre.org/ontologies/d3fend/1.6.0/d3fend-full-mappings.csv"
 )
 
 const (
