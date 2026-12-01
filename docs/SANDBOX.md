@@ -13,6 +13,10 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    mounting `/var/run/docker.sock`. Requires `Authorization: Bearer $ARTEX_RUNNER_TOKEN`
    on every endpoint including `GET /v1/health`. Creates and tracks one worker +
    one egress proxy per task by Docker label (`artex.task=<id>`).
+   `GET /v1/tasks` is a read-only status listing (worker and proxy state,
+   scope, proxy address) that the panel's **System > Sandbox** page polls
+   through `GET /api/sandbox/overview`; the panel still holds no Docker or
+   Kubernetes credentials.
 3. **`artex-worker-<id>` (`artex-worker:local`)**: Runs as `10001:10001`,
    `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`,
    `--pids-limit 512`, `--memory 2g`, `--cpus 2`, bounded `tmpfs` on `/tmp` and

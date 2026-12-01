@@ -47,6 +47,7 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 		mux:     http.NewServeMux(),
 	}
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
+	rs.mux.HandleFunc("GET /v1/tasks", rs.withAuth(rs.handleTasks))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))

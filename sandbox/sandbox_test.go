@@ -515,3 +515,59 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 		t.Fatalf("expected 1 worker create call, got %d", workerCreates.Load())
 	}
 }
+
+// TestValidateTaskIDRejectsSurroundingWhitespace: the ID is used unchanged for
+// container and pod names, the Kubernetes hash and the workspace directory, so
+// " 42" passing as "42" would create a second task with its own pods and
+// workspace that the panel (which refuses such ids) never shows.
+func TestValidateTaskIDRejectsSurroundingWhitespace(t *testing.T) {
+	for _, id := range []string{" 42", "42 ", "\t42", "42\n", "42\r", " ", " 42"} {
+		if err := ValidateTaskID(id); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("ValidateTaskID(%q) = %v, want ErrBadRequest", id, err)
+		}
+	}
+	for _, id := range []string{"42", "Task_1", "a.b-c"} {
+		if err := ValidateTaskID(id); err != nil {
+			t.Errorf("ValidateTaskID(%q) = %v", id, err)
+		}
+	}
+	if kubeTaskHash(" 42") == kubeTaskHash("42") {
+		t.Fatal("hash ignores whitespace; the rejection above would be moot")
+	}
+
+	// Through the runner API (path-escaped) the backend never sees such an id.
+	fb := newFakeBackend()
+	rs, err := NewRunnerServer("tok", "v", fb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(rs.Handler())
+	defer srv.Close()
+	for _, p := range []string{"/v1/tasks/%2042/exec", "/v1/tasks/42%20/exec", "/v1/tasks/%0942/kill", "/v1/tasks/42%0A"} {
+		method := http.MethodPost
+		if !strings.Contains(p, "/exec") && !strings.Contains(p, "/kill") {
+			method = http.MethodDelete
+		}
+		req, _ := http.NewRequest(method, srv.URL+p, strings.NewReader(`{"argv":["true"]}`))
+		req.Header.Set("Authorization", "Bearer tok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s %s = %d, want 400", method, p, resp.StatusCode)
+		}
+	}
+	fb.mu.Lock()
+	seen := len(fb.workers) + len(fb.killed) + len(fb.deleted)
+	fb.mu.Unlock()
+	if seen != 0 {
+		t.Fatalf("backend saw %d calls with whitespace ids", seen)
+	}
+	// The client refuses before sending.
+	cl := NewClient(srv.URL, "tok")
+	if _, err := cl.Exec(context.Background(), "42 ", ExecRequest{Argv: []string{"true"}}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("client exec = %v", err)
+	}
+}

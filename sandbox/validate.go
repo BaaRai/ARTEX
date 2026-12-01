@@ -13,8 +13,10 @@ var (
 )
 
 // ValidateTaskID verifies a task ID is safe for Docker names, labels, and workspace paths.
+// The ID is checked exactly as given, never trimmed: callers use it unchanged for
+// object names, hashes and directories, so " 42" must not pass as "42" (it would
+// be a different task with its own pods and workspace, invisible to the panel).
 func ValidateTaskID(id string) error {
-	id = strings.TrimSpace(id)
 	if id == "" || !taskIDRE.MatchString(id) || strings.Contains(id, "..") {
 		return fmt.Errorf("%w: invalid task id %q", ErrBadRequest, id)
 	}
