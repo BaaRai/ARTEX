@@ -79,6 +79,14 @@ func taskEmitFromCtx(ctx context.Context) func(db.Activity) {
 	return f
 }
 
+// EmitTaskActivity writes an activity on the task stream when the call carries
+// one. A context without a task emit drops the activity.
+func EmitTaskActivity(ctx context.Context, a db.Activity) {
+	if emit := taskEmitFromCtx(ctx); emit != nil {
+		emit(a)
+	}
+}
+
 // targetScopeCtxKey is a separate unexported key type for the target-gate scope.
 type targetScopeCtxKey struct{}
 
@@ -778,7 +786,12 @@ func (i *Interceptor) matchBuiltin(toolName string, input []byte, asks bool) (De
 		if !strings.HasPrefix(r.Name, builtinRulePrefix) {
 			continue
 		}
-		if r.Action != "deny" && !(asks && r.Action == "ask") {
+		// tool_name asks are the persistence approvals. They stay asks on this
+		// guard; only tool_input asks (loader text) are denied here.
+		if r.Action == "ask" && (!asks || r.MatchTarget != "tool_input") {
+			continue
+		}
+		if r.Action != "deny" && r.Action != "ask" {
 			continue
 		}
 		if !ruleMatches(r, toolName, input) {

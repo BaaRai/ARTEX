@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/hook"
 )
@@ -406,6 +408,18 @@ func (g *Guard) postToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	g.mu.Lock()
 	g.attrib[class]++
 	g.mu.Unlock()
+	for _, inc := range gitpolicy.ParseIncidents(ev.Result) {
+		raw, err := json.Marshal(inc)
+		if err != nil {
+			continue
+		}
+		intercept.EmitTaskActivity(ctx, db.Activity{
+			Kind:    "runtime_incident",
+			Tool:    ev.ToolName,
+			Summary: inc.Summary(),
+			Detail:  string(raw),
+		})
+	}
 	return hook.Result{}
 }
 

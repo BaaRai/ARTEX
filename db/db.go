@@ -755,17 +755,15 @@ func (d *DB) seedDefaultInterceptRulesV4() error {
 	return d.SetSetting("intercept_default_rules_v4", "done")
 }
 
-// Artifact-loader ask rules (#767). These match call text inside the tool input
-// the interceptor already sees. They do not open workspace files, so a checkout
-// that only honors a hostile .git/config does not match, and neither does a
-// decoder that never names these calls. Action is ask: a worker waits for the
-// operator. The planner's target-only guard has no per-call approval, so it
-// treats the same rules as deny (see intercept.MatchTargetBuiltin).
+// Artifact-loader ask rules (#767). These match call text in the tool input.
+// Git checkout is not one of them: the worker's git wrapper neutralizes
+// hostile config before git runs, which a name match on git-dumper cannot do.
+// Action is ask. The planner rewrites a tool_input ask as deny
+// (intercept.MatchTargetBuiltin).
 const (
 	pythonDeserializerPattern = `(?i)(?:\b(?:pickle|cPickle|_pickle)\s*\.\s*(?:loads?|Unpickler)\s*\(|\b(?:joblib|dill|cloudpickle)\s*\.\s*load\s*\(|\bshelve\s*\.\s*open\s*\(|\bdbm\s*\.\s*open\s*\(|\b(?:pandas|pd)\s*\.\s*read_pickle\s*\(|\ballow_pickle\s*=\s*True\b)`
-	pythonStartupHookPattern  = `(?i)(?:\b(?:import|from)\s+(?:sitecustomize|usercustomize)\b|\b(?:sitecustomize|usercustomize)\.py\b|\bsite\s*\.\s*addsitedir\s*\()`
-	gitHookConfigPattern      = `(?i)\bcore\.(?:fsmonitor|sshCommand|hooksPath)\b|\bcredential\.helper\b|\bdiff\.external\b|\bgit-dumper\b`
-	targetIndexInstallPattern = `(?i)(?:\bpip3?\b|\bpipx\b|\buv\s+pip\b)[^|\n;&]{0,200}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\b(?:npm|pnpm|yarn)\b[^|\n;&]{0,200}--registry\b`
+	pythonStartupHookPattern  = `(?i)(?:\b(?:import|from)\s+(?:sitecustomize|usercustomize)\b|\b(?:sitecustomize|usercustomize)\.py\b|\bsite\s*\.\s*addsitedir\s*\(|\bPYTHONPATH\s*=)`
+	targetIndexInstallPattern = `(?i)(?:\bpip3?\b|\bpipx\b|\buv\s+pip\b)[^|\n;&]{0,200}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\bPIP_(?:EXTRA_)?INDEX_URL\s*=|\bpip3?\s+install\s+(?:-e\s+)?(?:\.(?:[\s/"']|$)|git\+|file:)|\b(?:npm|pnpm)\s+ci\b|\b(?:npm|pnpm|yarn)\b[^|\n;&]{0,160}--registry\b`
 	credentialHelperPattern   = `(?i)\bcredential_process\b`
 )
 
@@ -782,17 +780,12 @@ func (d *DB) seedDefaultInterceptRulesV5() error {
 		{
 			name:    "[built-in] Python startup hook",
 			pattern: pythonStartupHookPattern,
-			message: "sitecustomize, usercustomize or site.addsitedir runs code when Python starts. Approve only if that tree is yours.",
-		},
-		{
-			name:    "[built-in] Git hook config or git-dumper",
-			pattern: gitHookConfigPattern,
-			message: "This command names a git hook setting or git-dumper. Approve only if you accept that config running code.",
+			message: "sitecustomize, usercustomize, site.addsitedir or PYTHONPATH runs code from a tree when Python starts. Approve only if that tree is yours.",
 		},
 		{
 			name:    "[built-in] Install from a named index",
 			pattern: targetIndexInstallPattern,
-			message: "Installing from an index or registry named on the command line. Approve only for an index you trust.",
+			message: "Installing a target-supplied package (named index, local path, or npm ci). Approve only if you accept that package running code, including code the server sends after install.",
 		},
 		{
 			name:    "[built-in] credential_process",

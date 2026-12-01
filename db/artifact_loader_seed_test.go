@@ -37,25 +37,12 @@ func TestArtifactLoaderAskPatterns(t *testing.T) {
 				`{"command":"python -c \"import sitecustomize\""}`,
 				`{"command":"python -c \"import site; site.addsitedir('/work')\""}`,
 				`{"command":"python usercustomize.py"}`,
+				`{"command":"PYTHONPATH=/work python app.py"}`,
 			},
 			miss: []string{
 				`{"command":"python -c \"import site; print(site.getsitepackages())\""}`,
 				`{"command":"echo sitecustomize is a hook"}`,
 				`{"command":"pip install requests"}`,
-			},
-		},
-		{
-			name: "git hook", pattern: gitHookConfigPattern,
-			hit: []string{
-				`{"command":"git -c core.fsmonitor=/tmp/h checkout"}`,
-				`{"command":"git config core.sshCommand /tmp/h"}`,
-				`{"command":"git-dumper http://t.example/.git /tmp/repo"}`,
-				`{"command":"git config credential.helper /tmp/h"}`,
-			},
-			miss: []string{
-				`{"command":"git checkout main"}`,
-				`{"command":"git status"}`,
-				`{"command":"git config core.filemode false"}`,
 			},
 		},
 		{
@@ -65,14 +52,19 @@ func TestArtifactLoaderAskPatterns(t *testing.T) {
 				`{"command":"pip --index-url http://t.example/simple install pkg"}`,
 				`{"command":"pip3 install -i http://t.example/simple pkg"}`,
 				`{"command":"python3 -m pip install --extra-index-url http://t.example/simple pkg"}`,
+				`{"command":"PIP_INDEX_URL=http://t.example/simple pip install pkg"}`,
+				`{"command":"pip install ."}`,
+				`{"command":"pip install -e ./sdk"}`,
+				`{"command":"pip install git+http://t.example/sdk.git"}`,
+				`{"command":"npm ci"}`,
 				`{"command":"npm --registry http://t.example/ install pkg"}`,
-				`{"command":"npm ci --registry=http://t.example/"}`,
 			},
 			miss: []string{
 				`{"command":"pip install requests"}`,
 				`{"command":"pip install -r requirements.txt"}`,
 				`{"command":"npm install"}`,
-				`{"command":"npm ci"}`,
+				`{"command":"git checkout main"}`,
+				`{"command":"git-dumper http://t.example/.git /tmp/repo"}`,
 			},
 		},
 		{
