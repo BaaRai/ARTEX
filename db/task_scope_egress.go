@@ -14,9 +14,11 @@ type ScopeEgress struct {
 }
 
 // snapshotCompanyEgressSQL freezes the domains and CIDRs a company grant covers
-// right now: its company_scope rows plus the domains/IPs attributed to it. The
+// right now: its operator-approved company_scope domain and IP/CIDR rules. The
 // sandbox proxy reads task_scope_egress, so inventory written after this point
-// (add_company_scope, new attributed assets) cannot widen an approved task.
+// cannot widen an approved task. Assets and agent-written company_scope rows
+// (add_company_scope, ScopeSentry sync) are never copied: a worker controls
+// both, and the next operator approval would otherwise promote them.
 const snapshotCompanyEgressSQL = `
 INSERT INTO task_scope_egress(task_id, kind, value, company_id)
 SELECT $1, e.kind, e.value, e.company_id
@@ -25,26 +27,13 @@ FROM (
     FROM company_scope cs
     JOIN unnest($2::bigint[]) AS ids(id) ON ids.id = cs.company_id
     WHERE cs.kind = 'domain' AND COALESCE(cs.domain, '') <> ''
+      AND cs.approved_by_operator = TRUE
     UNION ALL
     SELECT 'cidr', cs.net::text, cs.company_id
     FROM company_scope cs
     JOIN unnest($2::bigint[]) AS ids(id) ON ids.id = cs.company_id
     WHERE cs.kind IN ('ip', 'cidr') AND cs.net IS NOT NULL
-    UNION ALL
-    SELECT 'domain', lower(trim(a.root_domain)), a.company_id
-    FROM assets a
-    JOIN unnest($2::bigint[]) AS ids(id) ON ids.id = a.company_id
-    WHERE COALESCE(a.root_domain, '') <> ''
-    UNION ALL
-    SELECT 'domain', lower(trim(a.domain)), a.company_id
-    FROM assets a
-    JOIN unnest($2::bigint[]) AS ids(id) ON ids.id = a.company_id
-    WHERE COALESCE(a.domain, '') <> ''
-    UNION ALL
-    SELECT 'cidr', trim(a.ip), a.company_id
-    FROM assets a
-    JOIN unnest($2::bigint[]) AS ids(id) ON ids.id = a.company_id
-    WHERE COALESCE(a.ip, '') <> ''
+      AND cs.approved_by_operator = TRUE
 ) e
 WHERE e.value <> ''
 ON CONFLICT DO NOTHING`
