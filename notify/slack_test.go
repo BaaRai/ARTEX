@@ -50,6 +50,7 @@ func TestSlackValidate(t *testing.T) {
 		"https://evil.com/services/T000/B000/XXXX",
 		"https://hooks.slack.com/other/T000/XXXX",
 		"https://user@hooks.slack.com/services/T000/B000/XXXX",
+		"https://hooks.slack.com/services/T0 00/B000/XXXX", // inner whitespace from a broken paste
 		"not a url XXXX",
 	}
 	for _, u := range bad {
@@ -178,5 +179,26 @@ func TestSlackErrorClassification(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), "XXXX") {
 			t.Errorf("HTTP %d: error leaks the webhook secret: %v", c.code, err)
 		}
+	}
+}
+
+func TestSlackKeepsUntrustedFieldsOnOneLine(t *testing.T) {
+	single := Message{Items: []Item{{
+		Severity:  "high",
+		Name:      "title",
+		VulnClass: "c\n*Fake*: x",
+		Assets:    []string{"h\n>q"},
+	}}}
+	text, _ := slackText(single)
+	for _, forged := range []string{"\n*Fake*", "\n&gt;q"} {
+		if strings.Contains(text, forged) {
+			t.Fatalf("untrusted newline forged a line %q in %q", forged, text)
+		}
+	}
+	digest := batchMsg(1)
+	digest.Items[0].Name = "a\n2. Critical · *fake* entry"
+	text, _ = slackText(digest)
+	if strings.Contains(text, "\n2. Critical") {
+		t.Fatalf("untrusted newline forged a digest entry in %q", text)
 	}
 }
