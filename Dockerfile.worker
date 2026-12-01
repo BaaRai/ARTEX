@@ -6,9 +6,12 @@ FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
+COPY cmd/artex-git/ ./cmd/artex-git/
+COPY gitpolicy/ ./gitpolicy/
 ARG TARGETOS=linux
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-git ./cmd/artex-git
 
 FROM debian:bookworm-slim
 RUN set -eux; \
@@ -24,7 +27,17 @@ RUN set -eux; \
     find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
-RUN chmod 0755 /usr/local/bin/artex-exec-wrap
+COPY --from=wrap-build /out/artex-git /usr/local/bin/artex-git
+# /usr/bin/git is the absolute path callers use. Point it at the wrapper and
+# leave the real dispatcher at /usr/lib/git-core/git. core.hooksPath is forced
+# at an empty directory on the read-only root, not under /home/exec, because
+# that home directory is a tmpfs and would hide an image path.
+RUN chmod 0755 /usr/local/bin/artex-exec-wrap /usr/local/bin/artex-git \
+ && mkdir -p /usr/local/libexec /usr/local/share/artex-no-hooks \
+ && cp -a /usr/lib/git-core/git /usr/local/libexec/git-real \
+ && ln -sfn /usr/local/bin/artex-git /usr/lib/git-core/git \
+ && ln -sfn /usr/local/bin/artex-git /usr/bin/git \
+ && chmod 0755 /usr/local/share/artex-no-hooks
 
 USER 10001:10001
 WORKDIR /workspace

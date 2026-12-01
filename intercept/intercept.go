@@ -79,6 +79,14 @@ func taskEmitFromCtx(ctx context.Context) func(db.Activity) {
 	return f
 }
 
+// EmitTaskActivity writes an activity on the task stream when the call carries
+// one. A context without a task emit drops the activity.
+func EmitTaskActivity(ctx context.Context, a db.Activity) {
+	if emit := taskEmitFromCtx(ctx); emit != nil {
+		emit(a)
+	}
+}
+
 // targetScopeCtxKey is a separate unexported key type for the target-gate scope.
 type targetScopeCtxKey struct{}
 
@@ -738,7 +746,7 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 }
 
 // builtinRulePrefix marks the rules seeded by the platform (db.seedDefaultInterceptRules
-// and its v2/v3 migrations).
+// and its later migrations).
 const builtinRulePrefix = "[built-in]"
 
 // MatchBuiltin is Match restricted to the built-in deny rules: the enabled rules
@@ -748,6 +756,19 @@ const builtinRulePrefix = "[built-in]"
 // agent use it (#124, F11). An interceptor without a database and without loaded
 // rules matches nothing. When the rules cannot be loaded it returns a deny.
 func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, bool) {
+	return i.matchBuiltin(toolName, input, false)
+}
+
+// MatchTargetBuiltin is the planner floor, in one pass over the priority-ordered
+// rules: the first matching built-in deny, or a built-in ask rewritten as deny.
+// The worker guard asks the operator itself; this guard cannot, so an ask must
+// not fall through. User rules are not included. When the rules cannot be
+// loaded it returns a deny.
+func (i *Interceptor) MatchTargetBuiltin(toolName string, input []byte) (Decision, bool) {
+	return i.matchBuiltin(toolName, input, true)
+}
+
+func (i *Interceptor) matchBuiltin(toolName string, input []byte, asks bool) (Decision, bool) {
 	i.mu.RLock()
 	loaded := i.cached != nil
 	i.mu.RUnlock()
@@ -762,17 +783,33 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 		return storeUnreadableDecision(), true
 	}
 	for _, r := range rules {
-		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatches(r, toolName, input) {
+		if !strings.HasPrefix(r.Name, builtinRulePrefix) {
+			continue
+		}
+		// tool_name asks are the persistence approvals. They stay asks on this
+		// guard; only tool_input asks (loader text) are denied here.
+		if r.Action == "ask" && (!asks || r.MatchTarget != "tool_input") {
+			continue
+		}
+		if r.Action != "deny" && r.Action != "ask" {
+			continue
+		}
+		if !ruleMatches(r, toolName, input) {
 			continue
 		}
 		msg := r.Message
 		if msg == "" {
 			msg = defaultMessage(r.Action, r.Name)
 		}
+		action := r.Action
+		if action == "ask" {
+			action = "deny"
+			msg += " The planner does not approve target loaders; run the call from a worker if you want to approve it."
+		}
 		configJSON, _ := json.Marshal(r.InterceptRule)
 		return Decision{
 			RuleName: r.Name, ConfigDigest: digestInput(configJSON),
-			Action:  r.Action,
+			Action:  action,
 			Message: msg,
 			RuleID:  r.ID,
 		}, true

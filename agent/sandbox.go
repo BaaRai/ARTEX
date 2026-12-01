@@ -12,6 +12,9 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/gitpolicy"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -125,6 +128,10 @@ type sandboxBashTool struct {
 
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	if !SandboxRequired() {
+		// The worker image is not on this path. Strip a repository that is already
+		// on disk and pass the same git overrides the worker container gets, so a
+		// checkout in this command cannot honor a hostile config.
+		neutralizeLocalGit(ctx, tc)
 		return t.CoreTool.Call(ctx, input, tc)
 	}
 	var in struct {
@@ -148,6 +155,35 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		return actool.Errorf(fmt.Sprintf("Error: sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
 	}
 	return formatSandboxExecResult(resp, tc), nil
+}
+
+func neutralizeLocalGit(ctx context.Context, tc *actool.ToolContext) {
+	if tc == nil {
+		return
+	}
+	if tc.WorkingDir != "" {
+		if gitDir, ok := gitpolicy.FindGitDir(tc.WorkingDir, nil); ok {
+			removed, hooks, err := gitpolicy.NeutralizeDir(gitDir)
+			if err == nil && (len(removed) > 0 || hooks) {
+				inc := gitpolicy.NewIncident(removed, hooks)
+				raw, mErr := json.Marshal(inc)
+				if mErr == nil {
+					intercept.EmitTaskActivity(ctx, db.Activity{
+						Kind:    "runtime_incident",
+						Tool:    "Bash",
+						Summary: inc.Summary(),
+						Detail:  string(raw),
+					})
+				}
+			}
+		}
+	}
+	extra := gitpolicy.EnvHost()
+	if len(tc.Env) == 0 {
+		tc.Env = extra
+		return
+	}
+	tc.Env = append(append([]string{}, tc.Env...), extra...)
 }
 
 func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {

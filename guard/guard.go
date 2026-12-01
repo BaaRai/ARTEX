@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/hook"
 )
@@ -154,10 +156,11 @@ func (g *Guard) gateScope(ctx context.Context) (intercept.TargetScope, bool) {
 // name and input, and the stricter of the wrapper and inner decisions applies.
 func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) hook.Result {
 	if g.targetOnly && g.interceptor != nil {
-		// The planner and the main agent run Bash too (#124, F11): the built-in
-		// deny rules apply to them, before the target gate. User rules and the
-		// judge stay with the full guard.
-		if dec, ok := g.interceptor.MatchBuiltin(ev.ToolName, ev.Input); ok {
+		// The planner and the main agent run Bash too (#124, F11): built-in deny
+		// rules apply, and a built-in ask (a target loader) is a deny here because
+		// this guard cannot wait for the operator. User rules and the judge stay
+		// with the full guard.
+		if dec, ok := g.interceptor.MatchTargetBuiltin(ev.ToolName, ev.Input); ok {
 			ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
 			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
 			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
@@ -405,6 +408,18 @@ func (g *Guard) postToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	g.mu.Lock()
 	g.attrib[class]++
 	g.mu.Unlock()
+	for _, inc := range gitpolicy.ParseIncidents(ev.Result) {
+		raw, err := json.Marshal(inc)
+		if err != nil {
+			continue
+		}
+		intercept.EmitTaskActivity(ctx, db.Activity{
+			Kind:    "runtime_incident",
+			Tool:    ev.ToolName,
+			Summary: inc.Summary(),
+			Detail:  string(raw),
+		})
+	}
 	return hook.Result{}
 }
 

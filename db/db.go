@@ -364,6 +364,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV4(); err != nil {
 		return fmt.Errorf("seed intercept rules v4: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV5(); err != nil {
+		return fmt.Errorf("seed intercept rules v5: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -750,4 +753,64 @@ func (d *DB) seedDefaultInterceptRulesV4() error {
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v4", "done")
+}
+
+// Artifact-loader ask rules (#767). These match call text in the tool input.
+// Git checkout is not one of them: the worker's git wrapper neutralizes
+// hostile config before git runs, which a name match on git-dumper cannot do.
+// Action is ask. The planner rewrites a tool_input ask as deny
+// (intercept.MatchTargetBuiltin).
+const (
+	pythonDeserializerPattern = `(?i)(?:\b(?:pickle|cPickle|_pickle)\s*\.\s*(?:loads?|Unpickler)\s*\(|\b(?:import|from)\s+pickle\b|\bpython3?(?:\.\d+)?\s+-m\s+pickle\b|\bgetattr\s*\(\s*pickle\b|\b(?:joblib|dill|cloudpickle)\s*\.\s*load\s*\(|\bshelve\s*\.\s*open\s*\(|\bdbm\s*\.\s*open\s*\(|\b(?:pandas|pd)\s*\.\s*read_pickle\s*\(|\ballow_pickle\s*=\s*True\b|\bmarshal\s*\.\s*loads?\s*\(|\btorch\s*\.\s*load\s*\(|\byaml\s*\.\s*(?:unsafe_load|full_load)\s*\(|\byaml\s*\.\s*load\s*\([^)\n]{0,80}\bLoader\b)`
+	pythonStartupHookPattern  = `(?i)(?:\b(?:import|from)\s+(?:sitecustomize|usercustomize)\b|\b(?:sitecustomize|usercustomize)\.py\b|\bsite\s*\.\s*addsitedir\s*\(|\bPYTHONPATH\s*=)`
+	targetIndexInstallPattern = `(?i)(?:\bpip3?\b|\bpipx\b|\buv\s+pip\b)[^|\n;&]{0,200}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\bPIP_(?:EXTRA_)?INDEX_URL\s*=|\bpip3?\s+install\s+(?:-e\s+)?(?:\.(?:[\s/"']|$)|git\+|file:)|\b(?:npm|pnpm)\s+ci\b|\b(?:npm|pnpm|yarn)\b[^|\n;&]{0,160}--registry\b`
+	credentialHelperPattern   = `(?i)\bcredential_process\b`
+	// Command text only. A registry in .npmrc is not visible here: npm ci asks
+	// on the operation. A hostile .git/config is not visible here either: the
+	// git wrapper strips it before checkout.
+	workspaceCommandPattern = `(?i)\bProxyCommand\b|\bkubectl\b[^|\n;&]{0,200}--kubeconfig\b[^|\n;&]{0,120}\bexec\b|\bkubectl\b[^|\n;&]{0,200}\bexec\b[^|\n;&]{0,120}--kubeconfig\b|\bgit\b[^|\n;&]{0,40}\bconfig\b[^|\n;&]{0,160}\balias\.[A-Za-z0-9_-]+`
+)
+
+func (d *DB) seedDefaultInterceptRulesV5() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v5"); v == "done" {
+		return nil
+	}
+	rules := []struct{ name, pattern, message string }{
+		{
+			name:    "[built-in] Python deserializer load",
+			pattern: pythonDeserializerPattern,
+			message: "Unpickling runs code from the loaded bytes, including pickle, marshal, torch.load and an unsafe yaml load. Importing pickle is the same gate: a later loads() under another name is not visible. Approve only if you mean to execute those bytes.",
+		},
+		{
+			name:    "[built-in] Python startup hook",
+			pattern: pythonStartupHookPattern,
+			message: "sitecustomize, usercustomize, site.addsitedir or PYTHONPATH runs code from a tree when Python starts. Approve only if that tree is yours.",
+		},
+		{
+			name:    "[built-in] Install from a named index",
+			pattern: targetIndexInstallPattern,
+			message: "Installing a target-supplied package (named index, local path, or npm ci). Approve only if you accept that package running code, including code the server sends after install.",
+		},
+		{
+			name:    "[built-in] credential_process",
+			pattern: credentialHelperPattern,
+			message: "credential_process runs a program named by config. Approve only if that program is yours.",
+		},
+		{
+			name:    "[built-in] Workspace command helper",
+			pattern: workspaceCommandPattern,
+			message: "ProxyCommand, kubectl --kubeconfig exec, or git config alias.* runs a program from the command line. Approve only if that program is yours.",
+		},
+	}
+	for _, r := range rules {
+		if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 70, 'tool_input', 'regex', $2, 'ask', $3, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+			r.name, r.pattern, r.message,
+		); err != nil {
+			return fmt.Errorf("rule %q: %w", r.name, err)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v5", "done")
 }
