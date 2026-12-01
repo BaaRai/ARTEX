@@ -576,7 +576,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 					"/tmp":       "rw,noexec,nosuid,size=512m",
 					"/home/exec": fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
-				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw,noexec,nosuid"},
 				"NetworkMode": netName,
 			},
 		}
