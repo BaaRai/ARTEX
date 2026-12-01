@@ -583,6 +583,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"TERM=xterm",
 				"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix,
 				"PYTHONDONTWRITEBYTECODE=1",
+				"PYTHONNOUSERSITE=1",
 				"HTTP_PROXY=" + proxyURL,
 				"HTTPS_PROXY=" + proxyURL,
 				"ALL_PROXY=" + socksURL,
