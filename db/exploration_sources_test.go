@@ -433,3 +433,69 @@ func TestTaskAssetContextUsesDirectSourceScopeAndAnchors(t *testing.T) {
 		t.Fatalf("anchored-only source asset missing from coverage graph: %+v", graph.Nodes)
 	}
 }
+
+// TestListTaskScopeWithSourcesReportsApproval guards GET /api/tasks/{id}/scope:
+// the rows must carry approved_by_operator and expanded as stored, for the
+// task's own scope and for a direct source task's scope.
+func TestListTaskScopeWithSourcesReportsApproval(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	source, err := d.CreateTask("approval source", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := d.CreateTaskWithOptions("approval current", "goal", TaskCreateOptions{SourceTaskIDs: []int64{source.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupErr(t, "current task", d.DeleteTask(current.ID))
+		cleanupErr(t, "source task", d.DeleteTask(source.ID))
+	})
+	assets := d.Assets()
+	approved := fmt.Sprintf("approved-%d.invalid", current.ID)
+	coverage := fmt.Sprintf("coverage-%d.invalid", current.ID)
+	sourceApproved := fmt.Sprintf("source-approved-%d.invalid", source.ID)
+	if _, err := assets.AddOperatorScope(current.ID, "root_domain", approved, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := assets.AddAgentScope(current.ID, "root_domain", coverage, "agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := assets.AddOperatorScope(source.ID, "root_domain", sourceApproved, "operator"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := map[string]TaskScope{}
+	scopes, err := assets.ListTaskScopeWithSources(current.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range scopes {
+		got[s.Domain] = s
+	}
+	for domain, want := range map[string]bool{approved: true, coverage: false, sourceApproved: true} {
+		s, ok := got[domain]
+		if !ok {
+			t.Fatalf("scope %s missing from %+v", domain, scopes)
+		}
+		if s.ApprovedByOperator != want {
+			t.Errorf("scope %s approved_by_operator = %v, want %v", domain, s.ApprovedByOperator, want)
+		}
+	}
+
+	// Same flags as the single-task listing for the task's own rows.
+	own, err := assets.ListTaskScope(current.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range own {
+		if g := got[s.Domain]; g.ApprovedByOperator != s.ApprovedByOperator || g.Expanded != s.Expanded {
+			t.Errorf("scope %s: with-sources %+v, single-task %+v", s.Domain, g, s)
+		}
+	}
+}
