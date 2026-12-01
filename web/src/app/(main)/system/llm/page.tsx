@@ -16,10 +16,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { CopyButton } from "@/components/copy-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { CopyButton } from "@/components/copy-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -78,7 +78,14 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
 };
 // LLM profile formats. The default in the create form is "anthropic"; "ollama" is the
 // keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1).
-type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway" | "chatgpt-plan" | "claude-code";
+type ProfileFormat =
+  | "anthropic"
+  | "openai"
+  | "openai-responses"
+  | "ollama"
+  | "bedrock-gateway"
+  | "chatgpt-plan"
+  | "claude-code";
 type SubscriptionFormat = "chatgpt-plan" | "claude-code";
 type LoginState = "connected" | "disconnected" | "unknown";
 const isSubscriptionFormat = (format: string): format is SubscriptionFormat =>
@@ -89,8 +96,10 @@ const MODEL_PLACEHOLDERS: Partial<Record<ProfileFormat, string>> = {
   "claude-code": "sonnet",
 };
 const CLAUDE_MODEL_SUGGESTIONS = ["sonnet", "opus", "haiku"];
-const CLAUDE_DOCKER_LOGIN_COMMAND = "sudo docker compose exec artex env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude auth login";
-const CLAUDE_DOCKER_STATUS_COMMAND = "sudo docker compose exec artex env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude auth status";
+const CLAUDE_DOCKER_LOGIN_COMMAND =
+  "sudo docker compose exec artex env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude auth login";
+const CLAUDE_DOCKER_STATUS_COMMAND =
+  "sudo docker compose exec artex env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude auth status";
 const LOGIN_LABELS: Record<LoginState, string> = {
   connected: t("Connected on this ARTEX server"),
   disconnected: t("Sign-in required"),
@@ -414,7 +423,9 @@ function ProfileSheet({
   const modelRequest = React.useRef(0);
   const chatgptAuthTab = React.useRef<Window | null>(null);
   const authChangedRef = React.useRef(onAuthChanged);
-  React.useEffect(() => { authChangedRef.current = onAuthChanged; }, [onAuthChanged]);
+  React.useEffect(() => {
+    authChangedRef.current = onAuthChanged;
+  }, [onAuthChanged]);
 
   // Every time it opens, the form is re-filled from the passed-in profile (reset to defaults when creating). Closing and reopening
   // the drawer is a clean start, leaving no leftovers from the previous profile.
@@ -471,14 +482,27 @@ function ProfileSheet({
     if (!open || !isSubscriptionFormat(format)) return;
     let current = true;
     const status = format === "chatgpt-plan" ? api.chatgptLoginStatus() : api.claudeCodeLoginStatus();
-    void status.then((result) => {
-      if (current) {
-        setLoginState(result.state);
-        if (format === "chatgpt-plan" && result.state === "connected") {
-          chatgptAuthTab.current = null;
-          setLoginBusy(false);
+    void status
+      .then((result) => {
+        if (current) {
+          setLoginState(result.state);
+          if (format === "chatgpt-plan" && result.state === "connected") {
+            chatgptAuthTab.current = null;
+            setLoginBusy(false);
+          }
+          if (result.state !== "connected") {
+            modelRequest.current += 1;
+            setModels([]);
+            setModelLabels({});
+            setModelNotes({});
+            setLoadingModels(false);
+            setModelsOpen(false);
+          }
         }
-        if (result.state !== "connected") {
+      })
+      .catch(() => {
+        if (current) {
+          setLoginState("unknown");
           modelRequest.current += 1;
           setModels([]);
           setModelLabels({});
@@ -486,19 +510,10 @@ function ProfileSheet({
           setLoadingModels(false);
           setModelsOpen(false);
         }
-      }
-    }).catch(() => {
-      if (current) {
-        setLoginState("unknown");
-        modelRequest.current += 1;
-        setModels([]);
-        setModelLabels({});
-        setModelNotes({});
-        setLoadingModels(false);
-        setModelsOpen(false);
-      }
-    });
-    return () => { current = false; };
+      });
+    return () => {
+      current = false;
+    };
   }, [open, format]);
 
   async function refreshLogin() {
@@ -560,7 +575,8 @@ function ProfileSheet({
     let active = true;
     let checking = false;
     const recheckAfterReturn = async () => {
-      if (!active || checking || document.visibilityState !== "visible" || (loginBusy && !chatgptAuthTab.current)) return;
+      if (!active || checking || document.visibilityState !== "visible" || (loginBusy && !chatgptAuthTab.current))
+        return;
       checking = true;
       try {
         const result = await api.chatgptLoginStatus();
@@ -611,7 +627,8 @@ function ProfileSheet({
 
   // Case-insensitive substring filter, so a provider prefix ("deepseek/") or a
   // fragment ("flash") is enough to narrow a 400-entry list.
-  const availableModels = format === "claude-code" && models.length === 0 && !loadingModels ? CLAUDE_MODEL_SUGGESTIONS : models;
+  const availableModels =
+    format === "claude-code" && models.length === 0 && !loadingModels ? CLAUDE_MODEL_SUGGESTIONS : models;
   const filteredModels = React.useMemo(() => {
     const q = modelQuery.trim().toLowerCase();
     if (!q) return availableModels;
@@ -868,14 +885,26 @@ function ProfileSheet({
                     variant="outline"
                     size={isSubscriptionFormat(format) ? "sm" : "icon"}
                     className="shrink-0"
-                    disabled={loadingModels || format === "bedrock-gateway" || (isSubscriptionFormat(format) && loginState !== "connected")}
+                    disabled={
+                      loadingModels ||
+                      format === "bedrock-gateway" ||
+                      (isSubscriptionFormat(format) && loginState !== "connected")
+                    }
                     onClick={() => {
                       if (!isSubscriptionFormat(format) || models.length === 0) void loadModels();
                     }}
-                    title={isSubscriptionFormat(format) ? t("Choose a signed-in account model") : t("Load available models from the API")}
+                    title={
+                      isSubscriptionFormat(format)
+                        ? t("Choose a signed-in account model")
+                        : t("Load available models from the API")
+                    }
                   >
                     {loadingModels && <Loader2Icon className="animate-spin" />}
-                    {!loadingModels && isSubscriptionFormat(format) && <>{t("Choose model")} <ChevronDownIcon /></>}
+                    {!loadingModels && isSubscriptionFormat(format) && (
+                      <>
+                        {t("Choose model")} <ChevronDownIcon />
+                      </>
+                    )}
                     {!loadingModels && !isSubscriptionFormat(format) && <RefreshCwIcon />}
                   </Button>
                 </PopoverTrigger>
@@ -913,7 +942,9 @@ function ProfileSheet({
                                 <span className="block font-medium">{modelLabels[m]}</span>
                                 <span className="block font-mono text-muted-foreground">{m}</span>
                               </>
-                            ) : <span className="font-mono">{m}</span>}
+                            ) : (
+                              <span className="font-mono">{m}</span>
+                            )}
                             {modelNotes[m] && <span className="block text-muted-foreground">{modelNotes[m]}</span>}
                           </button>
                         ))
@@ -923,7 +954,9 @@ function ProfileSheet({
                       <p className="border-t px-3 py-2 text-muted-foreground text-xs">
                         {models.length === 0
                           ? t("Common Claude aliases. Test connection sends a request and may use paid credits.")
-                          : t("Claude Code model suggestions. Test connection sends a request and may use paid credits.")}
+                          : t(
+                              "Claude Code model suggestions. Test connection sends a request and may use paid credits.",
+                            )}
                       </p>
                     )}
                   </PopoverContent>
@@ -955,14 +988,20 @@ function ProfileSheet({
                 </SelectTrigger>
                 <SelectContent>
                   {SUBSCRIPTION_EFFORT_LEVELS.map((o) => (
-                    <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                    <SelectItem key={o.value} value={o.value}>
+                      {o.label}
+                    </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
               <p className="text-muted-foreground text-xs">
                 {format === "chatgpt-plan"
-                  ? t("Model default omits the effort override. Other levels depend on the model; use Test connection to verify your choice.")
-                  : t("Model default leaves effort to Claude Code. Available levels depend on the model and account; use Test connection to verify your choice.")}
+                  ? t(
+                      "Model default omits the effort override. Other levels depend on the model; use Test connection to verify your choice.",
+                    )
+                  : t(
+                      "Model default leaves effort to Claude Code. Available levels depend on the model and account; use Test connection to verify your choice.",
+                    )}
               </p>
             </div>
           )}
@@ -971,40 +1010,64 @@ function ProfileSheet({
             <div className="grid gap-2 rounded-lg border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <p className="font-medium text-sm">{format === "chatgpt-plan" ? t("ChatGPT sign-in") : t("Claude Code sign-in")}</p>
-                  <p className="text-muted-foreground text-xs">
-                    {LOGIN_LABELS[loginState]}
+                  <p className="font-medium text-sm">
+                    {format === "chatgpt-plan" ? t("ChatGPT sign-in") : t("Claude Code sign-in")}
                   </p>
+                  <p className="text-muted-foreground text-xs">{LOGIN_LABELS[loginState]}</p>
                 </div>
-                <Button type="button" variant="outline" size="sm" onClick={() => void refreshLogin()}>{t("Recheck")}</Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => void refreshLogin()}>
+                  {t("Recheck")}
+                </Button>
               </div>
               {format === "chatgpt-plan" ? (
                 <div className="flex flex-wrap items-center gap-2">
                   {loginState !== "connected" ? (
-                    <Button type="button" size="sm" disabled={loginBusy} onClick={() => void beginChatGPTLogin()}>{t("Continue with ChatGPT")}</Button>
+                    <Button type="button" size="sm" disabled={loginBusy} onClick={() => void beginChatGPTLogin()}>
+                      {t("Continue with ChatGPT")}
+                    </Button>
                   ) : (
-                    <Button type="button" variant="outline" size="sm" disabled={loginBusy} onClick={() => void disconnectChatGPT()}>{t("Disconnect")}</Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={loginBusy}
+                      onClick={() => void disconnectChatGPT()}
+                    >
+                      {t("Disconnect")}
+                    </Button>
                   )}
                   {loginState !== "connected" && loginBusy && chatgptAuthTab.current && (
-                    <Button type="button" variant="outline" size="sm" onClick={cancelChatGPTLogin}>{t("Cancel sign-in")}</Button>
+                    <Button type="button" variant="outline" size="sm" onClick={cancelChatGPTLogin}>
+                      {t("Cancel sign-in")}
+                    </Button>
                   )}
-                  <p className="text-muted-foreground text-xs">{t("ChatGPT sign-in opens in a new tab; ARTEX stays open here. ARTEX stores the login outside model profiles.")}</p>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "ChatGPT sign-in opens in a new tab; ARTEX stays open here. ARTEX stores the login outside model profiles.",
+                    )}
+                  </p>
                 </div>
               ) : (
                 <div className="grid gap-2 text-xs">
                   <p className="text-muted-foreground">{t("From your ARTEX checkout on the host:")}</p>
                   <div className="flex items-center gap-2">
-                    <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded bg-muted px-2 py-1.5 font-mono">{CLAUDE_DOCKER_LOGIN_COMMAND}</code>
+                    <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded bg-muted px-2 py-1.5 font-mono">
+                      {CLAUDE_DOCKER_LOGIN_COMMAND}
+                    </code>
                     <CopyButton text={CLAUDE_DOCKER_LOGIN_COMMAND} />
                   </div>
                   <p className="text-muted-foreground">{t("Then check the login:")}</p>
                   <div className="flex items-center gap-2">
-                    <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded bg-muted px-2 py-1.5 font-mono">{CLAUDE_DOCKER_STATUS_COMMAND}</code>
+                    <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded bg-muted px-2 py-1.5 font-mono">
+                      {CLAUDE_DOCKER_STATUS_COMMAND}
+                    </code>
                     <CopyButton text={CLAUDE_DOCKER_STATUS_COMMAND} />
                   </div>
                   <p className="text-muted-foreground">
-                    {t("Use a Claude subscription account, then click Recheck. If you run the ARTEX binary directly, run")}
-                    {" "}<code className="rounded bg-muted px-1 py-0.5">claude auth login</code>{" "}
+                    {t(
+                      "Use a Claude subscription account, then click Recheck. If you run the ARTEX binary directly, run",
+                    )}{" "}
+                    <code className="rounded bg-muted px-1 py-0.5">claude auth login</code>{" "}
                     {t("as the same OS user that runs ARTEX.")}
                   </p>
                 </div>
@@ -1014,7 +1077,9 @@ function ProfileSheet({
 
           {!isSubscriptionFormat(format) && (
             <div className="grid gap-2">
-              <Label htmlFor="p-base-url">{format === "bedrock-gateway" ? "Gateway base URL (required)" : t("Base URL (optional)")}</Label>
+              <Label htmlFor="p-base-url">
+                {format === "bedrock-gateway" ? "Gateway base URL (required)" : t("Base URL (optional)")}
+              </Label>
               <Input
                 id="p-base-url"
                 className="font-mono"
@@ -1066,87 +1131,97 @@ function ProfileSheet({
             </div>
           )}
 
-          {format !== "claude-code" && <div className="grid gap-2">
-            <Label htmlFor="p-proxy">{t("Proxy (optional)")}</Label>
-            <Input
-              id="p-proxy"
-              className="font-mono"
-              placeholder="socks5://user:pass@127.0.0.1:1080 · http://127.0.0.1:8080"
-              value={proxy}
-              onChange={(e) => setProxy(e.target.value)}
-            />
-            <p className="text-muted-foreground text-xs">
-              {t(
-                "Only outbound LLM requests go through this proxy; http/https/socks5 are supported, optionally with credentials (e.g. socks5://user:pass@host:port — URL-encode the password if it contains special characters). Leave empty for no proxy (direct connection).",
-              )}
-            </p>
-          </div>}
+          {format !== "claude-code" && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-proxy">{t("Proxy (optional)")}</Label>
+              <Input
+                id="p-proxy"
+                className="font-mono"
+                placeholder="socks5://user:pass@127.0.0.1:1080 · http://127.0.0.1:8080"
+                value={proxy}
+                onChange={(e) => setProxy(e.target.value)}
+              />
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Only outbound LLM requests go through this proxy; http/https/socks5 are supported, optionally with credentials (e.g. socks5://user:pass@host:port — URL-encode the password if it contains special characters). Leave empty for no proxy (direct connection).",
+                )}
+              </p>
+            </div>
+          )}
 
-          {format !== "claude-code" && <div className="grid gap-2">
-            <Label htmlFor="p-session-header">{t("Custom session header (optional)")}</Label>
-            <Input
-              id="p-session-header"
-              className="font-mono"
-              placeholder={t("e.g. x-session-id (empty = not sent)")}
-              value={sessionHeaderKey}
-              onChange={(e) => setSessionHeaderKey(e.target.value)}
-            />
-            <p className="text-muted-foreground text-xs">
-              {rich(
-                t(
-                  "Once a header name is set, every request carries this HTTP header, with the value filled in automatically as the <b>current session's session id</b> (chat sessions like conv-12, workers like exp3-worker-i87). Meant for gateways that do prompt caching / sticky routing on a session-id header; stable across turns of one session, distinct across sessions. Leave empty to not send it.",
-                ),
-              )}
-            </p>
-          </div>}
+          {format !== "claude-code" && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-session-header">{t("Custom session header (optional)")}</Label>
+              <Input
+                id="p-session-header"
+                className="font-mono"
+                placeholder={t("e.g. x-session-id (empty = not sent)")}
+                value={sessionHeaderKey}
+                onChange={(e) => setSessionHeaderKey(e.target.value)}
+              />
+              <p className="text-muted-foreground text-xs">
+                {rich(
+                  t(
+                    "Once a header name is set, every request carries this HTTP header, with the value filled in automatically as the <b>current session's session id</b> (chat sessions like conv-12, workers like exp3-worker-i87). Meant for gateways that do prompt caching / sticky routing on a session-id header; stable across turns of one session, distinct across sessions. Leave empty to not send it.",
+                  ),
+                )}
+              </p>
+            </div>
+          )}
 
-          {format !== "claude-code" && <div className="grid gap-2">
-            <Label htmlFor="p-user-agent">{t("Custom User-Agent (optional)")}</Label>
-            <Input
-              id="p-user-agent"
-              className="font-mono"
-              placeholder={t("e.g. my-app/1.0 (empty = default UA)")}
-              value={userAgent}
-              onChange={(e) => setUserAgent(e.target.value)}
-            />
-            <p className="text-muted-foreground text-xs">
-              {rich(
-                t(
-                  "Overrides the <b>User-Agent</b> header on every outbound LLM request. Useful for gateways that route or allow-list by User-Agent. Leave empty to keep the default User-Agent unchanged.",
-                ),
-              )}
-            </p>
-          </div>}
+          {format !== "claude-code" && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-user-agent">{t("Custom User-Agent (optional)")}</Label>
+              <Input
+                id="p-user-agent"
+                className="font-mono"
+                placeholder={t("e.g. my-app/1.0 (empty = default UA)")}
+                value={userAgent}
+                onChange={(e) => setUserAgent(e.target.value)}
+              />
+              <p className="text-muted-foreground text-xs">
+                {rich(
+                  t(
+                    "Overrides the <b>User-Agent</b> header on every outbound LLM request. Useful for gateways that route or allow-list by User-Agent. Leave empty to keep the default User-Agent unchanged.",
+                  ),
+                )}
+              </p>
+            </div>
+          )}
 
-          {!isSubscriptionFormat(format) && <div className="grid gap-2">
-            <Label htmlFor="p-api-key">
-              {keyLabel}
-            </Label>
-            <Input
-              id="p-api-key"
-              type="password"
-              placeholder={keyPlaceholder}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              // A masked field with no autocomplete hint looks like this site's
-              // login password: password managers fill it and Save persists the
-              // wrong secret over the stored key. new-password keeps them out.
-              autoComplete="new-password"
-              spellCheck={false}
-              data-1p-ignore="true"
-              data-lpignore="true"
-            />
-          </div>}
+          {!isSubscriptionFormat(format) && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-api-key">{keyLabel}</Label>
+              <Input
+                id="p-api-key"
+                type="password"
+                placeholder={keyPlaceholder}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                // A masked field with no autocomplete hint looks like this site's
+                // login password: password managers fill it and Save persists the
+                // wrong secret over the stored key. new-password keeps them out.
+                autoComplete="new-password"
+                spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+              />
+            </div>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-3">
-            {format !== "claude-code" && <div className="grid gap-2">
-              <Label htmlFor="p-rps">{t("Rate limit per second")}</Label>
-              <Input id="p-rps" type="number" min={0} value={rps} onChange={(e) => setRps(e.target.value)} />
-            </div>}
-            {format !== "claude-code" && <div className="grid gap-2">
-              <Label htmlFor="p-rpm">{t("Rate limit per minute")}</Label>
-              <Input id="p-rpm" type="number" min={0} value={rpm} onChange={(e) => setRpm(e.target.value)} />
-            </div>}
+            {format !== "claude-code" && (
+              <div className="grid gap-2">
+                <Label htmlFor="p-rps">{t("Rate limit per second")}</Label>
+                <Input id="p-rps" type="number" min={0} value={rps} onChange={(e) => setRps(e.target.value)} />
+              </div>
+            )}
+            {format !== "claude-code" && (
+              <div className="grid gap-2">
+                <Label htmlFor="p-rpm">{t("Rate limit per minute")}</Label>
+                <Input id="p-rpm" type="number" min={0} value={rpm} onChange={(e) => setRpm(e.target.value)} />
+              </div>
+            )}
             <div className="grid gap-2">
               <Label htmlFor="p-cw">{t("Context window (K)")}</Label>
               <Input
@@ -1161,9 +1236,11 @@ function ProfileSheet({
             </div>
           </div>
           <p className="-mt-2 text-muted-foreground text-xs">
-            {format === "claude-code" ? t("Context window is in K (thousand tokens); 0 uses the 200K default.") : t(
-              "Rate limits of 0 mean unlimited, shared across all agents. The context window is in K (thousand tokens); 0 = the 200K default, capped at 1000 (i.e. 1M). Setting it too high keeps compression from ever triggering.",
-            )}
+            {format === "claude-code"
+              ? t("Context window is in K (thousand tokens); 0 uses the 200K default.")
+              : t(
+                  "Rate limits of 0 mean unlimited, shared across all agents. The context window is in K (thousand tokens); 0 = the 200K default, capped at 1000 (i.e. 1M). Setting it too high keeps compression from ever triggering.",
+                )}
           </p>
 
           <div className="grid gap-4 sm:grid-cols-4">
@@ -1223,111 +1300,117 @@ function ProfileSheet({
               </div>
               <Switch checked={poolExclude} onCheckedChange={setPoolExclude} aria-label={t("Excluded from pool")} />
             </div>
-            {format !== "claude-code" && <div className="flex items-center justify-between gap-4 border-t pt-3">
-              <div className="grid gap-0.5">
-                <Label className="text-sm">{t("Streaming output")}</Label>
-                <p className="text-muted-foreground text-xs">
-                  {t(
-                    "On (default) streams over SSE, with live in-flight progress and real-time token counting. Off uses true non-streaming (stream:false, returning the full response in one shot) — a way around gateways with broken SSE implementations (empty frames / dropped thinking-field frames), at the cost of losing live in-flight progress.",
-                  )}
-                </p>
+            {format !== "claude-code" && (
+              <div className="flex items-center justify-between gap-4 border-t pt-3">
+                <div className="grid gap-0.5">
+                  <Label className="text-sm">{t("Streaming output")}</Label>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "On (default) streams over SSE, with live in-flight progress and real-time token counting. Off uses true non-streaming (stream:false, returning the full response in one shot) — a way around gateways with broken SSE implementations (empty frames / dropped thinking-field frames), at the cost of losing live in-flight progress.",
+                    )}
+                  </p>
+                </div>
+                <Switch checked={streaming} onCheckedChange={setStreaming} aria-label={t("Streaming output")} />
               </div>
-              <Switch checked={streaming} onCheckedChange={setStreaming} aria-label={t("Streaming output")} />
-            </div>}
+            )}
           </div>
 
-          {!isSubscriptionFormat(format) && <div className="grid gap-3 rounded-lg border p-3">
-            <div className="flex items-center justify-between gap-4">
-              <div className="grid gap-0.5">
-                <Label htmlFor="p-max-tokens" className="text-sm">
-                  {t("Output cap · max tokens")}
-                </Label>
-                <p className="text-muted-foreground text-xs">
-                  {t(
-                    'How many tokens a single reply may generate at most; sent with every request. 0 (default) = the field is not sent, leaving it to the server default. This is not the same thing as the "context window" above: that is the model\'s total capacity, used only locally to compute the compression threshold. Set it too low and a reasoning model gets truncated mid-thinking, unable to emit even a one-word answer.',
-                  )}
-                </p>
+          {!isSubscriptionFormat(format) && (
+            <div className="grid gap-3 rounded-lg border p-3">
+              <div className="flex items-center justify-between gap-4">
+                <div className="grid gap-0.5">
+                  <Label htmlFor="p-max-tokens" className="text-sm">
+                    {t("Output cap · max tokens")}
+                  </Label>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      'How many tokens a single reply may generate at most; sent with every request. 0 (default) = the field is not sent, leaving it to the server default. This is not the same thing as the "context window" above: that is the model\'s total capacity, used only locally to compute the compression threshold. Set it too low and a reasoning model gets truncated mid-thinking, unable to emit even a one-word answer.',
+                    )}
+                  </p>
+                </div>
+                <Input
+                  id="p-max-tokens"
+                  type="number"
+                  min={0}
+                  className="w-28 shrink-0"
+                  value={maxTokens}
+                  onChange={(e) => setMaxTokens(e.target.value)}
+                  placeholder="0"
+                />
               </div>
-              <Input
-                id="p-max-tokens"
-                type="number"
-                min={0}
-                className="w-28 shrink-0"
-                value={maxTokens}
-                onChange={(e) => setMaxTokens(e.target.value)}
-                placeholder="0"
-              />
-            </div>
-            <div className="flex items-center justify-between gap-4 border-t pt-3">
-              <div className="grid gap-0.5">
-                <Label className="text-sm">{t("Cap field name")}</Label>
-                <p className="text-muted-foreground text-xs">{MAX_TOKENS_FIELD_HINTS[format]}</p>
+              <div className="flex items-center justify-between gap-4 border-t pt-3">
+                <div className="grid gap-0.5">
+                  <Label className="text-sm">{t("Cap field name")}</Label>
+                  <p className="text-muted-foreground text-xs">{MAX_TOKENS_FIELD_HINTS[format]}</p>
+                </div>
+                <Select
+                  value={format === "openai" ? maxTokensField : NONE}
+                  onValueChange={setMaxTokensField}
+                  disabled={format !== "openai"}
+                >
+                  <SelectTrigger className="w-56 shrink-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {MAX_TOKENS_FIELDS.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {o.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
-              <Select
-                value={format === "openai" ? maxTokensField : NONE}
-                onValueChange={setMaxTokensField}
-                disabled={format !== "openai"}
-              >
-                <SelectTrigger className="w-56 shrink-0">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {MAX_TOKENS_FIELDS.map((o) => (
-                    <SelectItem key={o.value} value={o.value}>
-                      {o.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
             </div>
-          </div>}
+          )}
 
-          {!isSubscriptionFormat(format) && <div className="grid gap-3 rounded-lg border p-3">
-            <div className="flex items-center justify-between gap-4">
-              <div className="grid gap-0.5">
-                <Label className="text-sm">{t("Thinking switch · thinking.type")}</Label>
-                <p className="text-muted-foreground text-xs">
-                  {t(
-                    "Controls whether the thinking field is sent. Not sent = the field is omitted (compatible with models like MiniMax that lack support); Disabled = send disabled; Enabled = send enabled. Independent of the effort below.",
-                  )}
-                </p>
+          {!isSubscriptionFormat(format) && (
+            <div className="grid gap-3 rounded-lg border p-3">
+              <div className="flex items-center justify-between gap-4">
+                <div className="grid gap-0.5">
+                  <Label className="text-sm">{t("Thinking switch · thinking.type")}</Label>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "Controls whether the thinking field is sent. Not sent = the field is omitted (compatible with models like MiniMax that lack support); Disabled = send disabled; Enabled = send enabled. Independent of the effort below.",
+                    )}
+                  </p>
+                </div>
+                <Select value={thinkingType} onValueChange={setThinkingType}>
+                  <SelectTrigger className="w-32 shrink-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {THINKING_TYPES.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {o.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
-              <Select value={thinkingType} onValueChange={setThinkingType}>
-                <SelectTrigger className="w-32 shrink-0">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {THINKING_TYPES.map((o) => (
-                    <SelectItem key={o.value} value={o.value}>
-                      {o.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="flex items-center justify-between gap-4 border-t pt-3">
-              <div className="grid gap-0.5">
-                <Label className="text-sm">{t("Thinking effort · reasoning_effort")}</Label>
-                <p className="text-muted-foreground text-xs">
-                  {t(
-                    "A separate effort knob (OpenAI reasoning_effort / Anthropic output_config.effort). Some APIs have no thinking field and activate thinking via effort alone, so it can be set on its own without sending the thinking switch.",
-                  )}
-                </p>
+              <div className="flex items-center justify-between gap-4 border-t pt-3">
+                <div className="grid gap-0.5">
+                  <Label className="text-sm">{t("Thinking effort · reasoning_effort")}</Label>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "A separate effort knob (OpenAI reasoning_effort / Anthropic output_config.effort). Some APIs have no thinking field and activate thinking via effort alone, so it can be set on its own without sending the thinking switch.",
+                    )}
+                  </p>
+                </div>
+                <Select value={effort} onValueChange={setEffort}>
+                  <SelectTrigger className="w-32 shrink-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {EFFORT_LEVELS.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {o.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
-              <Select value={effort} onValueChange={setEffort}>
-                <SelectTrigger className="w-32 shrink-0">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {EFFORT_LEVELS.map((o) => (
-                    <SelectItem key={o.value} value={o.value}>
-                      {o.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
             </div>
-          </div>}
+          )}
 
           {!isSubscriptionFormat(format) && <ProfileRetryFields value={retry} onChange={setRetry} />}
         </div>
@@ -1475,7 +1558,11 @@ export default function LLMPage() {
         <TabsContent value="profiles" className="mt-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {profiles.map((p) => {
-              const h = healthOf(p, health.get(p.id), isSubscriptionFormat(p.format) ? loginStates[p.format] : undefined);
+              const h = healthOf(
+                p,
+                health.get(p.id),
+                isSubscriptionFormat(p.format) ? loginStates[p.format] : undefined,
+              );
               return (
                 // biome-ignore lint/a11y/useSemanticElements: the card contains its own action buttons; a native <button> would nest buttons (invalid HTML)
                 <Card
@@ -1579,7 +1666,13 @@ export default function LLMPage() {
         </TabsContent>
       </Tabs>
 
-      <ProfileSheet profile={editing} open={editOpen} onOpenChange={setEditOpen} onSaved={() => void load()} onAuthChanged={() => void loadLogins()} />
+      <ProfileSheet
+        profile={editing}
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        onSaved={() => void load()}
+        onAuthChanged={() => void loadLogins()}
+      />
       <PoolSheet open={poolOpen} onOpenChange={setPoolOpen} pool={pool} onReload={loadPool} />
     </div>
   );
