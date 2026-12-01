@@ -675,6 +675,13 @@ every case.
 The **Target noise** card in System settings sets the profile at runtime (no restart) and shows the
 per-host counters; once saved, that setting takes precedence over `ARTEX_NOISE_PROFILE`.
 
+**DNS enrichment egress (own boundary)**: the async enrichment engine queries DNS directly, not
+through the recording proxy, so a configured HTTP proxy neither carries nor hides those lookups.
+`ARTEX_DNS_RESOLVERS` selects the resolvers: unset uses the deployment's `/etc/resolv.conf`,
+`off` disables DNS enrichment, and a comma-separated list of `IP`, `IP:port` or `host:port`
+entries restricts it to those resolvers. Without a usable resolver, enrichment stays disabled
+instead of falling back to a public resolver.
+
 **Scanner User-Agent (opt-in per task)** adds a stable ARTEX User-Agent to supported
 target requests so defenders can correlate them with an approved assessment. See the
 [configuration and WAF triage guide](docs/scanner-user-agent.md).
