@@ -281,6 +281,30 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
+	fi, err := root.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, 404, "path does not exist")
+			return
+		}
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		writeErr(w, 400, "invalid path")
+		return
+	}
+	if !fi.IsDir() {
+		writeErr(w, 400, "not a directory")
+		return
+	}
+	// os.Root follows symlinks that stay inside cp.realRoot, so a parent
+	// swapped for a link to a denied subtree after wsResolveConfined would be
+	// followed. Require every component of rel to still be a real directory.
+	if err := verifyRootRealDir(root, rel); err != nil {
+		writeErr(w, 400, "invalid path")
+		return
+	}
 	dir, err := root.Open(rel)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -291,7 +315,7 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer dir.Close()
-	fi, err := dir.Stat()
+	fi, err = dir.Stat()
 	if err != nil {
 		writeErr(w, 500, safeFSErr(err))
 		return
@@ -320,12 +344,17 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 			MTime: info.ModTime().UnixMilli(),
 		})
 	}
-	// Directories first, each sorted by name.
+	// Directories first, each sorted by name (case-insensitively, with a
+	// deterministic tie-breaker for names that differ only in case).
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Dir != out[j].Dir {
 			return out[i].Dir
 		}
-		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+		li, lj := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return out[i].Name < out[j].Name
 	})
 	writeJSON(w, 200, map[string]any{"path": s.wsRel(abs), "entries": out})
 }
@@ -353,7 +382,12 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	fi, err := root.Stat(rel)
+	// os.Root follows in-root symlinks and opening a FIFO blocks until a writer
+	// appears, so reject a raced final symlink, a directory and any other
+	// non-regular entry before opening. The parent components must still be real
+	// directories: a parent swapped to a denied subtree would otherwise be
+	// followed by root.Open.
+	fi, err := root.Lstat(rel)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, 404, "file does not exist")
@@ -362,17 +396,54 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		writeErr(w, 400, "invalid path")
+		return
+	}
 	if fi.IsDir() {
 		writeErr(w, 400, "is a directory, cannot be read as a file")
+		return
+	}
+	if !fi.Mode().IsRegular() {
+		writeErr(w, 400, "not a regular file")
+		return
+	}
+	if err := verifyRootRealDir(root, filepath.Dir(rel)); err != nil {
+		writeErr(w, 400, "invalid path")
+		return
+	}
+	file, err := root.Open(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, 404, "file does not exist")
+			return
+		}
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	defer file.Close()
+	// Stat and read from the same descriptor so a file swapped in after the
+	// path lookup cannot bypass maxWorkspaceRead.
+	fi, err = file.Stat()
+	if err != nil {
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	if !fi.Mode().IsRegular() {
+		writeErr(w, 400, "not a regular file")
 		return
 	}
 	if fi.Size() > maxWorkspaceRead {
 		writeJSON(w, 200, map[string]any{"path": s.wsRel(abs), "size": fi.Size(), "too_large": true, "binary": true})
 		return
 	}
-	data, err := root.ReadFile(rel)
+	data, err := io.ReadAll(io.LimitReader(file, maxWorkspaceRead+1))
 	if err != nil {
 		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	if len(data) > maxWorkspaceRead {
+		writeJSON(w, 200, map[string]any{"path": s.wsRel(abs), "size": fi.Size(), "too_large": true, "binary": true})
 		return
 	}
 	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
@@ -468,7 +539,7 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel, err := wsEntryRel(cp)
-	if err != nil {
+	if err != nil || rel == "." {
 		writeErr(w, 400, "invalid path")
 		return
 	}
@@ -481,6 +552,14 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
+	// os.Root.RemoveAll follows in-root symlink parents, so a parent swapped for
+	// a link to a denied subtree after wsResolveConfined would be removed. The
+	// final component stays unverified: a symlink there is unlinked, never
+	// dereferenced.
+	if err := verifyRootRealDir(root, filepath.Dir(rel)); err != nil {
+		writeErr(w, 400, "invalid path")
+		return
+	}
 	if err := root.RemoveAll(rel); err != nil {
 		writeErr(w, 500, safeFSErr(err))
 		return
@@ -509,6 +588,30 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
+	// Reject a raced final symlink, non-regular entries (opening a FIFO blocks
+	// until a writer appears) and a parent swapped for a link to a denied
+	// subtree before opening the file.
+	fi, err := root.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, 404, "file does not exist")
+			return
+		}
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		writeErr(w, 400, "invalid path")
+		return
+	}
+	if !fi.Mode().IsRegular() {
+		writeErr(w, 404, "file does not exist")
+		return
+	}
+	if err := verifyRootRealDir(root, filepath.Dir(rel)); err != nil {
+		writeErr(w, 400, "invalid path")
+		return
+	}
 	file, err := root.Open(rel)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -519,8 +622,8 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	fi, err := file.Stat()
-	if err != nil || fi.IsDir() {
+	fi, err = file.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
 		writeErr(w, 404, "file does not exist")
 		return
 	}
