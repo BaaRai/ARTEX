@@ -1625,3 +1625,276 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS token_metrics (
+    id                BIGSERIAL PRIMARY KEY,
+    task_id           TEXT NOT NULL DEFAULT '',
+    exploration_id    BIGINT NOT NULL DEFAULT 0,
+    worker            TEXT NOT NULL DEFAULT '',
+    model             TEXT NOT NULL DEFAULT '',
+    profile_name      TEXT NOT NULL DEFAULT '',
+    local_in          INTEGER NOT NULL DEFAULT 0,
+    local_out         INTEGER NOT NULL DEFAULT 0,
+    actual_in         INTEGER NOT NULL DEFAULT 0,
+    actual_out        INTEGER NOT NULL DEFAULT 0,
+    delta_in          INTEGER NOT NULL DEFAULT 0,
+    delta_out         INTEGER NOT NULL DEFAULT 0,
+    delta_pct         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    saving_pct        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    cache_read        INTEGER NOT NULL DEFAULT 0,
+    cache_write       INTEGER NOT NULL DEFAULT 0,
+    rag_tokens        INTEGER NOT NULL DEFAULT 0,
+    compaction_saved  INTEGER NOT NULL DEFAULT 0,
+    prompt_version    TEXT NOT NULL DEFAULT '',
+    rag_enabled       BOOLEAN NOT NULL DEFAULT false,
+    cache_hit         BOOLEAN NOT NULL DEFAULT false,
+    status            TEXT NOT NULL DEFAULT 'ok',
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_token_metrics_task ON token_metrics(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_token_metrics_model ON token_metrics(model, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_token_metrics_prompt ON token_metrics(prompt_version, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS token_quality_events (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     TEXT NOT NULL DEFAULT '',
+    metric_id   BIGINT NOT NULL DEFAULT 0,
+    label       TEXT NOT NULL,
+    score       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    reason      TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT 'manual',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_token_quality_task ON token_quality_events(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_token_quality_label ON token_quality_events(label, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS rag_documents (
+    id           BIGSERIAL PRIMARY KEY,
+    doc_key      TEXT NOT NULL,
+    title        TEXT NOT NULL DEFAULT '',
+    source       TEXT NOT NULL DEFAULT '',
+    tags         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    content_hash TEXT NOT NULL DEFAULT '',
+    chunk_count  INTEGER NOT NULL DEFAULT 0,
+    status       TEXT NOT NULL DEFAULT 'active',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(doc_key)
+);
+CREATE INDEX IF NOT EXISTS idx_rag_documents_status ON rag_documents(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS rag_chunks (
+    id          BIGSERIAL PRIMARY KEY,
+    document_id BIGINT NOT NULL,
+    ordinal     INTEGER NOT NULL,
+    chunk_key   TEXT NOT NULL,
+    text        TEXT NOT NULL DEFAULT '',
+    embedding   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    tokens      INTEGER NOT NULL DEFAULT 0,
+    hash        TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(chunk_key),
+    UNIQUE(document_id, ordinal)
+);
+CREATE INDEX IF NOT EXISTS idx_rag_chunks_document ON rag_chunks(document_id, ordinal);
+CREATE INDEX IF NOT EXISTS idx_rag_chunks_hash ON rag_chunks(hash);
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
+        EXECUTE 'ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS embedding_vector vector(128)';
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_rag_chunks_vector ON rag_chunks USING hnsw (embedding_vector vector_cosine_ops)';
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS rag_query_stats (
+    id           BIGSERIAL PRIMARY KEY,
+    task_id      TEXT NOT NULL DEFAULT '',
+    query_hash   TEXT NOT NULL,
+    mode         TEXT NOT NULL DEFAULT 'hybrid',
+    result_count INTEGER NOT NULL DEFAULT 0,
+    score        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    tokens       INTEGER NOT NULL DEFAULT 0,
+    cache_hit    BOOLEAN NOT NULL DEFAULT false,
+    latency_ms   INTEGER NOT NULL DEFAULT 0,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_rag_query_stats_task ON rag_query_stats(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_rag_query_stats_hash ON rag_query_stats(query_hash, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS prompt_cache_entries (
+    id             BIGSERIAL PRIMARY KEY,
+    cache_key      TEXT NOT NULL,
+    model          TEXT NOT NULL DEFAULT '',
+    profile_name   TEXT NOT NULL DEFAULT '',
+    task_id        TEXT NOT NULL DEFAULT '',
+    prompt_version TEXT NOT NULL DEFAULT '',
+    input_tokens   INTEGER NOT NULL DEFAULT 0,
+    cache_read     INTEGER NOT NULL DEFAULT 0,
+    cache_write    INTEGER NOT NULL DEFAULT 0,
+    hit_count      INTEGER NOT NULL DEFAULT 0,
+    miss_count     INTEGER NOT NULL DEFAULT 0,
+    saved_tokens   INTEGER NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(cache_key)
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_cache_entries_task ON prompt_cache_entries(task_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prompt_cache_entries_model ON prompt_cache_entries(model, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS semantic_cache_entries (
+    id          BIGSERIAL PRIMARY KEY,
+    cache_key   TEXT NOT NULL,
+    namespace   TEXT NOT NULL DEFAULT '',
+    query       TEXT NOT NULL DEFAULT '',
+    answer      TEXT NOT NULL DEFAULT '',
+    score       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    tokens      INTEGER NOT NULL DEFAULT 0,
+    hit_count   INTEGER NOT NULL DEFAULT 0,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(namespace, cache_key)
+);
+CREATE INDEX IF NOT EXISTS idx_semantic_cache_entries_namespace ON semantic_cache_entries(namespace, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS learning_samples (
+    id             BIGSERIAL PRIMARY KEY,
+    task_id        TEXT NOT NULL DEFAULT '',
+    metric_id      BIGINT NOT NULL DEFAULT 0,
+    prompt_version TEXT NOT NULL DEFAULT '',
+    quality_label  TEXT NOT NULL DEFAULT '',
+    local_tokens   INTEGER NOT NULL DEFAULT 0,
+    actual_tokens  INTEGER NOT NULL DEFAULT 0,
+    delta_pct      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    rag_enabled    BOOLEAN NOT NULL DEFAULT false,
+    cache_hit      BOOLEAN NOT NULL DEFAULT false,
+    accepted       BOOLEAN NOT NULL DEFAULT false,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_learning_samples_task ON learning_samples(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_learning_samples_prompt ON learning_samples(prompt_version, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS learning_insights (
+    id             BIGSERIAL PRIMARY KEY,
+    name           TEXT NOT NULL,
+    rule_condition TEXT NOT NULL DEFAULT '',
+    action         TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'shadow',
+    confidence     DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evaluations    INTEGER NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    promoted_at    TIMESTAMPTZ,
+    UNIQUE(name)
+);
+CREATE INDEX IF NOT EXISTS idx_learning_insights_status ON learning_insights(status, confidence DESC);
+
+CREATE TABLE IF NOT EXISTS opsec_signals (
+    id         BIGSERIAL PRIMARY KEY,
+    source     TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    severity   TEXT NOT NULL DEFAULT 'info',
+    actor      TEXT NOT NULL DEFAULT '',
+    entity     TEXT NOT NULL DEFAULT '',
+    target     TEXT NOT NULL DEFAULT '',
+    indicator  TEXT NOT NULL DEFAULT '',
+    evidence   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_opsec_signals_kind ON opsec_signals(kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_opsec_signals_actor ON opsec_signals(actor, entity, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS opsec_assessments (
+    id              BIGSERIAL PRIMARY KEY,
+    score           INTEGER NOT NULL DEFAULT 0,
+    level           TEXT NOT NULL DEFAULT 'low',
+    dimensions      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    fingerprint     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    recommendations JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_opsec_assessments_created ON opsec_assessments(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS opsec_canaries (
+    id         BIGSERIAL PRIMARY KEY,
+    tag        TEXT NOT NULL,
+    token      TEXT NOT NULL,
+    secret_ref TEXT NOT NULL DEFAULT 'local-hmac',
+    status     TEXT NOT NULL DEFAULT 'active',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_opsec_canaries_token ON opsec_canaries(token);
+CREATE INDEX IF NOT EXISTS idx_opsec_canaries_status ON opsec_canaries(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS opsec_canary_hits (
+    id         BIGSERIAL PRIMARY KEY,
+    canary_id  BIGINT NOT NULL REFERENCES opsec_canaries(id) ON DELETE CASCADE,
+    tag        TEXT NOT NULL DEFAULT '',
+    token      TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT '',
+    location   TEXT NOT NULL DEFAULT '',
+    excerpt    TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_opsec_canary_hits_canary ON opsec_canary_hits(canary_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ueba_events (
+    id             BIGSERIAL PRIMARY KEY,
+    actor          TEXT NOT NULL DEFAULT '',
+    entity         TEXT NOT NULL DEFAULT '',
+    action         TEXT NOT NULL DEFAULT '',
+    tool           TEXT NOT NULL DEFAULT '',
+    target         TEXT NOT NULL DEFAULT '',
+    host           TEXT NOT NULL DEFAULT '',
+    command_digest TEXT NOT NULL DEFAULT '',
+    bytes_out      BIGINT NOT NULL DEFAULT 0,
+    duration_ms    BIGINT NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL DEFAULT '',
+    in_scope       BOOLEAN NOT NULL DEFAULT true,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ueba_events_actor ON ueba_events(actor, entity, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ueba_events_action ON ueba_events(action, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ueba_baselines (
+    id            BIGSERIAL PRIMARY KEY,
+    actor         TEXT NOT NULL DEFAULT '',
+    entity        TEXT NOT NULL DEFAULT '',
+    event_count   INTEGER NOT NULL DEFAULT 0,
+    snapshot      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (actor, entity)
+);
+CREATE INDEX IF NOT EXISTS idx_ueba_baselines_updated ON ueba_baselines(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS ueba_anomalies (
+    id         BIGSERIAL PRIMARY KEY,
+    actor      TEXT NOT NULL DEFAULT '',
+    entity     TEXT NOT NULL DEFAULT '',
+    kind       TEXT NOT NULL DEFAULT '',
+    severity   TEXT NOT NULL DEFAULT 'low',
+    title      TEXT NOT NULL DEFAULT '',
+    detail     TEXT NOT NULL DEFAULT '',
+    confidence DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ueba_anomalies_actor ON ueba_anomalies(actor, entity, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ueba_anomalies_severity ON ueba_anomalies(severity, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ueba_incidents (
+    id              BIGSERIAL PRIMARY KEY,
+    actor           TEXT NOT NULL DEFAULT '',
+    entity          TEXT NOT NULL DEFAULT '',
+    title           TEXT NOT NULL DEFAULT '',
+    severity        TEXT NOT NULL DEFAULT 'low',
+    confidence      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    anomalies       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    recommendations JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status          TEXT NOT NULL DEFAULT 'open',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resolved_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_ueba_incidents_status ON ueba_incidents(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ueba_incidents_actor ON ueba_incidents(actor, entity, created_at DESC);

@@ -1966,3 +1966,196 @@ export interface SharedBrowserInput {
   text?: string;
   keyCode?: number;
 }
+
+export interface TokenDiffSummary {
+  calls: number;
+  local_tokens: number;
+  actual_tokens: number;
+  saved_tokens: number;
+  avg_delta_pct: number;
+  avg_saving_pct: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  rag_tokens: number;
+}
+
+export interface TokenMetric {
+  id: number;
+  task_id: string;
+  exploration_id: number;
+  worker: string;
+  model: string;
+  profile_name: string;
+  local_in: number;
+  local_out: number;
+  actual_in: number;
+  actual_out: number;
+  delta_in: number;
+  delta_out: number;
+  delta_pct: number;
+  saving_pct: number;
+  cache_read: number;
+  cache_write: number;
+  rag_tokens: number;
+  compaction_saved: number;
+  prompt_version: string;
+  rag_enabled: boolean;
+  cache_hit: boolean;
+  status: string;
+  created_at: string;
+}
+
+export interface TokenQualitySummary {
+  events: number;
+  avg_score: number;
+  by_label: Record<string, number>;
+}
+
+export interface TokenDiffResponse {
+  summary: TokenDiffSummary;
+  metrics: TokenMetric[];
+  quality: TokenQualitySummary;
+}
+
+export interface RAGStats {
+  documents: number;
+  chunks: number;
+  queries: number;
+  cache_hits: number;
+  embedded_chunks: number;
+}
+
+export interface RAGResult {
+  ID: string;
+  DocID: string;
+  Ordinal: number;
+  Text: string;
+  Tokens: number;
+  Hash: string;
+  Score: number;
+}
+
+export interface RAGSearchResponse {
+  results: RAGResult[];
+  cache_hit: boolean;
+  score: number;
+  mode: string;
+}
+
+export interface PromptCacheStats {
+  entries: number;
+  hits: number;
+  misses: number;
+  saved_tokens: number;
+}
+
+export interface SemanticCacheStats {
+  entries: number;
+  hits: number;
+  saved_tokens: number;
+}
+
+export interface CacheStats {
+  prompt: PromptCacheStats;
+  semantic: SemanticCacheStats;
+}
+
+export interface LearningInsight {
+  id: number;
+  name: string;
+  condition: string;
+  action: string;
+  status: string;
+  confidence: number;
+  evaluations: number;
+  created_at: string;
+  updated_at: string;
+  promoted_at?: string | null;
+}
+
+export interface OpsecDimension {
+  name: string;
+  score: number;
+  level: string;
+  findings?: string[];
+}
+
+export interface OpsecFingerprint {
+  samples: number;
+  unique_ua: number;
+  ua_uniqueness: number;
+  header_signatures: number;
+  rare_header_ratio: number;
+  timing_cv: number;
+  bytes_out_cv: number;
+  fingerprintable: boolean;
+  findings?: string[];
+}
+
+export interface OpsecAssessment {
+  score: number;
+  level: string;
+  dimensions: OpsecDimension[];
+  fingerprint: OpsecFingerprint;
+  recommendations?: string[];
+}
+
+export interface OpsecUebaStats {
+  signals: number;
+  assessments: number;
+  canaries: number;
+  canary_hits: number;
+  events: number;
+  baselines: number;
+  anomalies: number;
+  incidents: number;
+  open_incidents: number;
+}
+
+export interface OpsecCanary {
+  id: number;
+  tag: string;
+  value: string;
+  secret_ref?: string;
+  status: string;
+  created_at: string;
+}
+
+export interface OpsecCanaryHit {
+  id: number;
+  canary_id: number;
+  tag: string;
+  value: string;
+  source: string;
+  location?: string;
+  excerpt?: string;
+  at: string;
+}
+
+export interface UEBAAnomaly {
+  id: number;
+  actor: string;
+  entity: string;
+  kind: string;
+  severity: string;
+  title: string;
+  detail: string;
+  confidence: number;
+  evidence?: string[];
+  at: string;
+}
+
+export interface UEBAIncident {
+  id: number;
+  actor: string;
+  entity: string;
+  title: string;
+  severity: string;
+  confidence: number;
+  anomalies?: string[];
+  recommendations?: string[];
+  status: string;
+  created_at: string;
+}
+
+// Per-model token usage for one task (GET /api/llm/records/by-model), from the

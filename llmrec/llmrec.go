@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intelcache"
+	"github.com/Autumn-27/artex/tokenintel"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
@@ -210,7 +212,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				status = "error"
 			}
 			// Lightweight metering row — always written.
-			r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+			r.recordUsage(ctx, taskID, expID, worker, req, usage, int(time.Since(start).Milliseconds()), status)
 			// Context size telemetry (on by default) — independent of recordBodies.
 			if collectContext {
 				r.recordContext(taskID, worker, ctxMetrics, usage, status)
@@ -314,7 +316,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	} else {
 		reportStop(ctx, stopReason)
 	}
-	r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+	r.recordUsage(ctx, taskID, expID, worker, req, usage, int(time.Since(start).Milliseconds()), status)
 	if collectContext {
 		r.recordContext(taskID, worker, ctxMetrics, usage, status)
 	}
@@ -338,7 +340,7 @@ func thinkingText(msg llm.Message) string {
 // zero-token calls with no model, which carry nothing worth metering. The ctx
 // usage sink (if any) sees these calls even when no PostgreSQL recorder is set
 // (r.pg == nil), so a budget also counts calls that are not persisted.
-func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string) {
+func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker string, req llm.CompletionRequest, usage llm.Usage, latencyMs int, status string) {
 	if r.model == "" && usage.InputTokens == 0 && usage.OutputTokens == 0 &&
 		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
 		return
@@ -365,6 +367,55 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 	if err != nil {
 		slog.Error("[llmusage] insert failed", "err", err)
 	}
+	localIn, localOut := localTokenEstimate(req)
+	promptVersion := tokenintel.PromptVersion(r.model, len(req.Tools), systemBytes(req))
+	diff := tokenintel.ComputeDiff(usage.InputTokens, usage.OutputTokens, localIn, localOut, localIn, localOut)
+	_, err = r.pg.InsertTokenMetric(&db.TokenMetric{
+		TaskID: taskID, ExplorationID: expID, Worker: worker, Model: r.model, ProfileName: r.prof,
+		LocalIn: localIn, LocalOut: localOut, ActualIn: usage.InputTokens, ActualOut: usage.OutputTokens,
+		DeltaIn: diff.DeltaIn, DeltaOut: diff.DeltaOut, DeltaPct: diff.DeltaPct, SavingPct: diff.SavingPct,
+		CacheRead: usage.CacheReadTokens, CacheWrite: usage.CacheWriteTokens,
+		PromptVersion: promptVersion, CacheHit: usage.CacheReadTokens > 0, Status: status,
+	})
+	if err != nil {
+		slog.Error("[tokenmetrics] insert failed", "err", err)
+	}
+	if usage.CacheReadTokens > 0 || usage.CacheWriteTokens > 0 {
+		key := intelcache.PromptKey(r.model, r.prof, taskID, promptVersion)
+		err := r.pg.RecordPromptCache(&db.PromptCacheEntry{
+			Key: key, Model: r.model, ProfileName: r.prof, TaskID: taskID, PromptVersion: promptVersion,
+			InputTokens: usage.InputTokens, CacheRead: usage.CacheReadTokens, CacheWrite: usage.CacheWriteTokens,
+			SavedTokens: tokenintel.EstimateSavedTokens(localIn, usage.CacheReadTokens),
+		}, usage.CacheReadTokens > 0)
+		if err != nil {
+			slog.Error("[promptcache] record failed", "err", err)
+		}
+	}
+}
+
+func localTokenEstimate(req llm.CompletionRequest) (int, int) {
+	parts := make([]string, 0, len(req.Messages)+2)
+	parts = append(parts, strings.Join(req.System, "\n\n"))
+	for _, msg := range req.Messages {
+		encoded, err := json.Marshal(msg)
+		if err == nil {
+			parts = append(parts, string(encoded))
+		}
+	}
+	if encoded, err := json.Marshal(req.Tools); err == nil {
+		parts = append(parts, string(encoded))
+	}
+	in := tokenintel.EstimateTokens(parts...)
+	out := tokenintel.EstimateTokens(strings.Repeat(" ", req.MaxTokens))
+	return in, out
+}
+
+func systemBytes(req llm.CompletionRequest) int {
+	total := 0
+	for _, part := range req.System {
+		total += len(part)
+	}
+	return total
 }
 
 // record persists one LLM call to PostgreSQL before the provider stream returns.
