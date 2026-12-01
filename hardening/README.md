@@ -1,14 +1,18 @@
-# hardening — operator approval for third-party code
+# hardening — operator approval for third-party code and unsafe deserialization
 
 Opt-in intercept rules that pause the agent and ask the operator before it
 **acquires** third-party code — downloads from code/exploit hosts, `git clone`,
 package installs, and remote content piped straight into a shell — plus a
 `third-party-code-review` skill that tells the agent to hash, blocklist-check,
-read and summarize the code before running it.
+read and summarize the code before running it. One more rule asks before the
+agent **deserializes** data in a format that can run code on load (pickle and
+its wrappers, marshal, `torch.load`, `joblib.load`, `shelve`, YAML loaders other
+than `SafeLoader`), so a backup or model taken from the target stays data
+until the operator says otherwise (#767).
 
 These rules are **not** seeded by the application; nothing changes until you
-apply them. Code the agent writes itself is not gated — only the point where
-untrusted code enters.
+apply them. Code the agent writes itself is not gated. The gates sit where
+untrusted code enters and where target data would be loaded as objects.
 
 Apply (idempotent; restarts the `artex` service so the interceptor reloads its
 rule cache):
@@ -27,10 +31,11 @@ path). Change the timeout or action in the console or in `intercept-rules.sql`.
   DELETE ...`) still hits the built-in DELETE deny first instead of being
   downgraded to an approval.
 - **Tripwire, not a boundary.** The regexes match the raw `tool_input` JSON on a
-  best effort. They have bypasses and false positives — listed in
-  `skills/third-party-code-review/SKILL.md`. The real control is the human
-  decision on what they catch; the skill is what makes the agent behave when they
-  do not.
+  best effort. They have bypasses and false positives, listed in
+  `skills/third-party-code-review/SKILL.md`. The deserialization rule only sees
+  the command line: a call inside a script file (`python3 load.py`) is not
+  inspected. The real control is the human decision on what they catch; the
+  skill is what makes the agent behave when they do not.
 - **One enforced rule.** Reading `/app/keys/*`, `/proc/<pid>/environ`, or the DSN
   is a `deny` (not an approval). The SHA-256 blocklist and the rest are agent
   discipline.

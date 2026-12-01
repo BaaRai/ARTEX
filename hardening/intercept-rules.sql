@@ -1,4 +1,5 @@
--- Operator approval before acquiring third-party code.
+-- Operator approval before acquiring third-party code or deserializing target
+-- data.
 -- Opt-in: apply with hardening/apply-intercept-rules.sh (restarting the artex
 -- service reloads the rule cache). Idempotent: re-running replaces the
 -- [hardening] rules and the skill-visibility rows.
