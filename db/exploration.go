@@ -869,6 +869,36 @@ ORDER BY id DESC LIMIT $4`, s.expID, kind, before, limit+1)
 	return nodes, hasMore, nil
 }
 
+// CollectKindPages accumulates every newest-first page returned by fetch until
+// no older pages remain.
+func CollectKindPages(fetch func(before int64) ([]*Node, bool, error)) ([]*Node, error) {
+	var all []*Node
+	var before int64
+	for {
+		page, hasMore, err := fetch(before)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page...)
+		if !hasMore || len(page) == 0 {
+			return all, nil
+		}
+		nextBefore := page[len(page)-1].ID
+		if nextBefore <= 0 || (before > 0 && nextBefore >= before) {
+			return all, nil
+		}
+		before = nextBefore
+	}
+}
+
+// ListAllByKind returns every node of a kind (newest-first) by paging through
+// ListByKindPage instead of stopping at a single fixed limit.
+func (s *ExplorationStore) ListAllByKind(kind string, pageSize int) ([]*Node, error) {
+	return CollectKindPages(func(before int64) ([]*Node, bool, error) {
+		return s.ListByKindPage(kind, before, pageSize)
+	})
+}
+
 // listByKindPageFiltered is ListByKindPage with an optional summary keyword
 // filter (payload->>'summary' ILIKE %q%). Fetches one extra row so the caller can
 // probe hasMore. Empty q = no filter. Newest-first by id.
