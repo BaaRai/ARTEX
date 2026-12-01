@@ -761,10 +761,14 @@ func (d *DB) seedDefaultInterceptRulesV4() error {
 // Action is ask. The planner rewrites a tool_input ask as deny
 // (intercept.MatchTargetBuiltin).
 const (
-	pythonDeserializerPattern = `(?i)(?:\b(?:pickle|cPickle|_pickle)\s*\.\s*(?:loads?|Unpickler)\s*\(|\b(?:joblib|dill|cloudpickle)\s*\.\s*load\s*\(|\bshelve\s*\.\s*open\s*\(|\bdbm\s*\.\s*open\s*\(|\b(?:pandas|pd)\s*\.\s*read_pickle\s*\(|\ballow_pickle\s*=\s*True\b)`
+	pythonDeserializerPattern = `(?i)(?:\b(?:pickle|cPickle|_pickle)\s*\.\s*(?:loads?|Unpickler)\s*\(|\b(?:import|from)\s+pickle\b|\bpython3?(?:\.\d+)?\s+-m\s+pickle\b|\bgetattr\s*\(\s*pickle\b|\b(?:joblib|dill|cloudpickle)\s*\.\s*load\s*\(|\bshelve\s*\.\s*open\s*\(|\bdbm\s*\.\s*open\s*\(|\b(?:pandas|pd)\s*\.\s*read_pickle\s*\(|\ballow_pickle\s*=\s*True\b|\bmarshal\s*\.\s*loads?\s*\(|\btorch\s*\.\s*load\s*\(|\byaml\s*\.\s*(?:unsafe_load|full_load)\s*\(|\byaml\s*\.\s*load\s*\([^)\n]{0,80}\bLoader\b)`
 	pythonStartupHookPattern  = `(?i)(?:\b(?:import|from)\s+(?:sitecustomize|usercustomize)\b|\b(?:sitecustomize|usercustomize)\.py\b|\bsite\s*\.\s*addsitedir\s*\(|\bPYTHONPATH\s*=)`
 	targetIndexInstallPattern = `(?i)(?:\bpip3?\b|\bpipx\b|\buv\s+pip\b)[^|\n;&]{0,200}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\bPIP_(?:EXTRA_)?INDEX_URL\s*=|\bpip3?\s+install\s+(?:-e\s+)?(?:\.(?:[\s/"']|$)|git\+|file:)|\b(?:npm|pnpm)\s+ci\b|\b(?:npm|pnpm|yarn)\b[^|\n;&]{0,160}--registry\b`
 	credentialHelperPattern   = `(?i)\bcredential_process\b`
+	// Command text only. A registry in .npmrc is not visible here: npm ci asks
+	// on the operation. A hostile .git/config is not visible here either: the
+	// git wrapper strips it before checkout.
+	workspaceCommandPattern = `(?i)\bProxyCommand\b|\bkubectl\b[^|\n;&]{0,200}--kubeconfig\b[^|\n;&]{0,120}\bexec\b|\bkubectl\b[^|\n;&]{0,200}\bexec\b[^|\n;&]{0,120}--kubeconfig\b|\bgit\b[^|\n;&]{0,40}\bconfig\b[^|\n;&]{0,160}\balias\.[A-Za-z0-9_-]+`
 )
 
 func (d *DB) seedDefaultInterceptRulesV5() error {
@@ -775,7 +779,7 @@ func (d *DB) seedDefaultInterceptRulesV5() error {
 		{
 			name:    "[built-in] Python deserializer load",
 			pattern: pythonDeserializerPattern,
-			message: "Unpickling, joblib, shelve, dbm, read_pickle or allow_pickle=True runs code from the loaded bytes. Approve only if you mean to execute them.",
+			message: "Unpickling runs code from the loaded bytes, including pickle, marshal, torch.load and an unsafe yaml load. Importing pickle is the same gate: a later loads() under another name is not visible. Approve only if you mean to execute those bytes.",
 		},
 		{
 			name:    "[built-in] Python startup hook",
@@ -791,6 +795,11 @@ func (d *DB) seedDefaultInterceptRulesV5() error {
 			name:    "[built-in] credential_process",
 			pattern: credentialHelperPattern,
 			message: "credential_process runs a program named by config. Approve only if that program is yours.",
+		},
+		{
+			name:    "[built-in] Workspace command helper",
+			pattern: workspaceCommandPattern,
+			message: "ProxyCommand, kubectl --kubeconfig exec, or git config alias.* runs a program from the command line. Approve only if that program is yours.",
 		},
 	}
 	for _, r := range rules {
