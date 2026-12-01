@@ -28,6 +28,10 @@ const paceWaitMax = 30 * time.Second
 // A plain-HTTP request for another host than the client connection's upstream
 // connection is sent on a connection of its own (otherUpstream).
 func (s *sink) Requestheaders(f *mproxy.Flow) {
+	s.beginAudit(f)
+	if f.Request != nil {
+		defer f.Request.Header.Del("Proxy-Authorization")
+	}
 	if f.Request == nil || f.ConnContext == nil || f.ConnContext.ClientConn == nil {
 		return
 	}
@@ -74,6 +78,7 @@ func otherUpstream(f *mproxy.Flow) bool {
 func (s *sink) ClientDisconnected(c *mproxy.ClientConn) {
 	if c != nil {
 		s.paced.Delete(c.Id)
+		s.auditConnections.Delete(c.Id)
 	}
 	if s.t != nil {
 		s.t.snaps.requestSweep()

@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/url"
 
+	"github.com/Autumn-27/artex/accessaudit"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
@@ -35,9 +37,17 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 		dialer = sandboxScopeDialContext(pol, dialer)
 		disableDirect = true
 	}
-	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: intercept.RedirectCheck("WebFetch"),
+	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if err := intercept.RedirectCheck("WebFetch")(req, via); err != nil {
+			return err
+		}
+		accessaudit.FetchRedirect(req)
+		return nil
+	},
 		DialContext: dialer, DisableDirectRetry: disableDirect})
-	var wrapped actool.CoreTool = governedFetch{webFetch}
+	// Direct fallback has no per-request callback; only attach exact-URL
+	// network evidence when the client cannot silently retry the original URL.
+	var wrapped actool.CoreTool = governedFetch{observedFetch{webFetch, proxy == "" || disableDirect}}
 	if SandboxRequired() {
 		wrapped = &sandboxScopeWebFetchTool{CoreTool: wrapped, policy: sbPolicy}
 	}
@@ -80,4 +90,27 @@ func (f governedFetch) Call(ctx context.Context, input json.RawMessage, tc *acto
 func NewWebFetchTool(ctx context.Context, proxy, caCert string) actool.CoreTool {
 	tools := withWebFetch(ctx, nil, proxy, caCert)
 	return tools[len(tools)-1]
+}
+
+// observedFetch keeps the governor/authorization behavior unchanged. A proxy
+// fallback-enabled call is recorded only as an attempt, not a network fact.
+type observedFetch struct {
+	actool.CoreTool
+	trace bool
+}
+
+func (f observedFetch) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	var in struct {
+		URL string `json:"url"`
+	}
+	if json.Unmarshal(input, &in) == nil {
+		if u, err := url.Parse(in.URL); err == nil && u.Host != "" {
+			if f.trace {
+				ctx = accessaudit.TraceFetch(ctx, u)
+			} else {
+				accessaudit.Record(ctx, accessaudit.Event{Source: "webfetch_trace", Outcome: "tool_attempt", Tool: "WebFetch", Method: "GET", URL: in.URL})
+			}
+		}
+	}
+	return f.CoreTool.Call(ctx, input, tc)
 }

@@ -19,7 +19,7 @@ import type { TrafficDetail, TrafficExchange, TrafficHARImportResult, TrafficHos
 
 export const DEFAULT_PAGE_SIZE = 50;
 
-export type TrafficViewTab = "exchanges" | "hooks";
+export type TrafficViewTab = "exchanges" | "hooks" | "audit";
 export type HostCountSortDirection = "asc" | "desc";
 export type DeleteMode = "filter" | "selected" | "all";
 

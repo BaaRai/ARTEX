@@ -497,7 +497,8 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 		HostAuditRoot:     au,
 	})
 	b.tasks["tdead"] = &taskContainers{
-		taskID:    "tdead",
+		taskID:        "tdead",
+		auditConfigID: "test-audit", workerAudit: true,
 		workerID:  "dead-worker",
 		proxyID:   "live-proxy",
 		netName:   "artex-task-tdead",

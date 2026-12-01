@@ -3,9 +3,13 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/Autumn-27/artex/accessaudit"
 	"io"
 	"net"
 	"net/http"
@@ -20,14 +24,22 @@ import (
 // backed by the same EgressPolicy (allowlist + DNS pinning + JSONL audit log).
 type EgressProxy struct {
 	Policy     *EgressPolicy
-	httpServer *http.Server
-	httpLn     net.Listener
-	socksLn    net.Listener
+	CA         *AuditCA
+	ProxyToken string
+	Audit      func(accessaudit.Event)
+	// UpstreamTLS is operator-owned; worker headers never control verification.
+	UpstreamTLS *tls.Config
+	httpServer  *http.Server
+	httpLn      net.Listener
+	socksLn     net.Listener
+	auditConnMu sync.Mutex
+	auditConns  map[net.Conn]struct{}
+	closed      bool
 }
 
 // NewEgressProxy creates an EgressProxy bound to Policy.
 func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
-	ep := &EgressProxy{Policy: policy}
+	ep := &EgressProxy{Policy: policy, auditConns: map[net.Conn]struct{}{}}
 	ep.httpServer = &http.Server{
 		Handler:           ep,
 		ReadHeaderTimeout: 15 * time.Second,
@@ -37,6 +49,11 @@ func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
 
 // ServeHTTP handles both HTTP CONNECT tunnels and plain HTTP proxy requests.
 func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !p.authorizedProxy(r.Header.Get("Proxy-Authorization")) {
+		w.Header().Set("Proxy-Authenticate", `Basic realm="artex-task"`)
+		http.Error(w, "task proxy authentication required", http.StatusProxyAuthRequired)
+		return
+	}
 	if r.Method == http.MethodConnect {
 		p.handleConnect(w, r)
 		return
@@ -59,6 +76,10 @@ func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
 }
 
 func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
+	if p.CA != nil {
+		p.handleAuditConnect(w, r)
+		return
+	}
 	host, port, err := splitHostPortDefault(r.Host, 443)
 	if err != nil {
 		http.Error(w, "bad CONNECT host", http.StatusBadRequest)
@@ -88,52 +109,119 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL == nil || r.URL.Host == "" {
-		http.Error(w, "absolute URL required for proxy", http.StatusBadRequest)
+	if r.URL == nil || r.URL.Host == "" || (r.URL.Scheme != "http" && r.URL.Scheme != "https") || r.URL.User != nil {
+		http.Error(w, "absolute HTTP(S) URL required", http.StatusBadRequest)
 		return
 	}
-	defaultPort := 80
-	if strings.EqualFold(r.URL.Scheme, "https") {
-		defaultPort = 443
+	p.forwardAudited(w, r)
+}
+
+func (p *EgressProxy) forwardAudited(w http.ResponseWriter, r *http.Request) {
+	id := rand.Text()
+	observe := func(outcome string, status int) {
+		if p.Audit != nil {
+			p.Audit(accessaudit.Event{URL: r.URL.String(), Method: r.Method, RequestID: id, Outcome: outcome, Status: status})
+		}
 	}
-	host, port, err := splitHostPortDefault(r.URL.Host, defaultPort)
+	observe("proxy_request", 0)
+	portDefault := 80
+	if r.URL.Scheme == "https" {
+		portDefault = 443
+	}
+	host, port, err := splitHostPortDefault(r.URL.Host, portDefault)
 	if err != nil {
-		http.Error(w, "bad target host", http.StatusBadRequest)
+		observe("policy_denied", 0)
+		http.Error(w, "invalid target", 400)
 		return
 	}
-	up, addr, err := p.Policy.DialPinned(r.Context(), host, port, "http")
+	up, addr, err := p.Policy.DialPinned(r.Context(), host, port, r.URL.Scheme)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusForbidden)
+		observe("transport_error", 0)
+		http.Error(w, "target unavailable or outside scope"+egressScopeHint, 403)
 		return
 	}
 	defer up.Close()
-
-	outReq := r.Clone(r.Context())
-	outReq.RequestURI = ""
-	outReq.Header.Del("Proxy-Connection")
-	outReq.Header.Del("Proxy-Authorization")
-
-	tr := &http.Transport{
-		DialContext: func(context.Context, string, string) (net.Conn, error) {
-			return up, nil
-		},
-		DisableKeepAlives: true,
-	}
-	resp, err := tr.RoundTrip(outReq)
+	out := r.Clone(r.Context())
+	out.RequestURI = ""
+	out.Host = out.URL.Host
+	out.Header.Del("Proxy-Authorization")
+	out.Header.Del("Proxy-Connection")
+	// Preserve Upgrade while removing headers nominated by Connection. Never let
+	// a client smuggle proxy credentials or alternate host metadata upstream.
+	stripHopHeaders(out.Header)
+	tr := &http.Transport{Proxy: nil, DialContext: func(context.Context, string, string) (net.Conn, error) { return up, nil }, DisableKeepAlives: true, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 60 * time.Second, TLSClientConfig: p.UpstreamTLS}
+	defer tr.CloseIdleConnections()
+	resp, err := tr.RoundTrip(out)
 	if err != nil {
-		p.Policy.logDecision(host, port, addr.String(), "http", "error", 0)
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		observe("transport_error", 0)
+		p.Policy.logDecision(host, port, addr.String(), r.URL.Scheme, "error", 0)
+		http.Error(w, "upstream request failed", 502)
 		return
 	}
 	defer resp.Body.Close()
-	for k, vals := range resp.Header {
-		for _, v := range vals {
+	observe("response_headers", resp.StatusCode)
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		p.relayUpgrade(w, r, resp)
+		return
+	}
+	stripHopHeaders(resp.Header)
+	for k, values := range resp.Header {
+		for _, v := range values {
 			w.Header().Add(k, v)
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
 	n, _ := io.Copy(w, resp.Body)
-	p.Policy.logDecision(host, port, addr.String(), "http", "allow", n)
+	p.Policy.logDecision(host, port, addr.String(), r.URL.Scheme, "allow", n)
+}
+
+func stripHopHeaders(h http.Header) {
+	upgrade := h.Get("Upgrade")
+	for _, v := range h.Values("Connection") {
+		for _, name := range strings.Split(v, ",") {
+			h.Del(strings.TrimSpace(name))
+		}
+	}
+	for _, name := range []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "TE", "Trailer", "Transfer-Encoding", "Upgrade"} {
+		h.Del(name)
+	}
+	if upgrade != "" {
+		h.Set("Connection", "Upgrade")
+		h.Set("Upgrade", upgrade)
+	}
+}
+
+func (p *EgressProxy) relayUpgrade(w http.ResponseWriter, r *http.Request, resp *http.Response) {
+	upstream, ok := resp.Body.(io.ReadWriteCloser)
+	if !ok {
+		http.Error(w, "invalid upgrade", 502)
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "upgrade unsupported", 500)
+		return
+	}
+	client, buf, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer client.Close()
+	stripHopHeaders(resp.Header)
+	// A 101 body is the live stream; writing the Response would consume it.
+	fmt.Fprintf(buf, "HTTP/1.1 %s\r\n", resp.Status)
+	_ = resp.Header.Write(buf)
+	_, _ = buf.WriteString("\r\n")
+	if buf.Flush() != nil {
+		return
+	}
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(upstream, buf); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(client, upstream); done <- struct{}{} }()
+	<-done
+	_ = upstream.Close()
+	_ = client.Close()
+	<-done
 }
 
 // ServeSOCKS5 accepts RFC 1928 SOCKS5 TCP CONNECT connections on ln using the same Policy.
@@ -169,9 +257,53 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	if _, err := io.ReadFull(br, methods); err != nil {
 		return
 	}
-	// Select NO AUTHENTICATION REQUIRED (0x00)
-	if _, err := c.Write([]byte{0x05, 0x00}); err != nil {
+	// Each production task requires RFC 1929 credentials on SOCKS too, so
+	// broad CIDR scopes cannot pivot through another task's proxy.
+	selected := byte(0)
+	if p.ProxyToken != "" {
+		selected = 2
+	}
+	offered := false
+	for _, method := range methods {
+		if method == selected {
+			offered = true
+		}
+	}
+	if !offered {
+		_, _ = c.Write([]byte{5, 255})
 		return
+	}
+	if _, err := c.Write([]byte{5, selected}); err != nil {
+		return
+	}
+	if selected == 2 {
+		version, err := br.ReadByte()
+		if err != nil || version != 1 {
+			return
+		}
+		ul, err := br.ReadByte()
+		if err != nil {
+			return
+		}
+		username := make([]byte, int(ul))
+		if _, err := io.ReadFull(br, username); err != nil {
+			return
+		}
+		pl, err := br.ReadByte()
+		if err != nil {
+			return
+		}
+		password := make([]byte, int(pl))
+		if _, err := io.ReadFull(br, password); err != nil {
+			return
+		}
+		if string(username) != "artex" || subtle.ConstantTimeCompare(password, []byte(p.ProxyToken)) != 1 {
+			_, _ = c.Write([]byte{1, 1})
+			return
+		}
+		if _, err := c.Write([]byte{1, 0}); err != nil {
+			return
+		}
 	}
 
 	// 2) Request: VER, CMD, RSV, ATYP, DST.ADDR, DST.PORT
@@ -293,6 +425,12 @@ func (p *EgressProxy) ListenAndServe(ctx context.Context, httpAddr, socksAddr st
 
 // Close shuts down both listeners.
 func (p *EgressProxy) Close() error {
+	p.auditConnMu.Lock()
+	p.closed = true
+	for c := range p.auditConns {
+		_ = c.Close()
+	}
+	p.auditConnMu.Unlock()
 	if p.httpServer != nil {
 		_ = p.httpServer.Close()
 	}

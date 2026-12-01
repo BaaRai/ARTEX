@@ -56,6 +56,7 @@ import type { TrafficExchange } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
+import { AccessAuditPanel } from "./_components/access-audit-panel";
 import { ReplayPanel } from "./_components/replay-panel";
 import { StreamMessagesPanel } from "./_components/stream-messages";
 import { TamperHooksPanel } from "./_components/tamper-hooks-panel";
@@ -446,13 +447,20 @@ export default function TrafficPage() {
 
       <Tabs
         value={viewTab}
-        onValueChange={(v) => dispatch({ type: "fieldsChanged", patch: { viewTab: v as "exchanges" | "hooks" } })}
+        onValueChange={(v) =>
+          dispatch({ type: "fieldsChanged", patch: { viewTab: v as "exchanges" | "hooks" | "audit" } })
+        }
         className="flex min-h-0 flex-1 flex-col gap-4"
       >
         <TabsList className="w-fit">
           <TabsTrigger value="exchanges">{t("Exchanges")}</TabsTrigger>
+          <TabsTrigger value="audit">{t("Access audit")}</TabsTrigger>
           <TabsTrigger value="hooks">{t("Hooks")}</TabsTrigger>
         </TabsList>
+
+        <TabsContent value="audit" className="mt-0 flex min-h-0 flex-1 flex-col">
+          <AccessAuditPanel />
+        </TabsContent>
 
         <TabsContent value="hooks" className="mt-0 flex min-h-0 flex-1 flex-col gap-4">
           <TamperHooksPanel recentExchanges={exchanges} />

@@ -22,28 +22,39 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 	auditRoot := t.TempDir()
 	_ = os.Chmod(wsRoot, 0o755)
 	_ = os.Chmod(auditRoot, 0o755)
+	workerImage, proxyImage := os.Getenv("ARTEX_TEST_WORKER_IMAGE"), os.Getenv("ARTEX_TEST_PROXY_IMAGE")
+	if workerImage == "" {
+		workerImage = DefaultWorkerImage
+	}
+	if proxyImage == "" {
+		proxyImage = DefaultProxyImage
+	}
+	// Keep independently built PR images and concurrent runs isolated on a
+	// shared Docker host, including the egress network removed during cleanup.
+	runID := fmt.Sprintf("%d", time.Now().UnixNano())
+	egressNet := "artex-test-egress-" + runID
 	backend := NewDockerBackend(DockerConfig{
 		SocketPath:        "/var/run/docker.sock",
-		WorkerImage:       DefaultWorkerImage,
-		ProxyImage:        DefaultProxyImage,
+		WorkerImage:       workerImage,
+		ProxyImage:        proxyImage,
 		WorkspaceRoot:     wsRoot,
 		HostWorkspaceRoot: wsRoot,
 		AuditRoot:         auditRoot,
 		HostAuditRoot:     auditRoot,
-		TaskNetPrefix:     "artex-test-task-",
-		EgressNet:         "artex-test-egress-net",
+		TaskNetPrefix:     "artex-test-" + runID + "-",
+		EgressNet:         egressNet,
 	})
 	ctx := context.Background()
 	if err := backend.Ping(ctx); err != nil {
 		t.Fatalf("docker ping failed: %v", err)
 	}
 
-	taskA := fmt.Sprintf("e2ea-%d", time.Now().Unix()%100000)
-	taskB := fmt.Sprintf("e2eb-%d", time.Now().Unix()%100000)
+	taskA := "e2ea-" + runID
+	taskB := "e2eb-" + runID
 	t.Cleanup(func() {
 		_ = backend.Delete(context.Background(), taskA)
 		_ = backend.Delete(context.Background(), taskB)
-		backend.removeNetwork(context.Background(), "artex-test-egress-net")
+		backend.removeNetwork(context.Background(), egressNet)
 	})
 
 	// Pre-create taskA workspace and proxy-only audit dir writable by uid 10001

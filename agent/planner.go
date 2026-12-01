@@ -661,6 +661,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		settle = wrapupSettlementForTask("planner", nil, clamped)
 	}
 	observedProvider := &planningProvider{Provider: p.prov, budget: budgetRound.Meter}
+	bashEnv, releaseProxy := executionProxyEnv(ctx, "planner", p.proxyAddr, p.proxyCACert)
+	defer releaseProxy()
 	opts := agentcore.Options{
 		Provider:        observedProvider,
 		SystemPrompt:    system,
@@ -681,8 +683,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		DeepSeekSearchAPIKey:  p.webSearch.DeepSeekAPIKey,
 		DeepSeekSearchModel:   p.webSearch.DeepSeekModel,
 		WebSearchProxy:        p.webSearch.Proxy,
-		BashEnv:               proxyEnv(p.proxyAddr, p.proxyCACert), // Bash subcommands go through the proxy + trust its CA by default
-		WorkingDir:            taskDir,                              // the main run directory <workDir>/tasks/<taskID>/main
+		BashEnv:               bashEnv, // Bash subcommands go through the proxy + trust its CA by default
+		WorkingDir:            taskDir, // the main run directory <workDir>/tasks/<taskID>/main
 		ToolOutputDir:         TaskToolOutputDir(p.workDir, taskID, taskDir),
 		MaxTurns:              p.turnCap(ctx), // 0 = unlimited; clamped by task turn budget and forced wrap-up cap
 		MaxDuration:           maxDur,         // 0=unlimited; with a deadline = time remaining until it

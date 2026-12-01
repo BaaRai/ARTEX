@@ -29,7 +29,8 @@ func TestDockerTimeoutRemovesDetachedChild(t *testing.T) {
 		}
 	}
 	b := NewDockerBackend(DockerConfig{WorkspaceRoot: ws, HostWorkspaceRoot: ws, AuditRoot: au, HostAuditRoot: au,
-		TaskNetPrefix: "artex-test-task-", EgressNet: egressNet})
+		TaskNetPrefix: "artex-test-task-", EgressNet: egressNet,
+		WorkerImage: os.Getenv("ARTEX_TEST_WORKER_IMAGE"), ProxyImage: os.Getenv("ARTEX_TEST_PROXY_IMAGE")})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	t.Cleanup(func() {

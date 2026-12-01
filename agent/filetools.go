@@ -66,7 +66,7 @@ type confinedFileTool struct {
 	run  func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error)
 }
 
-func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	dir := ""
 	if tc != nil {
 		dir = tc.WorkingDir
@@ -85,6 +85,7 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 			return
 		}
 		defer w.Close()
+		w.ctx = ctx
 		res, err = t.run(w, in, tc)
 		capture = w.captured
 	})
@@ -104,6 +105,7 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 type workRoot struct {
 	*os.Root
 	dir string
+	ctx context.Context
 	// captured is set by capture: the result text still has to go through
 	// actool.Capture once the call has left the file tool identity.
 	captured bool
@@ -113,6 +115,25 @@ type workRoot struct {
 func (w *workRoot) capture(s string) string {
 	w.captured = true
 	return s
+}
+
+func (w *workRoot) contextErr() error {
+	if w.ctx != nil {
+		return w.ctx.Err()
+	}
+	return nil
+}
+
+type confinedContextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r confinedContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
 }
 
 var (
@@ -214,6 +235,9 @@ func (w *workRoot) readFile(rel string) ([]byte, error) {
 	defer f.Close()
 	if err := checkOpened(f); err != nil {
 		return nil, err
+	}
+	if w.ctx != nil {
+		return io.ReadAll(confinedContextReader{ctx: w.ctx, r: f})
 	}
 	return io.ReadAll(f)
 }
@@ -660,6 +684,13 @@ func runConfinedGrep(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	if mode == "" {
 		mode = "files_with_matches"
 	}
+	// A filename-only literal query does not need line splitting, counts, or
+	// per-line regexp execution. Preserve the normal regexp path for every
+	// expression that cannot be proven to be a finite set of literal strings.
+	var literalMatch func([]byte) bool
+	if mode == "files_with_matches" {
+		literalMatch = grepLiteralFileMatcher(pat, in.Multiline)
+	}
 	showLines := true
 	if in.LineNums != nil {
 		showLines = *in.LineNums
@@ -667,11 +698,24 @@ func runConfinedGrep(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	typeGlobs := grepTypeGlobs(in.Type)
 	var results []grepFileHit
 	scan := func(p, shown string) {
+		if w.contextErr() != nil {
+			return
+		}
 		data, err := w.readFile(filepath.FromSlash(p))
 		if err != nil || isBinaryData(data) {
 			return
 		}
-		if h := grepScan(data, filepath.FromSlash(shown), re, mode, showLines, in.Multiline, before, after); h != nil {
+		if literalMatch != nil {
+			if literalMatch(data) {
+				results = append(results, grepFileHit{path: filepath.FromSlash(shown), count: 1})
+			}
+			return
+		}
+		ctx := w.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if h := grepScanContext(ctx, data, filepath.FromSlash(shown), re, mode, showLines, in.Multiline, before, after); h != nil {
 			results = append(results, *h)
 		}
 	}
@@ -682,6 +726,9 @@ func runConfinedGrep(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	}
 	if info.IsDir() {
 		_ = fs.WalkDir(w.FS(), base, func(p string, d fs.DirEntry, err error) error {
+			if err := w.contextErr(); err != nil {
+				return err
+			}
 			if err != nil {
 				return nil
 			}
@@ -705,6 +752,9 @@ func runConfinedGrep(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 		})
 	} else {
 		scan(base, path.Base(base))
+	}
+	if err := w.contextErr(); err != nil {
+		return actool.Errorf(fmt.Sprintf("Search incomplete: %v (%d candidate file(s) found before cancellation). Do not interpret an interrupted search as no matches.", err, len(results))), nil
 	}
 	if len(results) == 0 {
 		return actool.Text("No matches found"), nil
@@ -815,6 +865,10 @@ type grepFileHit struct {
 // grepScan is the SDK Grep's per-file scan over data already read; shown is the
 // path printed for the file.
 func grepScan(data []byte, shown string, re *regexp.Regexp, mode string, showLines, multiline bool, before, after int) *grepFileHit {
+	return grepScanContext(context.Background(), data, shown, re, mode, showLines, multiline, before, after)
+}
+
+func grepScanContext(ctx context.Context, data []byte, shown string, re *regexp.Regexp, mode string, showLines, multiline bool, before, after int) *grepFileHit {
 	lines := strings.Split(string(data), "\n")
 	if n := len(lines); n > 0 && lines[n-1] == "" {
 		lines = lines[:n-1] // drop the empty element from a trailing newline
@@ -829,6 +883,9 @@ func grepScan(data []byte, shown string, re *regexp.Regexp, mode string, showLin
 		}
 		hit := make([]bool, len(lines))
 		for _, loc := range re.FindAllIndex(data, -1) {
+			if ctx.Err() != nil {
+				return nil
+			}
 			s, e := loc[0], loc[1]
 			for i := range lines {
 				ls, le := lineStart[i], lineStart[i]+len(lines[i])
@@ -844,6 +901,9 @@ func grepScan(data []byte, shown string, re *regexp.Regexp, mode string, showLin
 		}
 	} else {
 		for i, ln := range lines {
+			if ctx.Err() != nil {
+				return nil
+			}
 			if re.MatchString(ln) {
 				matches = append(matches, i)
 			}

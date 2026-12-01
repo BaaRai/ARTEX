@@ -31,6 +31,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/accessaudit"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
@@ -238,12 +239,17 @@ const TrafficGetDescription = "Fetch the raw request/response of one captured tr
 
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
-	dir   string
-	addr  string
-	db    *sql.DB
-	wmu   sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
-	seq   atomic.Int64
-	proxy *mproxy.Proxy
+	accessAudit         atomic.Pointer[accessaudit.Store]
+	captureEpoch        atomic.Uint64
+	captureMu           sync.RWMutex // drain persistence before returning from a capture toggle
+	auditLeases         sync.Map     // opaque credential -> trusted accessaudit.Identity
+	replayCaptureLeases sync.Map     // explicit, server-issued manual replay credentials
+	dir                 string
+	addr                string
+	db                  *sql.DB
+	wmu                 sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
+	seq                 atomic.Int64
+	proxy               *mproxy.Proxy
 	// fts reports whether the full-text index is available. False on a driver
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
@@ -300,10 +306,16 @@ type Traffic struct {
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
-func Open(dir, addr string) (*Traffic, error) {
-	// A symlinked dir or _ca, or a symlinked or hard-linked CA file, would lead
-	// the writes below and go-mitmproxy's own out of dir: refuse it before anything
-	// is created (cakey_unix.go).
+func Open(dir, addr string) (*Traffic, error) { return openProxy(dir, addr, true) }
+
+// OpenAuditProxy verifies upstream certificates by default. Legacy pentest
+// deployments may explicitly opt into insecure target TLS; this is independent
+// of whether full response bodies are recorded.
+func OpenAuditProxy(dir, addr string, insecureTLS bool) (*Traffic, error) {
+	return openProxy(dir, addr, insecureTLS)
+}
+func openProxy(dir, addr string, insecureTLS bool) (*Traffic, error) {
+	// Validate the CA tree before creating files through either public constructor.
 	if err := checkCATree(dir); err != nil {
 		return nil, fmt.Errorf("check the MITM CA directory: %w", err)
 	}
@@ -358,7 +370,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	}
 	p, err := mproxy.NewProxy(&mproxy.Options{
 		Addr:        addr,
-		SslInsecure: true,
+		SslInsecure: insecureTLS,
 		NewCaFunc:   func() (cert.CA, error) { return ca, nil },
 	})
 	if err != nil {
@@ -638,10 +650,11 @@ func (t *Traffic) DB() *sql.DB { return t.db }
 // the requests of client connections marked for pacing (see pace.go).
 type sink struct {
 	mproxy.BaseAddon
-	t       *Traffic
-	paced   sync.Map // ClientConn.Id of a marked connection -> struct{}
-	streams sync.Map // *mproxy.Flow of a live WebSocket/SSE stream -> *streamState (stream.go)
-	bypass  sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
+	t                *Traffic
+	auditConnections sync.Map // ClientConn.Id -> opaque credential
+	paced            sync.Map // ClientConn.Id of a marked connection -> struct{}
+	streams          sync.Map // *mproxy.Flow of a live WebSocket/SSE stream -> *streamState (stream.go)
+	bypass           sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
 }
 
 // maybePassthrough marks a host to be tunneled transparently on the next

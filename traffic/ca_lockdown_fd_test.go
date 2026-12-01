@@ -36,16 +36,34 @@ func wantKeyMode(t *testing.T, path string, want os.FileMode) {
 	}
 }
 
-// openRefuses checks that Open fails on dir and leaves the outside key at 0644.
+// Both constructors must reject unsafe CA paths before creating or changing files.
+func refuseUnsafeCA(t *testing.T, dir, what string) {
+	t.Helper()
+	for _, constructor := range []struct {
+		name string
+		open func(string, string) (*Traffic, error)
+	}{
+		{"Open", Open},
+		{"OpenAuditProxy", func(dir, addr string) (*Traffic, error) {
+			return OpenAuditProxy(dir, addr, false)
+		}},
+	} {
+		t.Run(constructor.name, func(t *testing.T) {
+			tr, err := constructor.open(dir, "127.0.0.1:0")
+			if err == nil {
+				tr.Close()
+				t.Errorf("accepted %s", what)
+			} else {
+				t.Logf("refused: %v", err)
+			}
+		})
+	}
+}
+
+// openRefuses checks that both constructors leave the outside key at 0644.
 func openRefuses(t *testing.T, dir, victim, what string) {
 	t.Helper()
-	tr, err := Open(dir, "127.0.0.1:0")
-	if err == nil {
-		tr.Close()
-		t.Errorf("Open accepted %s", what)
-	} else {
-		t.Logf("refused: %v", err)
-	}
+	refuseUnsafeCA(t, dir, what)
 	wantKeyMode(t, victim, 0o644)
 }
 
@@ -102,12 +120,7 @@ func TestOpenCreatesNoCAThroughSymlinkedCADir(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "_ca")); err != nil {
 		t.Fatal(err)
 	}
-	if tr, err := Open(dir, "127.0.0.1:0"); err == nil {
-		tr.Close()
-		t.Error("Open accepted a symlinked _ca directory")
-	} else {
-		t.Logf("refused: %v", err)
-	}
+	refuseUnsafeCA(t, dir, "a symlinked _ca directory")
 	for _, f := range []string{"mitmproxy-ca.pem", "mitmproxy-ca-cert.pem", "mitmproxy-ca-cert.cer"} {
 		wantAbsent(t, filepath.Join(outside, f))
 	}
@@ -126,12 +139,7 @@ func TestOpenCreatesNoCAThroughDanglingSymlink(t *testing.T) {
 			if err := os.Symlink(target, filepath.Join(dir, "_ca", name)); err != nil {
 				t.Fatal(err)
 			}
-			if tr, err := Open(dir, "127.0.0.1:0"); err == nil {
-				tr.Close()
-				t.Errorf("Open accepted a dangling symlink as %s", name)
-			} else {
-				t.Logf("refused: %v", err)
-			}
+			refuseUnsafeCA(t, dir, "a dangling symlink as "+name)
 			wantAbsent(t, target)
 		})
 	}
@@ -166,8 +174,5 @@ func TestOpenRefusesNonDirectoryTrafficDir(t *testing.T) {
 	if err := os.WriteFile(p, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if tr, err := Open(p, "127.0.0.1:0"); err == nil {
-		tr.Close()
-		t.Error("Open accepted a regular file as the traffic directory")
-	}
+	refuseUnsafeCA(t, p, "a regular file as the traffic directory")
 }

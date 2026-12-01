@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -35,13 +36,15 @@ type DockerConfig struct {
 }
 
 type taskContainers struct {
-	taskID    string
-	workerID  string
-	proxyID   string
-	netName   string
-	scopeHash string
-	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
-	// Commands may execute concurrently, but lifecycle changes share this lock.
+	taskID        string
+	workerID      string
+	proxyID       string
+	netName       string
+	scopeHash     string
+	auditConfigID string
+	workerAudit   bool
+	// cleanupMu serializes worker/proxy creation, recovery, and deletion.
+	// Concurrent commands share the task, but CA and lifecycle changes do not race.
 	cleanupMu sync.Mutex
 }
 
@@ -195,8 +198,10 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		switch c.Labels[LabelComponent] {
 		case ComponentWorker:
 			tc.workerID = c.ID
+			tc.workerAudit = c.Labels["artex.access_audit"] == "2"
 		case ComponentProxy:
 			tc.proxyID = c.ID
+			tc.auditConfigID = c.Labels["artex.audit_config"]
 		}
 	}
 	return len(b.tasks), nil
@@ -462,15 +467,19 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 	workerName := "artex-worker-" + taskID
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs)
 
-	if tc.scopeHash == sh {
+	if tc.scopeHash == sh && tc.auditConfigID != "" && tc.workerAudit {
 		proxyOK := tc.proxyID != "" && b.startContainer(ctx, tc.proxyID) == nil
 		if !proxyOK && tc.proxyID != "" {
-			b.removeContainer(ctx, tc.proxyID)
+			if err := b.removeContainer(ctx, tc.proxyID); err != nil {
+				return nil, err
+			}
 			tc.proxyID = ""
 		}
 		workerOK := tc.workerID != "" && b.startContainer(ctx, tc.workerID) == nil
 		if !workerOK && tc.workerID != "" {
-			b.removeContainer(ctx, tc.workerID)
+			if err := b.removeContainer(ctx, tc.workerID); err != nil {
+				return nil, err
+			}
 			tc.workerID = ""
 		}
 		if proxyOK && workerOK {
@@ -493,6 +502,11 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		_ = os.Chown(localAudit, WorkerUID, WorkerGID)
 	}
 
+	proxyToken, err := taskProxyToken(localAudit)
+	if err != nil {
+		return nil, fmt.Errorf("task proxy credential: %w", err)
+	}
+
 	// Ensure per-task internal network (no direct egress) and shared egress-net for the proxy.
 	if err := b.ensureNetwork(ctx, netName, true, taskID); err != nil {
 		return nil, err
@@ -502,13 +516,20 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 	}
 
 	// Recreate proxy if missing or scope changed.
-	if tc.proxyID == "" || tc.scopeHash != sh {
-		b.removeContainer(ctx, proxyName)
+	if tc.proxyID == "" || tc.scopeHash != sh || tc.auditConfigID == "" {
+		auditConfigID := rand.Text()
+		tc.auditConfigID = "" // no fast reuse until this exact proxy proves readiness
+		if err := b.removeContainer(ctx, proxyName); err != nil {
+			return nil, err
+		}
+		tc.proxyID = ""
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
 			"Env": []string{
 				"ARTEX_TASK_ID=" + taskID,
+				"ARTEX_AUDIT_CONFIG_ID=" + auditConfigID,
+				"ARTEX_PROXY_AUTH=" + proxyToken,
 				"ARTEX_SCOPE_DOMAINS=" + strings.Join(scopeDomains, ","),
 				"ARTEX_SCOPE_CIDRS=" + strings.Join(scopeCIDRs, ","),
 				fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
@@ -516,9 +537,10 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
 			},
 			"Labels": map[string]string{
-				LabelTask:      taskID,
-				LabelComponent: ComponentProxy,
-				LabelManagedBy: ManagedByRunner,
+				LabelTask:            taskID,
+				LabelComponent:       ComponentProxy,
+				"artex.audit_config": auditConfigID,
+				LabelManagedBy:       ManagedByRunner,
 			},
 			"HostConfig": map[string]any{
 				"ReadonlyRootfs": true,
@@ -535,23 +557,43 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		if err != nil {
 			return nil, err
 		}
+		tc.proxyID = pid
+		discardUnready := func(cause error) (*taskContainers, error) {
+			cleanup, cancel := cleanupContext(ctx)
+			defer cancel()
+			err := b.removeContainer(cleanup, pid)
+			if err == nil {
+				tc.proxyID = ""
+			}
+			return nil, errors.Join(cause, err)
+		}
 		if err := b.connectNetwork(ctx, b.cfg.EgressNet, pid); err != nil {
-			b.removeContainer(ctx, pid)
-			return nil, err
+			return discardUnready(err)
 		}
 		if err := b.startContainer(ctx, pid); err != nil {
-			b.removeContainer(ctx, pid)
-			return nil, err
+			return discardUnready(err)
 		}
-		tc.proxyID = pid
+		if err := b.waitTaskAudit(ctx, taskID, auditConfigID); err != nil {
+			return discardUnready(err)
+		}
 		tc.scopeHash = sh
+		tc.auditConfigID = auditConfigID
 	}
 
+	// Recreate pre-audit workers once to install the read-only task CA mount.
+	if tc.workerID != "" && !tc.workerAudit {
+		if err := b.removeContainer(ctx, tc.workerID); err != nil {
+			return nil, err
+		}
+		tc.workerID = ""
+	}
 	// Create worker container strictly matching CONTRACT.md §4.
 	if tc.workerID == "" {
-		b.removeContainer(ctx, workerName)
-		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
-		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
+		if err := b.removeContainer(ctx, workerName); err != nil {
+			return nil, err
+		}
+		proxyURL := fmt.Sprintf("http://artex:%s@%s:%d", proxyToken, proxyName, DefaultProxyPort)
+		socksURL := fmt.Sprintf("socks5h://artex:%s@%s:%d", proxyToken, proxyName, DefaultSocksPort)
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
@@ -560,6 +602,11 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 			"Env": []string{
 				"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 				"HOME=/home/exec",
+				"SSL_CERT_FILE=" + AuditWorkerCA,
+				"CURL_CA_BUNDLE=" + AuditWorkerCA,
+				"REQUESTS_CA_BUNDLE=" + AuditWorkerCA,
+				"GIT_SSL_CAINFO=" + AuditWorkerCA,
+				"NODE_EXTRA_CA_CERTS=" + AuditWorkerCA,
 				"LANG=C.UTF-8",
 				"TERM=xterm",
 				"HTTP_PROXY=" + proxyURL,
@@ -572,9 +619,10 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"no_proxy=localhost,127.0.0.1",
 			},
 			"Labels": map[string]string{
-				LabelTask:      taskID,
-				LabelComponent: ComponentWorker,
-				LabelManagedBy: ManagedByRunner,
+				LabelTask:            taskID,
+				LabelComponent:       ComponentWorker,
+				"artex.access_audit": "2",
+				LabelManagedBy:       ManagedByRunner,
 			},
 			"HostConfig": map[string]any{
 				"ReadonlyRootfs": true,
@@ -587,7 +635,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 					"/tmp":       "rw,noexec,nosuid,size=512m",
 					"/home/exec": fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
-				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw", filepath.Join(b.hostAuditDir(ctx, taskID), AuditCABundle) + ":" + AuditWorkerCA + ":ro"},
 				"NetworkMode": netName,
 			},
 		}
@@ -595,11 +643,11 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		if err != nil {
 			return nil, err
 		}
+		tc.workerID = wid
 		if err := b.startContainer(ctx, wid); err != nil {
-			b.removeContainer(ctx, wid)
 			return nil, err
 		}
-		tc.workerID = wid
+		tc.workerAudit = true
 	}
 
 	return tc, nil

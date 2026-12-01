@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,7 +41,22 @@ func main() {
 	if err != nil {
 		log.Fatalf("[egress-proxy] invalid scope policy: %v", err)
 	}
+	ca, err := sandbox.OpenTaskAuditCA(filepath.Dir(logPath))
+	if err != nil {
+		log.Fatalf("[egress-proxy] audit CA: %v", err)
+	}
+	spool, err := sandbox.OpenAuditSpool(filepath.Dir(logPath), taskID, os.Getenv("ARTEX_AUDIT_CONFIG_ID"))
+	if err != nil {
+		log.Fatalf("[egress-proxy] audit spool: %v", err)
+	}
+	defer spool.Close()
 	proxy := sandbox.NewEgressProxy(policy)
+	proxy.ProxyToken = strings.TrimSpace(os.Getenv("ARTEX_PROXY_AUTH"))
+	if proxy.ProxyToken == "" {
+		log.Fatal("[egress-proxy] task proxy credentials required")
+	}
+	proxy.CA = ca
+	proxy.Audit = spool.Record
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
