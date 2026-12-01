@@ -155,17 +155,21 @@ func TestHealthSyncEnqueueDoesNotWaitOnSave(t *testing.T) {
 }
 
 func TestHealthSyncDropsStaleWrite(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
+	// Build the syncer without newHealthSync: the production constructor starts
+	// loop, which may take the seeded pending op while the test is calling apply,
+	// making the assertion racy. This test covers superseded/apply only.
 	writes := 0
-	h := newHealthSync(ctx,
-		func(db.LLMHealth) error {
+	h := &healthSync{
+		save: func(db.LLMHealth) error {
 			writes++
 			return nil
 		},
-		func(int64) error { return nil },
-	)
+		clear:   func(int64) error { return nil },
+		pending: map[int64]healthOp{},
+		applied: map[int64]uint64{},
+		wake:    make(chan struct{}, 1),
+		done:    make(chan struct{}),
+	}
 	h.mu.Lock()
 	h.seq = 4
 	h.applied[5] = 2
