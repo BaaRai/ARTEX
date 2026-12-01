@@ -78,6 +78,8 @@ func TestHardeningInterceptRules(t *testing.T) {
 		{"pickle.loads", `{"command":"python3 -c \"import pickle; data = pickle.loads(blob)\""}`, true, "ask"},
 		{"torch.load", `{"command":"python3 -c \"import torch; m = torch.load('model.pt')\""}`, true, "ask"},
 		{"yaml.unsafe_load", `{"command":"python3 -c \"import yaml; yaml.unsafe_load(f)\""}`, true, "ask"},
+		{"joblib.load", `{"command":"python3 -c \"import joblib; joblib.load('model.pkl')\""}`, true, "ask"},
+		{"shelve.open", `{"command":"python3 -c \"import shelve; db = shelve.open('data')\""}`, true, "ask"},
 		{"neg: json.load (safe)", `{"command":"python3 -c \"import json; json.load(open('data.json'))\""}`, false, ""},
 
 		// Bypasses now CLOSED.
