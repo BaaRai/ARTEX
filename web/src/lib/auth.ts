@@ -10,6 +10,16 @@ export interface CurrentUser {
   role: string;
 }
 
+// clearSession ends the session after the API answered 401: it drops the
+// stored token and the route-guard cookie and sends the browser to /login.
+export function clearSession(): void {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem(TOKEN_KEY);
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `${TOKEN_KEY}=; path=/; max-age=0; SameSite=Lax${secure}`;
+  window.location.href = "/login";
+}
+
 export const auth = {
   getToken(): string | null {
     if (typeof window === "undefined") return null;
