@@ -1114,10 +1114,17 @@ const TASK_RULE_KIND_LABEL: Record<AssetInterceptKind, string> = Object.fromEntr
 
 // TaskInterceptRulesCard manages "task-level asset intercept / allow rules" on the task detail overview:
 // list + add + inline edit + delete + enable toggle. Rules apply to this task only and never enter the global table.
+//
+// It also carries the task's target gate (target_gate), because the block rules only reach outbound
+// connections while that gate is on: with it off, CheckTargets returns before any rule is matched, so a
+// task-level deny rule added here would silently never be evaluated.
 function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [rules, setRules] = React.useState<AssetInterceptRule[]>([]);
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState("");
+  // targetGate is undefined until the task row is read, so the switch never shows a guessed state.
+  const [targetGate, setTargetGate] = React.useState<boolean | undefined>(undefined);
+  const [gateBusy, setGateBusy] = React.useState(false);
   const [newAction, setNewAction] = React.useState<"block" | "allow">("block");
   const [newKind, setNewKind] = React.useState<AssetInterceptKind>("fuzzy_domain");
   const [newPattern, setNewPattern] = React.useState("");
@@ -1130,7 +1137,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
 
   const load = React.useCallback(async () => {
     try {
-      setRules(await api.taskInterceptRules(taskId));
+      const [next, task] = await Promise.all([api.taskInterceptRules(taskId), api.task(taskId).catch(() => null)]);
+      setRules(next);
+      if (task) setTargetGate(!!task.target_gate);
     } catch {
       // Ignore transient errors
     }
@@ -1139,6 +1148,21 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   React.useEffect(() => {
     void load();
   }, [load]);
+
+  // toggleTargetGate flips the task's target gate. The API answers the patched task, so the switch shows
+  // the state the backend actually stored rather than the one that was clicked.
+  async function toggleTargetGate(next: boolean) {
+    setGateBusy(true);
+    setErr("");
+    try {
+      const task = await api.setTaskTargetGate(taskId, next);
+      setTargetGate(!!task.target_gate);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setGateBusy(false);
+    }
+  }
 
   async function add() {
     if (!newPattern.trim()) return;
@@ -1225,6 +1249,36 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
+        {/* Target gate: the switch that decides whether the block rules below are matched against outbound
+            network targets at all. It is editable mid-run; the next tool call reads the new value. */}
+        <div className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
+          <Switch
+            id={`task-target-gate-${taskId}`}
+            checked={targetGate === true}
+            disabled={gateBusy || targetGate === undefined}
+            onCheckedChange={(checked) => void toggleTargetGate(checked)}
+          />
+          <label htmlFor={`task-target-gate-${taskId}`} className="cursor-pointer font-medium">
+            {t("Target gate (approve outbound network targets)")}
+          </label>
+          <span
+            className={`text-xs ${
+              targetGate === false && rules.length > 0 ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"
+            }`}
+          >
+            {targetGate === undefined
+              ? t("Reading the gate state…")
+              : targetGate
+                ? t(
+                    "On: a block rule below stops the call, and a target no approval covers waits for your decision before the connection opens.",
+                  )
+                : rules.length > 0
+                  ? t(
+                      "Off: outbound connections are not checked, so the block rules below are NOT evaluated for network targets. Turn the gate on to enforce them.",
+                    )
+                  : t("Off: outbound connections are not checked against these rules.")}
+          </span>
+        </div>
         {/* Add form */}
         <div className="flex flex-wrap items-center gap-2">
           <NativeSelect size="sm" value={newAction} onChange={(e) => setNewAction(e.target.value as "block" | "allow")}>

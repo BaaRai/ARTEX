@@ -1219,6 +1219,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       llm_failover_state: profileIDs.length ? "ready" : "default",
       source_task_ids: sourceTaskIDs,
       company_ids: companyIDs,
+      // Same default the backend applies: on for scoped tasks (linked companies or task-level rules), off otherwise.
+      target_gate:
+        typeof b.target_gate === "boolean"
+          ? b.target_gate
+          : companyIDs.length > 0 || (Array.isArray(b.intercept_rules) && b.intercept_rules.length > 0),
     };
     const numericTaskID = nextMockTaskAssetID++;
     mockTaskAssetIDs.set(id, numericTaskID);
@@ -1372,6 +1377,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const task = mockTasks.find((item) => item.id === seg[1]);
     if (!task) throw new Error("task not found");
     if (typeof b.name === "string") task.name = b.name.trim();
+    if (typeof b.target_gate === "boolean") task.target_gate = b.target_gate;
     if (typeof b.pinned === "boolean") {
       task.pinned = b.pinned;
       task.pinned_at = b.pinned ? (task.pinned_at ?? new Date().toISOString()) : null;
