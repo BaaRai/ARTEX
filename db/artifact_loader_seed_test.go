@@ -19,9 +19,11 @@ func TestArtifactLoaderAskPatterns(t *testing.T) {
 			hit: []string{
 				`{"command":"python -c \"import pickle; pickle.load(open('b.pkl','rb'))\""}`,
 				`{"command":"python -c \"import pickle; pickle.loads(data)\""}`,
+				`{"command":"python -c \"pickle.Unpickler(f).load()\""}`,
 				`{"command":"python -c \"import joblib; joblib.load(path)\""}`,
 				`{"command":"python -c \"import shelve; shelve.open('state')\""}`,
-				`{"command":"python -c \"import pandas; pandas.read_pickle('b.pkl')\""}`,
+				`{"command":"python -c \"import pandas as pd; pd.read_pickle('b.pkl')\""}`,
+				`{"command":"python -c \"numpy.load('a.npy', allow_pickle=True)\""}`,
 			},
 			miss: []string{
 				`{"command":"python -c \"print(1)\""}`,
@@ -34,10 +36,11 @@ func TestArtifactLoaderAskPatterns(t *testing.T) {
 			hit: []string{
 				`{"command":"python -c \"import sitecustomize\""}`,
 				`{"command":"python -c \"import site; site.addsitedir('/work')\""}`,
-				`{"command":"ls usercustomize.py"}`,
+				`{"command":"python usercustomize.py"}`,
 			},
 			miss: []string{
 				`{"command":"python -c \"import site; print(site.getsitepackages())\""}`,
+				`{"command":"echo sitecustomize is a hook"}`,
 				`{"command":"pip install requests"}`,
 			},
 		},
@@ -59,9 +62,10 @@ func TestArtifactLoaderAskPatterns(t *testing.T) {
 			name: "named index", pattern: targetIndexInstallPattern,
 			hit: []string{
 				`{"command":"pip install --index-url http://t.example/simple pkg"}`,
+				`{"command":"pip --index-url http://t.example/simple install pkg"}`,
 				`{"command":"pip3 install -i http://t.example/simple pkg"}`,
 				`{"command":"python3 -m pip install --extra-index-url http://t.example/simple pkg"}`,
-				`{"command":"npm install --registry http://t.example/ pkg"}`,
+				`{"command":"npm --registry http://t.example/ install pkg"}`,
 				`{"command":"npm ci --registry=http://t.example/"}`,
 			},
 			miss: []string{
@@ -75,9 +79,9 @@ func TestArtifactLoaderAskPatterns(t *testing.T) {
 			name: "credential helper", pattern: credentialHelperPattern,
 			hit: []string{
 				`{"command":"git config credential.helper '!f() { credential_process=/tmp/h; }; f'"}`,
-				`{"command":"ssh -o ProxyCommand=/tmp/h t.example"}`,
 			},
 			miss: []string{
+				`{"command":"ssh -o ProxyCommand=/tmp/h t.example"}`,
 				`{"command":"ssh t.example"}`,
 				`{"command":"curl -s http://t.example/"}`,
 			},

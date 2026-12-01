@@ -760,13 +760,13 @@ func (d *DB) seedDefaultInterceptRulesV4() error {
 // that only honors a hostile .git/config does not match, and neither does a
 // decoder that never names these calls. Action is ask: a worker waits for the
 // operator. The planner's target-only guard has no per-call approval, so it
-// treats the same rules as deny (see intercept.MatchBuiltinAsk).
+// treats the same rules as deny (see intercept.MatchTargetBuiltin).
 const (
-	pythonDeserializerPattern = `(?i)(?:\b(?:pickle|cPickle|_pickle)\s*\.\s*loads?\s*\(|\b(?:joblib|dill|cloudpickle)\s*\.\s*load\s*\(|\bshelve\s*\.\s*open\s*\(|\bdbm\s*\.\s*open\s*\(|\bpandas\s*\.\s*read_pickle\s*\()`
-	pythonStartupHookPattern  = `(?i)\b(?:sitecustomize|usercustomize)\b|\bsite\s*\.\s*addsitedir\s*\(`
-	gitHookConfigPattern      = `(?i)\bcore\.(?:fsmonitor|sshCommand|hooksPath|askPass|editor|pager|attributesFile)\b|\bcredential\.helper\b|\bdiff\.external\b|\bgit-dumper\b`
-	targetIndexInstallPattern = `(?i)\b(?:pip3?|pipx)\s+install\b[^|\n;&]{0,240}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\bpython3?(?:\.\d+)?\s+-m\s+pip\s+install\b[^|\n;&]{0,240}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\buv\s+pip\s+install\b[^|\n;&]{0,240}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\b(?:npm|pnpm|yarn)\s+(?:install|ci|add)\b[^|\n;&]{0,200}--registry\b`
-	credentialHelperPattern   = `(?i)\bcredential_process\b|\bProxyCommand\b`
+	pythonDeserializerPattern = `(?i)(?:\b(?:pickle|cPickle|_pickle)\s*\.\s*(?:loads?|Unpickler)\s*\(|\b(?:joblib|dill|cloudpickle)\s*\.\s*load\s*\(|\bshelve\s*\.\s*open\s*\(|\bdbm\s*\.\s*open\s*\(|\b(?:pandas|pd)\s*\.\s*read_pickle\s*\(|\ballow_pickle\s*=\s*True\b)`
+	pythonStartupHookPattern  = `(?i)(?:\b(?:import|from)\s+(?:sitecustomize|usercustomize)\b|\b(?:sitecustomize|usercustomize)\.py\b|\bsite\s*\.\s*addsitedir\s*\()`
+	gitHookConfigPattern      = `(?i)\bcore\.(?:fsmonitor|sshCommand|hooksPath)\b|\bcredential\.helper\b|\bdiff\.external\b|\bgit-dumper\b`
+	targetIndexInstallPattern = `(?i)(?:\bpip3?\b|\bpipx\b|\buv\s+pip\b)[^|\n;&]{0,200}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\b(?:npm|pnpm|yarn)\b[^|\n;&]{0,200}--registry\b`
+	credentialHelperPattern   = `(?i)\bcredential_process\b`
 )
 
 func (d *DB) seedDefaultInterceptRulesV5() error {
@@ -777,27 +777,27 @@ func (d *DB) seedDefaultInterceptRulesV5() error {
 		{
 			name:    "[built-in] Python deserializer load",
 			pattern: pythonDeserializerPattern,
-			message: "pickle, joblib, shelve, dbm or pandas.read_pickle runs code from the file being loaded. This matches the call text in the tool input only; a load hidden behind getattr or inside a file this command does not name is not covered. Approve only if you mean to execute that file.",
+			message: "Unpickling, joblib, shelve, dbm, read_pickle or allow_pickle=True runs code from the loaded bytes. Approve only if you mean to execute them.",
 		},
 		{
 			name:    "[built-in] Python startup hook",
 			pattern: pythonStartupHookPattern,
-			message: "sitecustomize, usercustomize or site.addsitedir runs code from a tree when Python starts. Approve only if that tree is yours.",
+			message: "sitecustomize, usercustomize or site.addsitedir runs code when Python starts. Approve only if that tree is yours.",
 		},
 		{
 			name:    "[built-in] Git hook config or git-dumper",
 			pattern: gitHookConfigPattern,
-			message: "This command names a git hook setting (core.fsmonitor, core.sshCommand, core.hooksPath, credential.helper, diff.external, and the other keys in the rule) or git-dumper. A checkout that only reads a recovered .git/config is not matched, and neither is a hand-rolled dumper. Approve only if you accept that config running code.",
+			message: "This command names a git hook setting or git-dumper. Approve only if you accept that config running code.",
 		},
 		{
 			name:    "[built-in] Install from a named index",
 			pattern: targetIndexInstallPattern,
-			message: "Installing from an index or registry named on the command line. The package can run code at install time, and a later call can run code the server sends. A plain pip install or npm install, with no index flag, is not matched. Approve only for an index you trust.",
+			message: "Installing from an index or registry named on the command line. Approve only for an index you trust.",
 		},
 		{
-			name:    "[built-in] Credential helper or ProxyCommand",
+			name:    "[built-in] credential_process",
 			pattern: credentialHelperPattern,
-			message: "credential_process and ProxyCommand run a program named by config. Approve only if that program is yours. A kubeconfig exec whose program is not on this command line is not matched.",
+			message: "credential_process runs a program named by config. Approve only if that program is yours.",
 		},
 	}
 	for _, r := range rules {

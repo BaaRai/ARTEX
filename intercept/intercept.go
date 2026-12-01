@@ -748,44 +748,19 @@ const builtinRulePrefix = "[built-in]"
 // agent use it (#124, F11). An interceptor without a database and without loaded
 // rules matches nothing. When the rules cannot be loaded it returns a deny.
 func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, bool) {
-	i.mu.RLock()
-	loaded := i.cached != nil
-	i.mu.RUnlock()
-	if !loaded && i.db == nil {
-		return Decision{}, false
-	}
-	if !i.IsToolEnabled(toolName) {
-		return Decision{}, false
-	}
-	rules, err := i.rules()
-	if err != nil {
-		return storeUnreadableDecision(), true
-	}
-	for _, r := range rules {
-		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatches(r, toolName, input) {
-			continue
-		}
-		msg := r.Message
-		if msg == "" {
-			msg = defaultMessage(r.Action, r.Name)
-		}
-		configJSON, _ := json.Marshal(r.InterceptRule)
-		return Decision{
-			RuleName: r.Name, ConfigDigest: digestInput(configJSON),
-			Action:  r.Action,
-			Message: msg,
-			RuleID:  r.ID,
-		}, true
-	}
-	return Decision{}, false
+	return i.matchBuiltin(toolName, input, false)
 }
 
-// MatchBuiltinAsk is Match restricted to the built-in ask rules. The worker
-// guard asks the operator; the planner's target-only guard has no per-call
-// approval, so it denies the same match instead of letting the loader run.
-// User ask rules are not included. When the rules cannot be loaded it returns
-// a deny.
-func (i *Interceptor) MatchBuiltinAsk(toolName string, input []byte) (Decision, bool) {
+// MatchTargetBuiltin is the planner floor, in one pass over the priority-ordered
+// rules: the first matching built-in deny, or a built-in ask rewritten as deny.
+// The worker guard asks the operator itself; this guard cannot, so an ask must
+// not fall through. User rules are not included. When the rules cannot be
+// loaded it returns a deny.
+func (i *Interceptor) MatchTargetBuiltin(toolName string, input []byte) (Decision, bool) {
+	return i.matchBuiltin(toolName, input, true)
+}
+
+func (i *Interceptor) matchBuiltin(toolName string, input []byte, asks bool) (Decision, bool) {
 	i.mu.RLock()
 	loaded := i.cached != nil
 	i.mu.RUnlock()
@@ -800,18 +775,29 @@ func (i *Interceptor) MatchBuiltinAsk(toolName string, input []byte) (Decision, 
 		return storeUnreadableDecision(), true
 	}
 	for _, r := range rules {
-		if r.Action != "ask" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatches(r, toolName, input) {
+		if !strings.HasPrefix(r.Name, builtinRulePrefix) {
+			continue
+		}
+		if r.Action != "deny" && !(asks && r.Action == "ask") {
+			continue
+		}
+		if !ruleMatches(r, toolName, input) {
 			continue
 		}
 		msg := r.Message
 		if msg == "" {
 			msg = defaultMessage(r.Action, r.Name)
 		}
+		action := r.Action
+		if action == "ask" {
+			action = "deny"
+			msg += " The planner does not approve target loaders; run the call from a worker if you want to approve it."
+		}
 		configJSON, _ := json.Marshal(r.InterceptRule)
 		return Decision{
 			RuleName: r.Name, ConfigDigest: digestInput(configJSON),
-			Action:  "deny",
-			Message: msg + " The planner does not approve target loaders; run the call from a worker if you want to approve it.",
+			Action:  action,
+			Message: msg,
 			RuleID:  r.ID,
 		}, true
 	}
