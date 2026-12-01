@@ -831,7 +831,14 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 		return fmt.Errorf("delete task %s: %w", taskID, err)
 	}
 
+	// A successful proc-scan kill leaves the worker running for reuse, so it
+	// must be removed here or it keeps the task network busy.
 	var errs []error
+	if err := b.removeContainer(cctx, tc.workerID); err != nil {
+		errs = append(errs, err)
+	} else {
+		b.clearWorkerID(tc, tc.workerID)
+	}
 	if err := b.removeContainer(cctx, tc.proxyID); err != nil {
 		errs = append(errs, err)
 	} else {
