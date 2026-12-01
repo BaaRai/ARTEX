@@ -116,6 +116,31 @@ func LockDownKeyDir(keyDir string) error {
 	return nil
 }
 
+// LockDownCAKey tightens the MITM CA private key under dataDir to 0600 before the
+// isolation self-test runs. traffic.Open also does this, but it runs only after
+// the self-test, so a key an older version left world-readable (0644) would fail
+// the start on upgrade. A symlink is refused, as for the key directory.
+func LockDownCAKey(dataDir string) error {
+	if strings.TrimSpace(dataDir) == "" {
+		return nil
+	}
+	p := filepath.Join(dataDir, "traffic", "_ca", "mitmproxy-ca.pem")
+	fi, err := os.Lstat(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("stat CA key %s: %w", p, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("CA key %s must not be a symlink", p)
+	}
+	if err := os.Chmod(p, 0o600); err != nil {
+		return fmt.Errorf("chmod 0600 CA key %s: %w", p, err)
+	}
+	return nil
+}
+
 // isolationSpec builds the probe's checks from the server's paths.
 func isolationSpec(p ExecPrivilege, t IsolationTargets) isolationProbeSpec {
 	spec := isolationProbeSpec{UID: p.UID, GID: p.GID, ServerPID: os.Getpid()}
