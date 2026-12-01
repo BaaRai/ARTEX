@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -252,6 +253,10 @@ func TestHelmChartRunnerEnvMatchesBackend(t *testing.T) {
 	if mounts[plain[EnvWorkspaceRoot]] != "tasks" || mounts[plain[EnvAuditRoot]] != "egress-audit" {
 		t.Errorf("runner mounts %v vs roots %s %s", mounts, plain[EnvWorkspaceRoot], plain[EnvAuditRoot])
 	}
+	// Scaling history lives in its own sub path of the data volume.
+	if cfg.StateDir == "" || mounts[cfg.StateDir] != "runner-state" {
+		t.Errorf("state dir %q not mounted from runner-state (mounts %v)", cfg.StateDir, mounts)
+	}
 	if dig(refs["ARTEX_KUBE_NAMESPACE"], "fieldRef", "fieldPath") != "metadata.namespace" {
 		t.Errorf("namespace env = %v", refs["ARTEX_KUBE_NAMESPACE"])
 	}
@@ -274,6 +279,78 @@ func TestHelmChartRunnerEnvMatchesBackend(t *testing.T) {
 		if strings.HasPrefix(k, "ARTEX_KUBE_") {
 			t.Errorf("panel env has %s", k)
 		}
+	}
+}
+
+// The chart's scaling values reach the runner as the env the backend parses, and
+// its defaults are a backend that scales to zero and is capped.
+func TestHelmChartScalingValues(t *testing.T) {
+	runnerCfg := func(t *testing.T, set ...string) (map[string]string, KubeConfig) {
+		t.Helper()
+		objs := renderChart(t, set...)
+		plain, _ := containerEnv(dig(podSpecOf(findObj(objs, "Deployment", "rel-artex-runner")), "containers", 0))
+		for _, k := range []string{"ARTEX_KUBE_IDLE_TIMEOUT", "ARTEX_KUBE_MAX_ACTIVE", "ARTEX_KUBE_QUEUE_TIMEOUT", "ARTEX_KUBE_WORKER_CPU_REQUEST", "ARTEX_KUBE_WORKER_MEMORY_REQUEST"} {
+			t.Setenv(k, "")
+		}
+		for k, v := range plain {
+			t.Setenv(k, v)
+		}
+		cfg, err := KubeConfigFromEnv()
+		if err != nil {
+			t.Fatalf("KubeConfigFromEnv on rendered env (%v): %v", set, err)
+		}
+		// The backend accepts the combination (request against limit included).
+		cfg.APIServer, cfg.Namespace = "http://127.0.0.1:1", "ns"
+		if _, err := NewKubernetesBackend(cfg); err != nil {
+			t.Fatalf("NewKubernetesBackend on rendered env (%v): %v", set, err)
+		}
+		return plain, cfg
+	}
+
+	t.Run("defaults", func(t *testing.T) {
+		plain, cfg := runnerCfg(t)
+		if cfg.IdleTimeout != 15*time.Minute || cfg.MaxActive != 10 || cfg.QueueTimeout != 0 {
+			t.Fatalf("default scaling = idle %s, max %d, queue %s", cfg.IdleTimeout, cfg.MaxActive, cfg.QueueTimeout)
+		}
+		if _, set := plain["ARTEX_KUBE_QUEUE_TIMEOUT"]; set {
+			t.Error("empty queueTimeout rendered: the backend default (pod ready timeout) must apply")
+		}
+		if cfg.WorkerCPURequest != "100m" || cfg.WorkerMemoryRequest != "128Mi" {
+			t.Fatalf("default worker requests = %s %s", cfg.WorkerCPURequest, cfg.WorkerMemoryRequest)
+		}
+	})
+	t.Run("overrides", func(t *testing.T) {
+		_, cfg := runnerCfg(t, "sandbox.scaling.idleTimeout=45s", "sandbox.scaling.maxActive=1", "sandbox.scaling.queueTimeout=30s",
+			"sandbox.worker.cpuRequest=500m", "sandbox.worker.memoryRequest=1Gi")
+		if cfg.IdleTimeout != 45*time.Second || cfg.MaxActive != 1 || cfg.QueueTimeout != 30*time.Second || cfg.WorkerCPURequest != "500m" || cfg.WorkerMemoryRequest != "1Gi" {
+			t.Fatalf("cfg = %+v", cfg)
+		}
+	})
+	// --set turns bare numbers into integers; they must still render as strings.
+	t.Run("disabled and numeric", func(t *testing.T) {
+		plain, cfg := runnerCfg(t, "sandbox.scaling.idleTimeout=0", "sandbox.scaling.maxActive=0", "sandbox.worker.cpuRequest=1")
+		if cfg.IdleTimeout != 0 || cfg.MaxActive != 0 || cfg.WorkerCPURequest != "1" {
+			t.Fatalf("cfg = %+v", cfg)
+		}
+		if plain["ARTEX_KUBE_IDLE_TIMEOUT"] != "0" || plain["ARTEX_KUBE_MAX_ACTIVE"] != "0" {
+			t.Fatalf("env = %q %q", plain["ARTEX_KUBE_IDLE_TIMEOUT"], plain["ARTEX_KUBE_MAX_ACTIVE"])
+		}
+	})
+	// "helm upgrade --reuse-values" from a release that predates these values
+	// renders without them: the template must fall back to the same defaults.
+	t.Run("values missing as after reuse-values", func(t *testing.T) {
+		_, cfg := runnerCfg(t, "sandbox.scaling=null", "sandbox.worker.cpuRequest=null", "sandbox.worker.memoryRequest=null")
+		if cfg.IdleTimeout != 15*time.Minute || cfg.MaxActive != 10 || cfg.QueueTimeout != 0 || cfg.WorkerCPURequest != "100m" || cfg.WorkerMemoryRequest != "128Mi" {
+			t.Fatalf("cfg = %+v", cfg)
+		}
+	})
+	// No HPA and a single runner: the scaling state lives in that one process.
+	objs := renderChart(t)
+	if n := len(objsOfKind(objs, "HorizontalPodAutoscaler")); n != 0 {
+		t.Errorf("chart renders %d HorizontalPodAutoscaler(s)", n)
+	}
+	if got := dig(findObj(objs, "Deployment", "rel-artex-runner"), "spec", "replicas"); got != 1 && got != 1.0 {
+		t.Errorf("runner replicas = %v", got)
 	}
 }
 
@@ -549,6 +626,17 @@ func TestHelmChartSchemaRejectsUnsafeValues(t *testing.T) {
 		"sandbox.proxyDeniedCIDRs={fc00::/7}",
 		"images.pullPolicy=Sometimes",
 		"postgres.enabled=false",
+		"sandbox.scaling.idleTimeout=5",
+		"sandbox.scaling.idleTimeout=soon",
+		"sandbox.scaling.idleTimeout=-15m",
+		"sandbox.scaling.maxActive=-1",
+		"sandbox.scaling.maxActive=1.5",
+		"sandbox.scaling.queueTimeout=0s",
+		"sandbox.scaling.queueTimeout=never",
+		"sandbox.scaling.minReplicas=1",
+		"sandbox.worker.cpuRequest=lots",
+		"sandbox.worker.cpuRequest=0",
+		"sandbox.worker.memoryRequest=1GB",
 	} {
 		out, err := exec.Command(helm, "template", "rel", chartDir, "--set", set).CombinedOutput()
 		if err == nil {

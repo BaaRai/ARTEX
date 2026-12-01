@@ -42,6 +42,13 @@ type fakeKubeAPI struct {
 	execFn func(pod string, argv []string) (stdout, stderr string, exit int)
 	// failPing makes pod list return 403.
 	failPing atomic.Bool
+	// hook, when set, sees every non-exec request before it is served (without
+	// the store lock held, so it may block) and fails it with the returned HTTP
+	// status when that is not zero.
+	hook atomic.Pointer[func(method, kind, name string) int]
+	// podTerminate, when set, makes a pod DELETE behave like a real kubelet:
+	// the pod gets a deletionTimestamp and is only removed after this long.
+	podTerminate atomic.Int64
 }
 
 func newFakeKubeAPI(t *testing.T) (*fakeKubeAPI, *httptest.Server) {
@@ -78,6 +85,12 @@ func (f *fakeKubeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	if sub == "exec" {
 		f.serveExec(w, r, name)
 		return
+	}
+	if h := f.hook.Load(); h != nil {
+		if code := (*h)(r.Method, kind, name); code != 0 {
+			http.Error(w, `{"reason":"Injected"}`, code)
+			return
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -137,8 +150,25 @@ func (f *fakeKubeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		f.ops = append(f.ops, "update "+kind+"/"+name)
 		writeJSON(w, o)
 	case r.Method == http.MethodDelete:
-		if _, ok := store[name]; !ok {
+		o, ok := store[name]
+		if !ok {
 			http.Error(w, `{"reason":"NotFound"}`, http.StatusNotFound)
+			return
+		}
+		if d := time.Duration(f.podTerminate.Load()); kind == "pods" && d > 0 {
+			meta := o["metadata"].(map[string]any)
+			if _, terminating := meta["deletionTimestamp"]; !terminating {
+				meta["deletionTimestamp"] = time.Now().UTC().Format(time.RFC3339)
+				time.AfterFunc(d, func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					if f.objs["pods"][name] != nil && f.objs["pods"][name]["metadata"].(map[string]any)["deletionTimestamp"] != nil {
+						delete(f.objs["pods"], name)
+					}
+				})
+				f.ops = append(f.ops, "delete "+kind+"/"+name)
+			}
+			writeJSON(w, map[string]any{"status": "Success"})
 			return
 		}
 		delete(store, name)
@@ -163,6 +193,11 @@ func (f *fakeKubeAPI) finalize(kind, name string, o map[string]any) {
 			}}}
 		case "pending":
 			o["status"] = map[string]any{"phase": "Pending"}
+		case "unschedulable":
+			o["status"] = map[string]any{"phase": "Pending", "conditions": []any{map[string]any{
+				"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+				"message": "0/2 nodes are available: 1 Insufficient cpu.",
+			}}}
 		default:
 			o["status"] = map[string]any{"phase": "Running", "containerStatuses": []any{map[string]any{"ready": true, "state": map[string]any{}}}}
 		}
@@ -289,12 +324,18 @@ func (f *fakeKubeAPI) lastExec() []string {
 
 func newTestKubeBackend(t *testing.T, f *fakeKubeAPI, srv *httptest.Server) *KubernetesBackend {
 	t.Helper()
+	return newTestKubeBackendCfg(t, f, srv, nil)
+}
+
+// newTestKubeBackendCfg lets a test adjust the config before the backend is built.
+func newTestKubeBackendCfg(t *testing.T, f *fakeKubeAPI, srv *httptest.Server, mod func(*KubeConfig)) *KubernetesBackend {
+	t.Helper()
 	dir := t.TempDir()
 	tok := filepath.Join(dir, "token")
 	if err := os.WriteFile(tok, []byte(f.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	b, err := NewKubernetesBackend(KubeConfig{
+	cfg := KubeConfig{
 		APIServer:       srv.URL,
 		TokenPath:       tok,
 		Namespace:       f.ns,
@@ -304,7 +345,11 @@ func newTestKubeBackend(t *testing.T, f *fakeKubeAPI, srv *httptest.Server) *Kub
 		WorkspaceRoot:   filepath.Join(dir, "tasks"),
 		AuditRoot:       filepath.Join(dir, "audit"),
 		PodReadyTimeout: 3 * time.Second,
-	})
+	}
+	if mod != nil {
+		mod(&cfg)
+	}
+	b, err := NewKubernetesBackend(cfg)
 	if err != nil {
 		t.Fatalf("NewKubernetesBackend: %v", err)
 	}
@@ -356,11 +401,12 @@ func TestKubeConfigFromEnv(t *testing.T) {
 	t.Setenv("ARTEX_KUBE_POD_READY_TIMEOUT", "45s")
 	t.Setenv("ARTEX_KUBE_IMAGE_PULL_POLICY", "Never")
 	t.Setenv("ARTEX_KUBE_RUNTIME_CLASS", "gvisor")
+	t.Setenv("ARTEX_KUBE_STATE_DIR", " /var/lib/artex-runner ")
 	cfg, err := KubeConfigFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DataClaim != "data" || cfg.Namespace != "ns1" || cfg.ImagePullPolicy != "Never" || cfg.RuntimeClassName != "gvisor" {
+	if cfg.DataClaim != "data" || cfg.Namespace != "ns1" || cfg.ImagePullPolicy != "Never" || cfg.RuntimeClassName != "gvisor" || cfg.StateDir != "/var/lib/artex-runner" {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 	if cfg.DNSPodLabels["tier"] != "dns" || cfg.DNSPodLabels["k8s-app"] != "kube-dns" {
@@ -820,6 +866,102 @@ func TestKubePodReadyTimeout(t *testing.T) {
 	f.podMode["artex-p-"+kubeTaskHash("t1")] = "pending"
 	if _, err := b.Exec(context.Background(), "t1", execReq("true")); err == nil || !strings.Contains(err.Error(), "not ready") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A task pod that no node has room for (an autoscaler scale-up still under way)
+// is a capacity condition: the exec fails with ErrCapacity, which the runner
+// answers with 429 and the panel does not treat as the runner being down.
+func TestKubePodUnschedulableAtTimeoutIsCapacity(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	b.cfg.PodReadyTimeout = 700 * time.Millisecond
+	f.podMode["artex-w-"+kubeTaskHash("t1")] = "unschedulable"
+	_, err := b.Exec(context.Background(), "t1", execReq("true"))
+	if !errors.Is(err, ErrCapacity) || IsUnavailable(err) || !strings.Contains(err.Error(), "Insufficient cpu") ||
+		!strings.Contains(err.Error(), "sandbox.podReadyTimeout") {
+		t.Fatalf("err = %v", err)
+	}
+
+	rs, _ := NewRunnerServer("tok", "v", b)
+	hs := httptest.NewServer(rs.Handler())
+	defer hs.Close()
+	_, err = NewClient(hs.URL, "tok").Exec(context.Background(), "t1", execReq("true"))
+	if !errors.Is(err, ErrCapacity) || IsUnavailable(err) {
+		t.Fatalf("client err = %v (want ErrCapacity, not unavailable)", err)
+	}
+
+	// Scheduled but slow (pending without the Unschedulable condition) stays a
+	// plain timeout.
+	f.podMode["artex-w-"+kubeTaskHash("t2")] = "pending"
+	if _, err := b.Exec(context.Background(), "t2", execReq("true")); err == nil || errors.Is(err, ErrCapacity) || !strings.Contains(err.Error(), "not ready") {
+		t.Fatalf("pending err = %v", err)
+	}
+}
+
+// After a start timed out on pods that are still Pending (waiting for a node),
+// the next exec keeps those pods and waits for them instead of deleting and
+// recreating them, which would restart the wait for the autoscaler's node.
+func TestKubeRetryKeepsPendingPods(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	b.cfg.PodReadyTimeout = 500 * time.Millisecond
+	h := kubeTaskHash("t1")
+	f.podMode["artex-w-"+h] = "unschedulable"
+	f.podMode["artex-p-"+h] = "unschedulable"
+	if _, err := b.Exec(context.Background(), "t1", execReq("true")); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("first exec: %v", err)
+	}
+	wUID := f.obj("pods", "artex-w-"+h)
+
+	// Still pending: the retry waits on the same pods and creates nothing.
+	mark := len(f.opsSnapshot())
+	if _, err := b.Exec(context.Background(), "t1", execReq("true")); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("retry while pending: %v", err)
+	}
+	for _, op := range f.opsSnapshot()[mark:] {
+		if strings.Contains(op, "pods/") {
+			t.Fatalf("retry replaced a pending pod: %s", op)
+		}
+	}
+
+	// The node arrived: the pods run, and the next exec uses them.
+	f.setPodPhase("artex-w-"+h, "Running", true)
+	f.setPodPhase("artex-p-"+h, "Running", true)
+	mark = len(f.opsSnapshot())
+	if _, err := b.Exec(context.Background(), "t1", execReq("true")); err != nil {
+		t.Fatalf("exec after the node arrived: %v", err)
+	}
+	for _, op := range f.opsSnapshot()[mark:] {
+		if strings.Contains(op, "pods/") {
+			t.Fatalf("exec replaced a pod that became ready: %s", op)
+		}
+	}
+	if f.obj("pods", "artex-w-"+h) == nil || wUID == nil {
+		t.Fatal("worker pod gone")
+	}
+
+	// A pending proxy with another scope, or a pending pod that cannot start, is
+	// replaced as before.
+	f.podMode["artex-w-"+kubeTaskHash("t2")] = "pull-error"
+	if _, err := b.Exec(context.Background(), "t2", execReq("true")); err == nil {
+		t.Fatal("pull error not reported")
+	}
+	mark = len(f.opsSnapshot())
+	_, _ = b.Exec(context.Background(), "t2", execReq("true"))
+	if ops := strings.Join(f.opsSnapshot()[mark:], " "); !strings.Contains(ops, "delete pods/artex-w-"+kubeTaskHash("t2")) {
+		t.Fatalf("pod with an image pull error was not replaced: %s", ops)
+	}
+	f.podMode["artex-p-"+kubeTaskHash("t3")] = "unschedulable"
+	f.podMode["artex-w-"+kubeTaskHash("t3")] = "unschedulable"
+	_, _ = b.Exec(context.Background(), "t3", execReq("true"))
+	mark = len(f.opsSnapshot())
+	req := execReq("true")
+	req.ScopeDomains = []string{"example.com"}
+	_, _ = b.Exec(context.Background(), "t3", req)
+	ops := strings.Join(f.opsSnapshot()[mark:], " ")
+	if !strings.Contains(ops, "delete pods/artex-p-"+kubeTaskHash("t3")) || strings.Contains(ops, "delete pods/artex-w-"+kubeTaskHash("t3")) {
+		t.Fatalf("scope change: want the pending proxy replaced and the pending worker kept: %s", ops)
 	}
 }
 

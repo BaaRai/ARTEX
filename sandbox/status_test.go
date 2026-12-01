@@ -146,6 +146,10 @@ func TestRunnerTasksShapeAndClient(t *testing.T) {
 	want := sb.res
 	want.Supported = true
 	want.Tasks[0].ScopeCIDRs = []string{}
+	// The runner classifies a task the backend left without a health: the proxy
+	// is not ready, so the task is degraded.
+	want.Tasks[0].Health = HealthDegraded
+	want.Summary = TaskSummary{Total: 1, Expected: 1, Degraded: 1}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("client Tasks\n got %+v\nwant %+v", got, want)
 	}

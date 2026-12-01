@@ -20,6 +20,9 @@ spec:
         app.kubernetes.io/component: panel
       annotations:
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.panel.podAnnotations }}
+        {{- include "artex.podAnnotations" . | nindent 8 }}
+        {{- end }}
     spec:
       {{- include "artex.pullSecrets" . | nindent 6 }}
       # The panel never talks to the Kubernetes API: the runner does.

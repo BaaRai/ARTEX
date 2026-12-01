@@ -57,7 +57,9 @@ set_args=(--set images.pullPolicy=Never
 	--set images.artex.repository=artex --set images.artex.tag=local
 	--set images.runner.repository=artex-runner --set images.runner.tag=local
 	--set images.worker.repository=artex-worker --set images.worker.tag=local
-	--set images.egressProxy.repository=artex-egress-proxy --set images.egressProxy.tag=local)
+	--set images.egressProxy.repository=artex-egress-proxy --set images.egressProxy.tag=local
+	# Short enough for the scaling subtests of TestKubeSandboxE2E to run.
+	--set "sandbox.scaling.idleTimeout=${E2E_IDLE_TIMEOUT:-30s}" --set "sandbox.scaling.maxActive=${E2E_MAX_ACTIVE:-2}")
 if [ "${RUNNER_ONLY:-0}" = "1" ]; then
 	# No panel: the keys volume never binds (WaitForFirstConsumer), so wait on the
 	# workloads instead of helm --wait.

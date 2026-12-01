@@ -35,6 +35,22 @@
         "mode": { "enum": ["required", "off"] },
         "runtimeClassName": { "type": "string" },
         "podReadyTimeout": { "type": "string", "pattern": "^[0-9]+(ms|s|m|h)$" },
+        "worker": {
+          "type": "object",
+          "properties": {
+            "cpuRequest": { "type": ["string", "integer", "number"], "pattern": "^[0-9]+(\\.[0-9]+)?(m|k|M|G|T|Ki|Mi|Gi|Ti)?$", "exclusiveMinimum": 0 },
+            "memoryRequest": { "type": ["string", "integer", "number"], "pattern": "^[0-9]+(\\.[0-9]+)?(m|k|M|G|T|Ki|Mi|Gi|Ti)?$", "exclusiveMinimum": 0 }
+          }
+        },
+        "scaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "idleTimeout": { "type": ["string", "integer"], "pattern": "^(0|[0-9]+(ms|s|m|h))$", "minimum": 0, "maximum": 0 },
+            "maxActive": { "type": "integer", "minimum": 0 },
+            "queueTimeout": { "type": "string", "pattern": "^([1-9][0-9]*(ms|s|m|h))?$" }
+          }
+        },
         "proxyDeniedCIDRs": {
           "type": "array",
           "items": { "type": "string", "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$" }

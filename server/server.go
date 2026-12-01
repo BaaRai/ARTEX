@@ -61,7 +61,8 @@ type Server struct {
 	sandboxMode   string
 	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
 	// auditRoot is the egress audit directory the per-task proxies write to
-	// (<data>/egress-audit); read-only for the panel (sandbox_overview.go).
+	// (ARTEX_AUDIT_ROOT, else <data>/egress-audit); read-only for the panel
+	// (sandbox_overview.go).
 	auditRoot string
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
@@ -226,7 +227,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
-	s.auditRoot = filepath.Join(dataDir, sandboxAuditDirName)
+	s.auditRoot = sandboxAuditRoot(dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:   s.sandboxMode,

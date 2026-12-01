@@ -62,6 +62,10 @@ var (
 	ErrBadRequest        = errors.New("sandbox runner invalid request")
 	ErrNotFound          = errors.New("sandbox task not found")
 	ErrDockerUnavailable = errors.New("sandbox runner cannot reach docker")
+	// ErrCapacity: every sandbox slot stayed busy for the whole queue timeout, or
+	// (Kubernetes) no node had room for a task pod within the pod ready timeout. The
+	// runner is healthy, so IsUnavailable is false and the command may be retried.
+	ErrCapacity = errors.New("sandbox at capacity")
 )
 
 // ExecRequest is the request body for POST /v1/tasks/{id}/exec.

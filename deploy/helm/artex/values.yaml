@@ -59,6 +59,10 @@ panel:
   # Ignored when the data volume is ReadWriteOnce and the sandbox is on: the panel
   # must then share the runner's node.
   affinity: {}
+  # Extra pod annotations. On an autoscaled cluster,
+  # cluster-autoscaler.kubernetes.io/safe-to-evict: "false" keeps the cluster
+  # autoscaler from moving the panel (and its running agents) to drain a node.
+  podAnnotations: {}
 
 runner:
   replicas: 1 # Task state is kept per runner; keep 1.
@@ -71,6 +75,9 @@ runner:
       memory: 256Mi
   nodeSelector: {}
   tolerations: []
+  # Extra pod annotations (see panel.podAnnotations). Moving the runner cuts the
+  # exec streams of running commands; it re-adopts the task pods on restart.
+  podAnnotations: {}
 
 sandbox:
   # "required": every agent command runs in a per-task pod (recommended).
@@ -78,10 +85,37 @@ sandbox:
   mode: required
   # Optional RuntimeClass for task pods (gvisor, kata, ...) for kernel isolation.
   runtimeClassName: ""
+  # How long a task's first command waits for its pods: scheduling, image pull
+  # and network readiness. With a cluster autoscaler it must also cover adding a
+  # node (see README "Cluster autoscaler"; 5m-10m is typical). A pod still
+  # unschedulable at the timeout fails the command as "sandbox at capacity".
   podReadyTimeout: 2m
+  # Placement of task pods (worker and proxy), for example on a dedicated,
+  # tainted node pool that a cluster autoscaler scales. Ignored for scheduling
+  # purposes with a ReadWriteOnce data volume, which pins task pods to the
+  # runner's node.
+  nodeSelector: {}
+  tolerations: []
+  priorityClassName: ""
   worker:
     cpuLimit: "2"
     memoryLimit: 2Gi
+    # What the scheduler (and a cluster autoscaler) reserves per worker pod. Must
+    # not exceed the limits.
+    cpuRequest: 100m
+    memoryRequest: 128Mi
+  # Per-task pods are scaled by the runner, not by an HPA.
+  scaling:
+    # A task with no command for this long is scaled to zero: its worker and proxy
+    # pods are deleted, its Service, NetworkPolicies and workspace are kept, and the
+    # next command starts the pods again. "0" never scales down.
+    idleTimeout: 15m
+    # Tasks that may have pods at the same time. At the cap a task that needs pods
+    # takes the place of the least recently used idle task, or waits when every
+    # task is running a command. 0 = no cap.
+    maxActive: 10
+    # How long a command waits for a free slot before it fails. Empty = podReadyTimeout.
+    queueTimeout: ""
   # IPv4 ranges the egress proxy pods may never reach (NetworkPolicy, in addition to
   # the proxy's own allowlist). Task scope CIDRs are allowed back explicitly.
   # Empty = built-in default (RFC1918, CGNAT, loopback, link-local, metadata, multicast).
@@ -126,6 +160,11 @@ postgres:
       memory: 256Mi
     limits:
       memory: 1Gi
+  nodeSelector: {}
+  tolerations: []
+  # Extra pod annotations (see panel.podAnnotations). Its emptyDir volumes
+  # already keep the cluster autoscaler from draining its node by default.
+  podAnnotations: {}
   # Used when enabled=false.
   external:
     host: ""

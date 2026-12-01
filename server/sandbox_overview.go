@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -26,6 +28,10 @@ const (
 	sandboxEgressMaxField     = 255
 	sandboxEgressFile         = "egress.jsonl"
 	sandboxAuditDirName       = "egress-audit"
+	// The runner already bounds its scale history; the panel bounds it again
+	// rather than relay whatever a newer or misbehaving runner sends.
+	sandboxScaleMaxEvents  = 100
+	sandboxScaleMaxSamples = 100
 )
 
 // sandboxTasksLister is the optional runner-client capability behind the
@@ -80,7 +86,47 @@ type sandboxOverviewDTO struct {
 	StatusError     string           `json:"status_error,omitempty"`
 	Tasks           []sandboxTaskDTO `json:"tasks"`
 	TasksTruncated  bool             `json:"tasks_truncated"`
-	GeneratedAt     string           `json:"generated_at"`
+	// Summary counts the listed tasks by health (sandbox.TaskSummary): use
+	// summary.healthy of summary.expected for "N of M healthy", so tasks scaled
+	// to zero or queued count neither as healthy nor as failing.
+	Summary sandbox.TaskSummary `json:"summary"`
+	// Scaling is absent when the runner predates scaling; its Supported is false
+	// on a backend without it (Docker).
+	Scaling     *sandbox.ScalingStatus `json:"scaling,omitempty"`
+	GeneratedAt string                 `json:"generated_at"`
+}
+
+// boundScaling copies the runner's scaling status with its lists capped (the
+// newest entries win), never nil, and without events whose task id or kind the
+// panel would not accept.
+func boundScaling(in *sandbox.ScalingStatus) *sandbox.ScalingStatus {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	out.Events = []sandbox.ScaleEvent{}
+	for _, e := range in.Events {
+		switch e.Kind {
+		case sandbox.ScaleKindUp, sandbox.ScaleKindDown, sandbox.ScaleKindUpFailed:
+		default:
+			continue
+		}
+		if !validAuditTaskID(e.TaskID) {
+			continue
+		}
+		e.Time, e.Reason, e.Error = clipField(e.Time), clipField(e.Reason), clipField(e.Error)
+		out.Events = append(out.Events, e)
+	}
+	if n := len(out.Events); n > sandboxScaleMaxEvents {
+		out.Events = out.Events[n-sandboxScaleMaxEvents:]
+	}
+	samples := in.ColdStart.SamplesMS
+	if n := len(samples); n > sandboxScaleMaxSamples {
+		samples = samples[n-sandboxScaleMaxSamples:]
+	}
+	out.ColdStart.SamplesMS = append([]int64{}, samples...)
+	out.Totals.Since = clipField(out.Totals.Since)
+	return &out
 }
 
 // sandboxErrorCode maps a runner client error to a stable code. The raw error
@@ -152,6 +198,7 @@ func (s *Server) sandboxOverview(w http.ResponseWriter, r *http.Request) {
 	out.Backend = res.Backend
 	out.Namespace = res.Namespace
 	out.StatusSupported = res.Supported
+	out.Scaling = boundScaling(res.Scaling)
 	if !res.Supported {
 		out.StatusError = "unsupported"
 	}
@@ -176,6 +223,9 @@ func (s *Server) sandboxOverview(w http.ResponseWriter, r *http.Request) {
 		if ts.ScopeCIDRs == nil {
 			ts.ScopeCIDRs = []string{}
 		}
+		if ts.Health == "" {
+			ts.Health = sandbox.TaskHealth(ts) // runner predates health
+		}
 		dto := sandboxTaskDTO{TaskStatus: ts, Egress: readEgressTail(root, ts.TaskID)}
 		if n, ok := names[ts.TaskID]; ok {
 			dto.TaskName = n.name
@@ -183,6 +233,11 @@ func (s *Server) sandboxOverview(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Tasks = append(out.Tasks, dto)
 	}
+	listed := make([]sandbox.TaskStatus, len(out.Tasks))
+	for i := range out.Tasks {
+		listed[i] = out.Tasks[i].TaskStatus
+	}
+	out.Summary = sandbox.SummarizeTasks(listed)
 	writeJSON(w, 200, out)
 }
 
@@ -190,6 +245,16 @@ func (s *Server) sandboxOverview(w http.ResponseWriter, r *http.Request) {
 // the audit root: exactly the ids the runner accepts.
 func validAuditTaskID(id string) bool {
 	return sandbox.ValidateTaskID(id) == nil
+}
+
+// sandboxAuditRoot is the egress audit directory the panel reads: the runner's
+// ARTEX_AUDIT_ROOT when it is set for the panel too (a deployment that moves the
+// audit logs off <data>/egress-audit), else <data>/egress-audit.
+func sandboxAuditRoot(dataDir string) string {
+	if v := strings.TrimSpace(os.Getenv(sandbox.EnvAuditRoot)); v != "" {
+		return filepath.Clean(v)
+	}
+	return filepath.Join(dataDir, sandboxAuditDirName)
 }
 
 type sandboxTaskName struct{ name, status string }

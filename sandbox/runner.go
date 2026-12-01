@@ -150,6 +150,8 @@ func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
 		writeRunnerErr(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrDockerUnavailable):
 		writeRunnerErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrCapacity):
+		writeRunnerErr(w, http.StatusTooManyRequests, err.Error())
 	default:
 		log.Printf("[runner] backend error: %v", err)
 		writeRunnerErr(w, http.StatusInternalServerError, fmt.Sprintf("runner error: %v", err))

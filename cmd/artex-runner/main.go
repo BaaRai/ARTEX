@@ -60,7 +60,7 @@ func buildBackend() (sandbox.Backend, error) {
 		if err != nil {
 			return nil, err
 		}
-		log.Printf("[runner] backend=kubernetes namespace=%s claim=%s", b.Namespace(), cfg.DataClaim)
+		log.Printf("[runner] backend=kubernetes namespace=%s claim=%s idle_timeout=%s max_active=%d state_dir=%q", b.Namespace(), cfg.DataClaim, cfg.IdleTimeout, cfg.MaxActive, cfg.StateDir)
 		return b, nil
 	default:
 		return nil, fmt.Errorf("invalid %s=%q (want %q or %q)", sandbox.EnvRunnerBackend, kind, sandbox.BackendDocker, sandbox.BackendKubernetes)
@@ -87,6 +87,11 @@ func main() {
 		log.Printf("[runner] recovered %d managed task container(s) by label", n)
 	}
 
+	// Backends that scale idle tasks to zero run their reaper for the process lifetime.
+	if sc, ok := backend.(interface{ RunScaler(context.Context) }); ok {
+		go sc.RunScaler(ctx)
+	}
+
 	rs, err := sandbox.NewRunnerServer(token, version, backend)
 	if err != nil {
 		log.Fatalf("[runner] init failed: %v", err)
@@ -108,4 +113,10 @@ func main() {
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(sctx)
+	// Backends that keep scaling history write it out before exiting.
+	if fs, ok := backend.(interface{ FlushState() error }); ok {
+		if err := fs.FlushState(); err != nil {
+			log.Printf("[runner] save scaling state: %v", err)
+		}
+	}
 }

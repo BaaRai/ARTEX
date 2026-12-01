@@ -295,6 +295,28 @@ func TestSandboxOverviewMissingAuditRoot(t *testing.T) {
 	}
 }
 
+// TestSandboxAuditRootHonoursEnv: the panel reads the egress logs where
+// ARTEX_AUDIT_ROOT says, like the runner, and <data>/egress-audit without it.
+func TestSandboxAuditRootHonoursEnv(t *testing.T) {
+	data := t.TempDir()
+	t.Setenv(sandbox.EnvAuditRoot, "")
+	if got := sandboxAuditRoot(data); got != filepath.Join(data, "egress-audit") {
+		t.Fatalf("default audit root = %q", got)
+	}
+	custom := filepath.Join(t.TempDir(), "audit")
+	t.Setenv(sandbox.EnvAuditRoot, " "+custom+"/ ")
+	if got := sandboxAuditRoot(data); got != custom {
+		t.Fatalf("audit root with %s = %q", sandbox.EnvAuditRoot, got)
+	}
+	// End to end through the handler: logs under the custom root are read.
+	writeAudit(t, custom, "7", egressLine("custom.test", "allow", 1))
+	s := &Server{sandboxMode: sandbox.ModeRequired, sandboxClient: healthyClient(sandbox.TaskStatus{TaskID: "7"}), auditRoot: sandboxAuditRoot(data)}
+	out, _ := getOverview(t, s)
+	if len(out.Tasks) != 1 || !out.Tasks[0].Egress.Available || out.Tasks[0].Egress.Allow != 1 {
+		t.Fatalf("custom audit root not read: %+v", out.Tasks)
+	}
+}
+
 func TestSandboxOverviewHostileTaskIDs(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, "egress-audit")
@@ -611,4 +633,101 @@ func (overviewBackend) Kill(context.Context, string) error   { return nil }
 func (overviewBackend) Delete(context.Context, string) error { return nil }
 func (overviewBackend) Status(context.Context) (sandbox.TasksResponse, error) {
 	return sandbox.TasksResponse{Backend: "fake", Tasks: []sandbox.TaskStatus{{TaskID: "55", Worker: sandbox.ComponentStatus{Name: "w55", State: "Running", Ready: true}}}}, nil
+}
+
+func TestSandboxOverviewScaling(t *testing.T) {
+	// A runner without scaling: the key is absent, not null.
+	client := healthyClient(sandbox.TaskStatus{TaskID: "1"})
+	s := &Server{sandboxMode: sandbox.ModeRequired, sandboxClient: client}
+	out, raw := getOverview(t, s)
+	if out.Scaling != nil || strings.Contains(raw, `"scaling"`) {
+		t.Fatalf("scaling without runner support: %s", raw)
+	}
+
+	// Docker: present and unsupported.
+	client.tasks.Scaling = &sandbox.ScalingStatus{}
+	out, raw = getOverview(t, s)
+	if out.Scaling == nil || out.Scaling.Supported || !strings.Contains(raw, `"events":[]`) || !strings.Contains(string(raw), `"samples_ms":[]`) {
+		t.Fatalf("unsupported scaling = %s", raw)
+	}
+
+	client.tasks.Tasks = []sandbox.TaskStatus{
+		{TaskID: "1", ScalingState: sandbox.ScaleStateActive, InFlight: 2, LastActivity: "2026-12-01T10:00:00Z"},
+		{TaskID: "2", ScalingState: sandbox.ScaleStateActive, LastActivity: "2026-12-01T09:50:00Z", IdleExpiresAt: "2026-12-01T10:05:00Z"},
+		{TaskID: "3", ScalingState: sandbox.ScaleStateZero},
+	}
+	client.tasks.Scaling = &sandbox.ScalingStatus{
+		Supported: true, IdleTimeoutSeconds: 900, MaxActive: 10, QueueTimeoutSeconds: 120,
+		Active: 2, Starting: 1, Queued: 3, ScaledToZero: 1,
+		ColdStart: sandbox.ColdStartStats{Count: 2, LastMS: 9000, P50MS: 4000, P95MS: 9000, SamplesMS: []int64{4000, 9000}},
+		Events: []sandbox.ScaleEvent{
+			{Time: "2026-12-01T09:00:00Z", TaskID: "3", Kind: sandbox.ScaleKindUp, Reason: sandbox.ScaleReasonFirstExec, DurationMS: 4000},
+			{Time: "2026-12-01T09:30:00Z", TaskID: "3", Kind: sandbox.ScaleKindDown, Reason: sandbox.ScaleReasonIdle},
+			{Time: "2026-12-01T09:31:00Z", TaskID: "../etc", Kind: sandbox.ScaleKindDown, Reason: sandbox.ScaleReasonIdle},
+			{Time: "2026-12-01T09:32:00Z", TaskID: "3", Kind: "explode", Reason: "x"},
+			{Time: "2026-12-01T09:33:00Z", TaskID: "2", Kind: sandbox.ScaleKindUp, Reason: strings.Repeat("r", 1000), DurationMS: 9000, QueueMS: 1500},
+			{Time: "2026-12-01T09:34:00Z", TaskID: " 3", Kind: sandbox.ScaleKindDown, Reason: sandbox.ScaleReasonIdle},
+			{Time: "2026-12-01T09:35:00Z", TaskID: "4", Kind: sandbox.ScaleKindUpFailed, Reason: sandbox.ScaleReasonFirstExec, DurationMS: 700, Error: strings.Repeat("e", 1000)},
+		},
+		Totals:    sandbox.ScaleTotals{ScaleUps: 7, ScaleDowns: 5, ScaleUpFailures: 1, Since: "2026-11-01T00:00:00Z"},
+		Persisted: true,
+	}
+	out, raw = getOverview(t, s)
+	sc := out.Scaling
+	if sc == nil || !sc.Supported || sc.IdleTimeoutSeconds != 900 || sc.MaxActive != 10 || sc.QueueTimeoutSeconds != 120 ||
+		sc.Active != 2 || sc.Starting != 1 || sc.Queued != 3 || sc.ScaledToZero != 1 {
+		t.Fatalf("scaling = %+v", sc)
+	}
+	if sc.ColdStart.Count != 2 || sc.ColdStart.P50MS != 4000 || sc.ColdStart.P95MS != 9000 || len(sc.ColdStart.SamplesMS) != 2 {
+		t.Fatalf("cold start = %+v", sc.ColdStart)
+	}
+	if len(sc.Events) != 4 || sc.Events[0].DurationMS != 4000 || sc.Events[1].Reason != sandbox.ScaleReasonIdle ||
+		sc.Events[2].QueueMS != 1500 || len(sc.Events[2].Reason) != sandboxEgressMaxField {
+		t.Fatalf("events = %+v", sc.Events)
+	}
+	// Failed scale-ups are relayed with a bounded error; totals and persisted too.
+	if f := sc.Events[3]; f.Kind != sandbox.ScaleKindUpFailed || f.TaskID != "4" || len(f.Error) != sandboxEgressMaxField {
+		t.Fatalf("failed event = %+v", f)
+	}
+	if !sc.Persisted || sc.Totals.ScaleUps != 7 || sc.Totals.ScaleUpFailures != 1 || sc.Totals.Since != "2026-11-01T00:00:00Z" {
+		t.Fatalf("totals = %+v persisted=%v", sc.Totals, sc.Persisted)
+	}
+	if strings.Contains(raw, "../etc") || strings.Contains(string(raw), "explode") {
+		t.Fatalf("unvalidated event relayed: %s", raw)
+	}
+	// Per-task scaling fields travel with the task.
+	var doc struct {
+		Tasks []map[string]any `json:"tasks"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if tk := doc.Tasks[0]; tk["scaling_state"] != "active" || tk["in_flight"] != 2.0 || tk["last_activity"] != "2026-12-01T10:00:00Z" {
+		t.Fatalf("task 1 = %v", tk)
+	}
+	if tk := doc.Tasks[1]; tk["idle_expires_at"] != "2026-12-01T10:05:00Z" {
+		t.Fatalf("task 2 = %v", tk)
+	}
+	if tk := doc.Tasks[2]; tk["scaling_state"] != "scaled_to_zero" {
+		t.Fatalf("task 3 = %v", tk)
+	}
+
+	// Oversized history is cut to the newest entries; the runner's copy is untouched.
+	big := &sandbox.ScalingStatus{Supported: true}
+	for i := range 3 * sandboxScaleMaxEvents {
+		big.Events = append(big.Events, sandbox.ScaleEvent{TaskID: "1", Kind: sandbox.ScaleKindUp, Reason: "resume", DurationMS: int64(i)})
+		big.ColdStart.SamplesMS = append(big.ColdStart.SamplesMS, int64(i))
+	}
+	client.tasks.Scaling = big
+	out, _ = getOverview(t, s)
+	last := int64(3*sandboxScaleMaxEvents - 1)
+	if n := len(out.Scaling.Events); n != sandboxScaleMaxEvents || out.Scaling.Events[n-1].DurationMS != last {
+		t.Fatalf("bounded events = %d", n)
+	}
+	if n := len(out.Scaling.ColdStart.SamplesMS); n != sandboxScaleMaxSamples || out.Scaling.ColdStart.SamplesMS[n-1] != last {
+		t.Fatalf("bounded samples = %d", n)
+	}
+	if len(big.Events) != 3*sandboxScaleMaxEvents {
+		t.Fatal("boundScaling modified its input")
+	}
 }

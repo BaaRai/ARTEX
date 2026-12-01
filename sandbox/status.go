@@ -40,12 +40,155 @@ type TaskStatus struct {
 	Proxy   ComponentStatus `json:"proxy"`
 	// ProxyIP is the address the worker reaches its proxy on (the Service
 	// ClusterIP on Kubernetes, the proxy container address on Docker).
-	ProxyIP         string   `json:"proxy_ip,omitempty"`
-	ScopeDomains    []string `json:"scope_domains"`
-	ScopeCIDRs      []string `json:"scope_cidrs"`
-	ScopeHash       string   `json:"scope_hash,omitempty"`
+	ProxyIP      string   `json:"proxy_ip,omitempty"`
+	ScopeDomains []string `json:"scope_domains"`
+	ScopeCIDRs   []string `json:"scope_cidrs"`
+	ScopeHash    string   `json:"scope_hash,omitempty"`
+	// ScopeKnown is false when the runner does not know the task's scope (no
+	// proxy pod and no recorded scope): the lists are then empty because nothing
+	// is known, not because all egress is denied. ScopeSource says where a known
+	// scope comes from: "live" is the running proxy's own configuration;
+	// "last_applied" is the scope last applied to the task's proxy
+	// NetworkPolicy while no proxy runs (a task scaled to zero).
+	ScopeKnown      bool     `json:"scope_known"`
+	ScopeSource     string   `json:"scope_source,omitempty"`
 	NetworkPolicies []string `json:"network_policies,omitempty"`
 	Network         string   `json:"network,omitempty"`
+
+	// Scaling fields; empty on a backend without scaling. ScalingState is one of
+	// active, starting, queued or scaled_to_zero. IdleExpiresAt is when an idle
+	// task will be scaled to zero (RFC 3339), absent while a command runs.
+	ScalingState  string `json:"scaling_state,omitempty"`
+	InFlight      int    `json:"in_flight"`
+	LastActivity  string `json:"last_activity,omitempty"`
+	IdleExpiresAt string `json:"idle_expires_at,omitempty"`
+
+	// Health is the task's condition against what it should be (see
+	// TaskHealth): healthy, degraded, starting, queued or scaled_to_zero.
+	Health string `json:"health,omitempty"`
+}
+
+// Task health values. A task scaled to zero or queued has no pods by design and
+// is neither healthy nor degraded.
+const (
+	HealthHealthy      = "healthy"
+	HealthDegraded     = "degraded"
+	HealthStarting     = "starting"
+	HealthQueued       = "queued"
+	HealthScaledToZero = "scaled_to_zero"
+)
+
+// TaskHealth classifies a task: scaled_to_zero and queued tasks are expected to
+// have no pods, starting ones to be coming up; any other task is healthy when
+// both its worker and its proxy are ready, degraded otherwise.
+func TaskHealth(ts TaskStatus) string {
+	switch ts.ScalingState {
+	case ScaleStateZero:
+		return HealthScaledToZero
+	case ScaleStateQueued:
+		return HealthQueued
+	case ScaleStateStarting:
+		return HealthStarting
+	}
+	if ts.Worker.Ready && ts.Proxy.Ready {
+		return HealthHealthy
+	}
+	return HealthDegraded
+}
+
+// TaskSummary counts tasks by Health. Expected is the number of tasks that
+// should have running pods (healthy + degraded): the denominator of
+// "N of M healthy". Total also counts starting, queued and scaled-to-zero tasks.
+type TaskSummary struct {
+	Total        int `json:"total"`
+	Expected     int `json:"expected"`
+	Healthy      int `json:"healthy"`
+	Degraded     int `json:"degraded"`
+	Starting     int `json:"starting"`
+	Queued       int `json:"queued"`
+	ScaledToZero int `json:"scaled_to_zero"`
+}
+
+// SummarizeTasks counts tasks by health, classifying those without a Health
+// (from a runner that predates it) with TaskHealth.
+func SummarizeTasks(tasks []TaskStatus) TaskSummary {
+	var s TaskSummary
+	for _, ts := range tasks {
+		h := ts.Health
+		if h == "" {
+			h = TaskHealth(ts)
+		}
+		s.Total++
+		switch h {
+		case HealthHealthy:
+			s.Healthy++
+		case HealthDegraded:
+			s.Degraded++
+		case HealthStarting:
+			s.Starting++
+		case HealthQueued:
+			s.Queued++
+		case HealthScaledToZero:
+			s.ScaledToZero++
+		}
+	}
+	s.Expected = s.Healthy + s.Degraded
+	return s
+}
+
+// ScaleEvent is one scale-up, failed scale-up or scale-down of a task.
+// DurationMS is set on a scale-up: from the first API call to the network paths
+// being open (on a failed one: until it gave up). QueueMS is how long that
+// scale-up waited for a capacity slot first. Error is set on a failed scale-up.
+type ScaleEvent struct {
+	Time       string `json:"time"`
+	TaskID     string `json:"task_id"`
+	Kind       string `json:"kind"`
+	Reason     string `json:"reason"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+	QueueMS    int64  `json:"queue_ms,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+// ScaleTotals counts every scale event since Since (when the runner first
+// kept history in its state directory, or its start without one).
+type ScaleTotals struct {
+	ScaleUps        int64  `json:"scale_ups"`
+	ScaleDowns      int64  `json:"scale_downs"`
+	ScaleUpFailures int64  `json:"scale_up_failures"`
+	Since           string `json:"since,omitempty"`
+}
+
+// ColdStartStats summarises the scale-ups from zero (first_exec and resume)
+// the runner remembers. SamplesMS is oldest first.
+type ColdStartStats struct {
+	Count     int     `json:"count"`
+	LastMS    int64   `json:"last_ms"`
+	P50MS     int64   `json:"p50_ms"`
+	P95MS     int64   `json:"p95_ms"`
+	SamplesMS []int64 `json:"samples_ms"`
+}
+
+// ScalingStatus is the scaling view of the runner. Active counts the capacity
+// slots in use (tasks with pods, plus deleted tasks whose pods are still going
+// away), Starting the tasks still coming up. A zero
+// IdleTimeoutSeconds means idle scale-down is off, a zero MaxActive no cap.
+type ScalingStatus struct {
+	Supported           bool           `json:"supported"`
+	IdleTimeoutSeconds  int64          `json:"idle_timeout_seconds"`
+	MaxActive           int            `json:"max_active"`
+	QueueTimeoutSeconds int64          `json:"queue_timeout_seconds"`
+	Active              int            `json:"active"`
+	Starting            int            `json:"starting"`
+	Queued              int            `json:"queued"`
+	ScaledToZero        int            `json:"scaled_to_zero"`
+	ColdStart           ColdStartStats `json:"cold_start"`
+	Totals              ScaleTotals    `json:"totals"`
+	// Persisted is true when history, totals and cold starts survive a runner
+	// restart (a state directory is configured).
+	Persisted bool `json:"persisted"`
+	// Events is the bounded scale history, oldest first.
+	Events []ScaleEvent `json:"events"`
 }
 
 // TasksResponse is the response body for GET /v1/tasks.
@@ -55,7 +198,18 @@ type TasksResponse struct {
 	Supported bool         `json:"supported"`
 	Namespace string       `json:"namespace,omitempty"`
 	Tasks     []TaskStatus `json:"tasks"`
+	// Summary counts Tasks by Health.
+	Summary TaskSummary `json:"summary"`
+	// Scaling is absent on a runner that predates it; Supported is false on a
+	// backend that keeps every task running (Docker).
+	Scaling *ScalingStatus `json:"scaling,omitempty"`
 }
+
+// ScopeSource values (TaskStatus.ScopeSource).
+const (
+	ScopeSourceLive        = "live"
+	ScopeSourceLastApplied = "last_applied"
+)
 
 // StatusReporter is an optional Backend capability: a read-only snapshot of the
 // sandbox objects the backend manages. It never mutates backend state.
@@ -85,7 +239,11 @@ func (rs *RunnerServer) handleTasks(w http.ResponseWriter, r *http.Request) {
 		if res.Tasks[i].ScopeCIDRs == nil {
 			res.Tasks[i].ScopeCIDRs = []string{}
 		}
+		if res.Tasks[i].Health == "" {
+			res.Tasks[i].Health = TaskHealth(res.Tasks[i])
+		}
 	}
+	res.Summary = SummarizeTasks(res.Tasks)
 	writeRunnerJSON(w, http.StatusOK, res)
 }
 
@@ -214,7 +372,22 @@ func (b *KubernetesBackend) Status(ctx context.Context) (TasksResponse, error) {
 		ts.Tracked = true
 		ts.ProxyIP = kt.proxyIP
 		ts.ScopeHash = kt.scopeHash
+		if kt.scopeKnown {
+			ts.ScopeDomains = append([]string{}, kt.scopeDomains...)
+			ts.ScopeCIDRs = append([]string{}, kt.scopeCIDRs...)
+			ts.ScopeSource, ts.ScopeKnown = ScopeSourceLastApplied, true
+		}
 	}
+	// A task waiting for a slot or coming up for the first time is not tracked yet.
+	for tid, st := range b.scale {
+		if st.queued || st.starting || st.active {
+			get(tid)
+		}
+	}
+	for tid, ts := range byID {
+		b.applyScaleLocked(ts, b.scale[tid])
+	}
+	scaling := b.scalingStatusLocked()
 	b.mu.Unlock()
 	for i := range list.Items {
 		p := &list.Items[i]
@@ -238,6 +411,8 @@ func (b *KubernetesBackend) Status(ctx context.Context) (TasksResponse, error) {
 		if h := p.Metadata.Annotations[AnnotationScope]; h != "" {
 			ts.ScopeHash = h
 		}
+		// The running proxy's own configuration wins over the remembered scope.
+		ts.ScopeDomains, ts.ScopeCIDRs, ts.ScopeSource, ts.ScopeKnown = []string{}, []string{}, ScopeSourceLive, true
 		for _, c := range p.Spec.Containers {
 			for _, e := range c.Env {
 				switch e.Name {
@@ -249,7 +424,7 @@ func (b *KubernetesBackend) Status(ctx context.Context) (TasksResponse, error) {
 			}
 		}
 	}
-	out := TasksResponse{Backend: BackendKubernetes, Namespace: b.cfg.Namespace, Tasks: make([]TaskStatus, 0, len(byID))}
+	out := TasksResponse{Backend: BackendKubernetes, Namespace: b.cfg.Namespace, Tasks: make([]TaskStatus, 0, len(byID)), Scaling: scaling}
 	for _, ts := range byID {
 		out.Tasks = append(out.Tasks, *ts)
 	}
@@ -403,8 +578,11 @@ func (b *DockerBackend) Status(ctx context.Context) (TasksResponse, error) {
 			}
 		}
 		ts.ScopeHash = kubeTaskHash(scopeFingerprint(ts.ScopeDomains, ts.ScopeCIDRs))[:8]
+		ts.ScopeSource, ts.ScopeKnown = ScopeSourceLive, true
 	}
-	out := TasksResponse{Backend: BackendDocker, Tasks: make([]TaskStatus, 0, len(byID))}
+	// Docker keeps every task's containers until the task is deleted.
+	out := TasksResponse{Backend: BackendDocker, Tasks: make([]TaskStatus, 0, len(byID)),
+		Scaling: &ScalingStatus{Events: []ScaleEvent{}, ColdStart: ColdStartStats{SamplesMS: []int64{}}}}
 	for _, ts := range byID {
 		out.Tasks = append(out.Tasks, *ts)
 	}

@@ -64,6 +64,14 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- if eq .Values.persistence.data.accessMode "ReadWriteOnce" -}}true{{- end -}}
 {{- end -}}
 
+{{/* Extra pod annotations, every value quoted: annotation values must be strings,
+     and --set safe-to-evict=false would otherwise render a YAML boolean. */}}
+{{- define "artex.podAnnotations" -}}
+{{- range $k, $v := . }}
+{{ $k }}: {{ $v | toString | quote }}
+{{- end }}
+{{- end -}}
+
 {{- define "artex.pullSecrets" -}}
 {{- with .Values.images.pullSecrets }}
 imagePullSecrets:

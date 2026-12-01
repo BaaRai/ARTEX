@@ -81,6 +81,9 @@ spec:
         app.kubernetes.io/component: runner
       annotations:
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.runner.podAnnotations }}
+        {{- include "artex.podAnnotations" . | nindent 8 }}
+        {{- end }}
     spec:
       {{- include "artex.pullSecrets" . | nindent 6 }}
       serviceAccountName: {{ include "artex.fullname" . }}-runner
@@ -128,12 +131,30 @@ spec:
               value: /app/data/tasks
             - name: ARTEX_AUDIT_ROOT
               value: /app/data/egress-audit
+            # Scale history, totals and cold-start samples survive a runner restart.
+            - name: ARTEX_KUBE_STATE_DIR
+              value: /app/data/runner-state
             - name: ARTEX_KUBE_POD_READY_TIMEOUT
               value: {{ .Values.sandbox.podReadyTimeout | quote }}
             - name: ARTEX_KUBE_WORKER_CPU_LIMIT
               value: {{ .Values.sandbox.worker.cpuLimit | quote }}
             - name: ARTEX_KUBE_WORKER_MEMORY_LIMIT
               value: {{ .Values.sandbox.worker.memoryLimit | quote }}
+            {{- /* Defaults repeated here: "helm upgrade --reuse-values" from a release
+                   that predates these values does not pick them up from values.yaml. */}}
+            {{- $scaling := .Values.sandbox.scaling | default dict }}
+            - name: ARTEX_KUBE_WORKER_CPU_REQUEST
+              value: {{ .Values.sandbox.worker.cpuRequest | default "100m" | toString | quote }}
+            - name: ARTEX_KUBE_WORKER_MEMORY_REQUEST
+              value: {{ .Values.sandbox.worker.memoryRequest | default "128Mi" | toString | quote }}
+            - name: ARTEX_KUBE_IDLE_TIMEOUT
+              value: {{ hasKey $scaling "idleTimeout" | ternary $scaling.idleTimeout "15m" | toString | quote }}
+            - name: ARTEX_KUBE_MAX_ACTIVE
+              value: {{ hasKey $scaling "maxActive" | ternary $scaling.maxActive 10 | int | quote }}
+            {{- with $scaling.queueTimeout }}
+            - name: ARTEX_KUBE_QUEUE_TIMEOUT
+              value: {{ . | quote }}
+            {{- end }}
             - name: ARTEX_KUBE_DNS_NAMESPACE
               value: {{ .Values.sandbox.dns.namespace | quote }}
             - name: ARTEX_KUBE_DNS_LABELS
@@ -144,6 +165,18 @@ spec:
             {{- end }}
             {{- with .Values.sandbox.runtimeClassName }}
             - name: ARTEX_KUBE_RUNTIME_CLASS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.sandbox.nodeSelector }}
+            - name: ARTEX_KUBE_NODE_SELECTOR
+              value: {{ $l := list }}{{ range $k, $v := . }}{{ $l = append $l (printf "%s=%s" $k $v) }}{{ end }}{{ join "," $l | quote }}
+            {{- end }}
+            {{- with .Values.sandbox.tolerations }}
+            - name: ARTEX_KUBE_TOLERATIONS
+              value: {{ toJson . | quote }}
+            {{- end }}
+            {{- with .Values.sandbox.priorityClassName }}
+            - name: ARTEX_KUBE_PRIORITY_CLASS
               value: {{ . | quote }}
             {{- end }}
             {{- if include "artex.pinToNode" . }}
@@ -183,6 +216,9 @@ spec:
             - name: data
               mountPath: /app/data/egress-audit
               subPath: egress-audit
+            - name: data
+              mountPath: /app/data/runner-state
+              subPath: runner-state
       volumes:
         - name: data
           persistentVolumeClaim:

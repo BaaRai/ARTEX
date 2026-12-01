@@ -33,10 +33,22 @@ spec:
       labels:
         {{- include "artex.labels" . | nindent 8 }}
         app.kubernetes.io/component: postgres
+      {{- with .Values.postgres.podAnnotations }}
+      annotations:
+        {{- include "artex.podAnnotations" . | nindent 8 }}
+      {{- end }}
     spec:
       {{- include "artex.pullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false
       enableServiceLinks: false
+      {{- with .Values.postgres.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.postgres.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         runAsUser: 70 # postgres user in the alpine image
         runAsGroup: 70
