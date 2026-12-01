@@ -9,7 +9,7 @@ import "time"
 type AssetInterceptRule struct {
 	ID      int64  `json:"id"`
 	Enabled bool   `json:"enabled"`
-	Kind    string `json:"kind"` // exact_domain|exact_ip|exact_url|fuzzy_domain|fuzzy_ip|fuzzy_url|cidr
+	Kind    string `json:"kind"` // exact_domain|exact_ip|exact_url|domain_suffix|fuzzy_domain|fuzzy_ip|fuzzy_url|cidr
 	Pattern string `json:"pattern"`
 	Note    string `json:"note"`
 	Builtin bool   `json:"builtin"`

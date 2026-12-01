@@ -18,6 +18,7 @@ export const ASSET_INTERCEPT_KIND_OPTIONS: {
   { value: "exact_domain", label: t("Domain (exact)"), placeholder: "example.gov.cn" },
   { value: "exact_ip", label: t("IP (exact)"), placeholder: "203.0.113.10" },
   { value: "exact_url", label: t("URL (exact)"), placeholder: "https://example.com/login" },
+  { value: "domain_suffix", label: t("Domain (suffix)"), placeholder: "example.com" },
   { value: "fuzzy_domain", label: t("Domain (fuzzy)"), placeholder: ".gov.cn" },
   { value: "fuzzy_ip", label: t("IP (fuzzy)"), placeholder: "203.0.113." },
   { value: "fuzzy_url", label: t("URL (fuzzy)"), placeholder: "/admin" },

@@ -789,6 +789,7 @@
   "domain (e.g. target.example.com)": "域名（例如 target.example.com）",
   "Domain (exact)": "域名(全等)",
   "Domain (fuzzy)": "域名(模糊)",
+  "Domain (suffix)": "域名(后缀)",
   "Domain (root domain/subdomain/service domain)": "域名（根域名/子域名/服务域名）",
   "Domain or IP": "域名或 IP",
   "Done": "完成",

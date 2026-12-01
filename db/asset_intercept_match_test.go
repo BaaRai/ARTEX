@@ -44,6 +44,29 @@ func TestMatchAssetInterceptRules(t *testing.T) {
 			[]string{"xn--bcher-kva.example"}, nil, nil, true, "xn--bcher-kva.example"},
 		{"fuzzy domain uppercase trailing-dot rule", []AssetInterceptRule{rule("fuzzy_domain", "EXAMPLE.COM.", true)},
 			[]string{"api.example.com"}, nil, nil, true, "api.example.com"},
+		{"domain suffix hits the domain itself", []AssetInterceptRule{rule("domain_suffix", "example.com", true)},
+			[]string{"EXAMPLE.com."}, nil, nil, true, "EXAMPLE.com."},
+		{"domain suffix hits a subdomain", []AssetInterceptRule{rule("domain_suffix", "example.com", true)},
+			[]string{"a.b.example.com"}, nil, nil, true, "a.b.example.com"},
+		{"domain suffix wildcard spelling", []AssetInterceptRule{rule("domain_suffix", "*.Example.COM.", true)},
+			[]string{"api.example.com"}, nil, nil, true, "api.example.com"},
+		{"domain suffix leading-dot spelling", []AssetInterceptRule{rule("domain_suffix", ".example.com", true)},
+			[]string{"api.example.com"}, nil, nil, true, "api.example.com"},
+		{"domain suffix IDNA rule", []AssetInterceptRule{rule("domain_suffix", "bücher.example", true)},
+			[]string{"shop.xn--bcher-kva.example"}, nil, nil, true, "shop.xn--bcher-kva.example"},
+		// Where fuzzy_domain's substring match hits, a label-boundary suffix must not.
+		{"domain suffix misses a name that only contains it", []AssetInterceptRule{rule("domain_suffix", "example.com", true)},
+			[]string{"a.example.com.evil.net"}, nil, nil, false, ""},
+		{"domain suffix misses a longer last label", []AssetInterceptRule{rule("domain_suffix", "example.com", true)},
+			[]string{"a.example.community"}, nil, nil, false, ""},
+		{"domain suffix misses a longer first label", []AssetInterceptRule{rule("domain_suffix", "example.com", true)},
+			[]string{"badexample.com"}, nil, nil, false, ""},
+		{"domain suffix misses the parent domain", []AssetInterceptRule{rule("domain_suffix", "api.example.com", true)},
+			[]string{"example.com"}, nil, nil, false, ""},
+		{"fuzzy domain hits a name that only contains it", []AssetInterceptRule{rule("fuzzy_domain", ".example.com", true)},
+			[]string{"a.example.com.evil.net"}, nil, nil, true, "a.example.com.evil.net"},
+		{"empty domain suffix no hit", []AssetInterceptRule{rule("domain_suffix", "*.", true)},
+			[]string{"example.com"}, nil, nil, false, ""},
 		{"fuzzy IP uppercase rule", []AssetInterceptRule{rule("fuzzy_ip", "FE80::", true)},
 			nil, []string{"fe80::1"}, nil, true, "fe80::1"},
 		{"fuzzy IP prefix hit", []AssetInterceptRule{rule("fuzzy_ip", "203.0.113.", true)},
@@ -116,6 +139,20 @@ func TestEvaluateAssetGate(t *testing.T) {
 		[]string{"www.gov.cn"}, nil, nil,
 	); d.Allowed {
 		t.Fatal("interception should take priority over allow")
+	}
+
+	// 7. A domain_suffix allow-list admits the site and refuses look-alikes
+	// that fuzzy_domain would admit.
+	suffix := []AssetInterceptRule{rule("domain_suffix", "example.com", true)}
+	for host, want := range map[string]bool{
+		"example.com":              true,
+		"api.example.com":          true,
+		"api.example.com.evil.net": false,
+		"api.example.community":    false,
+	} {
+		if d := EvaluateAssetGate(nil, suffix, []string{host}, nil, nil); d.Allowed != want {
+			t.Fatalf("domain_suffix allow-list: %s allowed=%v, want %v", host, d.Allowed, want)
+		}
 	}
 }
 
