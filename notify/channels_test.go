@@ -425,6 +425,7 @@ func TestChannelValidateReportsMissingFields(t *testing.T) {
 		{KindDingTalk, map[string]any{}, "Webhook"},
 		{KindFeishu, map[string]any{}, "Webhook"},
 		{KindWeCom, map[string]any{}, "Webhook"},
+		{KindSlack, map[string]any{}, "Webhook"},
 		{KindTelegram, map[string]any{}, "Bot Token"},
 		{KindTelegram, map[string]any{"bot_token": "t"}, "Chat ID"},
 		{KindEmail, map[string]any{}, "SMTP"},
