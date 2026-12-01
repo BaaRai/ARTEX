@@ -160,10 +160,34 @@ ensure_buildx(){
   esac
 }
 
+# ensure_docker_engine refuses a container engine the sandbox cannot use, before
+# the four images are built. Rootless Podman answers the Docker CLI through its
+# compat socket, but artex-runner still mounts /var/run/docker.sock inside its
+# container, so the install would end with an unhealthy runner after a full build.
+ensure_docker_engine(){
+  local info
+  if ! info="$(docker info 2>&1)"; then
+    warn "the Docker engine is not reachable:"
+    printf '%s\n' "$info" | sed 's/^/      /' >&2
+    die "start Docker (or add your user to the docker group and log in again), then rerun this script"
+  fi
+  case "${DOCKER_HOST:-}" in
+    *podman*)
+      die "rootless Podman is not supported by the 0.7.1 sandbox: artex-runner mounts /var/run/docker.sock, while Podman exposes its socket under XDG_RUNTIME_DIR. Use Docker Engine (docker-ce or Docker Desktop); Podman compatibility is tracked in issue #742" ;;
+  esac
+  if docker version 2>/dev/null | grep -qi podman; then
+    die "rootless Podman is not supported by the 0.7.1 sandbox: artex-runner mounts /var/run/docker.sock, while Podman exposes its socket under XDG_RUNTIME_DIR. Use Docker Engine (docker-ce or Docker Desktop); Podman compatibility is tracked in issue #742"
+  fi
+  if [ -n "${DOCKER_HOST:-}" ] && [ ! -S /var/run/docker.sock ]; then
+    die "the sandbox runner needs /var/run/docker.sock but it is missing, and DOCKER_HOST is set to ${DOCKER_HOST}. Run Docker with its default socket, or make it available at /var/run/docker.sock; a configurable socket is tracked in issue #742"
+  fi
+}
+
 # ── 1) All-Docker ───────────────────────────────
 install_docker(){
   ensure_docker
   ensure_buildx
+  ensure_docker_engine
   normalize_env
   if [ ! -f .env ]; then
     cp .env.example .env 2>/dev/null || true

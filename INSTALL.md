@@ -14,6 +14,9 @@ add it later in the UI.
 
 - Docker Engine with the Compose v2 plugin and the buildx plugin. Docker Desktop includes both.
   The checkout build stops at `failed to parse platform` when buildx is missing.
+- Docker Engine, not rootless Podman. The sandbox runner mounts `/var/run/docker.sock`, while Podman
+  exposes its socket under `$XDG_RUNTIME_DIR`; `install.sh` and `update.sh` refuse the engine before
+  building instead of leaving an unhealthy runner after the image build (tracked in #742).
 - PostgreSQL 16 is started by the Compose files. A local binary or a standalone container needs an
   existing database.
 - An Anthropic or OpenAI compatible API key for exploration. It can be set in `.env` or later in
