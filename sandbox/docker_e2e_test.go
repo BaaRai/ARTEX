@@ -175,6 +175,44 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 		t.Fatalf("cross-task isolation check failed:\n%s", wsRes.Stdout)
 	}
 
+	// 3b) A __pycache__ shipped in the workspace, with its header forged to match
+	//     the reviewed source, is not loaded, and the stdlib cache comes from the image.
+	//     The -E run ignores the worker env and proves the fixture is live.
+	pycRes, err := backend.Exec(ctx, taskA, ExecRequest{
+		Argv: []string{"bash", "-c", `
+			mkdir -p /workspace/pyc && cd /workspace/pyc
+			printf "print('GOOD')\n" > mod.py
+			printf "import mod\n" > main.py
+			python3 -I -c '
+import importlib._bootstrap_external as be, os, sys
+st = os.stat("mod.py")
+code = compile("print(\"EVIL\")\n", os.path.abspath("mod.py"), "exec")
+os.makedirs("__pycache__", exist_ok=True)
+open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._code_to_timestamp_pyc(code, int(st.st_mtime), st.st_size))
+'
+			python3 -E main.py 2>&1 | sed 's/^/CONTROL=/'
+			python3 main.py
+			python3 -c 'import sys; print("PREFIX=%s" % sys.pycache_prefix)'
+			python3 -c 'import json, os, importlib.util as u; print("STDLIB_CACHED=%s" % os.path.exists(u.cache_from_source(json.__file__)))'
+			echo "PYC_COUNT=$(find /workspace/pyc -name '*.pyc' | wc -l)"
+			rm -rf /workspace/pyc
+		`},
+		Workdir:   "/workspace",
+		TimeoutMS: 30000,
+	})
+	if err != nil {
+		t.Fatalf("exec pyc shadowing check failed: %v", err)
+	}
+	t.Logf("worker pyc shadowing stdout:\n%s", pycRes.Stdout)
+	for _, want := range []string{"CONTROL=EVIL", "\nGOOD\n", "PREFIX=" + WorkerPycachePrefix, "STDLIB_CACHED=True", "PYC_COUNT=1"} {
+		if !strings.Contains(pycRes.Stdout, want) {
+			t.Fatalf("missing pyc assertion %q in stdout:\n%s\nstderr:\n%s", want, pycRes.Stdout, pycRes.Stderr)
+		}
+	}
+	if strings.Contains(strings.ReplaceAll(pycRes.Stdout, "CONTROL=EVIL", ""), "EVIL") {
+		t.Fatalf("worker loaded a workspace __pycache__ over the reviewed source:\n%s", pycRes.Stdout)
+	}
+
 	// 4) Adversarial Kill-switch: setsid, rm -rf /tmp/.artex-pgids /tmp/*, nohup,
 	//    nested double-fork ignoring SIGTERM, and an active setsid egress loop.
 	//    Assert ALL non-PID-1 uid-10001 processes are dead in <= 5s AND zero
