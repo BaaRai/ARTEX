@@ -337,3 +337,82 @@ func TestLockDownCAKeyHardlinkUnlinkRace(t *testing.T) {
 	wantMode(t, victim, 0o644)
 	t.Logf("%d iterations in %v, %d accepted (the attacker's own file or no key), host file still 0644", iter, time.Since(start).Round(time.Millisecond), accepted)
 }
+
+// A key directory that is a symlink to a directory elsewhere is refused (the start
+// fails) instead of chmodding that directory and the key files in it.
+func TestLockDownKeyDirRefusesSymlinkedKeyDir(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jwt, sec := filepath.Join(outside, "jwt.key"), filepath.Join(outside, "secret.key")
+	writeMode(t, jwt, 0o644)
+	writeMode(t, sec, 0o644)
+	keyDir := filepath.Join(t.TempDir(), "keys")
+	if err := os.Symlink(outside, keyDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := LockDownKeyDir(keyDir); err == nil {
+		t.Error("LockDownKeyDir accepted a symlinked key directory")
+	} else {
+		t.Logf("refused: %v", err)
+	}
+	wantMode(t, outside, 0o755)
+	wantMode(t, jwt, 0o644)
+	wantMode(t, sec, 0o644)
+}
+
+// A key directory that is not a directory is refused.
+func TestLockDownKeyDirRefusesNonDirectory(t *testing.T) {
+	keyDir := filepath.Join(t.TempDir(), "keys")
+	writeMode(t, keyDir, 0o644)
+	if err := LockDownKeyDir(keyDir); err == nil {
+		t.Error("LockDownKeyDir accepted a regular file as the key directory")
+	}
+	wantMode(t, keyDir, 0o644)
+}
+
+// A key file hard-linked to a host file is refused, and the host file keeps its
+// mode.
+func TestLockDownKeyDirRefusesHardlinkedKey(t *testing.T) {
+	victim := filepath.Join(t.TempDir(), "host-file")
+	writeMode(t, victim, 0o644)
+	keyDir := filepath.Join(t.TempDir(), "keys")
+	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(victim, filepath.Join(keyDir, "jwt.key")); err != nil {
+		t.Skipf("hard link: %v", err)
+	}
+	if err := LockDownKeyDir(keyDir); err == nil {
+		t.Error("LockDownKeyDir accepted a hard-linked jwt.key")
+	} else {
+		t.Logf("refused: %v", err)
+	}
+	wantMode(t, victim, 0o644)
+}
+
+// A key at 0644 becomes 0600 with its content intact.
+func TestLockDownKeyDirKeepsKeyContent(t *testing.T) {
+	keyDir := filepath.Join(t.TempDir(), "keys")
+	key := filepath.Join(keyDir, "secret.key")
+	writeMode(t, key, 0o644)
+	if err := LockDownKeyDir(keyDir); err != nil {
+		t.Fatalf("LockDownKeyDir: %v", err)
+	}
+	wantMode(t, key, 0o600)
+	wantMode(t, keyDir, 0o700)
+	if b, err := os.ReadFile(key); err != nil || string(b) != "key" {
+		t.Fatalf("secret.key content %q, %v; want %q", b, err, "key")
+	}
+	entries, err := os.ReadDir(keyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("key dir holds %d entries, want only secret.key", len(entries))
+	}
+}
