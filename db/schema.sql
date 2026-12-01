@@ -792,6 +792,19 @@ CREATE INDEX IF NOT EXISTS idx_ts_domain  ON task_scope(domain) WHERE kind IN ('
 CREATE INDEX IF NOT EXISTS idx_ts_net     ON task_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
 CREATE INDEX IF NOT EXISTS idx_ts_company ON task_scope(company_id) WHERE kind = 'company';
 
+-- Egress materialized from an operator-approved company grant. The sandbox
+-- proxy reads this table, not live company inventory, so writes the planner can
+-- make later (add_company_scope, attributed assets) cannot widen an approval.
+CREATE TABLE IF NOT EXISTS task_scope_egress (
+    task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL CHECK (kind IN ('domain','cidr')),
+    value      TEXT NOT NULL,
+    company_id BIGINT REFERENCES companies(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, kind, value)
+);
+CREATE INDEX IF NOT EXISTS idx_task_scope_egress_company ON task_scope_egress(company_id);
+
 -- =====================================================================
 -- E. Agents / prompt templates / variable catalog
 -- =====================================================================

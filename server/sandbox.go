@@ -125,39 +125,21 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 			}
 		}
 	}
-	// Expand company-scoped tasks (task_scope.kind='company') from company_scope
-	// and attributed company assets so company-scoped tasks reach their targets.
+	// Company grants are frozen at operator-approval time in task_scope_egress.
+	// Reading live company_scope/assets here let the planner's add_company_scope
+	// widen an approved task's egress without a new operator decision.
 	for _, cid := range companyIDs {
-		if rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,'') FROM company_scope WHERE company_id=$1`, cid); err == nil {
-			for rows.Next() {
-				var kind, dom, netStr string
-				if rows.Scan(&kind, &dom, &netStr) == nil {
-					switch kind {
-					case "domain":
-						addDom(dom)
-					case "ip", "cidr":
-						addCIDR(netStr)
-					}
-				}
-			}
-			rows.Close()
+		entries, err := pg.CompanyEgressForTask(tid, cid)
+		if err != nil {
+			continue
 		}
-		if rows, err := pg.Query(`SELECT COALESCE(root_domain,''), COALESCE(domain,''), COALESCE(ip,'') FROM assets WHERE company_id=$1`, cid); err == nil {
-			for rows.Next() {
-				var rdom, dom, ip string
-				if rows.Scan(&rdom, &dom, &ip) == nil {
-					if rdom != "" {
-						addDom(rdom)
-					}
-					if dom != "" {
-						addDom(dom)
-					}
-					if ip != "" {
-						addCIDR(ip)
-					}
-				}
+		for _, e := range entries {
+			switch e.Kind {
+			case "domain":
+				addDom(e.Value)
+			case "cidr":
+				addCIDR(e.Value)
 			}
-			rows.Close()
 		}
 	}
 	if rows, err := pg.Query(`SELECT kind, pattern FROM task_intercept_rules WHERE task_id=$1 AND enabled=true AND action='allow'`, tid); err == nil {

@@ -262,6 +262,18 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	if err := s.upsertTaskScope(ts); err != nil {
 		return ts, err
 	}
+	if approvedByOperator && ts.Kind == "company" && ts.CompanyID != nil {
+		// Freeze the inventory this approval covers. The sandbox proxy reads the
+		// snapshot, so a later agent write to company_scope cannot widen it.
+		// Re-approving the same company refreshes the snapshot.
+		var ex egressExecer = s.db
+		if s.tx != nil {
+			ex = s.tx
+		}
+		if err := snapshotCompanyEgress(ex, taskID, []int64{*ts.CompanyID}); err != nil {
+			return ts, fmt.Errorf("record company egress snapshot: %w", err)
+		}
+	}
 	return ts, nil
 }
 
