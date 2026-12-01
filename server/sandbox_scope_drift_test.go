@@ -175,6 +175,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 			{Kind: "cidr", Value: canaryHost + "/32"},
 		},
 		"test",
+		true,
 	)
 	if err != nil {
 		t.Fatalf("CreateCompanyWithScope agentComp: %v", err)
@@ -273,6 +274,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 			{Kind: "cidr", Value: canaryHost + "/32"},
 		},
 		"test",
+		true,
 	)
 	if err != nil {
 		t.Fatalf("CreateCompanyWithScope opComp: %v", err)
