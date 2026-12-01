@@ -1587,4 +1587,155 @@ export const api = {
   // ledger, exact per call, covering per-agent bindings / pooling / interrupted spend).
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+
+  bugBountyDashboard: (task?: string) =>
+    get<BugBountyDashboardData>(`/bug-bounty/dashboard${task ? `?task=${encodeURIComponent(task)}` : ""}`),
+
+  reportModels: () => get<ReportModelsData>("/reports/models"),
+  reportGenerate: (body: ReportGenerateInput) => post<ReportDocument>("/reports/generate", body),
+  reportDocuments: (task?: number, limit = 50) =>
+    get<ReportDocumentsData>(
+      `/reports/documents${task ? `?task=${encodeURIComponent(String(task))}` : ""}${limit !== 50 ? `${task ? "&" : "?"}limit=${limit}` : ""}`,
+    ),
+  reportDocument: (id: number) => get<ReportDocument>(`/reports/documents/${id}`),
 };
+
+export interface BugBountyDashboardBucket {
+  label: string;
+  count: number;
+}
+
+export interface BugBountyDashboardModule {
+  key: string;
+  label: string;
+  records: number;
+  distinct_objects: number;
+  high_confidence: number;
+  confirmed: number;
+  bounty_total: number;
+  last_activity_at: string | null;
+  statuses: BugBountyDashboardBucket[];
+  severities: BugBountyDashboardBucket[];
+  sources: BugBountyDashboardBucket[];
+  segments: BugBountyDashboardBucket[];
+  daily: BugBountyDashboardBucket[];
+}
+
+export interface BugBountyDashboardProgram {
+  key: string;
+  name: string;
+  platform: string;
+  model: string;
+  status: string;
+  safe_harbor: string;
+  disclosure_policy: string;
+  currency: string;
+  min_bounty: number;
+  max_bounty: number;
+  source: string;
+}
+
+export interface BugBountyDashboardAsset {
+  program_key: string;
+  asset: string;
+  asset_type: string;
+  status: string;
+  max_severity: string;
+  source: string;
+  task_id: number;
+  created_at: string;
+}
+
+export interface BugBountyDashboardReward {
+  code: string;
+  label: string;
+  category: string;
+  domain_tier: string;
+  information_tier: string;
+  action_criticality: string;
+  min_amount: number;
+  max_amount: number;
+  source: string;
+}
+
+export interface BugBountyDashboardActivity {
+  module: string;
+  object_id: string;
+  object: string;
+  status: string;
+  source: string;
+  task_id: number;
+  created_at: string;
+}
+
+export interface BugBountyDashboardData {
+  generated_at: string;
+  total_programs: number;
+  total_assets: number;
+  total_reports: number;
+  triaged_reports: number;
+  awarded_reports: number;
+  bounty_total: number;
+  active_modules: number;
+  modules: BugBountyDashboardModule[];
+  programs: BugBountyDashboardProgram[];
+  assets: BugBountyDashboardAsset[];
+  rewards: BugBountyDashboardReward[];
+  recent_activity: BugBountyDashboardActivity[];
+}
+
+export interface ReportModel {
+  key: string;
+  name: string;
+  provider: string;
+  source: string;
+  source_url: string;
+  report_type: string;
+  industry: string;
+  description: string;
+  sections: string[];
+  sample_report: string;
+  enabled: boolean;
+}
+
+export interface ReportFinding {
+  title: string;
+  severity: string;
+  description: string;
+  impact: string;
+  evidence: string;
+  remediation: string;
+  references: string[];
+}
+
+export interface ReportDocument {
+  id: number;
+  task_id: number;
+  model_key: string;
+  title: string;
+  status: string;
+  scope: string[];
+  findings: ReportFinding[];
+  metadata: Record<string, string>;
+  markdown: string;
+  created_at: string;
+}
+
+export interface ReportModelsData {
+  models: ReportModel[];
+  count: number;
+}
+
+export interface ReportDocumentsData {
+  documents: ReportDocument[];
+  count: number;
+}
+
+export interface ReportGenerateInput {
+  model_key: string;
+  title: string;
+  task_id?: number;
+  objectives?: string;
+  scope?: string[];
+  findings?: ReportFinding[];
+}
