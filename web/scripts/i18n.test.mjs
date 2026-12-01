@@ -74,6 +74,28 @@ test("Chinese browser tags, fallback languages, invalid preferences and blocked 
   assert.equal(load({ languages: ["fr-FR"] }).api.locale, "en");
 });
 
+test("saved Brazilian Portuguese preference wins and sets the document and Intl locale", () => {
+  const { api, document } = load({ saved: "pt-BR", languages: ["tr-TR"] });
+  assert.equal(api.locale, "pt-BR");
+  assert.equal(api.intlLocale, "pt-BR");
+  assert.equal(document.documentElement.lang, "pt-BR");
+  assert.equal(api.t("Language"), "Idioma");
+  assert.equal(api.t("{count} tasks", { count: 3 }), "3 tarefas");
+  assert.equal(api.t("Task #{id}", { id: 7 }), "Tarefa #7");
+  assert.equal(api.t("constructor"), "constructor");
+  assert.equal(api.t("__proto__"), "__proto__");
+});
+
+test("Portuguese browser tags, fallback languages and blocked storage", () => {
+  for (const tag of ["pt", "pt-BR", "pt-PT", "PT-br"]) {
+    assert.equal(load({ languages: [tag] }).api.locale, "pt-BR");
+  }
+  assert.equal(load({ saved: "invalid", languages: ["fr-FR", "pt-BR"] }).api.locale, "pt-BR");
+  assert.equal(load({ blocked: true, languages: ["pt-BR"] }).api.locale, "pt-BR");
+  assert.equal(load({ languages: null, language: "pt-BR" }).api.locale, "pt-BR");
+  assert.equal(load({ languages: [], language: "pt-BR" }).api.locale, "en");
+});
+
 test("existing English and Turkish preferences and formatting are preserved", () => {
   const english = load({ saved: "en", languages: ["zh-CN"] }).api;
   const turkish = load({ saved: "tr", languages: ["zh-CN"] }).api;
@@ -95,4 +117,11 @@ test("switching persists the existing storage key and reloads once", () => {
   const blocked = load({ blocked: true });
   assert.doesNotThrow(() => blocked.api.setLocale("zh-CN"));
   assert.equal(blocked.reloads(), 1);
+});
+
+test("switching to Brazilian Portuguese persists the locale and reloads once", () => {
+  const state = load();
+  state.api.setLocale("pt-BR");
+  assert.deepEqual(state.writes, [["artex.locale", "pt-BR"]]);
+  assert.equal(state.reloads(), 1);
 });
