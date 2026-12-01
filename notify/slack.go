@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode"
 )
 
 // slackChannel implements Slack Incoming Webhooks.
@@ -57,6 +58,9 @@ func (slackChannel) Validate(cfg map[string]any) error {
 		return errors.New("invalid Webhook address: it should look like https://hooks.slack.com/services/...")
 	}
 	host := strings.ToLower(u.Hostname())
+	if strings.ContainsFunc(hook, unicode.IsSpace) {
+		return errors.New("invalid Webhook address: it contains whitespace, paste it again from Slack")
+	}
 	if u.User != nil {
 		return errors.New("invalid Webhook address: user info is not allowed")
 	}
@@ -137,9 +141,9 @@ func slackText(m Message) (string, int) {
 		b.WriteString("\n*Status change*: " + slackEscape(StatusLabel(it.FromStatus)) + " → " + slackEscape(StatusLabel(it.ToStatus)))
 	}
 	if it.VulnClass != "" && it.VulnClass != it.Title() {
-		b.WriteString("\n*Type*: " + slackEscape(it.VulnClass))
+		b.WriteString("\n*Type*: " + slackEscape(OneLine(it.VulnClass, 0)))
 	}
-	if a := assetLine(it.Assets, lim.AssetsShown); a != "" {
+	if a := OneLine(assetLine(it.Assets, lim.AssetsShown), 0); a != "" {
 		b.WriteString("\n*Assets*: " + slackEscape(a))
 	}
 	if s := OneLine(it.Summary, lim.SummaryRunes); s != "" {
@@ -152,7 +156,13 @@ func slackText(m Message) (string, int) {
 }
 
 // slackBatchLine renders one digest entry (unescaped; the caller escapes it).
+// Untrusted text is single-lined: in mrkdwn a newline followed by *…* would
+// render as a field label or a digest entry indistinguishable from real ones.
 func slackBatchLine(it Item, idx int, lim Limits) string {
+	return OneLine(slackBatchLineRaw(it, idx, lim), 0)
+}
+
+func slackBatchLineRaw(it Item, idx int, lim Limits) string {
 	if a := assetLine(it.Assets, lim.AssetsShown); a != "" {
 		return fmt.Sprintf("%d. %s · %s — %s", idx, SeverityLabel(it.Severity), it.Title(), a)
 	}
