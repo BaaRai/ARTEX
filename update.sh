@@ -47,12 +47,23 @@ stamp_version(){
   ok "Build identity: ${BUILD_VERSION}${BUILD_REVISION:+ (${BUILD_REVISION:0:12})}"
 }
 
+# normalize_env rewrites a CRLF .env as LF. A Windows checkout with
+# core.autocrlf=true materializes CRLF, and every value then carries a trailing
+# \r: compose reports an empty required variable and PostgreSQL receives a
+# password with a stray CR.
+normalize_env(){
+  [ -f .env ] || return 0
+  grep -q $'\r' .env 2>/dev/null || return 0
+  sed -i.bak 's/\r$//' .env && rm -f .env.bak
+  ok ".env converted from CRLF to LF"
+}
+
 # ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once. The panel and the
 # runner authenticate the internal execution API with it; an empty value makes
 # the panel fail closed, so an existing .env gets one before the upgrade.
 ensure_runner_token(){
   [ -f .env ] || return 0
-  grep -q '^ARTEX_RUNNER_TOKEN=.' .env && return 0
+  grep -q '^ARTEX_RUNNER_TOKEN=[^[:space:]]' .env && return 0
   set_env ARTEX_RUNNER_TOKEN "$(rand)"
   ok "ARTEX_RUNNER_TOKEN generated"
 }
@@ -76,6 +87,29 @@ RECOVER
   fi
 }
 
+# ensure_docker_engine refuses a container engine the sandbox cannot use, before
+# the images are rebuilt. Rootless Podman answers the Docker CLI through its
+# compat socket, but artex-runner still mounts /var/run/docker.sock inside its
+# container, so the update would end with an unhealthy runner after a full build.
+ensure_docker_engine(){
+  local info
+  if ! info="$(docker info 2>&1)"; then
+    warn "the Docker engine is not reachable:"
+    printf '%s\n' "$info" | sed 's/^/      /' >&2
+    die "start Docker (or add your user to the docker group and log in again), then rerun this script"
+  fi
+  case "${DOCKER_HOST:-}" in
+    *podman*)
+      die "rootless Podman is not supported by the 0.7.1 sandbox: artex-runner mounts /var/run/docker.sock, while Podman exposes its socket under XDG_RUNTIME_DIR. Use Docker Engine (docker-ce or Docker Desktop); Podman compatibility is tracked in issue #742" ;;
+  esac
+  if docker version 2>/dev/null | grep -qi podman; then
+    die "rootless Podman is not supported by the 0.7.1 sandbox: artex-runner mounts /var/run/docker.sock, while Podman exposes its socket under XDG_RUNTIME_DIR. Use Docker Engine (docker-ce or Docker Desktop); Podman compatibility is tracked in issue #742"
+  fi
+  if [ -n "${DOCKER_HOST:-}" ] && [ ! -S /var/run/docker.sock ]; then
+    die "the sandbox runner needs /var/run/docker.sock but it is missing, and DOCKER_HOST is set to ${DOCKER_HOST}. Run Docker with its default socket, or make it available at /var/run/docker.sock; a configurable socket is tracked in issue #742"
+  fi
+}
+
 # ── (1) Docker update ───────────────────────────────
 update_docker(){
   command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 \
@@ -84,6 +118,8 @@ update_docker(){
     || die "docker buildx not detected; the image build needs it (see the Docker section of the README)"
   [ -f .env ] || die ".env not found; run ./install.sh first to complete the initial deployment"
 
+  ensure_docker_engine
+  normalize_env
   ensure_runner_token
   # Touch only artex and artex-runner: postgres is pinned to 16-alpine and does not
   # need upgrading along (pulling it wastes bandwidth, and a major version bump

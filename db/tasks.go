@@ -357,6 +357,13 @@ SET source=EXCLUDED.source,
     source_node_id=NULL`, taskID, companyIDs, taskCompanyAssetSource); err != nil {
 		return err
 	}
+	if approvedByOperator {
+		// Freeze the company inventory this operator decision covers: the sandbox
+		// proxy reads the snapshot, not live company_scope/assets.
+		if err := snapshotCompanyEgress(tx, taskID, companyIDs); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
