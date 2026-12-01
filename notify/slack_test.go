@@ -1,10 +1,14 @@
 package notify
 
 import (
+	"context"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // slackTestURL registers a fake receiver as an allowed Slack webhook host for
@@ -70,5 +74,109 @@ func TestSlackDeclaresWebhookAsSecretAndDestination(t *testing.T) {
 	}
 	if c.DefaultRatePerMin() != 60 {
 		t.Fatalf("DefaultRatePerMin = %d, want 60", c.DefaultRatePerMin())
+	}
+}
+
+func TestSlackSendsTextPayload(t *testing.T) {
+	var body map[string]any
+	var method, ctype string
+	srv := capturePost(t, "ok", func(t *testing.T, b map[string]any, r *http.Request) {
+		body, method, ctype = b, r.Method, r.Header.Get("Content-Type")
+	})
+	kept, err := (slackChannel{}).Send(context.Background(), map[string]any{"webhook": slackTestURL(t, srv)}, singleMsg())
+	if err != nil || kept != 1 {
+		t.Fatalf("Send = %d, %v; want 1, nil", kept, err)
+	}
+	if method != http.MethodPost || !strings.HasPrefix(ctype, "application/json") {
+		t.Fatalf("want a JSON POST, got %s %q", method, ctype)
+	}
+	if body["unfurl_links"] != false || body["unfurl_media"] != false {
+		t.Fatalf("link unfurling should be off, got %v / %v", body["unfurl_links"], body["unfurl_media"])
+	}
+	text, _ := body["text"].(string)
+	if !strings.Contains(text, "*["+SeverityLabel("high")+"]") {
+		t.Fatalf("title should be bold with the severity label, got %q", text)
+	}
+	if !strings.Contains(text, "<https://artex.local/function/findings/detail?id=42|View details>") {
+		t.Fatalf("detail link missing or malformed, got %q", text)
+	}
+}
+
+func TestSlackEscapesUntrustedContent(t *testing.T) {
+	var text string
+	srv := capturePost(t, "ok", func(t *testing.T, b map[string]any, _ *http.Request) {
+		text, _ = b["text"].(string)
+	})
+	m := Message{Items: []Item{{
+		Severity: "high",
+		// Title and summary come from the target / model output: untrusted.
+		Name:    "<!channel> & <https://evil.example|click>",
+		Summary: "<@U123> a & b",
+	}}}
+	if _, err := (slackChannel{}).Send(context.Background(), map[string]any{"webhook": slackTestURL(t, srv)}, m); err != nil {
+		t.Fatalf("delivery failed: %v", err)
+	}
+	for _, raw := range []string{"<!channel>", "<@U123>", "<https://evil.example|click>"} {
+		if strings.Contains(text, raw) {
+			t.Fatalf("untrusted %q reached Slack unescaped: %q", raw, text)
+		}
+	}
+	for _, want := range []string{"&lt;!channel&gt; &amp; &lt;https://evil.example|click&gt;", "&lt;@U123&gt; a &amp; b"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("expected escaped %q in %q", want, text)
+		}
+	}
+}
+
+func TestSlackDigestPacksWithinLimit(t *testing.T) {
+	m := batchMsg(300)
+	for i := range m.Items {
+		m.Items[i].Name = "vuln🙂" + itoa(i)
+		m.Items[i].Summary = strings.Repeat("漏洞", 50)
+	}
+	text, kept := slackText(m)
+	if kept <= 0 || kept >= 300 {
+		t.Fatalf("kept = %d, want a partial digest", kept)
+	}
+	if n := utf8.RuneCountInString(text); n > slackTextLimit {
+		t.Fatalf("digest is %d characters, limit %d", n, slackTextLimit)
+	}
+	if !utf8.ValidString(text) {
+		t.Fatal("digest was cut inside a multi-byte character")
+	}
+	if !strings.Contains(text, "300 total") {
+		t.Fatalf("digest title should state the batch total, got %q", text[:80])
+	}
+	if !strings.Contains(text, "<https://artex.local/function/findings|View all on the platform>") {
+		t.Fatal("digest footer link missing")
+	}
+	if _, kept := slackText(batchMsg(3)); kept != 3 {
+		t.Fatalf("a small digest should keep every item, kept %d", kept)
+	}
+}
+
+func TestSlackErrorClassification(t *testing.T) {
+	cases := []struct {
+		code      int
+		body      string
+		permanent bool
+	}{
+		{http.StatusTooManyRequests, "rate_limited", false},
+		{http.StatusNotFound, "no_service", true},
+		{http.StatusInternalServerError, "rollup_error", false},
+	}
+	for _, c := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(c.code)
+			_, _ = io.WriteString(w, c.body)
+		}))
+		t.Cleanup(srv.Close)
+		_, err := (slackChannel{}).Send(context.Background(), map[string]any{"webhook": slackTestURL(t, srv)}, singleMsg())
+		if err == nil || IsPermanent(err) != c.permanent {
+			t.Errorf("HTTP %d %s: err = %v, permanent = %v; want permanent = %v", c.code, c.body, err, IsPermanent(err), c.permanent)
+		}
+		if err != nil && strings.Contains(err.Error(), "XXXX") {
+			t.Errorf("HTTP %d: error leaks the webhook secret: %v", c.code, err)
+		}
 	}
 }
