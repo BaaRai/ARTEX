@@ -162,6 +162,14 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
 			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
 		}
+		// Built-in ask rules (artifact loaders) wait for an operator on the worker.
+		// This guard cannot ask, so the same match is a deny. User ask rules stay
+		// out of here.
+		if dec, ok := g.interceptor.MatchBuiltinAsk(ev.ToolName, ev.Input); ok {
+			ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
+			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
+			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
+		}
 	}
 	scope, gated := g.gateScope(ctx)
 	// The hook sees ExecuteExtraTool for every deferred custom tool and every MCP

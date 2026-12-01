@@ -738,7 +738,7 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 }
 
 // builtinRulePrefix marks the rules seeded by the platform (db.seedDefaultInterceptRules
-// and its v2/v3 migrations).
+// and its later migrations).
 const builtinRulePrefix = "[built-in]"
 
 // MatchBuiltin is Match restricted to the built-in deny rules: the enabled rules
@@ -774,6 +774,44 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 			RuleName: r.Name, ConfigDigest: digestInput(configJSON),
 			Action:  r.Action,
 			Message: msg,
+			RuleID:  r.ID,
+		}, true
+	}
+	return Decision{}, false
+}
+
+// MatchBuiltinAsk is Match restricted to the built-in ask rules. The worker
+// guard asks the operator; the planner's target-only guard has no per-call
+// approval, so it denies the same match instead of letting the loader run.
+// User ask rules are not included. When the rules cannot be loaded it returns
+// a deny.
+func (i *Interceptor) MatchBuiltinAsk(toolName string, input []byte) (Decision, bool) {
+	i.mu.RLock()
+	loaded := i.cached != nil
+	i.mu.RUnlock()
+	if !loaded && i.db == nil {
+		return Decision{}, false
+	}
+	if !i.IsToolEnabled(toolName) {
+		return Decision{}, false
+	}
+	rules, err := i.rules()
+	if err != nil {
+		return storeUnreadableDecision(), true
+	}
+	for _, r := range rules {
+		if r.Action != "ask" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatches(r, toolName, input) {
+			continue
+		}
+		msg := r.Message
+		if msg == "" {
+			msg = defaultMessage(r.Action, r.Name)
+		}
+		configJSON, _ := json.Marshal(r.InterceptRule)
+		return Decision{
+			RuleName: r.Name, ConfigDigest: digestInput(configJSON),
+			Action:  "deny",
+			Message: msg + " The planner does not approve target loaders; run the call from a worker if you want to approve it.",
 			RuleID:  r.ID,
 		}, true
 	}

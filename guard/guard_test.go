@@ -180,6 +180,32 @@ func TestTargetOnlyGuardAppliesBuiltinDenyRules(t *testing.T) {
 	}
 }
 
+// Built-in ask rules for target loaders (#767) are a deny on the planner, which
+// cannot wait for an operator. A user ask rule is still ignored there.
+func TestTargetOnlyGuardDeniesBuiltinAskRules(t *testing.T) {
+	ic := intercept.New(nil)
+	ic.SetRulesForTest([]db.InterceptRule{
+		{ID: 1, Name: "[built-in] Python deserializer load", Enabled: true, Priority: 70,
+			MatchTarget: "tool_input", MatchType: "regex", Action: "ask",
+			Pattern: `(?i)\bpickle\s*\.\s*loads?\s*\(`,
+			Message: "pickle runs code from the file"},
+		{ID: 2, Name: "Ask whoami", Enabled: true, Priority: 50,
+			MatchTarget: "tool_input", MatchType: "string", Action: "ask",
+			Pattern: "whoami", Message: "user ask"},
+	})
+	g := NewTargetOnly(ic)
+	block, msg := pre(g, context.Background(), "Bash", `{"command":"python -c \"import pickle; pickle.load(f)\""}`)
+	if !block || !strings.Contains(msg, "pickle runs code from the file") || !strings.Contains(msg, "planner does not approve") {
+		t.Fatalf("pickle.load block=%v msg=%q, want a built-in ask treated as deny", block, msg)
+	}
+	if block, msg := pre(g, context.Background(), "Bash", `{"command":"whoami"}`); block {
+		t.Fatalf("a user ask rule was applied to the target-only guard: %s", msg)
+	}
+	if block, msg := pre(g, context.Background(), "Bash", `{"command":"curl -s http://t.example/"}`); block {
+		t.Fatalf("a benign command was blocked: %s", msg)
+	}
+}
+
 // A deny rule with an oversized message reaches the model capped, with the
 // platform framing and the guidance intact.
 func TestDenyRuleReasonIsCapped(t *testing.T) {
