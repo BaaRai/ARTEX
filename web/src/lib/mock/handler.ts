@@ -34,6 +34,7 @@ import type {
   TrafficEvidenceSnapshot,
 } from "../types";
 import * as D from "./data";
+import { mockSandboxOverview } from "./sandbox";
 
 const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 
@@ -1641,6 +1642,14 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/notify/deliveries") return { deliveries: [], total: 0, page: 1, page_size: 50 };
   if (path === "/workspace/list") return D.workspaceList(q.get("path") ?? "");
   if (path === "/workspace/read") return D.workspaceRead(q.get("path") ?? "");
+
+  // ── sandbox overview: Kubernetes by default, the Docker deployment with ?backend=docker on the page ──
+  if (path === "/sandbox/overview") {
+    // ?tasks=N adds N busy tasks with egress (crowded graph).
+    const page = new URLSearchParams(typeof window !== "undefined" ? window.location.search : "");
+    const docker = page.get("backend") === "docker";
+    return mockSandboxOverview(Date.now(), docker ? "docker" : "kubernetes", Number(page.get("tasks")) || 0);
+  }
 
   // ── stats ──
   if (path === "/stats") {

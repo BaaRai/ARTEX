@@ -7,6 +7,7 @@ import { t } from "@/i18n";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
+import type { SandboxOverview } from "@/lib/sandbox-topology";
 import { SSEStream } from "@/lib/sse";
 import type {
   ActiveFindingRetest,
@@ -461,6 +462,9 @@ export const api = {
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
   // ---- stats ----
   stats: (task?: string) => get<Stats>(`/stats${tq(task)}`),
+  // Live view of the execution sandbox (runner, per-task worker and egress proxy, egress audit tail).
+  // Always 200: a disabled sandbox or an unreachable runner is reported in the payload.
+  sandboxOverview: () => get<SandboxOverview>("/sandbox/overview"),
   // Asset test coverage (rough estimate, for reference): share of in-scope assets touched by facts + total/tested per type.
   taskCoverage: (id: string) =>
     get<{
