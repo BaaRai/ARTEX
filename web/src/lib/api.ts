@@ -35,6 +35,8 @@ import type {
   DailyTokenBucket,
   DeleteTaskOptions,
   DeleteTaskResult,
+  DynamicRun,
+  DynamicSummary,
   Edge,
   EvidenceBodyPreview,
   ExplorationNodePage,
@@ -76,6 +78,20 @@ import type {
   NotificationMeta,
   PromptVar,
   PromptVersion,
+  QAIJob,
+  QAIPQCSummary,
+  QAIProvider,
+  QAIStatus,
+  QAIToolMeta,
+  QAIVendor,
+  QDTInput,
+  QDTRun,
+  QDTSummary,
+  QRTGraph,
+  QRTGraphSummary,
+  QRTObservation,
+  QRTRun,
+  QRTRunSummary,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -1587,4 +1603,122 @@ export const api = {
   // ledger, exact per call, covering per-agent bindings / pooling / interrupted spend).
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+
+  qaiVendors: () => get<{ vendors: QAIVendor[]; tools: QAIToolMeta[] }>("/qai/vendors"),
+  qaiProviders: () => get<{ providers: QAIProvider[] }>("/qai/providers"),
+  qaiSaveProvider: (
+    p: Partial<QAIProvider> & { api_key?: string; clear_api_key?: boolean; timeout_seconds?: number },
+  ) => post<{ id: number }>("/qai/providers", p),
+  qaiDeleteProvider: (id: number) => del<{ deleted: number }>(`/qai/providers/${id}`),
+  qaiActivateProvider: (id: number) => post<{ ok: boolean }>("/qai/providers/active", { id }),
+  qaiTestProvider: (id: number) =>
+    post<{ ok: boolean; vendor?: string; base_url?: string; error?: string }>(`/qai/providers/${id}/test`),
+  qaiStatus: () => get<QAIStatus>("/qai/status"),
+  qaiJobs: (limit = 50) => get<{ jobs: QAIJob[] }>(`/qai/jobs?limit=${limit}`),
+  qaiJob: (id: number) => get<QAIJob>(`/qai/jobs/${id}`),
+  qaiCancelJob: (id: number) => post<{ ok: boolean }>(`/qai/jobs/${id}/cancel`),
+  qaiRun: (body: {
+    kind: string;
+    vendor?: string;
+    program?: string;
+    prompt?: string;
+    system?: string;
+    backend?: string;
+    shots?: number;
+    params?: Record<string, unknown>;
+  }) => post<{ job: QAIJob; result?: QAIJob["result"]; hex?: string; bytes?: number }>("/qai/run", body),
+  qaiPQC: (text: string, checklist = false) =>
+    post<{ pqc: QAIPQCSummary; checklist?: string[] }>("/qai/pqc", {
+      text,
+      checklist,
+    }),
+  qaiPQCRules: () => get<{ checklist: string[] }>("/qai/pqc/rules"),
+
+  // ---- QUARTEX-QRT ----
+  qrtGraphs: (task?: string) => get<{ graphs: QRTGraphSummary[] }>(`/qrt/graphs${tq(task)}`),
+  qrtBuild: (body: { task_id: number; scope_asset_ids?: number[]; observations: QRTObservation[]; mirror?: boolean }) =>
+    post<{ graph: QRTGraph }>("/qrt/build", body),
+  qrtOptimize: (body: {
+    task_id: number;
+    graph_id: number;
+    mode?: "qubo" | "qaoa";
+    vendor?: string;
+    backend?: string;
+    shots?: number;
+    budget?: number;
+    max_candidates?: number;
+  }) => post<{ run: QRTRun }>("/qrt/optimize", body),
+  qrtRuns: (task?: string) => get<{ runs: QRTRunSummary[] }>(`/qrt/runs${tq(task)}`),
+  qrtRun: (id: number, task?: string) => get<{ run: QRTRun }>(`/qrt/runs/${id}${tq(task)}`),
+  qrtReport: async (id: number, task?: string) => {
+    const token = getToken();
+    const r = await fetch(`/api/qrt/runs/${id}/report${tq(task)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) throw new Error(t("QRT report failed: {error}", { error: r.status }));
+    return r.text();
+  },
+  qrtIntent: (body: {
+    task_id: number;
+    run_id: number;
+    candidate_key: string;
+    asset_ids?: number[];
+    parent_ids?: number[];
+    priority?: number;
+    confirm: boolean;
+  }) => post<{ intent_id: number; summary: string; priority: number }>("/qrt/intent", body),
+
+  // ---- QUARTEX-QDT ----
+  qdtRuns: (task?: string) => get<{ qdt_runs: QDTSummary[] }>(`/qrt/halflife${tq(task)}`),
+  qdtCompute: (body: QDTInput & { task_id: number; graph_id: number; qrt_run_id?: number }) =>
+    post<{ qdt_run: QDTRun }>("/qrt/halflife", body),
+  qdtRun: (id: number, task?: string) => get<{ qdt_run: QDTRun }>(`/qrt/halflife/${id}${tq(task)}`),
+  qdtReport: async (id: number, task?: string) => {
+    const token = getToken();
+    const r = await fetch(`/api/qrt/halflife/${id}/report${tq(task)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) throw new Error(t("QDT report failed: {error}", { error: r.status }));
+    return r.text();
+  },
+  dynamicRuns: (task?: string) => get<{ dynamic_runs: DynamicSummary[] }>(`/qrt/dynamic${tq(task)}`),
+  dynamicCompute: (body: {
+    task_id: number;
+    graph_id: number;
+    qrt_run_id?: number;
+    qdt_run_id?: number;
+    periods?: number;
+    period_label?: string;
+    budget_per_period?: number;
+    risk_growth?: number;
+    discount?: number;
+    penalty?: number;
+    max_candidates?: number;
+    vendor?: string;
+    backend?: string;
+    shots?: number;
+    precedence?: Record<string, string[]>;
+  }) => post<{ dynamic_run: DynamicRun }>("/qrt/dynamic", body),
+  dynamicRun: (id: number, task?: string) => get<{ dynamic_run: DynamicRun }>(`/qrt/dynamic/${id}${tq(task)}`),
+  dynamicReport: async (id: number, task?: string) => {
+    const token = getToken();
+    const r = await fetch(`/api/qrt/dynamic/${id}/report${tq(task)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) throw new Error(t("Dynamic report failed: {error}", { error: r.status }));
+    return r.text();
+  },
+  qrtCBOM: async (graphId: number, task?: string, qrtRunId?: number, qdtRunId?: number) => {
+    const token = getToken();
+    const params = new URLSearchParams();
+    if (task) params.set("task", task);
+    if (qrtRunId) params.set("run", String(qrtRunId));
+    if (qdtRunId) params.set("qdt", String(qdtRunId));
+    const suffix = params.size ? `?${params.toString()}` : "";
+    const r = await fetch(`/api/qrt/graphs/${graphId}/cbom${suffix}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) throw new Error(t("CBOM export failed: {error}", { error: r.status }));
+    return r.text();
+  },
 };

@@ -12,6 +12,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,10 +22,12 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/qai"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
@@ -96,6 +99,15 @@ type Config struct {
 	UserAgent string
 	// CustomHeaders are static Bedrock gateway headers, one Name: Value per line.
 	CustomHeaders string
+	// QAI fields apply only to format=quantum (QUARTEX). Vendor selects the
+	// adapter, Backend/Project/Region target hardware or a cloud resource, and
+	// QAIOptions carries vendor-specific JSON options.
+	QAIVendor  string
+	QAIBackend string
+	QAIProject string
+	QAIRegion  string
+	QAIOptions string
+	QAITimeout time.Duration
 	// Retry holds the retry parameters resolved for this config (profile override →
 	// global policy → built-in default, resolved server-side). See RetryConfig for
 	// the per-layer semantics; zero values = fully inherit the built-in defaults.
@@ -157,6 +169,11 @@ const (
 const FormatOllama llm.Format = "ollama"
 const FormatBedrockGateway llm.Format = "bedrock-gateway"
 
+// FormatQAI marks a QUARTEX Quantum AI inference profile. On the wire it uses
+// the vendor-neutral QAI job protocol (submit/poll/result) instead of the
+// Anthropic/OpenAI formats; see qai.InferenceProvider.
+const FormatQAI llm.Format = qai.FormatQuantum
+
 // DefaultOllamaBaseURL is the base of Ollama's OpenAI-compatible endpoint the
 // provider appends /chat/completions to. Must never end up empty: with an
 // empty BaseURL, the SDK would fall back to OpenAI's public endpoint.
@@ -187,7 +204,17 @@ func normalizeOllamaBaseURL(raw string) string {
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
 // usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+func (c Config) NeedsAPIKey() bool {
+	if c.Format == FormatQAI {
+		id, ok := qai.ParseVendor(c.QAIVendor)
+		if !ok {
+			return true
+		}
+		v, _ := qai.VendorByID(id)
+		return v.Auth != qai.AuthNone
+	}
+	return c.Format != FormatOllama
+}
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
@@ -350,6 +377,25 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		c.Format = FormatBedrockGateway
 		// No public-provider defaults: an absent URL, model or token fails closed.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(c.BaseURL, "/invoke-with-response-stream"), "/invoke"), "/")
+	case "quantum", "qai", "qai-gateway":
+		c.Format = FormatQAI
+		c.QAIVendor = strings.TrimSpace(os.Getenv("ARTEX_QAI_VENDOR"))
+		if c.QAIVendor == "" {
+			c.QAIVendor = "qai-gateway"
+		}
+		c.QAIBackend = strings.TrimSpace(os.Getenv("ARTEX_QAI_BACKEND"))
+		c.QAIProject = strings.TrimSpace(os.Getenv("ARTEX_QAI_PROJECT"))
+		c.QAIRegion = strings.TrimSpace(os.Getenv("ARTEX_QAI_REGION"))
+		c.QAIOptions = strings.TrimSpace(os.Getenv("ARTEX_QAI_OPTIONS"))
+		c.QAITimeout = envQAITimeout()
+		if c.BaseURL == "" {
+			if v, ok := qai.VendorByID(qai.VendorID(c.QAIVendor)); ok {
+				c.BaseURL = v.BaseURL
+			}
+		}
+		if c.Model == "" {
+			c.Model = "qai-inference"
+		}
 	default:
 		c.Format = llm.FormatAnthropic
 		// provider appends "/v1/messages".
@@ -359,6 +405,16 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		}
 	}
 	return c
+}
+
+// envQAITimeout parses ARTEX_QAI_TIMEOUT as whole seconds; invalid or missing
+// values leave the field zero so the qai package applies its default.
+func envQAITimeout() time.Duration {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ARTEX_QAI_TIMEOUT")))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return time.Duration(n) * time.Second
 }
 
 // isFalsy reports whether an env-var string explicitly requests "off". Empty or
@@ -383,6 +439,8 @@ func (c Config) Provider() string {
 		return "ollama"
 	case FormatBedrockGateway:
 		return "bedrock-gateway"
+	case FormatQAI:
+		return "quantum"
 	}
 	return "anthropic"
 }
@@ -402,6 +460,23 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	}
 	if c.RedirectPolicy != nil {
 		client.CheckRedirect = c.RedirectPolicy.CheckRedirect
+	}
+	if c.Format == FormatQAI {
+		vendor, ok := qai.ParseVendor(c.QAIVendor)
+		if !ok {
+			return nil, fmt.Errorf("unknown QAI vendor %q", c.QAIVendor)
+		}
+		qc := qai.ProviderConfig{
+			Name: c.QAIVendor, Vendor: vendor, BaseURL: c.BaseURL, APIKey: c.APIKey,
+			Backend: c.QAIBackend, Project: c.QAIProject, Region: c.QAIRegion,
+			Model: c.Model, Proxy: c.Proxy, Timeout: c.QAITimeout, Enabled: true,
+		}
+		if strings.TrimSpace(c.QAIOptions) != "" {
+			if err := json.Unmarshal([]byte(c.QAIOptions), &qc.Options); err != nil {
+				return nil, fmt.Errorf("QAI options: %w", err)
+			}
+		}
+		return qai.NewInferenceProvider(qc)
 	}
 	wireFormat := c.Format
 	baseURL := c.BaseURL

@@ -1966,3 +1966,334 @@ export interface SharedBrowserInput {
   text?: string;
   keyCode?: number;
 }
+
+// ---- QUARTEX (Quantum AI) ----
+export type QAIVendorID =
+  | "ibm-quantum"
+  | "azure-quantum"
+  | "aws-braket"
+  | "google-quantum"
+  | "dwave"
+  | "ionq"
+  | "rigetti"
+  | "quantinuum"
+  | "xanadu"
+  | "quera"
+  | "pasqal"
+  | "aqt"
+  | "quantum-inspire"
+  | "fujitsu"
+  | "toshiba"
+  | "oneqbit"
+  | "nvidia-quantum"
+  | "qiskit-aer"
+  | "quantum-machines"
+  | "qblox"
+  | "qai-gateway"
+  | "custom";
+
+export interface QAIVendor {
+  id: QAIVendorID;
+  name: string;
+  family: string;
+  auth: "none" | "bearer" | "api-key" | "aws-sigv4" | "azure-token" | "oauth2";
+  base_url: string;
+  capabilities: string[];
+  languages: string[];
+  note: string;
+}
+
+export interface QAIProvider {
+  id: number;
+  name: string;
+  vendor: QAIVendorID;
+  base_url: string;
+  api_key_hint?: string;
+  region?: string;
+  project?: string;
+  backend?: string;
+  model?: string;
+  proxy?: string;
+  options?: Record<string, string>;
+  enabled: boolean;
+  priority: number;
+  active: boolean;
+}
+
+export interface QAIJob {
+  id: number;
+  provider_id: number | null;
+  vendor: QAIVendorID;
+  kind: "circuit" | "qubo" | "inference" | "qrng" | "sample";
+  external_id: string;
+  state: "queued" | "running" | "completed" | "failed" | "canceled";
+  request: unknown;
+  result: {
+    state?: string;
+    text?: string;
+    counts?: Record<string, number>;
+    values?: Record<string, unknown>;
+    error?: string;
+    raw?: unknown;
+  };
+  error: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface QAIStatus {
+  enabled: boolean;
+  providers: number;
+  active: boolean;
+  active_name: string;
+  active_vendor: string;
+  jobs: number;
+  format: string;
+}
+
+export interface QAIToolMeta {
+  name: string;
+  description: string;
+  schema: Record<string, unknown>;
+}
+
+export interface QAICryptoIssue {
+  id: string;
+  algorithm: string;
+  evidence: string;
+  severity: "critical" | "high" | "medium" | "low" | string;
+  quantum_impact: "shor" | "grover" | "none-hash" | "protocol" | string;
+  replacement: string;
+  note: string;
+}
+
+export interface QAIPQCSummary {
+  scanned_bytes: number;
+  issues: QAICryptoIssue[];
+  verdict: string;
+  counts: Record<string, number>;
+}
+
+// ---- QUARTEX-QRT (crypto graph + quantum migration) ----
+export interface QRTEvidenceRef {
+  kind: string;
+  value: string;
+  detail?: string;
+}
+
+export interface QRTObservation {
+  kind: string;
+  label?: string;
+  text: string;
+  target?: string;
+  source?: string;
+  asset_ids?: number[];
+  traffic_ids?: string[];
+  finding_ids?: number[];
+  node_ids?: number[];
+  sensitivity?: string;
+  long_lived?: boolean;
+  public?: boolean;
+  exploration_node_id?: number;
+}
+
+export interface QRTSummary {
+  observations: number;
+  algorithms: number;
+  assets: number;
+  critical: number;
+  high: number;
+  score: number;
+}
+
+export interface QRTGraphSummary {
+  id: number;
+  task_id: number;
+  created_at: string;
+  summary: QRTSummary;
+}
+
+export interface QRTGraph extends QRTGraphSummary {
+  scope: { task_id: number; asset_ids?: number[] };
+  nodes: Record<
+    string,
+    {
+      key: string;
+      kind: string;
+      label: string;
+      payload?: Record<string, unknown>;
+      pqc?: QAICryptoIssue[];
+      score: number;
+      evidence?: QRTEvidenceRef[];
+      asset_ids?: number[];
+      exploration_node_id?: number;
+    }
+  >;
+  edges: Array<{
+    from: string;
+    to: string;
+    rel: string;
+    weight: number;
+    evidence?: QRTEvidenceRef[];
+  }>;
+}
+
+export interface QRTCandidate {
+  key: string;
+  title: string;
+  summary: string;
+  benefit: number;
+  cost: number;
+  score: number;
+  asset_ids?: number[];
+  algorithm_ids?: string[];
+  evidence?: QRTEvidenceRef[];
+  intent: string;
+  nist?: string[];
+  priority: number;
+  selected: boolean;
+}
+
+export interface QRTRunSummary {
+  id: number;
+  graph_id: number;
+  task_id: number;
+  mode: string;
+  vendor: string;
+  solver: string;
+  selected: number;
+  created_at: string;
+}
+
+export interface QRTRun extends Omit<QRTRunSummary, "selected"> {
+  selected: string[];
+  backend: string;
+  problem?: unknown;
+  result?: unknown;
+  warning?: string;
+  candidates: QRTCandidate[];
+  score?: Record<string, number>;
+}
+
+// ---- QUARTEX-QDT (crypto decryption twin) ----
+export interface QDTHorizon {
+  label: string;
+  year: number;
+  confidence: number;
+  note?: string;
+}
+
+export interface QDTInput {
+  horizons?: QDTHorizon[];
+  default_retention_years?: number;
+  retention?: Record<string, number>;
+  owners?: Record<string, string>;
+  third_party?: Record<string, boolean>;
+  now_year?: number;
+  budget_months?: number;
+}
+
+export interface QDTEntry {
+  key: string;
+  rule_id: string;
+  algorithm: string;
+  asset_ids?: number[];
+  evidence?: QRTEvidenceRef[];
+  retention_years: number;
+  crypto_half_life_years: number;
+  decrypt_by_year: number;
+  safe_until_year: number;
+  migration_deadline_year: number;
+  lead_time_months: number;
+  risk_now: number;
+  risk_at_retention: number;
+  migration_cost: number;
+  window_status: string;
+  exposure_status: string;
+  evidence_confidence: string;
+  criticality: string;
+  owner: string;
+  third_party: boolean;
+  priority_score: number;
+  migration_wave: number;
+  replacement: string;
+  nist?: string[];
+  horizon_details?: QDTHorizon[];
+}
+
+export interface QDTSummary {
+  id: number;
+  graph_id: number;
+  qrt_run_id?: number;
+  task_id: number;
+  created_at: string;
+  avg_risk: number;
+  urgent: number;
+  closed: number;
+}
+
+export interface QDTRun {
+  id: number;
+  graph_id: number;
+  qrt_run_id?: number;
+  task_id: number;
+  horizons: QDTHorizon[];
+  entries: QDTEntry[];
+  summary: Record<string, number>;
+  warning?: string;
+  created_at?: string;
+}
+
+// ---- QUARTEX-Dynamic (time-indexed portfolio rebalancing) ----
+export interface DynamicOptions {
+  periods: number;
+  period_label: string;
+  budget_per_period: number;
+  risk_growth: number;
+  discount: number;
+  penalty: number;
+  max_candidates: number;
+  vendor?: string;
+  backend?: string;
+  shots?: number;
+  precedence?: Record<string, string[]>;
+  wave_hints?: Record<string, number>;
+}
+
+export interface DynamicEntry {
+  candidate_key: string;
+  title: string;
+  period: number;
+  cost: number;
+  benefit: number;
+  value: number;
+  wave_hint?: number;
+}
+
+export interface DynamicSummary {
+  id: number;
+  graph_id: number;
+  task_id: number;
+  periods: number;
+  value: number;
+  solver: string;
+  created_at: string;
+}
+
+export interface DynamicRun {
+  id: number;
+  graph_id: number;
+  qrt_run_id?: number;
+  qdt_run_id?: number;
+  task_id: number;
+  options: DynamicOptions;
+  periods: Record<string, string[]>;
+  budget_used: Record<string, number>;
+  entries: DynamicEntry[];
+  score: Record<string, number>;
+  solver: string;
+  vendor?: string;
+  backend?: string;
+  warning?: string;
+  created_at?: string;
+}
