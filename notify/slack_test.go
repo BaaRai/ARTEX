@@ -202,3 +202,41 @@ func TestSlackKeepsUntrustedFieldsOnOneLine(t *testing.T) {
 		t.Fatalf("untrusted newline forged a digest entry in %q", text)
 	}
 }
+
+func TestSlackTruncationKeepsEntitiesAndLinks(t *testing.T) {
+	// A summary limit of 0 means "no limit", so the final cut is the only
+	// guard. The body is all entities: a naive rune cut splits one.
+	m := singleMsg()
+	m.Limits = &Limits{SummaryRunes: 0, AssetsShown: DefaultMaxAssetsShown}
+	m.Items[0].Summary = strings.Repeat("&", 5000)
+	text, _ := slackText(m)
+	if n := utf8.RuneCountInString(text); n > slackTextLimit {
+		t.Fatalf("message is %d characters, limit %d", n, slackTextLimit)
+	}
+	if !strings.HasSuffix(text, "<https://artex.local/function/findings/detail?id=42|View details>") {
+		t.Fatalf("the detail link should survive the cut, message ends with %q", text[len(text)-60:])
+	}
+	body := strings.TrimSuffix(text, "<https://artex.local/function/findings/detail?id=42|View details>")
+	if amp := strings.LastIndex(body, "&"); amp >= 0 && !strings.Contains(body[amp:], ";") {
+		t.Fatalf("the cut split an entity: ...%q", body[len(body)-20:])
+	}
+}
+
+func TestSlackValidateRequiresTheWebhookShape(t *testing.T) {
+	bad := []string{
+		"https://hooks.slack.com:8443/services/T000/B000/XXXX", // explicit port
+		"https://hooks.slack.com/services/T000/B000/XXXX?x=1",  // query
+		"https://hooks.slack.com/services/T000/B000/XXXX#frag", // fragment
+		"https://hooks.slack.com/services/",                    // no token
+		"https://hooks.slack.com/services/T000/B000",           // incomplete token
+		"https://hooks.slack.com/services/../api/XXXX/x",       // path games
+		"https://hooks.slack.com/services/T000/B000/XXXX/extra",
+	}
+	for _, u := range bad {
+		if err := (slackChannel{}).Validate(map[string]any{"webhook": u}); err == nil {
+			t.Errorf("%q should be rejected", u)
+		} else if strings.Contains(err.Error(), "XXXX") {
+			t.Errorf("error for %q leaks the secret part of the URL: %v", u, err)
+		}
+	}
+}
