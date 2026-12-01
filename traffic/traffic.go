@@ -348,8 +348,8 @@ func Open(dir, addr string) (*Traffic, error) {
 	// go-mitmproxy writes the CA private key with os.Create (0666 less the umask),
 	// readable by every local user, the agents' executor included. Only the proxy
 	// in this process needs it. The certificate beside it (CACertPath) stays
-	// readable: the agents' tools trust it. The chmod goes through a descriptor
-	// under dir, never by path (cakey_unix.go).
+	// readable: the agents' tools trust it. The key is checked through a
+	// descriptor under dir and never chmodded by path or in place (cakey_unix.go).
 	if err := restrictCAKey(dir); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("restrict the MITM CA key: %w", err)

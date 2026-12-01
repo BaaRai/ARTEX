@@ -263,3 +263,77 @@ func TestLockDownCAKeyUpgradeFromOlderVersion(t *testing.T) {
 	}
 	wantMode(t, key, 0o600)
 }
+
+// The unlink-after-open race on a hard link: while LockDownCAKey runs, another
+// process cycles the key name through a file of its own, a hard link to a host
+// file and nothing. Opened as the hard link and unlinked before the descriptor's
+// Stat, the key would show one link and the same inode, and the chmod would land
+// on the host file. However often LockDownCAKey runs, the host file keeps its
+// mode. Bounded by an iteration count and a time budget.
+func TestLockDownCAKeyHardlinkUnlinkRace(t *testing.T) {
+	if testing.Short() {
+		t.Skip("long race test")
+	}
+	const (
+		maxIter = 20000
+		budget  = 2 * time.Minute
+	)
+	data, outside := t.TempDir(), t.TempDir()
+	victim := filepath.Join(outside, "host-file")
+	writeMode(t, victim, 0o644)
+	key := caKeyPath(data)
+	caDir := filepath.Dir(key)
+	if err := os.MkdirAll(caDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(victim, filepath.Join(caDir, "probe")); err != nil {
+		t.Skipf("hard link: %v", err)
+	}
+	if err := os.Remove(filepath.Join(caDir, "probe")); err != nil {
+		t.Fatal(err)
+	}
+	own, link := filepath.Join(caDir, "own.tmp"), filepath.Join(caDir, "link.tmp")
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			// The key name: a file of the attacker's own, then a hard link to the host
+			// file renamed over it, then nothing.
+			_ = os.WriteFile(own, []byte("own"), 0o644)
+			_ = os.Rename(own, key)
+			_ = os.Link(victim, link)
+			_ = os.Rename(link, key)
+			_ = os.Remove(key)
+		}
+	}()
+
+	start := time.Now()
+	iter, accepted := 0, 0
+	for ; iter < maxIter && time.Since(start) < budget; iter++ {
+		if LockDownCAKey(data) == nil {
+			accepted++
+		}
+		fi, err := os.Lstat(victim)
+		if err != nil {
+			close(stop)
+			<-done
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o644 {
+			close(stop)
+			<-done
+			t.Fatalf("iteration %d: the host file is now %o: the chmod went through a hard link", iter, fi.Mode().Perm())
+		}
+	}
+	close(stop)
+	<-done
+	wantMode(t, victim, 0o644)
+	t.Logf("%d iterations in %v, %d accepted (the attacker's own file or no key), host file still 0644", iter, time.Since(start).Round(time.Millisecond), accepted)
+}
