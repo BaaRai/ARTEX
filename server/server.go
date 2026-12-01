@@ -27,6 +27,13 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
+	"github.com/Autumn-27/artex/atlas"
+	"github.com/Autumn-27/artex/capec"
+	"github.com/Autumn-27/artex/d3fend"
+	"github.com/Autumn-27/artex/emb3d"
+	"github.com/Autumn-27/artex/engage"
+	"github.com/Autumn-27/artex/fight"
+	"github.com/Autumn-27/artex/mitreattack"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -61,6 +68,13 @@ type Server struct {
 	sandboxMode   string
 	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
 
+	mitre  *mitreattack.Engine
+	emb3d  *emb3d.Engine
+	d3fend *d3fend.Engine
+	atlas  *atlas.Engine
+	fight  *fight.Engine
+	engage *engage.Engine
+	capec  *capec.Engine
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
 	// browser is the shared Chromium the operator can watch and take over
@@ -236,6 +250,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.initSetupToken()
 	s.loadPasswordVersion()
 	s.initSideQuestions()
+	s.initMITRE()
+	s.initEMB3D()
+	s.initD3FEND()
+	s.initATLAS()
+	s.initFIGHT()
+	s.initENGAGE()
+	s.initCAPEC()
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
 	// and again on every policy save (saveLLMRetryPolicy).
 	s.applyRetryPolicy()
@@ -313,7 +334,15 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireTools(m.pg, domainReg)   // built-in tools table: filter per agent + override description/schema + inject defaults
 		seedPrompts(m.pg)            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
 		warnBrokenSkills(s.skillDir) // surface skills whose frontmatter silently failed to parse
-		s.seedOrchestrationTools()   // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		s.seedOrchestrationTools()
+		s.seedMITRETools()
+		s.seedEMB3DTools()
+		s.seedD3FENDTools()
+		s.seedATLASTools()
+		s.seedFIGHTTools()
+		s.seedENGAGETools()
+		s.seedCAPECTools()
+   // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -1131,7 +1160,131 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/target-gate/exemptions/history", s.targetGateExemptionHistory)
 	mux.HandleFunc("GET /api/intercept/judge", s.interceptGetJudgeConfig)
 	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
-	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // cumulative token usage of fallback approval
+	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage)
+
+	mux.HandleFunc("GET /api/mitre/dashboard", s.pgMITREDashboard)
+	mux.HandleFunc("GET /api/attack/catalog", s.pgMITRECatalog)
+	mux.HandleFunc("GET /api/attack/search", s.pgMITRESearch)
+	mux.HandleFunc("GET /api/attack/objects/{id}", s.pgMITREObject)
+	mux.HandleFunc("GET /api/attack/matrix", s.pgMITREMatrix)
+	mux.HandleFunc("GET /api/attack/capabilities", s.pgMITRECapabilities)
+	mux.HandleFunc("GET /api/attack/mappings", s.pgMITREListMappings)
+	mux.HandleFunc("POST /api/attack/mappings", s.pgMITRECreateMapping)
+	mux.HandleFunc("DELETE /api/attack/mappings/{id}", s.pgMITREDeleteMapping)
+	mux.HandleFunc("GET /api/attack/coverage", s.pgMITRECoverage)
+	mux.HandleFunc("GET /api/attack/navigator", s.pgMITRENavigator)
+
+	mux.HandleFunc("GET /api/emb3d/catalog", s.pgEMB3DCatalog)
+	mux.HandleFunc("GET /api/emb3d/search", s.pgEMB3DSearch)
+	mux.HandleFunc("GET /api/emb3d/objects/{id}", s.pgEMB3DObject)
+	mux.HandleFunc("GET /api/emb3d/threats", s.pgEMB3DThreats)
+	mux.HandleFunc("GET /api/emb3d/mitigations", s.pgEMB3DMitigations)
+	mux.HandleFunc("POST /api/emb3d/assess", s.pgEMB3DAssess)
+	mux.HandleFunc("GET /api/emb3d/capabilities", s.pgEMB3DCapabilities)
+	mux.HandleFunc("GET /api/emb3d/infer", s.pgEMB3DInfer)
+	mux.HandleFunc("GET /api/emb3d/profiles", s.pgEMB3DListProfiles)
+	mux.HandleFunc("POST /api/emb3d/profiles", s.pgEMB3DSaveProfile)
+	mux.HandleFunc("DELETE /api/emb3d/profiles/{id}", s.pgEMB3DDeleteProfile)
+	mux.HandleFunc("GET /api/emb3d/mappings", s.pgEMB3DListMappings)
+	mux.HandleFunc("POST /api/emb3d/mappings", s.pgEMB3DCreateMapping)
+	mux.HandleFunc("DELETE /api/emb3d/mappings/{id}", s.pgEMB3DDeleteMapping)
+	mux.HandleFunc("GET /api/emb3d/coverage", s.pgEMB3DCoverage)
+
+	mux.HandleFunc("GET /api/d3fend/catalog", s.pgD3FENDCatalog)
+	mux.HandleFunc("GET /api/d3fend/search", s.pgD3FENDSearch)
+	mux.HandleFunc("GET /api/d3fend/objects/{id}", s.pgD3FENDObject)
+	mux.HandleFunc("GET /api/d3fend/related", s.pgD3FENDRelated)
+	mux.HandleFunc("GET /api/d3fend/descendants", s.pgD3FENDDescendants)
+	mux.HandleFunc("GET /api/d3fend/tactics", s.pgD3FENDTactics)
+	mux.HandleFunc("GET /api/d3fend/countermeasures", s.pgD3FENDCountermeasures)
+	mux.HandleFunc("POST /api/d3fend/assess", s.pgD3FENDAssess)
+	mux.HandleFunc("GET /api/d3fend/capabilities", s.pgD3FENDCapabilities)
+	mux.HandleFunc("GET /api/d3fend/profiles", s.pgD3FENDListProfiles)
+	mux.HandleFunc("POST /api/d3fend/profiles", s.pgD3FENDSaveProfile)
+	mux.HandleFunc("DELETE /api/d3fend/profiles/{id}", s.pgD3FENDDeleteProfile)
+	mux.HandleFunc("GET /api/d3fend/mappings", s.pgD3FENDListMappings)
+	mux.HandleFunc("POST /api/d3fend/mappings", s.pgD3FENDCreateMapping)
+	mux.HandleFunc("DELETE /api/d3fend/mappings/{id}", s.pgD3FENDDeleteMapping)
+	mux.HandleFunc("GET /api/d3fend/coverage", s.pgD3FENDCoverage)
+
+	mux.HandleFunc("GET /api/atlas/catalog", s.pgATLASCatalog)
+	mux.HandleFunc("GET /api/atlas/search", s.pgATLASSearch)
+	mux.HandleFunc("GET /api/atlas/objects/{id}", s.pgATLASObject)
+	mux.HandleFunc("GET /api/atlas/tactics", s.pgATLASTactics)
+	mux.HandleFunc("GET /api/atlas/techniques", s.pgATLASTechniques)
+	mux.HandleFunc("GET /api/atlas/mitigations", s.pgATLASMitigations)
+	mux.HandleFunc("GET /api/atlas/case-studies", s.pgATLASCaseStudies)
+	mux.HandleFunc("GET /api/atlas/capabilities", s.pgATLASCapabilities)
+	mux.HandleFunc("GET /api/atlas/profiles", s.pgATLASListProfiles)
+	mux.HandleFunc("POST /api/atlas/profiles", s.pgATLASSaveProfile)
+	mux.HandleFunc("DELETE /api/atlas/profiles/{id}", s.pgATLASDeleteProfile)
+	mux.HandleFunc("GET /api/atlas/mappings", s.pgATLASListMappings)
+	mux.HandleFunc("POST /api/atlas/mappings", s.pgATLASCreateMapping)
+	mux.HandleFunc("DELETE /api/atlas/mappings/{id}", s.pgATLASDeleteMapping)
+	mux.HandleFunc("GET /api/atlas/coverage", s.pgATLASCoverage)
+	mux.HandleFunc("GET /api/atlas/navigator", s.pgATLASNavigator)
+
+	mux.HandleFunc("GET /api/fight/catalog", s.pgFIGHTCatalog)
+	mux.HandleFunc("GET /api/fight/search", s.pgFIGHTSearch)
+	mux.HandleFunc("GET /api/fight/objects/{id}", s.pgFIGHTObject)
+	mux.HandleFunc("GET /api/fight/tactics", s.pgFIGHTTactics)
+	mux.HandleFunc("GET /api/fight/techniques", s.pgFIGHTTechniques)
+	mux.HandleFunc("GET /api/fight/mitigations", s.pgFIGHTMitigations)
+	mux.HandleFunc("GET /api/fight/data-sources", s.pgFIGHTDataSources)
+	mux.HandleFunc("GET /api/fight/groups", s.pgFIGHTGroups)
+	mux.HandleFunc("GET /api/fight/campaigns", s.pgFIGHTCampaigns)
+	mux.HandleFunc("GET /api/fight/case-studies", s.pgFIGHTCaseStudies)
+	mux.HandleFunc("GET /api/fight/capabilities", s.pgFIGHTCapabilities)
+	mux.HandleFunc("GET /api/fight/profiles", s.pgFIGHTListProfiles)
+	mux.HandleFunc("POST /api/fight/profiles", s.pgFIGHTSaveProfile)
+	mux.HandleFunc("DELETE /api/fight/profiles/{id}", s.pgFIGHTDeleteProfile)
+	mux.HandleFunc("GET /api/fight/mappings", s.pgFIGHTListMappings)
+	mux.HandleFunc("POST /api/fight/mappings", s.pgFIGHTCreateMapping)
+	mux.HandleFunc("DELETE /api/fight/mappings/{id}", s.pgFIGHTDeleteMapping)
+	mux.HandleFunc("GET /api/fight/coverage", s.pgFIGHTCoverage)
+	mux.HandleFunc("GET /api/fight/navigator", s.pgFIGHTNavigator)
+
+	mux.HandleFunc("GET /api/engage/catalog", s.pgENGAGECatalog)
+	mux.HandleFunc("GET /api/engage/search", s.pgENGAGESearch)
+	mux.HandleFunc("GET /api/engage/objects/{id}", s.pgENGAGEObject)
+	mux.HandleFunc("GET /api/engage/goals", func(w http.ResponseWriter, r *http.Request) { s.pgENGAGEByKind(w, r, engage.KindGoal, "goals") })
+	mux.HandleFunc("GET /api/engage/approaches", func(w http.ResponseWriter, r *http.Request) {
+		s.pgENGAGEByKind(w, r, engage.KindApproach, "approaches")
+	})
+	mux.HandleFunc("GET /api/engage/activities", func(w http.ResponseWriter, r *http.Request) {
+		s.pgENGAGEByKind(w, r, engage.KindActivity, "activities")
+	})
+	mux.HandleFunc("GET /api/engage/vulnerabilities", func(w http.ResponseWriter, r *http.Request) {
+		s.pgENGAGEByKind(w, r, engage.KindVulnerability, "vulnerabilities")
+	})
+	mux.HandleFunc("GET /api/engage/references", func(w http.ResponseWriter, r *http.Request) {
+		s.pgENGAGEByKind(w, r, engage.KindReference, "references")
+	})
+	mux.HandleFunc("GET /api/engage/attack-mappings", s.pgENGAGEAttackMappings)
+	mux.HandleFunc("GET /api/engage/matrix", s.pgENGAGEMatrix)
+	mux.HandleFunc("GET /api/engage/capabilities", s.pgENGAGECapabilities)
+	mux.HandleFunc("GET /api/engage/profiles", s.pgENGAGEListProfiles)
+	mux.HandleFunc("POST /api/engage/profiles", s.pgENGAGESaveProfile)
+	mux.HandleFunc("DELETE /api/engage/profiles/{id}", s.pgENGAGEDeleteProfile)
+	mux.HandleFunc("GET /api/engage/mappings", s.pgENGAGEListMappings)
+	mux.HandleFunc("POST /api/engage/mappings", s.pgENGAGECreateMapping)
+	mux.HandleFunc("DELETE /api/engage/mappings/{id}", s.pgENGAGEDeleteMapping)
+	mux.HandleFunc("GET /api/engage/coverage", s.pgENGAGECoverage)
+	mux.HandleFunc("GET /api/engage/layer", s.pgENGAGELayer)
+
+	mux.HandleFunc("GET /api/capec/catalog", s.pgCAPECCatalog)
+	mux.HandleFunc("GET /api/capec/search", s.pgCAPECSearch)
+	mux.HandleFunc("GET /api/capec/objects/{id}", s.pgCAPECObject)
+	mux.HandleFunc("GET /api/capec/patterns", func(w http.ResponseWriter, r *http.Request) { s.pgCAPECByKind(w, r, capec.KindPattern, "patterns") })
+	mux.HandleFunc("GET /api/capec/categories", func(w http.ResponseWriter, r *http.Request) { s.pgCAPECByKind(w, r, capec.KindCategory, "categories") })
+	mux.HandleFunc("GET /api/capec/views", func(w http.ResponseWriter, r *http.Request) { s.pgCAPECByKind(w, r, capec.KindView, "views") })
+	mux.HandleFunc("GET /api/capec/related", s.pgCAPECRelated)
+	mux.HandleFunc("GET /api/capec/capabilities", s.pgCAPECCapabilities)
+	mux.HandleFunc("GET /api/capec/mappings", s.pgCAPECListMappings)
+	mux.HandleFunc("POST /api/capec/mappings", s.pgCAPECCreateMapping)
+	mux.HandleFunc("DELETE /api/capec/mappings/{id}", s.pgCAPECDeleteMapping)
+	mux.HandleFunc("GET /api/capec/coverage", s.pgCAPECCoverage)
+ // cumulative token usage of fallback approval
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the

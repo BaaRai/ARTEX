@@ -18,9 +18,30 @@ import type {
   Asset,
   AssetInterceptRule,
   AssetInterceptRuleInput,
+  AtlasCapability,
+  AtlasCoverageRow,
+  AtlasKind,
+  AtlasMapping,
+  AtlasNavigatorLayer,
+  AtlasObject,
+  AtlasProfile,
+  AtlasRelationship,
+  AttackCapability,
+  AttackCoverageReport,
+  AttackDomain,
+  AttackMapping,
+  AttackMatrix,
+  AttackNavigatorLayer,
+  AttackObject,
   Audit,
   BatchCategoryItem,
   BatchControlItem,
+  CapecCapability,
+  CapecCoverageReport,
+  CapecKind,
+  CapecMapping,
+  CapecObject,
+  CapecRelationship,
   ChatAttachment,
   ChatBridge,
   ChatBridgeIdentity,
@@ -32,13 +53,48 @@ import type {
   ConvTokenSummary,
   CoverageAssetRefs,
   CoverageGraphData,
+  D3fendAssessment,
+  D3fendCapability,
+  D3fendCountermeasure,
+  D3fendCoverageRow,
+  D3fendKind,
+  D3fendMapping,
+  D3fendObject,
+  D3fendProfile,
+  D3fendRelation,
   DailyTokenBucket,
   DeleteTaskOptions,
   DeleteTaskResult,
   Edge,
+  Emb3dCapability,
+  Emb3dCoverageRow,
+  Emb3dKind,
+  Emb3dMapping,
+  Emb3dObject,
+  Emb3dProfile,
+  Emb3dPropertyInference,
+  Emb3dRelationship,
+  Emb3dReport,
+  EngageAttackMapping,
+  EngageCapability,
+  EngageCoverageRow,
+  EngageKind,
+  EngageLayer,
+  EngageMapping,
+  EngageObject,
+  EngageProfile,
+  EngageRelationship,
   EvidenceBodyPreview,
   ExplorationNodePage,
   ExplorationNodeQuery,
+  FightCapability,
+  FightCoverageRow,
+  FightKind,
+  FightMapping,
+  FightNavigatorLayer,
+  FightObject,
+  FightProfile,
+  FightRelationship,
   Finding,
   FindingAssetTree,
   FindingDeepenResponse,
@@ -1587,4 +1643,580 @@ export const api = {
   // ledger, exact per call, covering per-agent bindings / pooling / interrupted spend).
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+
+  mitreDashboard: (task?: string) =>
+    get<MitreDashboardData>(`/mitre/dashboard${task ? `?task=${encodeURIComponent(task)}` : ""}`),
+  attackCatalog: () =>
+    get<{
+      domains: Record<string, string | number>[];
+      stats: Record<string, number>;
+    }>("/attack/catalog"),
+  attackSearch: (q: {
+    text?: string;
+    domain?: AttackDomain | "";
+    kind?: string;
+    tactic?: string;
+    external_id?: string;
+    limit?: number;
+  }) => {
+    const p = new URLSearchParams();
+    if (q.text) p.set("text", q.text);
+    if (q.domain) p.set("domain", q.domain);
+    if (q.kind) p.set("kind", q.kind);
+    if (q.tactic) p.set("tactic", q.tactic);
+    if (q.external_id) p.set("external_id", q.external_id);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ objects: AttackObject[] }>(`/attack/search${suffix}`);
+  },
+  attackObject: (id: string) =>
+    get<{ object: AttackObject; related: AttackObject[]; relationships: Record<string, string>[] }>(
+      `/attack/objects/${encodeURIComponent(id)}`,
+    ),
+  attackMatrix: (domain: AttackDomain) => get<AttackMatrix>(`/attack/matrix?domain=${domain}`),
+  attackCapabilities: (q: { domain?: AttackDomain | ""; technique_id?: string; limit?: number }) => {
+    const p = new URLSearchParams();
+    if (q.domain) p.set("domain", q.domain);
+    if (q.technique_id) p.set("technique_id", q.technique_id);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ capabilities: AttackCapability[] }>(`/attack/capabilities${suffix}`);
+  },
+  attackMappings: (task: string, q: { entity_type?: string; entity_id?: number; technique_id?: string } = {}) => {
+    const p = new URLSearchParams({ task });
+    if (q.entity_type) p.set("entity_type", q.entity_type);
+    if (q.entity_id) p.set("entity_id", String(q.entity_id));
+    if (q.technique_id) p.set("technique_id", q.technique_id);
+    return get<{ mappings: AttackMapping[] }>(`/attack/mappings?${p.toString()}`);
+  },
+  attackCreateMapping: (
+    body: Omit<AttackMapping, "id" | "created_at" | "technique_name" | "domain"> & { confirm: true },
+  ) => post<{ mapping: AttackMapping }>("/attack/mappings", body),
+  attackDeleteMapping: (id: number, task: string) =>
+    del<{ deleted: number }>(`/attack/mappings/${id}?task=${encodeURIComponent(task)}&confirm=true`),
+  attackCoverage: (task: string) => get<AttackCoverageReport>(`/attack/coverage${tq(task)}`),
+  attackNavigator: (task: string, domain: AttackDomain | "", name?: string) => {
+    const p = new URLSearchParams({ task });
+    if (domain) p.set("domain", domain);
+    if (name) p.set("name", name);
+    return get<AttackNavigatorLayer>(`/attack/navigator?${p.toString()}`);
+  },
+
+  emb3dCatalog: () =>
+    get<{
+      bundle_id: string;
+      stats: Record<string, string | number>;
+      categories: Record<string, unknown>;
+    }>("/emb3d/catalog"),
+  emb3dSearch: (q: {
+    text?: string;
+    kind?: Emb3dKind | "";
+    category?: string;
+    maturity?: string;
+    external_id?: string;
+    limit?: number;
+  }) => {
+    const p = new URLSearchParams();
+    if (q.text) p.set("text", q.text);
+    if (q.kind) p.set("kind", q.kind);
+    if (q.category) p.set("category", q.category);
+    if (q.maturity) p.set("maturity", q.maturity);
+    if (q.external_id) p.set("external_id", q.external_id);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ objects: Emb3dObject[] }>(`/emb3d/search${suffix}`);
+  },
+  emb3dObject: (id: string) =>
+    get<{
+      object: Emb3dObject;
+      related: Emb3dObject[];
+      relationships: Emb3dRelationship[];
+    }>(`/emb3d/objects/${encodeURIComponent(id)}`),
+  emb3dThreats: (properties: string[]) =>
+    get<{ threats: Emb3dObject[] }>(`/emb3d/threats?properties=${encodeURIComponent(properties.join(","))}`),
+  emb3dMitigations: (threatID: string) =>
+    get<{ mitigations: Emb3dObject[] }>(`/emb3d/mitigations?threat_id=${encodeURIComponent(threatID)}`),
+  emb3dAssess: (body: { properties?: string[]; profile_id?: number }) => post<Emb3dReport>("/emb3d/assess", body),
+  emb3dCapabilities: (q: { category?: string; maturity?: string; limit?: number }) => {
+    const p = new URLSearchParams();
+    if (q.category) p.set("category", q.category);
+    if (q.maturity) p.set("maturity", q.maturity);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ capabilities: Emb3dCapability[] }>(`/emb3d/capabilities${suffix}`);
+  },
+  emb3dInfer: (assetID: number, task?: string) => {
+    const p = new URLSearchParams({ asset_id: String(assetID) });
+    if (task) p.set("task", task);
+    return get<{
+      asset_id: number;
+      properties: Emb3dPropertyInference[];
+      suggested_ids: string[];
+    }>(`/emb3d/infer?${p.toString()}`);
+  },
+  emb3dProfiles: (task: string, assetID?: number) => {
+    const p = new URLSearchParams({ task });
+    if (assetID) p.set("asset_id", String(assetID));
+    return get<{ profiles: Emb3dProfile[] }>(`/emb3d/profiles?${p.toString()}`);
+  },
+  emb3dSaveProfile: (body: Omit<Emb3dProfile, "id" | "created_at"> & { confirm: true }) =>
+    post<{ profile: Emb3dProfile }>("/emb3d/profiles", body),
+  emb3dDeleteProfile: (id: number, task: string) =>
+    del<{ deleted: number }>(`/emb3d/profiles/${id}?task=${encodeURIComponent(task)}&confirm=true`),
+  emb3dMappings: (task: string, q: { entity_type?: string; entity_id?: number; object_id?: string } = {}) => {
+    const p = new URLSearchParams({ task });
+    if (q.entity_type) p.set("entity_type", q.entity_type);
+    if (q.entity_id) p.set("entity_id", String(q.entity_id));
+    if (q.object_id) p.set("object_id", q.object_id);
+    return get<{ mappings: Emb3dMapping[] }>(`/emb3d/mappings?${p.toString()}`);
+  },
+  emb3dCreateMapping: (
+    body: Omit<Emb3dMapping, "id" | "created_at" | "object_name" | "object_kind"> & { confirm: true },
+  ) => post<{ mapping: Emb3dMapping }>("/emb3d/mappings", body),
+  emb3dDeleteMapping: (id: number, task: string) =>
+    del<{ deleted: number }>(`/emb3d/mappings/${id}?task=${encodeURIComponent(task)}&confirm=true`),
+  emb3dCoverage: (task: string, kind?: Emb3dKind | "") => {
+    const p = new URLSearchParams({ task });
+    if (kind) p.set("kind", kind);
+    return get<{ rows: Emb3dCoverageRow[]; total: number }>(`/emb3d/coverage?${p.toString()}`);
+  },
+
+  d3fendCatalog: () =>
+    get<{
+      version: string;
+      source_url: string;
+      stats: Record<string, unknown>;
+    }>("/d3fend/catalog"),
+  d3fendSearch: (q: {
+    text?: string;
+    kind?: D3fendKind | "";
+    tactic?: string;
+    external_id?: string;
+    limit?: number;
+  }) => {
+    const p = new URLSearchParams();
+    if (q.text) p.set("text", q.text);
+    if (q.kind) p.set("kind", q.kind);
+    if (q.tactic) p.set("tactic", q.tactic);
+    if (q.external_id) p.set("external_id", q.external_id);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ objects: D3fendObject[] }>(`/d3fend/search${suffix}`);
+  },
+  d3fendObject: (id: string) =>
+    get<{
+      object: D3fendObject;
+      related: D3fendObject[];
+      relationships: D3fendRelation[];
+    }>(`/d3fend/objects/${encodeURIComponent(id)}`),
+  d3fendRelated: (id: string, predicate?: string) => {
+    const p = new URLSearchParams({ id });
+    if (predicate) p.set("predicate", predicate);
+    return get<{ relationships: D3fendRelation[] }>(`/d3fend/related?${p.toString()}`);
+  },
+  d3fendDescendants: (id: string) =>
+    get<{ descendants: D3fendObject[] }>(`/d3fend/descendants?id=${encodeURIComponent(id)}`),
+  d3fendTactics: () => get<{ tactics: D3fendObject[] }>("/d3fend/tactics"),
+  d3fendCountermeasures: (attackID: string, limit = 25) => {
+    const p = new URLSearchParams({ attack_id: attackID, limit: String(limit) });
+    return get<{ countermeasures: D3fendCountermeasure[] }>(`/d3fend/countermeasures?${p.toString()}`);
+  },
+  d3fendAssess: (body: {
+    attack_id?: string;
+    tactic?: string;
+    artifact?: string;
+    text?: string;
+    objects?: string[];
+    limit?: number;
+    profile_id?: number;
+  }) => post<D3fendAssessment>("/d3fend/assess", body),
+  d3fendCapabilities: (q: { kind?: D3fendKind | ""; limit?: number }) => {
+    const p = new URLSearchParams();
+    if (q.kind) p.set("kind", q.kind);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ capabilities: D3fendCapability[] }>(`/d3fend/capabilities${suffix}`);
+  },
+  d3fendProfiles: (task: string, assetID?: number) => {
+    const p = new URLSearchParams({ task });
+    if (assetID) p.set("asset_id", String(assetID));
+    return get<{ profiles: D3fendProfile[] }>(`/d3fend/profiles?${p.toString()}`);
+  },
+  d3fendSaveProfile: (body: Omit<D3fendProfile, "id" | "created_at"> & { confirm: true }) =>
+    post<{ profile: D3fendProfile }>("/d3fend/profiles", body),
+  d3fendDeleteProfile: (id: number, task: string) =>
+    del<{ deleted: number }>(`/d3fend/profiles/${id}?task=${encodeURIComponent(task)}&confirm=true`),
+  d3fendMappings: (task: string, q: { entity_type?: string; entity_id?: number; object_id?: string } = {}) => {
+    const p = new URLSearchParams({ task });
+    if (q.entity_type) p.set("entity_type", q.entity_type);
+    if (q.entity_id) p.set("entity_id", String(q.entity_id));
+    if (q.object_id) p.set("object_id", q.object_id);
+    return get<{ mappings: D3fendMapping[] }>(`/d3fend/mappings?${p.toString()}`);
+  },
+  d3fendCreateMapping: (
+    body: Omit<D3fendMapping, "id" | "created_at" | "object_name" | "object_kind"> & { confirm: true },
+  ) => post<{ mapping: D3fendMapping }>("/d3fend/mappings", body),
+  d3fendDeleteMapping: (id: number, task: string) =>
+    del<{ deleted: number }>(`/d3fend/mappings/${id}?task=${encodeURIComponent(task)}&confirm=true`),
+  d3fendCoverage: (task: string, kind?: D3fendKind | "") => {
+    const p = new URLSearchParams({ task });
+    if (kind) p.set("kind", kind);
+    return get<{ rows: D3fendCoverageRow[]; total: number }>(`/d3fend/coverage?${p.toString()}`);
+  },
+
+  atlasCatalog: () =>
+    get<{
+      version: string;
+      source_url: string;
+      bundle_url: string;
+      stats: Record<string, unknown>;
+    }>("/atlas/catalog"),
+  atlasSearch: (q: {
+    text?: string;
+    kind?: AtlasKind | "";
+    tactic?: string;
+    external_id?: string;
+    attack_id?: string;
+    limit?: number;
+  }) => {
+    const p = new URLSearchParams();
+    if (q.text) p.set("text", q.text);
+    if (q.kind) p.set("kind", q.kind);
+    if (q.tactic) p.set("tactic", q.tactic);
+    if (q.external_id) p.set("external_id", q.external_id);
+    if (q.attack_id) p.set("attack_id", q.attack_id);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ objects: AtlasObject[] }>(`/atlas/search${suffix}`);
+  },
+  atlasObject: (id: string) =>
+    get<{
+      object: AtlasObject;
+      related: AtlasObject[];
+      relationships: AtlasRelationship[];
+    }>(`/atlas/objects/${encodeURIComponent(id)}`),
+  atlasTactics: () => get<{ tactics: AtlasObject[] }>("/atlas/tactics"),
+  atlasTechniques: (q: { tactic?: string; subtechniques?: boolean; limit?: number } = {}) => {
+    const p = new URLSearchParams();
+    if (q.tactic) p.set("tactic", q.tactic);
+    if (q.subtechniques === false) p.set("subtechniques", "false");
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ techniques: AtlasObject[] }>(`/atlas/techniques${suffix}`);
+  },
+  atlasMitigations: (limit = 200) => get<{ mitigations: AtlasObject[] }>(`/atlas/mitigations?limit=${limit}`),
+  atlasCaseStudies: (limit = 200) => get<{ case_studies: AtlasObject[] }>(`/atlas/case-studies?limit=${limit}`),
+  atlasCapabilities: (q: { technique_id?: string; limit?: number } = {}) => {
+    const p = new URLSearchParams();
+    if (q.technique_id) p.set("technique_id", q.technique_id);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ capabilities: AtlasCapability[] }>(`/atlas/capabilities${suffix}`);
+  },
+  atlasProfiles: (task: string, assetID?: number) => {
+    const p = new URLSearchParams({ task });
+    if (assetID) p.set("asset_id", String(assetID));
+    return get<{ profiles: AtlasProfile[] }>(`/atlas/profiles?${p.toString()}`);
+  },
+  atlasSaveProfile: (body: Omit<AtlasProfile, "id" | "created_at"> & { confirm: true }) =>
+    post<{ profile: AtlasProfile }>("/atlas/profiles", body),
+  atlasDeleteProfile: (id: number, task: string) =>
+    del<{ deleted: number }>(`/atlas/profiles/${id}?task=${encodeURIComponent(task)}&confirm=true`),
+  atlasMappings: (task: string, q: { entity_type?: string; entity_id?: number; technique_id?: string } = {}) => {
+    const p = new URLSearchParams({ task });
+    if (q.entity_type) p.set("entity_type", q.entity_type);
+    if (q.entity_id) p.set("entity_id", String(q.entity_id));
+    if (q.technique_id) p.set("technique_id", q.technique_id);
+    return get<{ mappings: AtlasMapping[] }>(`/atlas/mappings?${p.toString()}`);
+  },
+  atlasCreateMapping: (
+    body: Omit<AtlasMapping, "id" | "created_at" | "technique_name" | "tactic_ids"> & { confirm: true },
+  ) => post<{ mapping: AtlasMapping }>("/atlas/mappings", body),
+  atlasDeleteMapping: (id: number, task: string) =>
+    del<{ deleted: number }>(`/atlas/mappings/${id}?task=${encodeURIComponent(task)}&confirm=true`),
+  atlasCoverage: (task: string) => get<AtlasCoverageReportShape>(`/atlas/coverage?${new URLSearchParams({ task })}`),
+  atlasNavigator: (task: string, name?: string) => {
+    const p = new URLSearchParams({ task });
+    if (name) p.set("name", name);
+    return get<AtlasNavigatorLayer>(`/atlas/navigator?${p.toString()}`);
+  },
+
+  fightCatalog: () =>
+    get<{
+      version: string;
+      source_url: string;
+      catalog_url: string;
+      stats: Record<string, unknown>;
+    }>("/fight/catalog"),
+  fightSearch: (q: {
+    text?: string;
+    kind?: FightKind | "";
+    tactic?: string;
+    external_id?: string;
+    attack_id?: string;
+    limit?: number;
+  }) => {
+    const p = new URLSearchParams();
+    if (q.text) p.set("text", q.text);
+    if (q.kind) p.set("kind", q.kind);
+    if (q.tactic) p.set("tactic", q.tactic);
+    if (q.external_id) p.set("external_id", q.external_id);
+    if (q.attack_id) p.set("attack_id", q.attack_id);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ objects: FightObject[] }>(`/fight/search${suffix}`);
+  },
+  fightObject: (id: string) =>
+    get<{
+      object: FightObject;
+      related: FightObject[];
+      relationships: FightRelationship[];
+    }>(`/fight/objects/${encodeURIComponent(id)}`),
+  fightTactics: () => get<{ tactics: FightObject[] }>("/fight/tactics"),
+  fightTechniques: (q: { tactic?: string; subtechniques?: boolean; limit?: number } = {}) => {
+    const p = new URLSearchParams();
+    if (q.tactic) p.set("tactic", q.tactic);
+    if (q.subtechniques === false) p.set("subtechniques", "false");
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ techniques: FightObject[] }>(`/fight/techniques${suffix}`);
+  },
+  fightMitigations: (limit = 200) => get<{ mitigations: FightObject[] }>(`/fight/mitigations?limit=${limit}`),
+  fightDataSources: (limit = 200) => get<{ data_sources: FightObject[] }>(`/fight/data-sources?limit=${limit}`),
+  fightGroups: (limit = 200) => get<{ groups: FightObject[] }>(`/fight/groups?limit=${limit}`),
+  fightCampaigns: (limit = 200) => get<{ campaigns: FightObject[] }>(`/fight/campaigns?limit=${limit}`),
+  fightCapabilities: (q: { technique_id?: string; limit?: number } = {}) => {
+    const p = new URLSearchParams();
+    if (q.technique_id) p.set("technique_id", q.technique_id);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ capabilities: FightCapability[] }>(`/fight/capabilities${suffix}`);
+  },
+  fightProfiles: (task: string, assetID?: number) => {
+    const p = new URLSearchParams({ task });
+    if (assetID) p.set("asset_id", String(assetID));
+    return get<{ profiles: FightProfile[] }>(`/fight/profiles?${p.toString()}`);
+  },
+  fightSaveProfile: (body: Omit<FightProfile, "id" | "created_at"> & { confirm: true }) =>
+    post<{ profile: FightProfile }>("/fight/profiles", body),
+  fightDeleteProfile: (id: number, task: string) =>
+    del<{ deleted: number }>(`/fight/profiles/${id}?task=${encodeURIComponent(task)}&confirm=true`),
+  fightMappings: (task: string, q: { entity_type?: string; entity_id?: number; technique_id?: string } = {}) => {
+    const p = new URLSearchParams({ task });
+    if (q.entity_type) p.set("entity_type", q.entity_type);
+    if (q.entity_id) p.set("entity_id", String(q.entity_id));
+    if (q.technique_id) p.set("technique_id", q.technique_id);
+    return get<{ mappings: FightMapping[] }>(`/fight/mappings?${p.toString()}`);
+  },
+  fightCreateMapping: (
+    body: Omit<FightMapping, "id" | "created_at" | "technique_name" | "tactic_ids"> & { confirm: true },
+  ) => post<{ mapping: FightMapping }>("/fight/mappings", body),
+  fightDeleteMapping: (id: number, task: string) =>
+    del<{ deleted: number }>(`/fight/mappings/${id}?task=${encodeURIComponent(task)}&confirm=true`),
+  fightCoverage: (task: string) => get<FightCoverageReportShape>(`/fight/coverage?${new URLSearchParams({ task })}`),
+  fightNavigator: (task: string, name?: string) => {
+    const p = new URLSearchParams({ task });
+    if (name) p.set("name", name);
+    return get<FightNavigatorLayer>(`/fight/navigator?${p.toString()}`);
+  },
+
+  engageCatalog: () =>
+    get<{
+      version: string;
+      source_url: string;
+      homepage_url: string;
+      repository_url: string;
+      last_updated: string;
+      stats: Record<string, unknown>;
+    }>("/engage/catalog"),
+  engageSearch: (q: {
+    text?: string;
+    kind?: EngageKind | "";
+    goal?: string;
+    approach?: string;
+    attack_id?: string;
+    eav_id?: string;
+    limit?: number;
+  }) => {
+    const p = new URLSearchParams();
+    if (q.text) p.set("text", q.text);
+    if (q.kind) p.set("kind", q.kind);
+    if (q.goal) p.set("goal", q.goal);
+    if (q.approach) p.set("approach", q.approach);
+    if (q.attack_id) p.set("attack_id", q.attack_id);
+    if (q.eav_id) p.set("eav_id", q.eav_id);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ objects: EngageObject[] }>(`/engage/search${suffix}`);
+  },
+  engageObject: (id: string) =>
+    get<{
+      object: EngageObject;
+      related: EngageObject[];
+      relationships: EngageRelationship[];
+    }>(`/engage/objects/${encodeURIComponent(id)}`),
+  engageByKind: (kind: "goals" | "approaches" | "activities" | "vulnerabilities" | "references", limit = 200) =>
+    get<Record<string, EngageObject[]>>(`/engage/${kind}?limit=${limit}`),
+  engageAttackMappings: (
+    q: { id?: string; attack_id?: string; eav_id?: string; activity_id?: string; limit?: number } = {},
+  ) => {
+    const p = new URLSearchParams();
+    if (q.id) p.set("id", q.id);
+    if (q.attack_id) p.set("attack_id", q.attack_id);
+    if (q.eav_id) p.set("eav_id", q.eav_id);
+    if (q.activity_id) p.set("activity_id", q.activity_id);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ mappings: EngageAttackMapping[] }>(`/engage/attack-mappings${suffix}`);
+  },
+  engageMatrix: () => get<Record<string, unknown>>("/engage/matrix"),
+  engageCapabilities: (q: { activity_id?: string; limit?: number } = {}) => {
+    const p = new URLSearchParams();
+    if (q.activity_id) p.set("activity_id", q.activity_id);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ capabilities: EngageCapability[] }>(`/engage/capabilities${suffix}`);
+  },
+  engageProfiles: (task: string, assetID?: number) => {
+    const p = new URLSearchParams({ task });
+    if (assetID) p.set("asset_id", String(assetID));
+    return get<{ profiles: EngageProfile[] }>(`/engage/profiles?${p.toString()}`);
+  },
+  engageSaveProfile: (body: Omit<EngageProfile, "id" | "created_at"> & { confirm: true }) =>
+    post<{ profile: EngageProfile }>("/engage/profiles", body),
+  engageDeleteProfile: (id: number, task: string) =>
+    del<{ deleted: number }>(`/engage/profiles/${id}?task=${encodeURIComponent(task)}&confirm=true`),
+  engageMappings: (task: string, q: { entity_type?: string; entity_id?: number; activity_id?: string } = {}) => {
+    const p = new URLSearchParams({ task });
+    if (q.entity_type) p.set("entity_type", q.entity_type);
+    if (q.entity_id) p.set("entity_id", String(q.entity_id));
+    if (q.activity_id) p.set("activity_id", q.activity_id);
+    return get<{ mappings: EngageMapping[] }>(`/engage/mappings?${p.toString()}`);
+  },
+  engageCreateMapping: (
+    body: Omit<EngageMapping, "id" | "created_at" | "activity_name" | "goal_ids" | "approach_ids"> & { confirm: true },
+  ) => post<{ mapping: EngageMapping }>("/engage/mappings", body),
+  engageDeleteMapping: (id: number, task: string) =>
+    del<{ deleted: number }>(`/engage/mappings/${id}?task=${encodeURIComponent(task)}&confirm=true`),
+  engageCoverage: (task: string) => get<EngageCoverageReportShape>(`/engage/coverage?${new URLSearchParams({ task })}`),
+  engageLayer: (task: string, name?: string) => {
+    const p = new URLSearchParams({ task });
+    if (name) p.set("name", name);
+    return get<EngageLayer>(`/engage/layer?${p.toString()}`);
+  },
+
+  capecCatalog: () =>
+    get<{
+      version: string;
+      source_url: string;
+      catalog_url: string;
+      source_sha256: string;
+      stats: Record<string, unknown>;
+    }>("/capec/catalog"),
+  capecSearch: (q: {
+    text?: string;
+    kind?: CapecKind | "";
+    status?: string;
+    abstraction?: string;
+    weakness?: string;
+    attack_id?: string;
+    external_id?: string;
+    limit?: number;
+  }) => {
+    const p = new URLSearchParams();
+    for (const [key, value] of Object.entries(q)) {
+      if (value !== undefined && value !== "") p.set(key, String(value));
+    }
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ objects: CapecObject[] }>(`/capec/search${suffix}`);
+  },
+  capecObject: (id: string, kind?: string) => {
+    const p = new URLSearchParams();
+    if (kind) p.set("kind", kind);
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ object: CapecObject; relationships: CapecRelationship[] }>(
+      `/capec/objects/${encodeURIComponent(id)}${suffix}`,
+    );
+  },
+  capecByKind: (kind: "patterns" | "categories" | "views", limit = 200) =>
+    get<Record<string, CapecObject[]>>(`/capec/${kind}?limit=${limit}`),
+  capecRelated: (q: { id: string; kind?: string }) => {
+    const p = new URLSearchParams({ id: q.id });
+    if (q.kind) p.set("kind", q.kind);
+    return get<{ relationships: CapecRelationship[] }>(`/capec/related?${p.toString()}`);
+  },
+  capecCapabilities: (q: { pattern_id?: string; limit?: number } = {}) => {
+    const p = new URLSearchParams();
+    if (q.pattern_id) p.set("pattern_id", q.pattern_id);
+    if (q.limit) p.set("limit", String(q.limit));
+    const suffix = p.size ? `?${p.toString()}` : "";
+    return get<{ capabilities: CapecCapability[] }>(`/capec/capabilities${suffix}`);
+  },
+  capecMappings: (task: string, q: { entity_type?: string; entity_id?: number; pattern_id?: string } = {}) => {
+    const p = new URLSearchParams({ task });
+    if (q.entity_type) p.set("entity_type", q.entity_type);
+    if (q.entity_id) p.set("entity_id", String(q.entity_id));
+    if (q.pattern_id) p.set("pattern_id", q.pattern_id);
+    return get<{ mappings: CapecMapping[] }>(`/capec/mappings?${p.toString()}`);
+  },
+  capecCreateMapping: (
+    body: Omit<CapecMapping, "id" | "created_at" | "pattern_name" | "weaknesses" | "taxonomy"> & { confirm: true },
+  ) => post<{ mapping: CapecMapping }>("/capec/mappings", body),
+  capecDeleteMapping: (id: number, task: string) =>
+    del<{ deleted: number }>(`/capec/mappings/${id}?task=${encodeURIComponent(task)}&confirm=true`),
+  capecCoverage: (task: string) => get<CapecCoverageReport>(`/capec/coverage?${new URLSearchParams({ task })}`),
 };
+
+interface EngageCoverageReportShape {
+  rows: EngageCoverageRow[];
+  summary: Record<string, unknown>;
+}
+
+interface AtlasCoverageReportShape {
+  rows: AtlasCoverageRow[];
+  summary: Record<string, unknown>;
+}
+
+interface FightCoverageReportShape {
+  rows: FightCoverageRow[];
+  summary: Record<string, unknown>;
+}
+
+export interface MitreDashboardBucket {
+  label: string;
+  count: number;
+}
+
+export interface MitreDashboardFramework {
+  key: string;
+  label: string;
+  mappings: number;
+  profiles: number;
+  distinct_objects: number;
+  high_confidence: number;
+  confirmed: number;
+  last_mapped_at: string | null;
+  statuses: MitreDashboardBucket[];
+  sources: MitreDashboardBucket[];
+  segments: MitreDashboardBucket[];
+  daily: MitreDashboardBucket[];
+}
+
+export interface MitreDashboardActivity {
+  framework: string;
+  object_id: string;
+  object: string;
+  status: string;
+  source: string;
+  task_id: number;
+  created_at: string;
+}
+
+export interface MitreDashboardData {
+  generated_at: string;
+  total_mappings: number;
+  total_profiles: number;
+  active_frameworks: number;
+  frameworks: MitreDashboardFramework[];
+  recent_activity: MitreDashboardActivity[];
+}

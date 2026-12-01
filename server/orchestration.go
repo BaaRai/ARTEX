@@ -43,7 +43,15 @@ func jsonResult(v any) (actool.Result, error) {
 func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.findingRetestTools()...)
-	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
+	tools = append(tools, s.platformTools()...)
+	tools = append(tools, s.mitreHostTools()...)
+	tools = append(tools, s.emb3dHostTools()...)
+	tools = append(tools, s.d3fendHostTools()...)
+	tools = append(tools, s.atlasHostTools()...)
+	tools = append(tools, s.fightHostTools()...)
+	tools = append(tools, s.engageHostTools()...)
+	tools = append(tools, s.capecHostTools()...)
+ // platform operation tools (create/edit skills/tools/MCP, for Auto)
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] load failed: %v", err)
