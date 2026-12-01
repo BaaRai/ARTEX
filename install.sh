@@ -75,19 +75,49 @@ json_str(){
 # sed_repl escapes $1 for the replacement side of s|...|...|: \, | and &.
 sed_repl(){ printf '%s' "$1" | sed 's/[\\|&]/\\&/g'; }
 
-# ── docker environment check / auto-install ───────────────────
-ensure_docker(){
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    ok "docker and docker compose detected"; return
+# ── docker / compose environment check / auto-install ─────────
+COMPOSE_CMD=()
+detect_compose(){
+  local ver
+  if docker compose version >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker compose)
+    return 0
+  elif command -v docker-compose >/dev/null 2>&1; then
+    ver="$(docker-compose --version 2>/dev/null || true)"
+    if [[ "$ver" =~ version[[:space:]]+v?([2-9]|[1-9][0-9]+)\. ]]; then
+      COMPOSE_CMD=(docker-compose)
+      return 0
+    fi
   fi
-  warn "docker / docker compose not detected"
+  return 1
+}
+
+ensure_docker(){
+  local need_compose="${1:-1}"
+  if command -v docker >/dev/null 2>&1; then
+    if [ "$need_compose" = "0" ]; then
+      ok "docker detected"; return
+    fi
+    if detect_compose; then
+      ok "docker and ${COMPOSE_CMD[*]} detected"; return
+    fi
+    die "docker detected, but Compose v2 ('docker compose' plugin or standalone 'docker-compose' v2) was not found; install Docker Compose v2 and retry: https://docs.docker.com/compose/install/"
+  fi
+  warn "docker not detected"
   case "$(uname -s)" in
     Linux)
       if [ "$(ask 'Install Docker automatically? (y/n)' y)" = y ]; then
         install_docker_linux
         sudo usermod -aG docker "$USER" || true
-        docker compose version >/dev/null 2>&1 || sudo docker compose version >/dev/null 2>&1 \
-          || die "docker installed but 'docker compose' is unavailable; install the compose v2 plugin and retry"
+        if [ "$need_compose" != "0" ]; then
+          if ! detect_compose; then
+            if sudo docker compose version >/dev/null 2>&1; then
+              COMPOSE_CMD=(docker compose)
+            else
+              die "docker installed but Compose v2 ('docker compose' or standalone 'docker-compose' v2) is unavailable; install Compose v2 and retry"
+            fi
+          fi
+        fi
         ok "Docker installed (re-login required for the group change to take effect)"
       else
         die "please install docker yourself and retry"
@@ -205,12 +235,12 @@ install_docker(){
   stamp_version
   ensure_runner_token
   info "building the panel and the sandbox images from this checkout..."
-  docker compose build artex artex-runner
-  docker compose --profile build-only build artex-worker artex-egress-proxy
+  "${COMPOSE_CMD[@]}" build artex artex-runner
+  "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
   info "starting..."
-  docker compose up -d
+  "${COMPOSE_CMD[@]}" up -d
   ok "started → http://localhost:8787"
-  info "view logs: docker compose logs -f artex"
+  info "view logs: ${COMPOSE_CMD[*]} logs -f artex"
 }
 
 # ── 2) Local build & run ──────────────────────────────
@@ -220,7 +250,7 @@ install_local(){
   echo "  2) Start a PostgreSQL with Docker (requires docker)"
   case "$(ask 'Choose' 1)" in
     2)
-      ensure_docker
+      ensure_docker 0
       local pw; pw="$(ask 'Postgres password (press Enter for random)' "$(rand)")"
       docker run -d --name artex-pg -p 127.0.0.1:5432:5432 \
         -e POSTGRES_USER=artex -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=artex \
