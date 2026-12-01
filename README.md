@@ -421,10 +421,15 @@ its own variable. The server percent-encodes it into the connection URL, so a pa
 `/`, `?`, `%`, `@`, `:` or spaces. In `.env`, quote a value that contains `#`, and write `$$` for a
 literal `$`. The `ARTEX_PG_*` variables take the password raw; quote it in a shell.
 
-The image includes a scanner toolchain (`nmap`, `nuclei`, `httpx`, `katana`, `ffuf`, `dalfox`,
-`sqlmap`, `ripgrep`, `curl`, `npm`, …) and built-in `/app/skills`. The GHCR Compose file below
-persists `./keys` and `./data`; it does not mount a host `skills/` directory, so the image's
-built-in skills are used.
+The image includes a scanner toolchain (`nmap`, `amass`, `subfinder`, `httpx`, `nuclei`, `katana`,
+`waybackurls`, `ffuf`, `dalfox`, `sqlmap`, `forge`, `cast`, `anvil`, `slither`, `echidna`, `solc`,
+`ripgrep`, `curl`, `npm`, …) and built-in `/app/skills`. For authorized Solidity/EVM source reviews,
+the built-in `smart-contract-audit` skill documents local static analysis, Foundry tests, and bounded
+Echidna property fuzzing. `docker compose exec artex python3 /app/scripts/web3-eval.py` runs the
+synthetic integration pilot and prints a scoped score; it is not an audit-quality or general
+vulnerability-recall score. The flow does not use keys or broadcast transactions.
+The GHCR Compose file below persists `./keys` and `./data`; it does not mount a host `skills/`
+directory, so the image's built-in skills are used.
 
 #### Compose stack from the prebuilt image
 

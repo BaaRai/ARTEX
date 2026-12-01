@@ -1,0 +1,7 @@
+testMode: property
+testLimit: 1000
+seqLen: 10
+shrinkLimit: 200
+workers: 1
+seed: 424242
+coverage: false
