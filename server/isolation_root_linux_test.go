@@ -157,6 +157,10 @@ func TestPrepareExecPrivilegeOwnsKeysAndConfigAsRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(filepath.SplitList(os.Getenv("PATH"))[0]) })
+	// As at startup (cmd/artex): the 0755 key dir is locked down before the self-test.
+	if err := LockDownKeyDir(keyDir); err != nil {
+		t.Fatal(err)
+	}
 	if err := IsolationSelfTest(f.priv, IsolationTargets{DataDir: f.data, KeyDir: keyDir, ConfigPath: config}); err != nil {
 		t.Fatalf("self-test after PrepareExecPrivilege: %v", err)
 	}
