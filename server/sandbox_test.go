@@ -187,6 +187,8 @@ func TestSandboxSharedBrowserBlocksNonScopeNavigation(t *testing.T) {
 		ScopeDomains: []string{"app.example.com"},
 		ScopeCIDRs:   []string{"203.0.113.10/32"},
 	})
+	// The in-scope name resolves offline (a failed lookup is a denial).
+	ctx = sandbox.WithResolver(ctx, dnsTable(map[string][]string{"sub.app.example.com": {"203.0.113.10"}}))
 
 	blockedURLs := []string{
 		"http://169.254.169.254/latest/meta-data/",
