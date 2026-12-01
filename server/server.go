@@ -30,15 +30,15 @@ import (
 	"github.com/Autumn-27/artex/atlas"
 	"github.com/Autumn-27/artex/capec"
 	"github.com/Autumn-27/artex/d3fend"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/emb3d"
 	"github.com/Autumn-27/artex/engage"
 	"github.com/Autumn-27/artex/fight"
-	"github.com/Autumn-27/artex/mitreattack"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/mitreattack"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -68,13 +68,13 @@ type Server struct {
 	sandboxMode   string
 	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
 
-	mitre  *mitreattack.Engine
-	emb3d  *emb3d.Engine
-	d3fend *d3fend.Engine
-	atlas  *atlas.Engine
-	fight  *fight.Engine
-	engage *engage.Engine
-	capec  *capec.Engine
+	mitre       *mitreattack.Engine
+	emb3d       *emb3d.Engine
+	d3fend      *d3fend.Engine
+	atlas       *atlas.Engine
+	fight       *fight.Engine
+	engage      *engage.Engine
+	capec       *capec.Engine
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
 	// browser is the shared Chromium the operator can watch and take over
@@ -342,7 +342,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.seedFIGHTTools()
 		s.seedENGAGETools()
 		s.seedCAPECTools()
-   // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		// seed P2 cross-task orchestration tools into the tools table (bindable per agent)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -1284,7 +1284,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/capec/mappings", s.pgCAPECCreateMapping)
 	mux.HandleFunc("DELETE /api/capec/mappings/{id}", s.pgCAPECDeleteMapping)
 	mux.HandleFunc("GET /api/capec/coverage", s.pgCAPECCoverage)
- // cumulative token usage of fallback approval
+	// cumulative token usage of fallback approval
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the

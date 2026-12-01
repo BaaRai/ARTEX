@@ -51,7 +51,7 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools = append(tools, s.fightHostTools()...)
 	tools = append(tools, s.engageHostTools()...)
 	tools = append(tools, s.capecHostTools()...)
- // platform operation tools (create/edit skills/tools/MCP, for Auto)
+	// platform operation tools (create/edit skills/tools/MCP, for Auto)
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] load failed: %v", err)
