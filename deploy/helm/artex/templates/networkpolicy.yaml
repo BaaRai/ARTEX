@@ -1,0 +1,87 @@
+{{- if .Values.networkPolicy.enabled }}
+# Baseline for every pod the runner creates: no traffic at all. The runner adds a
+# per-task policy pair (worker -> own proxy; proxy -> DNS + internet + scope) before
+# it creates a task's pods, so a missing per-task policy fails closed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "artex.fullname" . }}-sandbox-default-deny
+  labels:
+    {{- include "artex.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      artex.managed_by: artex-runner
+  policyTypes: ["Ingress", "Egress"]
+{{- if eq .Values.sandbox.mode "required" }}
+---
+# Only the panel may call the runner API.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "artex.fullname" . }}-runner
+  labels:
+    {{- include "artex.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "artex.selector" (list . "runner") | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "artex.selector" (list . "panel") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.runner.port }}
+{{- end }}
+{{- if .Values.postgres.enabled }}
+---
+# Only the panel may reach the database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "artex.fullname" . }}-postgres
+  labels:
+    {{- include "artex.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "artex.selector" (list . "postgres") | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "artex.selector" (list . "panel") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 5432
+  egress: []
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "artex.fullname" . }}-panel
+  labels:
+    {{- include "artex.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "artex.selector" (list . "panel") | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8787
+        {{- if .Values.panel.recordingProxy.enabled }}
+        - protocol: TCP
+          port: {{ .Values.panel.recordingProxy.port }}
+        {{- end }}
+      {{- with .Values.networkPolicy.panelIngressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

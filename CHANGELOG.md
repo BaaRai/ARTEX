@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file. The format is b
 ### Added
 
 - **Kubernetes sandbox backend for `artex-runner`.** With `ARTEX_RUNNER_BACKEND=kubernetes` each task runs in a worker pod behind its own egress-proxy pod, created through the Kubernetes API with no container runtime socket. The worker runs as uid/gid 10001 with `runAsNonRoot`, a read-only root filesystem, all capabilities dropped, `seccomp: RuntimeDefault`, no service-account token and no service links, and mounts only its task directory. Per-task NetworkPolicies are created before the pods and deleted after them: the worker can reach only its own proxy, and the proxy only cluster DNS, public addresses and the task's scope CIDRs. The runner waits until the policies are in effect before the first command, runs commands through `pods/exec`, and re-adopts task pods after a restart.
+- **Helm chart for Kubernetes.** `deploy/helm/artex` deploys the panel, PostgreSQL and `artex-runner` with the Kubernetes sandbox backend, a namespace-scoped Role, NetworkPolicies and a values schema. A chart-level default-deny covers every runner-managed pod, so a missing per-task policy fails closed. The `volume-permissions` init container fixes the `Bash can create files in /app/data` self-test failure on world-writable volumes (#620). `scripts/k3d-e2e.sh` and the new `kubernetes` CI job test the chart live on k3d.
 
 ### Security
 

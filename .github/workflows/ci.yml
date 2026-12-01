@@ -17,6 +17,7 @@ jobs:
       web: ${{ steps.filter.outputs.web }}
       python: ${{ steps.filter.outputs.python }}
       shell: ${{ steps.filter.outputs.shell }}
+      kubernetes: ${{ steps.filter.outputs.kubernetes }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
@@ -40,6 +41,19 @@ jobs:
               - '**/*.py'
               - 'scripts/benchmark/**'
               - '.github/**'
+            kubernetes:
+              - 'sandbox/**'
+              - 'deploy/**'
+              - 'cmd/artex-runner/**'
+              - 'cmd/artex-exec-wrap/**'
+              - 'cmd/artex-egress-proxy/**'
+              - 'Dockerfile.runner'
+              - 'Dockerfile.worker'
+              - 'Dockerfile.egress-proxy'
+              - 'scripts/k3d-e2e.sh'
+              - 'go.mod'
+              - 'go.sum'
+              - '.github/workflows/ci.yml'
             # Added files too: a new top-level directory must appear in the bot summary.
             shell:
               - '**/*.sh'
@@ -188,7 +202,7 @@ jobs:
       # shellcheck is preinstalled on the ubuntu runners. -S warning: the scripts
       # currently have only info-level notes (intentional A && B || C chains in
       # update.sh, an unquoted glob in backup.sh's prune), so fail on warnings.
-      - run: shellcheck -S warning install.sh update.sh start.sh scripts/backup.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-start-sh.sh
+      - run: shellcheck -S warning install.sh update.sh start.sh scripts/backup.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-start-sh.sh scripts/k3d-e2e.sh
       - run: bash scripts/test-extract-changelog-section.sh
       # start.sh is the Docker ENTRYPOINT and runs under dash there, as /bin/sh does here.
       - run: bash scripts/test-start-sh.sh
@@ -196,6 +210,40 @@ jobs:
       # directory; a truncated file list once made it deny that docs/ and
       # scripts/benchmark/ exist.
       - run: bash scripts/test-bot-context.sh
+
+  # Live test of the Kubernetes sandbox backend and the Helm chart on k3d: the runner,
+  # worker and egress-proxy images are built from this checkout, the chart is installed
+  # runner-only (the panel image is not needed), and TestKubeSandboxE2E checks pod
+  # hardening, NetworkPolicy isolation, the egress proxy, kill, recovery and cleanup.
+  kubernetes:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.kubernetes == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      K3D_VERSION: v5.9.0
+      # Pinned here, not taken from the release's own checksums file (see the
+      # Dockerfile tools stage for why).
+      K3D_SHA256: 06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: install k3d
+        run: |
+          curl -fsSL -o /tmp/k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          echo "${K3D_SHA256}  /tmp/k3d" | sha256sum -c -
+          sudo install -m 0755 /tmp/k3d /usr/local/bin/k3d
+          k3d version
+          helm version --short
+      - name: helm lint
+        run: helm lint --strict deploy/helm/artex
+      - name: k3d sandbox e2e
+        env:
+          RUNNER_ONLY: "1"
+          ARTEX_E2E_INTERNET: "1"
+        run: bash scripts/k3d-e2e.sh
 
   web:
     needs: changes

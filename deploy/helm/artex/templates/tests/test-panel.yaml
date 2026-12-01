@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "artex.fullname" . }}-test-panel
+  labels:
+    {{- include "artex.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    # The runner image ships curl; reusing it avoids pulling another image.
+    - name: health
+      image: {{ include "artex.image" (list . .Values.images.runner) }}
+      imagePullPolicy: {{ .Values.images.pullPolicy }}
+      command:
+        - sh
+        - -c
+        - |
+          set -eu
+          base=http://{{ include "artex.fullname" . }}-panel:{{ .Values.panel.service.port }}
+          curl -fsS "$base/api/health"
+          echo
+          curl -fsS "$base/api/ready"
+          echo
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]

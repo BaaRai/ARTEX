@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["images", "sandbox", "persistence", "postgres", "networkPolicy"],
+  "properties": {
+    "images": {
+      "type": "object",
+      "properties": {
+        "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] },
+        "pullSecrets": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "panel": {
+      "type": "object",
+      "properties": {
+        "replicas": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "env": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "not": { "pattern": "(?i)(_KEY|_TOKEN|_PASSWORD|_SECRET)$" } },
+          "additionalProperties": { "type": ["string", "number", "boolean"] }
+        }
+      }
+    },
+    "runner": {
+      "type": "object",
+      "properties": {
+        "replicas": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+      }
+    },
+    "sandbox": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": { "enum": ["required", "off"] },
+        "runtimeClassName": { "type": "string" },
+        "podReadyTimeout": { "type": "string", "pattern": "^[0-9]+(ms|s|m|h)$" },
+        "proxyDeniedCIDRs": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$" }
+        }
+      }
+    },
+    "persistence": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "object",
+          "properties": { "accessMode": { "enum": ["ReadWriteOnce", "ReadWriteMany"] } }
+        }
+      }
+    },
+    "postgres": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "external": {
+          "type": "object",
+          "properties": {
+            "sslMode": { "enum": ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"] }
+          }
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "panelIngressFrom": { "type": "array" }
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+apiVersion: v2
+name: artex
+description: ARTEX autonomous pentest platform with the per-task Kubernetes sandbox (no Docker socket).
+type: application
+version: 0.1.0
+appVersion: "0.7.1"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/BaaRai/ARTEX
+sources:
+  - https://github.com/BaaRai/ARTEX
+keywords:
+  - pentest
+  - security
+  - sandbox

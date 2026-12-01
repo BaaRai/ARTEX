@@ -1,0 +1,26 @@
+ARTEX {{ .Chart.AppVersion }} is deployed in namespace {{ .Release.Namespace }}.
+
+1. Open the console:
+
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "artex.fullname" . }}-panel 8787:{{ .Values.panel.service.port }}
+   then browse to http://127.0.0.1:8787
+
+2. First start only: the one-time setup token for the /setup page is printed on the
+   panel's stderr:
+
+   kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "artex.fullname" . }}-panel | grep "Setup token"
+
+{{- if eq .Values.sandbox.mode "required" }}
+
+3. Agent commands run in per-task pods created by the runner:
+
+   kubectl -n {{ .Release.Namespace }} get pods -l artex.managed_by=artex-runner
+{{- if not .Values.networkPolicy.enabled }}
+
+WARNING: networkPolicy.enabled=false. Task pods are NOT network-isolated: a worker can
+reach the panel, the database and the internet directly, bypassing the egress proxy.
+{{- end }}
+{{- else }}
+
+WARNING: sandbox.mode=off. Agent commands run inside the panel container.
+{{- end }}
