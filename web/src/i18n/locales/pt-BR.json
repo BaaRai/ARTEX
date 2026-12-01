@@ -789,6 +789,7 @@
   "domain (e.g. target.example.com)": "domínio (por exemplo, target.example.com)",
   "Domain (exact)": "Domínio (exato)",
   "Domain (fuzzy)": "Domínio (aproximado)",
+  "Domain (suffix)": "Domínio (sufixo)",
   "Domain (root domain/subdomain/service domain)": "Domínio (domínio raiz/subdomínio/domínio de serviço)",
   "Domain or IP": "Domínio ou IP",
   "Done": "Concluído",
