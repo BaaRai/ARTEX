@@ -563,3 +563,86 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 		t.Fatalf("expected 1 worker create call, got %d", workerCreates.Load())
 	}
 }
+
+// TestDockerBackendWorkerPythonBytecodeEnv pins the worker env that keeps Python
+// from loading a __pycache__ shipped in /workspace.
+func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "docker.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var workerEnv []string
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/artex-task-"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Internal": true,
+				"Labels":   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "tpy"},
+			})
+		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
+		case r.Method == http.MethodPost && p == "/containers/create":
+			if strings.HasPrefix(r.URL.Query().Get("name"), "artex-worker-") {
+				var spec struct{ Env []string }
+				_ = json.NewDecoder(r.Body).Decode(&spec)
+				mu.Lock()
+				workerEnv = spec.Env
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
+		case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && strings.HasSuffix(p, "/start"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = ln.Close()
+	})
+
+	ws := t.TempDir()
+	au := t.TempDir()
+	b := NewDockerBackend(DockerConfig{
+		SocketPath:        sock,
+		WorkspaceRoot:     ws,
+		HostWorkspaceRoot: ws,
+		AuditRoot:         au,
+		HostAuditRoot:     au,
+	})
+	if _, err := b.ensureTask(context.Background(), "tpy", nil, nil); err != nil {
+		t.Fatalf("ensureTask failed: %v", err)
+	}
+
+	mu.Lock()
+	env := workerEnv
+	mu.Unlock()
+	for _, want := range []string{
+		"PYTHONPYCACHEPREFIX=/usr/local/lib/artex-pycache",
+		"PYTHONDONTWRITEBYTECODE=1",
+	} {
+		found := false
+		for _, kv := range env {
+			if kv == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("worker env missing %q: %v", want, env)
+		}
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PYTHONSAFEPATH=") {
+			t.Fatalf("worker env sets %q; sibling imports from /workspace would break", kv)
+		}
+	}
+}
