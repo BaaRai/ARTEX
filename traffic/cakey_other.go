@@ -14,3 +14,9 @@ import (
 func restrictCAKey(dir string) error {
 	return os.Chmod(filepath.Join(dir, "_ca", "mitmproxy-ca.pem"), 0o600)
 }
+
+// checkCATree has nothing to check off unix, for the same reason: the CA files
+// stay as go-mitmproxy writes them.
+func checkCATree(dir string) error {
+	return nil
+}
