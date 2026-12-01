@@ -15,11 +15,20 @@ import (
 // the request sequence so tests can assert cleanup ordering, and lets each test
 // fail specific delete calls.
 type fakeDocker struct {
-	mu          sync.Mutex
-	calls       []string
-	execStatus  int            // POST /containers/{id}/exec, 0 means 200
-	deleteCode  map[string]int // container name -> status, 0 means 204
-	networkCode int            // 0 means 204
+	mu                   sync.Mutex
+	calls                []string
+	execStatus           int            // POST /containers/{id}/exec, 0 means 200
+	deleteCode           map[string]int // container name -> status, 0 means 204
+	networkCode          int            // 0 means 204
+	requireWorkerRemoval bool           // model Docker rejecting a network with a live worker endpoint
+	execExitCode         int
+	execRunning          bool
+	execStream           []byte
+	execStartCode        int
+	inspectCode          int
+	inspectBody          string
+	streamReady          chan struct{}
+	streamStarted        bool
 }
 
 func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -29,6 +38,8 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 
 	switch {
+	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/start"):
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/exec"):
 		if f.execStatus != 0 {
 			w.WriteHeader(f.execStatus)
@@ -36,9 +47,37 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/exec/") && strings.HasSuffix(p, "/start"):
+		if f.execStartCode != 0 {
+			w.WriteHeader(f.execStartCode)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
+		f.mu.Lock()
+		firstStream := f.streamReady != nil && !f.streamStarted
+		if firstStream {
+			f.streamStarted = true
+		}
+		f.mu.Unlock()
+		if firstStream {
+			w.(http.Flusher).Flush()
+			close(f.streamReady)
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write(f.execStream)
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/exec/"):
-		_ = json.NewEncoder(w).Encode(map[string]int{"ExitCode": 0})
+		if f.inspectBody != "" {
+			if f.inspectCode != 0 {
+				w.WriteHeader(f.inspectCode)
+			}
+			_, _ = w.Write([]byte(f.inspectBody))
+			return
+		}
+		if f.inspectCode != 0 {
+			w.WriteHeader(f.inspectCode)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ExitCode": f.execExitCode, "Running": f.execRunning})
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
 		name := strings.TrimPrefix(p, "/containers/")
 		if code := f.deleteCode[name]; code >= 300 {
@@ -47,6 +86,10 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/networks/"):
+		if f.requireWorkerRemoval && !f.seen("DELETE /containers/worker-1") {
+			http.Error(w, "network has active endpoints", http.StatusForbidden)
+			return
+		}
 		if f.networkCode >= 300 {
 			w.WriteHeader(f.networkCode)
 			return
@@ -68,7 +111,7 @@ func (f *fakeDocker) seen(prefix string) bool {
 	return false
 }
 
-func newFakeDockerBackend(t *testing.T, f *fakeDocker) *DockerBackend {
+func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 	t.Helper()
 	sock := filepath.Join(t.TempDir(), "docker.sock")
 	ln, err := net.Listen("unix", sock)
@@ -181,26 +224,26 @@ func TestDeleteKeepsStateWhenProxyRemovalFails(t *testing.T) {
 	if !f.seen("DELETE /containers/proxy-1") {
 		t.Fatal("Delete never attempted the proxy removal")
 	}
-	// The kill sequence must run before the proxy delete.
+	// Removing the worker stops its processes before the proxy is removed.
 	f.mu.Lock()
-	killIdx, proxyIdx := -1, -1
+	workerIdx, proxyIdx := -1, -1
 	for i, c := range f.calls {
-		if strings.HasPrefix(c, "POST /containers/worker-1/exec") {
-			killIdx = i
+		if c == "DELETE /containers/worker-1" {
+			workerIdx = i
 		}
 		if c == "DELETE /containers/proxy-1" {
 			proxyIdx = i
 		}
 	}
 	f.mu.Unlock()
-	if killIdx == -1 || proxyIdx == -1 || killIdx > proxyIdx {
-		t.Fatalf("Delete did not kill the worker before removing the proxy: %v", f.calls)
+	if workerIdx == -1 || proxyIdx == -1 || workerIdx > proxyIdx {
+		t.Fatalf("Delete did not remove the worker before removing the proxy: %v", f.calls)
 	}
 }
 
 // TestDeleteUnpublishesOnlyAfterFullSuccess covers the happy path.
 func TestDeleteUnpublishesOnlyAfterFullSuccess(t *testing.T) {
-	f := &fakeDocker{}
+	f := &fakeDocker{requireWorkerRemoval: true}
 	b := newFakeDockerBackend(t, f)
 	seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
 
@@ -210,8 +253,23 @@ func TestDeleteUnpublishesOnlyAfterFullSuccess(t *testing.T) {
 	if _, ok := b.tasks["t1"]; ok {
 		t.Fatal("Delete left the task in the map after full success")
 	}
-	if !f.seen("DELETE /containers/proxy-1") || !f.seen("DELETE /networks/artex-task-t1") {
+	if !f.seen("DELETE /containers/worker-1") || !f.seen("DELETE /containers/proxy-1") || !f.seen("DELETE /networks/artex-task-t1") {
 		t.Fatalf("Delete skipped resources: %v", f.calls)
+	}
+}
+
+func TestDeleteRetainsWorkerAfterRemovalFailure(t *testing.T) {
+	f := &fakeDocker{deleteCode: map[string]int{"worker-1": http.StatusInternalServerError}}
+	b := newFakeDockerBackend(t, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	if err := b.Delete(context.Background(), "t1"); err == nil {
+		t.Fatal("Delete succeeded although the worker could not be removed")
+	}
+	if b.tasks["t1"] != tc || tc.workerID != "worker-1" {
+		t.Fatal("Delete lost the worker needed for a cleanup retry")
+	}
+	if f.seen("DELETE /networks/") {
+		t.Fatal("network deletion attempted while worker is still attached")
 	}
 }
 
