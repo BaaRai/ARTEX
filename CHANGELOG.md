@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Security
+
+- **The third-party code review skill covers Python bytecode and unsafe deserialization** (#767): before anything from a download runs, every `__pycache__/`, `.pyc` and `.pyo` is deleted, so the `.py` source that was reviewed is what executes and a sourceless `.pyc` cannot be imported. Shipped bytecode and interpreter startup hooks (`.pth`, `sitecustomize.py`, `usercustomize.py`) are reported in the review, and the startup hooks are never put on the Python path. The Never rules forbid loading target or untrusted data with pickle, `joblib`, `shelve`, `marshal`, `dill`, `torch.load` without `weights_only=True`, `numpy.load` with `allow_pickle=True`, `pandas.read_pickle`, `yaml.unsafe_load`, `yaml.full_load` or a non-safe `yaml.load`; `json.load` and `yaml.safe_load` are the alternatives. The skill remains agent discipline, not an enforced control.
+
 ## [0.7.1] - 2026-12-01
 
 ### Security
