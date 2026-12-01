@@ -719,9 +719,15 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"PidsLimit":      int64(512),
 				"Memory":         int64(2 << 30),
 				"NanoCpus":       int64(2_000_000_000),
+				// The pycache prefix mirrors absolute source paths. Only the subtrees for
+				// writable source directories are writable, so py_compile still works and
+				// the prebuilt stdlib entries stay on the read-only rootfs.
 				"Tmpfs": map[string]string{
-					"/tmp":       "rw,noexec,nosuid,size=512m",
-					"/home/exec": fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					"/tmp":                             "rw,noexec,nosuid,size=512m",
+					"/home/exec":                       fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/workspace": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
 				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
 				"NetworkMode": netName,
