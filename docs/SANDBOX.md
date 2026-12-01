@@ -10,7 +10,10 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    `record_fact`). Never mounts `/var/run/docker.sock` and never executes agent
    commands locally when `ARTEX_SANDBOX=required` (default).
 2. **`artex-runner` (`:8789` on internal `runner-net`)**: The **only** service
-   mounting `/var/run/docker.sock`. Requires `Authorization: Bearer $ARTEX_RUNNER_TOKEN`
+   mounting an engine socket. The host side comes from `ARTEX_DOCKER_SOCK` (default
+   `/var/run/docker.sock`, set automatically for rootless Podman), and it is always
+   mounted at `/var/run/docker.sock` inside the runner so that path is the only one
+   the runner ever dials. Requires `Authorization: Bearer $ARTEX_RUNNER_TOKEN`
    on every endpoint including `GET /v1/health`. Creates and tracks one worker +
    one egress proxy per task by Docker label (`artex.task=<id>`).
 3. **`artex-worker-<id>` (`artex-worker:local`)**: Runs as `10001:10001`,

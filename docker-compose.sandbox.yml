@@ -34,10 +34,14 @@ services:
     networks:
       - runner-net
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      # Only the host side of the engine socket is configurable (rootless Podman
+      # exposes it under XDG_RUNTIME_DIR, issue #742). The in-container path stays
+      # fixed so every deployment dials the same socket from inside the runner.
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
       - ./data/tasks:/app/data/tasks
       - ./data/egress-audit:/app/data/egress-audit
     environment:
+      DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
       ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-artex-worker:local}
       ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-artex-egress-proxy:local}
