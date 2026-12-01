@@ -195,6 +195,9 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 			python3 -c 'import sys; print("PREFIX=%s" % sys.pycache_prefix)'
 			python3 -c 'import json, os, importlib.util as u; print("STDLIB_CACHED=%s" % os.path.exists(u.cache_from_source(json.__file__)))'
 			echo "PYC_COUNT=$(find /workspace/pyc -name '*.pyc' | wc -l)"
+			python3 -m py_compile /workspace/pyc/mod.py && echo "PY_COMPILE=ok"
+			p=$(python3 -c 'import sys; print(sys.pycache_prefix)')
+			touch "$p/usr/poison" 2>/dev/null || echo "STDLIB_CACHE_RO"
 			rm -rf /workspace/pyc
 		`},
 		Workdir:   "/workspace",
@@ -204,7 +207,7 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 		t.Fatalf("exec pyc shadowing check failed: %v", err)
 	}
 	t.Logf("worker pyc shadowing stdout:\n%s", pycRes.Stdout)
-	for _, want := range []string{"CONTROL=EVIL", "\nGOOD\n", "PREFIX=" + WorkerPycachePrefix, "STDLIB_CACHED=True", "PYC_COUNT=1"} {
+	for _, want := range []string{"CONTROL=EVIL", "\nGOOD\n", "PREFIX=" + WorkerPycachePrefix, "STDLIB_CACHED=True", "PYC_COUNT=1", "PY_COMPILE=ok", "STDLIB_CACHE_RO"} {
 		if !strings.Contains(pycRes.Stdout, want) {
 			t.Fatalf("missing pyc assertion %q in stdout:\n%s\nstderr:\n%s", want, pycRes.Stdout, pycRes.Stderr)
 		}

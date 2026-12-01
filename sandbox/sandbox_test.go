@@ -574,6 +574,7 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var workerEnv []string
+	var workerTmpfs map[string]string
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
@@ -586,10 +587,14 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
 		case r.Method == http.MethodPost && p == "/containers/create":
 			if strings.HasPrefix(r.URL.Query().Get("name"), "artex-worker-") {
-				var spec struct{ Env []string }
+				var spec struct {
+					Env        []string
+					HostConfig struct{ Tmpfs map[string]string }
+				}
 				_ = json.NewDecoder(r.Body).Decode(&spec)
 				mu.Lock()
 				workerEnv = spec.Env
+				workerTmpfs = spec.HostConfig.Tmpfs
 				mu.Unlock()
 				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
 				return
@@ -624,6 +629,7 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 
 	mu.Lock()
 	env := workerEnv
+	tmpfs := workerTmpfs
 	mu.Unlock()
 	for _, want := range []string{
 		"PYTHONPYCACHEPREFIX=/usr/local/lib/artex-pycache",
@@ -644,5 +650,14 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 		if strings.HasPrefix(kv, "PYTHONSAFEPATH=") {
 			t.Fatalf("worker env sets %q; sibling imports from /workspace would break", kv)
 		}
+	}
+	// py_compile on a workspace file writes under the prefix; the stdlib part must stay read-only.
+	for _, dir := range []string{"/workspace", "/tmp", "/home/exec"} {
+		if _, ok := tmpfs[WorkerPycachePrefix+dir]; !ok {
+			t.Fatalf("no writable pycache subtree for %s: %v", dir, tmpfs)
+		}
+	}
+	if _, ok := tmpfs[WorkerPycachePrefix]; ok {
+		t.Fatalf("pycache prefix root is writable, stdlib cache could be replaced: %v", tmpfs)
 	}
 }
