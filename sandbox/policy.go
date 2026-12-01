@@ -222,9 +222,22 @@ func isDefaultDeniedAddr(addr netip.Addr) bool {
 	return false
 }
 
+type resolverCtxKey struct{}
+
+// WithResolver returns ctx carrying fn: a policy without its own Resolver
+// resolves names through fn for calls made with ctx (or a context derived from
+// it). It is the seam tests use to answer lookups without the network, for the
+// policies the panel tools build themselves; production code does not set it.
+func WithResolver(ctx context.Context, fn func(ctx context.Context, host string) ([]netip.Addr, error)) context.Context {
+	return context.WithValue(ctx, resolverCtxKey{}, fn)
+}
+
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if p.Resolver != nil {
 		return p.Resolver(ctx, host)
+	}
+	if fn, ok := ctx.Value(resolverCtxKey{}).(func(ctx context.Context, host string) ([]netip.Addr, error)); ok && fn != nil {
+		return fn(ctx, host)
 	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
