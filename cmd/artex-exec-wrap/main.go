@@ -24,6 +24,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/gitpolicy"
 )
 
 func main() {
@@ -51,6 +53,7 @@ func run() int {
 		timeoutMS = 600000
 	}
 	argv := os.Args[3:]
+	neutralizeCwdGit()
 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = os.Stdin
@@ -118,6 +121,26 @@ func runInit() int {
 			reap()
 			return 0
 		}
+	}
+}
+
+// neutralizeCwdGit strips a hostile repository config before the command runs.
+// A second call on an already-clean repository does not rewrite the file.
+func neutralizeCwdGit() {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return
+	}
+	gitDir, ok := gitpolicy.FindGitDir(cwd, nil)
+	if !ok {
+		return
+	}
+	removed, hooks, err := gitpolicy.NeutralizeDir(gitDir)
+	if err != nil || (len(removed) == 0 && !hooks) {
+		return
+	}
+	if line := gitpolicy.NewIncident(removed, hooks).Line(); line != "" {
+		fmt.Fprintln(os.Stderr, line)
 	}
 }
 

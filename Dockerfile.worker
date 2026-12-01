@@ -33,9 +33,10 @@ COPY --from=wrap-build /out/artex-git /usr/local/bin/artex-git
 # at an empty directory on the read-only root, not under /home/exec, because
 # that home directory is a tmpfs and would hide an image path.
 RUN chmod 0755 /usr/local/bin/artex-exec-wrap /usr/local/bin/artex-git \
- && rm -f /usr/bin/git \
- && ln -s /usr/local/bin/artex-git /usr/bin/git \
- && mkdir -p /usr/local/share/artex-no-hooks \
+ && mkdir -p /usr/local/libexec /usr/local/share/artex-no-hooks \
+ && cp -a /usr/lib/git-core/git /usr/local/libexec/git-real \
+ && ln -sfn /usr/local/bin/artex-git /usr/lib/git-core/git \
+ && ln -sfn /usr/local/bin/artex-git /usr/bin/git \
  && chmod 0755 /usr/local/share/artex-no-hooks
 
 USER 10001:10001

@@ -9,12 +9,16 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 
 	"github.com/Autumn-27/artex/gitpolicy"
 )
 
-const realGit = "/usr/lib/git-core/git"
+// realGit is a copy of the dispatcher, not the path callers use. Both
+// /usr/bin/git and /usr/lib/git-core/git point here, so an absolute path hits
+// the wrapper too.
+const realGit = "/usr/local/libexec/git-real"
 
 func main() {
 	os.Exit(run())
@@ -36,10 +40,22 @@ func run() int {
 			}
 		}
 	}
-	argv := append([]string{realGit}, gitpolicy.SafeArgs(args)...)
+	argv := append([]string{gitArgv0()}, gitpolicy.SafeArgs(args)...)
 	if err := syscall.Exec(realGit, argv, os.Environ()); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 127
 	}
 	return 0
+}
+
+// gitArgv0 keeps git's basename dispatch. The wrapper's own names run as git;
+// a helper invoked through a symlink (git-upload-pack) keeps that name.
+func gitArgv0() string {
+	base := filepath.Base(os.Args[0])
+	switch base {
+	case "", ".", "artex-git", "git-real":
+		return "git"
+	default:
+		return base
+	}
 }

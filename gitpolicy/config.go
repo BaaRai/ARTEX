@@ -2,7 +2,10 @@
 // It edits the config file in one pass and does not invoke git.
 package gitpolicy
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // safeArgs are command-line overrides applied to every git invocation.
 // Command-line config outranks the repository file, so a clone whose checkout
@@ -17,11 +20,74 @@ var safeArgs = []string{
 	"-c", "diff.external=",
 }
 
-// SafeArgs inserts those overrides in front of the caller's git arguments.
+// SafeArgs drops a caller -c that would turn one of those keys back on, then
+// inserts the overrides in front. Git applies the last -c, so leaving the
+// caller's copy in place would undo the override.
 func SafeArgs(args []string) []string {
-	out := make([]string, 0, len(args)+len(safeArgs))
+	filtered := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-c" && i+1 < len(args):
+			if hostileOverride(args[i+1]) {
+				i++
+				continue
+			}
+		case strings.HasPrefix(a, "-c") && len(a) > 2 && hostileOverride(a[2:]):
+			continue
+		}
+		filtered = append(filtered, a)
+	}
+	out := make([]string, 0, len(filtered)+len(safeArgs))
 	out = append(out, safeArgs...)
-	return append(out, args...)
+	return append(out, filtered...)
+}
+
+func hostileOverride(kv string) bool {
+	key, _, _ := strings.Cut(kv, "=")
+	key = strings.ToLower(strings.TrimSpace(key))
+	switch key {
+	case "core.fsmonitor", "core.sshcommand", "core.askpass", "core.hookspath", "core.gitproxy",
+		"credential.helper", "diff.external":
+		return true
+	}
+	if strings.HasPrefix(key, "alias.") || strings.HasPrefix(key, "include.") || strings.HasPrefix(key, "includeif.") {
+		return true
+	}
+	if strings.HasPrefix(key, "filter.") {
+		base := key[strings.LastIndex(key, ".")+1:]
+		return base == "smudge" || base == "clean" || base == "process"
+	}
+	return false
+}
+
+// Env is the override set for the worker container. hooksPath points at an
+// empty directory on that image's read-only root. The runner host does not
+// have that directory, so a local Bash uses EnvHost.
+func Env() []string { return gitEnv(true) }
+
+// EnvHost is Env without hooksPath. Pointing the host git at a directory that
+// is not there would fail every checkout.
+func EnvHost() []string { return gitEnv(false) }
+
+func gitEnv(hooks bool) []string {
+	pairs := [][2]string{
+		{"core.fsmonitor", ""},
+		{"core.sshCommand", ""},
+		{"core.askPass", ""},
+		{"credential.helper", ""},
+		{"diff.external", ""},
+	}
+	if hooks {
+		pairs = append(pairs, [2]string{"core.hooksPath", "/usr/local/share/artex-no-hooks"})
+	}
+	out := make([]string, 0, 1+2*len(pairs))
+	out = append(out, "GIT_CONFIG_COUNT="+strconv.Itoa(len(pairs)))
+	for i, p := range pairs {
+		n := strconv.Itoa(i)
+		out = append(out, "GIT_CONFIG_KEY_"+n+"="+p[0], "GIT_CONFIG_VALUE_"+n+"="+p[1])
+	}
+	return out
 }
 
 // NeutralizeConfig returns a copy of a git config with code-executing keys

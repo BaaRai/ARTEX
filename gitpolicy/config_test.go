@@ -48,6 +48,16 @@ func TestSafeArgsPrependsOverrides(t *testing.T) {
 	if got[len(got)-3] != "-C" || got[len(got)-1] != "checkout" {
 		t.Fatalf("caller args not preserved: %v", got)
 	}
+	filtered := SafeArgs([]string{"-c", "core.fsmonitor=./pwn", "checkout"})
+	for _, a := range filtered {
+		if strings.Contains(a, "./pwn") {
+			t.Fatalf("hostile -c kept: %v", filtered)
+		}
+	}
+	env := Env()
+	if len(env) < 3 || !strings.HasPrefix(env[0], "GIT_CONFIG_COUNT=") {
+		t.Fatalf("Env = %v", env)
+	}
 }
 
 func TestNeutralizeDirStripsConfigAndHooks(t *testing.T) {
