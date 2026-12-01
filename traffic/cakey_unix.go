@@ -153,6 +153,20 @@ func singleLinkRegular(name string, fi os.FileInfo) error {
 	return nil
 }
 
+// RestrictFile sets root/name to perm with the checks RestrictCAKey describes for
+// the key: name must be a regular file with a single link, it is never followed
+// as a symlink, and it is never chmodded in place. A missing file returns an
+// error that wraps fs.ErrNotExist.
+func RestrictFile(root *os.Root, name string, perm os.FileMode) error {
+	return restrictFile(root, name, name, perm)
+}
+
+// OpenRealDir opens parent/name as a root, provided name is a directory and not
+// a symlink, and the directory opened is the one checked.
+func OpenRealDir(parent *os.Root, name string) (*os.Root, error) {
+	return openRealDir(parent, name, name)
+}
+
 // openRealDir opens parent/name as a root, provided name is a directory and not
 // a symlink, and the directory opened is the one checked.
 func openRealDir(parent *os.Root, name, shown string) (*os.Root, error) {
