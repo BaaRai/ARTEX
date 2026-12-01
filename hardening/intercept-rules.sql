@@ -38,7 +38,7 @@ INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, p
 
 ('[hardening] Unsafe deserialization', true, 70, 'tool_input', 'regex',
  $re$(?i)"(?:command|text|paste)"\s*:\s*"(?:[^"\\]|\\.)*?(?:\b(?:(?:c|_)?pickle|dill|cloudpickle)\.(?:loads?|Unpickler)\b|\bimport\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*(?:(?:c|_)?pickle|dill|cloudpickle|marshal|shelve)\b|\bfrom\s+(?:(?:c|_)?pickle|dill|cloudpickle|marshal|shelve)\s+import\b|\bfrom\s+(?:joblib|torch)\s+import\s+(?:\w+(?:\s+as\s+\w+)?\s*,\s*)*load\b|\bpython[0-9.]*\s+(?:-[^\s"\\]+\s+)*-m\s*pickle\b|\bread_pickle\b|\ballow_pickle\s*=\s*(?:True|1)\b|\btorch\.load\b|\bjoblib\.load\b|\bmarshal\.loads?\b|\bshelve\.open\b|\byaml\.(?:unsafe|full)_load(?:_all)?\b|(?:\bLoader\s*=\s*(?:yaml\.)?|\byaml\.)(?-i:C?(?:Unsafe|Full)?Loader)\b)$re$,
- 'ask', 'Unsafe deserialization (pickle/marshal/yaml) requires approval. Prefer json.load or safe alternatives. If denied, do not retry.', true, 1800, 'deny'),
+ 'ask', 'Loading pickle, marshal, torch or joblib data, or YAML with a loader other than SafeLoader, requires approval: target data can run code. Prefer json or yaml.safe_load. Only the command text is checked; code inside a script file (python3 load.py) is not. If denied, do not retry.', true, 1800, 'deny'),
 
 ('[hardening] Access to server keys or DSN', true, 72, 'tool_input', 'regex',
  $re$(?i)"(?:command|text|paste)"\s*:\s*"(?:[^"\\]|\\.)*?(?:/app/keys/|/proc/(?:[0-9]+|self|thread-self)/environ|\bARTEX_PG_DSN\b|\bARTEX_SECRET_KEY\b)$re$,
