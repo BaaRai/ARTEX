@@ -21,6 +21,17 @@ skill even when no approval prompt appears — the prompt is a backstop, not the
 - **Known false positive:** a command that merely mentions an install string (e.g. `grep 'npm
   install' docs/`) can trigger an approval. If you are stopped for something harmless, say so to the
   operator instead of working around it.
+- **Deserialization gate:** loading pickle (`pickle`, `_pickle`, `cPickle`, `dill`, `cloudpickle`,
+  `python3 -m pickle`, `pd.read_pickle`, `np.load(..., allow_pickle=True)`), marshal, `torch.load`,
+  `joblib.load`, `shelve.open`, or YAML with any loader other than `SafeLoader`/`CSafeLoader` asks
+  the operator, and so does importing pickle, dill, cloudpickle, marshal or shelve. Target data
+  stays data until approved. Known bypasses: the call is inside a script file (`python3 load.py`;
+  only the command text is checked), a `\t` escape between words, `__import__('pickle')` or
+  `importlib`, a YAML module alias (`import yaml as y; y.load(f, y.UnsafeLoader)`), and an unsafe
+  loader passed positionally by bare name (`load(f, Loader)`). Known false positives: a `grep` for
+  `pickle.load`, `torch.load(..., weights_only=True)`, importing pickle only to dump, and
+  `Loader=Loader` where `Loader` is a safe loader imported under that name. Loading a file you took
+  from the target is the same decision as running its code, whether or not you were stopped.
 - **Target-only runs:** when the task runs in target-only tool mode, only the built-in rules are
   consulted and these approval rules are **not** — a `git clone` will pass with no prompt. The
   obligations in this skill still bind you.
