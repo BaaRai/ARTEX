@@ -129,7 +129,7 @@ update_docker(){
   docker compose build artex artex-runner
   docker compose --profile build-only build artex-worker artex-egress-proxy
   info "Recreating artex and artex-runner (schema migrates automatically on restart)…"
-  docker compose up -d artex
+  docker compose up -d artex artex-runner
   ok "Update complete → http://localhost:8787"
   info "View logs: docker compose logs -f artex"
   info "Clean up old images (optional): docker image prune -f"

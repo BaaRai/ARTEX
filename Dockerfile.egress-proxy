@@ -4,9 +4,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY sandbox/ ./sandbox/
 COPY cmd/artex-egress-proxy/ ./cmd/artex-egress-proxy/
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" \
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)} go build -trimpath -ldflags="-s -w" \
     -o /out/artex-egress-proxy ./cmd/artex-egress-proxy
 
 FROM debian:bookworm-slim
