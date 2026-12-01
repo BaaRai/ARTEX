@@ -120,11 +120,11 @@ func LockDownKeyDir(keyDir string) error {
 // LockDownCAKey tightens the MITM CA private key under dataDir to 0600 before the
 // isolation self-test runs. traffic.Open also does this, but it runs only after
 // the self-test, so a key an older version left world-readable (0644) would fail
-// the start on upgrade. The chmod goes through a descriptor opened under an
-// os.Root at dataDir (traffic.RestrictCAKey): a symlinked traffic/ or
-// traffic/_ca/, or a symlinked, hard-linked or non-regular key is refused, so the
-// server (root) never changes the mode of a file outside the data directory. A
-// missing key is fine: there is nothing to tighten yet.
+// the start on upgrade. The key is checked through a descriptor opened under an
+// os.Root at dataDir and never chmodded in place (traffic.RestrictCAKey): a
+// symlinked traffic/ or traffic/_ca/, or a symlinked, hard-linked or non-regular
+// key is refused, so the server (root) never changes the mode of a file outside
+// the data directory. A missing key is fine: there is nothing to tighten yet.
 func LockDownCAKey(dataDir string) error {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil
