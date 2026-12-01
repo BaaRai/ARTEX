@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // slackChannel implements Slack Incoming Webhooks.
@@ -36,6 +38,10 @@ var slackHosts = map[string]bool{
 // slackInsecureHosts may be reached over plain http. It is empty outside
 // tests, whose httptest receivers do not speak TLS.
 var slackInsecureHosts = map[string]bool{}
+
+// slackWebhookPath is the shape of every Incoming Webhook path:
+// /services/<team>/<bot>/<secret>.
+var slackWebhookPath = regexp.MustCompile(`^/services/[A-Za-z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]+$`)
 
 func (slackChannel) Kind() string { return KindSlack }
 
@@ -70,8 +76,14 @@ func (slackChannel) Validate(cfg map[string]any) error {
 	if !slackHosts[host] {
 		return fmt.Errorf("invalid Webhook address: host %q is not a Slack webhook host (hooks.slack.com)", host)
 	}
-	if !strings.HasPrefix(u.Path, "/services/") {
-		return errors.New("invalid Webhook address: the path should start with /services/")
+	if u.Port() != "" && !slackInsecureHosts[host] {
+		return errors.New("invalid Webhook address: a port is not allowed")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return errors.New("invalid Webhook address: it should not have a query or fragment")
+	}
+	if !slackWebhookPath.MatchString(u.EscapedPath()) {
+		return errors.New("invalid Webhook address: the path should look like /services/T…/B…/…")
 	}
 	if err := validateHTTPURL(hook); err != nil {
 		return fmt.Errorf("invalid Webhook address: %w", err)
@@ -128,8 +140,7 @@ func slackText(m Message) (string, int) {
 		for i, it := range items {
 			b.WriteString("\n" + slackEscape(slackBatchLine(it, i+1, lim)))
 		}
-		b.WriteString(footer)
-		return TruncateRunes(b.String(), slackTextLimit), kept
+		return slackFit(b.String(), footer), kept
 	}
 	var b strings.Builder
 	b.WriteString("*" + slackEscape(markdownTitle(m)) + "*")
@@ -149,10 +160,18 @@ func slackText(m Message) (string, int) {
 	if s := OneLine(it.Summary, lim.SummaryRunes); s != "" {
 		b.WriteString("\n*Summary*: " + slackEscape(s))
 	}
+	link := ""
 	if it.DetailURL != "" {
-		b.WriteString("\n\n" + slackLink(it.DetailURL, "View details"))
+		link = "\n\n" + slackLink(it.DetailURL, "View details")
 	}
-	return TruncateRunes(b.String(), slackTextLimit), 1
+	return slackFit(b.String(), link), 1
+}
+
+// slackFit cuts body so that body+tail fits slackTextLimit, then appends tail.
+// The tail (the detail or "view all" link) is never cut, and the cut backs off
+// a split &entity; (TruncateHTML), which Slack would otherwise show raw.
+func slackFit(body, tail string) string {
+	return TruncateHTML(body, slackTextLimit-utf8.RuneCountInString(tail)) + tail
 }
 
 // slackBatchLine renders one digest entry (unescaped; the caller escapes it).
