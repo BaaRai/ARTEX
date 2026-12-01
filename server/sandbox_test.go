@@ -224,8 +224,9 @@ func TestSandboxSharedBrowserBlocksNonScopeNavigation(t *testing.T) {
 }
 
 // TestTaskSandboxRunInfoIncludesCompanyScope verifies that task_scope.kind='company'
-// rows expand company_scope domains/CIDRs and attributed company assets into the
-// task's sandbox egress allowlist.
+// rows expand the operator-approved company_scope domains/CIDRs into the task's
+// sandbox egress allowlist, and that attributed company assets do not: the agent
+// can write assets, so an asset host needs its own company or task scope rule.
 func TestTaskSandboxRunInfoIncludesCompanyScope(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
 	if dsn == "" {
@@ -249,6 +250,7 @@ func TestTaskSandboxRunInfoIncludesCompanyScope(t *testing.T) {
 			{Kind: "cidr", Value: "198.51.100.0/24"},
 		},
 		"test",
+		true,
 	)
 	if err != nil {
 		t.Fatalf("CreateCompanyWithScope: %v", err)
@@ -267,15 +269,19 @@ func TestTaskSandboxRunInfoIncludesCompanyScope(t *testing.T) {
 	info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(task.ID, 10))
 	domJoined := strings.Join(info.ScopeDomains, ",")
 	cidrJoined := strings.Join(info.ScopeCIDRs, ",")
-	for _, wantDom := range []string{scopeDom, subDom, rootDom} {
-		if !strings.Contains(domJoined, wantDom) {
-			t.Fatalf("expected company domain %q in ScopeDomains=%v", wantDom, info.ScopeDomains)
+	if !strings.Contains(domJoined, scopeDom) {
+		t.Fatalf("expected company domain %q in ScopeDomains=%v", scopeDom, info.ScopeDomains)
+	}
+	if !strings.Contains(cidrJoined, "198.51.100.0/24") {
+		t.Fatalf("expected company CIDR %q in ScopeCIDRs=%v", "198.51.100.0/24", info.ScopeCIDRs)
+	}
+	for _, asset := range []string{subDom, rootDom} {
+		if strings.Contains(domJoined, asset) {
+			t.Fatalf("attributed asset domain %q reached ScopeDomains=%v", asset, info.ScopeDomains)
 		}
 	}
-	for _, wantCIDR := range []string{"198.51.100.0/24", "203.0.113.42"} {
-		if !strings.Contains(cidrJoined, wantCIDR) {
-			t.Fatalf("expected company CIDR/IP %q in ScopeCIDRs=%v", wantCIDR, info.ScopeCIDRs)
-		}
+	if strings.Contains(cidrJoined, "203.0.113.42") {
+		t.Fatalf("attributed asset IP reached ScopeCIDRs=%v", info.ScopeCIDRs)
 	}
 }
 
