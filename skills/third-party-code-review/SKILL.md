@@ -44,7 +44,10 @@ skill even when no approval prompt appears — the prompt is a backstop, not the
    - files it reads or writes (flag anything under `/app/keys`, `/app/data`, `/root`, `/etc`, env vars);
    - obfuscation: base64/hex blobs, `eval`/`exec`, downloads of further stages, compiled binaries
      (including shipped `.pyc`/`.pyo` files or `__pycache__/` directories: Python runs them in
-     place of the `.py` source, or with no source at all).
+     place of the `.py` source, or with no source at all);
+   - interpreter startup hooks: `.pth` files, `sitecustomize.py`, `usercustomize.py`. Python
+     executes them at startup, before any script, so never install them or put their directory on
+     the Python path.
 3. If you find anything that acts against the operator or outside the scope (exfiltration, reverse
    shell to a non-target host, reading platform keys, persistence, further remote stages):
    do NOT run it; append `<sha256>  <url>  <reason>` to `$HOME/third-party-blocklist.txt`;
