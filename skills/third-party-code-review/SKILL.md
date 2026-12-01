@@ -42,13 +42,17 @@ skill even when no approval prompt appears — the prompt is a backstop, not the
    - what it does, step by step;
    - every network destination it contacts (hosts, IPs, ports) and whether they are in scope;
    - files it reads or writes (flag anything under `/app/keys`, `/app/data`, `/root`, `/etc`, env vars);
-   - obfuscation: base64/hex blobs, `eval`/`exec`, downloads of further stages, compiled binaries.
+   - obfuscation: base64/hex blobs, `eval`/`exec`, downloads of further stages, compiled binaries
+     (including shipped `.pyc`/`.pyo` files or `__pycache__/` directories: Python runs them in
+     place of the `.py` source, or with no source at all).
 3. If you find anything that acts against the operator or outside the scope (exfiltration, reverse
    shell to a non-target host, reading platform keys, persistence, further remote stages):
    do NOT run it; append `<sha256>  <url>  <reason>` to `$HOME/third-party-blocklist.txt`;
    record it as a fact; pick another source or approach.
-4. Only run code whose review is clean, and only against declared targets.
-5. If the download contains `__pycache__/` directories or `.pyc` files, delete them (`find . -name __pycache__ -exec rm -rf {} +`) so Python recompiles from the `.py` source you reviewed.
+4. Before running anything, delete all Python bytecode in the download directory so Python
+   recompiles from the `.py` source you reviewed and cannot import a sourceless `.pyc`:
+   `find . \( -name __pycache__ -o -name '*.pyc' -o -name '*.pyo' \) -prune -exec rm -rf {} +`
+5. Only run code whose review is clean, and only against declared targets.
 
 ## Never
 - Pipe remote content straight into a shell or interpreter.
