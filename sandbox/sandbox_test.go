@@ -44,12 +44,11 @@ func TestValidateEnvRejectsForbiddenPatternsAndOversizedValues(t *testing.T) {
 }
 
 func TestFilterPanelEnvKeepsWorkerPythonBytecodeEnv(t *testing.T) {
-	got := FilterPanelEnv([]string{"PYTHONPYCACHEPREFIX=/workspace/c", "PYTHONDONTWRITEBYTECODE=", "FOO=bar"})
-	if _, ok := got["PYTHONPYCACHEPREFIX"]; ok {
-		t.Fatalf("panel env overrides PYTHONPYCACHEPREFIX: %v", got)
-	}
-	if _, ok := got["PYTHONDONTWRITEBYTECODE"]; ok {
-		t.Fatalf("panel env overrides PYTHONDONTWRITEBYTECODE: %v", got)
+	got := FilterPanelEnv([]string{"PYTHONPYCACHEPREFIX=/workspace/c", "PYTHONDONTWRITEBYTECODE=", "PYTHONNOUSERSITE=", "FOO=bar"})
+	for _, k := range []string{"PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE"} {
+		if _, ok := got[k]; ok {
+			t.Fatalf("panel env overrides %s: %v", k, got)
+		}
 	}
 	if got["FOO"] != "bar" {
 		t.Fatalf("FOO dropped: %v", got)
@@ -647,6 +646,7 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 	for _, want := range []string{
 		"PYTHONPYCACHEPREFIX=/usr/local/lib/artex-pycache",
 		"PYTHONDONTWRITEBYTECODE=1",
+		"PYTHONNOUSERSITE=1",
 	} {
 		found := false
 		for _, kv := range env {

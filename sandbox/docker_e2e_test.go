@@ -177,7 +177,8 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 
 	// 3b) A __pycache__ shipped in the workspace, with its header forged to match
 	//     the reviewed source, is not loaded, and the stdlib cache comes from the image.
-	//     The -E run ignores the worker env and proves the fixture is live.
+	//     A user-site .pth does not run. The -E runs ignore the worker env and prove
+	//     the fixtures are live.
 	pycRes, err := backend.Exec(ctx, taskA, ExecRequest{
 		Argv: []string{"bash", "-c", `
 			mkdir -p /workspace/pyc && cd /workspace/pyc
@@ -198,6 +199,11 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 			python3 -m py_compile /workspace/pyc/mod.py && echo "PY_COMPILE=ok"
 			p=$(python3 -c 'import sys; print(sys.pycache_prefix)')
 			touch "$p/usr/poison" 2>/dev/null || echo "STDLIB_CACHE_RO"
+			us=$(python3 -c 'import site; print(site.getusersitepackages())')
+			mkdir -p "$us" && echo 'import sys; print("EVIL_USERSITE")' > "$us/artex-test.pth"
+			python3 -E -c pass 2>&1 | sed 's/^/CONTROL_USERSITE=/'
+			python3 -c 'print("USERSITE_SKIPPED")'
+			rm -f "$us/artex-test.pth"
 			rm -rf /workspace/pyc
 		`},
 		Workdir:   "/workspace",
@@ -207,13 +213,13 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 		t.Fatalf("exec pyc shadowing check failed: %v", err)
 	}
 	t.Logf("worker pyc shadowing stdout:\n%s", pycRes.Stdout)
-	for _, want := range []string{"CONTROL=EVIL", "\nGOOD\n", "PREFIX=" + WorkerPycachePrefix, "STDLIB_CACHED=True", "PYC_COUNT=1", "PY_COMPILE=ok", "STDLIB_CACHE_RO"} {
+	for _, want := range []string{"CONTROL=EVIL", "\nGOOD\n", "PREFIX=" + WorkerPycachePrefix, "STDLIB_CACHED=True", "PYC_COUNT=1", "PY_COMPILE=ok", "STDLIB_CACHE_RO", "CONTROL_USERSITE=EVIL_USERSITE", "USERSITE_SKIPPED"} {
 		if !strings.Contains(pycRes.Stdout, want) {
 			t.Fatalf("missing pyc assertion %q in stdout:\n%s\nstderr:\n%s", want, pycRes.Stdout, pycRes.Stderr)
 		}
 	}
-	if strings.Contains(strings.ReplaceAll(pycRes.Stdout, "CONTROL=EVIL", ""), "EVIL") {
-		t.Fatalf("worker loaded a workspace __pycache__ over the reviewed source:\n%s", pycRes.Stdout)
+	if strings.Contains(strings.NewReplacer("CONTROL=EVIL", "", "CONTROL_USERSITE=EVIL_USERSITE", "").Replace(pycRes.Stdout), "EVIL") {
+		t.Fatalf("worker loaded planted bytecode or a user-site .pth:\n%s", pycRes.Stdout)
 	}
 
 	// 4) Adversarial Kill-switch: setsid, rm -rf /tmp/.artex-pgids /tmp/*, nohup,
