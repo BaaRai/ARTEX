@@ -127,3 +127,19 @@ func (c *Client) Delete(ctx context.Context, taskID string) (DeleteResponse, err
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID), nil, &out)
 	return out, err
 }
+
+// ApplyPanelEgress calls PUT /v1/panel-egress on the panel egress controller. When
+// the controller accepted the scope but could not write the policy, the returned
+// status carries State=error and err is non-nil.
+func (c *Client) ApplyPanelEgress(ctx context.Context, scope PanelEgressScope) (PanelEgressStatus, error) {
+	var out PanelEgressStatus
+	err := c.doJSON(ctx, http.MethodPut, "/v1/panel-egress", scope, &out)
+	return out, err
+}
+
+// PanelEgressStatus calls GET /v1/panel-egress.
+func (c *Client) PanelEgressStatus(ctx context.Context) (PanelEgressStatus, error) {
+	var out PanelEgressStatus
+	err := c.doJSON(ctx, http.MethodGet, "/v1/panel-egress", nil, &out)
+	return out, err
+}

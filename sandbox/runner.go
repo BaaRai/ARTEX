@@ -50,6 +50,8 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
+	rs.mux.HandleFunc("PUT /v1/panel-egress", rs.withAuth(rs.handlePanelEgressApply))
+	rs.mux.HandleFunc("GET /v1/panel-egress", rs.withAuth(rs.handlePanelEgressStatus))
 	return rs, nil
 }
 
@@ -139,6 +141,47 @@ func (rs *RunnerServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, DeleteResponse{Deleted: true})
+}
+
+// panelEgress returns the backend as a PanelEgressBackend, or writes 404.
+func (rs *RunnerServer) panelEgress(w http.ResponseWriter) (PanelEgressBackend, bool) {
+	pe, ok := rs.backend.(PanelEgressBackend)
+	if !ok {
+		writeRunnerErr(w, http.StatusNotFound, "panel egress is not managed by this runner (ARTEX_RUNNER_BACKEND="+BackendPanelEgress+" is)")
+	}
+	return pe, ok
+}
+
+func (rs *RunnerServer) handlePanelEgressApply(w http.ResponseWriter, r *http.Request) {
+	pe, ok := rs.panelEgress(w)
+	if !ok {
+		return
+	}
+	var scope PanelEgressScope
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&scope); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	st, err := pe.ApplyPanelEgress(r.Context(), scope)
+	if err != nil {
+		if errors.Is(err, ErrBadRequest) {
+			writeRunnerErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		// The scope was accepted but the policy write failed: the previous policy
+		// stays in place. Report the state so the panel can show it.
+		writeRunnerJSON(w, http.StatusBadGateway, st)
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, st)
+}
+
+func (rs *RunnerServer) handlePanelEgressStatus(w http.ResponseWriter, r *http.Request) {
+	if pe, ok := rs.panelEgress(w); ok {
+		writeRunnerJSON(w, http.StatusOK, pe.PanelEgressStatus())
+	}
 }
 
 func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {

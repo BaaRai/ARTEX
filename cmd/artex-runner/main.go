@@ -23,8 +23,8 @@ func envOr(k, def string) string {
 	return def
 }
 
-// buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
-// ("docker", the default, or "kubernetes").
+// buildBackend selects the backend from ARTEX_RUNNER_BACKEND ("docker", the
+// default, "kubernetes", or "panel-egress").
 func buildBackend() (sandbox.Backend, error) {
 	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
 	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
@@ -62,8 +62,22 @@ func buildBackend() (sandbox.Backend, error) {
 		}
 		log.Printf("[runner] backend=kubernetes namespace=%s claim=%s", b.Namespace(), cfg.DataClaim)
 		return b, nil
+	case sandbox.BackendPanelEgress:
+		// ARTEX_SANDBOX=off on Kubernetes: no task pods, only the panel's scope
+		// NetworkPolicy (sandbox/paneleggress.go).
+		cfg, err := sandbox.PanelEgressConfigFromEnv()
+		if err != nil {
+			return nil, err
+		}
+		c, err := sandbox.NewPanelEgressController(cfg)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("[runner] backend=panel-egress policy=%s refresh=%s retention=%s extra_hosts=%d extra_cidrs=%d",
+			cfg.PolicyName, cfg.Refresh, cfg.Retention, len(cfg.ExtraHosts), len(cfg.ExtraCIDRs))
+		return c, nil
 	default:
-		return nil, fmt.Errorf("invalid %s=%q (want %q or %q)", sandbox.EnvRunnerBackend, kind, sandbox.BackendDocker, sandbox.BackendKubernetes)
+		return nil, fmt.Errorf("invalid %s=%q (want %q, %q or %q)", sandbox.EnvRunnerBackend, kind, sandbox.BackendDocker, sandbox.BackendKubernetes, sandbox.BackendPanelEgress)
 	}
 }
 
@@ -85,6 +99,10 @@ func main() {
 		log.Printf("[runner] startup container recovery warning: %v", err)
 	} else {
 		log.Printf("[runner] recovered %d managed task container(s) by label", n)
+	}
+
+	if r, ok := backend.(interface{ Run(context.Context) }); ok {
+		go r.Run(ctx)
 	}
 
 	rs, err := sandbox.NewRunnerServer(token, version, backend)

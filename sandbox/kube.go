@@ -125,27 +125,6 @@ var DefaultProxyDeniedCIDRs = []string{
 // NewKubernetesBackend builds a backend from cfg, filling defaults from the
 // in-cluster environment.
 func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
-	if cfg.APIServer == "" {
-		host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
-		if host == "" || port == "" {
-			return nil, errors.New("kubernetes backend: KUBERNETES_SERVICE_HOST/PORT unset and no API server configured")
-		}
-		cfg.APIServer = "https://" + net.JoinHostPort(host, port)
-	}
-	cfg.APIServer = strings.TrimRight(cfg.APIServer, "/")
-	if cfg.TokenPath == "" {
-		cfg.TokenPath = kubeSATokenPath
-	}
-	if cfg.CAPath == "" {
-		cfg.CAPath = kubeSACAPath
-	}
-	if cfg.Namespace == "" {
-		raw, err := os.ReadFile(kubeSANSPath)
-		if err != nil {
-			return nil, fmt.Errorf("kubernetes backend: namespace not set and %s unreadable: %w", kubeSANSPath, err)
-		}
-		cfg.Namespace = strings.TrimSpace(string(raw))
-	}
 	if cfg.WorkerImage == "" {
 		cfg.WorkerImage = DefaultWorkerImage
 	}
@@ -194,6 +173,34 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 		cfg.PodReadyTimeout = kubeDefaultTimeout
 	}
 
+	return newKubeConn(cfg)
+}
+
+// newKubeConn fills the API connection settings of cfg (API server, token, CA,
+// namespace) from the in-cluster environment and returns a backend that can call
+// the API. NewKubernetesBackend adds the task-pod settings on top.
+func newKubeConn(cfg KubeConfig) (*KubernetesBackend, error) {
+	if cfg.APIServer == "" {
+		host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
+		if host == "" || port == "" {
+			return nil, errors.New("kubernetes backend: KUBERNETES_SERVICE_HOST/PORT unset and no API server configured")
+		}
+		cfg.APIServer = "https://" + net.JoinHostPort(host, port)
+	}
+	cfg.APIServer = strings.TrimRight(cfg.APIServer, "/")
+	if cfg.TokenPath == "" {
+		cfg.TokenPath = kubeSATokenPath
+	}
+	if cfg.CAPath == "" {
+		cfg.CAPath = kubeSACAPath
+	}
+	if cfg.Namespace == "" {
+		raw, err := os.ReadFile(kubeSANSPath)
+		if err != nil {
+			return nil, fmt.Errorf("kubernetes backend: namespace not set and %s unreadable: %w", kubeSANSPath, err)
+		}
+		cfg.Namespace = strings.TrimSpace(string(raw))
+	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if strings.HasPrefix(cfg.APIServer, "https://") {
 		ca, err := os.ReadFile(cfg.CAPath)
