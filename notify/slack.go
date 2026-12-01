@@ -76,5 +76,118 @@ func (slackChannel) Validate(cfg map[string]any) error {
 }
 
 func (c slackChannel) Send(ctx context.Context, cfg map[string]any, m Message) (int, error) {
-	return 0, Permanent(errors.New("not implemented"))
+	if err := c.Validate(cfg); err != nil {
+		return 0, Permanent(err)
+	}
+	text, kept := slackText(m)
+	payload := map[string]any{
+		"text": text,
+		// Previews are fetched by Slack's servers; turning them off keeps a
+		// digest compact and stops a finding's URL from expanding into a card.
+		"unfurl_links": false,
+		"unfurl_media": false,
+	}
+	// Slack answers 200 with a plain "ok"; failures carry a meaningful status
+	// (404 no_service for a revoked hook, 429 rate_limited, ...), which doJSON
+	// already classifies as retryable or permanent.
+	if _, err := doJSON(ctx, "POST", cfgString(cfg, "webhook"), nil, payload); err != nil {
+		return 0, err
+	}
+	return kept, nil
+}
+
+// slackTextLimit is where a message is cut, in characters: Slack recommends
+// keeping text under 4000 characters, and the cut is a little earlier.
+const slackTextLimit = 3900
+
+// slackReservedRunes is reserved for the digest title and a possible truncation
+// notice (in characters).
+const slackReservedRunes = 160
+
+// slackText renders the mrkdwn text and returns it together with the number of
+// items actually written (see Channel.Send). It mirrors telegramHTML.
+func slackText(m Message) (string, int) {
+	lim := m.limits()
+	if m.Batch {
+		footer := ""
+		if m.HomeURL != "" {
+			footer = "\n\n" + slackLink(m.HomeURL, "View all on the platform")
+		}
+		// Lines are measured escaped, as written, so the escaped digest cannot
+		// outgrow the budget and drop items that were counted as sent.
+		kept := packItemCount(m.Items, slackTextLimit, slackReservedRunes, footer, runeSize, func(it Item, idx int) string {
+			return "\n" + slackEscape(slackBatchLine(it, idx+1, lim))
+		})
+		items := m.Items[:kept]
+		var b strings.Builder
+		b.WriteString("*" + slackEscape(slackBatchTitle(m, items, len(m.Items))) + "*")
+		for i, it := range items {
+			b.WriteString("\n" + slackEscape(slackBatchLine(it, i+1, lim)))
+		}
+		b.WriteString(footer)
+		return TruncateRunes(b.String(), slackTextLimit), kept
+	}
+	var b strings.Builder
+	b.WriteString("*" + slackEscape(markdownTitle(m)) + "*")
+	if len(m.Items) == 0 {
+		return b.String(), 0
+	}
+	it := m.Items[0]
+	if it.IsStatusChange() {
+		b.WriteString("\n*Status change*: " + slackEscape(StatusLabel(it.FromStatus)) + " → " + slackEscape(StatusLabel(it.ToStatus)))
+	}
+	if it.VulnClass != "" && it.VulnClass != it.Title() {
+		b.WriteString("\n*Type*: " + slackEscape(it.VulnClass))
+	}
+	if a := assetLine(it.Assets, lim.AssetsShown); a != "" {
+		b.WriteString("\n*Assets*: " + slackEscape(a))
+	}
+	if s := OneLine(it.Summary, lim.SummaryRunes); s != "" {
+		b.WriteString("\n*Summary*: " + slackEscape(s))
+	}
+	if it.DetailURL != "" {
+		b.WriteString("\n\n" + slackLink(it.DetailURL, "View details"))
+	}
+	return TruncateRunes(b.String(), slackTextLimit), 1
+}
+
+// slackBatchLine renders one digest entry (unescaped; the caller escapes it).
+func slackBatchLine(it Item, idx int, lim Limits) string {
+	if a := assetLine(it.Assets, lim.AssetsShown); a != "" {
+		return fmt.Sprintf("%d. %s · %s — %s", idx, SeverityLabel(it.Severity), it.Title(), a)
+	}
+	return fmt.Sprintf("%d. %s · %s", idx, SeverityLabel(it.Severity), it.Title())
+}
+
+// slackBatchTitle renders the digest title. The count shown first is the batch
+// total; when the message holds fewer items, it says how many follow.
+func slackBatchTitle(m Message, items []Item, total int) string {
+	title := fmt.Sprintf("Vulnerability digest · %d total", total)
+	if extra := total - len(items); extra > 0 {
+		title += fmt.Sprintf(" (showing the first %d, %d more in the next message)", len(items), extra)
+	}
+	if m.WindowMinutes > 0 {
+		title = fmt.Sprintf("Last %d min · %s", m.WindowMinutes, title)
+	}
+	return title
+}
+
+// slackEscape escapes the three characters Slack treats as control characters
+// in mrkdwn. Escaping < and > is what keeps untrusted text from forming a
+// mention (<!channel>, <@U123>) or a link with hidden text (<url|text>).
+// Slack decodes only these three entities, so nothing else is encoded.
+func slackEscape(s string) string {
+	s = strings.ReplaceAll(s, "&", "&amp;")
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	s = strings.ReplaceAll(s, ">", "&gt;")
+	return s
+}
+
+// slackLink renders <url|text>. A | in the URL would end it early, so it is
+// percent-encoded; the URLs come from ARTEX's own link-back setting.
+func slackLink(u, text string) string {
+	if u == "" {
+		return ""
+	}
+	return "<" + slackEscape(strings.ReplaceAll(u, "|", "%7C")) + "|" + slackEscape(text) + ">"
 }
