@@ -31,6 +31,19 @@ func CanonicalInterceptDomain(s string) string {
 	return d
 }
 
+// DomainSuffixPattern canonicalizes a domain_suffix pattern: the domain itself,
+// with one leading "*." or "." dropped, so "*.Example.com" and ".example.com"
+// both mean example.com and its subdomains. Empty when nothing is left.
+func DomainSuffixPattern(s string) string {
+	d := strings.TrimSpace(s)
+	if rest, ok := strings.CutPrefix(d, "*."); ok {
+		d = rest
+	} else {
+		d = strings.TrimPrefix(d, ".")
+	}
+	return CanonicalInterceptDomain(d)
+}
+
 // CanonicalInterceptIP canonicalizes one side of an IP comparison: IPv4-mapped
 // IPv6 addresses are unmapped and any zone is dropped, so "0:0:0:0:0:0:0:1"
 // and "::1" compare equal. ok is false when s is not an IP literal.
@@ -52,6 +65,8 @@ func AssetInterceptKindLabel(kind string) string {
 		return "IP (exact)"
 	case "exact_url":
 		return "URL (exact)"
+	case "domain_suffix":
+		return "Domain (suffix)"
 	case "fuzzy_domain":
 		return "Domain (fuzzy)"
 	case "fuzzy_ip":
@@ -117,6 +132,19 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 		for _, u := range urls {
 			if strings.TrimSpace(u) == p {
 				return u, true
+			}
+		}
+	case "domain_suffix":
+		// The domain and its subdomains, on a label boundary: "example.com"
+		// matches "a.example.com" but not "a.example.com.evil.net" or
+		// "badexample.com", which fuzzy_domain's substring match lets through.
+		want := DomainSuffixPattern(p)
+		if want == "" {
+			return "", false
+		}
+		for _, d := range domains {
+			if cd := CanonicalInterceptDomain(d); cd == want || strings.HasSuffix(cd, "."+want) {
+				return d, true
 			}
 		}
 	case "fuzzy_domain":

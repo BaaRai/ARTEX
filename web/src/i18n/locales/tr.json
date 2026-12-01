@@ -789,6 +789,7 @@
   "domain (e.g. target.example.com)": "alan adı (ör. target.example.com)",
   "Domain (exact)": "Alan adı (tam)",
   "Domain (fuzzy)": "Alan adı (bulanık)",
+  "Domain (suffix)": "Alan adı (sonek)",
   "Domain (root domain/subdomain/service domain)": "Alan adı (kök alan adı/alt alan adı/servis alan adı)",
   "Domain or IP": "Alan adı veya IP",
   "Done": "Bitti",
