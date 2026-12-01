@@ -50,6 +50,7 @@ func TestExecTimeoutStopsSiblingsButPreservesOtherTask(t *testing.T) {
 				}
 			}
 		case p == "/exec/timeout/start":
+			time.Sleep(20 * time.Millisecond)
 			w.WriteHeader(http.StatusOK)
 		case p == "/exec/sibling/json":
 			http.Error(w, "worker removed", http.StatusNotFound)
@@ -89,7 +90,7 @@ func TestExecTimeoutStopsSiblingsButPreservesOtherTask(t *testing.T) {
 	waitSignal(t, ctx, siblingStarted)
 	go run("b", "other", otherDone)
 	waitSignal(t, ctx, otherStarted)
-	res, err := b.Exec(ctx, "a", ExecRequest{Argv: []string{"timeout"}, TimeoutMS: 1000})
+	res, err := b.Exec(ctx, "a", ExecRequest{Argv: []string{"timeout"}, TimeoutMS: 10})
 	if err != nil || !res.TimedOut {
 		t.Fatalf("timeout response=%+v err=%v", res, err)
 	}
