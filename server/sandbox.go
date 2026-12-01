@@ -150,7 +150,9 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 				switch kind {
 				case "exact_domain", "domain_suffix":
 					addDom(pat)
-				case "cidr", "ip":
+				// The single-address kind is exact_ip (asset_intercept_match.go);
+				// NewEgressPolicy reads a bare address as a host prefix.
+				case "cidr", "exact_ip":
 					addCIDR(pat)
 				}
 			}
