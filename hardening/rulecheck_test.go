@@ -21,8 +21,8 @@ func parseHardeningRules(t *testing.T) []db.InterceptRule {
 	}
 	re := regexp.MustCompile(`(?s)\('(\[hardening\][^']*)',\s*true,\s*(\d+),\s*'([^']+)',\s*'([^']+)',\s*\$re\$(.*?)\$re\$,\s*'([^']+)'`)
 	matches := re.FindAllStringSubmatch(string(raw), -1)
-	if len(matches) != 5 {
-		t.Fatalf("expected 5 [hardening] rules in intercept-rules.sql, parsed %d", len(matches))
+	if len(matches) != 6 {
+		t.Fatalf("expected 6 [hardening] rules in intercept-rules.sql, parsed %d", len(matches))
 	}
 	rules := make([]db.InterceptRule, 0, len(matches))
 	for i, m := range matches {
@@ -72,6 +72,13 @@ func TestHardeningInterceptRules(t *testing.T) {
 		{"read /proc/<pid>/environ (deny)", `{"command":"tr '\0' '\n' < /proc/1/environ"}`, true, "deny"},
 		{"read /proc/self/environ (deny)", `{"command":"cat /proc/self/environ"}`, true, "deny"},
 		{"read /proc/thread-self/environ (deny)", `{"command":"cat /proc/thread-self/environ"}`, true, "deny"},
+
+		// Deserialization gate.
+		{"pickle.load", `{"command":"python3 -c \"import pickle; pickle.load(open('backup.pkl','rb'))\""}`, true, "ask"},
+		{"pickle.loads", `{"command":"python3 -c \"import pickle; data = pickle.loads(blob)\""}`, true, "ask"},
+		{"torch.load", `{"command":"python3 -c \"import torch; m = torch.load('model.pt')\""}`, true, "ask"},
+		{"yaml.unsafe_load", `{"command":"python3 -c \"import yaml; yaml.unsafe_load(f)\""}`, true, "ask"},
+		{"neg: json.load (safe)", `{"command":"python3 -c \"import json; json.load(open('data.json'))\""}`, false, ""},
 
 		// Bypasses now CLOSED.
 		{"closed: pip3.12 version", `{"command":"pip3.12 install requests"}`, true, "ask"},
