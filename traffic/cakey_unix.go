@@ -14,10 +14,6 @@ import (
 	"syscall"
 )
 
-// caKeyName is the file go-mitmproxy keeps the CA private key (and its
-// certificate) in, under CaRootPath.
-const caKeyName = "mitmproxy-ca.pem"
-
 // RestrictCAKey sets the MITM CA private key root/dirs.../mitmproxy-ca.pem to
 // 0600. The server runs as root, so a path-based chmod would follow a symlink in
 // any component, or change the inode a hard link shares with a file elsewhere.
@@ -219,13 +215,11 @@ func openDataDir(dir string) (*os.Root, error) {
 	return root, nil
 }
 
-// caFiles are the files go-mitmproxy writes under CaRootPath, with os.Create,
-// when it finds no key: os.Create follows a symlink (and creates its target) and
-// writes through a hard link.
-var caFiles = []string{caKeyName, "mitmproxy-ca-cert.pem", "mitmproxy-ca-cert.cer"}
+// caFiles are the CA files under _ca (loadCA).
+var caFiles = []string{caKeyName, caCertName, caCerName}
 
-// checkCATree refuses, before go-mitmproxy opens anything by path, a traffic
-// directory dir that would lead its writes out of dir: dir and dir/_ca must each
+// checkCATree refuses, before anything is created under it, a traffic directory
+// dir that would lead the writes of Open out of dir: dir and dir/_ca must each
 // be absent or a directory that is not a symlink, and each CA file absent or a
 // regular file with a single link. It only looks: nothing is created or changed.
 func checkCATree(dir string) error {
@@ -258,6 +252,47 @@ func checkCATree(dir string) error {
 		}
 	}
 	return nil
+}
+
+// noFollow is added to the flags of the CA files' O_EXCL create (createFile).
+const noFollow = syscall.O_NOFOLLOW
+
+// openCADir opens dir/_ca as a root: dir and _ca must each be a directory and not
+// a symlink, the one opened being the one checked.
+func openCADir(dir string) (*os.Root, error) {
+	root, err := openDataDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return openRealDir(root, "_ca", filepath.Join(dir, "_ca"))
+}
+
+// readCAKey reads the CA key under the _ca root ca. It must be a regular file
+// with a single link, not a symlink (go-mitmproxy's load() followed one), and the
+// file read must be the one checked. A missing key returns an error that wraps
+// fs.ErrNotExist.
+func readCAKey(ca *os.Root) ([]byte, error) {
+	want, err := ca.Lstat(caKeyName)
+	if err != nil {
+		return nil, err
+	}
+	if err := singleLinkRegular(caKeyName, want); err != nil {
+		return nil, err
+	}
+	f, err := ca.OpenFile(caKeyName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(want, fi) {
+		return nil, fmt.Errorf("%s changed while it was opened", caKeyName)
+	}
+	return io.ReadAll(f)
 }
 
 // restrictCAKey restricts the CA key under the traffic directory dir.
