@@ -44,11 +44,14 @@ export function AccountSwitcher({
   return (
     <>
       <DropdownMenu>
+        {/* A real button: the menu trigger needs a role that allows aria-expanded and a name. */}
         <DropdownMenuTrigger asChild>
-          <Avatar className="size-8 rounded-lg">
-            <AvatarImage src={activeUser.avatar || undefined} alt={activeUser.name} />
-            <AvatarFallback>{getInitials(activeUser.name)}</AvatarFallback>
-          </Avatar>
+          <button type="button" aria-label={activeUser.name} className="rounded-lg">
+            <Avatar className="size-8 rounded-lg">
+              <AvatarImage src={activeUser.avatar || undefined} alt="" />
+              <AvatarFallback>{getInitials(activeUser.name)}</AvatarFallback>
+            </Avatar>
+          </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent className="min-w-56 space-y-1 rounded-lg" side="bottom" align="end" sideOffset={4}>
           {users.map((user) => (
