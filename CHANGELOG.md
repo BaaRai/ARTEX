@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed
+
+- **Task reports include every finding** (#745): `GET /api/report` listed only the newest 1,000 exploration finding nodes and used that slice for the Confirmed findings total, so an older critical finding disappeared while the summary still looked complete. The report now pages through `ListByKindPage` until the store is exhausted, a failed listing fails the request instead of rendering an empty report, and a regression covers 1,001 findings with the oldest one critical.
+
 ## [0.7.1] - 2026-12-01
 
 ### Security

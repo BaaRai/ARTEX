@@ -1,6 +1,9 @@
 package db
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 // TestActivityPageSessions covers the reverse-paginated, per-session history added
 // for the SSE remediation: Main/Plan/Worker filtering, before-cursor paging without
@@ -174,5 +177,59 @@ func TestListByKindPage(t *testing.T) {
 	}
 	if pages < 3 {
 		t.Fatalf("expected ≥3 pages for %d items at size 10, got %d", total, pages)
+	}
+}
+
+// TestListAllByKind pages past a ListByKind cap so a report cannot drop older
+// findings while still printing a complete-looking total (#745).
+func TestListAllByKind(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	expID, err := d.CreateExploration("test", "list all findings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	es := d.Exploration(expID)
+
+	const total = 25
+	const page = 10
+	for i := range total {
+		payload := map[string]any{"name": "low", "severity": "low", "summary": "n"}
+		if i == 0 {
+			payload = map[string]any{"name": "oldest-critical", "severity": "critical", "summary": "oldest"}
+		}
+		if _, err := es.AddNode(KindFinding, payload, 0, "confirmed", "test", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	capped, err := es.ListByKind(KindFinding, page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(capped) != page {
+		t.Fatalf("ListByKind cap = %d, want %d", len(capped), page)
+	}
+	all, err := es.listAllByKind(KindFinding, page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != total {
+		t.Fatalf("ListAllByKind = %d, want %d", len(all), total)
+	}
+	oldest := all[len(all)-1]
+	var p struct {
+		Name     string `json:"name"`
+		Severity string `json:"severity"`
+	}
+	if err := json.Unmarshal(oldest.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "oldest-critical" || p.Severity != "critical" {
+		t.Fatalf("oldest finding = %+v, want oldest-critical/critical", p)
 	}
 }

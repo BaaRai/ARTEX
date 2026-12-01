@@ -869,6 +869,37 @@ ORDER BY id DESC LIMIT $4`, s.expID, kind, before, limit+1)
 	return nodes, hasMore, nil
 }
 
+// listAllByKindPage is the page size ListAllByKind walks. It is large enough
+// that a typical report is one query, and small enough that a huge graph still
+// pages instead of asking Postgres for an unbounded LIMIT.
+const listAllByKindPage = 500
+
+// ListAllByKind returns every node of a kind, newest first. ListByKind takes a
+// hard LIMIT, so a task report that called it with 1000 dropped older findings
+// and still printed that truncated count as complete (#745).
+func (s *ExplorationStore) ListAllByKind(kind string) ([]*Node, error) {
+	return s.listAllByKind(kind, listAllByKindPage)
+}
+
+func (s *ExplorationStore) listAllByKind(kind string, page int) ([]*Node, error) {
+	if page <= 0 {
+		page = listAllByKindPage
+	}
+	var out []*Node
+	var before int64
+	for {
+		nodes, more, err := s.ListByKindPage(kind, before, page)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, nodes...)
+		if !more || len(nodes) == 0 {
+			return out, nil
+		}
+		before = nodes[len(nodes)-1].ID
+	}
+}
+
 // listByKindPageFiltered is ListByKindPage with an optional summary keyword
 // filter (payload->>'summary' ILIKE %q%). Fetches one extra row so the caller can
 // probe hasMore. Empty q = no filter. Newest-first by id.

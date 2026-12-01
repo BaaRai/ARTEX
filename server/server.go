@@ -4744,7 +4744,15 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "no active task")
 		return
 	}
-	findings, _ := t.Store.ListByKind(db.KindFinding, 1000) // pure vulnerabilities (facts are a separate KindFact and never enter the report)
+	// Facts are a separate KindFact and never enter the report. Page past the
+	// old ListByKind(1000) cap so an older finding cannot disappear while the
+	// summary still looks complete (#745).
+	findings, err := t.Store.ListAllByKind(db.KindFinding)
+	if err != nil {
+		log.Printf("[report] task=%s findings: %v", t.ID, err)
+		writeErr(w, 500, "report unavailable: the findings lookup failed, retry")
+		return
+	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	counts, _ := s.m.Assets().CountsByTypeForTask(taskID)
 	var ledger *db.CoverageLedger
