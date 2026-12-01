@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -152,6 +153,74 @@ func TestCredentialCipherRejectsWrongKeyAndTampering(t *testing.T) {
 	sealed[len(sealed)-1] ^= 1
 	if _, _, err := unsealCredential(key, sealed); err == nil {
 		t.Fatal("tampered credential decrypted")
+	}
+}
+
+func TestStageCredentialKeyRotationPreservesConnectionUntilReplacement(t *testing.T) {
+	keyDir := t.TempDir()
+	path := filepath.Join(keyDir, "chatgpt-plan.json")
+	stagedPath := filepath.Join(keyDir, ".chatgpt-plan.json.new")
+	oldKey := bytes.Repeat([]byte("o"), 32)
+	newKey := bytes.Repeat([]byte("n"), 32)
+	oldStore := NewStore(path, oldKey)
+	if err := oldStore.write(credential{ClientID: "test-client", AccessToken: "access-one", RefreshToken: "refresh-one", Scopes: []string{sharingScope}, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged, err := StageCredentialKeyRotation(path, stagedPath, oldKey, newKey)
+	if err != nil || !staged {
+		t.Fatalf("stage rotation: staged=%v err=%v", staged, err)
+	}
+	if status, err := oldStore.Status(); err != nil || !status.Connected {
+		t.Fatalf("old connection before key replacement: %+v, %v", status, err)
+	}
+	current, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(current, before) {
+		t.Fatal("staging changed the current credential")
+	}
+	stagedBytes, err := os.ReadFile(stagedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(stagedBytes, []byte("access-one")) || bytes.Contains(stagedBytes, []byte("refresh-one")) {
+		t.Fatal("staged credential contains plaintext tokens")
+	}
+	if status, err := NewStore(stagedPath, newKey).Status(); err != nil || !status.Connected {
+		t.Fatalf("connection under new key: %+v, %v", status, err)
+	}
+	if _, err := NewStore(stagedPath, oldKey).Status(); err == nil {
+		t.Fatal("old key decrypted staged credential")
+	}
+}
+
+func TestStageCredentialKeyRotationFailsClosed(t *testing.T) {
+	keyDir := t.TempDir()
+	path := filepath.Join(keyDir, "chatgpt-plan.json")
+	stagedPath := filepath.Join(keyDir, ".chatgpt-plan.json.new")
+	oldKey := bytes.Repeat([]byte("o"), 32)
+	newKey := bytes.Repeat([]byte("n"), 32)
+	if staged, err := StageCredentialKeyRotation(path, stagedPath, oldKey, newKey); err != nil || staged {
+		t.Fatalf("missing credential: staged=%v err=%v", staged, err)
+	}
+	if err := NewStore(path, oldKey).write(credential{ClientID: "test-client", AccessToken: "access-one", RefreshToken: "refresh-one", Scopes: []string{sharingScope}}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staged, err := StageCredentialKeyRotation(path, stagedPath, newKey, oldKey); err == nil || staged {
+		t.Fatalf("wrong old key: staged=%v err=%v", staged, err)
+	}
+	if _, err := os.Stat(stagedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged credential exists after failure: %v", err)
+	}
+	current, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(current, before) {
+		t.Fatal("failed staging changed the current credential")
 	}
 }
 

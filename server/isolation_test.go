@@ -34,43 +34,34 @@ func TestEnforceIsolation(t *testing.T) {
 		err error
 	)
 
-	// Hard failure: Linux, root, self-test failed, no escape. No banner: no start.
-	out := captureLog(t, func() { st, err = EnforceIsolation("linux", root, cause, false) })
-	if err == nil || !strings.Contains(err.Error(), cause.Error()) || !strings.Contains(err.Error(), "-"+DevNoIsolationFlag) {
-		t.Fatalf("linux root: err = %v, want the cause and the flag named", err)
-	}
-	if st.Mode != "" || strings.Contains(out, banner) {
-		t.Fatalf("linux root: status %+v, banner in\n%s", st, out)
-	}
-
-	// Linux, root, with the development escape: degraded, banner names the flag.
-	out = captureLog(t, func() { st, err = EnforceIsolation("linux", root, cause, true) })
-	if err != nil || st.Mode != IsolationDegraded || st.Reason != cause.Error() {
-		t.Fatalf("linux root with the escape: status %+v err %v, want degraded", st, err)
-	}
-	for _, want := range []string{banner, "-" + DevNoIsolationFlag, "DEVELOPMENT ONLY", cause.Error(), "keys", "database"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("escape banner lacks %q:\n%s", want, out)
-		}
-	}
-
-	// Degraded without any flag: Linux not root (the systemd unit, dev.sh), Windows,
-	// macOS (root or not). The banner says why and what is exposed.
+	// Fail-closed everywhere when self-test fails and ARTEX_ALLOW_UNISOLATED=1 is not set.
+	var out string
 	for _, c := range []struct {
 		goos string
 		p    ExecPrivilege
-	}{{"linux", off}, {"windows", off}, {"darwin", off}, {"darwin", root}} {
+	}{{"linux", root}, {"linux", off}, {"windows", off}, {"darwin", off}, {"darwin", root}} {
 		out = captureLog(t, func() { st, err = EnforceIsolation(c.goos, c.p, cause, false) })
+		if err == nil || !strings.Contains(err.Error(), cause.Error()) || !strings.Contains(err.Error(), AllowUnisolatedEnv+"=1") {
+			t.Fatalf("%s drop=%v: err = %v, want fatal error naming cause and %s=1", c.goos, c.p.Enabled, err, AllowUnisolatedEnv)
+		}
+		if st.Mode != "" || strings.Contains(out, banner) {
+			t.Fatalf("%s drop=%v: status %+v, unexpected banner in\n%s", c.goos, c.p.Enabled, st, out)
+		}
+	}
+
+	// Explicit opt-out (ARTEX_ALLOW_UNISOLATED=1): starts degraded with a loud warning banner.
+	for _, c := range []struct {
+		goos string
+		p    ExecPrivilege
+	}{{"linux", root}, {"linux", off}, {"darwin", off}} {
+		out := captureLog(t, func() { st, err = EnforceIsolation(c.goos, c.p, cause, true) })
 		if err != nil || st.Mode != IsolationDegraded || st.Reason != cause.Error() {
-			t.Fatalf("%s drop=%v: status %+v err %v, want a degraded start", c.goos, c.p.Enabled, st, err)
+			t.Fatalf("%s drop=%v with opt-out: status %+v err %v, want degraded", c.goos, c.p.Enabled, st, err)
 		}
-		for _, want := range []string{banner, "cannot isolate agents", cause.Error(), "keys", "database"} {
+		for _, want := range []string{banner, AllowUnisolatedEnv + "=1", "DEVELOPMENT ONLY", cause.Error(), "keys", "database"} {
 			if !strings.Contains(out, want) {
-				t.Errorf("%s drop=%v: banner lacks %q:\n%s", c.goos, c.p.Enabled, want, out)
+				t.Errorf("%s drop=%v opt-out banner lacks %q:\n%s", c.goos, c.p.Enabled, want, out)
 			}
-		}
-		if strings.Contains(out, "DEVELOPMENT ONLY") {
-			t.Errorf("%s drop=%v: the degraded banner is not the escape's:\n%s", c.goos, c.p.Enabled, out)
 		}
 	}
 

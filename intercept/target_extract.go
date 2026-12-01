@@ -22,6 +22,7 @@ var noTargetTools = toolSet(
 	"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
 	"TodoWrite", "sleep", "TaskOutput", "TaskStop", "TaskList",
 	// exploration graph, assets, findings, goals (agent.ToolSet)
+	"report_planning_wait", "list_planning_continuations", "get_intent_context",
 	"graph_overview", "lease_status", "wait_for_lease", "task_brief", "list_findings", "list_facts", "node_detail", "expand_digest",
 	"get_worker_output", "get_worker_trace", "search_all_worker_traces",
 	"add_hint", "add_intent", "upsert_hypothesis", "record_capability", "steer_work", "kill_work",
@@ -38,6 +39,9 @@ var noTargetTools = toolSet(
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
+	// local static analysis: inputs are paths, job ids and filters, never a connection
+	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
+	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// recorded traffic
@@ -67,18 +71,32 @@ func ExtractTargets(toolName string, input []byte) []Target {
 	return extractDeclared(toolName, input).targets
 }
 
+// UnwrapExtraTool returns the tool an ExecuteExtraTool call runs and that
+// tool's input. The hook and the target gate see the wrapper, never the inner
+// name: the target gate reads the inner call through this function, and the
+// guard evaluates the intercept rules on it. ok is false when toolName is not
+// the wrapper, or when the wrapper input declares no inner tool (the wrapper
+// then runs nothing).
+func UnwrapExtraTool(toolName string, input []byte) (inner string, innerInput []byte, ok bool) {
+	if toolName != executeExtraTool {
+		return toolName, input, false
+	}
+	var in struct {
+		ToolName string          `json:"tool_name"`
+		Params   json.RawMessage `json:"params"`
+	}
+	if json.Unmarshal(input, &in) != nil || in.ToolName == "" || in.ToolName == executeExtraTool {
+		return toolName, input, false
+	}
+	return in.ToolName, in.Params, true
+}
+
 // extractDeclared reads what a tool call declares: its targets, as
 // ExtractTargets returns them, and the URLs it writes, as written, for the URL
 // block rules. A URL is kept only when it names a target.
 func extractDeclared(toolName string, input []byte) targetList {
-	if toolName == executeExtraTool {
-		var in struct {
-			ToolName string          `json:"tool_name"`
-			Params   json.RawMessage `json:"params"`
-		}
-		if json.Unmarshal(input, &in) == nil && in.ToolName != "" && in.ToolName != executeExtraTool {
-			toolName, input = in.ToolName, in.Params
-		}
+	if inner, innerInput, ok := UnwrapExtraTool(toolName, input); ok {
+		toolName, input = inner, innerInput
 	}
 	if noTargetTools[toolName] {
 		return targetList{}

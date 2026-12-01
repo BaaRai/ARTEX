@@ -1,9 +1,10 @@
+import ts from "typescript";
+
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
-import ts from "typescript";
 
 const sourceURL = new URL("../src/i18n/index.ts", import.meta.url);
 const require = createRequire(sourceURL);
@@ -30,7 +31,11 @@ function load({ saved = null, languages = ["en-US"], language = "en-US", blocked
         },
       },
       navigator: { languages, language },
-      location: { reload: () => { reloads++; } },
+      location: {
+        reload: () => {
+          reloads++;
+        },
+      },
     };
   }
   vm.runInNewContext(code, context, { filename: "i18n/index.js" });

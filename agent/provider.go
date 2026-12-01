@@ -104,6 +104,16 @@ type Config struct {
 	// global policy → built-in default, resolved server-side). See RetryConfig for
 	// the per-layer semantics; zero values = fully inherit the built-in defaults.
 	Retry RetryConfig
+	// HTTPTransport, when non-nil, is the base transport of the HTTP client built
+	// from this config, in place of a clone of http.DefaultTransport. Proxy is
+	// then not applied: the transport carries its own. The server's connection
+	// test sets it to dial through its model URL guard.
+	HTTPTransport http.RoundTripper
+	// RedirectPolicy, when non-nil, vets each redirect that HTTP client follows.
+	// An interface rather than a func field keeps Config comparable.
+	RedirectPolicy interface {
+		CheckRedirect(req *http.Request, via []*http.Request) error
+	}
 }
 
 // RetryConfig holds the retry parameters that travel with one LLM config. The
@@ -415,6 +425,24 @@ func (c Config) Provider() string {
 	return "anthropic"
 }
 
+// sameOriginRedirect keeps a model client on the origin it was configured with.
+// A cross-origin hop is returned as the final response (3xx) instead of being
+// followed, so the request body and credential headers are never replayed at a
+// different host.
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	origin := via[0].URL
+	if !strings.EqualFold(req.URL.Scheme, origin.Scheme) || !strings.EqualFold(req.URL.Host, origin.Host) {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
 // NewProvider builds an llm.Provider from the config. When a rate is set, the
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
@@ -434,6 +462,20 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent)
 	if err != nil {
 		return nil, err
+	}
+	if c.HTTPTransport != nil {
+		qt := client.Transport.(quotaAwareTransport)
+		qt.base = c.HTTPTransport
+		client.Transport = qt
+	}
+	if c.RedirectPolicy != nil {
+		client.CheckRedirect = c.RedirectPolicy.CheckRedirect
+	} else {
+		// Model requests carry credentials (API key header, Anthropic's custom
+		// credential header, provider keys in bodies). Refuse any redirect that
+		// leaves the configured origin so a 30x cannot replay them at another
+		// host; same-origin redirects still work.
+		client.CheckRedirect = sameOriginRedirect
 	}
 	wireFormat := c.Format
 	baseURL := c.BaseURL

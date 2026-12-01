@@ -156,6 +156,39 @@ func atomicPrivateFile(path string, data []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
+// StageCredentialKeyRotation writes a new encrypted copy beside the current
+// credential file. The caller must replace the staged file only after the
+// instance secret key has been successfully rotated. An unreadable credential
+// aborts rotation so the only usable login is never lost silently.
+func StageCredentialKeyRotation(path, stagedPath string, oldKey, newKey []byte) (bool, error) {
+	if path == "" || stagedPath == "" || filepath.Clean(path) == filepath.Clean(stagedPath) || filepath.Dir(filepath.Clean(path)) != filepath.Dir(filepath.Clean(stagedPath)) {
+		return false, errors.New("ChatGPT credential rotation requires distinct files in one directory")
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read ChatGPT credentials for rotation: %w", err)
+	}
+	plain, _, err := unsealCredential(oldKey, data)
+	if err != nil {
+		return false, fmt.Errorf("unseal ChatGPT credentials for rotation: %w", err)
+	}
+	var c credential
+	if err := json.Unmarshal(plain, &c); err != nil {
+		return false, fmt.Errorf("parse ChatGPT credentials for rotation: %w", err)
+	}
+	sealed, err := sealCredential(newKey, plain)
+	if err != nil {
+		return false, fmt.Errorf("seal ChatGPT credentials for rotation: %w", err)
+	}
+	if err := atomicPrivateFile(stagedPath, sealed); err != nil {
+		return false, fmt.Errorf("stage ChatGPT credentials for rotation: %w", err)
+	}
+	return true, nil
+}
+
 func statusOf(c credential) Status {
 	return Status{Connected: c.ClientID != "" && c.AccessToken != "" && c.RefreshToken != "" && hasScope(c.Scopes, sharingScope), Email: c.Email, Subject: c.Subject, ClientID: c.ClientID, ExpiresAt: c.ExpiresAt}
 }

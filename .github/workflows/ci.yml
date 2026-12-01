@@ -78,12 +78,15 @@ jobs:
           files=$(gofmt -l $(git ls-files '*.go'))
           if [ -n "$files" ]; then echo "gofmt required:"; echo "$files"; exit 1; fi
       - run: go build ./...
+      - name: cross-compile the release targets
+        # release.yml builds darwin and windows binaries. A Linux-only build left
+        # a Linux-only syscall in a //go:build unix file, which broke the v0.7.1
+        # release after the tag was pushed.
+        run: |
+          GOOS=darwin  GOARCH=arm64 go build ./...
+          GOOS=darwin  GOARCH=amd64 go build ./...
+          GOOS=windows GOARCH=amd64 go build ./...
       - run: go vet ./...
-      # Skipped tests, tracked in issue #9:
-      # - TestGraphOverviewExpandsAssociatedCompanyScope,
-      #   TestCaptureApprovalLifecycle: fail on unmodified upstream code with a
-      #   fresh database.
-      # They now skip themselves in code (t.Skip with a pointer to the issue).
       - name: go test
         # -p 1: package test suites share the single postgres service; running
         # them in parallel makes packages delete each other's rows (observed
@@ -207,6 +210,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      - run: npx biome ci .
       - run: npx tsc --noEmit
       - run: npm run test:polling
       - run: npm run test:replay
@@ -220,6 +224,11 @@ jobs:
       - run: npm run test:chat-filter
       - run: npm run test:bash
       - run: npm run test:openai-compatible
+      - run: npm run test:reducers
+      - run: npm run test:activity-merge
+      - run: npm run test:chat-mentions
+      - run: npm run test:format
+      - run: npm run test:http-href
       - run: npm run build:static
 
   python:

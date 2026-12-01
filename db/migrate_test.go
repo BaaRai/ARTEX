@@ -44,21 +44,21 @@ func TestEmbeddedMigrationVersionsThroughSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 20 {
-		t.Fatalf("got %d embedded migrations, want 20", len(migrations))
+	if len(migrations) != 25 {
+		t.Fatalf("got %d embedded migrations, want 25", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.version != i+1 {
 			t.Fatalf("migration %d is version %d (%s)", i, m.version, m.name)
 		}
 	}
-	if migrations[19].name != subscriptionMigration {
-		t.Fatalf("last migration is %s", migrations[19].name)
+	if migrations[24].name != subscriptionMigration {
+		t.Fatalf("last migration is %s", migrations[24].name)
 	}
-	// Fork releases already applied these bytes at version 16 or 18.
+	// Fork releases already applied these bytes at version 16, 18 or 20.
 	const publishedSubscriptionChecksum = "6bd28a28335d3fd71629f598d231fff73e4e7fab28349383fe08f0f29bd3c834"
-	if migrations[19].checksum != publishedSubscriptionChecksum {
-		t.Fatalf("subscription migration checksum changed: %s", migrations[19].checksum)
+	if migrations[24].checksum != publishedSubscriptionChecksum {
+		t.Fatalf("subscription migration checksum changed: %s", migrations[24].checksum)
 	}
 }
 
@@ -146,7 +146,7 @@ func readApplied(t *testing.T, d *DB) []appliedMigration {
 // embedded migration is recorded with the SHA-256 of its file.
 func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 	t.Helper()
-	for _, table := range []string{"llm_records", "llm_usage", "llm_context", "traffic_tamper_hooks", "traffic_tamper_hook_versions", "chat_bridges", "chat_bridge_chats", "chat_bridge_approvals"} {
+	for _, table := range []string{"llm_records", "llm_usage", "llm_context", "traffic_tamper_hooks", "traffic_tamper_hook_versions", "chat_bridges", "chat_bridge_chats", "chat_bridge_approvals", "planner_progress"} {
 		var exists bool
 		if err := d.QueryRow(`SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil {
 			t.Fatal(err)
@@ -156,35 +156,41 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 		}
 	}
 	applied := readApplied(t, d)
-	want := []struct {
-		version int
-		name    string
-	}{{1, llmRecordsMigration}, {2, llmUsageMigration}, {3, "0003_task_scope_icp_index.sql"}, {4, "0004_llm_usage_ts_index.sql"},
-		{5, "0005_traffic_rewrite_rules.sql"}, {6, "0006_activity_outbox.sql"}, {7, "0007_finding_report_state.sql"},
-		{8, "0008_traffic_evidence_rewrite_flag.sql"}, {9, "0009_llm_context.sql"}, {10, "0010_dashboard_usage_indexes.sql"},
-		{11, "0011_traffic_tamper_hooks.sql"}, {12, "0012_lesson_withdrawn.sql"},
-		{13, "0013_lesson_evidence_history.sql"}, {14, "0014_bedrock_gateway_profiles.sql"},
-		{15, "0015_chat_bridges.sql"},
-		{16, "0016_chat_bridge_access.sql"},
-		{17, "0017_legacy_fact_capture_provenance.sql"},
-		{18, "0018_chat_bridge_share_text.sql"},
-		{19, "0019_chat_bridge_approvals.sql"},
-		{20, subscriptionMigration}}
+	want, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(applied) != len(want) {
-		t.Fatalf("schema_migrations = %+v, want versions 1 to 20", applied)
+		t.Fatalf("schema_migrations = %+v, want the %d embedded migrations", applied, len(want))
 	}
 	for i, w := range want {
-		content, err := fs.ReadFile(migrationsFS(), w.name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(content)
 		got := applied[i]
-		if got.version != w.version || got.name != w.name || got.checksum != hex.EncodeToString(sum[:]) {
-			t.Errorf("schema_migrations row %d = %+v, want version %d name %s checksum %x", i, got, w.version, w.name, sum)
+		if got.version != w.version || got.name != w.name || got.checksum != w.checksum {
+			t.Errorf("schema_migrations row %d = %+v, want version %d name %s checksum %s", i, got, w.version, w.name, w.checksum)
 		}
 	}
 	return applied
+}
+
+// The embedded migrations are numbered 1..N with no gap. Open applies them in
+// version order, so a missing number is a migration left out of the tree.
+func TestEmbeddedMigrationsContiguous(t *testing.T) {
+	ms, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) == 0 {
+		t.Fatal("no embedded migrations")
+	}
+	versions := make([]int, len(ms))
+	for i, m := range ms {
+		versions[i] = m.version
+	}
+	for i, m := range ms {
+		if m.version != i+1 {
+			t.Fatalf("embedded migration versions %v are not contiguous: %s is at position %d, want version %d", versions, m.name, i+1, i+1)
+		}
+	}
 }
 
 // assertReopenIsNoop opens dsn again and checks that no migration row was added
@@ -240,12 +246,13 @@ func TestOpenMigratesFreshDatabase(t *testing.T) {
 }
 
 // legacySubscriptionFS reproduces the fork manifests that assigned subscription
-// profiles version 16 or 18 before upstream assigned those version numbers.
+// profiles version 16, 18 or 20 before upstream assigned those version numbers.
 func legacySubscriptionFS(t *testing.T, version int) fstest.MapFS {
 	t.Helper()
 	legacyName := map[int]string{
 		16: legacySubscriptionMigration,
 		18: "0018_subscription_profiles.sql",
+		20: "0020_subscription_profiles.sql",
 	}[version]
 	if legacyName == "" {
 		t.Fatalf("unsupported legacy subscription version %d", version)
@@ -294,8 +301,8 @@ func TestOpenUpgradesLegacySubscriptionMigration(t *testing.T) {
 		t.Fatalf("Open with upstream migrations: %v", err)
 	}
 	after := assertEmbeddedApplied(t, d)
-	if !after[19].appliedAt.Equal(oldAppliedAt) {
-		t.Errorf("subscription migration timestamp changed: %v -> %v", oldAppliedAt, after[19].appliedAt)
+	if !after[24].appliedAt.Equal(oldAppliedAt) {
+		t.Errorf("subscription migration timestamp changed: %v -> %v", oldAppliedAt, after[24].appliedAt)
 	}
 	var format, model string
 	if err := d.QueryRow(`SELECT format, model FROM llm_profiles WHERE name='legacy Claude'`).Scan(&format, &model); err != nil {
@@ -329,8 +336,8 @@ func TestOpenUpgradesVersion18SubscriptionMigration(t *testing.T) {
 		t.Fatalf("Open with upstream migrations: %v", err)
 	}
 	after := assertEmbeddedApplied(t, d)
-	if !after[19].appliedAt.Equal(oldAppliedAt) {
-		t.Errorf("subscription migration timestamp changed: %v -> %v", oldAppliedAt, after[19].appliedAt)
+	if !after[24].appliedAt.Equal(oldAppliedAt) {
+		t.Errorf("subscription migration timestamp changed: %v -> %v", oldAppliedAt, after[24].appliedAt)
 	}
 	var format, model string
 	if err := d.QueryRow(`SELECT format, model FROM llm_profiles WHERE name='legacy ChatGPT'`).Scan(&format, &model); err != nil {
@@ -341,6 +348,68 @@ func TestOpenUpgradesVersion18SubscriptionMigration(t *testing.T) {
 	}
 	d.Close()
 	assertReopenIsNoop(t, dsn, after)
+}
+
+func TestOpenUpgradesVersion20SubscriptionMigration(t *testing.T) {
+	dsn := scratchDSN(t, "subscription_v20")
+	d, err := openWithMigrations(dsn, legacySubscriptionFS(t, 20))
+	if err != nil {
+		t.Fatalf("Open version 20 fork database: %v", err)
+	}
+	before := readApplied(t, d)
+	if len(before) != 20 || before[19].name != "0020_subscription_profiles.sql" {
+		t.Fatalf("old fork migrations = %+v", before)
+	}
+	if _, err := d.Exec(`INSERT INTO llm_profiles(name, format, model) VALUES ('fork Claude', 'claude-code', 'sonnet')`); err != nil {
+		t.Fatalf("create old subscription profile: %v", err)
+	}
+	oldAppliedAt := before[19].appliedAt
+	d.Close()
+
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatalf("Open with upstream migrations: %v", err)
+	}
+	after := assertEmbeddedApplied(t, d)
+	if !after[24].appliedAt.Equal(oldAppliedAt) {
+		t.Errorf("subscription migration timestamp changed: %v -> %v", oldAppliedAt, after[24].appliedAt)
+	}
+	var format, model string
+	if err := d.QueryRow(`SELECT format, model FROM llm_profiles WHERE name='fork Claude'`).Scan(&format, &model); err != nil {
+		t.Fatal(err)
+	}
+	if format != "claude-code" || model != "sonnet" {
+		t.Errorf("old subscription profile changed: format=%q model=%q", format, model)
+	}
+	d.Close()
+	assertReopenIsNoop(t, dsn, after)
+}
+
+func TestVersion20SubscriptionMigrationRejectsChangedChecksum(t *testing.T) {
+	dsn := scratchDSN(t, "subscription_v20_checksum")
+	d, err := openWithMigrations(dsn, legacySubscriptionFS(t, 20))
+	if err != nil {
+		t.Fatalf("Open version 20 fork database: %v", err)
+	}
+	if _, err := d.Exec(`UPDATE schema_migrations SET checksum='tampered' WHERE version=20`); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if d, err = Open(dsn); err == nil {
+		d.Close()
+		t.Fatal("Open accepted a changed version 20 subscription migration")
+	} else if !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("want checksum error, got %v", err)
+	}
+	raw, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	rows := readApplied(t, &DB{raw})
+	if len(rows) != 20 || rows[19].name != "0020_subscription_profiles.sql" || rows[19].checksum != "tampered" {
+		t.Errorf("failed upgrade changed migration rows: %+v", rows)
+	}
 }
 
 func TestVersion18SubscriptionMigrationRejectsChangedChecksum(t *testing.T) {
@@ -480,6 +549,51 @@ func TestVersion18SubscriptionMigrationUpgradeIsAtomic(t *testing.T) {
 	defer raw.Close()
 	rows := readApplied(t, &DB{raw})
 	if len(rows) != 18 || rows[17] != oldRow {
+		t.Fatalf("failed upgrade changed old migration record: before=%+v after=%+v", oldRow, rows)
+	}
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatalf("Open after rolled-back attempt: %v", err)
+	}
+	assertEmbeddedApplied(t, d)
+	d.Close()
+}
+
+func TestVersion20SubscriptionMigrationUpgradeIsAtomic(t *testing.T) {
+	dsn := scratchDSN(t, "subscription_v20_atomic")
+	d, err := openWithMigrations(dsn, legacySubscriptionFS(t, 20))
+	if err != nil {
+		t.Fatalf("Open version 20 fork database: %v", err)
+	}
+	oldRow := readApplied(t, d)[19]
+	d.Close()
+
+	migrations, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := fstest.MapFS{}
+	for _, m := range migrations {
+		content, err := fs.ReadFile(migrationsFS(), m.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.version == 24 {
+			content = []byte("SELECT 1/0;")
+		}
+		broken[m.name] = &fstest.MapFile{Data: content}
+	}
+	if d, err = openWithMigrations(dsn, broken); err == nil {
+		d.Close()
+		t.Fatal("Open accepted a failing upstream migration")
+	}
+	raw, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	rows := readApplied(t, &DB{raw})
+	if len(rows) != 20 || rows[19] != oldRow {
 		t.Fatalf("failed upgrade changed old migration record: before=%+v after=%+v", oldRow, rows)
 	}
 	d, err = Open(dsn)

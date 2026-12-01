@@ -237,22 +237,27 @@ func TestProxySecretsAPI(t *testing.T) {
 			t.Fatalf("profile proxy not masked: %+v", p)
 		}
 	}
-	save := func(proxyJSON string, want int) {
+	save := func(proxyJSON, apiKey string, want int) {
 		t.Helper()
-		body := `{"id":` + strconv.FormatInt(id, 10) + `,"name":"t-proxy","format":"openai","model":"m","proxy":` + proxyJSON + `}`
+		body := `{"id":` + strconv.FormatInt(id, 10) + `,"name":"t-proxy","format":"openai","model":"m","proxy":` + proxyJSON + `,"api_key":"` + apiKey + `"}`
 		if resp := request("POST", "/api/llm/profiles", body); resp.Code != want {
 			t.Fatalf("save proxy %s: want HTTP %d, got %d %s", proxyJSON, want, resp.Code, resp.Body.String())
 		}
 	}
-	save(`"__masked__"`, 200)
+	save(`"__masked__"`, "", 200)
 	if proxy() != "http://u:llmp-pass-0011@llm.example:3128" {
 		t.Fatal("the placeholder replaced the stored profile proxy")
 	}
-	save(`"socks5://llm2.example:1080"`, 200)
+	// The stored key only stays with the proxy it was saved for.
+	save(`"socks5://llm2.example:1080"`, "", 400)
+	if proxy() != "http://u:llmp-pass-0011@llm.example:3128" {
+		t.Fatal("a refused proxy change replaced the stored profile proxy")
+	}
+	save(`"socks5://llm2.example:1080"`, "sk-rotated-0012", 200)
 	if proxy() != "socks5://llm2.example:1080" {
 		t.Fatal("explicit proxy not saved")
 	}
-	save(`""`, 200)
+	save(`""`, "sk-rotated-0013", 200)
 	if proxy() != "" {
 		t.Fatal("empty proxy must clear")
 	}

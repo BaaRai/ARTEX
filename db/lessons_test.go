@@ -1052,7 +1052,7 @@ func TestMultiCompanyExtractStillRetracts(t *testing.T) {
 	pos := findLessonByAction(t, d, task.ID, "positive", "Confirmed", label)
 	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, pos.ID) })
 
-	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, company_id, source) VALUES ($1,'company',$2,'manual')`, task.ID, companyB); err != nil {
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, company_id, source, approved_by_operator) VALUES ($1,'company',$2,'manual',true)`, task.ID, companyB); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.SetFindingStatus(fid, FindingFalsePositive); err != nil {
@@ -1119,7 +1119,7 @@ func TestMultiCompanyExtractKeepsUnchangedNegative(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, company_id, source) VALUES ($1,'company',$2,'manual')`, task.ID, companyB); err != nil {
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, company_id, source, approved_by_operator) VALUES ($1,'company',$2,'manual',true)`, task.ID, companyB); err != nil {
 		t.Fatal(err)
 	}
 	n, err := d.ExtractLessonsForTask(t.Context(), task.ID)

@@ -56,13 +56,13 @@ func TestWireTools(t *testing.T) {
 	if _, ok := worker["record_fact"]; !ok {
 		t.Error("worker lost record_fact")
 	}
-	// SDK generic tools aren't seeded → ToolResolve passes them through unchanged
-	// (same object, original description — not decorated). No startup prune touches
-	// non-catalog rows, so future user-defined custom tools survive too.
+	// SDK generic tools aren't seeded, so their descriptions remain unchanged.
 	if bash, ok := worker["Bash"]; !ok {
-		t.Error("worker lost Bash (should pass through)")
+		t.Error("worker lost Bash")
 	} else if bash.Description() != actool.NewBash().Description() {
-		t.Error("Bash should pass through undecorated, but description changed")
+		t.Error("Bash description changed unexpectedly")
+	} else if _, ok := bash.(*diagnosedShellTool); !ok {
+		t.Error("Bash is missing the runtime missing-executable diagnostic wrapper")
 	}
 	// planner is not bound to record_fact → resolving a base that contains it drops it.
 	planner := names(agent.ToolResolve()(ctx, "planner", base))

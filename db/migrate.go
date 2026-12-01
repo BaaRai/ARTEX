@@ -26,7 +26,7 @@ const (
 	llmRecordsMigration         = "0001_llm_records.sql"
 	llmUsageMigration           = "0002_llm_usage.sql"
 	legacySubscriptionMigration = "0016_subscription_profiles.sql"
-	subscriptionMigration       = "0020_subscription_profiles.sql"
+	subscriptionMigration       = "0025_subscription_profiles.sql"
 )
 
 // migrationsFS is the embedded migrations directory, rooted so file names are
@@ -181,33 +181,39 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 	return nil
 }
 
-// The fork shipped subscription profiles as 0016 and later as 0018 before
+// The fork shipped subscription profiles as 0016, 0018 and 0020 before
 // upstream assigned those versions to other changes. Reconcile only the exact
 // published SQL and complete history up to the subscription version. Moving
-// that row to 0020 and applying the missing upstream migrations share one
+// that row to 0025 and applying the missing upstream migrations share one
 // transaction, so a failure leaves the old fork record intact.
 func upgradeLegacySubscriptionMigration(ctx context.Context, conn *sql.Conn, migrations []migration) error {
 	byVersion := make(map[int]migration, len(migrations))
 	for _, m := range migrations {
 		byVersion[m.version] = m
 	}
-	subscription, ok := byVersion[20]
+	subscription, ok := byVersion[25]
 	if !ok || subscription.name != subscriptionMigration {
 		return nil // older/custom manifests, including the old fork manifest
 	}
 	legacyNames := map[int]string{
 		16: legacySubscriptionMigration,
 		18: "0018_subscription_profiles.sql",
+		20: "0020_subscription_profiles.sql",
 	}
 	upstreamNames := map[int]string{
 		16: "0016_chat_bridge_access.sql",
 		17: "0017_legacy_fact_capture_provenance.sql",
 		18: "0018_chat_bridge_share_text.sql",
 		19: "0019_chat_bridge_approvals.sql",
+		20: "0020_chat_bridge_chat_type_backfill.sql",
+		21: "0021_planner_progress.sql",
+		22: "0022_target_gate_backfill.sql",
+		23: "0023_task_scope_operator_approval.sql",
+		24: "0024_task_scope_egress.sql",
 	}
 	legacyVersion := 0
 	var legacyChecksum string
-	for _, version := range []int{16, 18} {
+	for _, version := range []int{16, 18, 20} {
 		var name, checksum string
 		err := conn.QueryRowContext(ctx, `SELECT COALESCE(name,''), COALESCE(checksum,'') FROM schema_migrations WHERE version=$1`, version).Scan(&name, &checksum)
 		if err == sql.ErrNoRows {
@@ -278,12 +284,12 @@ func upgradeLegacySubscriptionMigration(ctx context.Context, conn *sql.Conn, mig
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	result, err := tx.ExecContext(ctx, `UPDATE schema_migrations SET version=20, name=$1 WHERE version=$2 AND name=$3 AND checksum=$4`, subscription.name, legacyVersion, legacyNames[legacyVersion], legacyChecksum)
+	result, err := tx.ExecContext(ctx, `UPDATE schema_migrations SET version=$1, name=$2 WHERE version=$3 AND name=$4 AND checksum=$5`, subscription.version, subscription.name, legacyVersion, legacyNames[legacyVersion], legacyChecksum)
 	if err != nil {
-		return fmt.Errorf("move subscription record to version 20: %w", err)
+		return fmt.Errorf("move subscription record to version %d: %w", subscription.version, err)
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return fmt.Errorf("move subscription record to version 20: expected one row, got %d (%v)", n, err)
+		return fmt.Errorf("move subscription record to version %d: expected one row, got %d (%v)", subscription.version, n, err)
 	}
 	for version := legacyVersion; version < subscription.version; version++ {
 		m := byVersion[version]

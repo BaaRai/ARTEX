@@ -22,13 +22,14 @@ edits the host firewall, so read this before enabling it.
 ## Modes (`EGRESS_MODE` in `.env`)
 | Mode | Effect |
 |---|---|
-| `monitor` (default) | **observe only** — logs what would be blocked, blocks nothing |
-| `enforce` | the allowlist actually blocks |
-| `off` | no firewall rules; DNS redirect only |
+| `enforce` (**default when scope lists exist**) | the allowlist actively blocks outbound traffic outside `scope-domains.txt` / `scope-cidrs.txt` / `base-domains.txt` |
+| `monitor` (fallback only when scope lists are empty) | **observe only** — logs a loud warning and blocks nothing |
+| `off` | no firewall rules; DNS redirect only (logs a loud warning) |
 
-**The allowlist only restricts egress in `enforce`.** The default `monitor` is a
-dry run for calibration — it protects nothing. Set `EGRESS_MODE=enforce` (and
-bring the service up again) for the guard to have any effect. In `enforce`,
+**`EGRESS_MODE=enforce` is the default whenever `lists/scope-domains.txt` or
+`lists/scope-cidrs.txt` has at least one entry.** Leave `EGRESS_MODE` unset (or
+set `EGRESS_MODE=enforce` explicitly) once your scope lists are populated; only
+set `EGRESS_MODE=monitor` temporarily when calibrating. In `enforce`,
 setup is **fail-closed**: a blanket deny is installed before the allowlist is
 built, so if setup fails the ARTEX container loses outbound connectivity (except
 DNS) until the guard restarts cleanly.
