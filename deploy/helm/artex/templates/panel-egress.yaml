@@ -1,0 +1,234 @@
+{{- if include "artex.offModeEgress" . }}
+{{- $oe := .Values.sandbox.offModeEgress | default dict }}
+{{- $peName := printf "%s-panel-egress" (include "artex.fullname" .) }}
+# sandbox.mode=off: agent commands run inside the panel pod. The panel egress
+# controller (artex-runner, backend panel-egress) keeps the NetworkPolicy
+# <release>-panel-egress-scope in line with the approved scope of the live tasks,
+# which the panel pushes to it. It can manage NetworkPolicies in this namespace and
+# nothing else; the panel itself holds no Kubernetes credentials.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $peName }}
+  labels:
+    {{- include "artex.labels" . | nindent 4 }}
+    app.kubernetes.io/component: panel-egress
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $peName }}
+  labels:
+    {{- include "artex.labels" . | nindent 4 }}
+    app.kubernetes.io/component: panel-egress
+rules:
+  # create cannot be limited by name; read and update only the scope policy.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    resourceNames: [{{ include "artex.panelEgressPolicy" . | quote }}]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $peName }}
+  labels:
+    {{- include "artex.labels" . | nindent 4 }}
+    app.kubernetes.io/component: panel-egress
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $peName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $peName }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $peName }}
+  labels:
+    {{- include "artex.labels" . | nindent 4 }}
+    app.kubernetes.io/component: panel-egress
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "artex.selector" (list . "panel-egress") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "artex.labels" . | nindent 8 }}
+        app.kubernetes.io/component: panel-egress
+      annotations:
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+    spec:
+      {{- include "artex.pullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ $peName }}
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.runner.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.runner.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: panel-egress
+          image: {{ include "artex.image" (list . .Values.images.runner) }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: ARTEX_RUNNER_BACKEND
+              value: panel-egress
+            - name: ARTEX_RUNNER_ADDR
+              value: {{ printf ":%d" (int .Values.runner.port) | quote }}
+            - name: ARTEX_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "artex.secretName" . }}
+                  key: ARTEX_RUNNER_TOKEN
+            - name: ARTEX_KUBE_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: ARTEX_PANEL_EGRESS_POLICY
+              value: {{ include "artex.panelEgressPolicy" . | quote }}
+            - name: ARTEX_PANEL_EGRESS_SELECTOR
+              value: {{ include "artex.selector" (list . "panel") | fromYaml | include "artex.kvList" | quote }}
+            - name: ARTEX_PANEL_EGRESS_LABELS
+              value: {{ printf "app.kubernetes.io/name=%s,app.kubernetes.io/instance=%s,app.kubernetes.io/component=panel-egress" (include "artex.name" .) .Release.Name | quote }}
+            - name: ARTEX_PANEL_EGRESS_EXTRA_HOSTS
+              value: {{ join "," ($oe.extraHosts | default list) | quote }}
+            - name: ARTEX_PANEL_EGRESS_EXTRA_CIDRS
+              value: {{ join "," ($oe.extraCIDRs | default list) | quote }}
+            {{- with .Values.sandbox.proxyDeniedCIDRs }}
+            - name: ARTEX_PANEL_EGRESS_DENIED_CIDRS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: ARTEX_PANEL_EGRESS_REFRESH
+              value: {{ $oe.refresh | default "1m" | quote }}
+            - name: ARTEX_PANEL_EGRESS_RETENTION
+              value: {{ $oe.retention | default "1h" | quote }}
+          ports:
+            - name: runner
+              containerPort: {{ .Values.runner.port }}
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "curl -fsS -H \"Authorization: Bearer $ARTEX_RUNNER_TOKEN\" http://127.0.0.1:{{ .Values.runner.port }}/v1/health"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: runner
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.runner.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $peName }}
+  labels:
+    {{- include "artex.labels" . | nindent 4 }}
+    app.kubernetes.io/component: panel-egress
+spec:
+  selector:
+    {{- include "artex.selector" (list . "panel-egress") | nindent 4 }}
+  ports:
+    - name: runner
+      port: {{ .Values.runner.port }}
+      targetPort: runner
+---
+# Only the panel may push scope to the controller.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $peName }}
+  labels:
+    {{- include "artex.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "artex.selector" (list . "panel-egress") | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "artex.selector" (list . "panel") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.runner.port }}
+---
+# Static part of the panel's egress: cluster DNS, the database and the controller.
+# Selecting the panel with policyTypes Egress denies everything else; the
+# controller's <release>-panel-egress-scope policy adds the task scope on top.
+# Without the controller (or before its first write) the panel reaches only these.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $peName }}-base
+  labels:
+    {{- include "artex.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "artex.selector" (list . "panel") | nindent 6 }}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.sandbox.dns.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.sandbox.dns.podLabels | nindent 14 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- if .Values.postgres.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "artex.selector" (list . "postgres") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 5432
+    {{- else }}
+    - to:
+        {{- range $oe.postgresCIDRs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.postgres.external.port }}
+    {{- end }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "artex.selector" (list . "panel-egress") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.runner.port }}
+{{- end }}

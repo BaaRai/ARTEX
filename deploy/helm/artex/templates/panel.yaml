@@ -140,6 +140,15 @@ spec:
                 secretKeyRef:
                   name: {{ include "artex.secretName" . }}
                   key: ARTEX_RUNNER_TOKEN
+            {{- else if include "artex.offModeEgress" . }}
+            # The panel pushes its task scope to the panel egress controller.
+            - name: ARTEX_PANEL_EGRESS_URL
+              value: {{ printf "http://%s-panel-egress:%d" (include "artex.fullname" .) (int .Values.runner.port) | quote }}
+            - name: ARTEX_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "artex.secretName" . }}
+                  key: ARTEX_RUNNER_TOKEN
             {{- end }}
             {{- range $k, $v := .Values.panel.env }}
             - name: {{ $k }}

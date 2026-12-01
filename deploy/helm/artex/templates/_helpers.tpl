@@ -64,6 +64,37 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- if eq .Values.persistence.data.accessMode "ReadWriteOnce" -}}true{{- end -}}
 {{- end -}}
 
+{{/* True when the panel's egress is limited to task scope (sandbox off). */}}
+{{- define "artex.offModeEgress" -}}
+{{- /* Absent (an upgrade with --reuse-values from a release that predates the
+       setting) counts as enabled: an upgrade must not leave the panel open. */ -}}
+{{- $oe := .Values.sandbox.offModeEgress | default dict -}}
+{{- $enabled := ternary $oe.enabled true (hasKey $oe "enabled") -}}
+{{- if and (eq .Values.sandbox.mode "off") $enabled -}}
+{{- if not .Values.networkPolicy.enabled -}}
+{{- fail "sandbox.offModeEgress.enabled needs networkPolicy.enabled=true: the panel's egress is enforced by NetworkPolicy (sandbox.offModeEgress.enabled=false runs with unrestricted panel egress, which is unsafe)" -}}
+{{- end -}}
+{{- if and (not .Values.postgres.enabled) (not $oe.postgresCIDRs) -}}
+{{- fail "sandbox.offModeEgress.postgresCIDRs is required with postgres.enabled=false: the panel's egress is restricted in sandbox off mode" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* NetworkPolicy the panel egress controller owns. */}}
+{{- define "artex.panelEgressPolicy" -}}
+{{- printf "%s-panel-egress-scope" (include "artex.fullname" .) -}}
+{{- end -}}
+
+{{/* A map as a sorted k=v,k=v list. */}}
+{{- define "artex.kvList" -}}
+{{- $l := list -}}
+{{- range $k, $v := . -}}
+{{- $l = append $l (printf "%s=%s" $k $v) -}}
+{{- end -}}
+{{- join "," $l -}}
+{{- end -}}
+
 {{- define "artex.pullSecrets" -}}
 {{- with .Values.images.pullSecrets }}
 imagePullSecrets:

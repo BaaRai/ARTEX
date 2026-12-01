@@ -472,7 +472,8 @@ func TestHelmChartAccessModePinning(t *testing.T) {
 }
 
 func TestHelmChartModesAndOptions(t *testing.T) {
-	off := renderChart(t, "sandbox.mode=off")
+	// Off mode with unrestricted panel egress (the pre-offModeEgress behaviour).
+	off := renderChart(t, "sandbox.mode=off", "sandbox.offModeEgress.enabled=false")
 	for _, kind := range []string{"Role", "RoleBinding", "ServiceAccount"} {
 		if n := len(objsOfKind(off, kind)); n != 0 {
 			t.Errorf("sandbox off renders %d %s", n, kind)

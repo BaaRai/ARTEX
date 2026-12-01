@@ -68,6 +68,39 @@ warning banner and records `sandbox=off` in every task event log):
 ARTEX_SANDBOX=off
 ```
 
+With Docker, off mode leaves the panel's egress as open as the container's; the
+optional `docker-compose.egress.yml` overlay (`egress-guard/`) restricts it.
+
+### Kubernetes: off mode with scope-restricted panel egress
+
+The Helm chart (`deploy/helm/artex`, `sandbox.mode=off`) restricts the panel's
+egress by default (`sandbox.offModeEgress.enabled=true`), so agent commands that
+run in the panel pod, direct scanners included (`nmap -sT`), reach only:
+
+- cluster DNS, the database, and the panel egress controller (static NetworkPolicy);
+- the IP addresses of the operator-approved scope of every live task, the known
+  hostnames under the approved domains, the LLM endpoints, and
+  `sandbox.offModeEgress.extraHosts`/`extraCIDRs` (a NetworkPolicy the controller
+  maintains).
+
+The scope comes from the same `taskSandboxRunInfo` that feeds the per-task proxy in
+required mode (`approved_by_operator=true`, not expanded; frozen company grants;
+operator allow rules). The panel pushes the union to the controller, an
+`artex-runner` with `ARTEX_RUNNER_BACKEND=panel-egress` and a Role limited to
+NetworkPolicies, over `PUT /v1/panel-egress` with the runner token; the panel
+holds no Kubernetes credentials. Resolved addresses in the proxy's denied ranges
+are dropped unless an approved CIDR covers them. The enforcement state is in the
+panel log and in `GET /api/health` (`sandbox_egress`). If the controller stops,
+the last policy stays and nothing new is allowed.
+
+This is weaker than required mode: the boundary is the union of all live tasks,
+not one task; it is IP based (CDN-shared addresses, DNS rotation within the
+retention window, newly discovered hosts reachable only once stored as assets); DNS
+queries still leave the cluster; IPv6 needs an approved IPv6 CIDR; and uid 10001
+has no `NET_RAW`, so `nmap -sS`/`-sU` do not work. See the chart README for the
+details. `sandbox.offModeEgress.enabled=false` restores unrestricted egress and is
+unsafe. Docker deployments and required mode are unchanged.
+
 ## Security Hardening Notes
 
 - **Tamper-proof egress audit log**: `artex-egress-<id>` writes JSONL connection logs to a proxy-only bind mount (`/app/data/egress-audit/<id>/egress.jsonl`, mounted at `/audit:rw` inside the proxy) and stdout. The worker container only mounts `/app/data/tasks/<id>:/workspace:rw` and cannot read, truncate, or forge the egress audit log.

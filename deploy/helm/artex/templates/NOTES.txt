@@ -23,4 +23,15 @@ reach the panel, the database and the internet directly, bypassing the egress pr
 {{- else }}
 
 WARNING: sandbox.mode=off. Agent commands run inside the panel container.
+{{- if include "artex.offModeEgress" . }}
+The panel's egress is limited to cluster DNS, the database and the approved scope of
+live tasks (NetworkPolicy {{ include "artex.panelEgressPolicy" . }}, kept up to date by
+deploy/{{ include "artex.fullname" . }}-panel-egress). Check it is enforced:
+
+   kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "artex.fullname" . }}-panel | grep "panel egress"
+{{- else }}
+sandbox.offModeEgress.enabled=false: the panel's egress is NOT restricted. Agent
+commands can reach any address the pod can, including other namespaces, the nodes
+and the Kubernetes API.
+{{- end }}
 {{- end }}

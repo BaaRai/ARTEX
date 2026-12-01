@@ -86,7 +86,28 @@ sandbox:
   # the proxy's own allowlist). Task scope CIDRs are allowed back explicitly.
   # Empty = built-in default (RFC1918, CGNAT, loopback, link-local, metadata, multicast).
   proxyDeniedCIDRs: []
-  # Cluster DNS the egress proxy may query.
+  # mode=off only. With the sandbox off, agent commands run inside the panel pod.
+  # offModeEgress limits the panel's outbound traffic to cluster DNS, the database,
+  # and the IP addresses of the operator-approved scope of live tasks plus the LLM
+  # endpoints and the extras below. A NetworkPolicy enforces it; a small controller
+  # (the runner image with ARTEX_RUNNER_BACKEND=panel-egress, RBAC limited to
+  # NetworkPolicies in this namespace) keeps it in line with the scope the panel
+  # pushes. Needs networkPolicy.enabled. See README.md for the limits.
+  # enabled=false restores unrestricted panel egress: UNSAFE, agent commands can
+  # then reach any address the pod can (other namespaces, nodes, the API server).
+  offModeEgress:
+    enabled: true
+    # Always-allowed DNS names (webhooks, MCP servers, a custom LLM gateway, ...).
+    extraHosts: []
+    # Always-allowed CIDRs (IP-literal endpoints; private ranges are allowed here).
+    extraCIDRs: []
+    # Required with postgres.enabled=false: the external database's CIDRs.
+    postgresCIDRs: []
+    # How often hosts are re-resolved, and how long an address stays allowed
+    # after a host last resolved to it (DNS rotation).
+    refresh: 1m
+    retention: 1h
+  # Cluster DNS the egress proxy (and, with mode=off, the panel) may query.
   dns:
     namespace: kube-system
     podLabels:
