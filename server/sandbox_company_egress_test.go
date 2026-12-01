@@ -109,4 +109,27 @@ func TestSandboxCompanyEgressFrozenAtApproval(t *testing.T) {
 	if !scopeHas(domains, approvedDom) || !scopeHas(domains, injectedDom) || !scopeHas(cidrs, approvedCIDR) {
 		t.Fatalf("approval snapshot incomplete: domains=%v cidrs=%v", domains, cidrs)
 	}
+
+	// Removing the company grant revokes the materialized egress, so the proxy
+	// does not stay open after the operator deletes the scope row.
+	rows, err := as.ListTaskScope(task2.ID)
+	if err != nil {
+		t.Fatalf("ListTaskScope: %v", err)
+	}
+	companyScopeID := int64(0)
+	for _, r := range rows {
+		if r.Kind == "company" && r.CompanyID != nil && *r.CompanyID == compID {
+			companyScopeID = r.ID
+		}
+	}
+	if companyScopeID == 0 {
+		t.Fatal("company scope row not found")
+	}
+	if ok, err := as.DeleteTaskScope(task2.ID, companyScopeID); err != nil || !ok {
+		t.Fatalf("DeleteTaskScope: ok=%v err=%v", ok, err)
+	}
+	domains, cidrs = runInfo(t, task2.ID)
+	if len(domains) != 0 || len(cidrs) != 0 {
+		t.Fatalf("revoked company grant still grants egress: domains=%v cidrs=%v", domains, cidrs)
+	}
 }
