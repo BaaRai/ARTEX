@@ -98,6 +98,7 @@ type Engine struct {
 	statefulGuardOnce sync.Once
 	statefulGuard     *intercept.StatefulTargetGuard
 	sandboxClient     SandboxClient
+	panelEgress       *panelEgress // ARTEX_SANDBOX=off on Kubernetes: pushes task scope to the panel egress policy
 	sandboxMode       string
 	sandboxDataDir    string
 	m                 *Manager
@@ -210,6 +211,9 @@ func (e *Engine) killSandboxTask(taskID string) {
 
 func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
 	if e.sandboxMode != sandbox.ModeRequired {
+		// Off mode on Kubernetes: the turn's commands run in the panel pod, whose
+		// egress follows the union of task scopes. Bring it up to date first.
+		e.panelEgress.ensure(ctx)
 		return ctx
 	}
 	var pg *db.DB

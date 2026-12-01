@@ -19,6 +19,7 @@ import "os"
 // the environment: the scrub does not hide them from child processes.
 var secretEnv = []string{
 	"ARTEX_PG_DSN", "ARTEX_PG_PASSWORD", "ARTEX_SECRET_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+	"ARTEX_RUNNER_TOKEN", // also authenticates scope pushes to the panel egress controller
 	"ARTEX_LLM_API_KEY", "ARTEX_LLM_CUSTOM_HEADERS",
 	"ARTEX_LLM_PROXY", "ARTEX_LLM_BASE_URL",
 	"ARTEX_ARCHIVE_S3_ACCESS_KEY_ID", "ARTEX_ARCHIVE_S3_SECRET_ACCESS_KEY", "ARTEX_ARCHIVE_S3_SESSION_TOKEN",

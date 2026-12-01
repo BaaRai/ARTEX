@@ -60,6 +60,7 @@ type Server struct {
 	isolation     IsolationStatus
 	sandboxMode   string
 	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
+	panelEgress   *panelEgress  // scope-restricted panel egress (ARTEX_SANDBOX=off on Kubernetes); nil when not configured
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
@@ -223,6 +224,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	s.startPanelEgress(ctx, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:   s.sandboxMode,
@@ -1162,6 +1164,10 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	// The web UI shows a banner on every page for a degraded isolation (isolation.go).
 	if s.isolation.Mode != "" {
 		out["isolation"] = s.isolation
+	}
+	// ARTEX_SANDBOX=off on Kubernetes: whether the panel's egress is limited to scope.
+	if s.panelEgress != nil {
+		out["sandbox_egress"] = s.panelEgress.snapshot()
 	}
 	// Opt-in only (ARTEX_UPDATE_CHECK); off, this returns "" without any request.
 	if latest := updates.newerVersion(r.Context(), time.Now(), BuildVersion); latest != "" {

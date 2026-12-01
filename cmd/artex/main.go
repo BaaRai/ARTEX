@@ -262,6 +262,8 @@ func run() int {
 		return 1
 	}
 	var sandboxClient server.SandboxClient
+	panelEgressURL := strings.TrimSpace(os.Getenv(sandbox.EnvPanelEgressURL))
+	var panelEgressOpt server.Option = func(*server.Server) {}
 	if sandboxCfg.Mode == sandbox.ModeRequired {
 		sandboxClient = sandbox.NewClient(sandboxCfg.RunnerURL, sandboxCfg.RunnerToken)
 		hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
@@ -272,11 +274,25 @@ func run() int {
 		} else {
 			slog.Info("[sandbox] ARTEX_SANDBOX=required: connected to artex-runner", "runner_url", sandboxCfg.RunnerURL, "workers", h.Workers, "version", h.Version)
 		}
+		if panelEgressURL != "" {
+			slog.Warn("[sandbox] " + sandbox.EnvPanelEgressURL + " is ignored: panel egress control applies only to ARTEX_SANDBOX=off")
+		}
 	} else {
 		server.LogSandboxOffBanner()
+		// Kubernetes (Helm chart, sandbox.offModeEgress): the panel's egress is
+		// limited to the approved scope of its tasks by a NetworkPolicy the panel
+		// egress controller maintains from the scope pushed here.
+		if panelEgressURL != "" {
+			if sandboxCfg.RunnerToken == "" {
+				slog.Error("[sandbox] " + sandbox.EnvPanelEgressURL + " is set but " + sandbox.EnvRunnerToken + " is empty")
+				return 1
+			}
+			panelEgressOpt = server.WithPanelEgress(sandbox.NewClient(panelEgressURL, sandboxCfg.RunnerToken), server.PanelEgressEnvHosts())
+			slog.Info("[sandbox] ARTEX_SANDBOX=off: panel egress is limited to task scope by the panel egress controller", "controller", panelEgressURL)
+		}
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), panelEgressOpt)
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
