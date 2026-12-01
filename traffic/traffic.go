@@ -300,6 +300,12 @@ type Traffic struct {
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
 func Open(dir, addr string) (*Traffic, error) {
+	// A symlinked dir or _ca, or a symlinked or hard-linked CA file, would lead
+	// the writes below and go-mitmproxy's own out of dir: refuse it before anything
+	// is created (cakey_unix.go).
+	if err := checkCATree(dir); err != nil {
+		return nil, fmt.Errorf("check the MITM CA directory: %w", err)
+	}
 	for _, d := range []string{dir, filepath.Join(dir, "_index"), filepath.Join(dir, "_ca")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
@@ -336,6 +342,12 @@ func Open(dir, addr string) (*Traffic, error) {
 		t.ftsq.resume()
 	}
 
+	// Again just before go-mitmproxy loads or creates the CA by path: it follows
+	// a symlink and writes through a hard link.
+	if err := checkCATree(dir); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("check the MITM CA directory: %w", err)
+	}
 	p, err := mproxy.NewProxy(&mproxy.Options{
 		Addr:        addr,
 		SslInsecure: true,

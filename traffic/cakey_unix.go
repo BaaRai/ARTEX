@@ -5,8 +5,10 @@ package traffic
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -177,9 +179,76 @@ func openRealDir(parent *os.Root, name, shown string) (*os.Root, error) {
 	return sub, nil
 }
 
+// openDataDir opens dir as a root, provided dir is a directory and not a symlink
+// (os.OpenRoot follows one), and the directory opened is the one checked.
+func openDataDir(dir string) (*os.Root, error) {
+	want, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !want.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory (%s)", dir, want.Mode().Type())
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	got, err := root.Stat(".")
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	if !os.SameFile(want, got) {
+		root.Close()
+		return nil, fmt.Errorf("%s changed while it was opened", dir)
+	}
+	return root, nil
+}
+
+// caFiles are the files go-mitmproxy writes under CaRootPath, with os.Create,
+// when it finds no key: os.Create follows a symlink (and creates its target) and
+// writes through a hard link.
+var caFiles = []string{caKeyName, "mitmproxy-ca-cert.pem", "mitmproxy-ca-cert.cer"}
+
+// checkCATree refuses, before go-mitmproxy opens anything by path, a traffic
+// directory dir that would lead its writes out of dir: dir and dir/_ca must each
+// be absent or a directory that is not a symlink, and each CA file absent or a
+// regular file with a single link. It only looks: nothing is created or changed.
+func checkCATree(dir string) error {
+	root, err := openDataDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	ca, err := openRealDir(root, "_ca", filepath.Join(dir, "_ca"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer ca.Close()
+	for _, f := range caFiles {
+		fi, err := ca.Lstat(f)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := singleLinkRegular(filepath.Join(dir, "_ca", f), fi); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // restrictCAKey restricts the CA key under the traffic directory dir.
 func restrictCAKey(dir string) error {
-	root, err := os.OpenRoot(dir)
+	root, err := openDataDir(dir)
 	if err != nil {
 		return err
 	}
