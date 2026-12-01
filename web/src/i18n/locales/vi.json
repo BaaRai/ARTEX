@@ -789,6 +789,7 @@
   "domain (e.g. target.example.com)": "tên miền (ví dụ target.example.com)",
   "Domain (exact)": "Tên miền (chính xác)",
   "Domain (fuzzy)": "Tên miền (mờ)",
+  "Domain (suffix)": "Tên miền (hậu tố)",
   "Domain (root domain/subdomain/service domain)": "Tên miền (tên miền gốc/tên miền con/tên miền dịch vụ)",
   "Domain or IP": "Tên miền hoặc IP",
   "Done": "Xong",
