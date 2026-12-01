@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Security
+
+- **Opt-in approval gate for unsafe deserialization** (#767): `hardening/intercept-rules.sql` adds a `[hardening] Unsafe deserialization` ask rule at priority 70. It fires on pickle loads and their wrappers (`pickle`, `_pickle`, `cPickle`, `dill`, `cloudpickle`, `pickle.Unpickler`, `python -m pickle`, `pandas.read_pickle`, `numpy.load(..., allow_pickle=True)`), on importing pickle, dill, cloudpickle, marshal or shelve, and on `marshal.load(s)`, `torch.load`, `joblib.load`, `shelve.open`, `yaml.unsafe_load`, `yaml.full_load` and `yaml.load` with any loader other than `SafeLoader`/`CSafeLoader`, so a backup or model taken from the target stays data until the operator approves. It matches the command text only: a call inside a script file is not inspected, and the denial says so. `hardening/rulecheck_test.go` covers the matches, the safe loaders, and the documented bypasses and false positives, which are also listed in the `third-party-code-review` skill.
+
 ## [0.7.1] - 2026-12-01
 
 ### Security
