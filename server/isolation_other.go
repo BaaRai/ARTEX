@@ -12,6 +12,12 @@ func LockDownKeyDir(keyDir string) error {
 	return os.MkdirAll(keyDir, 0o700)
 }
 
+// LockDownCAKey has nothing to tighten off unix: the self-test fails there, and
+// the CA key is restricted by traffic.Open as before.
+func LockDownCAKey(dataDir string) error {
+	return nil
+}
+
 // IsolationSelfTest fails: agent processes cannot run as another identity on this
 // platform, so they are never isolated from the server.
 func IsolationSelfTest(p ExecPrivilege, t IsolationTargets) error {
