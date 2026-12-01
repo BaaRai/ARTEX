@@ -147,6 +147,12 @@ func validateAssetInterceptRuleReq(req *assetInterceptRuleReq) error {
 			return fmt.Errorf("%s is not a valid domain: %s", req.Kind, req.Pattern)
 		}
 		req.Pattern = d
+	case "domain_suffix":
+		d := db.DomainSuffixPattern(req.Pattern)
+		if d == "" || strings.ContainsAny(d, "*/:") || strings.HasPrefix(d, ".") {
+			return fmt.Errorf("domain_suffix is not a valid domain (e.g. example.com): %s", req.Pattern)
+		}
+		req.Pattern = d
 	case "exact_ip":
 		ip, ok := db.CanonicalInterceptIP(req.Pattern)
 		if !ok {
