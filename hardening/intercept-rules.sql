@@ -37,7 +37,7 @@ INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, p
  'ask', 'Executing remote or decoded content directly in an interpreter requires approval. Download to a file, review it (skill third-party-code-review), and request approval.', true, 1800, 'deny'),
 
 ('[hardening] Unsafe deserialization', true, 70, 'tool_input', 'regex',
- $re$(?i)"(?:command|text|paste)"\s*:\s*"(?:[^"\\]|\\.)*?(?:\bpickle\.loads?\b|\btorch\.load\b|\byaml\.(?:unsafe_load|full_load)\b|\bmarshal\.loads?\b|\bjoblib\.load\b|\bshelve\.open\b)$re$,
+ $re$(?i)"(?:command|text|paste)"\s*:\s*"(?:[^"\\]|\\.)*?(?:\b(?:(?:c|_)?pickle|dill|cloudpickle)\.(?:loads?|Unpickler)\b|\bimport\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*(?:(?:c|_)?pickle|dill|cloudpickle|marshal|shelve)\b|\bfrom\s+(?:(?:c|_)?pickle|dill|cloudpickle|marshal|shelve)\s+import\b|\bfrom\s+(?:joblib|torch)\s+import\s+(?:\w+(?:\s+as\s+\w+)?\s*,\s*)*load\b|\bpython[0-9.]*\s+(?:-[^\s"\\]+\s+)*-m\s*pickle\b|\bread_pickle\b|\ballow_pickle\s*=\s*(?:True|1)\b|\btorch\.load\b|\bjoblib\.load\b|\bmarshal\.loads?\b|\bshelve\.open\b|\byaml\.(?:unsafe|full)_load(?:_all)?\b|(?:\bLoader\s*=\s*(?:yaml\.)?|\byaml\.)(?-i:C?(?:Unsafe|Full)?Loader)\b)$re$,
  'ask', 'Unsafe deserialization (pickle/marshal/yaml) requires approval. Prefer json.load or safe alternatives. If denied, do not retry.', true, 1800, 'deny'),
 
 ('[hardening] Access to server keys or DSN', true, 72, 'tool_input', 'regex',
