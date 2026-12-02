@@ -218,6 +218,11 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		}
 		return false, err
 	}
+	if wasPaused {
+		// Leaving a pause credits the paused interval onto deadline_at; the
+		// engine's cached deadline must follow or it still fires at the old one.
+		s.engine.refreshTaskDeadline(t)
+	}
 	if lifecycle.Status == "timeout" && status == "running" {
 		// ApplyTaskAdmission reset this timed-out run's persisted clock. Clear the
 		// matching Engine gates before either parking it in FIFO or starting work;
