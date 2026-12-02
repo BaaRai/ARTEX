@@ -105,6 +105,9 @@ type targetWaiter struct {
 // ask: when that call leaves, the system settles it, and a rule timeout never
 // allows it, because a timeout cannot pin.
 func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, toolName string, input []byte, targets []TargetRequest, ask *Decision) TargetResult {
+	if scope.Enabled == nil || !scope.Enabled() {
+		return TargetResult{Code: TargetDenied, Reason: "the target gate was switched off"}
+	}
 	ref, err := scope.ref()
 	if err != nil {
 		return TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}
@@ -173,7 +176,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			ruleTimeout = timer.C
 		}
 		status, reason := "", ""
-		switch st := i.awaitTarget(ctx, merged.id, bound.C, ruleTimeout); st {
+		switch st := i.awaitTarget(ctx, merged.id, scope, bound.C, ruleTimeout); st {
 		case "allowed":
 		case waitRuleTimeout:
 			status, reason = "timeout", "approval timed out"
@@ -184,6 +187,8 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			status, reason = "timeout", "no approval within the wait bound"
 		case waitCancelled:
 			status, reason = "denied", "work cancelled"
+		case waitGateDisabled:
+			status, reason = "denied", "the target gate was switched off"
 		case waitGone:
 			return blocked(merged, TargetGateUnavailable, "the approval request no longer exists")
 		default:
@@ -199,7 +204,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		if w == merged || w.id == 0 {
 			continue
 		}
-		st := i.awaitTarget(ctx, w.id, bound.C, nil)
+		st := i.awaitTarget(ctx, w.id, scope, bound.C, nil)
 		if (st == "denied" || st == "timeout") && !w.created && i.wasMerged(w.id) {
 			// The row this call attached to was bound to another call and closed
 			// with it. That says nothing about the host: ask once more, with a
@@ -208,11 +213,14 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			if err != nil {
 				return blocked(w, TargetGateUnavailable, err.Error())
 			}
+			if !scope.Enabled() {
+				return blocked(w, TargetDenied, "the target gate was switched off")
+			}
 			if retry.id == 0 {
 				continue
 			}
 			w = retry
-			st = i.awaitTarget(ctx, w.id, bound.C, nil)
+			st = i.awaitTarget(ctx, w.id, scope, bound.C, nil)
 		}
 		switch st {
 		case "allowed":
@@ -220,6 +228,10 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			return blocked(w, TargetApprovalPending, "no approval within the wait bound; the request stays open")
 		case waitCancelled:
 			return blocked(w, TargetApprovalPending, "work cancelled; the request stays open")
+		case waitGateDisabled:
+			reason := "the target gate was switched off"
+			i.settleMerged(w.id, "denied", reason)
+			return blocked(w, TargetDenied, reason)
 		case waitGone:
 			return blocked(w, TargetGateUnavailable, "the approval request no longer exists")
 		default:
@@ -297,6 +309,7 @@ const (
 	waitElapsed     = "wait_elapsed"      // the scope's wait bound
 	waitRuleTimeout = "wait_rule_timeout" // the timeout of a merged ask
 	waitCancelled   = "wait_cancelled"    // the call's context
+	waitGateDisabled = "wait_gate_disabled" // the scope's target gate was switched off
 	waitGone        = "wait_gone"         // the row no longer exists (its conversation was deleted)
 )
 
@@ -304,12 +317,15 @@ const (
 // (allowed | denied | timeout) or the way the wait ended. It never settles the
 // row. The row is re-read before each wait: that covers a decision taken before
 // the waiter registered, and one taken on another instance.
-func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTimeout <-chan time.Time) string {
+func (i *Interceptor) awaitTarget(ctx context.Context, id int64, scope TargetScope, bound, ruleTimeout <-chan time.Time) string {
 	ch := i.pending.add(id)
 	defer i.pending.remove(id, ch)
 	poll := time.NewTicker(targetPollInterval)
 	defer poll.Stop()
 	for {
+		if scope.Enabled == nil || !scope.Enabled() {
+			return waitGateDisabled
+		}
 		row, err := i.db.GetInterceptPending(id)
 		if err == nil && row == nil {
 			return waitGone
