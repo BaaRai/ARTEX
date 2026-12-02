@@ -1114,6 +1114,46 @@ func TestTargetGateScopeGrants(t *testing.T) {
 	}
 }
 
+// TestTargetGateGrantDoesNotMaskResolveFailure is the reviewer's probe: a
+// granted name that does not resolve must fail closed, not pass on the grant
+// alone. Nothing resolved means no address ever met the IP block rules and an
+// approval could pin nothing, so the resolver error outranks the cover.
+func TestTargetGateGrantDoesNotMaskResolveFailure(t *testing.T) {
+	g := newGate(t)
+	g.store.grants = []db.ScopeEgress{{Kind: "domain", Value: "lab.test"}}
+	g.res.errs["nx.lab.test"] = errors.New("no such host")
+	res := g.blocked("granted name that does not resolve", TargetResolveFailed, g.fetch("https://nx.lab.test/"))
+	if !strings.Contains(res.Reason, "could not resolve nx.lab.test (no such host)") {
+		t.Fatalf("result = %+v", res)
+	}
+	if outs := g.store.outcomes(); len(outs) != 1 || outs[0] != "denied/resolve_failed" {
+		t.Errorf("logged %v, want only the resolve_failed denial", outs)
+	}
+}
+
+// TestTargetGateGrantChangeReaudits is the reviewer's dedupe probe: grant a
+// /32, revoke it, grant a /24. The second use of the same target reflects a
+// different operator decision and is recorded again; repeats under one grant
+// set still record once.
+func TestTargetGateGrantChangeReaudits(t *testing.T) {
+	g := newGate(t)
+	g.store.grants = []db.ScopeEgress{{Kind: "cidr", Value: "192.0.2.5/32"}}
+	g.passes("host inside a granted /32", g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`))
+	g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`)
+	if n := len(g.store.outcomes()); n != 1 {
+		t.Fatalf("logged %d rows under one grant, want 1", n)
+	}
+	g.store.grants = []db.ScopeEgress{{Kind: "cidr", Value: "192.0.2.0/24"}}
+	g.passes("same host under a re-granted /24", g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`))
+	if n := len(g.store.outcomes()); n != 2 {
+		t.Fatalf("logged %d rows after the grant changed, want 2", n)
+	}
+	g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`)
+	if n := len(g.store.outcomes()); n != 2 {
+		t.Fatalf("logged %d rows on a repeat under the new grant, want 2", n)
+	}
+}
+
 // TestTargetGateNoGrantsKeepsPinBehaviour checks that an empty grant set (the
 // default, and every conversation scope) changes nothing: targets need pins.
 func TestTargetGateNoGrantsKeepsPinBehaviour(t *testing.T) {
