@@ -50,6 +50,8 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   const token = getToken();
   const r = await fetch(`/api${path}`, {
     ...init,
+    credentials: "same-origin",
+    redirect: "error",
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers as Record<string, string> | undefined),

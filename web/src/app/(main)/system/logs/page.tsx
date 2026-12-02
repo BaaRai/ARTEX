@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import { toast } from "sonner";
+
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
@@ -150,6 +152,9 @@ export default function LogsPage() {
         });
       }
       setHasMore(data.has_more ?? false);
+    } catch (reason) {
+      // A 403 ForbiddenError carries the server message; a network failure carries its own.
+      toast.error((reason as Error)?.message ?? String(reason));
     } finally {
       setLoadingHistory(false);
     }
