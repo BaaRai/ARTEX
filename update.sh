@@ -101,45 +101,44 @@ resolve_docker_sock(){
   DOCKER_ENGINE_PODMAN=0
   case "${DOCKER_HOST:-}" in
     "") ;;
-    unix://*) ;;
+    unix://*) sock="${DOCKER_HOST#unix://}" ;;
     *) die "the sandbox runner needs a local Unix Docker socket, but DOCKER_HOST=${DOCKER_HOST} cannot be mounted into a container. Unset DOCKER_HOST or point it at a unix:// socket" ;;
   esac
 
-  # An explicit Unix DOCKER_HOST is authoritative; only resolve from the engine
-  # when the operator has not named a socket.
-  if [ -n "${DOCKER_HOST:-}" ]; then
-    sock="${DOCKER_HOST#unix://}"
-  fi
+  # The CLI has no .Server.Engine field; the platform name is where Docker and
+  # Podman identify themselves ("Docker Engine - Community", "Podman Engine").
+  # Detection also runs for an explicit DOCKER_HOST so the warning below covers
+  # the common Podman-compat setup.
+  engine="$(docker version --format '{{.Server.Platform.Name}}' 2>/dev/null || true)"
+  case "$engine" in
+    *[Pp]odman*) DOCKER_ENGINE_PODMAN=1 ;;
+  esac
 
-  # Podman advertises itself in docker version output even through its compat
-  # socket, so ask it where the API socket actually is.
-  if [ -z "$sock" ]; then
-    engine="$(docker version --format '{{.Server.Engine}}' 2>/dev/null || true)"
-    case "$engine" in
-      *podman*)
-        DOCKER_ENGINE_PODMAN=1
-        if command -v podman >/dev/null 2>&1; then
-          sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
-        fi
-        [ -n "$sock" ] || sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock"
-        ;;
-    esac
+  # Podman advertises a Docker-compatible socket; ask it where its API socket
+  # actually is instead of assuming the Docker default.
+  if [ "$DOCKER_ENGINE_PODMAN" = 1 ] && [ -z "$sock" ]; then
+    if command -v podman >/dev/null 2>&1; then
+      sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
+    fi
+    [ -n "$sock" ] || sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock"
   fi
   [ -n "$sock" ] || sock="/var/run/docker.sock"
 
-  if [ -L "$sock" ]; then
-    die "refusing a symlinked Docker API socket: $sock"
-  fi
+  # Docker Desktop on macOS publishes /var/run/docker.sock as a symlink into
+  # ~/.docker/run, so follow it (test -S and find -L) instead of refusing it.
   if [ ! -S "$sock" ]; then
     die "no Docker API socket at $sock; if the engine uses another path, set DOCKER_HOST=unix:///path/to.sock and rerun (issue #742)"
   fi
   if [ ! -r "$sock" ] || [ ! -w "$sock" ]; then
     die "the Docker API socket $sock is not readable and writable by $(id -un); add that user to the engine's group or run a rootless engine"
   fi
-  if find "$sock" -maxdepth 0 -perm -0002 2>/dev/null | grep -q .; then
+  if find -L "$sock" -maxdepth 0 -perm -0002 2>/dev/null | grep -q .; then
     die "the Docker API socket $sock is world-writable; run 'chmod o-w $sock' and rerun"
   fi
   DOCKER_SOCK_RESOLVED="$sock"
+  if [ "$DOCKER_ENGINE_PODMAN" = 1 ]; then
+    warn "Podman detected: the API socket is supported, but task networking, cgroup limits and port publishing are not verified yet (#742); run one task and report what breaks"
+  fi
 }
 
 # persist_docker_sock records the resolved socket in .env. The default path is
@@ -153,9 +152,6 @@ persist_docker_sock(){
   fi
   set_env ARTEX_DOCKER_SOCK "$DOCKER_SOCK_RESOLVED"
   ok "Docker API socket: $DOCKER_SOCK_RESOLVED"
-  if [ "$DOCKER_ENGINE_PODMAN" = 1 ]; then
-    warn "rootless Podman: the API socket is supported, but task networking, cgroup limits and port publishing are not verified yet (#742); run one task and report what breaks"
-  fi
 }
 
 # ensure_docker_engine refuses a container engine the sandbox cannot use, before

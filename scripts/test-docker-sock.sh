@@ -11,8 +11,10 @@ ok_case(){ pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
 bad_case(){ fail=$((fail+1)); printf '  FAIL %s\n' "$1"; }
 die(){ printf '%s\n' "$*" >&2; exit 1; }
 ok(){ :; }
-warn(){ :; }
+warnings=""
+warn(){ warnings="$warnings $*"; }
 set_env(){ printf 'SET_ENV %s=%s\n' "$1" "$2"; }
+unset DOCKER_HOST
 
 env_backup=""
 if [ -f .env ]; then env_backup="$(mktemp)"; cp .env "$env_backup"; else : > .env; fi
@@ -70,6 +72,27 @@ podman(){ return 1; }
 resolve_docker_sock
 [ "$DOCKER_SOCK_RESOLVED" = "$sock_path" ] \
   && ok_case "unix DOCKER_HOST honoured" || bad_case "unix DOCKER_HOST honoured (got: $DOCKER_SOCK_RESOLVED)"
+
+# 5. A symlinked socket is accepted (Docker Desktop publishes one on macOS).
+sock_link="$sock_dir/docker.sock"
+ln -s "$sock_path" "$sock_link"
+export DOCKER_HOST="unix://$sock_link"
+resolve_docker_sock
+[ "$DOCKER_SOCK_RESOLVED" = "$sock_link" ] \
+  && ok_case "symlinked socket accepted" || bad_case "symlinked socket accepted (got: $DOCKER_SOCK_RESOLVED)"
+
+# 6. An explicit DOCKER_HOST served by Podman still warns that it is unverified.
+export DOCKER_HOST="unix://$sock_path"
+warnings=""
+docker(){ echo "Podman Engine"; }
+podman(){ return 1; }
+resolve_docker_sock
+[ "$DOCKER_ENGINE_PODMAN" = 1 ] && [ "$DOCKER_SOCK_RESOLVED" = "$sock_path" ] \
+  && ok_case "explicit Podman DOCKER_HOST detected" || bad_case "explicit Podman DOCKER_HOST detected"
+case "$warnings" in
+  *"not verified"*) ok_case "explicit Podman DOCKER_HOST warns" ;;
+  *) bad_case "explicit Podman DOCKER_HOST warns (got: $warnings)" ;;
+esac
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
