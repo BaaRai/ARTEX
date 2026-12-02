@@ -13,7 +13,7 @@ func TestTaskRotationPersistenceAndFailover(t *testing.T) {
 	}
 	defer d.Close()
 	ids := []int64{}
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		id, err := d.SaveProfile(&LLMProfile{Name: fmt.Sprintf("rotation-%d-%d", time.Now().UnixNano(), i), Format: "openai", Model: "test", APIKey: "test-key"})
 		if err != nil {
 			t.Fatal(err)

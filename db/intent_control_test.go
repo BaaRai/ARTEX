@@ -33,9 +33,7 @@ func TestCompareAndSetIntentStateAllowsSingleWinner(t *testing.T) {
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	for range contenders {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			changed, transitionErr := store.CompareAndSetIntentState(intentID, "running", "paused")
 			if transitionErr != nil {
@@ -45,7 +43,7 @@ func TestCompareAndSetIntentStateAllowsSingleWinner(t *testing.T) {
 			if changed {
 				winners.Add(1)
 			}
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()
