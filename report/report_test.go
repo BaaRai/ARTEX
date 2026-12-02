@@ -423,6 +423,39 @@ func TestEvidenceWithBacktickFenceStaysInBlock(t *testing.T) {
 	}
 }
 
+// severity is free text from the model. A label outside critical/high/medium/low
+// ("info", "informational") must sort after low in the task report and in the
+// exports, not ahead of critical findings; a legacy capitalised "High" sorts as high.
+func TestUnknownSeveritySortsAfterLow(t *testing.T) {
+	md := Markdown(Input{Title: "t", Findings: []*db.Node{
+		reportNode(1, "info", "banner-disclosure"),
+		reportNode(2, "low", "cookie-flag"),
+		reportNode(3, "critical", "rce"),
+		reportNode(4, "High", "idor"),
+		reportNode(5, "", "unrated"),
+	}})
+	order := []string{"rce", "idor", "cookie-flag", "banner-disclosure", "unrated"}
+	last := -1
+	for _, name := range order {
+		i := strings.Index(md, "] "+name+"\n")
+		if i < 0 || i < last {
+			t.Fatalf("report order is not %v:\n%s", order, md)
+		}
+		last = i
+	}
+
+	now := time.Now()
+	fs := []*db.DBFinding{
+		{ID: 1, Name: "banner-disclosure", Severity: "informational", CreatedAt: now},
+		{ID: 2, Name: "cookie-flag", Severity: "low", CreatedAt: now},
+		{ID: 3, Name: "rce", Severity: "critical", CreatedAt: now},
+	}
+	sortFindingsForExport(fs)
+	if got := []string{fs[0].Name, fs[1].Name, fs[2].Name}; strings.Join(got, ",") != "rce,cookie-flag,banner-disclosure" {
+		t.Fatalf("export order = %v, want rce, cookie-flag, banner-disclosure", got)
+	}
+}
+
 // A finding the operator triaged as false positive, duplicate or ignored is not
 // a vulnerability of the task: the report neither counts nor lists it, whether
 // the label is read from the node payload or only from the standalone row.
