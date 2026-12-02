@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -111,9 +112,28 @@ func (f *fakeDocker) seen(prefix string) bool {
 	return false
 }
 
+// fakeSockDir returns a temp directory that can host a "docker.sock" unix
+// socket. sockaddr_un.sun_path is 108 bytes including the NUL, so
+// net.Listen("unix", ...) fails with EINVAL once the full path is longer than
+// ~107 chars; on Windows t.TempDir() under %TEMP% already burns ~50 of those,
+// and long test names push the socket past the limit. Fall back to a dir at
+// the drive root when that happens.
+func fakeSockDir(t *testing.T) string {
+	t.Helper()
+	if d := t.TempDir(); len(filepath.Join(d, "docker.sock")) <= 107 {
+		return d
+	}
+	d, err := os.MkdirTemp(filepath.VolumeName(os.TempDir()), "artex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	return d
+}
+
 func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
+	sock := filepath.Join(fakeSockDir(t), "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

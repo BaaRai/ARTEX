@@ -408,7 +408,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sock := filepath.Join(t.TempDir(), "docker.sock")
+			sock := filepath.Join(fakeSockDir(t), "docker.sock")
 			ln, err := net.Listen("unix", sock)
 			if err != nil {
 				t.Fatal(err)
@@ -446,7 +446,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 // on a cached dead worker container, ensureTask removes it and creates a fresh
 // worker container rather than returning the stale ID.
 func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "docker.sock")
+	sock := filepath.Join(fakeSockDir(t), "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
