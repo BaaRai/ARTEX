@@ -35,6 +35,12 @@ services:
 
 # Give the ARTEX network a fixed subnet/gateway so dnsmasq and the firewall
 # rules have a known address to bind and match.
+#
+# Gotcha: recreating this network (IPAM change) makes compose re-attach
+# containers it does not recreate via plain `network connect`, which drops
+# service-name DNS aliases. scripts/deploy.ps1 detects and repairs the
+# postgres alias after every up; reproduce that step when using this overlay
+# manually across a network recreation.
 networks:
   default:
     ipam:

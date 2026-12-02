@@ -11,6 +11,16 @@ services:
       # pgdata volume); the image keeps trust for connections from inside this
       # container only, which no agent process reaches.
       POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    # Explicit default-network attach + alias. When an overlay (docker-compose.egress.yml)
+    # pins the default network's subnet, compose recreates that network on next `up`.
+    # Pre-existing containers can get re-attached WITHOUT their service-name alias in that
+    # case, and the panel then fails with "lookup postgres ... no such host". Declaring the
+    # alias here keeps it part of the declarative config. scripts/deploy.ps1 also repairs it
+    # at runtime as a second line of defense.
+    networks:
+      default:
+        aliases:
+          - postgres
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
