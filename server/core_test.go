@@ -53,7 +53,7 @@ func TestCoreTaskLifecyclePG(t *testing.T) {
 	doRetry := func(method, path string, body any) (int, map[string]any) {
 		var code int
 		var out map[string]any
-		for i := 0; i < 5; i++ {
+		for range 5 {
 			code, out = do(method, path, body)
 			if code < 500 {
 				break
@@ -79,7 +79,7 @@ func TestCoreTaskLifecyclePG(t *testing.T) {
 
 	// the exploration owns goal node(s) — goal seeding is async, poll briefly
 	var goals []*db.Node
-	for i := 0; i < 30; i++ {
+	for range 30 {
 		goals, err = m.pg.Exploration(expID).ListByKind("goal", 10)
 		if err != nil || len(goals) > 0 {
 			break

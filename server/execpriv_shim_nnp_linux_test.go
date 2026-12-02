@@ -30,7 +30,7 @@ func TestExecDropShimInheritsNoNewPrivs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("shim helper failed: %v\n%s", err, out)
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		if v, ok := strings.CutPrefix(line, "NoNewPrivs:"); ok {
 			if got := strings.TrimSpace(v); got != "1" {
 				t.Fatalf("exec'd program NoNewPrivs = %q, want 1 (thread migrated after prctl)\n%s", got, out)

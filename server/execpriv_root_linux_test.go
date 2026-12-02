@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -741,7 +742,7 @@ func TestNormaTaskDirPlantedByExecutorAsRoot(t *testing.T) {
 // envNames returns the variable names of an `env` listing.
 func envNames(out string) map[string]string {
 	m := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if k, v, ok := strings.Cut(line, "="); ok && k != "" && !strings.ContainsAny(k, " \t") {
 			m[k] = v
 		}
@@ -776,12 +777,7 @@ func checkExecutorEnv(t *testing.T, path, out, home string, want ...string) {
 }
 
 func slicesContains(s []string, v string) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(s, v)
 }
 
 // Each executor path starts its process with the allowlisted environment: a
