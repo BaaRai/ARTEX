@@ -40,6 +40,20 @@ ensure_docker(){
   esac
 }
 
+# ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once: the panel and the
+# runner share it, and compose refuses to start without it.
+ensure_runner_token(){
+  [ -f .env ] || return 0
+  grep -q '^ARTEX_RUNNER_TOKEN=[^[:space:]]' .env && return 0
+  local t; t="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  if grep -q '^ARTEX_RUNNER_TOKEN=' .env; then
+    sed -i.bak "s|^ARTEX_RUNNER_TOKEN=.*|ARTEX_RUNNER_TOKEN=$t|" .env && rm -f .env.bak
+  else
+    printf 'ARTEX_RUNNER_TOKEN=%s\n' "$t" >> .env
+  fi
+  ok "ARTEX_RUNNER_TOKEN generated"
+}
+
 # ── 1) All-Docker ───────────────────────────────
 install_docker(){
   ensure_docker
@@ -55,7 +69,9 @@ install_docker(){
   else
     info "reusing existing .env"
   fi
-  info "building the image from this checkout and starting..."
+  ensure_runner_token
+  info "building the images from this checkout and starting..."
+  docker compose --profile build-only build artex-worker artex-egress-proxy
   docker compose up -d --build
   ok "started → http://localhost:8787"
   info "view logs: docker compose logs -f artex"
@@ -118,8 +134,11 @@ JSON
   fi
   ok "build complete → ./artex"
 
+  # The per-task sandbox needs the runner and Docker (option 1). A local build has neither, so it
+  # starts in the explicit degraded mode (banner in the log) unless ARTEX_SANDBOX is already set.
+  warn "ARTEX_SANDBOX=off: agent commands run on this machine, not in a per-task container (set ARTEX_SANDBOX/ARTEX_RUNNER_URL/ARTEX_RUNNER_TOKEN to use a runner)"
   info "starting... (Ctrl-C to exit)"
-  ./artex
+  ARTEX_SANDBOX="${ARTEX_SANDBOX:-off}" ./artex
 }
 
 echo "=============================="
