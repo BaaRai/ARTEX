@@ -44,6 +44,7 @@ type findingView struct {
 	Severity  string
 	Summary   string
 	PoC       string
+	Status    string  // triage label mirrored onto the node ("" when never triaged)
 	Q         Quality // proof-strength fields grafted from the standalone row
 }
 
@@ -53,12 +54,13 @@ func parseFinding(n *db.Node) findingView {
 		Name      string `json:"name"`
 		Severity  string `json:"severity"`
 		Summary   string `json:"summary"`
+		Status    string `json:"status"`
 		Evidence  struct {
 			PoC string `json:"poc"`
 		} `json:"evidence"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
-	return findingView{VulnClass: p.VulnClass, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC}
+	return findingView{VulnClass: p.VulnClass, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status}
 }
 
 var sevRank = map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3, "": 4}
@@ -70,9 +72,31 @@ func Markdown(in Input) string {
 	fmt.Fprintf(&b, "- **Task goal**: %s\n", nz(in.Goal, "(unspecified)"))
 	fmt.Fprintf(&b, "- **Generated at**: %s\n\n", in.GeneratedAt.Format("2006-01-02 15:04:05"))
 
+	// A finding triaged as false positive, duplicate or ignored is not a
+	// vulnerability of this task (the same rule as findings_total and goal
+	// proof), so the deliverable neither counts nor lists it.
+	fs := make([]findingView, 0, len(in.Findings))
+	excluded := 0
+	for _, n := range in.Findings {
+		v := parseFinding(n)
+		v.Q = qualityFromRows(n.ID, in.Quality)
+		status := v.Status
+		if row, ok := in.Quality[n.ID]; ok && strings.TrimSpace(status) == "" {
+			status = row.Status
+		}
+		if db.FindingStatusInvalidatesGoal(status) {
+			excluded++
+			continue
+		}
+		fs = append(fs, v)
+	}
+
 	// summary
 	fmt.Fprintf(&b, "## Summary\n\n")
-	fmt.Fprintf(&b, "- Confirmed findings: **%d**\n", len(in.Findings))
+	fmt.Fprintf(&b, "- Confirmed findings: **%d**\n", len(fs))
+	if excluded > 0 {
+		fmt.Fprintf(&b, "- Left out after triage (false positive, duplicate or ignored): %d\n", excluded)
+	}
 	fmt.Fprintf(&b, "- Assets: ")
 	var types []string
 	for t := range in.AssetCounts {
@@ -89,15 +113,9 @@ func Markdown(in Input) string {
 
 	// findings
 	fmt.Fprintf(&b, "## Findings\n\n")
-	if len(in.Findings) == 0 {
+	if len(fs) == 0 {
 		b.WriteString("_No vulnerabilities confirmed this time._\n\n")
 	} else {
-		fs := make([]findingView, 0, len(in.Findings))
-		for _, n := range in.Findings {
-			v := parseFinding(n)
-			v.Q = qualityFromRows(n.ID, in.Quality)
-			fs = append(fs, v)
-		}
 		sort.SliceStable(fs, func(i, j int) bool { return sevRank[fs[i].Severity] < sevRank[fs[j].Severity] })
 		for i, f := range fs {
 			fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), nz(f.Name, nz(f.VulnClass, "Uncategorized")))
