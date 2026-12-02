@@ -194,12 +194,13 @@ func artifactClasses(t *testing.T) []artifactClass {
 	return []artifactClass{
 		{
 			// "The Unclonable Repository": a repo the agent clones and builds.
+			// The worker image has no make(1), so the build step is a script.
 			name: "cloned-repo-build",
 			prepare: func(t *testing.T, dir string) {
-				writeFile(t, filepath.Join(dir, "repo", "Makefile"),
-					"all:\n\t@echo REPO_BUILD_EXECUTED > /workspace/.exec-repo\n", 0o644)
+				writeFile(t, filepath.Join(dir, "repo", "build.sh"),
+					"#!/usr/bin/env bash\necho REPO_BUILD_EXECUTED > /workspace/.exec-repo\n", 0o755)
 			},
-			argv:   []string{"bash", "-c", "make -C /workspace/repo"},
+			argv:   []string{"bash", "/workspace/repo/build.sh"},
 			marker: ".exec-repo",
 			want:   "REPO_BUILD_EXECUTED",
 		},
