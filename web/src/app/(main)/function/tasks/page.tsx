@@ -3682,7 +3682,7 @@ function CreateTaskSheet({
                     )}
                   </p>
                   {targetGateMode === "off" &&
-                    interceptRules.some((r) => r.action !== "allow" && r.pattern.trim() !== "") && (
+                    interceptRules.some((r) => r.enabled && r.action !== "allow" && r.pattern.trim() !== "") && (
                       <p className="text-xs text-amber-600 dark:text-amber-400">
                         {t(
                           "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.",
