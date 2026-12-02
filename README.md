@@ -282,8 +282,11 @@ worker remains confined to the intent it claimed.
   construction (`["git","push"]` covers `git push --force`, but `git -C /repo push` matches
   nothing). Each approval records who decided: `human`, `rule`, `model` or `system`.
 - **Scope and target gate**: scope rows define the coverage denominator; assets outside the
-  declared scope are not explored. The target gate (off by default, API-only) can refuse
-  destinations that were not approved.
+  declared scope are not explored. The target gate (on by default for a task with a linked company
+  or asset rules, off otherwise; set at creation or from the task overview) can refuse declared
+  targets that were not approved. It governs the targets a tool call declares, not a sandboxed
+  worker's sockets, which the sandbox egress list decides. Each flip is recorded in the task's
+  activity history with the operator, the client address, and the previous and new setting.
 - **Budgets**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a whole task (planner and
   workers); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Near the
   limit the task enters a forced wrap-up; a worker is not started when the remaining budget cannot
