@@ -1514,6 +1514,13 @@ export const api = {
       items: arr(r.items),
       total: r.total ?? r.items?.length ?? 0,
     })),
+  interceptTaskPendingSummary: (taskId: string, signal?: AbortSignal) =>
+    MOCK
+      ? Promise.resolve<import("@/lib/types").InterceptPendingSummary>({ total: 0, agents: [] })
+      : http<import("@/lib/types").InterceptPendingSummary>(
+          `/intercept/task/${encodeURIComponent(taskId)}/pending-summary`,
+          { signal },
+        ),
   interceptTask: (taskId: string) =>
     get<{ items: InterceptApprovalRow[] }>(`/intercept/task/${taskId}`).then((r) => arr(r.items)),
   interceptTaskPage: (taskId: string, page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
