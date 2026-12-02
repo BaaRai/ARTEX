@@ -370,6 +370,50 @@ func TestComposeSandboxConfigBoundary(t *testing.T) {
 	}
 }
 
+func TestComposeDesktopSharesTaskWorkspace(t *testing.T) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker CLI not available")
+	}
+	type mount struct{ Type, Source, Target string }
+	for _, base := range []string{"docker-compose.yml", "docker-compose.ghcr.yml"} {
+		t.Run(base, func(t *testing.T) {
+			cmd := exec.Command("docker", "compose", "-f", "../"+base, "-f", "../docker-compose.desktop.yml", "config", "--format", "json")
+			cmd.Env = append(os.Environ(), "POSTGRES_PASSWORD=test", "ARTEX_RUNNER_TOKEN=testtoken")
+			out, err := cmd.Output()
+			if err != nil {
+				if exit, ok := err.(*exec.ExitError); ok {
+					t.Fatalf("docker compose config failed: %v\n%s", exit, exit.Stderr)
+				}
+				t.Fatal(err)
+			}
+			var cfg struct {
+				Services map[string]struct{ Volumes []mount }
+			}
+			if err := json.Unmarshal(out, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			mountAt := func(service, target string) mount {
+				for _, m := range cfg.Services[service].Volumes {
+					if m.Target == target {
+						return m
+					}
+				}
+				return mount{}
+			}
+			panel := mountAt("artex", DefaultWorkspaceRoot)
+			runner := mountAt("artex-runner", DefaultWorkspaceRoot)
+			if panel.Type != "bind" || panel.Source == "" || panel != runner {
+				t.Errorf("panel workspace %+v and runner workspace %+v must share a bind mount", panel, runner)
+			}
+			for _, target := range []string{"/app/data", "/app/keys", "/app/skills"} {
+				if m := mountAt("artex", target); m.Type != "volume" {
+					t.Errorf("panel mount %s = %+v, want a named volume", target, m)
+				}
+			}
+		})
+	}
+}
+
 // TestDockerBackendRejectsUnsafeExistingNetwork verifies ensureNetwork fails
 // closed if a pre-existing artex-task-<id> network is not internal=true or
 // lacks runner-owned labels.

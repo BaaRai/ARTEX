@@ -28,7 +28,7 @@
 # Named volumes persist across rebuilds. /app/skills is seeded from the image's
 # baked skills the first time the volume is created; later image skill updates do
 # not overwrite it. Inspect or refresh the volumes from the host with, e.g.:
-#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data-backup
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills
 services:
   artex:
@@ -39,6 +39,9 @@ services:
       - data:/app/data
       - keys:/app/keys
       - skills:/app/skills
+      # Match the runner's task workspace mount so panel-created workdirs are
+      # visible in each worker's /workspace. Other panel data stays in the volume.
+      - ./data/tasks:/app/data/tasks
 
 volumes:
   data:

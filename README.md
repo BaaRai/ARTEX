@@ -470,7 +470,14 @@ cannot write to them; on Docker Desktop it cannot: Windows/WSL forces the bind m
 
 Layer `docker-compose.desktop.yml` over the base file to swap those three host bind mounts for
 Docker-managed named volumes, which live inside the VM's own filesystem where the server's
-permission hardening takes effect, so isolation stays **enabled** (no `-dev-insecure-no-isolation`):
+permission hardening takes effect, so isolation stays **enabled** (no `-dev-insecure-no-isolation`).
+
+The panel and runner share the host's `./data/tasks` directory at `/app/data/tasks`. Other panel
+data, keys and skills stay in Docker-managed volumes. If you used an older Desktop overlay, stop
+the stack before recreating the panel and back up the old container's `/app/data/tasks` to a
+separate directory with `docker compose cp` using the same `-f` pair. Restore any task files you
+need to `./data/tasks` after checking for conflicts with files already there. The new mount hides
+the old task directory in the data volume.
 
 If you are migrating an **existing bind-mount deployment** whose Postgres database already holds
 encrypted secrets, seed the named `keys` and `data` volumes **before the first `up`** (or set
@@ -494,10 +501,9 @@ docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml up -d
 Keep the same `-f` pair for every later `docker compose` command (`logs`, `up -d artex`, `down`,
 `cp`): `-f docker-compose.yml -f docker-compose.desktop.yml` for local builds, or
 `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` when running the prebuilt GHCR image. The
-named volumes persist across rebuilds, but `data` and `keys` are no longer directly browsable at the
-project path — inspect or back them up with
-`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data` (and
-the same for `/app/keys`, substituting `-f docker-compose.ghcr.yml` for GHCR). `/app/skills` is seeded
+named volumes persist across rebuilds. To inspect or back up panel data, copy it to a separate path
+with `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data-backup`
+(and the same for `/app/keys`, substituting `-f docker-compose.ghcr.yml` for GHCR). `/app/skills` is seeded
 from the image's baked skills the first time the volume is created; with a local checkout you can
 refresh it with
 `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills`,
