@@ -69,7 +69,8 @@ func targetTestDB(t *testing.T) *db.DB {
 // on and the given wait bound.
 func taskScope(t *testing.T, d *db.DB, ic *Interceptor, wait time.Duration) TargetScope {
 	t.Helper()
-	task, err := d.CreateTaskWithOptions("target requests", "request, wait, decide", db.TaskCreateOptions{})
+	gateOn := true
+	task, err := d.CreateTaskWithOptions("target requests", "request, wait, decide", db.TaskCreateOptions{TargetGate: &gateOn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +114,32 @@ func result(t *testing.T, ch <-chan TargetResult) TargetResult {
 	case <-time.After(20 * time.Second):
 		t.Fatal("the call is still waiting")
 		return TargetResult{}
+	}
+}
+
+func TestWaiterStopsWhenTargetGateIsSwitchedOff(t *testing.T) {
+	d := targetTestDB(t)
+	ic := New(d)
+	scope := taskScope(t, d, ic, time.Minute)
+	var enabled atomic.Bool
+	enabled.Store(true)
+	scope.Enabled = enabled.Load
+
+	call := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "203.0.113.7"))
+	id := oneOpenRow(t, d, scope)
+	eventually(t, "the call to wait on its target request", func() bool { return waiters(ic, id) == 1 })
+
+	enabled.Store(false)
+	res := result(t, call)
+	if res.Code != TargetDenied || res.PendingID != id || !strings.Contains(res.Reason, "target gate was switched off") {
+		t.Fatalf("call after disabling the gate: %+v, want a target-gate denial", res)
+	}
+	row, err := d.GetInterceptPending(id)
+	if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" {
+		t.Fatalf("request after disabling the gate = %+v, %v; want a system denial", row, err)
+	}
+	if got := pins(t, d, scope); len(got) != 0 {
+		t.Fatalf("disabling the gate created a pin: %+v", got)
 	}
 }
 
