@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -210,7 +211,8 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 // sandboxScopeDialContext wraps baseDial so every TCP connection made by panel
 // WebFetch in ARTEX_SANDBOX=required mode validates and pins the target IP via
 // the task's sandbox.EgressPolicy (blocking non-scope IPs, IMDS, loopback,
-// RFC1918, and IPv6 across all hops and redirects).
+// RFC1918, and IPv6). It sees each hop on a direct connection; through a proxy
+// it only sees the proxy, and sandboxRedirectCheck checks the hop.
 func sandboxScopeDialContext(policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return SandboxScopeDialContext("WebFetch", policy, baseDial)
 }
@@ -237,6 +239,22 @@ func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDia
 		}
 		var d net.Dialer
 		return d.DialContext(ctx, network, pinnedAddr)
+	}
+}
+
+// sandboxRedirectCheck refuses a WebFetch redirect hop to a URL the task's
+// egress policy does not allow, before check runs. Through a proxy the sandbox
+// dialer only sees the proxy, so this is where each hop is checked. A nil
+// policy refuses every hop.
+func sandboxRedirectCheck(policy *sandbox.EgressPolicy, check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if policy == nil {
+			return errors.New("sandbox WebFetch blocked redirect: missing task egress policy")
+		}
+		if err := policy.CheckURL(req.Context(), req.URL.String()); err != nil {
+			return fmt.Errorf("sandbox WebFetch blocked redirect: %w", err)
+		}
+		return check(req, via)
 	}
 }
 
