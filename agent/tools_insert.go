@@ -749,6 +749,14 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// knowledge_lookup: cite a stable ATT&CK/WSTG/CWE id when reporting a
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),
+		// docs_query / docs_read: Compendium, the agent-browsed documentation knowledge
+		// base. Search imported reference corpora (headers only), then read one page
+		// (body + links). Unlike knowledge_lookup's fixed taxonomy, Compendium holds larger
+		// operator-imported docs and only a read page enters the window.
+		t.docsQuery(), t.docsRead(),
+		// compendium_build: turn gathered material into a searchable corpus, always
+		// scoped (owned + locked) to the current task's customer.
+		t.compendiumBuild(),
 		// lease_status: check live per-host mutation leases before hitting lease conflicts.
 		t.leaseStatus(),
 		t.waitForLease(),
@@ -782,6 +790,10 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		// list_untested_assets: query untested assets in this task's scope on demand
 		// (by type + paginated), and decide on supplementary testing yourself.
 		t.listUntestedAssets(),
+		// knowledge_lookup + Compendium: so the main/dispatch agent can answer the
+		// operator's reference questions ("what does a reference corpus say about X")
+		// and cite stable ids, without spawning a worker.
+		t.knowledgeLookup(), t.docsQuery(), t.docsRead(),
 	}
 }
 

@@ -608,6 +608,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
 	s.seedAutoReportFindingBinding()
+	s.seedCompendiumReadBindings() // docs_query/docs_read/knowledge_lookup onto mainagent/planner/auto/pentest (one-time)
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
 	s.reseedMainAgentPrompt()         // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
@@ -1011,6 +1012,27 @@ func (s *Server) seedAutoReportFindingBinding() {
 	if err := s.m.pg.AddAgentToToolBinding("auto", []string{"report_finding"}); err != nil {
 		log.Printf("[auto] report_finding default binding failed: %v", err)
 		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// seedCompendiumReadBindings binds the read-only knowledge tools (docs_query,
+// docs_read, knowledge_lookup) onto the agents that answer reference questions and
+// plan from documentation — mainagent, planner, auto, pentest — ONCE on existing
+// DBs (guarded by a flag). Fresh DBs get them from the role lists; worker already
+// has them via WorkerTools(). Without this, an existing instance's orchestrator
+// cannot reach the Compendium at all (the docs_query row was seeded worker-only).
+// A user who later unbinds them is not overridden.
+func (s *Server) seedCompendiumReadBindings() {
+	const flag = "compendium_read_bindings_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for _, role := range []string{"mainagent", "planner", "auto", "pentest"} {
+		if err := s.m.pg.AddAgentToToolBinding(role, []string{"docs_query", "docs_read", "knowledge_lookup"}); err != nil {
+			log.Printf("[compendium] read-tool binding for %s failed: %v", role, err)
+			return // flag not set; retried next startup
+		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
 }

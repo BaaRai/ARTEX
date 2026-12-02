@@ -26,8 +26,12 @@ import type {
   ChatBridgeIdentity,
   CommandRecord,
   Company,
+  CompanyCompendium,
   CompanyScopeMutation,
   CompanyScopeRule,
+  CompendiumPageHeader,
+  CompendiumPageView,
+  CompendiumSource,
   Conversation,
   ConvTokenSummary,
   CoverageAssetRefs,
@@ -606,6 +610,37 @@ export const api = {
   detachTaskAsset: (taskId: string, assetId: number) => del<{ detached: number }>(`/tasks/${taskId}/assets/${assetId}`),
   taskIntentAssets: (taskId: string) =>
     get<{ assets: IntentAsset[] }>(`/tasks/${taskId}/intent-assets`).then((r) => arr(r.assets)),
+
+  // ---- compendium (agent-browsed documentation knowledge base) ----
+  compendiumSources: () => get<{ sources: CompendiumSource[] }>("/compendium/sources").then((r) => arr(r.sources)),
+  compendiumPages: (sourceId: string) =>
+    get<{ source: string; pages: CompendiumPageHeader[] }>(
+      `/compendium/sources/${encodeURIComponent(sourceId)}/pages`,
+    ).then((r) => arr(r.pages)),
+  compendiumPage: (id: string) => get<CompendiumPageView>(`/compendium/page?id=${encodeURIComponent(id)}`),
+  companyCompendium: (companyId: number) => get<CompanyCompendium>(`/companies/${companyId}/compendium`),
+  setCompanyCompendium: (companyId: number, enabled: string[]) =>
+    put<{ ok: boolean; company_id: number; enabled: string[] }>(`/companies/${companyId}/compendium`, { enabled }),
+  importCompendium: async (file: File, overwrite = false): Promise<{ id: string; files: number }> => {
+    const fd = new FormData();
+    fd.append("file", file);
+    const token = getToken();
+    const r = await fetch(`/api/compendium/import${overwrite ? "?overwrite=true" : ""}`, {
+      method: "POST",
+      body: fd,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body?.error || t("Import failed ({status})", { status: r.status }));
+    return body;
+  },
+  deleteCompendiumSource: (id: string) =>
+    del<{ deleted: string; assignments_cleared: boolean }>(`/compendium/sources/${encodeURIComponent(id)}`),
+  setCompendiumGlobal: (id: string, enabled: boolean) =>
+    put<{ ok: boolean; id: string; available_to_all: boolean }>(
+      `/compendium/sources/${encodeURIComponent(id)}/global`,
+      { enabled },
+    ),
 
   // ---- companies (company + asset scope; the single source of ownership) ----
   companies: () => get<Company[]>("/companies").then(arr),

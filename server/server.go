@@ -912,6 +912,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/companies/{id}", s.deleteCompany)
 	mux.HandleFunc("POST /api/companies/{id}/scope", s.addCompanyScope)
 	mux.HandleFunc("POST /api/companies/reattribute", s.reattribute)
+	// Compendium (agent-browsed documentation knowledge base) + per-company scope.
+	mux.HandleFunc("GET /api/compendium/sources", s.fsCompendiumSources)
+	mux.HandleFunc("POST /api/compendium/import", s.fsCompendiumImport)
+	mux.HandleFunc("PUT /api/compendium/sources/{id}/global", s.setCompendiumGlobal)
+	mux.HandleFunc("DELETE /api/compendium/sources/{id}", s.fsCompendiumDelete)
+	mux.HandleFunc("GET /api/compendium/sources/{id}/pages", s.fsCompendiumPages)
+	mux.HandleFunc("GET /api/compendium/page", s.fsCompendiumPage)
+	mux.HandleFunc("GET /api/companies/{id}/compendium", s.getCompanyCompendium)
+	mux.HandleFunc("PUT /api/companies/{id}/compendium", s.setCompanyCompendium)
 
 	mux.HandleFunc("GET /api/exploration/frontier", s.frontier)
 	mux.HandleFunc("GET /api/exploration/findings", s.findings)
