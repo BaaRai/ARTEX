@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -178,10 +179,8 @@ func resolveAskOperatorImage(runDir, src string) (string, error) {
 	if !askOperatorImageExt[ext] {
 		return "", fmt.Errorf("image_path must be a png/jpg/jpeg/webp/gif file, got %q", filepath.Base(src))
 	}
-	for _, el := range strings.Split(filepath.ToSlash(src), "/") {
-		if el == ".." {
-			return "", fmt.Errorf("image_path must stay inside the run directory")
-		}
+	if slices.Contains(strings.Split(filepath.ToSlash(src), "/"), "..") {
+		return "", fmt.Errorf("image_path must stay inside the run directory")
 	}
 	if !filepath.IsAbs(src) {
 		src = filepath.Join(runDir, src)

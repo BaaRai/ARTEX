@@ -116,7 +116,7 @@ func TestRenderCoverageLedgerInjection(t *testing.T) {
 // The wrap-up lists at most 25 gaps, then counts the rest.
 func TestRenderCoverageLedgerWrapupCap(t *testing.T) {
 	var entries []db.CoverageEntry
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		entries = append(entries, db.CoverageEntry{Surface: "/p" + strings.Repeat("a", i%5) + string(rune('0'+i%10)), RiskArea: "xss", Outcome: db.OutcomeNeedsFollowUp})
 	}
 	got := renderCoverageLedger(db.BuildCoverageLedger(entries, nil, db.CoverageCompleteness{}), true, newDataEnvelope())

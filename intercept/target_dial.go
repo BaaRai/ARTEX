@@ -98,6 +98,10 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 		// Wait bound 0: the request is found or created, and the dial does not wait.
 		scope.WaitBound = 0
 		res = i.RequestTargets(ctx, scope, toolName, input, unpinned, nil)
+		if res.Code == "" {
+			// The gate was switched off meanwhile (#804): dial as with the gate off.
+			return i.baseDialer()(ctx, network, addr)
+		}
 		if res.Code == TargetApprovalPending {
 			res.Reason = notCovered(unpinned[0], scope)
 		}
@@ -107,6 +111,10 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 	case coverDerived, coverNameOnly:
 		return i.baseDialer()(ctx, network, addr)
 	default:
+		// coverScope lands here off-proxy: the grant covers the name, but the
+		// connection is still bound to the addresses the decision compared,
+		// as for an address-pinned cover. Behind a proxy the check records
+		// the cover as name-only and the proxy chooses the address.
 		return i.dialAddrs(ctx, network, ct.ips, t.Port)
 	}
 }
@@ -337,6 +345,10 @@ func (i *Interceptor) resolveTargetUDP4(ctx context.Context, scope TargetScope, 
 	if len(unpinned) > 0 {
 		scope.WaitBound = 0
 		res = i.RequestTargets(ctx, scope, toolName, input, unpinned, nil)
+		if res.Code == "" {
+			// The gate was switched off meanwhile (#804): resolve as with the gate off.
+			return i.ResolveUDP4(ctx, addr)
+		}
 		if res.Code == TargetApprovalPending {
 			res.Reason = notCovered(unpinned[0], scope)
 		}
@@ -346,6 +358,8 @@ func (i *Interceptor) resolveTargetUDP4(ctx context.Context, scope TargetScope, 
 	case coverDerived, coverNameOnly:
 		return resolvePlainUDP4(ctx, addr)
 	default:
+		// A grant cover resolves like a pin: the datagram destination comes
+		// from the addresses the decision compared.
 		return firstIPv4UDPAddr(ct.ips, t.Port)
 	}
 }

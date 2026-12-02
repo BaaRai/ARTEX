@@ -276,7 +276,7 @@ func (d *DB) DeleteProfileContext(ctx context.Context, id int64) error {
 	)
 	ctx, cancel := context.WithTimeout(ctx, maxDuration)
 	defer cancel()
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for range maxAttempts {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

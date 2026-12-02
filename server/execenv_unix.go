@@ -79,7 +79,7 @@ func executorEnv(env []string, keep map[string]bool) []string {
 // become an agent process, with executorEnv of it and the names in envExecKeep.
 func sealExecutorEnv() error {
 	keep := map[string]bool{}
-	for _, n := range strings.Split(os.Getenv(envExecKeep), ",") {
+	for n := range strings.SplitSeq(os.Getenv(envExecKeep), ",") {
 		if n = strings.TrimSpace(n); n != "" {
 			keep[n] = true
 		}

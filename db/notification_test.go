@@ -342,7 +342,7 @@ func TestDigestBatchDueAndStableBatchID(t *testing.T) {
 	d := notifyTestDB(t)
 	ctx := context.Background()
 	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeDigest, `{}`)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		addTestEvent(t, d, notify.EventFindingCreated, int64(6000+i), notify.Snapshot{Severity: "high"})
 	}
 	if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
@@ -483,7 +483,7 @@ func TestListNotificationDeliveriesPagingAndFilter(t *testing.T) {
 	d := notifyTestDB(t)
 	ctx := context.Background()
 	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeRealtime, `{}`)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		addTestEvent(t, d, notify.EventFindingCreated, int64(8000+i), notify.Snapshot{Severity: "high", Name: "paging test"})
 	}
 	if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
@@ -862,7 +862,7 @@ func TestClaimDigestBatchHonorsCallerLimit(t *testing.T) {
 	d := notifyTestDB(t)
 	ctx := context.Background()
 	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeDigest, `{}`)
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		addTestEvent(t, d, notify.EventFindingCreated, int64(7000+i), notify.Snapshot{Severity: "high"})
 	}
 	if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
