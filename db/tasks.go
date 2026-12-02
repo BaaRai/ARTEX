@@ -454,12 +454,60 @@ type TaskPatch struct {
 	PlanQuietMode *bool
 	// TargetGate flips the per-task target-gate opt-in; nil = leave unchanged.
 	TargetGate *bool
+	ChangedBy  string
+	ClientIP   string
 }
 
-// UpdateTask applies a partial task name/pin mutation and returns the updated row.
+// UpdateTask applies a metadata patch and records target gate changes in task activity.
 // Re-pinning an already pinned task preserves its original position.
 func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
-	task, err := scanTask(d.QueryRow(`UPDATE tasks SET
+	if patch.TargetGate == nil {
+		return updateTask(d, id, patch)
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	// Lock the row so concurrent patches record the value they actually replace.
+	var before bool
+	err = tx.QueryRow(`SELECT target_gate FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&before)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	task, err := updateTask(tx, id, patch)
+	if err != nil || task == nil {
+		return nil, err
+	}
+	if before != task.TargetGate {
+		metadata, err := json.Marshal(map[string]any{
+			"task_id": id, "changed_by": patch.ChangedBy, "client_ip": patch.ClientIP,
+			"before": before, "after": task.TargetGate,
+		})
+		if err != nil {
+			return nil, err
+		}
+		_, err = d.Exploration(task.ExplorationID).appendActivity(tx, Activity{
+			Worker: "system", Kind: "target_gate_changed",
+			Summary:  fmt.Sprintf("Target gate changed from %t to %t", before, task.TargetGate),
+			Metadata: metadata,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return task, nil
+}
+
+func updateTask(q queryRower, id int64, patch TaskPatch) (*Task, error) {
+	task, err := scanTask(q.QueryRow(`UPDATE tasks SET
 	name = CASE WHEN $2::boolean THEN $3 ELSE name END,
 	pinned_at = CASE
 		WHEN $4::boolean IS NULL THEN pinned_at
