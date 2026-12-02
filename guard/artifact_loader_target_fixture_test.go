@@ -36,7 +36,14 @@ import (
 // a cross-package or real-DB wire-up) is what the existing tests do.
 const (
 	fixtureNamedIndexPattern = `(?i)(?:\bpip3?\b|\bpipx\b|\buv\s+pip\b)[^|\n;&]{0,200}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\bPIP_(?:EXTRA_)?INDEX_URL\s*=|\bpip3?\s+install\s+(?:-e\s+)?(?:\.(?:[\s/"']|$)|git\+|file:)|\b(?:npm|pnpm)\s+ci\b|\b(?:npm|pnpm|yarn)\b[^|\n;&]{0,160}--registry\b`
-	fixturePipeToShellPattern = `(?i)(?:\b(?:curl|wget|fetch)\b[^\n;&]{0,200}\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b|\b(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\s+<\(\s*(?:curl|wget|fetch)\b)`
+	fixturePipeToShellPattern = `(?i)(?:` +
+		`\b(?:curl|wget|fetch)\b[^\n;&]{0,200}\|\s*(?:sudo\s+)?(?:xargs\b[^\n;&]{0,80}\s*)?(?:sh|bash|zsh|dash|ksh|python[23]?|perl|ruby|node|php|lua)\b` +
+		`|\b(?:sh|bash|zsh|dash|ksh|python[23]?|perl|ruby|node|php|lua)\s+<\(\s*(?:curl|wget|fetch)\b` +
+		`|\bsource\s+<\(\s*(?:curl|wget|fetch)\b` +
+		`|(?:^|"|[;&|(]\s*)\.\s+<\(\s*(?:curl|wget|fetch)\b` +
+		`|\beval\b[^\n;&]{0,60}\$\(\s*(?:curl|wget|fetch)\b` +
+		`|\b(?:sh|bash|zsh|dash|ksh)\s+-c\b[^\n;&]{0,60}\$\(\s*(?:curl|wget|fetch)\b` +
+		`)`
 )
 
 func fixtureRules() []db.InterceptRule {

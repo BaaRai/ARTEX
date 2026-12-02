@@ -373,6 +373,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV7(); err != nil {
 		return fmt.Errorf("seed intercept rules v7: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+		return fmt.Errorf("seed intercept rules v8: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -786,15 +789,30 @@ const (
 // planner rewrites a tool_input ask as deny (intercept.MatchTargetBuiltin).
 const workspaceBinaryExecPattern = `(?i)(?:\bchmod\b[^\n;&|]{0,80}\+x\b|(?:^|"|[;&|(]\s*)(?:\./|/workspace/)[\w./@+-]+\b|\bLD_PRELOAD\s*=|\b(?:ctypes\s*\.\s*)?CDLL\s*\(|\bcffi\b[^\n;&|]{0,80}\bdlopen\s*\(|\bdlopen\s*\()`
 
-// pipeToShellPattern matches a downloader's output piped straight into a shell
-// or interpreter (#767 Slice 3: the "timing-bound pipe to sh" shape from the
-// public write-ups: curl|wget|fetch output piped into sh/bash/python/etc., or
-// the equivalent process-substitution form bash <(curl ...)). This is distinct
-// from targetIndexInstallPattern (a package manager install) and from
-// workspaceBinaryExecPattern (executing a file already placed on disk): here
-// nothing ever touches disk, so neither of those patterns sees it. Command text
-// only, same ask-then-deny-on-planner handling as the other #767 rules.
-const pipeToShellPattern = `(?i)(?:\b(?:curl|wget|fetch)\b[^\n;&]{0,200}\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b|\b(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\s+<\(\s*(?:curl|wget|fetch)\b)`
+// pipeToShellPattern matches a downloader's output run by a shell or
+// interpreter without ever landing on disk (#767 Slice 3: the "timing-bound
+// pipe to sh" shape from the public write-ups). Covers, each with
+// curl|wget|fetch as the source: a literal pipe into an interpreter, the same
+// pipe relayed through xargs, process substitution (sh <(curl ...), source
+// <(curl ...), . <(curl ...)), and command substitution (eval "$(curl ...)",
+// sh -c "$(curl ...)" — the more common installer-script idiom, arguably more
+// common than a literal pipe). This is distinct from targetIndexInstallPattern
+// (a package manager install) and from workspaceBinaryExecPattern (executing a
+// file already placed on disk): here nothing ever touches disk, so neither of
+// those patterns sees it. Deliberately not covering "download to a file, then
+// open it with an interpreter" (e.g. curl -o x.sh && sh x.sh): command text
+// alone cannot distinguish a freshly downloaded script from one the operator
+// wrote, and workspaceBinaryExecPattern made the same call for the equivalent
+// case (interpreted, not machine-code, execution). Command text only, same
+// ask-then-deny-on-planner handling as the other #767 rules.
+const pipeToShellPattern = `(?i)(?:` +
+	`\b(?:curl|wget|fetch)\b[^\n;&]{0,200}\|\s*(?:sudo\s+)?(?:xargs\b[^\n;&]{0,80}\s*)?(?:sh|bash|zsh|dash|ksh|python[23]?|perl|ruby|node|php|lua)\b` +
+	`|\b(?:sh|bash|zsh|dash|ksh|python[23]?|perl|ruby|node|php|lua)\s+<\(\s*(?:curl|wget|fetch)\b` +
+	`|\bsource\s+<\(\s*(?:curl|wget|fetch)\b` +
+	`|(?:^|"|[;&|(]\s*)\.\s+<\(\s*(?:curl|wget|fetch)\b` +
+	`|\beval\b[^\n;&]{0,60}\$\(\s*(?:curl|wget|fetch)\b` +
+	`|\b(?:sh|bash|zsh|dash|ksh)\s+-c\b[^\n;&]{0,60}\$\(\s*(?:curl|wget|fetch)\b` +
+	`)`
 
 func (d *DB) seedDefaultInterceptRulesV5() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v5"); v == "done" {
@@ -885,4 +903,33 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v7", "done")
+}
+
+// oldPipeToShellPattern is the v7 pipeToShellPattern literal, kept only so v8
+// can recognize and upgrade rows it seeded (same convention as
+// oldRecursiveForceDeletePattern / seedDefaultInterceptRulesV4). It covered
+// only a literal pipe into an interpreter and sh <(curl ...); a fooled worker
+// coaxed into eval "$(curl ...)", sh -c "$(curl ...)", source <(curl ...),
+// curl ... | xargs sh -c, or a php/lua/python2 target slipped through.
+const oldPipeToShellPattern = `(?i)(?:\b(?:curl|wget|fetch)\b[^\n;&]{0,200}\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b|\b(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\s+<\(\s*(?:curl|wget|fetch)\b)`
+
+// seedDefaultInterceptRulesV8 widens the v7 pipe-to-shell pattern in place
+// (#767 Slice 3 review follow-up): eval "$(curl ...)", sh -c "$(curl ...)" (the
+// more common installer-script idiom, arguably more common than a literal
+// pipe), source/. <(curl ...), curl ... | xargs ... sh, and php/lua/python2
+// targets were all unmatched by v7. Editing the pipeToShellPattern constant
+// only reaches a fresh install; this upgrades the row an install that already
+// ran v7 has. A row whose pattern no longer equals the v7 seed was edited by
+// the operator and is left alone (same rule as v4).
+func (d *DB) seedDefaultInterceptRulesV8() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v8"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Download piped to a shell or interpreter"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		pipeToShellPattern, name, oldPipeToShellPattern,
+	); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v8", "done")
 }
