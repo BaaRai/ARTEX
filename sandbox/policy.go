@@ -222,9 +222,22 @@ func isDefaultDeniedAddr(addr netip.Addr) bool {
 	return false
 }
 
+type resolverCtxKey struct{}
+
+// WithResolver returns ctx carrying fn: a policy without its own Resolver
+// resolves names through fn for calls made with ctx (or a context derived from
+// it). It is the seam tests use to answer lookups without the network, for the
+// policies the panel tools build themselves; production code does not set it.
+func WithResolver(ctx context.Context, fn func(ctx context.Context, host string) ([]netip.Addr, error)) context.Context {
+	return context.WithValue(ctx, resolverCtxKey{}, fn)
+}
+
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if p.Resolver != nil {
 		return p.Resolver(ctx, host)
+	}
+	if fn, ok := ctx.Value(resolverCtxKey{}).(func(ctx context.Context, host string) ([]netip.Addr, error)); ok && fn != nil {
+		return fn(ctx, host)
 	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
@@ -324,9 +337,11 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 // CheckURL validates a navigation/fetch URL against the task scope allowlist.
 // Only http/https/ws/wss schemes are permitted. Literal IPs must match
 // ScopeCIDRs (blocking IMDS, loopback, RFC1918, and arbitrary non-scope IPs).
-// Domains must match ScopeDomains; if DNS resolution returns addresses, at
-// least one address must be allowed (rejecting domains resolving solely to
-// private/IMDS/IPv6 addresses).
+// Domains must match ScopeDomains and must resolve, and every resolved address
+// must be allowed: a lookup error or an empty answer is a denial, and so is a
+// name answering a public address next to a private/IMDS/IPv6 one. CheckURL
+// pins nothing, and the connection may be made by someone else (a proxy, the
+// browser) that picks any of the answers.
 func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -357,15 +372,18 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	if !p.domainAllowed(host) {
 		return fmt.Errorf("egress denied: domain %q is not in task scope%s", host, egressScopeHint)
 	}
-	// If DNS resolves, reject if every resolved IP is disallowed/private/IMDS/IPv6.
-	if addrs, err := p.resolve(ctx, host); err == nil && len(addrs) > 0 {
-		for _, addr := range addrs {
-			addr = addr.Unmap()
-			if p.ipInScopeCIDR(addr) || !isDefaultDeniedAddr(addr) {
-				return nil
-			}
+	addrs, err := p.resolve(ctx, host)
+	if err != nil {
+		return fmt.Errorf("egress denied: dns lookup failed for %q: %v", host, err)
+	}
+	if len(addrs) == 0 {
+		return fmt.Errorf("egress denied: dns lookup for %q returned no addresses", host)
+	}
+	for _, addr := range addrs {
+		addr = addr.Unmap()
+		if !p.ipInScopeCIDR(addr) && isDefaultDeniedAddr(addr) {
+			return fmt.Errorf("egress denied: %q resolved to disallowed/private/IPv6 address %s", host, addr)
 		}
-		return fmt.Errorf("egress denied: %q resolved only to disallowed/private/IPv6 address %s", host, addrs[0].Unmap())
 	}
 	return nil
 }

@@ -401,3 +401,24 @@ func TestFindingFilenameUnicodeAndIDSuffix(t *testing.T) {
 		t.Fatalf("expected preserved distinct ID suffixes: f1=%q f2=%q", f1, f2)
 	}
 }
+
+// Evidence that contains its own ``` line must stay inside its code block in
+// every export that prints it.
+func TestEvidenceWithBacktickFenceStaysInBlock(t *testing.T) {
+	ev := "HTTP/1.1 200 OK\n\n```\n# injected heading\n[click](http://evil.example)"
+	f := &db.DBFinding{ID: 7, Name: "x", Severity: "high", Evidence: ev, CreatedAt: time.Unix(1, 0)}
+	for name, md := range map[string]string{
+		"summary": FindingsMarkdown([]*db.DBFinding{f}, time.Unix(2, 0)),
+		"single":  SingleFindingMarkdown(f, time.Unix(2, 0)),
+	} {
+		i := strings.Index(md, ev)
+		if i < 0 {
+			t.Fatalf("%s: evidence missing", name)
+		}
+		before := md[:i]
+		after := md[i+len(ev):]
+		if !strings.Contains(before, "````\n") || !strings.HasPrefix(after, "\n````\n") {
+			t.Errorf("%s: evidence is not wrapped in a fence longer than its own backticks:\n%s", name, md)
+		}
+	}
+}

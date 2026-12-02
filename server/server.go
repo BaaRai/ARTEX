@@ -225,12 +225,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
-			Mode:   s.sandboxMode,
-			Runner: s.sandboxClient,
-			OnUnavailable: func(taskID string, err error) {
-				log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, err)
-				s.engine.Pause(taskID, agent.AbortPausedByOrchestrator)
-			},
+			Mode:          s.sandboxMode,
+			Runner:        s.sandboxClient,
+			OnUnavailable: s.pauseTaskForSandboxFailure,
 		})
 	}
 	s.initSetupToken()
@@ -1124,6 +1121,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/intercept/history/{id}", s.interceptDetail)
 	mux.HandleFunc("GET /api/intercept/history/{id}/execution", s.interceptExecution)
 	mux.HandleFunc("GET /api/intercept/task/{taskID}", s.interceptListTaskItems)
+	mux.HandleFunc("GET /api/intercept/task/{taskID}/pending-summary", s.interceptTaskPendingSummary)
 	mux.HandleFunc("GET /api/intercept/tool-config", s.interceptGetToolConfig)
 	mux.HandleFunc("PUT /api/intercept/tool-config", s.interceptSetToolConfig)
 	mux.HandleFunc("GET /api/target-gate/exemptions", s.targetGateGetExemptions)

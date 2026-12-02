@@ -165,8 +165,10 @@ func TestDeleteTaskFilesRemovesSpillDir(t *testing.T) {
 	assertPathMissing(t, agent.TaskSpillDir(dataDir, "78"))
 	assertPathExists(t, filepath.Join(dataDir, kept[1]))
 	assertPathExists(t, filepath.Join(dataDir, kept[2]))
-	if entries, err := os.ReadDir(filepath.Join(dataDir, ".delete-staging")); err != nil || len(entries) != 0 {
-		t.Fatalf("delete staging holds %v (%v), want it empty", entries, err)
+	for _, parent := range []string{filepath.Join(dataDir, "tasks"), filepath.Dir(spill)} {
+		if dirs, err := filepath.Glob(filepath.Join(parent, ".delete-staging-*")); err != nil || len(dirs) != 0 {
+			t.Fatalf("staging directories in %s = %v (%v), want none", parent, dirs, err)
+		}
 	}
 }
 
@@ -188,6 +190,16 @@ func TestStageTaskFilesRollbackRestoresWorkspaceAndTranscripts(t *testing.T) {
 	if !stage.deleted {
 		t.Fatal("expected files to be staged")
 	}
+	// The task and transcript parents can be different mounts. Each move must
+	// stay under the source parent so both staging and rollback can use rename.
+	if len(stage.stageDirs) != 2 {
+		t.Fatalf("staging directories = %v, want one per source parent", stage.stageDirs)
+	}
+	for _, move := range stage.moves {
+		if got, want := filepath.Dir(filepath.Dir(move.staged)), filepath.Dir(move.source); got != want {
+			t.Fatalf("staging parent for %s = %s, want %s", move.source, got, want)
+		}
+	}
 	for _, path := range paths {
 		assertPathMissing(t, filepath.Join(dataDir, path))
 	}
@@ -196,6 +208,9 @@ func TestStageTaskFilesRollbackRestoresWorkspaceAndTranscripts(t *testing.T) {
 	}
 	for _, path := range paths {
 		assertPathExists(t, filepath.Join(dataDir, path))
+	}
+	for _, dir := range stage.stageDirs {
+		assertPathMissing(t, dir)
 	}
 }
 
@@ -216,9 +231,7 @@ func TestStageTaskFilesRollbackReportsRestoreFailure(t *testing.T) {
 	if err == nil || !errors.Is(err, cause) || !strings.Contains(err.Error(), "destination already exists") {
 		t.Fatalf("rollback err=%v, want original and restore errors", err)
 	}
-	if _, statErr := os.Stat(stage.stageDir); statErr != nil {
-		t.Fatalf("staging was removed after failed restore: %v", statErr)
-	}
+	assertPathExists(t, stage.moves[0].staged)
 }
 
 func TestManagerDeleteTaskRestoresFilesAndTrafficWhenPostgresDeleteFails(t *testing.T) {

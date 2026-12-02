@@ -55,7 +55,12 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		request.Name = &name
 	}
-	task, err := s.m.UpdateTaskMetadata(taskID, db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate})
+	patch := db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate}
+	if patch.TargetGate != nil {
+		patch.ChangedBy = s.approver(r)
+		patch.ClientIP = clientIP(r, s.trustedProxies)
+	}
+	task, err := s.m.UpdateTaskMetadata(taskID, patch)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
