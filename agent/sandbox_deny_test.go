@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"net/netip"
 	"testing"
 
 	"github.com/Autumn-27/artex/sandbox"
@@ -20,6 +22,14 @@ func TestSandboxEgressPolicyAppliesDenyRules(t *testing.T) {
 		},
 	})
 	pol := SandboxEgressPolicy(ctx)
+	// Stub DNS: CheckURL now fails closed on a dual-A answer with IPv6 (the
+	// #794 fix), and live DNS would make the positive case environment-dependent.
+	pol.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "www.example.com" {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		}
+		return nil, errors.New("nxdomain")
+	}
 	if err := pol.CheckURL(ctx, "https://admin.example.com/"); err == nil {
 		t.Fatal("blocked host allowed by the panel egress policy")
 	}
