@@ -160,3 +160,19 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 	}
 	return info
 }
+
+// emptyEgressScopeWarning describes the chat-spawn scope trap (#830): the task
+// carries task_scope rows, but none of them widen the sandbox egress
+// allowlist (agent-stamped rows are coverage-only until an operator approves
+// them), so the per-task proxy starts empty and denies every connection. ""
+// when there is nothing to warn about.
+func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo) string {
+	if pg == nil || tid <= 0 || len(info.ScopeDomains) > 0 || len(info.ScopeCIDRs) > 0 {
+		return ""
+	}
+	var n int
+	if err := pg.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1`, tid).Scan(&n); err != nil || n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("sandbox egress empty: this task has %d scope row(s), but none currently grant egress, so every connection from the sandbox will be denied. Agent-added scope is coverage-only until an operator approves it; once the scope is approved, the egress proxy is recreated with the new allowlist without restarting the task.", n)
+}
