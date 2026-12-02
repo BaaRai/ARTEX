@@ -176,6 +176,51 @@ func TestTargetGateChangeActivity(t *testing.T) {
 	}
 }
 
+func TestTaskTargetGateSwitchOffClosesOpenRequests(t *testing.T) {
+	g := newGateServer(t)
+	on := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+	scope := taskRef(t, task)
+	path := "/api/tasks/" + task.ID
+	id := openTargetRow(t, g.m.pg, scope, "app.example.com", "203.0.113.7")
+
+	if code, body := g.do(t, "PATCH", path, `{"target_gate":true}`); code != 200 || body["target_gate"] != true {
+		t.Fatalf("true to true: %d %v", code, body)
+	}
+	if row, err := g.m.pg.GetInterceptPending(id); err != nil || row == nil || row.Status != "pending" {
+		t.Fatalf("request after true to true = %+v, %v; want pending", row, err)
+	}
+	if code, body := g.do(t, "PATCH", path, `{"target_gate":false}`); code != 200 || body["target_gate"] != false {
+		t.Fatalf("switch off: %d %v", code, body)
+	}
+	row, err := g.m.pg.GetInterceptDetail(id)
+	if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" || row.Audit == nil ||
+		row.Audit.EffectiveAction != "deny" || row.Audit.DecisionReason != "the target gate was switched off; nothing was pinned" ||
+		row.Audit.ExecutionStatus != "not_executed" {
+		t.Fatalf("request after switch off = %+v, %v", row, err)
+	}
+	if err := g.m.interceptor.Decide(id, true, "ARTEX", "192.0.2.1"); !errors.Is(err, intercept.ErrAlreadyDecided) {
+		t.Fatalf("late approval = %v, want ErrAlreadyDecided", err)
+	}
+	if got, err := g.m.pg.ListTargetPins(scope); err != nil || len(got) != 0 {
+		t.Fatalf("pins after late approval = %+v, %v", got, err)
+	}
+
+	// Neither false-to-true nor true-to-true closes an open row.
+	stillOpen := openTargetRow(t, g.m.pg, scope, "next.example.com", "203.0.113.8")
+	for n := 0; n < 2; n++ {
+		if code, body := g.do(t, "PATCH", path, `{"target_gate":true}`); code != 200 || body["target_gate"] != true {
+			t.Fatalf("switch on %d: %d %v", n, code, body)
+		}
+		if row, err := g.m.pg.GetInterceptPending(stillOpen); err != nil || row == nil || row.Status != "pending" {
+			t.Fatalf("request after switch on %d = %+v, %v; want pending", n, row, err)
+		}
+	}
+	if err := g.m.interceptor.Decide(stillOpen, false, "ARTEX", "192.0.2.1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 const gateTestGoal = "Probe the lab target at http://127.0.0.1:9/v1 for unauthenticated data exposure; record one record as evidence and stop."
 
 // The flag is set on the existing create path. Omitted means off, and a task
@@ -533,7 +578,8 @@ func TestConversationTargetGateOverHTTP(t *testing.T) {
 // address; decided_by stays the actor class.
 func TestInterceptDecideRecordsApproverOverHTTP(t *testing.T) {
 	g := newGateServer(t)
-	task := g.newTask(t, db.TaskCreateOptions{})
+	on := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	scope := taskRef(t, task)
 	pg := g.m.pg
 	decide := func(id int64, decision string) int {
@@ -615,7 +661,8 @@ func TestJWTSubject(t *testing.T) {
 func TestTargetPinRoutes(t *testing.T) {
 	g := newGateServer(t)
 	pg := g.m.pg
-	task, other := g.newTask(t, db.TaskCreateOptions{}), g.newTask(t, db.TaskCreateOptions{})
+	on := true
+	task, other := g.newTask(t, db.TaskCreateOptions{TargetGate: &on}), g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	conv, err := pg.CreateConversation("auto", "pin routes", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -697,7 +744,9 @@ func TestTargetPinRoutes(t *testing.T) {
 // that took the intent over attaches to the same request.
 func TestClaimLostEndsGateWait(t *testing.T) {
 	g := newGateServer(t)
-	task := g.newTask(t, db.TaskCreateOptions{})
+	// A gated task: with the gate off, RequestTargets opens no request.
+	on := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	pg, ic := g.m.pg, g.m.interceptor
 	store := task.Store
 	intent, err := store.AddIntent(map[string]any{"summary": "leased"}, 1, nil, "planner")

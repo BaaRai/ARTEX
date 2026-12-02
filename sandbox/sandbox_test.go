@@ -319,55 +319,103 @@ func TestDemuxDockerStreamCapsAt1MiB(t *testing.T) {
 	}
 }
 
-func TestComposeSandboxConfigBoundary(t *testing.T) {
+type composeProject struct {
+	Networks map[string]struct {
+		Internal bool `json:"internal"`
+	} `json:"networks"`
+	Services map[string]struct {
+		Networks    map[string]any    `json:"networks"`
+		Volumes     []map[string]any  `json:"volumes"`
+		Environment map[string]string `json:"environment"`
+	} `json:"services"`
+}
+
+// composeRendered renders the sandbox overlay with any ARTEX_DOCKER_SOCK from
+// the host environment removed, then appends extra env entries.
+func composeRendered(t *testing.T, extra ...string) composeProject {
+	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker CLI not available")
 	}
+	env := make([]string, 0, len(os.Environ())+3)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "ARTEX_DOCKER_SOCK=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "POSTGRES_PASSWORD=test", "ARTEX_RUNNER_TOKEN=testtoken")
+	env = append(env, extra...)
 	cmd := exec.Command("docker", "compose", "-f", "../docker-compose.yml", "-f", "../docker-compose.sandbox.yml", "config", "--format", "json")
-	cmd.Env = append(os.Environ(), "POSTGRES_PASSWORD=test", "ARTEX_RUNNER_TOKEN=testtoken")
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("docker compose config failed: %v\n%s", err, out)
 	}
-	var cfg struct {
-		Networks map[string]struct {
-			Internal bool `json:"internal"`
-		} `json:"networks"`
-		Services map[string]struct {
-			Networks    map[string]any    `json:"networks"`
-			Volumes     []map[string]any  `json:"volumes"`
-			Environment map[string]string `json:"environment"`
-		} `json:"services"`
-	}
+	var cfg composeProject
 	if err := json.Unmarshal(out, &cfg); err != nil {
 		t.Fatalf("unmarshal compose json: %v", err)
 	}
+	return cfg
+}
+
+// assertRunnerSocket pins the engine-socket boundary: only artex-runner mounts
+// it, the host side is wantSource, and the in-container path stays fixed so the
+// runner always dials one known socket regardless of the host engine (#742).
+func assertRunnerSocket(t *testing.T, cfg composeProject, wantSource string) {
+	t.Helper()
+	runner, ok := cfg.Services["artex-runner"]
+	if !ok {
+		t.Fatal("compose has no artex-runner service")
+	}
+	for name, svc := range cfg.Services {
+		var mounts []string
+		for _, v := range svc.Volumes {
+			src, _ := v["source"].(string)
+			tgt, _ := v["target"].(string)
+			if strings.Contains(src, "docker.sock") || strings.Contains(tgt, "docker.sock") {
+				mounts = append(mounts, src+" -> "+tgt)
+			}
+		}
+		if name != "artex-runner" {
+			if len(mounts) != 0 {
+				t.Fatalf("service %s must never mount an engine socket, got %v", name, mounts)
+			}
+			continue
+		}
+		want := wantSource + " -> /var/run/docker.sock"
+		if len(mounts) != 1 || mounts[0] != want {
+			t.Fatalf("artex-runner engine socket mount = %v, want exactly %q", mounts, want)
+		}
+	}
+	if got := runner.Environment["DOCKER_SOCK"]; got != "/var/run/docker.sock" {
+		t.Fatalf("artex-runner DOCKER_SOCK = %q, want /var/run/docker.sock", got)
+	}
+}
+
+func TestComposeSandboxConfigBoundary(t *testing.T) {
+	cfg := composeRendered(t)
 	rn, ok := cfg.Networks["runner-net"]
 	if !ok || !rn.Internal {
 		t.Fatalf("runner-net must be internal: true, got %+v", cfg.Networks)
 	}
 	artexSvc := cfg.Services["artex"]
-	runnerSvc := cfg.Services["artex-runner"]
-	for _, v := range artexSvc.Volumes {
-		if src, _ := v["source"].(string); strings.Contains(src, "docker.sock") {
-			t.Fatalf("panel artex service must NEVER mount docker.sock: %+v", v)
-		}
-	}
 	if artexSvc.Environment["ARTEX_SANDBOX"] != "required" {
 		t.Fatalf("artex ARTEX_SANDBOX = %q, want required", artexSvc.Environment["ARTEX_SANDBOX"])
 	}
-	hasSock := false
-	for _, v := range runnerSvc.Volumes {
-		if src, _ := v["source"].(string); src == "/var/run/docker.sock" {
-			hasSock = true
-		}
-	}
-	if !hasSock {
-		t.Fatalf("artex-runner must mount /var/run/docker.sock, got %+v", runnerSvc.Volumes)
-	}
+	runnerSvc := cfg.Services["artex-runner"]
 	if _, hasRunnerNet := runnerSvc.Networks["runner-net"]; len(runnerSvc.Networks) != 1 || !hasRunnerNet {
 		t.Fatalf("artex-runner must attach ONLY to runner-net, got %+v", runnerSvc.Networks)
 	}
+	assertRunnerSocket(t, cfg, "/var/run/docker.sock")
+}
+
+// TestComposeRunnerSocketIsConfigurable covers the rootless Podman case (#742):
+// the host side follows ARTEX_DOCKER_SOCK while the in-container path does not.
+func TestComposeRunnerSocketIsConfigurable(t *testing.T) {
+	const sock = "/run/user/1000/podman/podman.sock"
+	cfg := composeRendered(t, "ARTEX_DOCKER_SOCK="+sock)
+	assertRunnerSocket(t, cfg, sock)
 }
 
 // TestDockerBackendRejectsUnsafeExistingNetwork verifies ensureNetwork fails

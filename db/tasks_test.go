@@ -218,7 +218,7 @@ func TestTaskRelationsAndLLMFailoverChain(t *testing.T) {
 
 	suffix := time.Now().UnixNano()
 	profileIDs := make([]int64, 0, 3)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		id, err := d.SaveProfile(&LLMProfile{
 			Name: fmt.Sprintf("task-chain-%d-%d", suffix, i), Format: "openai",
 			Model: fmt.Sprintf("model-%d", i), APIKey: "test-key",
@@ -337,17 +337,15 @@ func TestTaskRelationsAndLLMFailoverChain(t *testing.T) {
 	transitions := make(chan TaskLLMTransition, 2)
 	errs := make(chan error, 2)
 	var wg sync.WaitGroup
-	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 2 {
+		wg.Go(func() {
 			transition, markErr := d.MarkTaskLLMProfileQuotaExhausted(child.ID, profileIDs[2], "concurrent final quota")
 			if markErr != nil {
 				errs <- markErr
 				return
 			}
 			transitions <- transition
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)

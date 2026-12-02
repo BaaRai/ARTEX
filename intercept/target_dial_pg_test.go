@@ -26,6 +26,65 @@ func pgDialGate(t *testing.T, d *db.DB) (*Interceptor, *fakeResolver, *dialRecor
 	return ic, res, rec
 }
 
+// The gate remains on through the dial check and request creation, then turns
+// off at RequestTargets' post-open re-read. The dial must take the same base
+// path as a call that entered with the gate off, and the opened row must not be
+// left available for a late approval.
+func TestPinnedDialGateSwitchedOffAfterRequestUsesBaseDialer(t *testing.T) {
+	d := targetTestDB(t)
+	ic, _, rec := pgDialGate(t, d)
+	srv, _, port := pinnedServer(t, "gate-off")
+	addr := "198.51.100.7:" + port
+	rec.route(addr, srv.Listener.Addr().String())
+	scope := taskScope(t, d, ic, time.Minute)
+	var reads atomic.Int32
+	scope.Enabled = func() bool { return reads.Add(1) < 3 }
+
+	conn, err := PinnedDialer("WebFetch", true)(WithTargetScope(t.Context(), scope), "tcp", addr)
+	if err != nil {
+		t.Fatalf("dial after the post-open gate switch-off: %v", err)
+	}
+	conn.Close()
+	if reads.Load() < 3 {
+		t.Fatalf("the gate was read %d times, want the post-open re-read", reads.Load())
+	}
+	if got := rec.calls(); !slices.Equal(got, []string{addr}) {
+		t.Fatalf("base dialer calls = %v, want %s", got, addr)
+	}
+	id := onlyTargetRow(t, d, scope)
+	row, err := d.GetInterceptDetail(id)
+	if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" {
+		t.Fatalf("dial request row = %+v, %v; want denied by the system", row, err)
+	}
+}
+
+// The UDP resolver has the same post-open release as the TCP dialer. A literal
+// address avoids DNS and proves the fallback returned the plain UDP address.
+func TestPinnedUDP4GateSwitchedOffAfterRequestResolvesPlain(t *testing.T) {
+	d := targetTestDB(t)
+	ic, _, _ := pgDialGate(t, d)
+	scope := taskScope(t, d, ic, time.Minute)
+	var reads atomic.Int32
+	scope.Enabled = func() bool { return reads.Add(1) < 3 }
+	const raw = "198.51.100.8:5353"
+
+	addr, err := PinnedUDP4Resolver("socks5-udp", true)(WithTargetScope(t.Context(), scope), raw)
+	if err != nil {
+		t.Fatalf("UDP resolve after the post-open gate switch-off: %v", err)
+	}
+	if addr == nil || addr.String() != raw {
+		t.Fatalf("resolved UDP address = %v, want %s", addr, raw)
+	}
+	if reads.Load() < 3 {
+		t.Fatalf("the gate was read %d times, want the post-open re-read", reads.Load())
+	}
+	id := onlyTargetRow(t, d, scope)
+	row, err := d.GetInterceptDetail(id)
+	if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" {
+		t.Fatalf("UDP request row = %+v, %v; want denied by the system", row, err)
+	}
+}
+
 // openTarget returns the audit target of the single open request of scope.
 func openTarget(t *testing.T, d *db.DB, scope TargetScope) (*db.InterceptDetail, db.InterceptTarget) {
 	t.Helper()

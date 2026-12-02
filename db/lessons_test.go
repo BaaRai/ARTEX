@@ -24,7 +24,7 @@ func TestRenderLessonsDataNotInstructions(t *testing.T) {
 	if !strings.Contains(block, "[positive, 2 evidence]") || !strings.Contains(block, "[negative, 1 evidence]") {
 		t.Fatalf("missing kind/support labels:\n%s", block)
 	}
-	for _, line := range strings.Split(block, "\n") {
+	for line := range strings.SplitSeq(block, "\n") {
 		if strings.Contains(line, "\x00") {
 			t.Fatalf("control character survived: %q", line)
 		}

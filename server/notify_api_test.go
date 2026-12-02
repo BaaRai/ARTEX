@@ -870,7 +870,7 @@ func TestNotifyNoDeepLinkWithoutBaseURL(t *testing.T) {
 func TestNotifyDigestSegmentsAndDefersRemainder(t *testing.T) {
 	f := newNotifyFixture(t)
 	hook := newFakeWebhook(t)
-	// Use WeCom: its 4096-byte markdown limit is the tightest of the six channels.
+	// Use WeCom: its 4096-byte markdown limit is among the tightest of the channels.
 	chID := f.createChannel(t, map[string]any{
 		"name":   "segmented digest",
 		"kind":   notify.KindWeCom,

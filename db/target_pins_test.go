@@ -25,10 +25,14 @@ func openTargetDB(t *testing.T) *DB {
 	return d
 }
 
-// targetTask creates a task and removes it, its pins and its approval rows at
-// the end of the test (pins and approval rows outlive a task delete by design).
+// targetTask silently defaults the gate on because approvals need a gated task.
+// It removes the task, its pins and approval rows at the end of the test.
 func targetTask(t *testing.T, d *DB, opts TaskCreateOptions) *Task {
 	t.Helper()
+	if opts.TargetGate == nil {
+		gateOn := true
+		opts.TargetGate = &gateOn
+	}
 	task, err := d.CreateTaskWithOptions("target gate store", "pins and requests", opts)
 	if err != nil {
 		t.Fatal(err)
@@ -39,6 +43,12 @@ func targetTask(t *testing.T, d *DB, opts TaskCreateOptions) *Task {
 		_, _ = d.Exec(`DELETE FROM intercept_pending WHERE task_id=$1`, strconv.FormatInt(task.ID, 10))
 	})
 	return task
+}
+
+func defaultOffTargetTask(t *testing.T, d *DB) *Task {
+	t.Helper()
+	gateOff := false
+	return targetTask(t, d, TaskCreateOptions{TargetGate: &gateOff})
 }
 
 func targetConversation(t *testing.T, d *DB) *Conversation {
@@ -162,7 +172,7 @@ AND contype IN ('c','f','p','u') ORDER BY 1`,
 		}
 	}
 	// Only primary keys on the new tables: no CHECK, no foreign key.
-	for _, line := range strings.Split(first, "\n") {
+	for line := range strings.SplitSeq(first, "\n") {
 		if (strings.HasPrefix(line, "target_pins ") || strings.HasPrefix(line, "target_gate_exemption_log ")) && !strings.Contains(line, "_pkey p ") {
 			t.Errorf("unexpected constraint on a target-gate table: %s", line)
 		}
@@ -268,6 +278,47 @@ func TestTargetRequestNewRowAfterDecision(t *testing.T) {
 	}
 }
 
+func TestCloseTargetRequestsOnlyClosesPendingTargetsInScope(t *testing.T) {
+	d := openTargetDB(t)
+	scope := TargetScopeRef{TaskID: targetTask(t, d, TaskCreateOptions{}).ID}
+	other := TargetScopeRef{TaskID: targetTask(t, d, TaskCreateOptions{}).ID}
+	closed, _ := openTargetRequest(t, d, scope, "close.example.com", 443, "203.0.113.7")
+	decided, _ := openTargetRequest(t, d, scope, "decided.example.com", 443, "203.0.113.8")
+	if _, ok, err := d.ResolveTargetRequest(decided, false, "ARTEX", "198.51.100.9"); err != nil || !ok {
+		t.Fatalf("pre-decide row: ok=%v err=%v", ok, err)
+	}
+	otherID, _ := openTargetRequest(t, d, other, "other.example.com", 443, "203.0.113.9")
+	classic, err := d.CreateInterceptPending(0, 0, strconv.FormatInt(scope.TaskID, 10), "worker", "Bash", nil, "classic ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const reason = TargetGateDisabledReason
+	ids, err := d.CloseTargetRequests(scope, reason)
+	if err != nil || !slices.Equal(ids, []int64{closed}) {
+		t.Fatalf("closed ids = %v, err=%v; want [%d]", ids, err, closed)
+	}
+	row, err := d.GetInterceptDetail(closed)
+	if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" || row.Audit == nil ||
+		row.Audit.EffectiveAction != "deny" || row.Audit.DecisionReason != reason || row.Audit.ExecutionStatus != "not_executed" ||
+		len(row.Audit.Targets) != 1 || row.Audit.Targets[0].Outcome != "denied" || row.Audit.Approver != "" || row.Audit.ApproverAddr != "" {
+		t.Fatalf("closed row = %+v, %v", row, err)
+	}
+	for name, id := range map[string]int64{"already decided target": decided, "other scope target": otherID, "classic ask": classic} {
+		row, err := d.GetInterceptPending(id)
+		if err != nil || row == nil {
+			t.Fatalf("%s row %d = %+v, %v", name, id, row, err)
+		}
+		if name == "already decided target" {
+			if row.Status != "denied" || row.DecidedBy != "human" {
+				t.Fatalf("%s changed: %+v", name, row)
+			}
+		} else if row.Status != "pending" || row.DecidedBy != "" {
+			t.Fatalf("%s changed: %+v", name, row)
+		}
+	}
+}
+
 // Settling the row, superseding the old pin and writing the new one are one
 // transaction: when the pin cannot be written the row stays pending and the
 // previous pin stays active.
@@ -312,6 +363,88 @@ FOR EACH ROW EXECUTE FUNCTION test_refuse_target_pin()`); err != nil {
 	}
 	if pin, ok, err := d.ResolveTargetRequest(id, true, "ARTEX", "198.51.100.9"); err != nil || !ok || pin == nil || pin.Version != 2 {
 		t.Fatalf("approval after the failure was removed: pin=%+v ok=%v err=%v", pin, ok, err)
+	}
+}
+
+func TestResolveTargetRequestRefusesApprovalAfterTaskGateDisabled(t *testing.T) {
+	d := openTargetDB(t)
+	on, off := true, false
+	task := targetTask(t, d, TaskCreateOptions{TargetGate: &on})
+	scope := TargetScopeRef{TaskID: task.ID}
+	id, created := openTargetRequest(t, d, scope, "late-approval.example.com", 443, "203.0.113.77")
+	if !created {
+		t.Fatal("target request was not created")
+	}
+	if updated, err := d.UpdateTask(task.ID, TaskPatch{TargetGate: &off}); err != nil || updated == nil || updated.TargetGate {
+		t.Fatalf("disable target gate: task=%+v err=%v", updated, err)
+	}
+
+	if pin, ok, err := d.ResolveTargetRequest(id, true, "ARTEX", "198.51.100.9"); !errors.Is(err, ErrTargetGateDisabled) || ok || pin != nil {
+		t.Fatalf("late approval: pin=%+v ok=%v err=%v, want ErrTargetGateDisabled", pin, ok, err)
+	}
+	detail, err := d.GetInterceptDetail(id)
+	if err != nil || detail == nil || detail.Status != "denied" || detail.DecidedBy != "system" || detail.Audit == nil ||
+		detail.Audit.DecisionReason != TargetGateDisabledReason || detail.Audit.EffectiveAction != "deny" ||
+		detail.Audit.ExecutionStatus != "not_executed" || len(detail.Audit.Targets) != 1 || detail.Audit.Targets[0].Outcome != "denied" ||
+		detail.Audit.Approver != "" || detail.Audit.ApproverAddr != "" {
+		t.Fatalf("late-approval row = %+v, %v; want unauthored system denial", detail, err)
+	}
+	if pins, err := d.ListTargetPins(scope); err != nil || len(pins) != 0 {
+		t.Fatalf("late approval pins = %+v, err=%v; want none", pins, err)
+	}
+}
+
+func TestResolveTargetRequestWaitsForTaskGateLock(t *testing.T) {
+	d := openTargetDB(t)
+	on := true
+	task := targetTask(t, d, TaskCreateOptions{TargetGate: &on})
+	scope := TargetScopeRef{TaskID: task.ID}
+	id, _ := openTargetRequest(t, d, scope, "locked-gate.example.com", 443, "203.0.113.78")
+
+	blocker, err := d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	var lockedID int64
+	if err := blocker.QueryRow(`SELECT id FROM tasks WHERE id=$1 FOR UPDATE`, task.ID).Scan(&lockedID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := blocker.Exec(`UPDATE tasks SET target_gate=false WHERE id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	type resolveResult struct {
+		pin *TargetPin
+		ok  bool
+		err error
+	}
+	started := make(chan struct{})
+	done := make(chan resolveResult, 1)
+	go func() {
+		close(started)
+		pin, ok, err := d.ResolveTargetRequest(id, true, "ARTEX", "198.51.100.9")
+		done <- resolveResult{pin: pin, ok: ok, err: err}
+	}()
+	<-started
+	select {
+	case got := <-done:
+		t.Fatalf("ResolveTargetRequest returned while task row was locked: %+v", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := blocker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-done:
+		if !errors.Is(got.err, ErrTargetGateDisabled) || got.ok || got.pin != nil {
+			t.Fatalf("approval after lock release = %+v, want ErrTargetGateDisabled", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ResolveTargetRequest remained blocked after commit")
+	}
+	if pins, err := d.ListTargetPins(scope); err != nil || len(pins) != 0 {
+		t.Fatalf("approval after gate-off commit pins = %+v, err=%v; want none", pins, err)
 	}
 }
 
@@ -749,7 +882,15 @@ func TestConversationBatchDeleteRevokesOnlyDeletedIds(t *testing.T) {
 
 func TestTaskTargetGateDefaultsOff(t *testing.T) {
 	d := openTargetDB(t)
-	task := targetTask(t, d, TaskCreateOptions{})
+	task, err := d.CreateTaskWithOptions("target gate store", "pins and requests", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = d.DeleteTask(task.ID)
+		_, _ = d.Exec(`DELETE FROM target_pins WHERE task_id=$1`, task.ID)
+		_, _ = d.Exec(`DELETE FROM intercept_pending WHERE task_id=$1`, strconv.FormatInt(task.ID, 10))
+	})
 	if task.TargetGate {
 		t.Fatal("a task created without the option has the gate on")
 	}
@@ -757,8 +898,7 @@ func TestTaskTargetGateDefaultsOff(t *testing.T) {
 	if err != nil || got == nil || got.TargetGate {
 		t.Fatalf("stored task = %+v, %v; want the gate off", got, err)
 	}
-	off := false
-	if explicit := targetTask(t, d, TaskCreateOptions{TargetGate: &off}); explicit.TargetGate {
+	if explicit := defaultOffTargetTask(t, d); explicit.TargetGate {
 		t.Fatal("a task created with the option false has the gate on")
 	}
 	c := targetConversation(t, d)
@@ -837,18 +977,22 @@ func TestConversationTargetGateRoundTrip(t *testing.T) {
 // pins.
 func TestRetestConversationCopiesFlagNotPins(t *testing.T) {
 	d := openTargetDB(t)
-	on := true
 	for _, tc := range []struct {
 		name string
-		opts TaskCreateOptions
 		want bool
 	}{
-		{"gate on", TaskCreateOptions{TargetGate: &on}, true},
-		{"gate off", TaskCreateOptions{}, false},
+		{"gate on", true},
+		{"gate off", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			task := targetTask(t, d, tc.opts)
+			task := targetTask(t, d, TaskCreateOptions{})
 			approveTarget(t, d, TargetScopeRef{TaskID: task.ID}, "app.example.com", 443, "203.0.113.7")
+			if !tc.want {
+				off := false
+				if updated, err := d.UpdateTask(task.ID, TaskPatch{TargetGate: &off}); err != nil || updated == nil || updated.TargetGate {
+					t.Fatalf("disable target gate: task=%+v err=%v", updated, err)
+				}
+			}
 			fid, err := d.AddFinding(task.ID, 0, "retest-gate", "gated finding", "high", "summary", "evidence", "worker", nil)
 			if err != nil {
 				t.Fatal(err)
