@@ -132,7 +132,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 	// is a no-op once the row is decided.
 	defer func() {
 		if merged != nil {
-			i.settleMerged(merged.id, "denied", "the call left before a decision")
+			i.settleTargetRequest(merged.id, "denied", "the call left before a decision")
 		}
 	}()
 
@@ -189,7 +189,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			status, reason = "denied", "work cancelled"
 		case waitGateDisabled:
 			reason := "the target gate was switched off"
-			i.settleMerged(merged.id, "denied", reason)
+			i.settleTargetRequest(merged.id, "denied", reason)
 			return blocked(merged, TargetDenied, reason)
 		case waitGone:
 			return blocked(merged, TargetGateUnavailable, "the approval request no longer exists")
@@ -197,7 +197,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			return blocked(merged, TargetDenied, "the request was denied")
 		}
 		// A human decision that lands while the call is leaving still counts.
-		if status != "" && (i.settleMerged(merged.id, status, reason) || !i.targetAllowed(merged.id)) {
+		if status != "" && (i.settleTargetRequest(merged.id, status, reason) || !i.targetAllowed(merged.id)) {
 			return blocked(merged, TargetDenied, reason)
 		}
 	}
@@ -232,7 +232,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			return blocked(w, TargetApprovalPending, "work cancelled; the request stays open")
 		case waitGateDisabled:
 			reason := "the target gate was switched off"
-			i.settleMerged(w.id, "denied", reason)
+			i.settleTargetRequest(w.id, "denied", reason)
 			return blocked(w, TargetDenied, reason)
 		case waitGone:
 			return blocked(w, TargetGateUnavailable, "the approval request no longer exists")
@@ -351,10 +351,10 @@ func (i *Interceptor) awaitTarget(ctx context.Context, id int64, scope TargetSco
 	}
 }
 
-// settleMerged closes a merged row on behalf of its creating call, which is
-// leaving, and wakes the calls attached to it. It reports whether the row was
-// still open; a merged row closed this way never pins.
-func (i *Interceptor) settleMerged(id int64, status, reason string) bool {
+// settleTargetRequest closes a pending target request on behalf of a call whose
+// wait is ending or whose scope has been disabled. It wakes local waiters and
+// never creates a pin.
+func (i *Interceptor) settleTargetRequest(id int64, status, reason string) bool {
 	resolved, err := i.db.ResolveIntercept(id, status, "deny", reason, "system")
 	if err != nil || !resolved {
 		return false
