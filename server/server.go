@@ -1096,6 +1096,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/traffic/rewrite-rules/{id}", perm.Authenticated, s.rewriteUpdateRule)
 	s.handle(mux, "DELETE /api/traffic/rewrite-rules/{id}", perm.Authenticated, s.rewriteDeleteRule)
 	s.handle(mux, "POST /api/traffic/rewrite-rules/{id}/toggle", perm.Authenticated, s.rewriteToggleRule)
+	// Proxy pool (#545): stored candidates for the global proxy; nothing activates one yet.
+	s.handle(mux, "GET /api/proxy-pool", perm.Authenticated, s.proxyPoolList)
+	s.handle(mux, "POST /api/proxy-pool", perm.Authenticated, s.proxyPoolCreate)
+	s.handle(mux, "PATCH /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolUpdate)
+	s.handle(mux, "DELETE /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolDelete)
 
 	// capture-proxy constrained Go tampering hooks (P4.2, operator-only, opt-in via ARTEX_TAMPER_HOOKS_ENABLED)
 	s.handle(mux, "GET /api/traffic/hooks", perm.Authenticated, s.tamperListHooks)
