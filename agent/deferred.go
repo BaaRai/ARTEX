@@ -16,13 +16,20 @@ import (
 // placed as the LAST system-prompt segment, with DynamicBoundary set so the whole
 // (session-fixed) system prompt — including the block — is cached (design doc
 // §2.1 / C1). Skill-gated MCP names are NOT in this block; they surface when their
-// skill loads. Returns a single plain segment + boundary 0 when there is no global
-// block to add.
+// skill loads. Returns a single plain segment with the boundary at its end (whole
+// static prompt cached) when there is no global block to add.
 func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary int) {
 	sysText += def.FindingGuidance + def.SkillIndex
 	block := actool.RenderDeferredToolsBlock(def.GlobalNames)
 	if block == "" {
-		return []string{sysText}, 0
+		// No deferred-tools block, but the single-segment system prompt is still
+		// session-fixed and fully cacheable. Point the boundary at the end (b >= len)
+		// so norma caches the whole prompt. Returning 0 here disabled prompt caching
+		// for every agent without a global MCP block — planner/mainagent/chat always,
+		// and workers (non-split path) and the common no-MCP install — re-billing the
+		// entire system prompt uncached on every request.
+		s := []string{sysText}
+		return s, len(s)
 	}
 	system = []string{sysText, block}
 	boundary = len(system) // b >= len → whole system prompt cached (SDK guard)

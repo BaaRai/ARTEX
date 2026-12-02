@@ -61,6 +61,9 @@ services:
       # Untrusted-output boundary: on by default (empty = on); ARTEX_UNTRUSTED_BOUNDARY=0 in .env
       # disables it. Cost: about 154 bytes per tool result plus one system note.
       ARTEX_UNTRUSTED_BOUNDARY: ${ARTEX_UNTRUSTED_BOUNDARY:-}
+      # Worker system-prompt cache-prefix split: 1/true/on enables Anthropic prompt
+      # caching of the static worker prefix shared by sibling workers. Off by default.
+      ARTEX_CACHE_PREFIX: ${ARTEX_CACHE_PREFIX:-}
       ARTEX_UPDATE_CHECK: ${ARTEX_UPDATE_CHECK:-}
       # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}

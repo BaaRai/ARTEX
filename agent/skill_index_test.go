@@ -26,10 +26,11 @@ func TestSkillIndexBlock_Empty(t *testing.T) {
 	if got := SkillIndexBlock(nil); got != "" {
 		t.Fatalf("no skills must render nothing, got %q", got)
 	}
-	// An agent without skills keeps its previous prompt byte-for-byte.
+	// An agent without skills keeps its previous prompt text byte-for-byte; the
+	// boundary now sits at the end (b >= len) so the static prompt is cached.
 	sys, boundary := deferredSystem("SYS", DeferredInfo{})
-	if len(sys) != 1 || sys[0] != "SYS" || boundary != 0 {
-		t.Fatalf("expected [SYS],0 — got %v,%d", sys, boundary)
+	if len(sys) != 1 || sys[0] != "SYS" || boundary != 1 {
+		t.Fatalf("expected [SYS],1 — got %v,%d", sys, boundary)
 	}
 }
 
