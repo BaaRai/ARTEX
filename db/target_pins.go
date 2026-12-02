@@ -328,11 +328,11 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 			audit.Targets[0].Outcome = "denied"
 		} else {
 			scope := TargetScopeRef{ConversationID: convID.Int64}
-		if taskID.Valid {
-			if scope.TaskID, err = strconv.ParseInt(taskID.String, 10, 64); err != nil {
-				return nil, false, fmt.Errorf("target request %d: task id %q: %w", id, taskID.String, err)
+			if taskID.Valid {
+				if scope.TaskID, err = strconv.ParseInt(taskID.String, 10, 64); err != nil {
+					return nil, false, fmt.Errorf("target request %d: task id %q: %w", id, taskID.String, err)
+				}
 			}
-		}
 			if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, remoteAddr); err != nil {
 				return nil, false, err
 			}
