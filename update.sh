@@ -148,7 +148,7 @@ update_docker(){
   "${COMPOSE_CMD[@]}" build artex artex-runner
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
   info "Recreating artex and artex-runner (schema migrates automatically on restart)…"
-  "${COMPOSE_CMD[@]}" up -d artex
+  "${COMPOSE_CMD[@]}" up -d artex artex-runner
   ok "Update complete → http://localhost:8787"
   info "View logs: ${COMPOSE_CMD[*]} logs -f artex"
   info "Clean up old images (optional): docker image prune -f"
