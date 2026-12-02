@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -126,10 +127,10 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	// the sandbox package does not import db and the two matchers cannot drift.
 	seenDeny := map[string]bool{}
 	ignoredDenyKinds := 0
-	addDeny := func(kind, pattern string) {
+	addDeny := func(kind, pattern string) error {
 		pattern = strings.TrimSpace(pattern)
 		if pattern == "" {
-			return
+			return fmt.Errorf("deny rule %q has an empty pattern", kind)
 		}
 		switch kind {
 		case "exact_domain", "fuzzy_domain":
@@ -139,26 +140,29 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		case "exact_ip":
 			ip, ok := db.CanonicalInterceptIP(pattern)
 			if !ok {
-				return
+				return fmt.Errorf("deny rule exact_ip has invalid address %q", pattern)
 			}
 			pattern = ip
 		case "cidr":
-			// Validated by sandbox.SetDeny; a bad value fails closed there.
+			if _, err := netip.ParsePrefix(pattern); err != nil {
+				return fmt.Errorf("deny rule cidr %q: %w", pattern, err)
+			}
 		default:
 			// exact_url / fuzzy_url / fuzzy_ip have no L3/L4 equivalent. They
 			// still apply at the target gate, but cannot constrain a raw socket.
 			ignoredDenyKinds++
-			return
+			return nil
 		}
 		if pattern == "" {
-			return
+			return fmt.Errorf("deny rule %q has an empty canonical pattern", kind)
 		}
 		key := kind + "\x00" + pattern
 		if seenDeny[key] {
-			return
+			return nil
 		}
 		seenDeny[key] = true
 		info.DenyRules = append(info.DenyRules, sandbox.DenyRule{Kind: kind, Pattern: pattern})
+		return nil
 	}
 	var companyIDs []int64
 	seenComp := map[int64]bool{}
@@ -245,21 +249,27 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	if rules, err := pg.ListAssetInterceptRules(); err == nil {
 		for _, r := range rules {
 			if r.Enabled {
-				addDeny(r.Kind, r.Pattern)
+				if err := addDeny(r.Kind, r.Pattern); err != nil {
+					errs = append(errs, err)
+				}
 			}
 		}
 	} else {
 		log.Printf("[sandbox] task %s: read global block rules: %v", taskID, err)
+		errs = append(errs, fmt.Errorf("asset_intercept_rules: %w", err))
 		blockReadFailed = true
 	}
 	if block, _, err := pg.Assets().TaskInterceptRulesSplit(tid); err == nil {
 		for _, r := range block {
 			if r.Enabled {
-				addDeny(r.Kind, r.Pattern)
+				if err := addDeny(r.Kind, r.Pattern); err != nil {
+					errs = append(errs, err)
+				}
 			}
 		}
 	} else {
 		log.Printf("[sandbox] task %s: read task block rules: %v", taskID, err)
+		errs = append(errs, fmt.Errorf("task_intercept_rules(block): %w", err))
 		blockReadFailed = true
 	}
 	if blockReadFailed {

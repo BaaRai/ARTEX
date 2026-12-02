@@ -78,3 +78,32 @@ func TestTaskSandboxRunInfoCarriesBlockRules(t *testing.T) {
 		t.Errorf("exact_ip allow %q missing from ScopeCIDRs=%v", allowIPPattern, info.ScopeCIDRs)
 	}
 }
+
+// TestTaskSandboxRunInfoRejectsInvalidBlockRule is the fail-closed regression:
+// a rule the policy cannot parse must stop the run, not be dropped while the
+// allowlists stay in force. exact_ip used to be the silent case.
+func TestTaskSandboxRunInfoRejectsInvalidBlockRule(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
+	if dsn == "" {
+		t.Skip("ARTEX_PG_DSN not set")
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = pg.Close() })
+
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+	task, err := pg.CreateTaskWithOptions("deny-invalid-"+suffix, "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions: %v", err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteTask(task.ID) })
+
+	if _, err := pg.Assets().CreateTaskInterceptRule(task.ID, "block", "exact_ip", "not-an-ip", "", true); err != nil {
+		t.Fatalf("create invalid block rule: %v", err)
+	}
+	if _, err := taskSandboxRunInfoChecked(pg, t.TempDir(), strconv.FormatInt(task.ID, 10)); err == nil {
+		t.Fatal("taskSandboxRunInfoChecked accepted an invalid exact_ip block rule")
+	}
+}

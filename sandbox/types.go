@@ -46,6 +46,13 @@ const (
 	// list is serialized into the proxy environment.
 	MaxDenyRules        = 4096
 	MaxDenyPatternBytes = 512
+	// MaxDenyKindBytes bounds a rule kind. A kind is one of the fixed names the
+	// policy understands, so anything long is malformed input.
+	MaxDenyKindBytes = 32
+	// MaxDenyEnvBytes bounds the whole ARTEX_DENY_RULES environment entry,
+	// including the variable name. Linux rejects an entry above MAX_ARG_STRLEN
+	// (128 KiB) with E2BIG, which would keep the proxy from starting.
+	MaxDenyEnvBytes = 120 << 10
 
 	LabelTask      = "artex.task"
 	LabelComponent = "artex.component"

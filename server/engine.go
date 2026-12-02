@@ -209,15 +209,19 @@ func (e *Engine) killSandboxTask(taskID string) {
 	}
 }
 
-func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
+func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) (context.Context, error) {
 	if e.sandboxMode != sandbox.ModeRequired {
-		return ctx
+		return ctx, nil
 	}
 	var pg *db.DB
 	if e.m != nil {
 		pg = e.m.pg
 	}
-	return agent.WithSandboxRunInfo(ctx, taskSandboxRunInfo(pg, e.sandboxDataDir, taskID))
+	info, err := taskSandboxRunInfoChecked(pg, e.sandboxDataDir, taskID)
+	if err != nil {
+		return ctx, fmt.Errorf("task %s sandbox policy: %w", taskID, err)
+	}
+	return agent.WithSandboxRunInfo(ctx, info), nil
 }
 
 // Pause stops a task: marks it paused AND cancels any in-flight planner/worker run
@@ -1194,7 +1198,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
-		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false), t.ID)
+		pctx, sandboxErr := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false), t.ID)
+		if sandboxErr != nil {
+			log.Printf("[planner] task %s sandbox policy error: %v", t.ID, sandboxErr)
+			return
+		}
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
@@ -1446,7 +1454,16 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	label := fmt.Sprintf("%s · #%d", name, iid)
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
-	workCtx = e.withTaskSandbox(workCtx, t.ID)
+	workCtx, sandboxErr := e.withTaskSandbox(workCtx, t.ID)
+	if sandboxErr != nil {
+		log.Printf("[worker %s] task %s intent #%d sandbox policy error: %v", name, t.ID, intent.ID, sandboxErr)
+		stopHeartbeat()
+		workCancel(sandboxErr)
+		if err := t.Store.SettleIntentClaim(intent.ID, token, "open"); err != nil {
+			log.Printf("[worker %s] task %s intent #%d claim rollback failed: %v", name, t.ID, intent.ID, err)
+		}
+		return true
+	}
 	if sg := e.statefulGuardForTask(); sg != nil {
 		workCtx = intercept.WithStatefulGuard(workCtx, sg)
 		workCtx = intercept.WithStatefulActor(workCtx, t.ID, iid)

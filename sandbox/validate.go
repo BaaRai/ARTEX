@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"path"
@@ -150,11 +151,26 @@ func ValidateExecRequest(req *ExecRequest) error {
 		return fmt.Errorf("%w: at most %d deny rules are allowed (got %d)", ErrBadRequest, MaxDenyRules, len(req.DenyRules))
 	}
 	for i, r := range req.DenyRules {
+		if r.Kind == "" || len(r.Kind) > MaxDenyKindBytes {
+			return fmt.Errorf("%w: deny_rules[%d] kind must be 1-%d bytes", ErrBadRequest, i, MaxDenyKindBytes)
+		}
+		if strings.TrimSpace(r.Pattern) == "" {
+			return fmt.Errorf("%w: deny_rules[%d] has an empty pattern", ErrBadRequest, i)
+		}
 		if strings.ContainsRune(r.Kind, 0) || strings.ContainsRune(r.Pattern, 0) {
 			return fmt.Errorf("%w: deny_rules[%d] contains NUL byte", ErrBadRequest, i)
 		}
 		if len(r.Pattern) > MaxDenyPatternBytes {
 			return fmt.Errorf("%w: deny_rules[%d] pattern exceeds %d bytes", ErrBadRequest, i, MaxDenyPatternBytes)
+		}
+	}
+	if len(req.DenyRules) > 0 {
+		raw, err := json.Marshal(req.DenyRules)
+		if err != nil {
+			return fmt.Errorf("%w: deny_rules could not be serialized: %v", ErrBadRequest, err)
+		}
+		if n := len("ARTEX_DENY_RULES=") + len(raw); n > MaxDenyEnvBytes {
+			return fmt.Errorf("%w: deny_rules serialize to %d bytes; ARTEX_DENY_RULES must stay below %d bytes (Linux MAX_ARG_STRLEN)", ErrBadRequest, n, MaxDenyEnvBytes)
 		}
 	}
 	return ValidateEnv(req.Env)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -108,6 +109,10 @@ func TestSetDenyRejectsInvalidRules(t *testing.T) {
 		{Kind: "exact_url", Pattern: "https://example.com/admin"},
 		{Kind: "cidr", Pattern: "not-a-cidr"},
 		{Kind: "exact_ip", Pattern: "not-an-ip"},
+		{Kind: "exact_domain", Pattern: ""},
+		{Kind: "exact_domain", Pattern: "   "},
+		{Kind: "", Pattern: "example.com"},
+		{Kind: strings.Repeat("x", MaxDenyKindBytes+1), Pattern: "example.com"},
 	}
 	for _, tc := range cases {
 		pol, err := NewEgressPolicy("task-802", nil, nil, nil)
@@ -141,5 +146,46 @@ func TestScopeFingerprintIncludesDenyRules(t *testing.T) {
 	})
 	if a != b {
 		t.Fatalf("scopeFingerprint is order-dependent: %q != %q", a, b)
+	}
+}
+
+// TestDenyDomainCanonicalizesIDNA keeps both sides of the comparison on the
+// same spelling: the intercept layer stores punycode, while a URL or rule may
+// arrive in Unicode or vice versa.
+func TestDenyDomainCanonicalizesIDNA(t *testing.T) {
+	for _, tc := range []struct {
+		rule string
+		url  string
+	}{
+		{"bücher.example", "https://xn--bcher-kva.example/"},
+		{"xn--bcher-kva.example", "https://bücher.example/"},
+	} {
+		pol, err := NewEgressPolicy("idna", []string{"example"}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pol.SetDeny([]DenyRule{{Kind: "exact_domain", Pattern: tc.rule}}); err != nil {
+			t.Fatalf("SetDeny(%q): %v", tc.rule, err)
+		}
+		if err := pol.CheckURL(context.Background(), tc.url); err == nil {
+			t.Errorf("CheckURL(%q) allowed with deny rule %q", tc.url, tc.rule)
+		}
+	}
+}
+
+// TestDenyAddrDropsZone makes a zoned IPv6 literal and a bare one compare
+// equal: the zone names an interface, not a different host.
+func TestDenyAddrDropsZone(t *testing.T) {
+	pol, err := NewEgressPolicy("zone", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pol.SetDeny([]DenyRule{{Kind: "exact_ip", Pattern: "fe80::1%eth0"}}); err != nil {
+		t.Fatalf("SetDeny: %v", err)
+	}
+	for _, raw := range []string{"fe80::1", "fe80::1%lo0"} {
+		if _, hit := pol.deniedAddr(netip.MustParseAddr(raw)); !hit {
+			t.Errorf("deniedAddr(%s) missed the exact_ip rule", raw)
+		}
 	}
 }

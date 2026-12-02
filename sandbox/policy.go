@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/idna"
 )
 
 // Metadata and reserved private prefixes denied by default unless explicitly
@@ -212,15 +214,18 @@ func (p *EgressPolicy) SetDeny(rules []DenyRule) error {
 	p.denyIPs = nil
 	p.denyCIDRs = nil
 	for _, r := range rules {
+		if r.Kind == "" || len(r.Kind) > MaxDenyKindBytes {
+			return fmt.Errorf("deny rule kind must be 1-%d bytes, got %q", MaxDenyKindBytes, r.Kind)
+		}
 		pat := strings.TrimSpace(r.Pattern)
 		if pat == "" {
-			continue
+			return fmt.Errorf("deny rule %q has an empty pattern", r.Kind)
 		}
 		switch r.Kind {
 		case "exact_domain", "domain_suffix", "fuzzy_domain":
 			pat = canonicalDenyDomain(pat, r.Kind)
 			if pat == "" {
-				continue
+				return fmt.Errorf("deny rule %q has an empty domain pattern", r.Kind)
 			}
 			p.denyDomains = append(p.denyDomains, DenyRule{Kind: r.Kind, Pattern: pat})
 		case "exact_ip":
@@ -228,7 +233,7 @@ func (p *EgressPolicy) SetDeny(rules []DenyRule) error {
 			if err != nil {
 				return fmt.Errorf("invalid deny IP %q: %w", pat, err)
 			}
-			p.denyIPs = append(p.denyIPs, addr.Unmap())
+			p.denyIPs = append(p.denyIPs, addr.Unmap().WithZone(""))
 		case "cidr":
 			pfx, err := netip.ParsePrefix(pat)
 			if err != nil {
@@ -242,9 +247,11 @@ func (p *EgressPolicy) SetDeny(rules []DenyRule) error {
 	return nil
 }
 
-// canonicalDenyDomain normalizes a domain pattern the way the intercept matcher
-// reads it: lower case, one trailing dot dropped, and for a suffix rule one
-// leading "*." or "." dropped.
+// canonicalDenyDomain normalizes one side of a domain comparison the same way
+// db.CanonicalInterceptDomain does: trim, lower-case, drop one trailing dot,
+// and map to IDNA ASCII. A fuzzy pattern IDNA cannot map is compared as written,
+// matching the intercept layer. For a suffix rule one leading "*." or "." is
+// dropped first.
 func canonicalDenyDomain(pattern, kind string) string {
 	d := strings.ToLower(strings.TrimSpace(pattern))
 	if kind == "domain_suffix" {
@@ -254,12 +261,19 @@ func canonicalDenyDomain(pattern, kind string) string {
 			d = strings.TrimPrefix(d, ".")
 		}
 	}
-	return strings.TrimSuffix(d, ".")
+	d = strings.TrimSuffix(d, ".")
+	if d == "" {
+		return ""
+	}
+	if ascii, err := idna.Lookup.ToASCII(d); err == nil && ascii != "" {
+		return strings.TrimSuffix(strings.ToLower(ascii), ".")
+	}
+	return d
 }
 
 // deniedDomain returns the first block rule matching a host name.
 func (p *EgressPolicy) deniedDomain(host string) (DenyRule, bool) {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	h := canonicalDenyDomain(host, "exact_domain")
 	if h == "" {
 		return DenyRule{}, false
 	}
@@ -284,7 +298,7 @@ func (p *EgressPolicy) deniedDomain(host string) (DenyRule, bool) {
 
 // deniedAddr returns the first block rule matching an address.
 func (p *EgressPolicy) deniedAddr(addr netip.Addr) (DenyRule, bool) {
-	addr = addr.Unmap()
+	addr = addr.Unmap().WithZone("")
 	for _, blocked := range p.denyIPs {
 		if blocked == addr {
 			return DenyRule{Kind: "exact_ip", Pattern: blocked.String()}, true
