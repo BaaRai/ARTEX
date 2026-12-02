@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -124,8 +125,13 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		}
 		s.engine.Pause(t.ID, pauseCause)
 		if err := s.m.ApplyTaskPause(t.ID); err != nil {
-			if !wasEnginePaused && !wasQueued {
+			// A safety pause must remain fail-closed if persistence fails. The
+			// operator can retry pause or explicitly resume after recovery.
+			if !wasEnginePaused && !wasQueued && !errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
 				s.engine.Resume(t)
+			}
+			if errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
+				s.cancelTaskChat(t.ID, pauseCause)
 			}
 			return out, err
 		}
