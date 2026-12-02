@@ -1124,7 +1124,13 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	// Live switch (#86): runRound reads the flag per round, so the next
 	// planning round (edge or heartbeat) already respects the new value.
 	task.PlanQuietMode = updated.PlanQuietMode
+	wasTargetGateEnabled := task.targetGate.Load()
 	task.targetGate.Store(updated.TargetGate)
+	if wasTargetGateEnabled && !updated.TargetGate {
+		if err := m.interceptor.CloseTargetRequests(pgdb.TargetScopeRef{TaskID: id}, pgdb.TargetGateDisabledReason); err != nil {
+			log.Printf("[target-gate] close requests for task %s: %v", taskID, err)
+		}
+	}
 	return task, nil
 }
 

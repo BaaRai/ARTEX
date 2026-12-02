@@ -64,14 +64,25 @@ type TargetResult struct {
 }
 
 func (s TargetScope) ref() (db.TargetScopeRef, error) {
-	ref := db.TargetScopeRef{ConversationID: s.ConversationID}
+	ref := db.TargetScopeRef{}
 	if s.TaskID != "" {
+		if s.ConversationID != 0 {
+			return ref, fmt.Errorf("target scope: task and conversation scopes cannot be combined")
+		}
 		id, err := strconv.ParseInt(s.TaskID, 10, 64)
 		if err != nil {
 			return ref, fmt.Errorf("target scope: task id %q: %w", s.TaskID, err)
 		}
+		if id <= 0 {
+			return ref, fmt.Errorf("target scope: task id must be positive")
+		}
 		ref.TaskID = id
+		return ref, nil
 	}
+	if s.ConversationID <= 0 {
+		return ref, fmt.Errorf("target scope: a positive task id or conversation id is required")
+	}
+	ref.ConversationID = s.ConversationID
 	return ref, nil
 }
 
@@ -121,6 +132,13 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		// A call that never waits cannot own a call-bound row.
 		ask = nil
 	}
+	// The gate is read live: switched off since the call was checked, it no
+	// longer applies, and switched off while the call waits, it releases the
+	// call (#804).
+	gateOn := scope.Enabled
+	if gateOn != nil && !gateOn() {
+		return TargetResult{}
+	}
 
 	var res TargetResult
 	var merged *targetWaiter
@@ -154,6 +172,29 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		res.Code, res.Host, res.Port, res.PendingID, res.Reason = code, w.target.Host, w.target.Port, w.id, reason
 		return res
 	}
+	const gateOffSettleReason = "the target gate was switched off while the call waited; nothing was pinned"
+	const mergedGateOffReason = "the target gate was switched off while the call waited and the merged approval was not given; retry the call"
+	settleGateOff := func() error {
+		for _, w := range waiters {
+			if w.id != 0 {
+				if _, err := i.settleTargetRequest(w.id, "denied", gateOffSettleReason); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	// Switched off while the rows were opened: the manager's close may have
+	// run before them, so close them here, as a waiting call does.
+	if gateOn != nil && !gateOn() {
+		if err := settleGateOff(); err != nil {
+			return blocked(waiters[0], TargetGateUnavailable, err.Error())
+		}
+		if merged != nil {
+			return blocked(merged, TargetApprovalPending, mergedGateOffReason)
+		}
+		return res
+	}
 	if scope.WaitBound <= 0 {
 		return blocked(waiters[0], TargetApprovalPending, "this call does not wait for approvals; the request stays open")
 	}
@@ -173,8 +214,16 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			ruleTimeout = timer.C
 		}
 		status, reason := "", ""
-		switch st := i.awaitTarget(ctx, merged.id, bound.C, ruleTimeout); st {
+		switch st := i.awaitTarget(ctx, merged.id, bound.C, ruleTimeout, gateOn); st {
 		case "allowed":
+		case waitGateOff:
+			if err := settleGateOff(); err != nil {
+				return blocked(merged, TargetGateUnavailable, err.Error())
+			}
+			if i.targetAllowed(merged.id) {
+				break
+			}
+			return blocked(merged, TargetApprovalPending, mergedGateOffReason)
 		case waitRuleTimeout:
 			status, reason = "timeout", "approval timed out"
 			if mergedAsk.TimeoutAction == "allow" {
@@ -195,11 +244,11 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		}
 	}
 
-	for _, w := range waiters {
+	for n, w := range waiters {
 		if w == merged || w.id == 0 {
 			continue
 		}
-		st := i.awaitTarget(ctx, w.id, bound.C, nil)
+		st := i.awaitTarget(ctx, w.id, bound.C, nil, gateOn)
 		if (st == "denied" || st == "timeout") && !w.created && i.wasMerged(w.id) {
 			// The row this call attached to was bound to another call and closed
 			// with it. That says nothing about the host: ask once more, with a
@@ -211,11 +260,20 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			if retry.id == 0 {
 				continue
 			}
-			w = retry
-			st = i.awaitTarget(ctx, w.id, bound.C, nil)
+			// Kept in waiters, so a gate-off release closes it too.
+			w, waiters[n] = retry, retry
+			st = i.awaitTarget(ctx, w.id, bound.C, nil, gateOn)
 		}
 		switch st {
 		case "allowed":
+		case waitGateOff:
+			if err := settleGateOff(); err != nil {
+				return blocked(w, TargetGateUnavailable, err.Error())
+			}
+			if i.targetAllowed(w.id) {
+				continue
+			}
+			return res
 		case waitElapsed:
 			return blocked(w, TargetApprovalPending, "no approval within the wait bound; the request stays open")
 		case waitCancelled:
@@ -298,13 +356,15 @@ const (
 	waitRuleTimeout = "wait_rule_timeout" // the timeout of a merged ask
 	waitCancelled   = "wait_cancelled"    // the call's context
 	waitGone        = "wait_gone"         // the row no longer exists (its conversation was deleted)
+	// waitGateOff means the scope's target gate was switched off while waiting.
+	waitGateOff = "wait_gate_off"
 )
 
 // awaitTarget waits for the decision on one request row and returns its status
 // (allowed | denied | timeout) or the way the wait ended. It never settles the
 // row. The row is re-read before each wait: that covers a decision taken before
 // the waiter registered, and one taken on another instance.
-func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTimeout <-chan time.Time) string {
+func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTimeout <-chan time.Time, enabled func() bool) string {
 	ch := i.pending.add(id)
 	defer i.pending.remove(id, ch)
 	poll := time.NewTicker(targetPollInterval)
@@ -315,7 +375,23 @@ func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTime
 			return waitGone
 		}
 		if err == nil && row.Status != "pending" {
+			// A human decision that won the race still counts.
+			if row.DecidedBy != "system" {
+				return row.Status
+			}
+			if enabled != nil && !enabled() {
+				return waitGateOff
+			}
+			// The persisted reason wins when another instance closed the row
+			// before this instance observed the gate flag change.
+			detail, detailErr := i.db.GetInterceptDetail(id)
+			if detailErr == nil && detail != nil && detail.Audit != nil && detail.Audit.DecisionReason == db.TargetGateDisabledReason {
+				return waitGateOff
+			}
 			return row.Status
+		}
+		if enabled != nil && !enabled() {
+			return waitGateOff
 		}
 		select {
 		case <-ch:
@@ -334,12 +410,32 @@ func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTime
 // leaving, and wakes the calls attached to it. It reports whether the row was
 // still open; a merged row closed this way never pins.
 func (i *Interceptor) settleMerged(id int64, status, reason string) bool {
+	resolved, _ := i.settleTargetRequest(id, status, reason)
+	return resolved
+}
+
+// settleTargetRequest closes one target request on behalf of the system and
+// wakes every local call waiting on it.
+func (i *Interceptor) settleTargetRequest(id int64, status, reason string) (bool, error) {
 	resolved, err := i.db.ResolveIntercept(id, status, "deny", reason, "system")
 	if err != nil || !resolved {
-		return false
+		return false, err
 	}
 	i.pending.resolve(id, false)
-	return true
+	return true, nil
+}
+
+// CloseTargetRequests closes every open target request in scope and wakes the
+// local calls waiting on the rows. Calls on other instances wake on their poll.
+func (i *Interceptor) CloseTargetRequests(scope db.TargetScopeRef, reason string) error {
+	ids, err := i.db.CloseTargetRequests(scope, reason)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		i.pending.resolve(id, false)
+	}
+	return nil
 }
 
 func (i *Interceptor) targetAllowed(id int64) bool {
