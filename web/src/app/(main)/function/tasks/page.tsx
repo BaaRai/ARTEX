@@ -3596,7 +3596,7 @@ function CreateTaskSheet({
                 <ChevronRightIcon className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
                 {t("Advanced settings")}
                 <span className="ml-auto font-normal text-muted-foreground text-xs">
-                  {t("Timeout · Heartbeat · First intent")}
+                  {t("Timeout · Heartbeat · First intent · Coverage · Target gate")}
                 </span>
               </CollapsibleTrigger>
               <CollapsibleContent className="grid gap-5 pt-5">
@@ -3678,9 +3678,17 @@ function CreateTaskSheet({
                   </NativeSelect>
                   <p className="text-muted-foreground text-xs">
                     {t(
-                      'The gate checks every outbound network target of an agent call and is the only place where the "block" rules above are evaluated against network targets: with it off, those rules never stop a connection. "Auto" leaves the backend default: on when the task links a company or carries asset rules, off otherwise. A target no approval pin covers waits for your decision in the approval panel; editable mid-run from the task overview.',
+                      'The gate checks the targets an agent call declares, and it is the only place where the "block" rules above are evaluated against network targets: with it off, those rules never stop a connection. A declared target that no approval pin covers waits about five minutes for your decision, then the call is refused — a timeout cannot approve. "Auto" leaves the backend default: on when the task links a company or carries any asset rule, off otherwise, so an allow-only list also turns it on. In sandbox mode the gate sees the call, not the worker\'s sockets, which the sandbox egress list governs; the gate also switches on the panel-hosted shared browser. Editable mid-run from the task overview.',
                     )}
                   </p>
+                  {targetGateMode === "off" &&
+                    interceptRules.some((r) => r.action !== "allow" && r.pattern.trim() !== "") && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400">
+                        {t(
+                          "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.",
+                        )}
+                      </p>
+                    )}
                 </div>
               </CollapsibleContent>
             </Collapsible>

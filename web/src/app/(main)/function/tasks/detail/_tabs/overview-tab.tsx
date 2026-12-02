@@ -1124,7 +1124,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [err, setErr] = React.useState("");
   // targetGate is undefined until the task row is read, so the switch never shows a guessed state.
   const [targetGate, setTargetGate] = React.useState<boolean | undefined>(undefined);
+  const [taskFinished, setTaskFinished] = React.useState(false);
   const [gateBusy, setGateBusy] = React.useState(false);
+  const [gateErr, setGateErr] = React.useState("");
   const [newAction, setNewAction] = React.useState<"block" | "allow">("block");
   const [newKind, setNewKind] = React.useState<AssetInterceptKind>("fuzzy_domain");
   const [newPattern, setNewPattern] = React.useState("");
@@ -1135,30 +1137,49 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [editPattern, setEditPattern] = React.useState("");
   const [editNote, setEditNote] = React.useState("");
 
-  const load = React.useCallback(async () => {
+  // The rules and the gate are read separately: a failure in one must not hide the other, and a failed
+  // read must never leave the switch disabled with no way to retry.
+  const loadRules = React.useCallback(async () => {
     try {
-      const [next, task] = await Promise.all([api.taskInterceptRules(taskId), api.task(taskId).catch(() => null)]);
-      setRules(next);
-      if (task) setTargetGate(!!task.target_gate);
-    } catch {
-      // Ignore transient errors
+      setRules(await api.taskInterceptRules(taskId));
+    } catch (e) {
+      setErr((e as Error).message);
     }
   }, [taskId]);
 
+  const loadGate = React.useCallback(async () => {
+    setGateErr("");
+    try {
+      const task = await api.task(taskId);
+      // A backend that omits the field reads as unknown, never as "off".
+      setTargetGate(typeof task.target_gate === "boolean" ? task.target_gate : undefined);
+      setTaskFinished(task.status === "done" || task.status === "failed" || task.status === "timeout");
+    } catch (e) {
+      setTargetGate(undefined);
+      setGateErr((e as Error).message);
+    }
+  }, [taskId]);
+
+  // Switching between two task details keeps this component mounted, so drop the previous task's state
+  // before the new read lands: otherwise the switch shows, and can write, another task's gate.
   React.useEffect(() => {
-    void load();
-  }, [load]);
+    setTargetGate(undefined);
+    setTaskFinished(false);
+    setGateErr("");
+    void loadRules();
+    void loadGate();
+  }, [loadRules, loadGate]);
 
   // toggleTargetGate flips the task's target gate. The API answers the patched task, so the switch shows
   // the state the backend actually stored rather than the one that was clicked.
   async function toggleTargetGate(next: boolean) {
     setGateBusy(true);
-    setErr("");
+    setGateErr("");
     try {
       const task = await api.setTaskTargetGate(taskId, next);
-      setTargetGate(!!task.target_gate);
+      setTargetGate(typeof task.target_gate === "boolean" ? task.target_gate : undefined);
     } catch (e) {
-      setErr((e as Error).message);
+      setGateErr((e as Error).message);
     } finally {
       setGateBusy(false);
     }
@@ -1178,7 +1199,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       });
       setNewPattern("");
       setNewNote("");
-      await load();
+      await loadRules();
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -1208,7 +1229,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
         enabled: r.enabled,
       });
       setEditId(null);
-      await load();
+      await loadRules();
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -1221,7 +1242,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     try {
       await api.deleteTaskInterceptRule(taskId, r.id);
     } catch {
-      await load();
+      await loadRules();
     }
   }
 
@@ -1230,10 +1251,13 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     try {
       await api.toggleTaskInterceptRule(taskId, r.id, !r.enabled);
     } catch {
-      await load();
+      await loadRules();
     }
   }
 
+  // Only an enabled block rule is affected by the gate; an allow rule or a switched-off rule is not, so the
+  // amber warning below must not fire for them.
+  const blockRuleCount = rules.filter((r) => r.enabled && r.action !== "allow").length;
   const placeholder = TASK_RULE_KIND_OPTIONS.find((o) => o.value === newKind)?.placeholder ?? "";
 
   return (
@@ -1254,31 +1278,53 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
         <div className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
           <Switch
             id={`task-target-gate-${taskId}`}
+            aria-describedby={`task-target-gate-note-${taskId}`}
             checked={targetGate === true}
-            disabled={gateBusy || targetGate === undefined}
+            disabled={gateBusy || targetGate === undefined || taskFinished}
             onCheckedChange={(checked) => void toggleTargetGate(checked)}
           />
           <label htmlFor={`task-target-gate-${taskId}`} className="cursor-pointer font-medium">
             {t("Target gate (approve outbound network targets)")}
           </label>
           <span
+            id={`task-target-gate-note-${taskId}`}
             className={`text-xs ${
-              targetGate === false && rules.length > 0 ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"
+              targetGate === false && blockRuleCount > 0
+                ? "text-amber-600 dark:text-amber-400"
+                : "text-muted-foreground"
             }`}
           >
             {targetGate === undefined
-              ? t("Reading the gate state…")
+              ? gateErr
+                ? t("The gate state could not be read.")
+                : t("Reading the gate state…")
               : targetGate
                 ? t(
-                    "On: a block rule below stops the call, and a target no approval covers waits for your decision before the connection opens.",
+                    "On: a block rule stops the call before it runs. A target that no approval pin covers waits about five minutes for your decision, then the call is refused.",
                   )
-                : rules.length > 0
+                : blockRuleCount > 0
                   ? t(
                       "Off: outbound connections are not checked, so the block rules below are NOT evaluated for network targets. Turn the gate on to enforce them.",
                     )
                   : t("Off: outbound connections are not checked against these rules.")}
           </span>
+          {targetGate === undefined && gateErr && (
+            <Button size="sm" variant="ghost" className="h-6 shrink-0 px-1.5" onClick={() => void loadGate()}>
+              <RefreshCwIcon className="size-3.5" /> {t("Retry")}
+            </Button>
+          )}
+          {gateErr && targetGate !== undefined && <span className="text-xs text-red-500">{gateErr}</span>}
+          {taskFinished && (
+            <span className="text-muted-foreground text-xs">
+              {t("This task has finished, so no tool call reads this gate.")}
+            </span>
+          )}
         </div>
+        <p className="text-muted-foreground text-xs">
+          {t(
+            "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.",
+          )}
+        </p>
         {/* Add form */}
         <div className="flex flex-wrap items-center gap-2">
           <NativeSelect size="sm" value={newAction} onChange={(e) => setNewAction(e.target.value as "block" | "allow")}>
