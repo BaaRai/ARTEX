@@ -69,6 +69,13 @@ no down migrations. An older binary refuses to start against a database that has
 migration it does not ship. To roll back an upgrade, take a dump before upgrading,
 then restore that dump into an empty database and start the previous release.
 
+When rehearsing a restore with v0.7.0, keep the ARTEX server stopped if the restored
+tasks and integrations must stay idle. This release has no read-only console mode.
+During startup the server starts the scheduler, restores eligible tasks,
+and starts tool discovery for enabled MCP servers with an empty tool cache.
+To verify saved records without starting this work, inspect the restored PostgreSQL
+copy in a read-only transaction.
+
 ## 4. Key rotation
 
 - **`jwt.key`** — signing key for the 7-day HS256 session tokens. Replacing it
