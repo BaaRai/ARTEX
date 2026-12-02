@@ -32,6 +32,12 @@ type DockerConfig struct {
 	HostAuditRoot     string // host path used in Docker bind mounts for AuditRoot
 	TaskNetPrefix     string // default artex-task-
 	EgressNet         string // default egress-net
+	// TaskDNS overrides the DNS servers of the task containers (worker and
+	// egress proxy). Empty keeps Docker's default (the embedded resolver at
+	// 127.0.0.11). On Docker Desktop — and any host where the embedded
+	// resolver forwards to a slow upstream — per-request DNS overhead can
+	// exceed the egress proxy's resolve budget; explicit servers keep it low.
+	TaskDNS []string
 }
 
 type taskContainers struct {
@@ -528,6 +534,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"Memory":         int64(256 << 20),
 				"NanoCpus":       int64(500_000_000),
 				"NetworkMode":    netName,
+				"Dns":            b.cfg.TaskDNS,
 				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
 			},
 		}
@@ -596,6 +603,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				},
 				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
 				"NetworkMode": netName,
+				"Dns":         b.cfg.TaskDNS,
 			},
 		}
 		wid, err := b.createContainer(ctx, workerName, workerSpec)
