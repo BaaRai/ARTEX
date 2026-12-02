@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -70,8 +71,10 @@ func TestEveryRouteHasPermission(t *testing.T) {
 }
 
 // No file in the package registers an API route without Server.handle. The
-// only allowed direct calls are the one inside handle and the root mux that
-// splits /api/ from the web UI.
+// only allowed direct calls are the one inside handle and the two root mux
+// routes that split /api/ from the web UI: root.Handle("/api/", ...) and
+// root.HandleFunc("/", ...). Any other root route, such as
+// root.HandleFunc("GET /api/leak", ...), would skip requireAuth.
 func TestNoRawRouteRegistration(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -102,7 +105,7 @@ func TestNoRawRouteRegistration(t *testing.T) {
 			recv, _ := sel.X.(*ast.Ident)
 			switch {
 			case name == "routes.go" && recv != nil && recv.Name == "mux":
-			case name == "server.go" && recv != nil && recv.Name == "root":
+			case name == "server.go" && recv != nil && recv.Name == "root" && rootRouteAllowed(sel.Sel.Name, call):
 			default:
 				t.Errorf("%s: raw %s call; register API routes with s.handle", fset.Position(call.Pos()), sel.Sel.Name)
 			}
@@ -111,8 +114,47 @@ func TestNoRawRouteRegistration(t *testing.T) {
 	}
 }
 
+// rootRouteAllowed reports whether a root mux call registers one of the two
+// allowed patterns.
+func rootRouteAllowed(method string, call *ast.CallExpr) bool {
+	if len(call.Args) == 0 {
+		return false
+	}
+	lit, ok := call.Args[0].(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return false
+	}
+	pattern, err := strconv.Unquote(lit.Value)
+	if err != nil {
+		return false
+	}
+	return (method == "Handle" && pattern == "/api/") || (method == "HandleFunc" && pattern == "/")
+}
+
+// The real handler answers 401 without a session for every authenticated
+// route, so the permission check is part of the production chain.
+func TestHandlerDeniesAuthenticatedRoutesWithoutSession(t *testing.T) {
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	h := s.Handler()
+	wildcard := regexp.MustCompile(`\{[^}]*\}`)
+	for pattern, p := range s.apiRoutes().perms {
+		if p != perm.Authenticated {
+			continue
+		}
+		method, path, _ := strings.Cut(pattern, " ")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, wildcard.ReplaceAllString(path, "x"), nil))
+		if rec.Code != 401 {
+			t.Errorf("%s without a session: status %d, want 401", pattern, rec.Code)
+		}
+	}
+}
+
 // A route added to the mux without a permission is denied with 403, even
-// with a valid session. Unknown paths and methods behave as before.
+// with a valid session, and an authenticated route needs a session even when
+// its path falls under the /api/auth/ prefix that requireAuth exempts.
+// Unknown paths and methods behave as before. The routes go through
+// handlerFor, the same chain Handler builds.
 func TestUntaggedRouteIsForbidden(t *testing.T) {
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
 	tok, err := signJWT(s.jwtKey)
@@ -131,7 +173,12 @@ func TestUntaggedRouteIsForbidden(t *testing.T) {
 		reached = true
 		w.WriteHeader(204)
 	})
-	h := s.requireAuth(mux.requirePerm())
+	wildcardReached := false
+	s.handle(mux, "GET /api/{kind}/items/list", perm.Authenticated, func(w http.ResponseWriter, _ *http.Request) {
+		wildcardReached = true
+		w.WriteHeader(204)
+	})
+	h := s.handlerFor(mux)
 	for _, tc := range []struct {
 		method, path string
 		bearer       bool
@@ -156,6 +203,24 @@ func TestUntaggedRouteIsForbidden(t *testing.T) {
 		h.ServeHTTP(rec, r)
 		if rec.Code != tc.want || reached {
 			t.Errorf("%s %s bearer=%v: status=%d reached=%v, want %d", tc.method, tc.path, tc.bearer, rec.Code, reached, tc.want)
+		}
+	}
+
+	// "GET /api/{kind}/items/list" matches /api/auth/items/list, which requireAuth
+	// exempts by prefix. The recorded permission still requires a session.
+	for _, tc := range []struct {
+		bearer bool
+		want   int
+	}{{false, 401}, {true, 204}} {
+		wildcardReached = false
+		r := httptest.NewRequest("GET", "/api/auth/items/list", nil)
+		if tc.bearer {
+			r.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if rec.Code != tc.want || wildcardReached != tc.bearer {
+			t.Errorf("GET /api/auth/items/list bearer=%v: status=%d reached=%v, want %d", tc.bearer, rec.Code, wildcardReached, tc.want)
 		}
 	}
 }
