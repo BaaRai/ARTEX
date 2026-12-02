@@ -44,7 +44,7 @@ func TestCapTextCutsOnRuneBoundary(t *testing.T) {
 // the whole state must still parse as text.
 func TestBuildDuplicateStateCutsOnRuneBoundary(t *testing.T) {
 	existing := make([]TriageCandidate, 0, 40)
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		existing = append(existing, TriageCandidate{
 			FindingID: int64(i + 1),
 			Name:      "数据泄露",

@@ -26,14 +26,8 @@ func renderNoiseProfile(p egress.Profile) string {
 	if p.Name == "" || p.Name == "off" || p.RPS <= 0 {
 		return ""
 	}
-	rps := int(p.RPS + 0.5)
-	if rps < 1 {
-		rps = 1
-	}
-	conc := p.MaxPerHost
-	if conc < 1 {
-		conc = 1
-	}
+	rps := max(int(p.RPS+0.5), 1)
+	conc := max(p.MaxPerHost, 1)
 	// The profile's delay between requests is 1/RPS (500 ms, 200 ms, 50 ms).
 	delayMS := int((time.Second / time.Duration(rps)) / time.Millisecond)
 	delaySec := strconv.FormatFloat(1/float64(rps), 'f', -1, 64)
