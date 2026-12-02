@@ -9,6 +9,11 @@ reads what it reports.
 Method discipline adapted from capability-matrix (MIT) and VulnHunter's
 benchmark harness (Apache-2.0).
 
+For the separate Solidity/EVM source-audit measurement protocol, see
+[`WEB3-REPORTABILITY.md`](WEB3-REPORTABILITY.md). Its reportability score is
+not interchangeable with this web-target benchmark or
+`scripts/web3-eval.py`'s tool-integration score.
+
 ## Layout
 
 | | |
