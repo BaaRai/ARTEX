@@ -58,6 +58,9 @@ var (
 		// the stage glue replaces the process image; it is the drop chain itself
 		{"cmd/artex/astool.go", ""},
 		{"cmd/artex/toolenv.go", ""},
+		// artex-exec-wrap is PID 1 of a per-task worker container (ARTEX_SANDBOX=required): it
+		// starts and reaps the commands of that container, never a process on the panel.
+		{"cmd/artex-exec-wrap/main.go", ""},
 	}
 	// Files allowed to read the database DSN and the environment-held LLM config: startup only.
 	reviewedStartupReads = []site{

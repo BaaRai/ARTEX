@@ -41,8 +41,15 @@ update_docker(){
   # database service (socket only, no network) must re-create it, and `up -d artex`
   # alone would leave the old postgres container, with its network, running. The data
   # volume is kept.
-  info "Building the image from this checkout (artex only)…"
-  docker compose build artex
+  # A .env from before the sandbox has no runner token; the panel and the runner share it.
+  if [ -f .env ] && ! grep -q '^ARTEX_RUNNER_TOKEN=[^[:space:]]' .env; then
+    t="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    if grep -q '^ARTEX_RUNNER_TOKEN=' .env; then sed -i.bak "s|^ARTEX_RUNNER_TOKEN=.*|ARTEX_RUNNER_TOKEN=$t|" .env && rm -f .env.bak; else printf 'ARTEX_RUNNER_TOKEN=%s\n' "$t" >> .env; fi
+    ok "ARTEX_RUNNER_TOKEN generated"
+  fi
+  info "Building the images from this checkout (panel, runner, worker, egress proxy)…"
+  docker compose build artex artex-runner
+  docker compose --profile build-only build artex-worker artex-egress-proxy
   info "Recreating the services (schema migrates automatically on restart)…"
   docker compose up -d
   ok "Update complete → http://localhost:8787"

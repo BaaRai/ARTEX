@@ -14,6 +14,7 @@ import (
 
 	"github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/mkilijanek/artex/agent"
 	"github.com/mkilijanek/artex/db"
 	"github.com/mkilijanek/artex/mcphttp"
 	"github.com/mkilijanek/artex/sandbox"
@@ -126,6 +127,10 @@ func (c *leasedMCPClient) Close() error {
 // reads after the user change. A refusal is logged with the key name only and returned, so the MCP
 // status shows it.
 func connectStdioMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
+	if agent.SandboxRequired() {
+		// A stdio server is a process on the panel, outside every task container.
+		return nil, fmt.Errorf("stdio MCP servers are not started with ARTEX_SANDBOX=required (use a remote MCP transport)")
+	}
 	iso := sandbox.Current()
 	env := jsonStrMap(m.Env)
 	if err := sandbox.ValidateVars(env); err != nil {

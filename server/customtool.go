@@ -358,7 +358,7 @@ func (s *Server) runCommandTool(ctx context.Context, execRaw json.RawMessage, pa
 		ctx, cancel = context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 120000))
 		defer cancel()
 	}
-	return actool.NewBash().Call(ctx, bashIn, tc)
+	return agent.NewBashTool().Call(ctx, bashIn, tc)
 }
 
 // ---------- script (Python only): temp file + stdin JSON + env ----------
@@ -368,6 +368,11 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	_ = json.Unmarshal(execRaw, &spec)
 	if strings.TrimSpace(spec.Code) == "" {
 		return actool.Errorf("script code is empty"), nil
+	}
+	if agent.SandboxRequired() {
+		// The interpreter would run on the panel as the tool user, outside the task's
+		// container; failing closed until script tools run in the worker.
+		return actool.Errorf("script tools do not run with ARTEX_SANDBOX=required (they would execute on the panel, outside the task's sandbox)"), nil
 	}
 	interp := s.pythonInterpreter()
 	if interp == "" {
@@ -549,6 +554,22 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 		guard = agent.NewTargetGuard("", true)
 	}
 	tr.DialContext = guard.DialContext
+	// ARTEX_SANDBOX=required: the request leaves from the panel process, not from the
+	// task's worker container and its egress proxy, so the task's egress policy (the one
+	// WebFetch enforces) applies to the URL, every redirect hop and every connection;
+	// a refusal is final. A direct call drops the environment proxy so the dialer sees
+	// the target; through a proxy the proxy address is the connection that is checked.
+	var sbPolicy *sandbox.EgressPolicy
+	if agent.SandboxRequired() {
+		sbPolicy = agent.SandboxEgressPolicy(ctx)
+		if err := sbPolicy.CheckURL(ctx, rawURL); err != nil {
+			return actool.Errorf("sandbox http tool blocked: " + err.Error()), nil
+		}
+		if proxyStr == "" {
+			tr.Proxy = nil
+		}
+		tr.DialContext = agent.SandboxScopeDialContext("http tool", sbPolicy, tr.DialContext)
+	}
 	// Direct dials are pinned to the checked IPs per request. Through any proxy only the
 	// proxy address is dialled: the proxy resolves the name itself, so DNS rebinding and
 	// IP-based allow rules are NOT enforced on the proxy leg (residual).
@@ -577,6 +598,11 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	// every hop that is not the original origin, and for good once a hop has left it.
 	left := false
 	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if sbPolicy != nil {
+			if err := sbPolicy.CheckURL(r.Context(), r.URL.String()); err != nil {
+				return fmt.Errorf("sandbox http tool blocked redirect: %w", err)
+			}
+		}
 		if err := guard.CheckRedirect(r, via); err != nil {
 			return err
 		}

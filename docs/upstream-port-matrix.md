@@ -91,3 +91,26 @@ Branch `phase-d/data-envelope-provenance`; plan [phase-d1-plan.md](phase-d1-plan
 | `975f634` derived data envelopes | **Adapted.** `agent/data_envelope.go` frames derived fields as `[[ARTEX_DATA nonce=N field=…]]` blocks, one 16-byte random nonce per planner message, worker launch and compressor request, and neutralises forged marker stems. Fork-specific: an opt-out, `ARTEX_DATA_ENVELOPE=0`, that keeps the previous renderers; with `ARTEX_BOUNDED_CONTEXT=1` the frames are rendered after the planner snapshot JSON, not inside it, with their own projection budget; `task_credentials` is framed because agents write it (`save_task_credential`); hints carry an `origin` key only with the envelope on. | No live-model evaluation; intent summaries and `stagnation_warning.directions` unframed (C15) |
 | `8acf1be`, `09ef702` code-owned tails and goal anchor | **Adapted.** `agent/untrusted_prompt.go`: `untrustedContentTail` for worker, pentest, main, auto and every chat agent (removed from the editable seeds), `untrustedDataRules` for the planner and the compressor, `compactorDataRule`, `plannerGoalAnchor`; bbot-recon skill note. Fork-specific: with `ARTEX_CACHE_PREFIX=1` the static rules are placed before the volatile part of the prompt so they stay in the cached prefix; the anchor follows the envelope opt-out. | Main agent still writes as `human` (C14, D.1 follow-up) |
 | `62c9b4a`, `bc33db2` fact provenance | **Adapted without the `prove_goal` change.** `record_fact` `source` enum, `operator_input` and unknown values refused for every model tool, `origin`/`source` in `list_facts`, `recent_facts`, `compactNode` and the compressor input; `seedFactSourceSchema` (`server/orchestration.go`) adds the property to existing databases once. The refusal message lists the allowed values and does not echo the supplied one. | `prove_goal` refusal of `target_response` facts: **DEFERRED** to the goal-proof iteration (Q8); declared source is spoofable |
+
+## Per-task sandbox, selective port (GHSA-9fqx-7xv3-gj58)
+
+Not a merge: this line's own isolation (`artex-tool`, uid 30002), migration ledger and module path make a wholesale
+merge a REJECT (see above). Upstream 0.7.1 plus its later sandbox fixes were taken as follows.
+
+| Decision | Item | Notes |
+|---|---|---|
+| PORT | `sandbox/` runner, Docker backend, egress proxy and policy; `cmd/artex-runner`, `cmd/artex-egress-proxy`, `cmd/artex-exec-wrap`; the three Dockerfiles | worker uid changed to 30002 (this line's tool user); proxy and its audit directory keep 10001 |
+| PORT | Engine wiring: runner health before a task, kill on pause and delete, runner `Delete` on task delete, sandbox context for planner and workers | same coverage as upstream |
+| PORT | Bash and command tools in the worker; `WebFetch` and `http` tool egress policy; `exact_ip` allow rules | the `http` tool gate is adapted to this line's `runHTTPTool` |
+| PORT | Fail-closed `ARTEX_SANDBOX=required` default, compose services, token generation in `install.sh`/`update.sh` | |
+| ADAPT | stdio MCP, `script` tools, interactive shell | refused in `required` mode at the single spawn points; upstream reaches the same state through its discovery guards |
+| DEFER | Operator approval of company scope (upstream 0019-0025, GHSA-4m9x-c3fg-cwjr) | company assets grant no egress until ported |
+| ADD | File tools of a task confined with Landlock | not in upstream; a worker-planted link must not lead the panel-side file tools into another task (`docs/SANDBOX.md`) |
+| DEFER | Shared-browser scope gate | the seeded Playwright `browser` MCP is stdio, hence refused in `required` mode: no browser tool there |
+| DEFER | Norma v0.8.2 replacing the vendored v0.4.8 (#102) | separate change |
+
+Verification: unit and integration tests, `go test ./... -p 1` on PostgreSQL 16, the live Docker e2e
+(`ARTEX_SANDBOX_DOCKER_TEST=1`, runner + worker + proxy), a live test of the panel tool through the runner HTTP
+handler to a worker, and a compose smoke test (panel, runner, worker, shared workspace in both directions).
+Not exercised: a full agent run with an LLM.
+

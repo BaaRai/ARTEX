@@ -90,7 +90,7 @@ jobs:
 
   # ③ Collect all zips → create the GitHub Release
   release:
-    needs: [binaries, ghcr, ghcr-signal]
+    needs: [binaries, ghcr, ghcr-signal, sandbox-images]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -291,6 +291,52 @@ jobs:
             echo "Image: $IMAGE:$VERSION"
             echo "Digest: $DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Sandbox images: the runner, the per-task worker and the egress proxy. With the default
+  # ARTEX_SANDBOX=required the panel image cannot run agent commands without them, so they are
+  # published from the same tag, under the same owner and with the same SBOM attestation.
+  sandbox-images:
+    needs: binaries
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { name: runner, dockerfile: Dockerfile.runner }
+          - { name: worker, dockerfile: Dockerfile.worker }
+          - { name: egress-proxy, dockerfile: Dockerfile.egress-proxy }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate fork version and image name
+        id: version
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.ref_name }}
+          IMAGE_OWNER: ${{ github.repository_owner }}
+          IMAGE_NAME: ${{ matrix.name }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+m$ ]] || { echo "Expected vMAJOR.MINOR.PATCHm"; exit 1; }
+          {
+            echo "version=${RELEASE_TAG#v}"
+            echo "image=ghcr.io/${IMAGE_OWNER,,}/artex-${IMAGE_NAME}"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          build-args: ARTEX_VERSION=${{ inputs.version || github.ref_name }}
+          tags: |
+            ${{ steps.version.outputs.image }}:${{ inputs.version || github.ref_name }}
+            ${{ steps.version.outputs.image }}:${{ steps.version.outputs.version }}
+            ${{ steps.version.outputs.image }}:latest-m
+          sbom: true
 
   # The sidecar tests, with the same database service as ci.yml. The sidecar image is not
   # pushed unless they pass. There is no image scanner in the repository: scan the image by

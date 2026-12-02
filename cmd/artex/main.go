@@ -171,7 +171,28 @@ func run() int {
 		iso.ReportFailure("E1", "the egress forwarder is not running ("+err.Error()+"): tools cannot use the global egress proxy")
 	}
 
+	sandboxCfg, err := sandbox.PanelConfigFromEnv()
+	if err != nil {
+		log.Printf("[sandbox] invalid configuration: %v", err)
+		return 1
+	}
+	var sandboxClient server.SandboxClient
+	if sandboxCfg.Mode == sandbox.ModeRequired {
+		sandboxClient = sandbox.NewClient(sandboxCfg.RunnerURL, sandboxCfg.RunnerToken)
+		hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
+		h, herr := sandboxClient.Health(hctx)
+		hcancel()
+		if herr != nil || !h.OK || !h.Docker {
+			log.Printf("[sandbox] ARTEX_SANDBOX=required: runner is currently unavailable (%v); tasks are refused until artex-runner is healthy: %s", herr, sandboxCfg.RunnerURL)
+		} else {
+			log.Printf("[sandbox] ARTEX_SANDBOX=required: connected to artex-runner %s (workers=%d version=%s)", sandboxCfg.RunnerURL, h.Workers, h.Version)
+		}
+	} else {
+		server.LogSandboxOffBanner()
+	}
+
 	options := []server.Option{server.WithControlPlane(*addr, *proxy), server.WithEnvLLM(envLLM, envLLMOK)}
+	options = append(options, server.WithSandbox(sandboxClient, sandboxCfg.Mode))
 	if endpointsErr == nil {
 		options = append(options, server.WithDatabaseEndpoints(dbEndpoints))
 	}

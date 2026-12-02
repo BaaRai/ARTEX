@@ -57,6 +57,13 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      # Per-task sandbox. Empty means the default, "required": tasks need artex-runner (not part of
+      # this template) and are refused without it. Set ARTEX_SANDBOX=off to keep agent commands in
+      # this container (explicit degraded mode, loud log banner), or add the runner and set
+      # ARTEX_RUNNER_URL and ARTEX_RUNNER_TOKEN. See docs/SANDBOX.md.
+      ARTEX_SANDBOX: ${ARTEX_SANDBOX:-}
+      ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-}
+      ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:-}
       ARTEX_UNTRUSTED_BOUNDARY: ${ARTEX_UNTRUSTED_BOUNDARY:-1}
       ARTEX_PG_DSN: postgres://${POSTGRES_USER:-artex}:${POSTGRES_PASSWORD}@/${POSTGRES_DB:-artex}?host=/run/artex-private/postgres&sslmode=disable
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

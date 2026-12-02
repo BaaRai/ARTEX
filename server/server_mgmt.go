@@ -168,6 +168,15 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
+	// Remove the task's worker, egress proxy and internal network once nothing runs.
+	if s.sandboxClient != nil && s.sandboxMode == sandbox.ModeRequired {
+		dctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		_, derr := s.sandboxClient.Delete(dctx, id)
+		cancel()
+		if derr != nil && !errors.Is(derr, sandbox.ErrNotFound) {
+			log.Printf("[sandbox] delete task %s container resources: %v", id, derr)
+		}
+	}
 	result, err := s.m.DeleteTask(id, opts)
 	if err != nil {
 		var committed *taskDeleteCommittedError

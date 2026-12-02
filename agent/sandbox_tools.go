@@ -60,6 +60,11 @@ func newFileTool(name string) actool.CoreTool {
 	return nil
 }
 
+// EnvFileToolsUnconfined set to 1 lets the file tools work on a task's workspace without the
+// directory confinement, for a host whose kernel has no Landlock. It leaves the link bridge between
+// tasks open (docs/SANDBOX.md).
+const EnvFileToolsUnconfined = "ARTEX_SANDBOX_FILETOOLS_UNCONFINED"
+
 // Limits of one helper call. They are variables so the tests can shorten them.
 var (
 	toolfsTimeout     = 120 * time.Second
@@ -82,6 +87,10 @@ type toolfsRequest struct {
 	Input          []byte `json:"input"`
 	WorkingDir     string `json:"working_dir"`
 	MaxOutputChars int    `json:"max_output_chars"`
+	// Confine, when set, restricts the helper to this directory before the tool runs
+	// (ConfineToDir): a task's workspace is written by its worker, so a link planted there must
+	// not lead the file tools anywhere else.
+	Confine string `json:"confine,omitempty"`
 	// Debug makes the answer name the ripgrep binary in use. The server never sets it; the
 	// private test harness sends it to a helper it starts itself.
 	Debug bool `json:"debug,omitempty"`
@@ -117,6 +126,11 @@ func RunToolfs(in io.Reader, out io.Writer) error {
 	t := newFileTool(req.Tool)
 	if t == nil {
 		return fmt.Errorf("%q is not a file tool", req.Tool)
+	}
+	if req.Confine != "" {
+		if err := ConfineToDir(req.Confine); err != nil {
+			return fmt.Errorf("confine the file tool to the task directory: %w", err)
+		}
 	}
 	// The helper starts fresh for every call, so a missing ripgrep would be looked for with npm
 	// every time. The image carries it; without it the pure-Go search answers.
@@ -216,6 +230,18 @@ func (t *isolatedFileTool) AcceptsRawInput() bool {
 // Call runs the tool in the helper. With isolation off the SDK tool runs in process, as before.
 func (t *isolatedFileTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	iso := sandbox.Current()
+	// A task's workspace is written by its worker container. In required mode the file tools may
+	// only touch it confined to that directory, which needs the helper; without isolation they would
+	// run in this process, as the server user, and follow whatever link the worker planted.
+	confine := ""
+	if SandboxRequired() {
+		if info, ok := SandboxRunInfoFromContext(ctx); ok && info.TaskDir != "" && os.Getenv(EnvFileToolsUnconfined) != "1" {
+			if !iso.On() {
+				return actool.Errorf("Error: file tools are unavailable in ARTEX_SANDBOX=required mode without tool isolation (they would run as the server user on a directory the worker writes)"), nil
+			}
+			confine = filepath.Clean(info.TaskDir)
+		}
+	}
 	if !iso.On() {
 		return t.CoreTool.Call(ctx, input, tc)
 	}
@@ -237,7 +263,7 @@ func (t *isolatedFileTool) Call(ctx context.Context, input json.RawMessage, tc *
 			return actool.Result{}, fmt.Errorf("working directory: %w", err)
 		}
 	}
-	req := toolfsRequest{Tool: name, Input: input, WorkingDir: dir, MaxOutputChars: tc.MaxOutputChars}
+	req := toolfsRequest{Tool: name, Input: input, WorkingDir: dir, MaxOutputChars: tc.MaxOutputChars, Confine: confine}
 	resp, err := callToolfs(ctx, iso, lease, req)
 	if err != nil {
 		log.Printf("[toolfs] %s: %v", name, err)
@@ -364,6 +390,10 @@ func defaultTools() []actool.CoreTool {
 	for i, t := range tools {
 		if isFileTool(t.Name()) {
 			tools[i] = &isolatedFileTool{CoreTool: t}
+		} else if t.Name() == "Bash" {
+			// With ARTEX_SANDBOX=required every Bash call runs in the task's worker
+			// container; otherwise the call is unchanged (sandbox.go).
+			tools[i] = &sandboxBashTool{CoreTool: t}
 		}
 	}
 	return tools

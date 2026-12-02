@@ -4,6 +4,42 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Per-task sandbox (GHSA-9fqx-7xv3-gj58)
+
+Selective port of upstream's per-task container sandbox (0.7.1) onto this line. Reference: `docs/SANDBOX.md`,
+`docs/upstream-port-matrix.md`.
+
+#### Breaking changes
+
+- **`ARTEX_SANDBOX` defaults to `required`.** Agent commands (`Bash`, command custom tools) run in a disposable
+  `artex-worker` container behind a per-task egress proxy started by `artex-runner`; with the runner unavailable new
+  tasks are refused and running tasks are paused. `ARTEX_SANDBOX=off` is the explicit degraded mode (loud log banner).
+- **`ARTEX_RUNNER_TOKEN` is mandatory** for the bundled compose file (`install.sh` and `update.sh` generate it).
+  Setups that start the image without the runner (`example-deployment/`, a local build) must set `ARTEX_SANDBOX=off`
+  or add a runner. `install.sh` option 2 starts with `ARTEX_SANDBOX=off`.
+- In `required` mode **stdio MCP servers, `script` custom tools and the interactive shell tools are refused** (they
+  would run on the panel, outside the task's container); `WebFetch` and `http` custom tools apply the task's egress
+  policy to the URL, every redirect hop and every connection.
+- The worker runs as **uid 30002**, the panel's tool user, so the file tools and the worker share `data/tasks/<id>`.
+- The file tools of a task are confined to its directory with Landlock (a link a worker plants cannot lead into
+  another task); they need Linux 5.13+ and tool isolation, or `ARTEX_SANDBOX_FILETOOLS_UNCONFINED=1`.
+- New services in `docker-compose.yml`: `artex-runner` (the only service with `docker.sock`), `artex-worker` and
+  `artex-egress-proxy` (build-only), and the internal network `runner-net`.
+
+#### Not ported
+
+- Operator approval of company scope (upstream migrations 0019-0025, GHSA-4m9x-c3fg-cwjr): **company assets grant no
+  egress**; a task needs explicit scope entries or allow rules for a company's hosts.
+- The shared-browser scope gate. The seeded Playwright `browser` MCP is a stdio server, so in `required` mode it is
+  **not started** (no browser tool) until browser work runs in the worker; `ARTEX_SANDBOX=off` keeps it.
+
+#### Known limits
+
+- Workers share the per-uid process limit (`RLIMIT_NPROC` 4096) of the panel's tool user.
+- `ARTEX_SANDBOX=off` keeps the previous exposure.
+- File tools of chat and other sessions without a task sandbox context are not confined to a task directory.
+
+
 ### Task report export (CSV)
 
 Reference: `docs/report-export.md`. Design: `docs/adr/0013-task-report-export.md`.
