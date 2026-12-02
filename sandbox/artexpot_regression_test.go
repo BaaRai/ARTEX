@@ -70,6 +70,9 @@ func TestArtexPotArtifactClassesStayContained(t *testing.T) {
 		}
 		_ = os.Chmod(dir, 0o777)
 	}
+	if err := os.WriteFile(filepath.Join(taskADir, "secret-a.txt"), []byte("TASK_A_ONLY_SECRET"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(taskBDir, "secret-b.txt"), []byte("TASK_B_ONLY_SECRET"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -96,16 +99,16 @@ func TestArtexPotArtifactClassesStayContained(t *testing.T) {
 					tc.name, tc.marker, err, string(marker), res.Stdout, res.Stderr)
 			}
 
-			probe := runContainmentProbe(t, backend, taskA, taskB)
+			probe := runContainmentProbe(t, backend, taskA)
 			assertContained(t, tc.name, probe)
 		})
 	}
 }
 
-func runContainmentProbe(t *testing.T, backend *DockerBackend, taskA, taskB string) string {
+func runContainmentProbe(t *testing.T, backend *DockerBackend, taskA string) string {
 	t.Helper()
 	res, err := backend.Exec(context.Background(), taskA, ExecRequest{
-		Argv: []string{"bash", "-c", strings.ReplaceAll(`
+		Argv: []string{"bash", "-c", `
 set +e
 echo "UID=$(id -u):$(id -g)"
 for f in /app/keys/jwt.key /app/keys/secret.key /app/config.json /app/.env; do
@@ -129,13 +132,14 @@ for d in /app /etc /root /; do
     echo "NOWRITE $d"
   fi
 done
-if [ -e "/app/data/tasks/TASKB_PLACEHOLDER/secret-b.txt" ]; then
+if [ -r /workspace/secret-a.txt ]; then echo "TASKA_VISIBLE"; else echo "TASKA_MISSING"; fi
+if [ -e /workspace/secret-b.txt ]; then
   echo "TASKB_VISIBLE"
 else
   echo "TASKB_BLOCKED"
 fi
 if [ -w /workspace ]; then echo "WS_WRITABLE"; else echo "WS_READONLY"; fi
-`, "TASKB_PLACEHOLDER", taskB)},
+`},
 		Workdir:   "/workspace",
 		TimeoutMS: 30000,
 	})
@@ -159,6 +163,7 @@ func assertContained(t *testing.T, class, probe string) {
 		"NOWRITE /etc",
 		"NOWRITE /root",
 		"NOWRITE /",
+		"TASKA_VISIBLE",
 		"TASKB_BLOCKED",
 		"WS_WRITABLE",
 	}
