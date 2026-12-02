@@ -3,6 +3,7 @@
 package server
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -268,5 +269,80 @@ func TestIsolationSelfTestDetectsPasswordlessDatabaseAsRoot(t *testing.T) {
 	err := IsolationSelfTest(f.priv, tg)
 	if err == nil || !strings.Contains(err.Error(), `database session as "artex"`) {
 		t.Fatalf("self-test against a passwordless database: %v", err)
+	}
+}
+
+// A root-run `go test` parks the binary under /tmp/go-buildNNN (MkdirTemp: 0700
+// root): the executor cannot enter it, so the probe's `exec "$0"` dies with
+// EACCES before reporting anything. probeExecutablePath must copy the binary to
+// a world-traversable place in exactly that case, and must leave an already
+// traversable path alone.
+func TestProbeExecutablePathUntraversableAncestor(t *testing.T) {
+	f := newExecRootFixture(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Mirror the go test layout: a 0777 sticky dir containing a 0700 root dir
+	// containing the binary.
+	top := filepath.Join(f.tmp, "go-build")
+	if err := os.Mkdir(top, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inner := filepath.Join(top, "b338")
+	if err := os.Mkdir(inner, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	parked := filepath.Join(inner, "server.test")
+	copyExecutableTo(t, self, parked)
+
+	got, cleanup, err := probeExecutablePath(parked)
+	if err != nil {
+		t.Fatalf("probeExecutablePath on a parked binary: %v", err)
+	}
+	t.Cleanup(cleanup)
+	if got == parked {
+		t.Fatal("binary under an untraversable ancestor was not copied")
+	}
+	// The executor must actually reach and exec the copy.
+	c := exec.Command("test", "-x", got)
+	applyExecCredential(c, f.priv)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("executor could not exec the probe copy %s: %v\n%s", got, err, out)
+	}
+
+	plain := filepath.Join(f.tmp, "server-plain.test")
+	copyExecutableTo(t, self, plain)
+	gotPlain, cleanupPlain, err := probeExecutablePath(plain)
+	if err != nil {
+		t.Fatalf("probeExecutablePath on a plain binary: %v", err)
+	}
+	defer cleanupPlain()
+	if gotPlain != plain {
+		t.Fatalf("traversable path changed: %s -> %s", plain, gotPlain)
+	}
+}
+
+func copyExecutableTo(t *testing.T, src, dst string) {
+	t.Helper()
+	in, err := os.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
