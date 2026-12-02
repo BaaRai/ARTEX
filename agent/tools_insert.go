@@ -751,6 +751,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.leaseStatus(),
 		t.waitForLease(),
 		t.taskBriefTool(),
+		// report_trap (#767): declare an examined artifact malicious; stops the whole task.
+		t.reportTrapTool(),
 		// The following tools are still [not given] to workers, reserved for
 		// planner/main (reading context, cross-work retrospection are planning duties; a
 		// worker only executes and writes back its single intent):

@@ -39,6 +39,8 @@ var (
 		"The planner judged the task goals met and set the task to done, then cancelled the Workers still running; these intents are marked stopped, not failed")
 	AbortSettleDrainTimeout = cause("settle_drain_timeout", "Task timeout wrap-up wait expired",
 		"After the task hit timeout it waited for running Workers to wrap up gracefully, but the 90-second drain grace was still not enough, so a hard cancel was performed; intents are marked exhausted, and facts and assets already written during wrap-up are kept")
+	AbortTrapped = cause("trapped", "A worker flagged an artifact as malicious",
+		"A worker reported an artifact (a file, a downloaded binary, a payload) as malicious via report_trap (#767). The whole task — every worker running under it — was stopped immediately and the task moved to a terminal state; it cannot be revived until an operator reviews and clears the trap (ClearTaskTrap)")
 
 	// Per-work context.
 	AbortKilledByPlanner = cause("killed_by_planner", "The planner terminated this intent",

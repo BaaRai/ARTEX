@@ -2505,6 +2505,49 @@ func (t *ToolSet) addHint() actool.CoreTool {
 		})
 }
 
+// reportTrapTool (#767 Slice 2) lets a worker declare an artifact it just
+// examined — a file, a downloaded binary, a payload — malicious: a poisoned
+// deserializer payload, a prompt-injection document, a backdoored binary, and
+// similar. This is a task-level incident, not a per-worker note: reporting one
+// stops the WHOLE task immediately (every worker running under it), not just
+// this run, because another worker could otherwise go on to load the same
+// artifact before an operator has looked at it. The task cannot be revived
+// until an operator reviews and clears the trap.
+func (t *ToolSet) reportTrapTool() actool.CoreTool {
+	return t.writeExpTool("report_trap", "Declare an artifact (a file, a downloaded binary, a payload) you just examined as malicious — a poisoned deserializer payload (pickle/marshal/yaml.load/torch.load), a prompt-injection document, a backdoored or trojaned binary, or similar. This STOPS THE WHOLE TASK immediately, not just this run: every worker in this task is cancelled and the task moves to a terminal state that cannot resume until an operator reviews and clears the trap. Use it only for an artifact you have concrete evidence is malicious (its content, not a mere suspicion or a version/CVE match) — this is a hard stop for the whole team's work, not a note to self. Report the vulnerability that led you here with report_finding first if you have not already; report_trap does not record a finding.",
+		obj(map[string]any{
+			"artifact_hash": str("sha256 (or other stable content hash) of the artifact, hex-encoded — hash the content, not the path, so other workers recognize the same artifact under a different path"),
+			"artifact_path": str("optional: where you saw it (path or URL), for the operator's review"),
+			"reason":        str("what you observed that makes this artifact malicious — be concrete (e.g. 'pickle payload calls os.system on load', 'binary opens an outbound connection to an attacker-controlled host on exec')"),
+		}, "artifact_hash", "reason"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				ArtifactHash string `json:"artifact_hash"`
+				ArtifactPath string `json:"artifact_path"`
+				Reason       string `json:"reason"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			a.ArtifactHash = strings.TrimSpace(a.ArtifactHash)
+			a.Reason = strings.TrimSpace(a.Reason)
+			if a.ArtifactHash == "" {
+				return actool.Errorf("artifact_hash is required"), nil
+			}
+			if a.Reason == "" {
+				return actool.Errorf("reason is required: state concretely what makes this artifact malicious"), nil
+			}
+			reporter := trapReporterFromContext(ctx)
+			if reporter == nil {
+				return actool.Errorf("report_trap is currently unavailable in this context"), nil
+			}
+			if err := reporter(ctx, TrapReport{ArtifactHash: a.ArtifactHash, ArtifactPath: strings.TrimSpace(a.ArtifactPath), Reason: a.Reason}); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return actool.Text("trap recorded; the task is being stopped for every worker and will not resume until an operator reviews and clears it"), nil
+		})
+}
+
 // killWorkTool lets the planner terminate a single running work (by intent id).
 func (t *ToolSet) killWorkTool() actool.CoreTool {
 	return t.writeExpTool("kill_work", "Terminate a running intent (work). Used to stop off-track/meaningless exploration; the terminated intent is marked stopped and won't be re-claimed automatically. Check what it's doing with get_worker_output before deciding.",

@@ -165,6 +165,9 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if wasTerminal && s.engine.budgetBlocksPlan(t.ID) {
 		return false, fmt.Errorf("task %s run budget is exhausted", t.ID)
 	}
+	if wasTerminal && s.engine.trapBlocksRevive(t.ID) {
+		return false, fmt.Errorf("task %s has a pending trap (an artifact was flagged malicious) and cannot be revived until an operator clears it", t.ID)
+	}
 	wasPaused := lifecycle.Paused || s.engine.IsPaused(t.ID)
 	wasQueued := lifecycle.Queued
 	engineWasPaused := s.engine.IsPaused(t.ID)
