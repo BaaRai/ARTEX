@@ -93,7 +93,7 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 	got := map[string]string{}
 	seen := map[string]bool{}
 	done := false
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		if !strings.HasPrefix(line, "SEAL ") {
 			continue
 		}

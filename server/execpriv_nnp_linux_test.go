@@ -17,7 +17,7 @@ func noNewPrivsOfThread(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		if v, ok := strings.CutPrefix(line, "NoNewPrivs:"); ok {
 			return strings.TrimSpace(v)
 		}

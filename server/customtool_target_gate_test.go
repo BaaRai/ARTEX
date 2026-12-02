@@ -384,8 +384,8 @@ func (p *toolScript) next(t *testing.T) string {
 
 // lastToolResult is the text of the last tool result the model is shown.
 func lastToolResult(msgs []llm.Message) string {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		for _, b := range msgs[i].Content {
+	for _, msg := range slices.Backward(msgs) {
+		for _, b := range msg.Content {
 			if b.Type != llm.BlockToolResult {
 				continue
 			}
