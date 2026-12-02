@@ -62,8 +62,7 @@ func do(t *testing.T, g *Governor, ctx context.Context, method, u string) (int, 
 func parallel(n int, f func(i int)) {
 	var wg sync.WaitGroup
 	for i := range n {
-		wg.Add(1)
-		go func() { defer wg.Done(); f(i) }()
+		wg.Go(func() { f(i) })
 	}
 	wg.Wait()
 }

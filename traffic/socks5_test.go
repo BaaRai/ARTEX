@@ -29,9 +29,7 @@ func startEchoServer(t *testing.T, network, addr string) (net.Listener, *atomic.
 	}
 	var accepted atomic.Int32
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
@@ -45,7 +43,7 @@ func startEchoServer(t *testing.T, network, addr string) (net.Listener, *atomic.
 				_, _ = io.Copy(conn, conn)
 			}(c)
 		}
-	}()
+	})
 	t.Cleanup(func() {
 		_ = ln.Close()
 		wg.Wait()
@@ -855,7 +853,7 @@ func TestRawTCPAtomicBlobSpillConcurrent(t *testing.T) {
 	const workers = 8
 	var wg sync.WaitGroup
 	hashes := make([]string, workers)
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()

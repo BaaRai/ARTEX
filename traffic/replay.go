@@ -210,7 +210,7 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 		if http.CanonicalHeaderKey(strings.TrimSpace(h.Name)) != "Connection" {
 			continue
 		}
-		for _, token := range strings.Split(h.Value, ",") {
+		for token := range strings.SplitSeq(h.Value, ",") {
 			if token = strings.TrimSpace(token); token != "" {
 				connectionNamed[http.CanonicalHeaderKey(token)] = true
 			}

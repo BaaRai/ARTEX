@@ -423,14 +423,12 @@ func TestResolverCacheTTLAndCollapse(t *testing.T) {
 	// Concurrent lookups for one host collapse into one.
 	g.res.hold = make(chan struct{})
 	var wg sync.WaitGroup
-	for n := 0; n < 8; n++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 8 {
+		wg.Go(func() {
 			if res, err := cache.lookup(context.Background(), "app.example.com", false); err != nil || !slices.Equal(res.ips, []string{"203.0.113.7"}) {
 				t.Errorf("lookup = %+v, %v", res, err)
 			}
-		}()
+		})
 	}
 	eventually(t, "the shared lookup", func() bool { return g.res.lookups("app.example.com") == 1 })
 	time.Sleep(20 * time.Millisecond)
@@ -1010,7 +1008,7 @@ func TestPinFirstUseLoggedOncePerVersion(t *testing.T) {
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.store.approve(g.requests("first", g.fetch(appURL)))
-	for n := 0; n < 3; n++ {
+	for range 3 {
 		g.passes("pinned", g.fetch(appURL))
 	}
 	if got := g.store.outcomes(); !slices.Equal(got, []string{"allowed/pin_match"}) {

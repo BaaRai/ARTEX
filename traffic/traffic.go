@@ -1983,8 +1983,7 @@ func writeHostDeleteStageJournal(path string, journal hostDeleteStageJournal) er
 // first, and drops the staging directory once everything is home.
 func restoreTrees(stageDir string, moves []stagedTrafficPath) error {
 	var errs []error
-	for i := len(moves) - 1; i >= 0; i-- {
-		move := moves[i]
+	for _, move := range slices.Backward(moves) {
 		if _, err := os.Lstat(move.source); err == nil {
 			errs = append(errs, fmt.Errorf("restore destination already exists: %s", move.source))
 			continue
