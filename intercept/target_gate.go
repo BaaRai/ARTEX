@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -524,12 +525,7 @@ func exemptionHolds(ct *checkedTarget) bool {
 	if ct.Kind != TargetDomain || ct.err != nil || len(ct.ips) == 0 {
 		return false
 	}
-	for _, ip := range ct.ips {
-		if voidsExemption(ip) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(ct.ips, voidsExemption)
 }
 
 // coveringPin returns the pin that covers the resolved addresses: the first

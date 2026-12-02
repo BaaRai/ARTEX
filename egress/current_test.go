@@ -20,9 +20,7 @@ func TestSetProfileConcurrentAndConsistent(t *testing.T) {
 	names := []string{"off", "quiet", "balanced", "aggressive"}
 	var wg sync.WaitGroup
 	for i := range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for j := range 200 {
 				p, _ := ProfileByName(names[(i+j)%len(names)])
 				SetProfile(p)
@@ -32,7 +30,7 @@ func TestSetProfileConcurrentAndConsistent(t *testing.T) {
 				}
 				_ = CurrentProfile()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	for _, name := range names {
