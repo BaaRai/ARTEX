@@ -90,7 +90,7 @@ func toolCallThenStop(tool, input string) captureUsageProvider {
 }
 
 // hookReachFixture is one opted-in task and its exploration on the test database,
- // plus a Bash call whose only effect would be to create marker — which the blocking hooks must prevent.
+// plus a Bash call whose only effect would be to create marker — which the blocking hooks must prevent.
 type hookReachFixture struct {
 	expID   int64
 	taskID  string
