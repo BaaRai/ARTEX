@@ -270,6 +270,32 @@ func (d *DB) ResolveTargetRequest(id int64, allowed bool, approver, remoteAddr s
 		return nil, false, err
 	}
 	defer tx.Rollback()
+	// Approval and task-gate updates serialize on the task row. Lock it before
+	// the pending row, matching task deletion's task -> pending lock order.
+	var initialTaskID sql.NullString
+	err = tx.QueryRow(`SELECT task_id FROM intercept_pending
+WHERE id=$1 AND status='pending' AND target_key IS NOT NULL`, id).Scan(&initialTaskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	taskGateEnabled := true // conversation scopes use the turn's captured gate value
+	if allowed && initialTaskID.Valid {
+		taskIDValue, parseErr := strconv.ParseInt(initialTaskID.String, 10, 64)
+		if parseErr != nil {
+			return nil, false, fmt.Errorf("target request %d: task id %q: %w", id, initialTaskID.String, parseErr)
+		}
+		lockErr := tx.QueryRow(`SELECT target_gate FROM tasks
+WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskIDValue).Scan(&taskGateEnabled)
+		if errors.Is(lockErr, sql.ErrNoRows) {
+			taskGateEnabled = false
+		} else if lockErr != nil {
+			return nil, false, lockErr
+		}
+	}
+
 	var taskID sql.NullString
 	var convID sql.NullInt64
 	var raw []byte
@@ -288,24 +314,34 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 		}
 	}
 	status, action, reason, execution := "denied", "deny", "user rejected the target; nothing was pinned", "not_executed"
+	decidedBy := "human"
 	if allowed {
 		if len(audit.Targets) != 1 {
 			return nil, false, fmt.Errorf("target request %d records %d targets, want 1", id, len(audit.Targets))
 		}
-		scope := TargetScopeRef{ConversationID: convID.Int64}
+		if taskID.Valid && !taskGateEnabled {
+			// A late approval must not recreate an allow after the operator
+			// switched the task gate off. The task row lock above makes this
+			// decision atomic with UpdateTask.
+			reason = "the target gate was switched off before approval; nothing was pinned"
+			decidedBy = "system"
+			audit.Targets[0].Outcome = "denied"
+		} else {
+			scope := TargetScopeRef{ConversationID: convID.Int64}
 		if taskID.Valid {
 			if scope.TaskID, err = strconv.ParseInt(taskID.String, 10, 64); err != nil {
 				return nil, false, fmt.Errorf("target request %d: task id %q: %w", id, taskID.String, err)
 			}
 		}
-		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, remoteAddr); err != nil {
-			return nil, false, err
-		}
-		status, action, reason = "allowed", "allow", "user approved the target; the displayed addresses were pinned"
-		// A plain target request is host-level: no single call owns its result.
-		execution = "unknown"
-		if audit.MergedAsk && audit.Correlation == "exact" {
-			execution = "awaiting_result"
+			if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, remoteAddr); err != nil {
+				return nil, false, err
+			}
+			status, action, reason = "allowed", "allow", "user approved the target; the displayed addresses were pinned"
+			// A plain target request is host-level: no single call owns its result.
+			execution = "unknown"
+			if audit.MergedAsk && audit.Correlation == "exact" {
+				execution = "awaiting_result"
+			}
 		}
 	} else if len(audit.Targets) == 1 {
 		audit.Targets[0].Outcome = "denied"
@@ -324,8 +360,8 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 	if err != nil {
 		return nil, false, err
 	}
-	if _, err := tx.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by='human',
-	audit=COALESCE(audit,'{}'::jsonb) || $3::jsonb WHERE id=$1`, id, status, patch); err != nil {
+	if _, err := tx.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$4,
+	audit=COALESCE(audit,'{}'::jsonb) || $3::jsonb WHERE id=$1`, id, status, patch, decidedBy); err != nil {
 		return nil, false, err
 	}
 	if err := tx.Commit(); err != nil {
