@@ -22,6 +22,19 @@ type SandboxClient interface {
 	Delete(ctx context.Context, taskID string) (sandbox.DeleteResponse, error)
 }
 
+// pauseTaskForSandboxFailure shares the task-control transition so runtime, UI
+// and persisted pause state agree. Deletion/terminal guards still apply.
+func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
+	task, ok := s.m.Task(taskID)
+	if !ok {
+		return
+	}
+	log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, runnerErr)
+	if _, err := s.applyTaskControlWithCause(task, "pause", agent.AbortSandboxUnavailable); err != nil {
+		log.Printf("[sandbox] task %s pause: %v", taskID, err)
+	}
+}
+
 // WithSandbox configures the panel's sandbox execution mode ("required" or "off")
 // and its artex-runner client (CONTRACT.md §6).
 func WithSandbox(client SandboxClient, mode string) Option {
