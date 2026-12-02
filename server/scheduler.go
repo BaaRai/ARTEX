@@ -238,23 +238,25 @@ func (sc *Scheduler) fireTaskTimeouts(triggers []*db.AgentTrigger) {
 }
 
 // newTaskTimeouts returns the timed-out tasks not fired for yet and records
-// them as consumed.
+// them as consumed. A task that is no longer timed out (an operator revived
+// it) leaves the set, so its next timeout fires again.
 func (sc *Scheduler) newTaskTimeouts() []db.TaskEvent {
 	events, err := sc.pg.TimedOutTasks()
-	if err != nil || len(events) == 0 {
+	if err != nil {
 		return nil
 	}
 	fired := sc.firedSet(schedKeyFiredTimeouts)
+	current := make(map[int64]bool, len(events))
 	var out []db.TaskEvent
 	for _, e := range events {
+		current[e.NodeID] = true
 		if fired[e.NodeID] {
 			continue
 		}
-		fired[e.NodeID] = true
 		out = append(out, e)
 	}
-	if len(out) > 0 {
-		sc.saveFiredSet(schedKeyFiredTimeouts, fired)
+	if len(out) > 0 || len(current) != len(fired) {
+		sc.saveFiredSet(schedKeyFiredTimeouts, current)
 	}
 	return out
 }
