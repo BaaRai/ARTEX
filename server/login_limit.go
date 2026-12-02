@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -156,8 +157,8 @@ func clientIP(r *http.Request, trusted []netip.Prefix) string {
 		return peer
 	}
 	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-	for i := len(hops) - 1; i >= 0; i-- {
-		hop, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+	for _, raw := range slices.Backward(hops) {
+		hop, err := netip.ParseAddr(strings.TrimSpace(raw))
 		if err != nil {
 			break // keep the last address a trusted proxy reported
 		}
@@ -183,7 +184,7 @@ func isTrusted(a netip.Addr, trusted []netip.Prefix) bool {
 // bare address means that one host). Empty means no trusted proxy.
 func ParseTrustedProxies(s string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
-	for _, f := range strings.Split(s, ",") {
+	for f := range strings.SplitSeq(s, ",") {
 		f = strings.TrimSpace(f)
 		if f == "" {
 			continue

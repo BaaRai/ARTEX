@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -128,12 +129,7 @@ func decodeSealedEnv(b []byte) ([]string, error) {
 }
 
 func isSecretName(name string) bool {
-	for _, k := range secretEnv {
-		if k == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(secretEnv, name)
 }
 
 // withoutSecretEnv returns the environment block without the secret entries.
