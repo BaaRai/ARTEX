@@ -87,6 +87,9 @@ func containerWorkdir(taskDir, workingDir string) string {
 // In ARTEX_SANDBOX=required mode it fails closed (no local fallback) and notifies
 // OnUnavailable when the runner cannot be reached so the engine pauses the task.
 func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeoutMS int, env []string) (sandbox.ExecResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return sandbox.ExecResponse{}, err
+	}
 	ex := activeSandboxExecutor.Load()
 	if ex == nil || ex.Mode != sandbox.ModeRequired {
 		return sandbox.ExecResponse{}, errors.New("sandbox executor not in required mode")
@@ -111,7 +114,9 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ScopeCIDRs:   info.ScopeCIDRs,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
-	if err != nil && sandbox.IsUnavailable(err) && ex.OnUnavailable != nil {
+	// A run deadline or task cancellation says nothing about runner health.
+	// Keep this guard even for runner implementations that wrap cancellation.
+	if err != nil && ctx.Err() == nil && sandbox.IsUnavailable(err) && ex.OnUnavailable != nil {
 		ex.OnUnavailable(info.TaskID, err)
 	}
 	return resp, err

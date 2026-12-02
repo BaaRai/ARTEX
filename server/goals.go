@@ -150,7 +150,10 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		if isTerminalStatus(lifecycle.Status) {
 			return false, fmt.Errorf("a terminal task cannot be resumed")
 		}
-		if !lifecycle.Paused {
+		// Older sandbox failures (or a failed pause write) can leave only the
+		// Engine paused. Allow explicit recovery, but never treat the FIFO
+		// admission barrier as an operator-resumable pause.
+		if !lifecycle.Paused && (!s.engine.IsPaused(t.ID) || lifecycle.Queued) {
 			return false, fmt.Errorf("only a paused task can be resumed")
 		}
 		mode = s.resumeAdmissionMode(t)
