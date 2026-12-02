@@ -311,11 +311,11 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 
 // Ways a wait ends without a decision on the row.
 const (
-	waitElapsed     = "wait_elapsed"      // the scope's wait bound
-	waitRuleTimeout = "wait_rule_timeout" // the timeout of a merged ask
-	waitCancelled   = "wait_cancelled"    // the call's context
-	waitGateDisabled  = "wait_gate_disabled" // the scope's target gate was switched off
-	waitGone        = "wait_gone"         // the row no longer exists (its conversation was deleted)
+	waitElapsed      = "wait_elapsed"       // the scope's wait bound
+	waitRuleTimeout  = "wait_rule_timeout"  // the timeout of a merged ask
+	waitCancelled    = "wait_cancelled"     // the call's context
+	waitGateDisabled = "wait_gate_disabled" // the scope's target gate was switched off
+	waitGone         = "wait_gone"          // the row no longer exists (its conversation was deleted)
 )
 
 // awaitTarget waits for the decision on one request row and returns its status
