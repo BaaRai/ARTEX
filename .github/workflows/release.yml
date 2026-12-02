@@ -103,7 +103,7 @@ jobs:
           merge-multiple: true
           path: dist
       # Software bill of materials of the tagged source: Go modules (including the
-      # vendored SDK) and the frontend lockfile. The image carries its own SBOM as
+      # SDK module) and the frontend lockfile. The image carries its own SBOM as
       # an attestation (see the ghcr job).
       - name: Generate source SBOM (SPDX)
         uses: anchore/sbom-action@v0

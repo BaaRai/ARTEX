@@ -18,7 +18,7 @@ var normaImportAllow = map[string]string{
 	"../server/scenario_provider_faults_test.go": "the fault scenarios build SDK llm requests and read the SDK transcript",
 }
 
-const normaImportPrefix = "github.com/Autumn-27/norma"
+const normaImportPrefix = "github.com/mkilijanek/Norma"
 
 func TestNormaImportsAreLimitedToTheAllowList(t *testing.T) {
 	var files []string

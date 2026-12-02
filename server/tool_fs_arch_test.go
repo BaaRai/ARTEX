@@ -155,7 +155,7 @@ func TestToolFilesUseOnlyReviewedFilesystemCalls(t *testing.T) {
 // The scanner must catch what it is for.
 func TestToolFilesScannerFindsAnUnreviewedCall(t *testing.T) {
 	dir := t.TempDir()
-	src := "package x\nimport (\"os\"\nactool \"github.com/Autumn-27/norma/tool\")\nfunc a() { _ = actool.Build(actool.Spec{}) }\nfunc b() { os.ReadFile(\"/etc/passwd\"); os.OpenRoot(\"x\") }\nfunc (s *S) c() { os.Create(\"y\") }\n"
+	src := "package x\nimport (\"os\"\nactool \"github.com/mkilijanek/Norma/tool\")\nfunc a() { _ = actool.Build(actool.Spec{}) }\nfunc b() { os.ReadFile(\"/etc/passwd\"); os.OpenRoot(\"x\") }\nfunc (s *S) c() { os.Create(\"y\") }\n"
 	if err := os.WriteFile(filepath.Join(dir, "tool.go"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}

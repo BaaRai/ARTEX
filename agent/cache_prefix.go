@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"github.com/Autumn-27/norma/agentcore"
+	"github.com/mkilijanek/Norma/agentcore"
 	"os"
 	"regexp"
 	"strings"

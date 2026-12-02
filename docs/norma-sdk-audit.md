@@ -1,5 +1,16 @@
 # Norma SDK integration audit and implementation
 
+> **Current state (issue #102).** The SDK is no longer vendored. ARTEX requires the owner's
+> fork as an ordinary Go module: `github.com/mkilijanek/Norma` at an exact release tag
+> (v0.9.1 when this note was written), with no `replace`, checked against the checksum
+> database. `scripts/check-norma-module.sh` (CI step "Norma SDK supply chain") fails on a
+> pseudo-version, a `replace`, a missing `go.sum` line, `GONOSUMDB`/`GOPRIVATE`/`GOINSECURE`
+> covering the module, `GOSUMDB=off`, a `GOFLAGS` without `-mod=readonly`, or a failing
+> `go mod verify`. `go.mod`, `go.sum` and the script have a code owner. The text below is the
+> record of the earlier vendored v0.4.8 snapshot; `third_party/norma`, `SOURCE.json` and
+> `scripts/verify-norma-source.py` are gone. Upgrading the SDK: change the fork and tag it
+> first, then bump the tag here with `go get github.com/mkilijanek/Norma@<tag>`.
+
 Milestone [#11](https://github.com/mkilijanek/ARTEX/milestone/11), audited
 2026-11-15. Implementation branch: `norma-sdk/upgrade-integration`, targeting
 the fork's `main`. Every change has its own descriptive commit.

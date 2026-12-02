@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/norma/hook"
+	"github.com/mkilijanek/Norma/hook"
 	"github.com/mkilijanek/artex/intercept"
 )
 

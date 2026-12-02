@@ -5,7 +5,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/mkilijanek/Norma/llm"
 )
 
 // CompactionAudit is a content-free lifetime snapshot of one Compactor. Usage is

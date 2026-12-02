@@ -12,10 +12,10 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
+	"github.com/mkilijanek/Norma/agentcore"
+	"github.com/mkilijanek/Norma/llm"
+	"github.com/mkilijanek/Norma/permission"
+	actool "github.com/mkilijanek/Norma/tool"
 	"github.com/mkilijanek/artex/sandbox"
 )
 
@@ -482,7 +482,7 @@ func TestBackgroundOutputFilesAreReadable(t *testing.T) {
 		if m != 0o644 {
 			t.Errorf("%s: mode %o", k, m)
 		}
-		if !strings.Contains(k, filepath.Join(tmp, "norma", "c1", "tasks")) {
+		if !strings.Contains(k, filepath.Join(tmp, normaTaskBase(), "c1", "tasks")) {
 			t.Errorf("%s: not under the session's task directory", k)
 		}
 	}
@@ -492,8 +492,8 @@ func TestBackgroundOutputFilesAreReadable(t *testing.T) {
 func TestHookLeavesAnotherSessionsTaskOutputAlone(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
-	mine := write0600(t, filepath.Join(tmp, "norma", "c1", "tasks", "task_1.output"))
-	theirs := write0600(t, filepath.Join(tmp, "norma", "c2", "tasks", "task_1.output"))
+	mine := write0600(t, filepath.Join(tmp, normaTaskBase(), "c1", "tasks", "task_1.output"))
+	theirs := write0600(t, filepath.Join(tmp, normaTaskBase(), "c2", "tasks", "task_1.output"))
 	info := hookInfo("", "", "c1")
 	for _, p := range []string{mine, theirs} {
 		readableOutputFiles(t.Context(), info, "Bash", nil, jsonText("Running in background as task_1. Output file: "+p+"\nUse TaskOutput"), false)

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/mkilijanek/Norma/tool"
 )
 
 // goldenCatalog is a deterministic synthetic catalog that exercises the scoring hot

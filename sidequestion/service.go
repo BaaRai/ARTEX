@@ -6,7 +6,7 @@ import (
 	"github.com/mkilijanek/artex/llmmeta"
 	"strings"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/mkilijanek/Norma/llm"
 )
 
 // SideQuestionService has no harness, tool executor, transcript writer or model

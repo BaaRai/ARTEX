@@ -107,7 +107,7 @@ merge a REJECT (see above). Upstream 0.7.1 plus its later sandbox fixes were tak
 | DEFER | Operator approval of company scope (upstream 0019-0025, GHSA-4m9x-c3fg-cwjr) | company assets grant no egress until ported |
 | ADD | File tools of a task confined with Landlock | not in upstream; a worker-planted link must not lead the panel-side file tools into another task (`docs/SANDBOX.md`) |
 | DEFER | Shared-browser scope gate | the seeded Playwright `browser` MCP is stdio, hence refused in `required` mode: no browser tool there |
-| DEFER | Norma v0.8.2 replacing the vendored v0.4.8 (#102) | separate change |
+| ADD | Norma fork `mkilijanek/Norma` v0.9.1 as a Go module, replacing the vendored v0.4.8 (#102) | module path `github.com/mkilijanek/Norma`, no `replace`; `scripts/check-norma-module.sh` guards the pin and the checksum database |
 
 Verification: unit and integration tests, `go test ./... -p 1` on PostgreSQL 16, the live Docker e2e
 (`ARTEX_SANDBOX_DOCKER_TEST=1`, runner + worker + proxy), a live test of the panel tool through the runner HTTP

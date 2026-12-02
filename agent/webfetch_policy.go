@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/norma/agentcore"
-	actool "github.com/Autumn-27/norma/tool"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/mkilijanek/Norma/agentcore"
+	actool "github.com/mkilijanek/Norma/tool"
 	"github.com/mkilijanek/artex/db"
 )
 

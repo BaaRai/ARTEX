@@ -24,12 +24,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/compaction"
-	"github.com/Autumn-27/norma/llm"
-	acperm "github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/mkilijanek/Norma/agentcore"
+	"github.com/mkilijanek/Norma/compaction"
+	"github.com/mkilijanek/Norma/llm"
+	acperm "github.com/mkilijanek/Norma/permission"
+	actool "github.com/mkilijanek/Norma/tool"
+	"github.com/mkilijanek/Norma/transcript"
 	"github.com/mkilijanek/artex/llmrec"
 	"github.com/mkilijanek/artex/useragent"
 )

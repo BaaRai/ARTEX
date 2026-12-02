@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/mkilijanek/Norma/tool"
 	"github.com/mkilijanek/artex/agent"
 	pgdb "github.com/mkilijanek/artex/db"
 	"github.com/mkilijanek/artex/enrich"

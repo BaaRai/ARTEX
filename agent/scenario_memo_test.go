@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/mkilijanek/Norma/transcript"
 	"github.com/mkilijanek/artex/db"
 	"github.com/mkilijanek/artex/llmreplay"
 )

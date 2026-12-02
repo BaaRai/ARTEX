@@ -6,9 +6,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
 	"github.com/google/uuid"
+	"github.com/mkilijanek/Norma/llm"
+	"github.com/mkilijanek/Norma/transcript"
 	"github.com/mkilijanek/artex/db"
 	"github.com/mkilijanek/artex/llmmeta"
 )

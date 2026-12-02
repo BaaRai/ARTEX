@@ -30,9 +30,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"github.com/mkilijanek/Norma/permission"
+	actool "github.com/mkilijanek/Norma/tool"
 	"github.com/mkilijanek/artex/db"
 	_ "modernc.org/sqlite"
 )
