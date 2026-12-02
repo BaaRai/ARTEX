@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -161,9 +162,7 @@ func (m *Manager) reloadTamperHooks() {
 		defs = append(defs, d)
 	}
 	hs, loadErrs := traffic.CompileHooks(defs, db.TrafficTraceKey())
-	for id, msg := range decodeErrs {
-		loadErrs[id] = msg
-	}
+	maps.Copy(loadErrs, decodeErrs)
 	for id, msg := range loadErrs {
 		slog.Warn("[traffic] tampering hook not loaded", "hook_id", id, "msg", msg)
 	}
