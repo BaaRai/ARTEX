@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -21,6 +22,26 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// parseDNSList splits ARTEX_TASK_DNS (comma or space separated IPv4/IPv6
+// addresses) into the DockerConfig.TaskDNS slice. Invalid entries are dropped
+// with a warning rather than failing the runner: DNS placement is a
+// performance tuning knob, not a security control.
+func parseDNSList(v string) []string {
+	var out []string
+	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' }) {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if net.ParseIP(f) == nil {
+			log.Printf("[runner] ARTEX_TASK_DNS: ignoring invalid address %q", f)
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
@@ -48,6 +69,7 @@ func buildBackend() (sandbox.Backend, error) {
 			HostAuditRoot:     envOr("ARTEX_HOST_AUDIT_ROOT", auditRoot),
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
+			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
 		}), nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()
