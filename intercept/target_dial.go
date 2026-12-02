@@ -107,6 +107,10 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 	case coverDerived, coverNameOnly:
 		return i.baseDialer()(ctx, network, addr)
 	default:
+		// coverScope lands here off-proxy: the grant covers the name, but the
+		// connection is still bound to the addresses the decision compared,
+		// as for an address-pinned cover. Behind a proxy the check records
+		// the cover as name-only and the proxy chooses the address.
 		return i.dialAddrs(ctx, network, ct.ips, t.Port)
 	}
 }
@@ -346,6 +350,8 @@ func (i *Interceptor) resolveTargetUDP4(ctx context.Context, scope TargetScope, 
 	case coverDerived, coverNameOnly:
 		return resolvePlainUDP4(ctx, addr)
 	default:
+		// A grant cover resolves like a pin: the datagram destination comes
+		// from the addresses the decision compared.
 		return firstIPv4UDPAddr(ct.ips, t.Port)
 	}
 }
