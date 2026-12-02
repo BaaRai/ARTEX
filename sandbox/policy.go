@@ -373,8 +373,11 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 		return fmt.Errorf("egress denied: domain %q is not in task scope%s", host, egressScopeHint)
 	}
 	addrs, err := p.resolve(ctx, host)
-	if err != nil || len(addrs) == 0 {
+	if err != nil {
 		return fmt.Errorf("egress denied: dns lookup failed for %q: %v", host, err)
+	}
+	if len(addrs) == 0 {
+		return fmt.Errorf("egress denied: dns lookup for %q returned no addresses", host)
 	}
 	for _, addr := range addrs {
 		addr = addr.Unmap()

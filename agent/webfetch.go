@@ -23,19 +23,24 @@ import (
 // adds it, so the tool list keeps its order. caCert is the recording proxy's
 // CA, trusted to verify the HTTPS it re-signs. Each call goes through the shared
 // egress governor (see governedFetch). tools is not modified.
+// In ARTEX_SANDBOX=required mode each redirect hop is first checked against the
+// task's egress policy (sandboxRedirectCheck): through a proxy the sandbox
+// dialer only sees the proxy.
 func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert string) []actool.CoreTool {
 	scope, scoped := intercept.TargetScopeFromContext(ctx)
 	gated := scoped && scope.Enabled != nil && scope.Enabled()
 	dialer := intercept.PinnedDialer("WebFetch", scoped)
 	disableDirect := gated
+	checkRedirect := intercept.RedirectCheck("WebFetch")
 	var sbPolicy *sandbox.EgressPolicy
 	if SandboxRequired() {
 		pol := SandboxEgressPolicy(ctx)
 		sbPolicy = pol
 		dialer = sandboxScopeDialContext(pol, dialer)
+		checkRedirect = sandboxRedirectCheck(pol, checkRedirect)
 		disableDirect = true
 	}
-	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: intercept.RedirectCheck("WebFetch"),
+	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: checkRedirect,
 		DialContext: dialer, DisableDirectRetry: disableDirect})
 	var wrapped actool.CoreTool = governedFetch{webFetch}
 	if SandboxRequired() {

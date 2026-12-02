@@ -14,6 +14,15 @@
 # built-in /app/skills; this file does not mount a host skills/ directory. To use
 # custom skills, copy them into a host directory and add
 # `- ./skills:/app/skills` to the artex volumes.
+# Log rotation for the long-running services: Docker's default json-file driver
+# keeps container logs without a size limit, so a chatty task can fill the disk
+# (on Docker Desktop, a full VM disk turns the whole VM read-only).
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -28,6 +37,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    logging: *default-logging
     restart: unless-stopped
 
   artex:
@@ -89,6 +99,7 @@ services:
     volumes:
       - ./data:/app/data
       - ./keys:/app/keys
+    logging: *default-logging
     restart: unless-stopped
 
   artex-runner:
@@ -114,6 +125,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    logging: *default-logging
     restart: unless-stopped
 
   # Images the runner instantiates per task. They are pulled with
