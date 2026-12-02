@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"strings"
 )
 
@@ -170,9 +171,7 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 		framed := make([]map[string]any, 0, len(entries))
 		for _, m := range entries {
 			copied := make(map[string]any, len(m))
-			for key, v := range m {
-				copied[key] = v
-			}
+			maps.Copy(copied, m)
 			if sm, ok := copied["summary"]; ok {
 				entry := map[string]any{"id": copied["id"], "summary": sm}
 				for _, extra := range []string{"source_task_id", "inherited"} {

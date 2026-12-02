@@ -24,7 +24,7 @@ func ParseBedrockGatewayHeaders(raw string) (http.Header, error) {
 	if len(raw) > 8192 {
 		return nil, errors.New("custom headers exceed 8 KiB")
 	}
-	for _, line := range strings.Split(raw, "\n") {
+	for line := range strings.SplitSeq(raw, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		if strings.TrimSpace(line) == "" {
 			continue
