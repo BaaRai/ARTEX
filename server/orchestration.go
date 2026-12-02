@@ -341,18 +341,28 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			// the block rules of the calling task. Read from the caller's scope, never
 			// from parent_ref (optional and written by the model). Pins and allow rules
 			// are never copied. Gate-off caller or no scope: created as before.
+			// The caller id is read whether or not the gate is on (#841, review
+			// 6154399166): it is the trust boundary for company-grant inheritance,
+			// and a chat session (ConversationID, no TaskID) leaves it 0 so nothing
+			// is auto-approved for the child.
 			var gate *bool
 			var blockRules []db.TaskInterceptRuleInput
-			if scope, ok := intercept.TargetScopeFromContext(ctx); ok && scope.Enabled != nil && scope.Enabled() {
-				on := true
-				gate = &on
-				if callerID, err := strconv.ParseInt(scope.TaskID, 10, 64); err == nil && callerID > 0 {
-					block, _, err := s.m.Assets().TaskInterceptRulesSplit(callerID)
-					if err != nil {
-						return actool.Errorf("read the block rules of the calling task: " + err.Error()), nil
-					}
-					for _, r := range block {
-						blockRules = append(blockRules, db.TaskInterceptRuleInput{Enabled: r.Enabled, Action: r.Action, Kind: r.Kind, Pattern: r.Pattern, Note: r.Note})
+			var callerID int64
+			if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
+				if id, err := strconv.ParseInt(scope.TaskID, 10, 64); err == nil && id > 0 {
+					callerID = id
+				}
+				if scope.Enabled != nil && scope.Enabled() {
+					on := true
+					gate = &on
+					if callerID > 0 {
+						block, _, err := s.m.Assets().TaskInterceptRulesSplit(callerID)
+						if err != nil {
+							return actool.Errorf("read the block rules of the calling task: " + err.Error()), nil
+						}
+						for _, r := range block {
+							blockRules = append(blockRules, db.TaskInterceptRuleInput{Enabled: r.Enabled, Action: r.Action, Kind: r.Kind, Pattern: r.Pattern, Note: r.Note})
+						}
 					}
 				}
 			}
@@ -360,6 +370,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				SourceTaskIDs:        sourceIDs,
 				CompanyIDs:           companyIDs,
 				CompanyScopeByAgent:  true,
+				CompanyScopeCallerID: callerID,
 				LLMProfileIDs:        llmIDs,
 				TimeoutSeconds:       a.TimeoutSeconds,
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,

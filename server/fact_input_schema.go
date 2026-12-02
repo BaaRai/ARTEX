@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"log"
+	"slices"
 
 	"github.com/Autumn-27/artex/agent"
 )
@@ -94,12 +95,7 @@ WHERE key='record_fact' AND system AND kind='builtin'
 }
 
 func sliceHas(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, s)
 }
 
 func (s *Server) seedFactInputSchema() {

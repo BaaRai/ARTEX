@@ -110,7 +110,7 @@ func assetCompressible(ctype string) bool {
 
 // gzipAccepted reports whether the client accepts gzip with a non-zero q-value.
 func gzipAccepted(r *http.Request) bool {
-	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+	for part := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
 		fields := strings.Split(strings.TrimSpace(part), ";")
 		coding := strings.ToLower(strings.TrimSpace(fields[0]))
 		if coding != "gzip" && coding != "*" {
@@ -119,8 +119,8 @@ func gzipAccepted(r *http.Request) bool {
 		q := 1.0
 		for _, attr := range fields[1:] {
 			attr = strings.TrimSpace(attr)
-			if strings.HasPrefix(attr, "q=") {
-				if v, err := strconv.ParseFloat(strings.TrimPrefix(attr, "q="), 64); err == nil {
+			if after, ok := strings.CutPrefix(attr, "q="); ok {
+				if v, err := strconv.ParseFloat(after, 64); err == nil {
 					q = v
 				}
 			}

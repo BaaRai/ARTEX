@@ -51,12 +51,12 @@ func normalizeEvidenceText(s string) string {
 // returned in place of a failed decode.
 func decodeEvidenceBody(respHead string, raw []byte, limit int) (out []byte, truncated bool, err error) {
 	coding := ""
-	for _, line := range strings.Split(respHead, "\n") {
+	for line := range strings.SplitSeq(respHead, "\n") {
 		name, value, ok := strings.Cut(line, ":")
 		if !ok || !strings.EqualFold(strings.TrimSpace(name), "Content-Encoding") {
 			continue
 		}
-		for _, v := range strings.Split(value, ",") {
+		for v := range strings.SplitSeq(value, ",") {
 			switch v = strings.ToLower(strings.TrimSpace(v)); v {
 			case "", "identity":
 			case "gzip", "deflate":
