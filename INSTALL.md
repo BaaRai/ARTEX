@@ -47,6 +47,8 @@ docker compose logs artex | grep "Setup token"
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
+# set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
+# (openssl rand -hex 32)
 docker compose up -d --build
 docker compose logs artex | grep "Setup token"
 ```
