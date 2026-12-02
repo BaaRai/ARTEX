@@ -497,7 +497,7 @@ func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sideq
 		e.Status = "failed"
 		e.Error = runErr.Error()
 	}
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := range 3 {
 		if _, err := persist(); err == nil {
 			break
 		}
