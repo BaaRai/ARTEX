@@ -106,6 +106,7 @@ func TestExtractTargets(t *testing.T) {
 		{`awk '{n[1::2]=$1}' f`, nil},
 		{"curl -6 'http://[::2]:8080/x'", []Target{{TargetIP, "::2", 8080}}},
 		{"ping6 [::1]", []Target{{TargetIP, "::1", 0}}},
+		{"ping6 [fe80::1%eth0]", []Target{{TargetIP, "fe80::1", 0}}},
 		{"curl https://app.example.com/a https://APP.example.com/b", []Target{app}},
 		{"git clone git+ssh://git@code.example.com/x.git", []Target{{TargetDomain, "code.example.com", 0}}},
 		{"scp f 203.0.113.7:/tmp/f", []Target{{TargetIP, "203.0.113.7", 0}}},
