@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -568,7 +569,13 @@ func (b *KubernetesBackend) neverList() string {
 	return strings.Join(out, ",")
 }
 
-func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains, scopeCIDRs []string) map[string]any {
+func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) map[string]any {
+	denyJSON := "[]"
+	if len(denyRules) > 0 {
+		if raw, err := json.Marshal(denyRules); err == nil {
+			denyJSON = string(raw)
+		}
+	}
 	_, ctrSec := b.podSecurity()
 	spec := b.basePodSpec()
 	// ndots 1: scope names are looked up as given, not first as *.svc.cluster.local.
@@ -585,6 +592,7 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 			map[string]any{"name": "ARTEX_SOCKS_PORT", "value": strconv.Itoa(DefaultSocksPort)},
 			map[string]any{"name": "ARTEX_EGRESS_LOG_PATH", "value": "/audit/egress.jsonl"},
 			map[string]any{"name": "ARTEX_NEVER_CIDRS", "value": b.neverList()},
+			map[string]any{"name": "ARTEX_DENY_RULES", "value": denyJSON},
 		},
 		"ports": []any{
 			map[string]any{"name": "http-proxy", "containerPort": DefaultProxyPort, "protocol": "TCP"},
@@ -1012,7 +1020,7 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found
 	return found, nil
 }
 
-func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*kubeTask, error) {
+func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*kubeTask, error) {
 	unlock, deleted := b.lockTask(taskID)
 	defer unlock()
 	if deleted {
@@ -1024,7 +1032,7 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		cp := *cur
 		kt = &cp
 	}
-	sh := sha256Hex(scopeFingerprint(scopeDomains, scopeCIDRs))
+	sh := sha256Hex(scopeFingerprint(scopeDomains, scopeCIDRs, denyRules))
 	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
 	workerOK := false
 	if err == nil {
@@ -1040,7 +1048,7 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 	// A scope change replaces both pods, so the probes run in a worker no command
 	// has touched (a hostile process in a used worker could fake them).
 	keep := kt.scopeHash == sh
-	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keep && workerOK, scopeDomains, scopeCIDRs); err != nil {
+	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keep && workerOK, scopeDomains, scopeCIDRs, denyRules); err != nil {
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
@@ -1056,7 +1064,7 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 	return kt, nil
 }
 
-func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string) error {
+func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
 	b.prepareDirs(kt.taskID)
 	name := func(prefix string) string { return prefix + kt.hash }
 
@@ -1112,7 +1120,7 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 	if !keepProxy {
 		kt.scopeHash = sh
 		n := kubePodName("artex-p-", kt.hash, kt.proxyPod)
-		if err := b.create(ctx, "pods", b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs), &created); err != nil {
+		if err := b.create(ctx, "pods", b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs, denyRules), &created); err != nil {
 			return fmt.Errorf("create proxy pod: %w", err)
 		}
 		kt.proxyPod, kt.proxyUID = n, created.Metadata.UID
@@ -1228,7 +1236,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	}
 	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
 	start := time.Now()
-	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
+	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
 	if err != nil {
 		return ExecResponse{}, err
 	}

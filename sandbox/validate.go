@@ -146,6 +146,17 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if joinedLen(req.ScopeDomains) > MaxScopeBytes || joinedLen(req.ScopeCIDRs) > MaxScopeBytes {
 		return fmt.Errorf("%w: scope lists longer than %d bytes", ErrBadRequest, MaxScopeBytes)
 	}
+	if len(req.DenyRules) > MaxDenyRules {
+		return fmt.Errorf("%w: at most %d deny rules are allowed (got %d)", ErrBadRequest, MaxDenyRules, len(req.DenyRules))
+	}
+	for i, r := range req.DenyRules {
+		if strings.ContainsRune(r.Kind, 0) || strings.ContainsRune(r.Pattern, 0) {
+			return fmt.Errorf("%w: deny_rules[%d] contains NUL byte", ErrBadRequest, i)
+		}
+		if len(r.Pattern) > MaxDenyPatternBytes {
+			return fmt.Errorf("%w: deny_rules[%d] pattern exceeds %d bytes", ErrBadRequest, i, MaxDenyPatternBytes)
+		}
+	}
 	return ValidateEnv(req.Env)
 }
 
