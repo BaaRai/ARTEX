@@ -623,13 +623,11 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	// Wrap argv with artex-exec-wrap so every exec gets its own process group,
 	// enforces timeout_ms (SIGTERM group -> 5s -> SIGKILL -> exit 124) without
 	// relying on any agent-writable state.
-	wrappedArgv := make([]string, 0, len(req.Argv)+4)
-	wrappedArgv = append(wrappedArgv,
+	wrappedArgv := append([]string{
 		"/usr/local/bin/artex-exec-wrap",
 		strconv.Itoa(req.TimeoutMS),
 		"--",
-	)
-	wrappedArgv = append(wrappedArgv, req.Argv...)
+	}, req.Argv...)
 
 	envList := make([]string, 0, len(req.Env))
 	for k, v := range req.Env {

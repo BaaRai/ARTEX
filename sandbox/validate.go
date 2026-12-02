@@ -88,6 +88,9 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if len(req.Argv) == 0 || strings.TrimSpace(req.Argv[0]) == "" {
 		return fmt.Errorf("%w: argv must be non-empty", ErrBadRequest)
 	}
+	if len(req.Argv) > MaxArgvEntries {
+		return fmt.Errorf("%w: argv has more than %d entries", ErrBadRequest, MaxArgvEntries)
+	}
 	for i, arg := range req.Argv {
 		if strings.ContainsRune(arg, 0) {
 			return fmt.Errorf("%w: argv[%d] contains NUL byte", ErrBadRequest, i)

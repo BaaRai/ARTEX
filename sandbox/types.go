@@ -38,6 +38,7 @@ const (
 	MaxTimeoutMS     = 3600000
 	MaxOutputBytes   = 1 << 20 // 1 MiB per stream
 	MaxEnvValueBytes = 8192
+	MaxArgvEntries   = 4096 // more than any command line the kernel would accept
 
 	LabelTask      = "artex.task"
 	LabelComponent = "artex.component"

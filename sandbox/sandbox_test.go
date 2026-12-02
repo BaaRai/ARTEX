@@ -515,3 +515,17 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 		t.Fatalf("expected 1 worker create call, got %d", workerCreates.Load())
 	}
 }
+
+func TestValidateExecRequestBoundsArgv(t *testing.T) {
+	req := &ExecRequest{Argv: make([]string, MaxArgvEntries+1)}
+	for i := range req.Argv {
+		req.Argv[i] = "x"
+	}
+	if err := ValidateExecRequest(req); err == nil || !strings.Contains(err.Error(), "entries") {
+		t.Fatalf("an argv of %d entries was accepted: %v", len(req.Argv), err)
+	}
+	req.Argv = req.Argv[:MaxArgvEntries]
+	if err := ValidateExecRequest(req); err != nil {
+		t.Fatalf("an argv of %d entries was refused: %v", len(req.Argv), err)
+	}
+}
