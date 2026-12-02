@@ -248,6 +248,17 @@ func (l *targetList) scan(s string) {
 		return found
 	})
 	each(reBracketed, func(m []int) bool {
+		if m[0] > 0 && isWord(b[m[0]-1]) {
+			// Not a bracketed address: the subscript of an identifier. A
+			// bracketed IPv6 stands at the edge of a token or follows `:`,
+			// `/` or `@` in a URL; it is never glued to a word character.
+			// `d[::2][::-1]` is a Python step slice and `a[1::2]` a Ruby
+			// one: the brackets hold slice bounds that happen to read as a
+			// valid address. Consume the subscript, so the IPv6 rule below
+			// does not read the same bounds again.
+			blank(m[0], m[1])
+			return false
+		}
 		a, err := netip.ParseAddr(string(b[m[2]:m[3]]))
 		if err != nil {
 			return false
