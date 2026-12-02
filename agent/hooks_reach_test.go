@@ -89,8 +89,8 @@ func toolCallThenStop(tool, input string) captureUsageProvider {
 	}}
 }
 
-// hookReachFixture is one exploration on the test database plus a Bash call whose
-// only effect would be to create marker — which the blocking hooks must prevent.
+// hookReachFixture is one opted-in task and its exploration on the test database,
+ // plus a Bash call whose only effect would be to create marker — which the blocking hooks must prevent.
 type hookReachFixture struct {
 	expID   int64
 	taskID  string
@@ -105,12 +105,14 @@ func newHookReachFixture(t *testing.T) hookReachFixture {
 	t.Helper()
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
-	expID, err := d.CreateExploration("hook reach probe", "prove tool calls reach the hooks")
+	gateOn := true
+	task, err := d.CreateTaskWithOptions("hook reach probe", "prove tool calls reach the hooks", db.TaskCreateOptions{TargetGate: &gateOn})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, expID) })
-	f := hookReachFixture{expID: expID, taskID: fmt.Sprint(expID), ts: d.Exploration(expID), workDir: t.TempDir()}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	expID := task.ExplorationID
+	f := hookReachFixture{expID: expID, taskID: fmt.Sprint(task.ID), ts: d.Exploration(expID), workDir: t.TempDir()}
 	f.marker = filepath.Join(f.workDir, "tool-ran")
 	input, _ := json.Marshal(map[string]string{"command": "touch " + f.marker})
 	f.bash = string(input)
