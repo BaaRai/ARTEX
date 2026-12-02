@@ -91,6 +91,18 @@ export const initialBroadcastTabState: BroadcastTabState = {
   now: 0,
 };
 
+/** One page of broadcast content is small, so comparing it serialized is cheap and exact. */
+function sameContent(feed: BroadcastFeed, content: BroadcastFeedContent): boolean {
+  return (
+    JSON.stringify([feed.items, feed.edges, feed.refs, feed.assets]) ===
+    JSON.stringify([content.items, content.edges, content.refs, content.assets])
+  );
+}
+
+function sameIDs(a: Set<string>, b: Set<string>): boolean {
+  return a.size === b.size && [...a].every((id) => b.has(id));
+}
+
 function withPage(state: BroadcastTabState, page: number): BroadcastTabState {
   return setSlice(state, "pagination", paginationReducer(state.pagination, { type: "pagination/pageChanged", page }));
 }
@@ -137,18 +149,25 @@ export function broadcastTabReducer(state: BroadcastTabState, action: BroadcastT
       };
     case "streamReset":
       return { ...state, feed: { ...state.feed, pending: 0 } };
-    case "feedLoaded":
+    case "feedLoaded": {
+      // The live seat polls every 8 s and usually gets the same page back; keep the
+      // current objects then, so an unchanged poll does not re-render the tab.
+      const { feed } = state;
+      const content = action.content && !sameContent(feed, action.content) ? action.content : null;
+      const freshIDs = action.freshIDs && !sameIDs(feed.freshIDs, action.freshIDs) ? action.freshIDs : feed.freshIDs;
+      if (
+        feed.loaded &&
+        !content &&
+        freshIDs === feed.freshIDs &&
+        feed.total === action.total &&
+        feed.pending === action.pending
+      )
+        return state;
       return {
         ...state,
-        feed: {
-          ...state.feed,
-          ...action.content,
-          total: action.total,
-          freshIDs: action.freshIDs ?? state.feed.freshIDs,
-          pending: action.pending,
-          loaded: true,
-        },
+        feed: { ...feed, ...content, total: action.total, freshIDs, pending: action.pending, loaded: true },
       };
+    }
     case "ticked":
       return { ...state, now: action.now };
   }
