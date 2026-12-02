@@ -100,7 +100,9 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 			return resp.StatusCode, nil
 		}
 
-		ctx := agent.WithSandboxRunInfo(context.Background(), info)
+		// WebFetch and the browser build their own policy: the same offline
+		// resolver reaches it through the context (a failed lookup is a denial).
+		ctx := sandbox.WithResolver(agent.WithSandboxRunInfo(context.Background(), info), pol.Resolver)
 		wf := agent.NewWebFetchTool(ctx, "", "")
 		webFetchCheck = func(rawURL string) (bool, string) {
 			in, _ := json.Marshal(map[string]any{"url": rawURL})
