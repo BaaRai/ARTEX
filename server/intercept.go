@@ -293,6 +293,11 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	q := r.URL.Query()
+	// Accept "limit" as an alias for "size" so callers can use the same paging
+	// vocabulary as /api/intercept/decisions. An explicit "size" wins.
+	if q.Get("size") == "" && q.Get("limit") != "" {
+		q.Set("size", q.Get("limit"))
+	}
 	filter, err := interceptFilterParams(q)
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -328,6 +333,11 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	// Accept "limit" as an alias for "size" so callers can use the same paging
+	// vocabulary as /api/intercept/decisions. An explicit "size" wins.
+	if q.Get("size") == "" && q.Get("limit") != "" {
+		q.Set("size", q.Get("limit"))
+	}
 	filter, err := interceptFilterParams(q)
 	if err != nil {
 		writeErr(w, 400, err.Error())
