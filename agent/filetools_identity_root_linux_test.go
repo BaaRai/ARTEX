@@ -169,19 +169,17 @@ func TestFileToolIdentityDoesNotLeakAsRoot(t *testing.T) {
 	f := newFileIdentityFixture(t)
 	SetFileToolIdentity(&FileToolIdentity{UID: testExecID, GID: testExecID})
 	var wg sync.WaitGroup
-	for i := 0; i < 64; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 64 {
+		wg.Go(func() {
 			raw, _ := json.Marshal(map[string]any{"file_path": "root-only.txt"})
 			res, err := f.tools["Read"].Call(context.Background(), raw, f.tc)
 			if err != nil || !res.IsError {
 				t.Errorf("concurrent Read as the executor: err=%v error=%v %s", err, res.IsError, res.Flatten())
 			}
-		}()
+		})
 	}
 	wg.Wait()
-	for i := 0; i < 16; i++ {
+	for range 16 {
 		if _, err := os.ReadFile(f.rootOnly); err != nil {
 			t.Fatalf("the server lost root's access after the file tool calls: %v", err)
 		}

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -77,8 +78,8 @@ func textMsg(text string) (llm.Message, string) {
 }
 
 func lastToolResultText(req llm.CompletionRequest, toolUseID string) string {
-	for i := len(req.Messages) - 1; i >= 0; i-- {
-		for _, b := range req.Messages[i].Content {
+	for _, v := range slices.Backward(req.Messages) {
+		for _, b := range v.Content {
 			if b.Type == llm.BlockToolResult && b.ToolUseID == toolUseID {
 				var out strings.Builder
 				for _, c := range b.Content {

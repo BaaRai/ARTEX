@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -79,7 +80,7 @@ func canonicalFindingAssetKey(assetIDs []int64, corpus string) string {
 			}
 		}
 		if len(ids) > 0 {
-			sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+			slices.Sort(ids)
 			parts := make([]string, len(ids))
 			for i, id := range ids {
 				parts[i] = strconv.FormatInt(id, 10)
@@ -182,7 +183,7 @@ func sortedQueryParamNames(rawQuery string) []string {
 		return nil
 	}
 	var names []string
-	for _, pair := range strings.Split(rawQuery, "&") {
+	for pair := range strings.SplitSeq(rawQuery, "&") {
 		if pair == "" {
 			continue
 		}
