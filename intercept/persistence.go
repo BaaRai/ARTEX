@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -20,12 +21,7 @@ var PersistenceTools = []string{
 
 // IsPersistenceTool reports whether name is one of PersistenceTools.
 func IsPersistenceTool(name string) bool {
-	for _, t := range PersistenceTools {
-		if t == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(PersistenceTools, name)
 }
 
 // MatchPersistence decides a call of a persistence tool from the loaded rules. Any

@@ -345,7 +345,7 @@ func TestStreamPayloadTruncatedToLimit(t *testing.T) {
 
 func TestStreamMessageLimitStoresOneMetaRow(t *testing.T) {
 	tr, s, f := unitStream(t, "count.test")
-	for i := 0; i < maxStreamMessages+5; i++ {
+	for i := range maxStreamMessages + 5 {
 		addWS(f, i%2 == 0, websocket.TextMessage, []byte("m"))
 	}
 	s.WebSocketMessage(f)
@@ -382,7 +382,7 @@ func TestStreamByteLimitStoresOneMetaRow(t *testing.T) {
 	}
 	kept := int(maxStreamBytes / cost)
 	n := kept + 1
-	for i := 0; i < n; i++ {
+	for range n {
 		addWS(f, false, websocket.BinaryMessage, chunk)
 	}
 	s.WebSocketMessage(f)
@@ -532,7 +532,7 @@ func TestWebSocketSurvivesRecordingFailure(t *testing.T) {
 	if err := tr.DB().Close(); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		msg := fmt.Sprintf("after-%d", i)
 		if err := c.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
 			t.Fatalf("write %s: %v", msg, err)
@@ -557,7 +557,7 @@ func TestWebSocketConcurrentDirections(t *testing.T) {
 		}
 		defer c.Close()
 		go func() {
-			for i := 0; i < n; i++ {
+			for i := range n {
 				if c.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf("s-%d", i))) != nil {
 					return
 				}
@@ -576,17 +576,15 @@ func TestWebSocketConcurrentDirections(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < n; i++ {
+	wg.Go(func() {
+		for i := range n {
 			if err := c.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf("c-%d", i))); err != nil {
 				t.Errorf("write: %v", err)
 				return
 			}
 		}
-	}()
-	for i := 0; i < n; i++ {
+	})
+	for i := range n {
 		if _, _, err := c.ReadMessage(); err != nil {
 			t.Fatalf("read %d: %v", i, err)
 		}

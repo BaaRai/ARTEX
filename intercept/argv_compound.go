@@ -281,7 +281,7 @@ func hasAssignPrefix(s string) bool {
 	if eq <= 0 {
 		return false
 	}
-	for i := 0; i < eq; i++ {
+	for i := range eq {
 		c := s[i]
 		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
 		isDigit := c >= '0' && c <= '9'
@@ -339,8 +339,7 @@ func shellDashCPayload(args []callWord) (string, bool) {
 		}
 		if strings.HasPrefix(tok, "--") {
 			name := tok[2:]
-			if eq := strings.IndexByte(name, '='); eq >= 0 {
-				flagName, val := name[:eq], name[eq+1:]
+			if flagName, val, ok := strings.Cut(name, "="); ok {
 				if flagName == "command" {
 					return val, true
 				}
@@ -486,8 +485,7 @@ func envMatchesArgv(rule []string, args []callWord, depth int) bool {
 			}
 			if strings.HasPrefix(tok, "--") {
 				name := tok[2:]
-				if eq := strings.IndexByte(name, '='); eq >= 0 {
-					flagName, val := name[:eq], name[eq+1:]
+				if flagName, val, ok := strings.Cut(name, "="); ok {
 					if flagName == "split-string" && checkSplitString(val) {
 						return true
 					}
@@ -645,8 +643,7 @@ func flockMatchesArgv(rule []string, args []callWord, depth int) bool {
 		}
 		if strings.HasPrefix(tok, "--") {
 			name := tok[2:]
-			if eq := strings.IndexByte(name, '='); eq >= 0 {
-				flagName, val := name[:eq], name[eq+1:]
+			if flagName, val, ok := strings.Cut(name, "="); ok {
 				if flagName == "command" {
 					if depth < argvMaxNestedPayloads && bashCommandMatchesArgv(rule, val, depth+1) {
 						return true
@@ -743,9 +740,9 @@ func flockMatchesArgv(rule []string, args []callWord, depth int) bool {
 			}
 			return false
 		}
-		if strings.HasPrefix(tok, "--command=") {
+		if after, ok := strings.CutPrefix(tok, "--command="); ok {
 			if depth < argvMaxNestedPayloads {
-				return bashCommandMatchesArgv(rule, strings.TrimPrefix(tok, "--command="), depth+1)
+				return bashCommandMatchesArgv(rule, after, depth+1)
 			}
 			return false
 		}
@@ -1012,8 +1009,7 @@ func stripOneWrapperCandidates(prog string, args []callWord) [][]callWord {
 			}
 			if strings.HasPrefix(tok, "--") {
 				name := tok[2:]
-				if eq := strings.IndexByte(name, '='); eq >= 0 {
-					flagName := name[:eq]
+				if flagName, _, ok := strings.Cut(name, "="); ok {
 					if spec.stopLong[flagName] {
 						return
 					}
