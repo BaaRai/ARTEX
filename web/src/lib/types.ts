@@ -1967,3 +1967,9 @@ export interface SharedBrowserInput {
   text?: string;
   keyCode?: number;
 }
+
+// Compact task/session badge data; full approval details are loaded on demand.
+export interface InterceptPendingSummary {
+  total: number;
+  agents: { agent_name: string; count: number }[];
+}
