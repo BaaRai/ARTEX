@@ -231,7 +231,7 @@ func TestBuildDuplicateState_CapsPerEntry(t *testing.T) {
 
 func TestBuildDuplicateState_Caps(t *testing.T) {
 	var many []TriageCandidate
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		many = append(many, TriageCandidate{FindingID: int64(i), Summary: strings.Repeat("x", 200)})
 	}
 	st := buildDuplicateState(triageCandidate(), many)
@@ -280,13 +280,13 @@ func TestTriageThresholdConcurrentSetAndRead(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		for i := 0; i < 2000; i++ {
+		for i := range 2000 {
 			SetTriageMinConfidence(0.3 + 0.4*float64(i%2))
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		for i := 0; i < 2000; i++ {
+		for range 2000 {
 			_ = triageDuplicateHit(DuplicateAnswer{DuplicateOf: 5, Confidence: 0.6})
 		}
 	}()

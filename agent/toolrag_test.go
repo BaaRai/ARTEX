@@ -134,7 +134,7 @@ func TestToolRAGDeterministic(t *testing.T) {
 	// "zzz" matches nothing: every candidate ties at 0 and the name tie-break decides.
 	for _, q := range []string{ragQuery, "zzz"} {
 		first, _, _ := projectTools(q, ragCatalog(30), keep, 4, bm25Score)
-		for i := 0; i < 20; i++ {
+		for i := range 20 {
 			again, _, _ := projectTools(q, ragCatalog(30), keep, 4, bm25Score)
 			if !slices.Equal(ragNames(first), ragNames(again)) {
 				t.Fatalf("%q: run %d = %v, want %v", q, i, ragNames(again), ragNames(first))

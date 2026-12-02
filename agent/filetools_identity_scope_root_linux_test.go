@@ -43,7 +43,7 @@ func threadFSUID(tid int) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		if f := strings.Fields(line); len(f) == 5 && f[0] == "Uid:" {
 			return strconv.Atoi(f[4])
 		}
@@ -156,7 +156,7 @@ func TestFileToolIdentityScopedToItsThreadAsRoot(t *testing.T) {
 			var ready, done sync.WaitGroup
 			ready.Add(children)
 			done.Add(children)
-			for i := 0; i < children; i++ {
+			for range children {
 				go func() {
 					defer done.Done()
 					runtime.LockOSThread()
@@ -196,10 +196,8 @@ func TestFileToolIdentityScopedToItsThreadAsRoot(t *testing.T) {
 	}
 	const observers = 32
 	var wg sync.WaitGroup
-	for i := 0; i < observers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range observers {
+		wg.Go(func() {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
 			tid := unix.Gettid()
@@ -210,7 +208,7 @@ func TestFileToolIdentityScopedToItsThreadAsRoot(t *testing.T) {
 			if _, err := os.ReadFile(f.rootOnly); err != nil {
 				t.Errorf("observer on thread %d lost root's access during the call: %v", tid, err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	var holders []int
@@ -301,10 +299,8 @@ func TestFileToolIdentityUnderLoadAndCancelAsRoot(t *testing.T) {
 	stop := make(chan struct{})
 	var samples, leaks atomic.Int64
 	var observers sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		observers.Add(1)
-		go func() {
-			defer observers.Done()
+	for range 8 {
+		observers.Go(func() {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
 			for {
@@ -319,7 +315,7 @@ func TestFileToolIdentityUnderLoadAndCancelAsRoot(t *testing.T) {
 				samples.Add(1)
 				runtime.Gosched()
 			}
-		}()
+		})
 	}
 	calls := []struct {
 		tool string
@@ -331,7 +327,7 @@ func TestFileToolIdentityUnderLoadAndCancelAsRoot(t *testing.T) {
 		{"LS", map[string]any{"path": "."}},
 	}
 	var callers sync.WaitGroup
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		callers.Add(1)
 		go func(i int) {
 			defer callers.Done()
