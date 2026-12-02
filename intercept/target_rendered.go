@@ -62,6 +62,16 @@ func GateRenderedCommand(ctx context.Context, toolName, command string, readings
 	for _, r := range readings {
 		l.scan(r)
 	}
+	if !bountyLocalCommandAllowed(command) {
+		if blocked, res := scope.Interceptor.blockBountyCommand(ctx, scope, toolName, renderedInput("command", command), "bounty tasks allow only local inspection commands; use the host-aware HTTP tools for network access"); blocked {
+			return res
+		}
+	}
+	if l.opaque {
+		if blocked, res := scope.Interceptor.blockBountyCommand(ctx, scope, toolName, renderedInput("command", command), "the declared network destination cannot be verified against the operator-approved bounty host"); blocked {
+			return res
+		}
+	}
 	return gateRendered(ctx, scope, toolName, renderedInput("command", command), l.targets, l.urls)
 }
 

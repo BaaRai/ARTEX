@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -304,6 +305,87 @@ func TestSpawnedTaskInheritsGateFromCaller(t *testing.T) {
 	}
 	if got := ruleLines(t, g.m.Assets(), gated.ID); len(got) != 3 {
 		t.Fatalf("parent rules = %q, want the three it was created with", got)
+	}
+}
+
+func TestSpawnedBountyTaskInheritsHardApprovedHost(t *testing.T) {
+	g := newGateServer(t)
+	on := true
+	parent := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+	parentID, _ := strconv.ParseInt(parent.ID, 10, 64)
+	if _, err := g.m.Assets().AddAgentScope(parentID, "subdomain", "app.example.com", "approved bounty target", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.m.pg.SaveBountyTask(context.Background(), db.BountyTask{
+		TaskID: parentID, Provider: "hackerone", ProgramID: "program", ProgramName: "Program",
+		ProgramURL: "https://hackerone.com/program", ApprovedHost: "app.example.com", ScopeHash: "snapshot",
+		ScopeSnapshot: json.RawMessage(`{"scope":[]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	input, _ := json.Marshal(map[string]any{"description": "bounty child", "goal": "research"})
+	res, err := g.s.toolSpawnTask().Call(intercept.WithTargetScope(context.Background(), parent.targetScope(0)), input, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childID, found := strings.CutPrefix(res.Flatten(), "task created: ")
+	if !found {
+		t.Fatalf("spawn_task result: %q", res.Flatten())
+	}
+	g.cleanupTask(t, childID)
+	child, _ := g.m.Task(childID)
+	if child == nil || !child.targetScope(0).Enabled() {
+		t.Fatalf("bounty child did not inherit enabled target gate: %+v", child)
+	}
+	childNum, _ := strconv.ParseInt(childID, 10, 64)
+	row, err := g.m.pg.BountyTask(context.Background(), childNum)
+	if err != nil || row.ApprovedHost != "app.example.com" {
+		t.Fatalf("child bounty authorization = %+v, %v; want approved host inherited", row, err)
+	}
+	_, decision := g.m.interceptor.CheckTargets(context.Background(), child.targetScope(0), "WebFetch", []byte(`{"url":"https://other.example.com/"}`))
+	if decision.Code != intercept.TargetBountyScopeBlocked {
+		t.Fatalf("child off-host decision = %+v, want hard bounty boundary", decision)
+	}
+}
+
+func TestBountyTaskTargetGateCannotBeDisabled(t *testing.T) {
+	g := newGateServer(t)
+	on, off := true, false
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	if err := g.m.pg.SaveBountyTask(context.Background(), db.BountyTask{
+		TaskID: taskID, Provider: "hackerone", ProgramID: "program", ProgramName: "Program",
+		ProgramURL: "https://hackerone.com/program", ApprovedHost: "app.example.com", ScopeHash: "snapshot",
+		ScopeSnapshot: json.RawMessage(`{"scope":[]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	offTask := g.newTask(t, db.TaskCreateOptions{})
+	offID, _ := strconv.ParseInt(offTask.ID, 10, 64)
+	if err := g.m.pg.SaveBountyTask(context.Background(), db.BountyTask{
+		TaskID: offID, Provider: "hackerone", ProgramID: "bad-program", ProgramName: "Program",
+		ProgramURL: "https://hackerone.com/program", ApprovedHost: "app.example.com", ScopeHash: "snapshot",
+		ScopeSnapshot: json.RawMessage(`{"scope":[]}`),
+	}); !errors.Is(err, db.ErrBountyTargetGateRequired) {
+		t.Fatalf("register bounty with gate off = %v, want mandatory-gate error", err)
+	}
+	if code, body := g.do(t, "PATCH", "/api/tasks/"+task.ID, `{"target_gate":false}`); code != http.StatusConflict || !strings.Contains(fmt.Sprint(body["error"]), "mandatory") {
+		t.Fatalf("disable bounty gate: %d %v, want 409 mandatory", code, body)
+	}
+	if _, err := g.m.UpdateTaskMetadata(task.ID, db.TaskPatch{TargetGate: &off}); !errors.Is(err, db.ErrBountyTargetGateRequired) {
+		t.Fatalf("manager disable error = %v, want mandatory-gate error", err)
+	}
+	if _, err := g.m.pg.UpdateTask(taskID, db.TaskPatch{TargetGate: &off}); err == nil {
+		t.Fatal("database trigger allowed a bounty task's target gate to be disabled")
+	}
+	stored, err := g.m.pg.GetTask(taskID)
+	if err != nil || stored == nil || !stored.TargetGate || !task.targetScope(0).Enabled() {
+		t.Fatalf("bounty gate state after rejected disable = %+v err=%v in-memory=%v", stored, err, task.targetScope(0).Enabled())
+	}
+
+	regular := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+	if code, body := g.do(t, "PATCH", "/api/tasks/"+regular.ID, `{"target_gate":false}`); code != http.StatusOK || body["target_gate"] != false {
+		t.Fatalf("disable ordinary gate: %d %v, want existing behavior", code, body)
 	}
 }
 

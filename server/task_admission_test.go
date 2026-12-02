@@ -42,6 +42,67 @@ func restoreConcurrencySetting(t *testing.T, m *Manager) func() {
 	}
 }
 
+func TestBountyAdmissionQueuesThirdTaskAndStartsItAfterSlotOpens(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { m.Close() })
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, defaultConcurrencyLimit); err != nil {
+		t.Fatal(err)
+	}
+
+	tasks := make([]*Task, 3)
+	on := true
+	for i := range tasks {
+		tasks[i], err = m.CreateTaskWithOptions(fmt.Sprintf("bounty %d", i), "bounded test", db.TaskCreateOptions{TargetGate: &on})
+		if err != nil {
+			t.Fatal(err)
+		}
+		taskID, parseErr := strconv.ParseInt(tasks[i].ID, 10, 64)
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+		if err := m.PG().SaveBountyTask(context.Background(), db.BountyTask{
+			TaskID: taskID, Provider: "hackerone", ProgramID: fmt.Sprintf("program-%d", i), ProgramName: "Test bounty",
+			ProgramURL: "https://hackerone.com/test", ApprovedHost: "test.example", ScopeHash: "snapshot", ScopeSnapshot: json.RawMessage(`{"scope":[]}`),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if i < 2 {
+			if err := m.SetTaskStatus(tasks[i].ID, "running"); err != nil {
+				t.Fatalf("mark active bounty task: %v", err)
+			}
+		}
+	}
+	t.Cleanup(func() {
+		for _, task := range tasks {
+			if task != nil {
+				if _, err := m.DeleteTask(task.ID, DeleteTaskOptions{}); err != nil {
+					t.Errorf("delete bounty test task %s: %v", task.ID, err)
+				}
+			}
+		}
+	})
+
+	s := newAdmissionTestServer(m, nil)
+	queued, err := s.admitTask(tasks[2], "bootstrap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !queued || !tasks[2].Queued {
+		t.Fatalf("third bounty task should wait in queue: queued=%v task=%+v", queued, tasks[2])
+	}
+	if err := m.SetTaskStatus(tasks[0].ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	s.reconcileConcurrency()
+	if tasks[2].Queued {
+		t.Fatal("queued bounty task did not start after an active bounty slot opened")
+	}
+}
+
 func TestAdmitAlreadyRunningTaskDoesNotQueueAfterLimitDecrease(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {

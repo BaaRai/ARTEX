@@ -24,6 +24,8 @@ type fakeStore struct {
 	fail   map[string]error // by method name
 	reads  int
 	logged []db.TargetDecision
+	bounty bool
+	host   string
 }
 
 func (s *fakeStore) read(method string) error {
@@ -35,6 +37,11 @@ func (s *fakeStore) read(method string) error {
 
 func (s *fakeStore) BlockRules(db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
 	return s.rules, s.read("BlockRules")
+}
+
+func (s *fakeStore) ApprovedBountyHost(context.Context, db.TargetScopeRef) (string, bool, error) {
+	err := s.read("BountyHost")
+	return s.host, s.bounty, err
 }
 
 func (s *fakeStore) ActivePins(_ db.TargetScopeRef, host string, port int) ([]*db.TargetPin, error) {
@@ -125,6 +132,25 @@ type fakeResolver struct {
 	errs    map[string]error
 	calls   map[string]int
 	hold    chan struct{} // when set, a lookup waits until it is closed
+}
+
+type sequencedResolver struct {
+	mu      sync.Mutex
+	answers [][]netip.Addr
+	calls   int
+}
+
+func (r *sequencedResolver) Name() string { return "sequenced" }
+
+func (r *sequencedResolver) LookupIPs(_ context.Context, _ string) ([]netip.Addr, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.calls >= len(r.answers) {
+		return nil, fmt.Errorf("unexpected extra lookup %d", r.calls+1)
+	}
+	answer := slices.Clone(r.answers[r.calls])
+	r.calls++
+	return answer, nil
 }
 
 func newFakeResolver() *fakeResolver {
@@ -699,12 +725,12 @@ func TestTooManyTargetsBlocked(t *testing.T) {
 
 // What the gate cannot read, it does not allow.
 func TestStoreFailureBlocks(t *testing.T) {
-	for _, method := range []string{"BlockRules", "Exemptions", "ActivePins"} {
+	for _, method := range []string{"BountyHost", "BlockRules", "Exemptions", "ActivePins"} {
 		g := newGate(t)
 		g.res.set("app.example.com", "203.0.113.7")
 		g.store.fail[method] = errors.New("connection refused")
 		res := g.blocked(method, TargetGateUnavailable, g.fetch(appURL))
-		if !strings.Contains(res.Reason, "could not be read: connection refused") {
+		if !strings.Contains(res.Reason, "connection refused") {
 			t.Errorf("%s: reason = %q", method, res.Reason)
 		}
 	}
@@ -712,6 +738,93 @@ func TestStoreFailureBlocks(t *testing.T) {
 	g := newGate(t)
 	g.scope.TaskID = "not-a-number"
 	g.blocked("bad scope", TargetGateUnavailable, g.fetch(appURL))
+}
+
+func TestBountyApprovedHostIsHardGateAndRegularTasksAreUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		bounty   bool
+		url      string
+		wantCode string
+		wantReq  int
+	}{
+		{name: "same approved host", bounty: true, url: "https://app.example.com/", wantReq: 1},
+		{name: "off-host bounty", bounty: true, url: "https://other.example.com/", wantCode: TargetBountyScopeBlocked},
+		{name: "ordinary task", url: "https://other.example.com/", wantReq: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGate(t)
+			g.store.bounty, g.store.host = tc.bounty, "app.example.com"
+			g.res.set("app.example.com", "1.1.1.1")
+			g.res.set("other.example.com", "203.0.113.8")
+			v := g.fetch(tc.url)
+			if v.res.Code != tc.wantCode || len(v.reqs) != tc.wantReq {
+				t.Fatalf("requests=%+v result=%+v, want code %q and %d requests", v.reqs, v.res, tc.wantCode, tc.wantReq)
+			}
+			if tc.wantCode != "" && g.res.calls["other.example.com"] != 0 {
+				t.Fatalf("off-host was resolved %d times", g.res.calls["other.example.com"])
+			}
+		})
+	}
+}
+
+func TestBountyGateRejectsReservedApprovedHostAndPrivateDNS(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		host string
+		ips  []string
+	}{
+		{name: "reserved localhost subdomain", host: "foo.localhost", ips: []string{"1.1.1.1"}},
+		{name: "private DNS answer", host: "app.example.com", ips: []string{"10.1.2.3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGate(t)
+			g.store.bounty, g.store.host = true, tc.host
+			g.res.set(tc.host, tc.ips...)
+			v := g.fetch("https://" + tc.host + "/")
+			if v.res.Code != TargetBountyScopeBlocked || len(v.reqs) != 0 {
+				t.Fatalf("requests=%+v result=%+v, want bounty scope block", v.reqs, v.res)
+			}
+		})
+	}
+}
+
+func TestBountyDerivedHostCannotBypassPublicDNSOrPin(t *testing.T) {
+	private := newGate(t)
+	private.store.bounty, private.store.host = true, "app.example.com"
+	private.ic.SetDerivedExemptions(func() []string { return []string{"https://app.example.com"} })
+	private.res.set("app.example.com", "10.1.2.3")
+	private.blocked("derived bounty host with private DNS", TargetBountyScopeBlocked, private.fetch("https://app.example.com/"))
+	if private.res.calls["app.example.com"] == 0 {
+		t.Fatal("derived bounty host skipped DNS resolution")
+	}
+
+	public := newGate(t)
+	public.store.bounty, public.store.host = true, "app.example.com"
+	public.ic.SetDerivedExemptions(func() []string { return []string{"https://app.example.com"} })
+	public.res.set("app.example.com", "1.1.1.1")
+	request := public.requests("derived bounty host with public DNS", public.fetch("https://app.example.com/"))
+	if request.Host != "app.example.com" || !slices.Equal(request.ResolvedIPs, []string{"1.1.1.1"}) {
+		t.Fatalf("request = %+v, want approval for app.example.com at 1.1.1.1", request)
+	}
+}
+
+func TestBountyFreshApprovalResolutionRechecksPrivateDNS(t *testing.T) {
+	g := newGate(t)
+	g.store.bounty, g.store.host = true, "app.example.com"
+	resolver := &sequencedResolver{answers: [][]netip.Addr{
+		{netip.MustParseAddr("1.1.1.1")},
+		{netip.MustParseAddr("10.1.2.3")},
+	}}
+	g.ic.SetResolver(resolver)
+
+	v := g.fetch("https://app.example.com/")
+	if v.res.Code != TargetBountyScopeBlocked || len(v.reqs) != 0 {
+		t.Fatalf("requests=%+v result=%+v, want bounty scope block without approval request", v.reqs, v.res)
+	}
+	if resolver.calls != 2 {
+		t.Fatalf("resolver lookups = %d, want cached public lookup followed by fresh private lookup", resolver.calls)
+	}
 }
 
 // The platform's own endpoints are exempt because the configuration names

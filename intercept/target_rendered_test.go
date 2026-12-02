@@ -3,6 +3,7 @@ package intercept
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,96 @@ func TestRenderedURLTarget(t *testing.T) {
 	} {
 		if got, err := urlTarget(raw); err == nil {
 			t.Errorf("%q: %+v, want no target", raw, got)
+		}
+	}
+}
+
+func TestBountyHostBoundaryCoversRenderedCommandsAndRedirects(t *testing.T) {
+	g := newGate(t)
+	g.store.bounty, g.store.host = true, "app.example.com"
+	g.res.set("app.example.com", "203.0.113.7")
+	for name, res := range map[string]TargetResult{
+		"rendered URL":     GateRenderedURL(g.ctx(), "probe", "https://other.example.com/"),
+		"rendered command": GateRenderedCommand(g.ctx(), "probe", "curl https://other.example.com/"),
+	} {
+		if res.Code != TargetBountyScopeBlocked {
+			t.Errorf("%s: %+v, want %s", name, res, TargetBountyScopeBlocked)
+		}
+	}
+	if err := checkRedirectHop(g.ctx(), g.scope, "WebFetch", "https://other.example.com/", "https://app.example.com/"); err == nil {
+		t.Fatal("off-host redirect was allowed")
+	} else {
+		var re *redirectError
+		if !errors.As(err, &re) || re.res.Code != TargetBountyScopeBlocked {
+			t.Fatalf("redirect error = %T %v, want hard bounty boundary", err, err)
+		}
+	}
+	if g.res.calls["other.example.com"] != 0 {
+		t.Fatalf("off-host rendered/redirect targets were resolved %d times", g.res.calls["other.example.com"])
+	}
+}
+
+func TestBountyBlocksShellExpandedNetworkTargets(t *testing.T) {
+	commands := []string{
+		`HOST=other.example.com curl "https://$HOST/"`,
+		`curl "https://$(printf other.example.com)/"`,
+		`curl https://app.example.com && curl $TARGET`,
+		`exec 3<>/dev/tcp/other.example.com/443`,
+		`exec 3<>/dev/udp/other.example.com/53`,
+	}
+	for _, command := range commands {
+		t.Run(command, func(t *testing.T) {
+			g := newGate(t)
+			g.store.bounty, g.store.host = true, "app.example.com"
+			g.res.set("app.example.com", "203.0.113.7")
+			input, _ := json.Marshal(map[string]string{"command": command})
+			_, res := g.ic.CheckTargets(context.Background(), g.scope, "Bash", input)
+			if res.Code != TargetBountyScopeBlocked {
+				t.Fatalf("hook command result = %+v, want %s", res, TargetBountyScopeBlocked)
+			}
+			res = GateRenderedCommand(g.ctx(), "probe", command)
+			if res.Code != TargetBountyScopeBlocked {
+				t.Fatalf("rendered command result = %+v, want %s", res, TargetBountyScopeBlocked)
+			}
+			if g.res.calls["other.example.com"] != 0 {
+				t.Fatalf("off-host shell destination was resolved %d times", g.res.calls["other.example.com"])
+			}
+		})
+	}
+	// The conservative opaque-command check is bounty-only.
+	g := newGate(t)
+	input, _ := json.Marshal(map[string]string{"command": commands[0]})
+	_, res := g.ic.CheckTargets(context.Background(), g.scope, "Bash", input)
+	if res.Code != "" {
+		t.Fatalf("ordinary task changed behavior: %+v", res)
+	}
+}
+
+func TestBountyShellAllowsLocalInspectionOnly(t *testing.T) {
+	g := newGate(t)
+	g.store.bounty, g.store.host = true, "app.example.com"
+	for name, res := range map[string]TargetResult{
+		"local hook command": func() TargetResult {
+			input := []byte(`{"command":"ls -la"}`)
+			_, decision := g.ic.CheckTargets(context.Background(), g.scope, "Bash", input)
+			return decision
+		}(),
+		"local rendered command": GateRenderedCommand(g.ctx(), "probe", "ls -la"),
+	} {
+		if res.Code != "" {
+			t.Errorf("%s: %+v, want safe local command to pass", name, res)
+		}
+	}
+	for name, res := range map[string]TargetResult{
+		"approved host via curl": func() TargetResult {
+			_, decision := g.ic.CheckTargets(context.Background(), g.scope, "Bash", []byte(`{"command":"curl https://app.example.com/"}`))
+			return decision
+		}(),
+		"shell tcp redirect": GateRenderedCommand(g.ctx(), "probe", "exec 3<>/dev/tcp/other.example.com/443"),
+		"rg preprocessor":    GateRenderedCommand(g.ctx(), "probe", "rg --pre curl pattern ./"),
+	} {
+		if res.Code != TargetBountyScopeBlocked {
+			t.Errorf("%s: %+v, want bounty shell block", name, res)
 		}
 	}
 }

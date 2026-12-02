@@ -953,6 +953,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm/records/{id}", s.pgGetLLMRecord)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
+	mux.HandleFunc("GET /api/bounty/credentials", s.bountyCredentials)
+	mux.HandleFunc("PUT /api/bounty/credentials", s.updateBountyCredentials)
+	mux.HandleFunc("POST /api/bounty/discover", s.discoverBountyPrograms)
+	mux.HandleFunc("GET /api/bounty/programs/{provider}/{id}", s.getBountyProgram)
+	mux.HandleFunc("POST /api/bounty/programs/{provider}/{id}/start", s.startBountyTask)
 	mux.HandleFunc("GET /api/settings/noise", s.noiseStatus) // current noise profile + per-host counters (no reset)
 	// Vulnerability IM push. Channels are "multi-instance + per-instance filter rules" resources, so they get their own group of
 	// REST endpoints instead of being stuffed into the flat /api/settings key-value store.
