@@ -152,7 +152,11 @@ func TestCurrentForSkipsExcludedAgentBinding(t *testing.T) {
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
 	}
-	defer m.Close()
+	// Cleanups run LIFO: Close registers first so the deletes below still see
+	// an open pool, and the unbind registers last so it releases the agents
+	// reference before DeleteProfile hits the FK. The unbind is what keeps this
+	// test from re-pointing every later worker dispatch in the shared test DB.
+	t.Cleanup(func() { _ = m.Close() })
 
 	prefix := fmt.Sprintf("b2-%d", time.Now().UnixNano())
 	bindID, err := m.pg.SaveProfile(&db.LLMProfile{
@@ -181,6 +185,7 @@ func TestCurrentForSkipsExcludedAgentBinding(t *testing.T) {
 	if err := m.pg.SetAgentLLMProfile("worker", &bindID); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = m.pg.SetAgentLLMProfile("worker", nil) })
 
 	s := &Server{m: m, provCache: newLLMProviderCache(), bindExcluded: map[bindExclusionKey]map[int64]bool{}}
 	rt := &taskLLMRuntime{s: s, taskID: task.ID, agentKey: "worker"}

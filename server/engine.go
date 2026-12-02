@@ -1395,6 +1395,11 @@ func (e *Engine) intentWorkContext(ctx context.Context, t *Task) (ectx, workCtx 
 	if head, pinned := t.nextRotatedProfile(); pinned {
 		workCtx = withLLMProfilePin(workCtx, head)
 	}
+	// Stall escalation (P0-B): independent of rotation, overrides the pin while
+	// the task keeps acting without registering new facts; 0 = plain dispatch.
+	if esc := e.stallEscalatedProfile(t); esc != 0 {
+		workCtx = withLLMProfilePin(workCtx, esc)
+	}
 	return ectx, workCtx, workCancel, true
 }
 

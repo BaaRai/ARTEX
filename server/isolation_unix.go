@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -357,13 +358,18 @@ func runIsolationProbe(spec isolationProbeSpec) (isolationProbeReport, error) {
 	if err != nil {
 		return rep, err
 	}
+	probePath, cleanupProbe, err := probeExecutablePath(self)
+	if err != nil {
+		return rep, err
+	}
+	defer cleanupProbe()
 	in, err := json.Marshal(spec)
 	if err != nil {
 		return rep, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), isolationProbeTimeout)
 	defer cancel()
-	c := exec.CommandContext(ctx, "bash", "-c", `exec "$0" `+isolationProbeArg, self)
+	c := exec.CommandContext(ctx, "bash", "-c", `exec "$0" `+isolationProbeArg, probePath)
 	c.Dir = "/"
 	c.Stdin = bytes.NewReader(in)
 	var stderr bytes.Buffer
@@ -394,6 +400,72 @@ func runIsolationProbeMain() {
 
 // bashOwnEnv are the variables bash itself exports to the programs it starts.
 var bashOwnEnv = nameSet("PWD", "OLDPWD", "SHLVL", "_")
+
+// probeExecutablePath returns a path to self that the executor identity can
+// execve. A root-run `go test` parks the binary under its build temp dir
+// (MkdirTemp leaves /tmp/go-buildNNN root-owned 0700), which the executor
+// cannot even enter; the shim's `exec "$0"` then dies with EACCES before it
+// reports anything. When an ancestor lacks other-execute, copy the binary into
+// a fresh world-traversable dir under the process temp dir (the fixtures make
+// TMPDIR sticky-1777 like /tmp) and return that copy plus a cleanup func. An
+// already traversable path is returned unchanged with a no-op cleanup.
+func probeExecutablePath(self string) (string, func(), error) {
+	if pathAncestorsOtherExecutable(self) {
+		return self, func() {}, nil
+	}
+	dir, err := os.MkdirTemp(os.TempDir(), "artex-probe-exec-")
+	if err != nil {
+		return "", nil, fmt.Errorf("create probe copy dir: %w", err)
+	}
+	fail := func(e error) (string, func(), error) {
+		os.RemoveAll(dir)
+		return "", nil, e
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		return fail(fmt.Errorf("open the probe copy dir to everyone: %w", err))
+	}
+	src, err := os.Open(self)
+	if err != nil {
+		return fail(fmt.Errorf("open probe binary: %w", err))
+	}
+	info, err := src.Stat()
+	if err != nil {
+		src.Close()
+		return fail(fmt.Errorf("stat probe binary: %w", err))
+	}
+	dstPath := filepath.Join(dir, info.Name())
+	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm()|0o111)
+	if err != nil {
+		src.Close()
+		return fail(fmt.Errorf("create probe copy: %w", err))
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Close()
+		src.Close()
+		return fail(fmt.Errorf("copy probe binary: %w", err))
+	}
+	if err := dst.Close(); err != nil {
+		src.Close()
+		return fail(fmt.Errorf("close probe copy: %w", err))
+	}
+	src.Close()
+	return dstPath, func() { os.RemoveAll(dir) }, nil
+}
+
+// pathAncestorsOtherExecutable reports whether every ancestor directory of p
+// grants execute permission to "other": the only bit an unrelated uid needs to
+// reach p.
+func pathAncestorsOtherExecutable(p string) bool {
+	d := filepath.Dir(p)
+	for d != "" && d != string(os.PathSeparator) {
+		fi, err := os.Stat(d)
+		if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o055 == 0 {
+			return false
+		}
+		d = filepath.Dir(d)
+	}
+	return true
+}
 
 // checkIsolationAsExecutor runs the checks of spec in the calling process and
 // returns what failed.
