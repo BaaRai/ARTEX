@@ -370,6 +370,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV6(); err != nil {
 		return fmt.Errorf("seed intercept rules v6: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV7(); err != nil {
+		return fmt.Errorf("seed intercept rules v7: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -783,6 +786,16 @@ const (
 // planner rewrites a tool_input ask as deny (intercept.MatchTargetBuiltin).
 const workspaceBinaryExecPattern = `(?i)(?:\bchmod\b[^\n;&|]{0,80}\+x\b|(?:^|"|[;&|(]\s*)(?:\./|/workspace/)[\w./@+-]+\b|\bLD_PRELOAD\s*=|\b(?:ctypes\s*\.\s*)?CDLL\s*\(|\bcffi\b[^\n;&|]{0,80}\bdlopen\s*\(|\bdlopen\s*\()`
 
+// pipeToShellPattern matches a downloader's output piped straight into a shell
+// or interpreter (#767 Slice 3: the "timing-bound pipe to sh" shape from the
+// public write-ups: curl|wget|fetch output piped into sh/bash/python/etc., or
+// the equivalent process-substitution form bash <(curl ...)). This is distinct
+// from targetIndexInstallPattern (a package manager install) and from
+// workspaceBinaryExecPattern (executing a file already placed on disk): here
+// nothing ever touches disk, so neither of those patterns sees it. Command text
+// only, same ask-then-deny-on-planner handling as the other #767 rules.
+const pipeToShellPattern = `(?i)(?:\b(?:curl|wget|fetch)\b[^\n;&]{0,200}\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b|\b(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\s+<\(\s*(?:curl|wget|fetch)\b)`
+
 func (d *DB) seedDefaultInterceptRulesV5() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v5"); v == "done" {
 		return nil
@@ -847,4 +860,29 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v6", "done")
+}
+
+// seedDefaultInterceptRulesV7 adds the download-piped-to-shell ask rule (#767
+// Slice 3 regression gap): a downloader's output piped straight into a shell or
+// interpreter (curl|wget|fetch ... | sh/bash/python/..., or the process-
+// substitution form sh <(curl ...)) runs unreviewed remote bytes without ever
+// writing them to disk, so neither the workspace-binary-exec rule (V6, which
+// requires a file on disk) nor the named-index install rule (V5, which requires
+// a package manager) sees it. This is the "timing-bound pipe to sh" shape
+// named in the public write-ups. Same shape and idempotency convention as V5/V6.
+func (d *DB) seedDefaultInterceptRulesV7() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v7"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Download piped to a shell or interpreter"
+	const message = "Piping a downloader's output straight into a shell or interpreter (curl|wget|fetch ... | sh, or sh <(curl ...)) runs remote bytes immediately, without a review step and without ever landing on disk. Approve only if you fetched that script yourself and trust its content."
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 70, 'tool_input', 'regex', $2, 'ask', $3, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+		name, pipeToShellPattern, message,
+	); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v7", "done")
 }
