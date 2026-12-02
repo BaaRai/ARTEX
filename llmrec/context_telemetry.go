@@ -71,10 +71,7 @@ func MeasureContext(req llm.CompletionRequest) ContextMetrics {
 	// 1. System prompt bytes (split at DynamicBoundary when > 0, else single static block).
 	if len(req.System) > 0 {
 		if req.DynamicBoundary > 0 {
-			b := req.DynamicBoundary
-			if b > len(req.System) {
-				b = len(req.System)
-			}
+			b := min(req.DynamicBoundary, len(req.System))
 			m.SystemStaticBytes = joinedSegmentBytes(req.System[:b])
 			m.SystemDynamicBytes = joinedSegmentBytes(req.System[b:])
 		} else {
