@@ -17,3 +17,12 @@ export async function resolve(specifier, context, nextResolve) {
   }
   return nextResolve(specifier, context);
 }
+
+// The bundler imports locale JSON (src/i18n) without `with { type: "json" }`; Node requires the
+// attribute, so add it here. This lets tests import modules that depend on @/i18n (e.g. @/lib/utils).
+export async function load(url, context, nextLoad) {
+  if (url.endsWith(".json") && context.importAttributes?.type !== "json") {
+    return nextLoad(url, { ...context, importAttributes: { ...context.importAttributes, type: "json" } });
+  }
+  return nextLoad(url, context);
+}
