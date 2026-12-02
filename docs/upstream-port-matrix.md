@@ -105,7 +105,7 @@ merge a REJECT (see above). Upstream 0.7.1 plus its later sandbox fixes were tak
 | PORT | Fail-closed `ARTEX_SANDBOX=required` default, compose services, token generation in `install.sh`/`update.sh` | |
 | ADAPT | stdio MCP, `script` tools, interactive shell | refused in `required` mode at the single spawn points; upstream reaches the same state through its discovery guards |
 | DEFER | Operator approval of company scope (upstream 0019-0025, GHSA-4m9x-c3fg-cwjr) | company assets grant no egress until ported |
-| DEFER | Link-proof file tools (file tools in the worker or a resolver that refuses planted links) | the file tools are a cross-task bridge, see `docs/SANDBOX.md` |
+| ADD | File tools of a task confined with Landlock | not in upstream; a worker-planted link must not lead the panel-side file tools into another task (`docs/SANDBOX.md`) |
 | DEFER | Shared-browser scope gate | the seeded Playwright `browser` MCP is stdio, hence refused in `required` mode: no browser tool there |
 | DEFER | Norma v0.8.2 replacing the vendored v0.4.8 (#102) | separate change |
 

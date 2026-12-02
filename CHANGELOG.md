@@ -21,6 +21,8 @@ Selective port of upstream's per-task container sandbox (0.7.1) onto this line. 
   would run on the panel, outside the task's container); `WebFetch` and `http` custom tools apply the task's egress
   policy to the URL, every redirect hop and every connection.
 - The worker runs as **uid 30002**, the panel's tool user, so the file tools and the worker share `data/tasks/<id>`.
+- The file tools of a task are confined to its directory with Landlock (a link a worker plants cannot lead into
+  another task); they need Linux 5.13+ and tool isolation, or `ARTEX_SANDBOX_FILETOOLS_UNCONFINED=1`.
 - New services in `docker-compose.yml`: `artex-runner` (the only service with `docker.sock`), `artex-worker` and
   `artex-egress-proxy` (build-only), and the internal network `runner-net`.
 
@@ -35,8 +37,7 @@ Selective port of upstream's per-task container sandbox (0.7.1) onto this line. 
 
 - Workers share the per-uid process limit (`RLIMIT_NPROC` 4096) of the panel's tool user.
 - `ARTEX_SANDBOX=off` keeps the previous exposure.
-- The panel's file tools follow symbolic links a worker plants, so one task's agent can read another task's
-  workspace through them (it could before, with `Bash`). See `docs/SANDBOX.md`.
+- File tools of chat and other sessions without a task sandbox context are not confined to a task directory.
 
 
 ### Task report export (CSV)
