@@ -185,6 +185,39 @@ WHERE COALESCE(task_id,'')=$1 AND status='pending' AND target_key IS NOT NULL`, 
 	return err
 }
 
+// CloseTargetRequests settles every open target request in scope on behalf of
+// the system and returns the ids that were closed. Classic asks and requests in
+// other scopes are left untouched.
+func (d *DB) CloseTargetRequests(scope TargetScopeRef, reason string) ([]int64, error) {
+	if err := scope.check(); err != nil {
+		return nil, err
+	}
+	taskID, _ := scope.pendingScope()
+	taskKey := ""
+	if taskID != nil {
+		taskKey = *taskID
+	}
+	rows, err := d.Query(`UPDATE intercept_pending SET status='denied', decided_at=NOW(), decided_by='system',
+	audit=CASE WHEN audit IS NULL THEN NULL ELSE audit ||
+		jsonb_build_object('effective_action', 'deny', 'decision_reason', $3::text, 'execution_status', 'not_executed') END
+WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2
+	AND status='pending' AND target_key IS NOT NULL
+RETURNING id`, taskKey, scope.ConversationID, reason)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // TargetRequest is a new target approval request: the intercept_pending row a
 // gated call asks for when one of its targets has no pin that covers it.
 type TargetRequest struct {

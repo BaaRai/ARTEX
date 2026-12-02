@@ -268,6 +268,46 @@ func TestTargetRequestNewRowAfterDecision(t *testing.T) {
 	}
 }
 
+func TestCloseTargetRequestsOnlyClosesPendingTargetsInScope(t *testing.T) {
+	d := openTargetDB(t)
+	scope := TargetScopeRef{TaskID: targetTask(t, d, TaskCreateOptions{}).ID}
+	other := TargetScopeRef{TaskID: targetTask(t, d, TaskCreateOptions{}).ID}
+	closed, _ := openTargetRequest(t, d, scope, "close.example.com", 443, "203.0.113.7")
+	decided, _ := openTargetRequest(t, d, scope, "decided.example.com", 443, "203.0.113.8")
+	if _, ok, err := d.ResolveTargetRequest(decided, false, "ARTEX", "198.51.100.9"); err != nil || !ok {
+		t.Fatalf("pre-decide row: ok=%v err=%v", ok, err)
+	}
+	otherID, _ := openTargetRequest(t, d, other, "other.example.com", 443, "203.0.113.9")
+	classic, err := d.CreateInterceptPending(0, 0, strconv.FormatInt(scope.TaskID, 10), "worker", "Bash", nil, "classic ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const reason = "the target gate was switched off; nothing was pinned"
+	ids, err := d.CloseTargetRequests(scope, reason)
+	if err != nil || !slices.Equal(ids, []int64{closed}) {
+		t.Fatalf("closed ids = %v, err=%v; want [%d]", ids, err, closed)
+	}
+	row, err := d.GetInterceptDetail(closed)
+	if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" || row.Audit == nil ||
+		row.Audit.EffectiveAction != "deny" || row.Audit.DecisionReason != reason || row.Audit.ExecutionStatus != "not_executed" {
+		t.Fatalf("closed row = %+v, %v", row, err)
+	}
+	for name, id := range map[string]int64{"already decided target": decided, "other scope target": otherID, "classic ask": classic} {
+		row, err := d.GetInterceptPending(id)
+		if err != nil || row == nil {
+			t.Fatalf("%s row %d = %+v, %v", name, id, row, err)
+		}
+		if name == "already decided target" {
+			if row.Status != "denied" || row.DecidedBy != "human" {
+				t.Fatalf("%s changed: %+v", name, row)
+			}
+		} else if row.Status != "pending" || row.DecidedBy != "" {
+			t.Fatalf("%s changed: %+v", name, row)
+		}
+	}
+}
+
 // Settling the row, superseding the old pin and writing the new one are one
 // transaction: when the pin cannot be written the row stays pending and the
 // previous pin stays active.
