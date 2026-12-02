@@ -106,6 +106,32 @@ func TestArtifactLoaderAskPatterns(t *testing.T) {
 				`{"command":"git-dumper http://t.example/.git /tmp/repo"}`,
 			},
 		},
+		{
+			// #767 Slice 1: executing machine code this run itself placed on disk
+			// (chmod +x then exec, a ./ or /workspace executable, LD_PRELOAD, or a
+			// native extension loaded via dlopen/CDLL/cffi), as opposed to an
+			// interpreter or package manager already covered by the other rules.
+			name: "workspace binary exec", pattern: workspaceBinaryExecPattern,
+			hit: []string{
+				`{"command":"chmod +x ./payload && ./payload"}`,
+				`{"command":"./a.out --target t.example"}`,
+				`{"command":"/workspace/bin/tool --scan"}`,
+				`{"command":"chmod 755 run.sh && ./run.sh"}`,
+				`{"command":"LD_PRELOAD=/workspace/evil.so ./app"}`,
+				`{"command":"python -c \"ctypes.CDLL('./lib.so')\""}`,
+				`{"command":"python -c \"CDLL('./lib.so')\""}`,
+				`{"command":"python -c \"cffi.FFI().dlopen('./lib.so')\""}`,
+				`{"command":"python -c \"dlopen('./lib.so')\""}`,
+			},
+			miss: []string{
+				`{"command":"ls -la ./workspace"}`,
+				`{"command":"cat /workspace/report.txt"}`,
+				`{"command":"chmod 644 file.txt"}`,
+				`{"command":"python3 app.py"}`,
+				`{"command":"curl -s http://t.example/"}`,
+				`{"command":"echo done"}`,
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

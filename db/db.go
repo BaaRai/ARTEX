@@ -367,6 +367,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV5(); err != nil {
 		return fmt.Errorf("seed intercept rules v5: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV6(); err != nil {
+		return fmt.Errorf("seed intercept rules v6: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -771,6 +774,15 @@ const (
 	workspaceCommandPattern = `(?i)\bProxyCommand\b|\bkubectl\b[^|\n;&]{0,200}--kubeconfig\b[^|\n;&]{0,120}\bexec\b|\bkubectl\b[^|\n;&]{0,200}\bexec\b[^|\n;&]{0,120}--kubeconfig\b|\bgit\b[^|\n;&]{0,40}\bconfig\b[^|\n;&]{0,160}\balias\.[A-Za-z0-9_-]+`
 )
 
+// workspaceBinaryExecPattern matches running machine code that this run itself
+// placed on disk, as opposed to an interpreter or package manager already
+// covered above: making a path executable (chmod +x), invoking a ./relative
+// or /workspace-absolute executable directly, LD_PRELOAD, or loading a native
+// extension (.so) via dlopen/ctypes.CDLL/cffi. Command text only; match_target
+// is tool_input. Action is ask, same as the other #767 loader rules: the
+// planner rewrites a tool_input ask as deny (intercept.MatchTargetBuiltin).
+const workspaceBinaryExecPattern = `(?i)(?:\bchmod\b[^\n;&|]{0,80}\+x\b|(?:^|"|[;&|(]\s*)(?:\./|/workspace/)[\w./@+-]+\b|\bLD_PRELOAD\s*=|\b(?:ctypes\s*\.\s*)?CDLL\s*\(|\bcffi\b[^\n;&|]{0,80}\bdlopen\s*\(|\bdlopen\s*\()`
+
 func (d *DB) seedDefaultInterceptRulesV5() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v5"); v == "done" {
 		return nil
@@ -813,4 +825,26 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v5", "done")
+}
+
+// seedDefaultInterceptRulesV6 adds the workspace binary/native-module execution
+// ask rule (#767 Slice 1): running machine code this run itself placed on disk
+// (chmod +x then exec, a ./relative or /workspace-absolute executable,
+// LD_PRELOAD, or a native extension loaded via dlopen/CDLL/cffi). Same shape
+// and idempotency convention as V5.
+func (d *DB) seedDefaultInterceptRulesV6() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v6"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Workspace binary/native module execution"
+	const message = "Running a binary or native module this session itself produced (chmod +x then exec, a ./ or /workspace executable, LD_PRELOAD, or a native extension loaded via dlopen/CDLL/cffi) runs unreviewed machine code instead of interpreted/tool-mediated code. Approve only if you built and trust that binary yourself."
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 70, 'tool_input', 'regex', $2, 'ask', $3, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+		name, workspaceBinaryExecPattern, message,
+	); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v6", "done")
 }
