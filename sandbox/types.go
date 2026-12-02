@@ -58,6 +58,11 @@ var (
 	ErrBadRequest        = errors.New("sandbox runner invalid request")
 	ErrNotFound          = errors.New("sandbox task not found")
 	ErrDockerUnavailable = errors.New("sandbox runner cannot reach docker")
+	// ErrMissingSandboxContext marks a call that never reached the runner: the
+	// context carries no task sandbox run info (e.g. a standalone chat agent,
+	// #805). It is deliberately not runner-unavailable: the runner may be
+	// healthy, and IsUnavailable must not send operators debugging it.
+	ErrMissingSandboxContext = errors.New("missing sandbox execution context")
 )
 
 // ExecRequest is the request body for POST /v1/tasks/{id}/exec.
