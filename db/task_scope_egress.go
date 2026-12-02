@@ -149,7 +149,7 @@ func (d *DB) TaskEgressGrants(taskID int64) ([]ScopeEgress, error) {
 	for _, cid := range companyIDs {
 		entries, err := d.CompanyEgressForTask(taskID, cid)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		for _, e := range entries {
 			add(e.Kind, e.Value)
