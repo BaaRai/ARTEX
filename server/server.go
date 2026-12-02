@@ -225,12 +225,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
-			Mode:   s.sandboxMode,
-			Runner: s.sandboxClient,
-			OnUnavailable: func(taskID string, err error) {
-				log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, err)
-				s.engine.Pause(taskID, agent.AbortPausedByOrchestrator)
-			},
+			Mode:          s.sandboxMode,
+			Runner:        s.sandboxClient,
+			OnUnavailable: s.pauseTaskForSandboxFailure,
 		})
 	}
 	s.initSetupToken()
