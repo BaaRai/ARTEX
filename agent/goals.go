@@ -184,6 +184,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	session := agentcore.NewSession(agentcore.Options{
 		Provider:               prov,
 		SystemPrompt:           []string{sys},
+		DynamicBoundary:        1, // the whole static system prompt gets a cache breakpoint across the turns
 		Tools:                  tools,
 		PermissionMode:         acperm.ModeBypass,
 		DisableBackgroundTasks: true,
