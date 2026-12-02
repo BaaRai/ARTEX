@@ -53,7 +53,7 @@ func loginServer(t *testing.T, clk *fakeClock) (*Server, func(remote, password s
 
 func failN(t *testing.T, post func(string, string, map[string]string) *httptest.ResponseRecorder, remote string, n int) {
 	t.Helper()
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if w := post(remote, "wrong-password", nil); w.Code != 401 {
 			t.Fatalf("attempt %d from %s: status=%d want 401; body=%s", i+1, remote, w.Code, w.Body.String())
 		}
@@ -213,7 +213,7 @@ func TestLoginRateLimitBehindTrustedProxy(t *testing.T) {
 	const proxy = "127.0.0.1:50000"
 	via := func(xff string) map[string]string { return map[string]string{"X-Forwarded-For": xff} }
 
-	for i := 0; i < loginMaxAttempts; i++ {
+	for i := range loginMaxAttempts {
 		if w := post(proxy, "wrong-password", via("198.51.100.20")); w.Code != 401 {
 			t.Fatalf("attempt %d: status=%d want 401", i+1, w.Code)
 		}

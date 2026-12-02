@@ -202,28 +202,26 @@ func TestTaskLLMStateSnapshotIsConcurrentAndDetached(t *testing.T) {
 	t.Parallel()
 	task := &Task{ID: "7"}
 	var wg sync.WaitGroup
-	for writer := 0; writer < 2; writer++ {
+	for writer := range 2 {
 		wg.Add(1)
 		go func(offset int) {
 			defer wg.Done()
-			for i := 0; i < 500; i++ {
+			for i := range 500 {
 				id := int64(offset*1000 + i + 1)
 				task.setLLMState(&id, &id, []int64{id, id + 1}, int64(i), "ready", "")
 			}
 		}(writer)
 	}
-	for reader := 0; reader < 4; reader++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := 0; i < 500; i++ {
+	for range 4 {
+		wg.Go(func() {
+			for range 500 {
 				state := task.llmStateSnapshot()
 				if len(state.ProfileIDs) > 0 {
 					state.ProfileIDs[0] = -1
 				}
 				_ = taskDTO(task, "running")
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	state := task.llmStateSnapshot()

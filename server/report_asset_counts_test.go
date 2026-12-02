@@ -65,7 +65,7 @@ func TestReportCountsOnlyTheTaskAssets(t *testing.T) {
 		t.Fatalf("report status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var line string
-	for _, l := range strings.Split(rec.Body.String(), "\n") {
+	for l := range strings.SplitSeq(rec.Body.String(), "\n") {
 		if strings.HasPrefix(l, "- Assets: ") {
 			line = l
 		}
