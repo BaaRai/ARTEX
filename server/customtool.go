@@ -794,7 +794,8 @@ func sandboxRedirectCheck(policy *sandbox.EgressPolicy, check func(*http.Request
 // dials only the IP it resolved and allowed. tr is httpToolTransport's result:
 // with a proxy, the proxy is the connection checked; a direct call drops the
 // environment proxy so the dialer sees the target, and keeps the pinned dialer
-// of a gated scope underneath.
+// of a gated scope underneath. Keep-alive is off on every one of them, proxy or
+// not: no connection outlives the call it was checked for.
 func sandboxHTTPTransport(tr *http.Transport, policy *sandbox.EgressPolicy) *http.Transport {
 	if tr == nil {
 		base, ok := http.DefaultTransport.(*http.Transport)
@@ -803,8 +804,8 @@ func sandboxHTTPTransport(tr *http.Transport, policy *sandbox.EgressPolicy) *htt
 		}
 		tr = base.Clone()
 		tr.Proxy = nil
-		tr.DisableKeepAlives = true
 	}
+	tr.DisableKeepAlives = true
 	tr.DialContext = agent.SandboxScopeDialContext("http tool", policy, tr.DialContext)
 	return tr
 }
