@@ -1,0 +1,204 @@
+package server
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
+)
+
+// newSandboxWatchFixture builds the minimal Server+Engine wiring used by
+// ARTEX_SANDBOX=required production (New + WithSandbox), with a stub runner
+// client standing in for artex-runner. Postgres-backed like the admission tests,
+// because Engine.Run consults manager settings (worker count) on every start.
+func newSandboxWatchFixture(t *testing.T) (*Server, *Manager, *stubSandboxClient) {
+	t.Helper()
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	stub := &stubSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true}}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, sandboxMode: sandbox.ModeRequired, sandboxClient: stub}
+	// Mirror the production wiring (New in server.go): the ENGINE carries the
+	// runner client/mode, and Engine.Run gates the loop on runner health.
+	s.engine.SetSandbox(stub, sandbox.ModeRequired, t.TempDir())
+	s.engine.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
+		return new(agent.Planner), new(agent.Worker)
+	})
+	t.Cleanup(func() {
+		cancel()
+		dctx, dcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer dcancel()
+		_ = s.engine.Wait(dctx)
+		_ = m.Close()
+	})
+	return s, m, stub
+}
+
+// pauseTaskForWatch puts a task into the exact state the runner-outage paths
+// leave behind: engine-paused with its loop not started, marked for auto-resume.
+func startTaskRunnerDown(t *testing.T, s *Server, m *Manager, task *Task) {
+	t.Helper()
+	stub := s.sandboxClient.(*stubSandboxClient)
+	stub.healthEr = sandbox.ErrRunnerUnavailable
+	defer func() { stub.healthEr = nil }() // outage during the start attempt; back up afterwards
+	s.engine.Run(s.ctx, task)
+	if s.engine.Started(task.ID) {
+		t.Fatalf("loop started although the runner was unavailable")
+	}
+	if !s.engine.IsPaused(task.ID) {
+		t.Fatalf("task %s not paused after runner-down start", task.ID)
+	}
+	if _, ok := s.engine.sandboxAutoPausedTasks()[task.ID]; !ok {
+		t.Fatalf("task %s not marked as sandbox auto-paused", task.ID)
+	}
+}
+
+func TestSandboxWatchAutoResumesWhenRunnerRecovers(t *testing.T) {
+	s, m, _ := newSandboxWatchFixture(t)
+	task, err := m.CreateTask("watch recovery", "auto resume drill", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+
+	startTaskRunnerDown(t, s, m, task)
+
+	// Runner comes back up: a single watchdog tick must resume the task.
+	s.sandboxWatchTick(context.Background())
+	if s.engine.IsPaused(task.ID) {
+		t.Fatalf("task %s still paused after runner recovery", task.ID)
+	}
+	if _, ok := s.engine.sandboxAutoPausedTasks()[task.ID]; ok {
+		t.Fatalf("stale auto-pause mark left on task %s", task.ID)
+	}
+	if !s.engine.Started(task.ID) {
+		t.Fatalf("planner/worker loops not restarted for task %s", task.ID)
+	}
+}
+
+func TestSandboxWatchStaysPausedWhileRunnerStillDown(t *testing.T) {
+	s, m, stub := newSandboxWatchFixture(t)
+	task, err := m.CreateTask("watch still down", "no resume while down", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+
+	startTaskRunnerDown(t, s, m, task)
+
+	// Runner health regressed again (or never came back): tick must be a no-op.
+	stub.healthEr = sandbox.ErrRunnerUnavailable
+	s.sandboxWatchTick(context.Background())
+	if !s.engine.IsPaused(task.ID) {
+		t.Fatalf("task %s un-paused while runner still unavailable", task.ID)
+	}
+	if _, ok := s.engine.sandboxAutoPausedTasks()[task.ID]; !ok {
+		t.Fatalf("auto-pause mark dropped while runner still unavailable")
+	}
+	if s.engine.Started(task.ID) {
+		t.Fatal("loops started while runner still unavailable")
+	}
+}
+
+func TestSandboxWatchNeverAutoResumesPersistedPause(t *testing.T) {
+	s, m, _ := newSandboxWatchFixture(t)
+	task, err := m.CreateTask("watch operator pause", "persisted pause wins", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+
+	startTaskRunnerDown(t, s, m, task)
+	// Operator then pauses through the persisted path (user/orchestrator intent).
+	if err := m.ApplyTaskPause(task.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	s.sandboxWatchTick(context.Background())
+	if !s.engine.IsPaused(task.ID) {
+		t.Fatalf("persisted pause was overridden by the watchdog on task %s", task.ID)
+	}
+	if _, ok := s.engine.sandboxAutoPausedTasks()[task.ID]; !ok {
+		t.Fatalf("auto-pause mark dropped for a persisted pause (must survive until manual resume)")
+	}
+}
+
+func TestSandboxWatchChurnGuardBlocksResumeStorm(t *testing.T) {
+	s, m, stub := newSandboxWatchFixture(t)
+	task, err := m.CreateTask("watch churn", "resume storm guard", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+
+	stub.healthEr = sandbox.ErrRunnerUnavailable
+	s.engine.Run(s.ctx, task)
+	if !s.engine.IsPaused(task.ID) {
+		t.Fatal("expected paused after runner-down start")
+	}
+	// Runner recovered; only the churn guard may hold the resume now.
+	stub.healthEr = nil
+
+	// The watchdog already resumed this task three times inside the churn
+	// window (runner flapping): a further resume must be skipped.
+	now := time.Now()
+	s.recordSandboxAutoResume(task.ID, now.Add(-1*time.Minute))
+	s.recordSandboxAutoResume(task.ID, now.Add(-2*time.Minute))
+	s.recordSandboxAutoResume(task.ID, now.Add(-3*time.Minute))
+
+	s.sandboxWatchTick(context.Background())
+	if !s.engine.IsPaused(task.ID) || s.engine.Started(task.ID) {
+		t.Fatalf("churn guard did not block resume: paused=%v started=%v", s.engine.IsPaused(task.ID), s.engine.Started(task.ID))
+	}
+}
+
+func TestSandboxWatchClearsStaleMarkOnRunningTask(t *testing.T) {
+	s, m, _ := newSandboxWatchFixture(t)
+	task, err := m.CreateTask("watch stale mark", "mark cleanup", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+
+	// Mark present but the engine never paused (or already resumed): the tick
+	// must clear the mark without side effects.
+	s.engine.markSandboxAutoPaused(task.ID)
+	s.sandboxWatchTick(context.Background())
+	if _, ok := s.engine.sandboxAutoPausedTasks()[task.ID]; ok {
+		t.Fatalf("stale auto-pause mark kept on task %s", task.ID)
+	}
+	if s.engine.Started(task.ID) {
+		t.Fatal("tick started loops for a task that was never paused")
+	}
+}
+
+func TestPauseSandboxUnavailableMarksAndKills(t *testing.T) {
+	stub := &stubSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true}}
+	e := NewEngine(nil)
+	e.SetSandbox(stub, sandbox.ModeRequired, t.TempDir())
+
+	e.PauseSandboxUnavailable("88", agent.AbortPausedByOrchestrator)
+	if len(stub.kills) != 1 || stub.kills[0] != "88" {
+		t.Fatalf("PauseSandboxUnavailable did not kill the sandbox task: %+v", stub.kills)
+	}
+	if !e.IsPaused("88") {
+		t.Fatal("task not paused")
+	}
+	if _, ok := e.sandboxAutoPausedTasks()["88"]; !ok {
+		t.Fatal("auto-pause mark missing")
+	}
+	// Second pause of the same task keeps a single fresh mark.
+	e.PauseSandboxUnavailable("88", agent.AbortPausedByOrchestrator)
+	if got := len(e.sandboxAutoPausedTasks()); got != 1 {
+		t.Fatalf("marks after re-pause = %d, want 1", got)
+	}
+	e.clearSandboxAutoPaused("88")
+	if got := len(e.sandboxAutoPausedTasks()); got != 0 {
+		t.Fatalf("marks after clear = %d, want 0", got)
+	}
+}

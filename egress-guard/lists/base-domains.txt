@@ -5,6 +5,13 @@
 api.deepseek.com
 api.anthropic.com
 api.openai.com
+openrouter.ai
+api.mistral.ai
+api.groq.com
+
+# --- HTTP(S) pool proxy (ARTEX_HTTP_PROXY / ARTEX_HTTPS_PROXY). The pool sits
+# in front of worker/target traffic, so it must stay reachable in enforce. ---
+gmproxys.com
 
 # --- Passive recon sources seen in past runs ---
 crt.sh

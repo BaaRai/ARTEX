@@ -100,8 +100,14 @@ type Engine struct {
 	sandboxClient     SandboxClient
 	sandboxMode       string
 	sandboxDataDir    string
-	m                 *Manager
-	debounce          time.Duration
+	// sandboxAutoPaused: tasks paused ONLY because the runner was unavailable
+	// (ARTEX_SANDBOX=required). The server's sandbox watch auto-resumes them
+	// once the runner reports healthy again, so a runner restart cannot leave a
+	// task stuck "paused" with no live loop (the flag-desync seen on host reboots).
+	sandboxAutoPausedMu sync.Mutex
+	sandboxAutoPaused   map[string]time.Time
+	m                   *Manager
+	debounce            time.Duration
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
@@ -404,6 +410,7 @@ func (e *Engine) StopTask(taskID string) {
 	}
 	e.runtimeMu.Unlock()
 
+	e.clearSandboxAutoPaused(taskID)
 	e.started.Delete(taskID)
 	e.lastAct.Delete(taskID)
 	e.llmCalls.Delete(taskID)
@@ -942,14 +949,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		cancel()
 		if err != nil || !h.OK || !h.Docker {
 			log.Printf("[sandbox] refusing to start task %s: runner unavailable (err=%v ok=%v docker=%v)", t.ID, err, h.OK, h.Docker)
-			e.paused.Store(t.ID, true)
-			if t.Store != nil {
-				_, _ = t.Store.AppendActivity(db.Activity{
-					Kind:    "system",
-					IsError: true,
-					Summary: "sandbox runner unavailable (ARTEX_SANDBOX=required): task paused, no local fallback",
-				})
-			}
+			e.PauseSandboxUnavailable(t.ID, agent.AbortPausedByOrchestrator)
 			return
 		}
 	} else if e.sandboxMode == sandbox.ModeOff && t.Store != nil {

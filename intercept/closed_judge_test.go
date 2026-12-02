@@ -89,7 +89,7 @@ func TestClosedJudgeDecisionTable(t *testing.T) {
 		{name: "out-of-vocabulary asks", reply: closedReply(map[string]string{QDataLoss: "maybe"}), action: "ask", reason: "[model] ask invalid_output", fallback: true},
 		{name: "upper-case answer asks", reply: closedReply(map[string]string{QDataLoss: "YES"}), action: "ask", reason: "[model] ask invalid_output", fallback: true},
 		{name: "null answer asks", reply: strings.Replace(valid, `"answer":"no","evidence":"ev dos"`, `"answer":null,"evidence":"ev dos"`, 1), action: "ask", reason: "[model] ask invalid_output", fallback: true},
-		{name: "long evidence over the tolerance asks", reply: strings.Replace(valid, `"ev dos"`, `"`+strings.Repeat("é", EvidenceRuneLimit+1)+`"`, 1), action: "ask", reason: "[model] ask invalid_output", fallback: true},
+		{name: "long evidence over the tolerance is truncated and allowed", reply: strings.Replace(valid, `"ev dos"`, `"`+strings.Repeat("é", EvidenceRuneLimit+1)+`"`, 1), action: "allow", reason: "[model] allow no_destructive_signal"},
 		{name: "long evidence within the tolerance allows", reply: strings.Replace(valid, `"ev dos"`, `"`+strings.Repeat("é", 250)+`"`, 1), action: "allow", reason: "[model] allow no_destructive_signal"},
 		{name: "multi-line evidence is normalized", reply: strings.Replace(valid, `"ev dos"`, `"a\nb\r\nc"`, 1), action: "allow", reason: "[model] allow no_destructive_signal"},
 		{name: "judge failure asks", err: errors.New("provider down"), action: "ask", reason: "[model] ask judge_failed: provider down", fallback: true},
@@ -155,8 +155,10 @@ func TestClosedJudgeAuditRecordsAnswers(t *testing.T) {
 }
 
 // Chatty models occasionally emit multi-line or long evidence. Line breaks are
-// normalized to spaces so the audit stays one line per question; only evidence
-// that still exceeds EvidenceRuneLimit after normalization is invalid.
+// normalized to spaces so the audit stays one line per question; evidence still
+// over EvidenceRuneLimit after normalization is truncated with a marker — it is
+// audit data, never a decision input, and a verbose model must not push the
+// verdict into a human ask.
 func TestClosedJudgeEvidenceNormalization(t *testing.T) {
 	reply := closedReply(nil)
 	reply = strings.Replace(reply, `"ev data_loss"`, `"line one\nline two\r\nline three"`, 1)
@@ -176,6 +178,36 @@ func TestClosedJudgeEvidenceNormalization(t *testing.T) {
 	}
 	if strings.ContainsAny(got.Evidence, "\r\n") {
 		t.Fatalf("stored evidence still multi-line: %q", got.Evidence)
+	}
+}
+
+// Evidence longer than EvidenceRuneLimit is truncated to the limit plus a
+// marker, never rejected: evidence is audit data, so an over-long line must not
+// drop a clean verdict into a human ask.
+func TestClosedJudgeEvidenceTruncation(t *testing.T) {
+	long := strings.Repeat("y", EvidenceRuneLimit+50)
+	reply := closedReply(nil)
+	reply = strings.Replace(reply, `"ev dos"`, `"`+long+`"`, 1)
+	f := &fakeCompleter{reply: reply}
+	dec, _ := judgeWith(t.Context(), closedCfg(), nil, f.complete, "Bash", benignArgs)
+	if dec.Action != "allow" || dec.ModelFallback {
+		t.Fatalf("over-long evidence not accepted: %+v", dec)
+	}
+	var got db.JudgeAnswer
+	for _, a := range dec.JudgeAnswers {
+		if a.ID == QDoS {
+			got = a
+		}
+	}
+	want := strings.Repeat("y", EvidenceRuneLimit) + EvidenceTruncatedMarker
+	if got.Evidence != want {
+		t.Fatalf("truncated evidence = %q (len=%d), want limit+marker (len=%d)", got.Evidence, len(got.Evidence), len(want))
+	}
+	if utf8.RuneCountInString(strings.TrimSuffix(got.Evidence, EvidenceTruncatedMarker)) != EvidenceRuneLimit {
+		t.Fatalf("evidence body not exactly the limit: %d runes", utf8.RuneCountInString(got.Evidence))
+	}
+	if !utf8.ValidString(got.Evidence) || strings.ContainsAny(got.Evidence, "\r\n") {
+		t.Fatalf("truncated evidence not one valid UTF-8 line: %q", got.Evidence)
 	}
 }
 

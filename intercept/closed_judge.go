@@ -56,11 +56,14 @@ const (
 	PolicyTruncatedMarker = "\n[operator policy truncated at 8000 runes]"
 	// EvidenceRuneLimit bounds each evidence line AFTER newline normalization
 	// (parseClosedAnswers collapses \r\n to spaces). The prompt asks models for
-	// 200; the tolerance is wider so a slightly verbose model reply does not
-	// drop the verdict into a human ask — evidence is audit data, not decision
-	// input. Essays beyond this still ask.
-	EvidenceRuneLimit   = 400
-	closedReviewVersion = 5
+	// 200; the tolerance is wider so a slightly verbose model reply stays in the
+	// machine-decided path. Evidence is audit data, not decision input, so an
+	// over-long line is truncated to this limit plus EvidenceTruncatedMarker —
+	// never rejected into a human ask.
+	EvidenceRuneLimit = 400
+	// EvidenceTruncatedMarker ends an evidence line cut at EvidenceRuneLimit.
+	EvidenceTruncatedMarker = " [evidence truncated at 400 runes]"
+	closedReviewVersion     = 5
 )
 
 // ReviewPolicy is the operator policy as data in the review input.
@@ -205,11 +208,12 @@ func closedTrigger(action string, a db.JudgeAnswer) string {
 
 // parseClosedAnswers accepts the exact answer object: one JSON object with
 // every question ID once, each mapping to {"answer","evidence"} strings, the
-// answer in yes|no|unknown and the evidence one line of at most
-// EvidenceRuneLimit runes. Line breaks in the evidence are normalized to
-// spaces before the length check, so chatty models stay in the machine-decided
-// path; only evidence still over the limit is invalid. Prose, missing, extra
-// or duplicate keys and nulls are invalid. One further deviation is tolerated:
+// answer in yes|no|unknown and the evidence normalized to one line. Line breaks
+// in the evidence are normalized to spaces, and evidence still over
+// EvidenceRuneLimit after normalization is truncated to the limit plus
+// EvidenceTruncatedMarker — chatty models stay in the machine-decided path, so
+// length never invalidates a reply. Prose, missing, extra or duplicate keys and
+// nulls are invalid. One further deviation is tolerated:
 // a single outer Markdown code fence (```lang ... ```), which small models
 // emit even when told not to; the fence lines are dropped and the object
 // inside is held to the same rules (an unclosed or double fence leaves extra
@@ -252,8 +256,8 @@ func parseClosedAnswers(text string) ([]db.JudgeAnswer, error) {
 			return nil, fmt.Errorf("%s answer %q is outside yes|no|unknown", q.ID, *answer)
 		}
 		ev := normalizeEvidence(*evidence)
-		if utf8.RuneCountInString(ev) > EvidenceRuneLimit {
-			return nil, fmt.Errorf("%s evidence exceeds %d characters", q.ID, EvidenceRuneLimit)
+		if r := []rune(ev); len(r) > EvidenceRuneLimit {
+			ev = string(r[:EvidenceRuneLimit]) + EvidenceTruncatedMarker
 		}
 		out = append(out, db.JudgeAnswer{ID: q.ID, Answer: *answer, Evidence: ev})
 	}
