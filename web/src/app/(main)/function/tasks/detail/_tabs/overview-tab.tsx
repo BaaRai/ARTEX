@@ -1136,25 +1136,38 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [editKind, setEditKind] = React.useState<AssetInterceptKind>("fuzzy_domain");
   const [editPattern, setEditPattern] = React.useState("");
   const [editNote, setEditNote] = React.useState("");
+  // Switching between two task details keeps this component mounted, so a response can arrive after the
+  // operator moved to another task. Every read and write carries the request it belongs to, and a response
+  // that is no longer the latest one is dropped instead of painting another task's state.
+  const rulesRequestRef = React.useRef(0);
+  const gateRequestRef = React.useRef(0);
 
   // The rules and the gate are read separately: a failure in one must not hide the other, and a failed
   // read must never leave the switch disabled with no way to retry.
   const loadRules = React.useCallback(async () => {
+    const request = ++rulesRequestRef.current;
     try {
-      setRules(await api.taskInterceptRules(taskId));
+      const list = await api.taskInterceptRules(taskId);
+      if (rulesRequestRef.current !== request) return;
+      setRules(list);
+      setErr("");
     } catch (e) {
+      if (rulesRequestRef.current !== request) return;
       setErr((e as Error).message);
     }
   }, [taskId]);
 
   const loadGate = React.useCallback(async () => {
+    const request = ++gateRequestRef.current;
     setGateErr("");
     try {
       const task = await api.task(taskId);
+      if (gateRequestRef.current !== request) return;
       // A backend that omits the field reads as unknown, never as "off".
       setTargetGate(typeof task.target_gate === "boolean" ? task.target_gate : undefined);
       setTaskFinished(task.status === "done" || task.status === "failed" || task.status === "timeout");
     } catch (e) {
+      if (gateRequestRef.current !== request) return;
       setTargetGate(undefined);
       setGateErr((e as Error).message);
     }
@@ -1166,6 +1179,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     setTargetGate(undefined);
     setTaskFinished(false);
     setGateErr("");
+    setGateBusy(false);
+    setRules([]);
+    setErr("");
     void loadRules();
     void loadGate();
   }, [loadRules, loadGate]);
@@ -1173,15 +1189,18 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   // toggleTargetGate flips the task's target gate. The API answers the patched task, so the switch shows
   // the state the backend actually stored rather than the one that was clicked.
   async function toggleTargetGate(next: boolean) {
+    const request = ++gateRequestRef.current;
     setGateBusy(true);
     setGateErr("");
     try {
       const task = await api.setTaskTargetGate(taskId, next);
+      if (gateRequestRef.current !== request) return;
       setTargetGate(typeof task.target_gate === "boolean" ? task.target_gate : undefined);
     } catch (e) {
+      if (gateRequestRef.current !== request) return;
       setGateErr((e as Error).message);
     } finally {
-      setGateBusy(false);
+      if (gateRequestRef.current === request) setGateBusy(false);
     }
   }
 
