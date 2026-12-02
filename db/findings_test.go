@@ -426,7 +426,7 @@ func TestListFindingsPageUsesStableIDTieBreaker(t *testing.T) {
 	vc := fmt.Sprintf("__test_finding_stable_page_%d__", time.Now().UnixNano())
 	defer d.Exec(`DELETE FROM findings WHERE vulnclass=$1`, vc)
 	ids := make([]int64, 0, 7)
-	for i := 0; i < 7; i++ {
+	for i := range 7 {
 		id, addErr := d.AddFinding(0, 0, vc, "", SeverityHigh, fmt.Sprintf("finding %d", i), "", "test", nil)
 		if addErr != nil {
 			t.Fatalf("AddFinding[%d]: %v", i, addErr)

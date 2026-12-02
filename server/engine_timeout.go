@@ -216,10 +216,7 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			continue
 		}
 		if remaining := time.Until(time.Unix(dl, 0)); remaining > 0 {
-			nap := remaining
-			if nap > deadlineMaxSleep {
-				nap = deadlineMaxSleep
-			}
+			nap := min(remaining, deadlineMaxSleep)
 			if sleepCtx(ctx, nap) {
 				return
 			}

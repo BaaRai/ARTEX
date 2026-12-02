@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -255,8 +256,7 @@ func (s *taskArchiveFileStage) rollbackFiles() error {
 	}
 	defer root.Close()
 	var errs []error
-	for i := len(s.journal.Moves) - 1; i >= 0; i-- {
-		move := s.journal.Moves[i]
+	for _, move := range slices.Backward(s.journal.Moves) {
 		staged := filepath.Join(s.payload, move.Relative)
 		stagedRel, err := archiveRelUnder(dataDir, staged)
 		if err != nil {
@@ -383,8 +383,7 @@ func (s *taskArchiveRestoreFiles) rollback() error {
 		return nil
 	}
 	var errs []error
-	for i := len(s.moves) - 1; i >= 0; i-- {
-		move := s.moves[i]
+	for _, move := range slices.Backward(s.moves) {
 		if _, err := os.Lstat(move.Destination); os.IsNotExist(err) {
 			continue
 		} else if err != nil {

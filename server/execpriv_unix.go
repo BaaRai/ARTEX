@@ -509,6 +509,12 @@ func shareRunDirs(dataDir string, gid int) error {
 			}
 			dir := filepath.Join(root, e.Name())
 			if sub == "tasks" {
+				// Only a canonical task ID names a task directory. A delete staging
+				// directory (.delete-staging-<id>-*) left by an interrupted deletion
+				// stays owner-only, like any other entry.
+				if id, ok := canonicalTaskID(e.Name()); !ok || id != e.Name() {
+					continue
+				}
 				err = shareTaskDir(dir, gid)
 			} else {
 				err = shareRunDir(dir, gid)
