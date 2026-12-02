@@ -2,12 +2,12 @@
 # Runs as uid/gid 10001, read-only rootfs, cap_drop ALL, no-new-privileges,
 # mounted ONLY with /app/data/tasks/<id>:/workspace:rw and connected ONLY to
 # the per-task internal network artex-task-<id>.
-FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS wrap-build
+FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS wrap-build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap
 
 FROM debian:bookworm-slim

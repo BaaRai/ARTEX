@@ -14,7 +14,7 @@ func TestTaskScopeOperatorApprovalBackfillMigration0023(t *testing.T) {
 	if err != nil {
 		t.Fatalf("initial Open: %v", err)
 	}
-	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Mig23 Corp", "", []ScopeInput{{Kind: "domain", Value: "mig23.test"}}, "test")
+	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Mig23 Corp", "", []ScopeInput{{Kind: "domain", Value: "mig23.test"}}, "test", true)
 	if err != nil {
 		t.Fatalf("CreateCompanyWithScope: %v", err)
 	}

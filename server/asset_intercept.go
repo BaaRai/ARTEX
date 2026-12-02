@@ -134,17 +134,34 @@ type assetInterceptRuleReq struct {
 // against, so an equivalent variant cannot be stored and later fail to match a
 // canonical target: domains are lower-cased, lose one trailing dot and are
 // IDNA-mapped; IPs are unmapped/zone-stripped; CIDRs are masked. Malformed
-// exact_ip/cidr values are rejected. URL patterns stay free text.
+// exact_ip/cidr values are rejected, and so are malformed domains (see
+// db.ValidInterceptDomain and db.ValidFuzzyDomainPattern). URL patterns stay
+// free text.
 func validateAssetInterceptRuleReq(req *assetInterceptRuleReq) error {
 	req.Pattern = strings.TrimSpace(req.Pattern)
 	if req.Pattern == "" {
 		return fmt.Errorf("pattern cannot be empty")
 	}
 	switch req.Kind {
-	case "exact_domain", "fuzzy_domain":
-		d := db.CanonicalInterceptDomain(req.Pattern)
-		if d == "" {
-			return fmt.Errorf("%s is not a valid domain: %s", req.Kind, req.Pattern)
+	case "exact_domain":
+		d, err := db.ValidInterceptDomain(req.Pattern)
+		if err != nil {
+			return fmt.Errorf("exact_domain is not a valid domain: %q %v", req.Pattern, err)
+		}
+		req.Pattern = d
+	case "fuzzy_domain":
+		d, err := db.ValidFuzzyDomainPattern(req.Pattern)
+		if err != nil {
+			return fmt.Errorf("fuzzy_domain is not a valid domain: %q %v", req.Pattern, err)
+		}
+		req.Pattern = d
+	case "domain_suffix":
+		d, err := db.ValidDomainSuffixPattern(req.Pattern)
+		if err != nil {
+			return fmt.Errorf("domain_suffix is not a valid domain (e.g. example.com): %q %v", req.Pattern, err)
+		}
+		if strings.ContainsAny(d, "*/:") {
+			return fmt.Errorf("domain_suffix is not a valid domain (e.g. example.com): %s", req.Pattern)
 		}
 		req.Pattern = d
 	case "exact_ip":

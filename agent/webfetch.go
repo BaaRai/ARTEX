@@ -30,11 +30,7 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 	disableDirect := gated
 	var sbPolicy *sandbox.EgressPolicy
 	if SandboxRequired() {
-		info, _ := SandboxRunInfoFromContext(ctx)
-		pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
-		if err != nil {
-			pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
-		}
+		pol := SandboxEgressPolicy(ctx)
 		sbPolicy = pol
 		dialer = sandboxScopeDialContext(pol, dialer)
 		disableDirect = true

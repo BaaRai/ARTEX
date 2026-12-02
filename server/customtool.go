@@ -698,6 +698,18 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if strings.TrimSpace(rawURL) == "" {
 		return actool.Errorf("http url is empty"), nil
 	}
+	// ARTEX_SANDBOX=required: the request leaves from the panel process, not from
+	// the task's worker container and its egress proxy. The task's egress policy,
+	// the one WebFetch enforces, applies here to the URL, to every redirect hop
+	// and to every connection (see sandboxHTTPTransport); a refusal is final,
+	// there is no direct fallback.
+	var sbPolicy *sandbox.EgressPolicy
+	if agent.SandboxRequired() {
+		sbPolicy = agent.SandboxEgressPolicy(ctx)
+		if err := sbPolicy.CheckURL(ctx, rawURL); err != nil {
+			return actool.Errorf("sandbox http tool blocked: " + err.Error()), nil
+		}
+	}
 	// The hook saw the parameters, not the URL they render (nor a URL written in
 	// the template): the target gate reads the rendered URL here, before the
 	// tool's own timeout starts, so a wait for an approval does not consume it.
@@ -726,11 +738,18 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if intercept.ApplyAssessmentUserAgent(req) {
 		client.CheckRedirect = assessmentRedirectCheck(client.CheckRedirect)
 	}
+	if sbPolicy != nil {
+		client.CheckRedirect = sandboxRedirectCheck(sbPolicy, client.CheckRedirect)
+	}
 	// The current egress governor paces every request and redirect hop per host
 	// under the noise profile (off by default: the base transport itself). It is
 	// resolved per request, so a changed profile applies to the next call.
 	var base http.RoundTripper = http.DefaultTransport
-	if tr := s.httpToolTransport(ctx, key, spec); tr != nil {
+	tr := s.httpToolTransport(ctx, key, spec)
+	if sbPolicy != nil {
+		tr = sandboxHTTPTransport(tr, sbPolicy)
+	}
+	if tr != nil {
 		base = tr
 	}
 	client.Transport = egress.Current().Transport(key, base)
@@ -757,6 +776,38 @@ func assessmentRedirectCheck(check func(*http.Request, []*http.Request) error) f
 		}
 		return check(req, via)
 	}
+}
+
+// sandboxRedirectCheck refuses a redirect hop to a URL the task's egress policy
+// does not allow, before check runs: the call fails instead of following it.
+func sandboxRedirectCheck(policy *sandbox.EgressPolicy, check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if err := policy.CheckURL(req.Context(), req.URL.String()); err != nil {
+			return fmt.Errorf("sandbox http tool blocked redirect: %w", err)
+		}
+		return check(req, via)
+	}
+}
+
+// sandboxHTTPTransport makes every connection of an http tool call go through
+// the WebFetch sandbox dialer, which checks the host against the policy and
+// dials only the IP it resolved and allowed. tr is httpToolTransport's result:
+// with a proxy, the proxy is the connection checked; a direct call drops the
+// environment proxy so the dialer sees the target, and keeps the pinned dialer
+// of a gated scope underneath. Keep-alive is off on every one of them, proxy or
+// not: no connection outlives the call it was checked for.
+func sandboxHTTPTransport(tr *http.Transport, policy *sandbox.EgressPolicy) *http.Transport {
+	if tr == nil {
+		base, ok := http.DefaultTransport.(*http.Transport)
+		if !ok {
+			base = &http.Transport{}
+		}
+		tr = base.Clone()
+		tr.Proxy = nil
+	}
+	tr.DisableKeepAlives = true
+	tr.DialContext = agent.SandboxScopeDialContext("http tool", policy, tr.DialContext)
+	return tr
 }
 
 // httpToolTransport is the transport of one http tool call, or nil

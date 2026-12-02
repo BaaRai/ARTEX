@@ -47,6 +47,7 @@ func TestSandboxCompanyEgressFrozenAtApproval(t *testing.T) {
 			{Kind: "cidr", Value: approvedCIDR},
 		},
 		"test fixture",
+		true,
 	)
 	if err != nil {
 		t.Fatalf("CreateCompanyWithScope: %v", err)
@@ -74,7 +75,7 @@ func TestSandboxCompanyEgressFrozenAtApproval(t *testing.T) {
 	// The planner (prompt-injected or not) widens the company after approval,
 	// exactly as add_company_scope does.
 	injectedDom := "frozen-b-" + suffix + ".test"
-	if added, _, _, errs := pg.Companies().AddScope(compID, []string{injectedDom}, "agent widen after approval"); added != 1 {
+	if added, _, _, errs := pg.Companies().AddScope(compID, []string{injectedDom}, "agent widen after approval", false); added != 1 {
 		t.Fatalf("agent company scope write: added=%d errs=%v", added, errs)
 	}
 
@@ -87,13 +88,21 @@ func TestSandboxCompanyEgressFrozenAtApproval(t *testing.T) {
 	}
 
 	// Re-approving the company is a new operator decision and refreshes the
-	// snapshot, so the new inventory is reachable from then on.
+	// snapshot with the operator-approved rules added since. The agent-written
+	// rule is still not promoted.
+	operatorDom := "frozen-c-" + suffix + ".test"
+	if added, _, _, errs := pg.Companies().AddScope(compID, []string{operatorDom}, "operator widen after approval", true); added != 1 {
+		t.Fatalf("operator company scope write: added=%d errs=%v", added, errs)
+	}
 	if ts, err := as.AddOperatorScope(task.ID, "company", strconv.FormatInt(compID, 10), "operator re-approval"); err != nil || !ts.ApprovedByOperator {
 		t.Fatalf("AddOperatorScope company: ts=%+v err=%v", ts, err)
 	}
 	domains, _ = runInfo(t, task.ID)
-	if !scopeHas(domains, injectedDom) {
+	if !scopeHas(domains, operatorDom) {
 		t.Fatalf("re-approval did not refresh the egress snapshot: domains=%v", domains)
+	}
+	if scopeHas(domains, injectedDom) {
+		t.Fatalf("re-approval promoted an agent-written company scope rule: domains=%v", domains)
 	}
 
 	// AddOperatorScope on a task that did not select the company also snapshots.
@@ -106,8 +115,11 @@ func TestSandboxCompanyEgressFrozenAtApproval(t *testing.T) {
 		t.Fatalf("AddOperatorScope on existing task: %v", err)
 	}
 	domains, cidrs = runInfo(t, task2.ID)
-	if !scopeHas(domains, approvedDom) || !scopeHas(domains, injectedDom) || !scopeHas(cidrs, approvedCIDR) {
+	if !scopeHas(domains, approvedDom) || !scopeHas(domains, operatorDom) || !scopeHas(cidrs, approvedCIDR) {
 		t.Fatalf("approval snapshot incomplete: domains=%v cidrs=%v", domains, cidrs)
+	}
+	if scopeHas(domains, injectedDom) {
+		t.Fatalf("approval promoted an agent-written company scope rule: domains=%v", domains)
 	}
 
 	// Removing the company grant revokes the materialized egress, so the proxy

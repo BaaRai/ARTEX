@@ -183,23 +183,42 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 	return actool.Text(out)
 }
 
+// SandboxEgressPolicy is the task's sandbox.EgressPolicy for ctx, the one
+// WebFetch enforces in ARTEX_SANDBOX=required mode: the scope domains and CIDRs
+// of the run, or, when they do not parse or the run carries none, a policy that
+// allows nothing.
+func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
+	info, _ := SandboxRunInfoFromContext(ctx)
+	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
+	if err != nil {
+		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
+	}
+	return pol
+}
+
 // sandboxScopeDialContext wraps baseDial so every TCP connection made by panel
 // WebFetch in ARTEX_SANDBOX=required mode validates and pins the target IP via
 // the task's sandbox.EgressPolicy (blocking non-scope IPs, IMDS, loopback,
 // RFC1918, and IPv6 across all hops and redirects).
 func sandboxScopeDialContext(policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return SandboxScopeDialContext("WebFetch", policy, baseDial)
+}
+
+// SandboxScopeDialContext is the WebFetch sandbox dialer for another panel tool
+// that connects out from the panel process; label names the tool in a refusal.
+func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
-			return nil, fmt.Errorf("sandbox WebFetch blocked invalid target %q: %w", addr, err)
+			return nil, fmt.Errorf("sandbox %s blocked invalid target %q: %w", label, addr, err)
 		}
 		port, err := strconv.Atoi(portStr)
 		if err != nil || port <= 0 || port > 65535 {
-			return nil, fmt.Errorf("sandbox WebFetch blocked invalid port %q", portStr)
+			return nil, fmt.Errorf("sandbox %s blocked invalid port %q", label, portStr)
 		}
 		pinnedIP, err := policy.ResolveAndCheck(ctx, host)
 		if err != nil {
-			return nil, fmt.Errorf("sandbox WebFetch blocked: %w", err)
+			return nil, fmt.Errorf("sandbox %s blocked: %w", label, err)
 		}
 		pinnedAddr := net.JoinHostPort(pinnedIP.String(), strconv.Itoa(port))
 		if baseDial != nil {
