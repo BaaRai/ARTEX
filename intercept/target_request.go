@@ -105,12 +105,12 @@ type targetWaiter struct {
 // ask: when that call leaves, the system settles it, and a rule timeout never
 // allows it, because a timeout cannot pin.
 func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, toolName string, input []byte, targets []TargetRequest, ask *Decision) TargetResult {
-	if scope.Enabled == nil || !scope.Enabled() {
-		return TargetResult{Code: TargetDenied, Reason: "the target gate was switched off"}
-	}
 	ref, err := scope.ref()
 	if err != nil {
 		return TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}
+	}
+	if scope.Enabled == nil || !scope.Enabled() {
+		return TargetResult{Code: TargetDenied, Reason: "the target gate was switched off"}
 	}
 	// An approval pins the addresses the request displays, so a request without
 	// any is never opened: approving it would pin nothing.
@@ -188,7 +188,9 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		case waitCancelled:
 			status, reason = "denied", "work cancelled"
 		case waitGateDisabled:
-			status, reason = "denied", "the target gate was switched off"
+			reason := "the target gate was switched off"
+			i.settleMerged(merged.id, "denied", reason)
+			return blocked(merged, TargetDenied, reason)
 		case waitGone:
 			return blocked(merged, TargetGateUnavailable, "the approval request no longer exists")
 		default:
@@ -237,6 +239,9 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		default:
 			return blocked(w, TargetDenied, "the request was denied")
 		}
+	}
+	if scope.Enabled == nil || !scope.Enabled() {
+		return blocked(waiters[0], TargetDenied, "the target gate was switched off")
 	}
 	return res
 }
