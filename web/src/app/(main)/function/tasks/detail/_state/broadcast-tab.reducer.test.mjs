@@ -31,3 +31,23 @@ test("back to live resets order, page and the unread count", () => {
   assert.equal(s.pagination.page, 1);
   assert.equal(s.feed.pending, 0);
 });
+
+test("an unchanged poll keeps the same state; a changed one does not", () => {
+  const content = { items: [{ id: "n1", title: "a" }], edges: [], refs: {}, assets: {} };
+  const loaded = { type: "feedLoaded", total: 1, content, freshIDs: new Set(["n1"]), pending: 0 };
+  const s = reduce([loaded]);
+  // The poll parses a fresh response every time: equal content, new objects.
+  const again = { ...loaded, content: structuredClone(content), freshIDs: new Set(["n1"]) };
+  assert.equal(reduce([again], s), s);
+  const changed = { ...again, content: { ...again.content, items: [{ id: "n1", title: "b" }] } };
+  assert.equal(reduce([changed], s).feed.items[0].title, "b");
+  assert.equal(reduce([{ ...again, pending: 2 }], s).feed.items, s.feed.items);
+});
+
+test("a search, a type filter or a page-size change returns to page 1", () => {
+  const onPage3 = reduce([{ type: "pagination/pageChanged", page: 3 }]);
+  const after = (actions) => reduce(actions, onPage3).pagination.page;
+  assert.equal(after([{ type: "queryInputChanged", queryInput: "x" }, { type: "queryDebounced" }]), 1);
+  assert.equal(after([{ type: "kindToggled", kind: "finding" }]), 1);
+  assert.equal(after([{ type: "pagination/sizeChanged", size: 50 }]), 1);
+});
