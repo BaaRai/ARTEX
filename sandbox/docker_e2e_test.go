@@ -336,7 +336,7 @@ func TestDockerSandboxE2EDenyRule(t *testing.T) {
 
 	res, err := backend.Exec(ctx, taskID, ExecRequest{
 		Argv: []string{"bash", "-c", `
-			echo "DOMAIN=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' https://blocked.example.com/ 2>/dev/null || echo ERR)"
+			echo "DOMAIN=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' http://blocked.example.com/ 2>/dev/null || echo ERR)"
 			echo "IP=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' http://203.0.113.5/ 2>/dev/null || echo ERR)"
 			echo "ALLOWED=$(curl -sS -m 3 -o /dev/null -w '%{http_code}' http://203.0.113.6/ 2>/dev/null || echo ERR)"
 		`},
