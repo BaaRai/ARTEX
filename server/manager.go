@@ -1840,16 +1840,17 @@ type stagedTaskPath struct {
 }
 
 type taskFileDeleteStage struct {
-	stageDir string
-	moves    []stagedTaskPath
-	deleted  bool
-	done     bool
+	stageDirs []string
+	moves     []stagedTaskPath
+	deleted   bool
+	done      bool
 }
 
 // stageTaskFiles atomically renames the task workspace, its command-output spill
-// directory and owned transcripts to a same-filesystem staging directory. The
-// trailing dash in the transcript prefix is significant: exploration 12 must not
-// match exploration 123.
+// directory and owned transcripts into staging directories next to their sources.
+// These parents can be separate mounts (for example, a task workspace bind mount
+// inside the Docker Desktop data volume). The trailing dash in the transcript
+// prefix is significant: exploration 12 must not match exploration 123.
 func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDeleteStage, error) {
 	stage := &taskFileDeleteStage{}
 	var targets []string
@@ -1882,22 +1883,22 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 		return stage, nil
 	}
 
-	parent := filepath.Join(dataDir, ".delete-staging")
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return nil, err
-	}
-	stage.stageDir, err = os.MkdirTemp(parent, "task-"+taskID+"-")
-	if err != nil {
-		return nil, err
-	}
+	byParent := make(map[string]string)
 	for _, source := range targets {
-		staged := filepath.Join(stage.stageDir, fmt.Sprintf("%d-%s", len(stage.moves), filepath.Base(source)))
+		parent := filepath.Dir(source)
+		stageDir := byParent[parent]
+		if stageDir == "" {
+			stageDir, err = os.MkdirTemp(parent, ".delete-staging-"+taskID+"-")
+			if err != nil {
+				return nil, rollbackTaskDelete(fmt.Errorf("create task file stage in %s: %w", parent, err), nil, stage)
+			}
+			stage.stageDirs = append(stage.stageDirs, stageDir)
+			byParent[parent] = stageDir
+		}
+		staged := filepath.Join(stageDir, filepath.Base(source))
 		if err := os.Rename(source, staged); err != nil {
 			cause := fmt.Errorf("stage task file %s: %w", source, err)
-			if restoreErr := stage.rollback(); restoreErr != nil {
-				return nil, errors.Join(cause, fmt.Errorf("restore partially staged task files: %w", restoreErr))
-			}
-			return nil, cause
+			return nil, rollbackTaskDelete(cause, nil, stage)
 		}
 		stage.moves = append(stage.moves, stagedTaskPath{source: source, staged: staged})
 	}
@@ -1909,9 +1910,18 @@ func (s *taskFileDeleteStage) commit() error {
 	if s == nil || s.done {
 		return nil
 	}
-	err := os.RemoveAll(s.stageDir)
 	s.done = true
-	return err
+	return s.removeStageDirs()
+}
+
+func (s *taskFileDeleteStage) removeStageDirs() error {
+	var errs []error
+	for _, dir := range s.stageDirs {
+		if err := os.RemoveAll(dir); err != nil {
+			errs = append(errs, fmt.Errorf("remove task file stage %s: %w", dir, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (s *taskFileDeleteStage) rollback() error {
@@ -1936,12 +1946,10 @@ func (s *taskFileDeleteStage) rollback() error {
 			errs = append(errs, fmt.Errorf("restore %s: %w", move.source, err))
 		}
 	}
-	if len(errs) == 0 && s.stageDir != "" {
-		if err := os.RemoveAll(s.stageDir); err != nil {
-			errs = append(errs, fmt.Errorf("remove task file stage: %w", err))
-		}
-	}
 	s.done = true
+	if len(errs) == 0 {
+		return s.removeStageDirs()
+	}
 	return errors.Join(errs...)
 }
 
