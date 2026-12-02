@@ -3,7 +3,7 @@
 import * as React from "react"
 import { Dialog as SheetPrimitive } from "radix-ui"
 
-import { cn, radixOverlayWasOpenAtPointerDown } from "@/lib/utils"
+import { cn, preventDismissUnlessOverlayClick } from "@/lib/utils"
 import { t } from "@/i18n"
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
@@ -63,17 +63,9 @@ function SheetContent({
       <SheetPrimitive.Content
         data-slot="sheet-content"
         data-side={side}
-        // The only condition that closes the sheet: the click hits the overlay (the gray backdrop) itself, and no Radix popover
-        // (Select dropdown etc.) is open at that moment. Every other "outside interaction" is blocked (Esc and the ✕ at the top-right still close it):
-        //  · clicking an option in the popover → target is not the overlay → blocked;
-        //  · clicking inside the sheet or on the overlay to dismiss an open popover → a popover is open → blocked (dismiss only the popover, keep the sheet);
-        //  · when the popover closes, Radix misreads the focus move as focus leaving → target is not the overlay → blocked.
-        // (onInteractOutside fires on both the pointer and focus paths.) Callers can still append their own logic.
-        // Mirrors DialogContent; see radixOverlayWasOpenAtPointerDown in lib/utils.ts.
+        // Close only on an overlay click with no popover open (see lib/utils.ts). Callers can still append their own logic.
         onInteractOutside={(e) => {
-          const target = e.detail.originalEvent.target as Element | null
-          const onOverlay = !!target?.closest?.("[data-slot='sheet-overlay']")
-          if (!onOverlay || radixOverlayWasOpenAtPointerDown()) e.preventDefault()
+          preventDismissUnlessOverlayClick(e, "sheet-overlay")
           onInteractOutside?.(e)
         }}
         className={cn(
