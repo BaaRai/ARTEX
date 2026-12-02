@@ -1059,6 +1059,7 @@
   "Fuzzy match": "Correspondance approximative",
   "Fuzzy match: hits when the target contains this content": "Correspondance approximative : correspond lorsque la cible contient ce contenu",
   "Generic Webhook": "Webhook générique",
+  "In Slack: create an app at api.slack.com/apps, turn on Incoming Webhooks, click 'Add New Webhook', pick a channel (or yourself for direct messages) and paste the URL here. Each URL posts to one destination; to notify several, add one notification channel here per URL. Treat the URL as a secret.": "Dans Slack : créez une app sur api.slack.com/apps, activez Incoming Webhooks, cliquez sur 'Add New Webhook', choisissez un canal (ou vous-même pour les messages directs) et collez l'URL ici. Chaque URL publie vers une seule destination ; pour en notifier plusieurs, ajoutez ici un canal de notification par URL. Traitez l'URL comme un secret.",
   "GET (no body)": "GET (sans corps)",
   "Give the rule a name": "Donnez un nom à la règle",
   "Global asset blocklist: matching domains / IPs / URLs / networks are intercepted; no operations run against them": "Liste de blocage globale des actifs : les domaines / IP / URL / réseaux correspondants sont interceptés ; aucune opération n'est exécutée contre eux",
