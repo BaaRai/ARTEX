@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -79,17 +80,28 @@ func (s *Server) checkSandboxReady(ctx context.Context) error {
 // taskSandboxRunInfo builds the per-task sandbox metadata (including scope
 // domains and CIDRs for the per-task egress proxy) from PostgreSQL.
 func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo {
+	// A read error leaves the scope narrower, which the deny-by-default proxy
+	// turns into a denial, so the error is not needed here.
+	info, _ := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+	return info
+}
+
+// taskSandboxRunInfoChecked is taskSandboxRunInfo plus the read errors it met.
+// The returned scope is the same either way; a caller that persists the scope
+// (the egress-guard export) uses the error to refuse a partial result.
+func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
 	info := agent.SandboxRunInfo{
 		TaskID:  taskID,
 		TaskDir: filepath.Join(dataDir, "tasks", taskID),
 	}
 	if pg == nil {
-		return info
+		return info, errors.New("no database")
 	}
 	tid, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || tid <= 0 {
-		return info
+		return info, fmt.Errorf("invalid task id %q", taskID)
 	}
+	var errs []error
 	seenDom := map[string]bool{}
 	seenCIDR := map[string]bool{}
 	addDom := func(d string) {
@@ -115,7 +127,9 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		for rows.Next() {
 			var kind, dom, netStr, val string
 			var compID int64
-			if rows.Scan(&kind, &dom, &netStr, &val, &compID) == nil {
+			if err := rows.Scan(&kind, &dom, &netStr, &val, &compID); err != nil {
+				errs = append(errs, fmt.Errorf("task_scope: %w", err))
+			} else {
 				switch kind {
 				case "company":
 					if compID > 0 && !seenComp[compID] {
@@ -137,6 +151,11 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 				}
 			}
 		}
+		if err := rows.Err(); err != nil {
+			errs = append(errs, fmt.Errorf("task_scope: %w", err))
+		}
+	} else {
+		errs = append(errs, fmt.Errorf("task_scope: %w", err))
 	}
 	// Company grants are frozen at operator-approval time in task_scope_egress.
 	// Reading live company_scope/assets here let the planner's add_company_scope
@@ -144,6 +163,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 	for _, cid := range companyIDs {
 		entries, err := pg.CompanyEgressForTask(tid, cid)
 		if err != nil {
+			errs = append(errs, fmt.Errorf("task_scope_egress: %w", err))
 			continue
 		}
 		for _, e := range entries {
@@ -159,7 +179,9 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		defer rows.Close()
 		for rows.Next() {
 			var kind, pat string
-			if rows.Scan(&kind, &pat) == nil {
+			if err := rows.Scan(&kind, &pat); err != nil {
+				errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
+			} else {
 				switch kind {
 				case "exact_domain", "domain_suffix":
 					addDom(pat)
@@ -170,8 +192,13 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 				}
 			}
 		}
+		if err := rows.Err(); err != nil {
+			errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
+		}
+	} else {
+		errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
 	}
-	return info
+	return info, errors.Join(errs...)
 }
 
 // emptyEgressScopeWarning describes the chat-spawn scope trap (#830): the task
