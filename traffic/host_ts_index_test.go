@@ -48,7 +48,7 @@ func BenchmarkHostSearch(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	for i := 0; i < 50000; i++ {
+	for i := range 50000 {
 		host := "big.example"
 		if i%10 == 0 {
 			host = fmt.Sprintf("h%d.example", i%200)
