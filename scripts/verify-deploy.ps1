@@ -40,7 +40,17 @@ $guard = docker logs artex-egress-guard-1 2>&1 | Select-Object -Last 12
 "--- egress-guard logs ---"
 $guard | ForEach-Object { $_ }
 
-# 7) Panel health signals
+# 7) Runner image parity: the running container must use the tagged build, or a
+#    later recreate (host reboot / forced deploy) silently starts a different binary.
+$runImg = docker inspect artex-artex-runner-1 --format '{{.Image}}'
+$tagImg = docker image inspect artex-runner:local --format '{{.Id}}'
+if ($runImg -eq $tagImg) {
+  "runner_image_parity=OK"
+} else {
+  "runner_image_parity=DRIFT running=$runImg tagged=$tagImg (fix: docker compose up -d --no-deps --force-recreate artex-runner)"
+}
+
+# 8) Panel health signals
 $log = docker logs artex-artex-1 --since 30m 2>&1 | Select-String 'listening|open stores|abnormal exit|panic' | Select-Object -Last 8
 "--- recent artex log ---"
 $log | ForEach-Object { $_.Line }

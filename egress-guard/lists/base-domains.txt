@@ -41,6 +41,12 @@ files.pythonhosted.org
 registry.npmjs.org
 proxy.golang.org
 deb.debian.org
+registry-1.docker.io
+docker.io
+ghcr.io
+
+# --- Notifications / ops webhooks ---
+hooks.slack.com
 
 # --- Nuclei / Interactsh out-of-band testing (OAST). Remove if you do not use OAST checks:
 #     these servers accept arbitrary data, so they are also a possible exfiltration channel.
