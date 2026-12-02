@@ -1,4 +1,38 @@
 # Engagement scope: target domain suffixes (one per line). Every subdomain is allowed,
 # so newly discovered assets keep working. Edit per engagement, then:
 #   docker compose restart egress-guard
-# example.com
+
+# --- bet065.bet skin fleet (all skins are in engagement scope) ---
+apostarealbet.bet
+arena4bet.com
+auraplay.bet
+bateuganhou.online
+bet065.bet
+betdopovo.bet
+brasilarena.bet
+chicopix.bet
+donn.bet
+dragao.bet
+estreladasorte.bet
+fortunex10.bet
+gamepix.bet
+imperiovip.bet
+imperiumbet.bet
+kingpix.bet
+kingss.bet
+macico.bet
+magica.bet
+rainha.bet
+vorex.bet
+vorexbet.com
+
+# --- Third-party infra the sites call (payment gateways, checkout, asset CDNs).
+# These are operator services of the fleet, not recon sources: they belong to
+# the engagement scope, so deposits/withdrawals keep working under enforce. ---
+magenpay.io
+novogateway.com
+igamewin.com
+imagekit.io
+supabase.co
+imagensfivers.com
+trendytreasures.art

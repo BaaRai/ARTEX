@@ -839,6 +839,34 @@ func validateInterceptRuleReq(req interceptRuleReq) error {
 	return nil
 }
 
+// interceptListDecisions lists the append-only decision ledger (every resolved
+// intercept, most recent first). Query params: task_id (optional filter),
+// limit (default 100, max 500), offset (default 0).
+func (s *Server) interceptListDecisions(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	q := r.URL.Query()
+	limit := 100
+	if v, err := strconv.Atoi(q.Get("limit")); err == nil && v > 0 {
+		limit = v
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	offset := 0
+	if v, err := strconv.Atoi(q.Get("offset")); err == nil && v > 0 {
+		offset = v
+	}
+	entries, err := pg.ListDecisionLedger(q.Get("task_id"), limit, offset)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"decisions": entries})
+}
+
 func (s *Server) interceptDetail(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {

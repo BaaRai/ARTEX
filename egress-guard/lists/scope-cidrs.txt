@@ -1,3 +1,12 @@
 # Engagement scope: target IPs / CIDRs reached directly (no DNS). One per line.
 #   docker compose restart egress-guard
-# 203.0.113.0/24
+
+# --- VPS (target infrastructure reached directly, e.g. staging mirrors) ---
+216.128.174.117/32
+
+# --- Docker internal networks the artex container must reach.
+# Traffic between bridges crosses iptables FORWARD, so the runner-net subnet has
+# to be in scope (artex -> artex-runner sandbox API). If the compose project is
+# re-created and dockerd assigns a new bridge CIDR, update this line and run
+# `docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress-guard`. ---
+172.24.0.0/16
