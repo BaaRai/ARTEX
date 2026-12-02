@@ -13,8 +13,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
-	actool "github.com/Autumn-27/norma/tool"
+	"github.com/mkilijanek/Norma/llm"
+	actool "github.com/mkilijanek/Norma/tool"
 	"github.com/mkilijanek/artex/db"
 )
 

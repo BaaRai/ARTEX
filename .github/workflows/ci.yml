@@ -27,6 +27,10 @@ jobs:
           --health-retries 10
     env:
       ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
+      # The SDK is fetched as a module and verified against the checksum database.
+      GOFLAGS: -mod=readonly
+      GOPROXY: https://proxy.golang.org,direct
+      GOSUMDB: sum.golang.org
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,17 +40,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Verify Norma upstream provenance
-        run: python3 scripts/verify-norma-source.py
+      - name: Norma SDK supply chain
+        # The SDK is a module dependency (mkilijanek/Norma), checked against the checksum
+        # database; nothing may route it around GOSUMDB or replace it with a local tree.
+        run: scripts/check-norma-module.sh
       - run: go build ./...
       - run: go vet ./...
-      # The localized SDK is a nested module and is excluded from root ./....
-      - name: Norma SDK contracts
-        working-directory: third_party/norma
-        run: go test ./... -timeout=240s
-      - name: Norma protocol and tool races
-        working-directory: third_party/norma
-        run: go test -race ./llm ./harness ./agentcore -run 'Thinking|Redacted|Untrusted|RawInput|WebFetch|Transcript' -timeout=180s
       # Skipped tests, tracked in issue #9:
       # - TestInterceptFilterHTTP, TestGraphOverviewExpandsAssociatedCompanyScope,
       #   TestCaptureApprovalLifecycle: fail on unmodified upstream code with a

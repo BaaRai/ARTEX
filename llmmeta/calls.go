@@ -5,9 +5,9 @@ import (
 	"iter"
 	"sync/atomic"
 
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/google/uuid"
+	"github.com/mkilijanek/Norma/harness"
+	"github.com/mkilijanek/Norma/llm"
 )
 
 type callKey struct{}

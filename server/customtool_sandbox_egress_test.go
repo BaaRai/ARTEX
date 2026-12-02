@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/mkilijanek/Norma/tool"
 	"github.com/mkilijanek/artex/agent"
 	"github.com/mkilijanek/artex/sandbox"
 )

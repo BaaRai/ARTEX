@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/norma/mcp"
-	actool "github.com/Autumn-27/norma/tool"
+	"github.com/mkilijanek/Norma/mcp"
+	actool "github.com/mkilijanek/Norma/tool"
 	"github.com/mkilijanek/artex/db"
 	"github.com/mkilijanek/artex/sandbox"
 )

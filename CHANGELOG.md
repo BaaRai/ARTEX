@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### SDK: the Norma fork as a Go module (#102)
+
+- The vendored `third_party/norma` (v0.4.8 with local patches), `SOURCE.json` and
+  `scripts/verify-norma-source.py` are replaced by `github.com/mkilijanek/Norma v0.9.1`, a plain `require`
+  without `replace`; every import is rewritten to the fork's path. `go.mod` moves to Go 1.26.11 (the SDK's
+  requirement) and `golang.org/x/*` to the versions it needs.
+- New CI step `scripts/check-norma-module.sh` (exact tag, both `go.sum` lines, no `replace`, checksum database
+  on, `-mod=readonly`, `go mod verify`); `go.mod`/`go.sum` have a code owner.
+- **This is a jump from the patched v0.4.8 snapshot to v0.9.1, so behaviour changes with it** (the module-path
+  rename is the only change between v0.8.2 and v0.9.1). Known effects: WebFetch gets the SDK's default SSRF guard
+  (inactive here: ARTEX always installs its own dialer, also with `ARTEX_SANDBOX=off`); the background-task
+  directory is per user (`<tmp>/norma-<uid>`, `agent/output_files.go` follows it); hidden elements are no longer
+  rendered by WebFetch; the SDK's environment scrubbing and MCP environment handling are stricter.
+- **Known regression with `ARTEX_SANDBOX=off`:** at v0.9.1 a long Bash result is spilled as its last 30000 bytes
+  only and the sync task directory is not recreated (Norma#69). The fix is in Norma v0.10.1; the follow-up is a
+  bump to it, after a review of the API changes of v0.10.0 (unified tool authorization, Norma#62). In `required`
+  mode Bash runs in the worker and is unaffected.
+- Not done by this change (issue #102 stays open): the behaviour review of the SDK's permission, memory-guard and
+  envscrub changes against this line's code, the SDK's own tests at the tag (they run in the fork's CI), and signed
+  fork tags (Norma#40).
+- The SDK tests that read vendored sources (English literals, WebFetch/WebSearch User-Agent) read the module
+  cache instead. The SDK's own tests are no longer run here; they belong to the fork's CI.
+
 ### Per-task sandbox (GHSA-9fqx-7xv3-gj58)
 
 Selective port of upstream's per-task container sandbox (0.7.1) onto this line. Reference: `docs/SANDBOX.md`,

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/mkilijanek/Norma/tool"
 	"github.com/mkilijanek/artex/db/dbtest"
 	"github.com/mkilijanek/artex/intercept"
 )

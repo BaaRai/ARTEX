@@ -124,7 +124,7 @@ func Version() string { return version.Load().(string) }
 
 // Fixed values the Norma library sends for WebFetch and WebSearch. They are not ours to change;
 // they are here only so the settings page can show them. A test reads the Norma sources and fails
-// when these drift (third_party/norma/tool/webfetch.go:236, websearch.go:226).
+// when these drift (tool/useragent.go and tool/websearch.go of the Norma module).
 const (
 	WebFetchUA  = "norma/0.4"
 	WebSearchUA = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"

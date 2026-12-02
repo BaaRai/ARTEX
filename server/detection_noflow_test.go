@@ -363,7 +363,7 @@ func TestDetectionNoAgentOrToolFileTouchesTheTables(t *testing.T) {
 		files[f] = text
 	}
 	for f, text := range goSources(t, root, "server") {
-		if strings.Contains(text, `"github.com/Autumn-27/norma/tool"`) {
+		if strings.Contains(text, `"github.com/mkilijanek/Norma/tool"`) {
 			files[f] = text
 			toolFiles++
 		}

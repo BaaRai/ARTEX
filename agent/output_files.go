@@ -153,11 +153,16 @@ func (r *outputRoots) dirs() []string {
 		out = append(out, r.noa)
 	}
 	if id != "" && validSpillName(id) {
-		// the SDK's background-task directory: os.TempDir()/norma/<session>/tasks
-		out = append(out, filepath.Join(os.TempDir(), "norma", id, "tasks"))
+		// the SDK's background-task directory: os.TempDir()/norma-<uid>/<session>/tasks
+		// (per user since Norma v0.8; a shared "norma" before)
+		out = append(out, filepath.Join(os.TempDir(), normaTaskBase(), id, "tasks"))
 	}
 	return out
 }
+
+// normaTaskBase is the name of the directory the SDK keeps background-task output in under the
+// temp directory. It follows the uid of the process that creates the task manager (this one).
+func normaTaskBase() string { return fmt.Sprintf("norma-%d", os.Getuid()) }
 
 func (r *outputRoots) logOnce(info SessionInfo, path string) {
 	r.mu.Lock()

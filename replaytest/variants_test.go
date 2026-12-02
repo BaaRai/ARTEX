@@ -395,7 +395,7 @@ func buildCommit() string {
 	return "unknown"
 }
 
-var reNormaRequire = regexp.MustCompile(`(?m)^[ \t]*(?:require[ \t]+)?github\.com/Autumn-27/norma[ \t]+(v[0-9][^ \t\r\n]*)`)
+var reNormaRequire = regexp.MustCompile(`(?m)^[ \t]*(?:require[ \t]+)?github\.com/mkilijanek/Norma[ \t]+(v[0-9][^ \t\r\n]*)`)
 
 // normaVersionIn is the version of the SDK module that a go.mod requires; a
 // replace line is not a requirement and is not read.
@@ -716,10 +716,10 @@ func TestSDKVersionIsTheOneGoModRequires(t *testing.T) {
 		t.Errorf("sdkVersion() = %q, want the version go.mod requires", v)
 	}
 	for name, tc := range map[string]struct{ gomod, want string }{
-		"a require block":        {"module m\n\nrequire (\n\tgithub.com/Autumn-27/norma v0.7.4\n\tother.example/x v1.0.0\n)\n", "v0.7.4"},
-		"a single require":       {"module m\n\nrequire github.com/Autumn-27/norma v0.4.8\n", "v0.4.8"},
-		"a replace is not read":  {"module m\n\nrequire github.com/Autumn-27/norma v0.7.4\nreplace github.com/Autumn-27/norma => /norma\n", "v0.7.4"},
-		"a replace with version": {"module m\n\nrequire github.com/Autumn-27/norma v0.7.4\nreplace github.com/Autumn-27/norma v0.7.4 => ./third_party/norma v0.0.0\n", "v0.7.4"},
+		"a require block":        {"module m\n\nrequire (\n\tgithub.com/mkilijanek/Norma v0.7.4\n\tother.example/x v1.0.0\n)\n", "v0.7.4"},
+		"a single require":       {"module m\n\nrequire github.com/mkilijanek/Norma v0.4.8\n", "v0.4.8"},
+		"a replace is not read":  {"module m\n\nrequire github.com/mkilijanek/Norma v0.7.4\nreplace github.com/mkilijanek/Norma => /norma\n", "v0.7.4"},
+		"a replace with version": {"module m\n\nrequire github.com/mkilijanek/Norma v0.7.4\nreplace github.com/mkilijanek/Norma v0.7.4 => ./norma v0.0.0\n", "v0.7.4"},
 		"no SDK":                 {"module m\n\nrequire other.example/x v1.0.0\n", "unknown"},
 	} {
 		if got := normaVersionIn([]byte(tc.gomod)); got != tc.want {

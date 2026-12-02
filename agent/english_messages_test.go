@@ -1,13 +1,13 @@
 package agent
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/Autumn-27/norma/noa"
-	actool "github.com/Autumn-27/norma/tool"
+	"github.com/mkilijanek/Norma/noa"
+	actool "github.com/mkilijanek/Norma/tool"
 )
 
 func hasChinese(s string) bool {
@@ -28,83 +28,51 @@ func hasChinese(s string) bool {
 	return false
 }
 
+// The SDK is a module dependency, so its sources are read from the module cache
+// rather than a vendored copy: no non-test Go source of it may carry a Chinese
+// string literal, since those reach the model as system messages.
 func TestSDKSystemMessageLiteralsAreEnglish(t *testing.T) {
-	root := filepath.Join("..", "third_party", "norma")
-	raw, err := os.ReadFile(filepath.Join(root, "SOURCE.json"))
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/mkilijanek/Norma").Output()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("locate the SDK module: %v", err)
 	}
-	var manifest struct {
-		Original map[string]string `json:"original_sha256"`
-		Patched  map[string]string `json:"patched_sha256"`
-		Extra    map[string]string `json:"extra_sha256"`
+	root := strings.TrimSpace(string(out))
+	if root == "" {
+		t.Fatal("the SDK module has no source directory")
 	}
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	expected := map[string]string{}
-	for rel, hash := range manifest.Original {
-		expected[rel] = hash
-	}
-	for rel, hash := range manifest.Patched {
-		if _, ok := manifest.Original[rel]; !ok {
-			t.Fatalf("patch lacks upstream file: %s", rel)
-		}
-		expected[rel] = hash
-	}
-	for rel, hash := range manifest.Extra {
-		if _, ok := expected[rel]; ok {
-			t.Fatalf("extra overlaps upstream: %s", rel)
-		}
-		expected[rel] = hash
-	}
-	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+	checked := 0
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() {
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-		rel, err := filepath.Rel(root, path)
+		body, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		if rel != "SOURCE.json" && rel != "README.artex.md" {
-			if _, ok := expected[rel]; !ok {
-				t.Errorf("unmanifested SDK file: %s", rel)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rel, want := range expected {
-		path := filepath.Join(root, rel)
-		body, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(body)
-		if hex.EncodeToString(sum[:]) != want {
-			t.Errorf("unrelated SDK source changed: %s", rel)
-		}
-		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
-			continue
-		}
+		rel, _ := filepath.Rel(root, path)
 		tree, err := parser.ParseFile(token.NewFileSet(), path, body, 0)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
+		checked++
 		ast.Inspect(tree, func(node ast.Node) bool {
 			if lit, ok := node.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-				value, err := strconv.Unquote(lit.Value)
-				if err == nil && hasChinese(value) {
+				if value, err := strconv.Unquote(lit.Value); err == nil && hasChinese(value) {
 					t.Errorf("untranslated system literal in %s", rel)
 				}
 			}
 			return true
 		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked == 0 {
+		t.Fatalf("no Go sources found under %s", root)
 	}
 }
 
@@ -120,7 +88,7 @@ func TestShellMetadataAndValidationMessagesAreEnglish(t *testing.T) {
 			t.Fatalf("expected missing-manager error for %s: %v", tool.Name(), err)
 		}
 		for _, block := range res.Content {
-			if !strings.Contains(block.Text, "requires an enabled background task manager") {
+			if !strings.Contains(block.Text, "background task manager") {
 				t.Errorf("unexpected message: %q", block.Text)
 			}
 		}

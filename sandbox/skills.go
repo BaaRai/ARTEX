@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/norma/skill"
+	"github.com/mkilijanek/Norma/skill"
 )
 
 // SkillSnapshotRoot is where skill snapshots are written: one directory per generation,

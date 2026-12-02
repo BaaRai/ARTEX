@@ -18,3 +18,7 @@
 /db/testdata/upgrade/rollback-0004-index.sql    @mkilijanek
 /db/testdata/upgrade/rollback-drop-5003.sql      @mkilijanek
 /db/testdata/upgrade/rollback-drop-5004.sql      @mkilijanek
+# The SDK is a module dependency: its pin and checksums decide what code ships.
+/go.mod                    @mkilijanek
+/go.sum                    @mkilijanek
+/scripts/check-norma-module.sh @mkilijanek

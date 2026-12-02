@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/llm"
+	"github.com/mkilijanek/Norma/agentcore"
+	"github.com/mkilijanek/Norma/llm"
 )
 
 func TestCachePrefixPreservesPromptAndStableRolePrefix(t *testing.T) {

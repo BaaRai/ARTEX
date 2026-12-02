@@ -18,10 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
+	"github.com/mkilijanek/Norma/agentcore"
+	"github.com/mkilijanek/Norma/llm"
+	"github.com/mkilijanek/Norma/permission"
+	actool "github.com/mkilijanek/Norma/tool"
 	"github.com/mkilijanek/artex/sandbox"
 )
 

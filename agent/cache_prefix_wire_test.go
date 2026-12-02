@@ -2,8 +2,8 @@ package agent
 
 import (
 	"encoding/json"
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/llm"
+	"github.com/mkilijanek/Norma/agentcore"
+	"github.com/mkilijanek/Norma/llm"
 	"net/http"
 	"net/http/httptest"
 	"strings"

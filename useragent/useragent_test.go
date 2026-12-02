@@ -5,8 +5,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -181,24 +184,31 @@ func TestCheckNormaUA(t *testing.T) {
 	}
 }
 
-// The values shown for the Norma components are copies; fail when the library changes them
-// (third_party/norma/tool/webfetch.go:236, websearch.go:226).
+// The values shown for the Norma components are copies; fail when the library changes them. The
+// SDK is a module dependency, so its sources are read from the module cache (tool/useragent.go
+// holds the WebFetch default, tool/websearch.go sets the WebSearch header once).
 func TestNormaConstantsMatchSources(t *testing.T) {
-	// WebFetch sets it twice: on the request and on the direct retry after a proxy failure.
-	for _, c := range []struct {
-		file, want string
-		n          int
-	}{
-		{"../third_party/norma/tool/webfetch.go", WebFetchUA, 2},
-		{"../third_party/norma/tool/websearch.go", WebSearchUA, 1},
-	} {
-		b, err := os.ReadFile(c.file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := checkNormaUA(string(b), c.want, c.n); err != nil {
-			t.Fatalf("%s: %v; update useragent.WebFetchUA/WebSearchUA", c.file, err)
-		}
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/mkilijanek/Norma").Output()
+	if err != nil {
+		t.Fatalf("locate the SDK module: %v", err)
+	}
+	root := strings.TrimSpace(string(out))
+	if root == "" {
+		t.Fatal("the SDK module has no source directory")
+	}
+	fetch, err := os.ReadFile(filepath.Join(root, "tool", "useragent.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`defaultFetchUserAgent\s*=\s*` + regexp.QuoteMeta(strconv.Quote(WebFetchUA))).Match(fetch) {
+		t.Errorf("tool/useragent.go no longer defaults the WebFetch User-Agent to %q; update useragent.WebFetchUA", WebFetchUA)
+	}
+	search, err := os.ReadFile(filepath.Join(root, "tool", "websearch.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkNormaUA(string(search), WebSearchUA, 1); err != nil {
+		t.Fatalf("tool/websearch.go: %v; update useragent.WebSearchUA", err)
 	}
 }
 

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/norma/agentcore"
+	"github.com/mkilijanek/Norma/agentcore"
 )
 
 func spillTestSession(t *testing.T, data, kind, id string) (dir string, closeFn func()) {

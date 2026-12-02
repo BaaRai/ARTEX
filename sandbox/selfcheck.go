@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/mkilijanek/Norma/tool"
 )
 
 // SelfCheckInput names what the check looks at. Nothing in it is a secret value: only paths,

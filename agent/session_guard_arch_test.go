@@ -125,9 +125,9 @@ func importName(f *ast.File, path string) string {
 }
 
 const (
-	agentcorePath = "github.com/Autumn-27/norma/agentcore"
-	normaToolPath = "github.com/Autumn-27/norma/tool"
-	normaMCPPath  = "github.com/Autumn-27/norma/mcp"
+	agentcorePath = "github.com/mkilijanek/Norma/agentcore"
+	normaToolPath = "github.com/mkilijanek/Norma/tool"
+	normaMCPPath  = "github.com/mkilijanek/Norma/mcp"
 )
 
 // archViolations applies every rule to the files and returns one line per violation.
@@ -280,9 +280,9 @@ func TestArchitectureOfSessionsAndSpawns(t *testing.T) {
 func TestArchitectureRulesCatchViolations(t *testing.T) {
 	hdr := `package x
 import (
-	"github.com/Autumn-27/norma/agentcore"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/mcp"
+	"github.com/mkilijanek/Norma/agentcore"
+	actool "github.com/mkilijanek/Norma/tool"
+	"github.com/mkilijanek/Norma/mcp"
 	"os/exec"
 	"syscall"
 	"os"
