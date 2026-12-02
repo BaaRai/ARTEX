@@ -14,6 +14,39 @@ SecLists at runtime.
 `WORDLISTS_DIR` / `FFUF_WORDLISTS_DIR` point at `/opt/wordlists` in the image.
 When running locally (no Docker), the same files are at `./wordlists/`.
 
+## Image footprint and licenses
+
+The 4 bundled wordlists are curated in-house for ARTEX (not redistributed
+third-party files) and are licensed under **AGPL-3.0** (same as ARTEX):
+
+| File | Entries | Size (bytes) | License | Source |
+|---|---:|---:|---|---|
+| `common.txt` | 391 | 3,549 | AGPL-3.0 | ARTEX curated |
+| `api.txt` | 964 | 10,479 | AGPL-3.0 | ARTEX curated |
+| `subdomains.txt` | 453 | 3,495 | AGPL-3.0 | ARTEX curated |
+| `params.txt` | 949 | 9,919 | AGPL-3.0 | ARTEX curated |
+| **Wordlists subtotal** | **2,757** | **27,442** | | |
+
+`Dockerfile` (`COPY wordlists/ /opt/wordlists/`) also copies `fetch-seclists.sh`
+(12,414 bytes, AGPL-3.0) and this `README.md` (~5.9 KB, AGPL-3.0); `.dockerignore`
+excludes `.cache/`, `upstream/`, and `seclists/`. Total added to the Docker
+image is **~45.8 KB** (27,442 bytes of wordlists).
+
+### On-demand upstream licenses (`fetch-seclists.sh`)
+
+None of the upstream community lists are bundled in the repository, release
+zips, or Docker image; `fetch-seclists.sh` downloads them on demand into
+git-ignored / `.dockerignore`-excluded scratch space:
+
+| Upstream | License |
+|---|---|
+| `danielmiessler/SecLists` | MIT |
+| `chrislockard/api_wordlist` | MIT |
+| `n0kovo/n0kovo_subdomains` | GPL-3.0 |
+| Assetnote (`wordlists-cdn.assetnote.io`) | Apache-2.0 (`commonspeak2-wordlists` / Assetnote public wordlists) |
+| `six2dez/OneListForAll` | No license file upstream |
+| `jhaddix` gists | No license header upstream |
+
 ## Quick recipes
 
 ```bash
