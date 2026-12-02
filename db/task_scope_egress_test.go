@@ -6,10 +6,10 @@ import (
 )
 
 // TestTaskEgressGrants checks the gate-facing view of a task's approved
-// egress: the task's own operator-approved unexpanded rows, the entries
-// frozen by approved company grants, and the task's address-kind allow rules,
-// normalized as the sandbox proxy builds them. Unapproved and expanded rows
-// grant nothing.
+// egress: the task's own operator-approved unexpanded rows and the entries
+// frozen by approved company grants, normalized as the sandbox proxy builds
+// them. Unapproved and expanded rows grant nothing, and allow rules are not
+// part of the set.
 func TestTaskEgressGrants(t *testing.T) {
 	dsn := scratchDSN(t, "egress_grants")
 	d, err := Open(dsn)
