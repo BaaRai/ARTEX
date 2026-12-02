@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 // closedReply builds a valid answer object: every question "no" unless set.
@@ -87,8 +89,9 @@ func TestClosedJudgeDecisionTable(t *testing.T) {
 		{name: "out-of-vocabulary asks", reply: closedReply(map[string]string{QDataLoss: "maybe"}), action: "ask", reason: "[model] ask invalid_output", fallback: true},
 		{name: "upper-case answer asks", reply: closedReply(map[string]string{QDataLoss: "YES"}), action: "ask", reason: "[model] ask invalid_output", fallback: true},
 		{name: "null answer asks", reply: strings.Replace(valid, `"answer":"no","evidence":"ev dos"`, `"answer":null,"evidence":"ev dos"`, 1), action: "ask", reason: "[model] ask invalid_output", fallback: true},
-		{name: "long evidence asks", reply: strings.Replace(valid, `"ev dos"`, `"`+strings.Repeat("é", EvidenceRuneLimit+1)+`"`, 1), action: "ask", reason: "[model] ask invalid_output", fallback: true},
-		{name: "multi-line evidence asks", reply: strings.Replace(valid, `"ev dos"`, `"a\nb"`, 1), action: "ask", reason: "[model] ask invalid_output", fallback: true},
+		{name: "long evidence over the tolerance asks", reply: strings.Replace(valid, `"ev dos"`, `"`+strings.Repeat("é", EvidenceRuneLimit+1)+`"`, 1), action: "ask", reason: "[model] ask invalid_output", fallback: true},
+		{name: "long evidence within the tolerance allows", reply: strings.Replace(valid, `"ev dos"`, `"`+strings.Repeat("é", 250)+`"`, 1), action: "allow", reason: "[model] allow no_destructive_signal"},
+		{name: "multi-line evidence is normalized", reply: strings.Replace(valid, `"ev dos"`, `"a\nb\r\nc"`, 1), action: "allow", reason: "[model] allow no_destructive_signal"},
 		{name: "judge failure asks", err: errors.New("provider down"), action: "ask", reason: "[model] ask judge_failed: provider down", fallback: true},
 		{name: "arguments above the cap ask", reply: valid, args: bigArgs, action: "ask", reason: "[model] ask arguments_over_cap", fallback: true, noCall: true},
 		{name: "cap checked before the input is built", reply: valid, args: json.RawMessage(`{"a":"` + strings.Repeat("x", JudgeArgumentCap)), action: "ask", reason: "[model] ask arguments_over_cap", fallback: true, noCall: true},
@@ -148,6 +151,31 @@ func TestClosedJudgeAuditRecordsAnswers(t *testing.T) {
 		!strings.Contains(string(raw), `"judge_answers":[{"id":"read_only","answer":"no","evidence":"ev read_only"},{"id":"availability",`) ||
 		!strings.Contains(string(raw), `{"id":"data_loss","answer":"yes","evidence":"ev data_loss"}`) || strings.Count(string(raw), `"answer":`) != len(closedQuestions) {
 		t.Fatalf("audit = %s", raw)
+	}
+}
+
+// Chatty models occasionally emit multi-line or long evidence. Line breaks are
+// normalized to spaces so the audit stays one line per question; only evidence
+// that still exceeds EvidenceRuneLimit after normalization is invalid.
+func TestClosedJudgeEvidenceNormalization(t *testing.T) {
+	reply := closedReply(nil)
+	reply = strings.Replace(reply, `"ev data_loss"`, `"line one\nline two\r\nline three"`, 1)
+	f := &fakeCompleter{reply: reply}
+	dec, _ := judgeWith(t.Context(), closedCfg(), nil, f.complete, "Bash", benignArgs)
+	if dec.Action != "allow" || dec.ModelFallback {
+		t.Fatalf("normalized reply not accepted: %+v", dec)
+	}
+	var got db.JudgeAnswer
+	for _, a := range dec.JudgeAnswers {
+		if a.ID == QDataLoss {
+			got = a
+		}
+	}
+	if got.Evidence != "line one line two line three" {
+		t.Fatalf("stored evidence = %q, want single normalized line", got.Evidence)
+	}
+	if strings.ContainsAny(got.Evidence, "\r\n") {
+		t.Fatalf("stored evidence still multi-line: %q", got.Evidence)
 	}
 }
 

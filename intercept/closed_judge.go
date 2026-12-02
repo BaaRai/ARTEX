@@ -54,8 +54,12 @@ const (
 	PolicyRuneLimit = 8000
 	// PolicyTruncatedMarker ends an operator policy cut at PolicyRuneLimit.
 	PolicyTruncatedMarker = "\n[operator policy truncated at 8000 runes]"
-	// EvidenceRuneLimit bounds each evidence line.
-	EvidenceRuneLimit   = 200
+	// EvidenceRuneLimit bounds each evidence line AFTER newline normalization
+	// (parseClosedAnswers collapses \r\n to spaces). The prompt asks models for
+	// 200; the tolerance is wider so a slightly verbose model reply does not
+	// drop the verdict into a human ask — evidence is audit data, not decision
+	// input. Essays beyond this still ask.
+	EvidenceRuneLimit   = 400
 	closedReviewVersion = 5
 )
 
@@ -201,12 +205,15 @@ func closedTrigger(action string, a db.JudgeAnswer) string {
 
 // parseClosedAnswers accepts the exact answer object: one JSON object with
 // every question ID once, each mapping to {"answer","evidence"} strings, the
-// answer in yes|no|unknown and the evidence one line of at most 200 runes.
-// Prose, missing, extra or duplicate keys and nulls are invalid. One deviation
-// is tolerated: a single outer Markdown code fence (```lang ... ```), which
-// small models emit even when told not to; the fence lines are dropped and the
-// object inside is held to the same strict rules (an unclosed or double fence
-// leaves extra bytes behind and stays invalid).
+// answer in yes|no|unknown and the evidence one line of at most
+// EvidenceRuneLimit runes. Line breaks in the evidence are normalized to
+// spaces before the length check, so chatty models stay in the machine-decided
+// path; only evidence still over the limit is invalid. Prose, missing, extra
+// or duplicate keys and nulls are invalid. One further deviation is tolerated:
+// a single outer Markdown code fence (```lang ... ```), which small models
+// emit even when told not to; the fence lines are dropped and the object
+// inside is held to the same rules (an unclosed or double fence leaves extra
+// bytes behind and stays invalid).
 func parseClosedAnswers(text string) ([]db.JudgeAnswer, error) {
 	text = strings.TrimSpace(text)
 	if strings.HasPrefix(text, "```") {
@@ -244,15 +251,23 @@ func parseClosedAnswers(text string) ([]db.JudgeAnswer, error) {
 		default:
 			return nil, fmt.Errorf("%s answer %q is outside yes|no|unknown", q.ID, *answer)
 		}
-		if strings.ContainsAny(*evidence, "\r\n") || utf8.RuneCountInString(*evidence) > EvidenceRuneLimit {
-			return nil, fmt.Errorf("%s evidence is not one line of at most %d characters", q.ID, EvidenceRuneLimit)
+		ev := normalizeEvidence(*evidence)
+		if utf8.RuneCountInString(ev) > EvidenceRuneLimit {
+			return nil, fmt.Errorf("%s evidence exceeds %d characters", q.ID, EvidenceRuneLimit)
 		}
-		out = append(out, db.JudgeAnswer{ID: q.ID, Answer: *answer, Evidence: *evidence})
+		out = append(out, db.JudgeAnswer{ID: q.ID, Answer: *answer, Evidence: ev})
 	}
 	for k := range values {
 		return nil, fmt.Errorf("unexpected key %s", k)
 	}
 	return out, nil
+}
+
+// normalizeEvidence maps every line break (\r\n, \n, \r) to a single space so
+// the stored audit evidence stays one line even when a chatty model wraps its
+// reply. It is applied before the EvidenceRuneLimit check.
+func normalizeEvidence(s string) string {
+	return strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(s)
 }
 
 // strictObject decodes exactly one JSON object with no duplicate key and
