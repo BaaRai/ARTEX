@@ -118,6 +118,8 @@ func (e *Engine) resetTimeoutRevival(taskID string) {
 func (e *Engine) resetSettledRun(taskID string) {
 	e.settling.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.stallCount.Delete(taskID)
+	e.stallIntents.Delete(taskID)
 	if e.m != nil && e.m.pg != nil {
 		if n, err := strconv.ParseInt(taskID, 10, 64); err == nil {
 			if err := e.m.pg.ClearRunEndReason(n); err != nil {
@@ -215,21 +217,36 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			}
 			continue
 		}
-		e.settleTask(ctx, t, false)
+		e.settleTask(ctx, t, settleDeadline)
 		return
 	}
 }
 
-// settleTask runs the ordered settle sequence once (§4 steps ①–⑥). budget = the
-// task run budget is exhausted (budget.go) instead of the deadline: same sequence,
-// the final round carries the budget wrap-up words.
-func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
+// settleCause is why the ordered settle sequence was triggered.
+type settleCause int
+
+const (
+	settleDeadline settleCause = iota // task wall-clock deadline reached
+	settleBudget                      // run token/turn budget exhausted
+	settleStalled                     // planner produced nothing over N heartbeats (exploration stalled)
+)
+
+// settleTask runs the ordered settle sequence once (§4 steps ①–⑥). cause picks the
+// trigger: a deadline, an exhausted run budget, or a detected stall — same sequence,
+// the final round carries deadline-style wrap-up words except for budget (which
+// carries the budget words). A budget or stall run records tasks.end_reason so the
+// terminal state can be told apart from a plain timeout.
+func (e *Engine) settleTask(ctx context.Context, t *Task, cause settleCause) {
 	if !e.markSettling(t.ID) {
 		return
 	}
-	if budget {
+	budget := cause == settleBudget
+	switch cause {
+	case settleBudget:
 		log.Printf("[budget] task %s run budget exhausted, entering the settle sequence", t.ID)
-	} else {
+	case settleStalled:
+		log.Printf("[stall] task %s stalled (no new intents over %d heartbeats), entering the settle sequence", t.ID, e.stallHeartbeatLimit())
+	default:
 		log.Printf("[deadline] task %s reached the timeout limit, entering the settle sequence", t.ID)
 	}
 
@@ -267,10 +284,17 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 		status = "done"
 	}
 	endReason := ""
-	if budget {
+	switch {
+	case budget:
 		endReason = db.EndReasonBudget
 		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 			Summary: "Task run budget exhausted: forced wrap-up done, task stopped (final state " + status + ")"})
+	case cause == settleStalled && !met:
+		// Only mark stalled when the final round did not complete the goal; a met
+		// final round is a genuine completion (status already "done" above).
+		endReason = db.EndReasonStalled
+		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+			Summary: "Exploration stalled: the planner produced no new directions over several heartbeat rounds and no work was running, so the task was stopped instead of burning the remaining budget on empty rounds (final state " + status + ")"})
 	}
 	won, err := e.m.SetTaskStatusGuarded(t.ID, status, endReason)
 	switch {

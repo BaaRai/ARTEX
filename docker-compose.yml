@@ -70,6 +70,9 @@ services:
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
+      # Stall exit: consecutive no-progress heartbeat rounds before the task is
+      # settled early (end_reason=stalled). Unset = default 3; 0 or negative disables.
+      ARTEX_STALL_HEARTBEATS: ${ARTEX_STALL_HEARTBEATS:-}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"

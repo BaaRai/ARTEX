@@ -38,6 +38,14 @@ const (
 // per run: a revive to running clears it (ApplyTaskAdmission, SetStatus).
 const EndReasonBudget = "budget"
 
+// EndReasonStalled is the tasks.end_reason of a run the engine settled early
+// because the planner produced no new intents (and no work was running) across
+// several consecutive heartbeat rounds — exploration had genuinely stalled, so
+// continuing would only burn budget on empty rounds. The terminal status is the
+// same "timeout" (the goal was not met); this reason distinguishes it from a
+// real deadline/budget stop. Cleared on revive like EndReasonBudget.
+const EndReasonStalled = "stalled"
+
 // Ledger field limits (characters, after normalisation). Over a limit the write
 // is refused, never truncated.
 const (

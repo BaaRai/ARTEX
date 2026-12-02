@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -150,6 +151,15 @@ type Engine struct {
 	inflight     sync.Map // taskID -> *int64, count of in-flight planner.Plan + worker.Execute (for drain)
 	coordStarted sync.Map // taskID -> bool, whether the deadline coordinator has started (deduplicated across Run/reload)
 	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
+
+	// Stall detection (engine.go plannerLoop): consecutive heartbeat rounds that
+	// produced no new intents while nothing was running. At the limit the task is
+	// settled early (end_reason=stalled) instead of spinning empty rounds to the
+	// budget/deadline. stallCount is the running streak; stallIntents is the
+	// intent-total snapshot from the last heartbeat (to tell "the planner advanced"
+	// apart from "no change").
+	stallCount   sync.Map // taskID -> int
+	stallIntents sync.Map // taskID -> int
 
 	// resolve returns a task's dedicated planner/worker (wired by the server as the
 	// authoritative task-router). nil,nil means this task is deliberately unavailable
@@ -352,6 +362,8 @@ func (e *Engine) StopTask(taskID string) {
 	e.inflight.Delete(taskID)
 	e.coordStarted.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.stallCount.Delete(taskID)
+	e.stallIntents.Delete(taskID)
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)
 	e.deleteMu.Unlock()
@@ -918,6 +930,64 @@ func (e *Engine) plannerGateContext(ctx context.Context, t *Task, wait time.Dura
 	return intercept.WithTargetScope(ctx, t.targetScope(wait))
 }
 
+// stallHeartbeatLimit is how many consecutive heartbeat planning rounds may
+// produce no new intents — with nothing running and the goal still open — before
+// the engine settles the task early (end_reason=stalled) instead of spinning empty
+// rounds until the budget/deadline. Default 3; ARTEX_STALL_HEARTBEATS overrides,
+// and a value <= 0 disables stall detection entirely.
+func (e *Engine) stallHeartbeatLimit() int {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_STALL_HEARTBEATS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return 3
+}
+
+// noteHeartbeatProgress updates the per-task stall streak after a heartbeat
+// planning round and reports whether the task has now stalled (streak reached the
+// limit). A round "advanced" when it left work running/queued or grew the intent
+// total since the previous heartbeat; any advance (or a met/errored round, or a
+// closed goal) resets the streak. Only genuine no-progress heartbeats accumulate.
+// Edge rounds never call this. Returns false when detection is disabled.
+func (e *Engine) noteHeartbeatProgress(t *Task) (stalled bool) {
+	limit := e.stallHeartbeatLimit()
+	if limit <= 0 {
+		return false
+	}
+	open, err := t.Store.HasOpenGoal()
+	if err != nil || !open {
+		e.stallCount.Delete(t.ID) // no open goal → the goalless branch owns ending; not a stall
+		return false
+	}
+	active, err := t.Store.HasActiveIntent()
+	if err != nil {
+		return false // can't tell; never settle on a read error
+	}
+	fin, e1 := t.Store.CountFinishedIntents()
+	openN, e2 := t.Store.CountOpenIntents()
+	if e1 != nil || e2 != nil {
+		return false // count unavailable → can't judge progress; never settle on error
+	}
+	total := fin + openN
+	prev, hadPrev := e.stallIntents.Load(t.ID)
+	e.stallIntents.Store(t.ID, total)
+	grew := hadPrev && total > prev.(int)
+	if active || grew || !hadPrev {
+		// Work is queued/running, the planner added intents since the last
+		// heartbeat, or this is the first heartbeat (no baseline yet) → not stalled.
+		e.stallCount.Delete(t.ID)
+		return false
+	}
+	n := 1
+	if v, ok := e.stallCount.Load(t.ID); ok {
+		n = v.(int) + 1
+	}
+	e.stallCount.Store(t.ID, n)
+	log.Printf("[stall] task %s: heartbeat produced no new intents and nothing is running (%d/%d)", t.ID, n, limit)
+	return n >= limit
+}
+
 func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	interval := plannerHeartbeatInterval(t)
 	// Arming the heartbeat timer at loop entry = counting from the task start: even a
@@ -927,7 +997,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	defer heartbeat.Stop()
 
 	// runRound runs one planning round (with debounce coalescing + the guards). src is only used to tell the trigger source apart in logs.
-	runRound := func(src string) {
+	// Returns true only when a heartbeat round actually ran the planner and found
+	// the exploration stalled (no new intents over the configured streak); the
+	// caller then settles the task. Every early return (paused/terminal/settling/
+	// budget/…) and every non-heartbeat round returns false.
+	runRound := func(src string) (stalled bool) {
 		// debounce: coalesce a burst of changes into one planning round
 		timer := time.NewTimer(e.debounce)
 	drain:
@@ -1032,6 +1106,16 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			e.cancelExec(t.ID, agent.AbortGoalMet)
 		default:
 			log.Printf("[planner] task %s planning finished", t.ID)
+			// Stall detection: a heartbeat round that produced no new intents while
+			// nothing is running (and the goal is still open) is a no-progress round.
+			// noteHeartbeatProgress tracks the streak and reports when it hits the
+			// limit; the caller then settles the task early (end_reason=stalled)
+			// instead of spinning empty rounds to the budget/deadline. Only genuine
+			// heartbeat rounds that reached here (planner actually ran, no error, goal
+			// not met) are counted.
+			if src == "heartbeat" {
+				stalled = e.noteHeartbeatProgress(t)
+			}
 		}
 		// Record the post-round open-goal fingerprint for quiet-mode (#79):
 		// goals opened or closed by this round change it, so a later edge can
@@ -1043,6 +1127,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			t.Notify() // this round crossed the budget: settle on the next round, not at the next heartbeat
 		}
 		e.touch(t.ID)
+		return stalled
 	}
 
 	for {
@@ -1053,7 +1138,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			runRound("edge") // worker finish / finding / kill / resume / seed first round
 		case <-heartbeat.C:
 			// Periodic safety net: deadlock fallback + wake up to supervise in-flight workers (steer/kill) + periodic recheck.
-			runRound("heartbeat")
+			if runRound("heartbeat") && !e.isSettling(t.ID) {
+				// Exploration has stalled. Settle on a detached goroutine, not inline:
+				// settleTask drains the task's in-flight operations, and this round's
+				// own inflight count has only just been released — an inline call would
+				// race its own drain. markSettling makes it idempotent against the
+				// deadline/budget coordinators.
+				go e.settleTask(ctx, t, settleStalled)
+			}
 		}
 		// Re-arm the heartbeat after every wake-up (edge or heartbeat): any planning trigger restarts this idle timer.
 		resetPlannerTimer(heartbeat, interval)
