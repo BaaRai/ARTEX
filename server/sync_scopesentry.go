@@ -378,7 +378,7 @@ func (s *Server) ssProjectMeta(ctx context.Context, cl *mcphttp.Client, projectI
 	if err := json.Unmarshal([]byte(text), &p); err != nil {
 		return "", nil, err
 	}
-	for _, line := range strings.Split(p.Target, "\n") {
+	for line := range strings.SplitSeq(p.Target, "\n") {
 		if t := strings.TrimSpace(line); t != "" {
 			roots = append(roots, t)
 		}
