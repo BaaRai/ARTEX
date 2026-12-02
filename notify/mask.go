@@ -3,6 +3,7 @@ package notify
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 )
 
@@ -275,9 +276,7 @@ func isBlankConfigValue(v any) bool {
 // provided" from "provided empty", but the UI does not use that distinction).
 func MergeConfig(stored, incoming map[string]any) map[string]any {
 	out := make(map[string]any, len(stored)+len(incoming))
-	for k, v := range stored {
-		out[k] = v
-	}
+	maps.Copy(out, stored)
 	for k, v := range incoming {
 		if s, ok := v.(string); ok {
 			if IsMasked(s) {

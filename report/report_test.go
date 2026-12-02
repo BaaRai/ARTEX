@@ -41,7 +41,7 @@ func TestMarkdownCoverageGaps(t *testing.T) {
 // The report lists at most reportMaxGaps gaps, then a count line.
 func TestMarkdownCoverageGapsCap(t *testing.T) {
 	var entries []db.CoverageEntry
-	for i := 0; i < reportMaxGaps+30; i++ {
+	for range reportMaxGaps + 30 {
 		entries = append(entries, db.CoverageEntry{Surface: "/p", RiskArea: "xss", Outcome: db.OutcomeNeedsFollowUp})
 	}
 	md := Markdown(Input{Title: "t", Coverage: db.BuildCoverageLedger(entries, nil, db.CoverageCompleteness{})})

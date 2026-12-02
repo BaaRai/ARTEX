@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -81,12 +82,7 @@ func isGoRunDir(dir string) bool {
 			return true
 		}
 	}
-	for _, seg := range strings.Split(filepath.ToSlash(dir), "/") {
-		if seg == "go-build" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "go-build")
 }
 
 // Path returns the config file path. Resolution order:
