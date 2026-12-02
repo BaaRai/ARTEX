@@ -101,9 +101,12 @@ func TestSandboxRequiredRoutesBashAndPausesWhenRunnerDown(t *testing.T) {
 
 func TestSandboxRequiredRefusesTaskStartWhenRunnerDown(t *testing.T) {
 	stub := &stubSandboxClient{healthEr: sandbox.ErrRunnerUnavailable}
-	s := &Server{sandboxMode: sandbox.ModeRequired, sandboxClient: stub}
-	if err := s.checkSandboxReady(context.Background()); err == nil {
-		t.Fatal("checkSandboxReady succeeded when runner was unavailable")
+	// Engine.Run must refuse to start a task while the runner is unavailable and leave it paused.
+	run := &Engine{}
+	run.SetSandbox(stub, sandbox.ModeRequired, "/app/data")
+	run.Run(context.Background(), &Task{ID: "90"})
+	if p, _ := run.paused.Load("90"); p != true {
+		t.Fatal("Engine.Run started a task although the runner was unavailable")
 	}
 
 	// Also verify Engine.Pause calls runner.Kill.

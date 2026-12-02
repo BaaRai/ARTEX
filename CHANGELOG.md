@@ -28,12 +28,15 @@ Selective port of upstream's per-task container sandbox (0.7.1) onto this line. 
 
 - Operator approval of company scope (upstream migrations 0019-0025, GHSA-4m9x-c3fg-cwjr): **company assets grant no
   egress**; a task needs explicit scope entries or allow rules for a company's hosts.
-- The shared-browser scope gate (the browser is not part of this line's sandbox).
+- The shared-browser scope gate. The seeded Playwright `browser` MCP is a stdio server, so in `required` mode it is
+  **not started** (no browser tool) until browser work runs in the worker; `ARTEX_SANDBOX=off` keeps it.
 
 #### Known limits
 
 - Workers share the per-uid process limit (`RLIMIT_NPROC` 4096) of the panel's tool user.
 - `ARTEX_SANDBOX=off` keeps the previous exposure.
+- The panel's file tools follow symbolic links a worker plants, so one task's agent can read another task's
+  workspace through them (it could before, with `Bash`). See `docs/SANDBOX.md`.
 
 
 ### Task report export (CSV)

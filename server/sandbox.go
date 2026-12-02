@@ -2,12 +2,10 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/mkilijanek/artex/agent"
 	"github.com/mkilijanek/artex/db"
@@ -40,27 +38,6 @@ func LogSandboxOffBanner() {
 	log.Print("[sandbox] !! Agent commands will execute locally on the panel container instead of")
 	log.Print("[sandbox] !! isolated per-task artex-worker containers. Do not use with untrusted targets.")
 	log.Print("[sandbox] " + bar)
-}
-
-// checkSandboxReady verifies artex-runner is reachable and connected to Docker
-// before starting a task in ARTEX_SANDBOX=required mode.
-func (s *Server) checkSandboxReady(ctx context.Context) error {
-	if s.sandboxMode != sandbox.ModeRequired {
-		return nil
-	}
-	if s.sandboxClient == nil {
-		return fmt.Errorf("%w: ARTEX_SANDBOX=required but no runner client is configured (set ARTEX_RUNNER_URL and ARTEX_RUNNER_TOKEN)", sandbox.ErrRunnerUnavailable)
-	}
-	hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	h, err := s.sandboxClient.Health(hctx)
-	if err != nil {
-		return fmt.Errorf("cannot start task: sandbox runner unavailable (%w)", err)
-	}
-	if !h.OK || !h.Docker {
-		return fmt.Errorf("cannot start task: %w (health ok=%v docker=%v)", sandbox.ErrDockerUnavailable, h.OK, h.Docker)
-	}
-	return nil
 }
 
 // taskSandboxRunInfo builds the per-task sandbox metadata (including scope
