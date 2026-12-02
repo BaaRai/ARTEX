@@ -46,6 +46,21 @@ func targetTask(t *testing.T, d *DB, opts TaskCreateOptions) *Task {
 	return task
 }
 
+// defaultOffTargetTask creates a task without opting in to the target gate.
+func defaultOffTargetTask(t *testing.T, d *DB) *Task {
+	t.Helper()
+	task, err := d.CreateTaskWithOptions("target gate default", "gate defaults off", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = d.DeleteTask(task.ID)
+		_, _ = d.Exec(`DELETE FROM target_pins WHERE task_id=$1`, task.ID)
+		_, _ = d.Exec(`DELETE FROM intercept_pending WHERE task_id=$1`, strconv.FormatInt(task.ID, 10))
+	})
+	return task
+}
+
 func targetConversation(t *testing.T, d *DB) *Conversation {
 	t.Helper()
 	c, err := d.CreateConversation("assistant", fmt.Sprintf("target gate %d", time.Now().UnixNano()), nil)
@@ -781,7 +796,7 @@ func TestConversationBatchDeleteRevokesOnlyDeletedIds(t *testing.T) {
 
 func TestTaskTargetGateDefaultsOff(t *testing.T) {
 	d := openTargetDB(t)
-	task := targetTask(t, d, TaskCreateOptions{})
+	task := defaultOffTargetTask(t, d)
 	if task.TargetGate {
 		t.Fatal("a task created without the option has the gate on")
 	}
@@ -879,8 +894,15 @@ func TestRetestConversationCopiesFlagNotPins(t *testing.T) {
 		{"gate off", TaskCreateOptions{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			task := targetTask(t, d, tc.opts)
-			approveTarget(t, d, TargetScopeRef{TaskID: task.ID}, "app.example.com", 443, "203.0.113.7")
+			var task *Task
+			if tc.want {
+				task = targetTask(t, d, tc.opts)
+			} else {
+				task = defaultOffTargetTask(t, d)
+			}
+			if tc.want {
+				approveTarget(t, d, TargetScopeRef{TaskID: task.ID}, "app.example.com", 443, "203.0.113.7")
+			}
 			fid, err := d.AddFinding(task.ID, 0, "retest-gate", "gated finding", "high", "summary", "evidence", "worker", nil)
 			if err != nil {
 				t.Fatal(err)
