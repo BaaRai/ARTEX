@@ -988,6 +988,12 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 	} else {
 		resolved, err = i.db.ResolveInterceptBy(pendingID, status, action, reason, "human", approver, remoteAddr)
 	}
+	if errors.Is(err, db.ErrTargetGateDisabled) {
+		// The click was turned into a system denial (no pin, no approver):
+		// report it as already decided, with the reason, and never as a success.
+		i.pending.resolve(pendingID, false)
+		return fmt.Errorf("%w: %w", ErrAlreadyDecided, err)
+	}
 	if err != nil {
 		return err
 	}

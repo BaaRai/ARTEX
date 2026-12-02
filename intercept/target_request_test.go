@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -69,7 +70,8 @@ func targetTestDB(t *testing.T) *db.DB {
 // on and the given wait bound.
 func taskScope(t *testing.T, d *db.DB, ic *Interceptor, wait time.Duration) TargetScope {
 	t.Helper()
-	task, err := d.CreateTaskWithOptions("target requests", "request, wait, decide", db.TaskCreateOptions{})
+	gateOn := true
+	task, err := d.CreateTaskWithOptions("target requests", "request, wait, decide", db.TaskCreateOptions{TargetGate: &gateOn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +114,17 @@ func result(t *testing.T, ch <-chan TargetResult) TargetResult {
 		return res
 	case <-time.After(20 * time.Second):
 		t.Fatal("the call is still waiting")
+		return TargetResult{}
+	}
+}
+
+func promptResult(t *testing.T, ch <-chan TargetResult) TargetResult {
+	t.Helper()
+	select {
+	case res := <-ch:
+		return res
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call was not released within a few seconds")
 		return TargetResult{}
 	}
 }
@@ -165,6 +178,22 @@ WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2 AND target_key 
 		t.Fatal(err)
 	}
 	return n
+}
+
+// onlyTargetRow returns the id of the scope's only target request, regardless
+// of whether it is still pending or has already been decided.
+func onlyTargetRow(t *testing.T, d *db.DB, scope TargetScope) int64 {
+	t.Helper()
+	if n := allRows(t, d, scope); n != 1 {
+		t.Fatalf("%d target request rows, want one", n)
+	}
+	var id int64
+	if err := d.QueryRow(`SELECT id FROM intercept_pending
+WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2 AND target_key IS NOT NULL`,
+		scope.TaskID, scope.ConversationID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // waiters is how many calls wait on request id through ic.
@@ -367,6 +396,310 @@ func TestMergedRequestSettledWhenCreatorLeaves(t *testing.T) {
 	}
 	if got := pins(t, d, scope); len(got) != 0 {
 		t.Fatalf("a row closed by the system pinned: %+v", got)
+	}
+}
+
+func TestTargetGateSwitchOffReleasesPlainRequest(t *testing.T) {
+	d := targetTestDB(t)
+	ic := New(d)
+	var enabled atomic.Bool
+	enabled.Store(true)
+	scope := taskScope(t, d, ic, 30*time.Second)
+	scope.Enabled = enabled.Load
+	call := request(context.Background(), ic, scope, nil,
+		target("a.example.com", 443, "203.0.113.1"),
+		target("b.example.com", 443, "203.0.113.2"))
+	var ids []int64
+	eventually(t, "both target requests", func() bool {
+		ids = openRows(t, d, scope)
+		return len(ids) == 2
+	})
+	eventually(t, "the first target wait", func() bool { return waiters(ic, ids[0]) == 1 })
+
+	enabled.Store(false)
+	if res := promptResult(t, call); res.Code != "" {
+		t.Fatalf("call after the gate was switched off: %+v, want no block", res)
+	}
+	for _, id := range ids {
+		row, err := d.GetInterceptDetail(id)
+		if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" ||
+			row.Audit == nil || row.Audit.EffectiveAction != "deny" || row.Audit.ExecutionStatus != "not_executed" ||
+			row.Audit.DecisionReason != "the target gate was switched off while the call waited; nothing was pinned" {
+			t.Fatalf("closed target row %d = %+v, %v", id, row, err)
+		}
+		if err := ic.Decide(id, true, "ARTEX", "198.51.100.9"); !errors.Is(err, ErrAlreadyDecided) {
+			t.Fatalf("late approval of %d = %v, want ErrAlreadyDecided", id, err)
+		}
+	}
+	if got := pins(t, d, scope); len(got) != 0 {
+		t.Fatalf("late approvals created pins: %+v", got)
+	}
+}
+
+func TestDecideLateApprovalUsesGateOffRelease(t *testing.T) {
+	oldPoll := targetPollInterval
+	targetPollInterval = 2 * time.Second
+	t.Cleanup(func() { targetPollInterval = oldPoll })
+
+	d := targetTestDB(t)
+	ic := New(d)
+	var enabled atomic.Bool
+	enabled.Store(true)
+	scope := taskScope(t, d, ic, 30*time.Second)
+	scope.Enabled = enabled.Load
+	call := request(context.Background(), ic, scope, nil, target("late-click.example.com", 443, "203.0.113.79"))
+	id := oneOpenRow(t, d, scope)
+	eventually(t, "the target waiter", func() bool { return waiters(ic, id) == 1 })
+	probe := ic.pending.add(id)
+	defer ic.pending.remove(id, probe)
+
+	taskID, err := strconv.ParseInt(scope.TaskID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	if updated, err := d.UpdateTask(taskID, db.TaskPatch{TargetGate: &off}); err != nil || updated == nil || updated.TargetGate {
+		t.Fatalf("disable target gate: task=%+v err=%v", updated, err)
+	}
+	enabled.Store(false)
+	if err := ic.Decide(id, true, "ARTEX", "198.51.100.9"); !errors.Is(err, ErrAlreadyDecided) {
+		t.Fatalf("late approval = %v, want ErrAlreadyDecided", err)
+	}
+	select {
+	case allowed := <-probe:
+		if allowed {
+			t.Fatal("Decide woke a waiter with an approval")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Decide did not wake the local waiter with a denial")
+	}
+	select {
+	case res := <-call:
+		if res.Code != "" {
+			t.Fatalf("waiter after gate-off refusal = %+v, want release without a block", res)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("waiter was not released promptly after gate-off refusal")
+	}
+	detail, err := d.GetInterceptDetail(id)
+	if err != nil || detail == nil || detail.Status != "denied" || detail.DecidedBy != "system" || detail.Audit == nil ||
+		detail.Audit.DecisionReason != db.TargetGateDisabledReason || detail.Audit.Approver != "" || detail.Audit.ApproverAddr != "" {
+		t.Fatalf("late-click row = %+v, %v; want unauthored system denial", detail, err)
+	}
+	if got := pins(t, d, scope); len(got) != 0 {
+		t.Fatalf("late click created pins: %+v", got)
+	}
+}
+
+func TestTargetGateSwitchOffClosesMergedRequest(t *testing.T) {
+	d := targetTestDB(t)
+	ic := New(d)
+	var enabled atomic.Bool
+	enabled.Store(true)
+	scope := taskScope(t, d, ic, 30*time.Second)
+	scope.Enabled = enabled.Load
+	ask := askRule(t, d, false, 0, "deny")
+	call := request(context.Background(), ic, scope, &ask, target("app.example.com", 443, "203.0.113.7"))
+	id := oneOpenRow(t, d, scope)
+	eventually(t, "the merged target wait", func() bool { return waiters(ic, id) == 1 })
+
+	enabled.Store(false)
+	res := promptResult(t, call)
+	if res.Code != TargetApprovalPending || !res.AskMerged || res.PendingID != id ||
+		!strings.Contains(res.Reason, "target gate was switched off") || !strings.Contains(res.Reason, "merged approval was not given") {
+		t.Fatalf("merged call after the gate was switched off: %+v", res)
+	}
+	row, err := d.GetInterceptDetail(id)
+	if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" || row.Audit == nil ||
+		row.Audit.DecisionReason != "the target gate was switched off while the call waited; nothing was pinned" {
+		t.Fatalf("closed merged row = %+v, %v", row, err)
+	}
+	if got := pins(t, d, scope); len(got) != 0 {
+		t.Fatalf("closing the merged row created pins: %+v", got)
+	}
+}
+
+// A call that reaches RequestTargets after the gate was switched off opens no
+// request: the gate no longer applies to it.
+func TestTargetGateOffOpensNoRequest(t *testing.T) {
+	d := targetTestDB(t)
+	ic := New(d)
+	scope := taskScope(t, d, ic, 30*time.Second)
+	scope.Enabled = func() bool { return false }
+	res := ic.RequestTargets(context.Background(), scope, "WebFetch", webFetchInput,
+		[]TargetRequest{target("app.example.com", 443, "203.0.113.7")}, nil)
+	if res.Code != "" || res.PendingID != 0 {
+		t.Fatalf("call with the gate off = %+v, want no block", res)
+	}
+	var n int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM intercept_pending WHERE task_id=$1`, scope.TaskID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("the call opened %d request rows with the gate off", n)
+	}
+}
+
+// The gate is switched off after the call entered but before it waits (here a
+// call that never waits): the manager's close may already have run, so the
+// call closes the rows it opened and no late click can pin them.
+func TestTargetGateSwitchedOffWhileOpeningClosesRows(t *testing.T) {
+	d := targetTestDB(t)
+	ic := New(d)
+	scope := taskScope(t, d, ic, 0)
+	var reads atomic.Int32
+	scope.Enabled = func() bool { return reads.Add(1) == 1 }
+	res := ic.RequestTargets(context.Background(), scope, "WebFetch", webFetchInput,
+		[]TargetRequest{target("app.example.com", 443, "203.0.113.7")}, nil)
+	if res.Code != "" {
+		t.Fatalf("call after the gate was switched off = %+v, want no block", res)
+	}
+	if reads.Load() < 2 {
+		t.Fatalf("the gate was read %d times, want a re-read after the rows were opened", reads.Load())
+	}
+	var ids []int64
+	rows, err := d.Query(`SELECT id FROM intercept_pending WHERE task_id=$1 AND target_key IS NOT NULL`, scope.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if len(ids) != 1 {
+		t.Fatalf("target rows = %v, want the one the call opened", ids)
+	}
+	row, err := d.GetInterceptDetail(ids[0])
+	if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" {
+		t.Fatalf("row opened while the gate was switched off = %+v, %v", row, err)
+	}
+	if err := ic.Decide(ids[0], true, "ARTEX", "198.51.100.9"); !errors.Is(err, ErrAlreadyDecided) {
+		t.Fatalf("late approval = %v, want ErrAlreadyDecided", err)
+	}
+	if got := pins(t, d, scope); len(got) != 0 {
+		t.Fatalf("late approval created pins: %+v", got)
+	}
+}
+
+// An attached call whose merged row closes retries with a plain row. Switching
+// the gate off while it waits on that retry releases the call and closes the
+// retry, so a late approval cannot create a pin.
+func TestTargetGateSwitchOffReleasesAttachedRetry(t *testing.T) {
+	d := targetTestDB(t)
+	ic := New(d)
+	var enabled atomic.Bool
+	enabled.Store(true)
+	scope := taskScope(t, d, ic, 30*time.Second)
+	scope.Enabled = enabled.Load
+	ask := askRule(t, d, false, 0, "deny")
+	tgt := target("app.example.com", 443, "203.0.113.7")
+
+	creatorCtx, cancelCreator := context.WithCancel(context.Background())
+	creator := request(creatorCtx, ic, scope, &ask, tgt)
+	merged := oneOpenRow(t, d, scope)
+	attached := request(context.Background(), ic, scope, nil, tgt)
+	eventually(t, "both calls to wait on the merged row", func() bool { return waiters(ic, merged) == 2 })
+
+	cancelCreator()
+	if res := promptResult(t, creator); res.Code != TargetDenied || !res.AskMerged || res.PendingID != merged {
+		t.Fatalf("creator after leaving = %+v, want a denied merged request", res)
+	}
+	var retry int64
+	eventually(t, "the attached call to wait on its retry row", func() bool {
+		ids := openRows(t, d, scope)
+		if len(ids) == 1 && ids[0] != merged && waiters(ic, ids[0]) == 1 {
+			retry = ids[0]
+		}
+		return retry != 0
+	})
+
+	enabled.Store(false)
+	if res := promptResult(t, attached); res.Code != "" {
+		t.Fatalf("attached call after the gate was switched off = %+v, want no block", res)
+	}
+	row, err := d.GetInterceptDetail(retry)
+	if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" || row.Audit == nil ||
+		row.Audit.DecisionReason != "the target gate was switched off while the call waited; nothing was pinned" {
+		t.Fatalf("retry row after gate switch-off = %+v, %v; want denied by the system", row, err)
+	}
+	if err := ic.Decide(retry, true, "ARTEX", "198.51.100.9"); !errors.Is(err, ErrAlreadyDecided) {
+		t.Fatalf("late approval of retry row = %v, want ErrAlreadyDecided", err)
+	}
+	if got := pins(t, d, scope); len(got) != 0 {
+		t.Fatalf("late approval of retry row created pins: %+v", got)
+	}
+}
+
+// awaitTarget re-reads the row before consulting the live gate. Therefore an
+// approval already stored by a human wins even when the gate is now off, and a
+// system gate-off settlement cannot overwrite the allowed row.
+func TestHumanTargetApprovalWinsGateSwitchOff(t *testing.T) {
+	d := targetTestDB(t)
+	ic := New(d)
+	var enabled atomic.Bool
+	enabled.Store(true)
+	scope := taskScope(t, d, ic, 30*time.Second)
+	scope.Enabled = enabled.Load
+	call := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "203.0.113.7"))
+	id := oneOpenRow(t, d, scope)
+	eventually(t, "the target call to wait", func() bool { return waiters(ic, id) == 1 })
+
+	if err := ic.Decide(id, true, "ARTEX", "198.51.100.9"); err != nil {
+		t.Fatal(err)
+	}
+	enabled.Store(false)
+	if status := ic.awaitTarget(context.Background(), id, make(chan time.Time), nil, enabled.Load); status != "allowed" {
+		t.Fatalf("re-read of the human-approved row with the gate off = %q, want allowed", status)
+	}
+	if resolved, err := ic.settleTargetRequest(id, "denied", "gate switched off"); err != nil || resolved {
+		t.Fatalf("system settlement of human-approved row = resolved %v, err %v; want an unchanged row", resolved, err)
+	}
+	if res := promptResult(t, call); res.Code != "" {
+		t.Fatalf("human-approved call after gate switch-off = %+v, want no block", res)
+	}
+	row, err := d.GetInterceptDetail(id)
+	if err != nil || row == nil || row.Status != "allowed" || row.DecidedBy != "human" {
+		t.Fatalf("human-approved row after gate switch-off = %+v, %v", row, err)
+	}
+	if got := pins(t, d, scope); len(got) != 1 || got[0].Host != "app.example.com" {
+		t.Fatalf("pins after the human approval = %+v, want the approved target", got)
+	}
+}
+
+func TestCloseTargetRequestsWakesWaiter(t *testing.T) {
+	d := targetTestDB(t)
+	ic := New(d)
+	scope := taskScope(t, d, ic, 30*time.Second)
+	call := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "203.0.113.7"))
+	id := oneOpenRow(t, d, scope)
+	eventually(t, "the target wait", func() bool { return waiters(ic, id) == 1 })
+
+	if err := ic.CloseTargetRequests(scope.dbRef(t), "target requests closed by test"); err != nil {
+		t.Fatal(err)
+	}
+	if res := promptResult(t, call); res.Code != TargetDenied || res.PendingID != id {
+		t.Fatalf("woken call = %+v, want %s", res, TargetDenied)
+	}
+}
+
+func TestCloseTargetRequestsGateOffReasonBeatsLaggingFlag(t *testing.T) {
+	d := targetTestDB(t)
+	ic := New(d)
+	scope := taskScope(t, d, ic, 30*time.Second)
+	scope.Enabled = func() bool { return true }
+	call := request(context.Background(), ic, scope, nil, target("lagging-flag.example.com", 443, "203.0.113.8"))
+	id := oneOpenRow(t, d, scope)
+	eventually(t, "the target wait", func() bool { return waiters(ic, id) == 1 })
+
+	if err := ic.CloseTargetRequests(scope.dbRef(t), db.TargetGateDisabledReason); err != nil {
+		t.Fatal(err)
+	}
+	if res := promptResult(t, call); res.Code != "" {
+		t.Fatalf("woken call with lagging gate flag = %+v, want release without a block", res)
 	}
 }
 
