@@ -17,6 +17,7 @@ import (
 	"github.com/mkilijanek/artex/agent"
 	"github.com/mkilijanek/artex/db"
 	"github.com/mkilijanek/artex/intercept"
+	"github.com/mkilijanek/artex/sandbox"
 )
 
 // isFKViolation reports whether err is a Postgres foreign-key violation (SQLSTATE
@@ -91,8 +92,12 @@ func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
 // (re)installed at runtime (LLM configured from the UI); the loops always run
 // but idle until an LLM is set.
 type Engine struct {
-	m        *Manager
-	debounce time.Duration
+	m *Manager
+
+	sandboxClient  SandboxClient
+	sandboxMode    string
+	sandboxDataDir string
+	debounce       time.Duration
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
@@ -177,11 +182,41 @@ func (e *Engine) nextPlannerRound(taskID string) int {
 	return n
 }
 
+// SetSandbox configures the runner client and mode used by the engine.
+func (e *Engine) SetSandbox(client SandboxClient, mode, dataDir string) {
+	e.sandboxClient = client
+	e.sandboxMode = mode
+	e.sandboxDataDir = dataDir
+}
+
+func (e *Engine) killSandboxTask(taskID string) {
+	if e.sandboxClient == nil || e.sandboxMode != sandbox.ModeRequired {
+		return
+	}
+	kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := e.sandboxClient.Kill(kctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+		log.Printf("[sandbox] kill task %s: %v", taskID, err)
+	}
+}
+
+func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
+	if e.sandboxMode != sandbox.ModeRequired {
+		return ctx
+	}
+	var pg *db.DB
+	if e.m != nil {
+		pg = e.m.pg
+	}
+	return agent.WithSandboxRunInfo(ctx, taskSandboxRunInfo(pg, e.sandboxDataDir, taskID))
+}
+
 // Pause stops a task: marks it paused AND cancels any in-flight planner/worker run
 // for it (a long worker.Execute would otherwise keep going until it finishes).
 func (e *Engine) Pause(taskID string, cause error) {
 	e.paused.Store(taskID, true)
 	e.cancelExec(taskID, cause)
+	e.killSandboxTask(taskID)
 }
 
 // BeginDelete installs an execution barrier before task data/files are removed.
@@ -197,6 +232,7 @@ func (e *Engine) BeginDelete(taskID string) bool {
 	e.paused.Store(taskID, true)
 	e.deleteMu.Unlock()
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
+	e.killSandboxTask(taskID)
 	return true
 }
 
@@ -254,6 +290,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.deleteMu.Unlock()
 
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
+	e.killSandboxTask(taskID)
 	e.runtimeMu.Lock()
 	rt := e.runtimes[taskID]
 	if rt != nil {
@@ -750,6 +787,33 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if e.sandboxMode == sandbox.ModeRequired {
+		if e.sandboxClient == nil {
+			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (ARTEX_SANDBOX=required)", t.ID)
+			e.paused.Store(t.ID, true)
+			return
+		}
+		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		h, err := e.sandboxClient.Health(hctx)
+		cancel()
+		if err != nil || !h.OK || !h.Docker {
+			log.Printf("[sandbox] refusing to start task %s: runner unavailable (err=%v ok=%v docker=%v)", t.ID, err, h.OK, h.Docker)
+			e.paused.Store(t.ID, true)
+			if t.Store != nil {
+				_, _ = t.Store.AppendActivity(db.Activity{
+					Kind:    "system",
+					IsError: true,
+					Summary: "sandbox runner unavailable (ARTEX_SANDBOX=required): task paused, no local fallback",
+				})
+			}
+			return
+		}
+	} else if e.sandboxMode == sandbox.ModeOff && t.Store != nil {
+		_, _ = t.Store.AppendActivity(db.Activity{
+			Kind:    "system",
+			Summary: "sandbox=off: task running without container sandbox (ARTEX_SANDBOX=off)",
+		})
+	}
 	workers := e.m.Workers()
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
@@ -894,7 +958,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		e.stampFirstRun(t) // first real planning round → stamp first_run_at + compute the deadline (only for tasks with a timeout)
 		e.touch(t.ID)
 		emit := func(r db.Activity) { e.emitActivity(t, r) }
-		ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false) // cancellable by Pause; carries the task deadline
+		ectx := e.withTaskSandbox(e.clockCtx(e.execContextFor(ctx, t.ID), t, false), t.ID) // cancellable by Pause; carries the task deadline
 		if ectx.Err() != nil || e.IsDeleting(t.ID) {
 			return
 		}
@@ -1029,7 +1093,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	e.stampFirstRun(t) // first real execution → stamp first_run_at + compute the deadline (only for tasks with a timeout)
 	e.touch(t.ID)
 	emit := func(r db.Activity) { e.emitActivity(t, r) }
-	ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false) // cancellable by Pause; carries the task deadline
+	ectx := e.withTaskSandbox(e.clockCtx(e.execContextFor(ctx, t.ID), t, false), t.ID) // cancellable by Pause; carries the task deadline
 	if ectx.Err() != nil || e.IsDeleting(t.ID) {
 		if err := transitionIntentState(t.Store, intent.ID, "running", "open"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d claim rollback failed: %v", name, t.ID, intent.ID, err)
@@ -1049,6 +1113,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	label := fmt.Sprintf("%s · #%d", name, iid)
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
+	workCtx = e.withTaskSandbox(workCtx, t.ID)
 	// nudges deliberately sits outside the model_error rerun loop: the idle-turn rerun
 	// cap is a per-intent total, and one rerun round must not reset it back to zero.
 	hooks := steerHooks{

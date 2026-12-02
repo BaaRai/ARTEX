@@ -781,10 +781,14 @@ func attachWebFetchPolicy(opts *agentcore.Options) error {
 		CACert:             opts.WebFetchCACert,
 		InsecureTLS:        opts.WebFetchInsecureTLS,
 		CheckRedirect:      guard.CheckRedirect,
-		DialContext:        guard.DialContext,
-		DisableDirectRetry: opts.WebFetchDisableDirectRetry || pol.globalProxy,
+		DialContext:        sandboxScopeDialContext(guard.DialContext),
+		DisableDirectRetry: opts.WebFetchDisableDirectRetry || pol.globalProxy || SandboxRequired(),
 	})
-	opts.Tools = append(append([]actool.CoreTool(nil), opts.Tools...), guardPanic(&policyWebFetch{CoreTool: inner, guard: guard}))
+	var fetch actool.CoreTool = inner
+	if SandboxRequired() {
+		fetch = &sandboxScopeWebFetchTool{CoreTool: fetch}
+	}
+	opts.Tools = append(append([]actool.CoreTool(nil), opts.Tools...), guardPanic(&policyWebFetch{CoreTool: fetch, guard: guard}))
 	opts.EnableWebFetch = false
 	return nil
 }

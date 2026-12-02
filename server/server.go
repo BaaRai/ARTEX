@@ -44,6 +44,9 @@ type Server struct {
 	engine *Engine
 	ctx    context.Context
 
+	sandboxClient SandboxClient // artex-runner client (ARTEX_SANDBOX=required)
+	sandboxMode   string
+
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
 
@@ -175,6 +178,17 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
 	for _, o := range opts {
 		o(s)
+	}
+	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	if s.sandboxMode != "" {
+		agent.SetSandboxExecutor(&agent.SandboxExecutor{
+			Mode:   s.sandboxMode,
+			Runner: s.sandboxClient,
+			OnUnavailable: func(taskID string, err error) {
+				log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, err)
+				s.engine.Pause(taskID, agent.AbortPausedByOrchestrator)
+			},
+		})
 	}
 	// Skills load only from a verified snapshot; when its directory is unusable no skill loads.
 	reportSkillSnapshot(sandbox.ConfigureSkillSnapshot(dataDir))

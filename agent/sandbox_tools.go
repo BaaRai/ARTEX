@@ -364,6 +364,10 @@ func defaultTools() []actool.CoreTool {
 	for i, t := range tools {
 		if isFileTool(t.Name()) {
 			tools[i] = &isolatedFileTool{CoreTool: t}
+		} else if t.Name() == "Bash" {
+			// With ARTEX_SANDBOX=required every Bash call runs in the task's worker
+			// container; otherwise the call is unchanged (sandbox.go).
+			tools[i] = &sandboxBashTool{CoreTool: t}
 		}
 	}
 	return tools
