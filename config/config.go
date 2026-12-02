@@ -32,6 +32,7 @@ type Database struct {
 type Config struct {
 	Database       Database       `json:"database"`
 	SkillDir       string         `json:"skill_dir"`
+	CompendiumDir  string         `json:"compendium_dir"`
 	TaskUserAgents TaskUserAgents `json:"task_user_agents,omitempty"`
 }
 
@@ -157,6 +158,32 @@ func SkillDir() (string, error) {
 			d = v
 		} else {
 			d = filepath.Join(BaseDir(), "skills")
+		}
+	}
+	_ = os.MkdirAll(d, 0o755)
+	return d, nil
+}
+
+// CompendiumDir returns the Compendium corpus root directory with precedence:
+//
+//	env ARTEX_COMPENDIUM_DIR  >  config file (compendium_dir)  >  BaseDir()/compendium
+//
+// Each immediate subdirectory holding a corpus.json is one importable source
+// ("Import a folder"). The directory is created if it does not exist; the
+// embedded seed corpora load regardless of whether it has any.
+func CompendiumDir() (string, error) {
+	var d string
+	if v := strings.TrimSpace(os.Getenv("ARTEX_COMPENDIUM_DIR")); v != "" {
+		d = v
+	} else {
+		c, err := Load()
+		if err != nil {
+			return "", err
+		}
+		if v := strings.TrimSpace(c.CompendiumDir); v != "" {
+			d = v
+		} else {
+			d = filepath.Join(BaseDir(), "compendium")
 		}
 	}
 	_ = os.MkdirAll(d, 0o755)

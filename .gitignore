@@ -66,3 +66,7 @@ posture-runs/
 
 # benchmark runner output (one dir per run)
 benchmark-results/
+
+# Operator-imported Compendium corpora (runtime, bind-mounted to /app/compendium).
+/compendium-data/*
+!/compendium-data/README.md

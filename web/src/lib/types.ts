@@ -1973,3 +1973,57 @@ export interface InterceptPendingSummary {
   total: number;
   agents: { agent_name: string; count: number }[];
 }
+
+// ---- Compendium (agent-browsed documentation knowledge base) ----
+export interface CompendiumStats {
+  source: string;
+  label: string;
+  scope: string;
+  pages: number;
+  untitled: number;
+  aliases: number;
+  cross_links: number;
+  broken_links: number;
+  broken_aliases: number;
+}
+
+export interface CompendiumSource {
+  id: string;
+  label: string;
+  tag: string;
+  blurb: string;
+  scope: "base" | "customer";
+  enabled: boolean;
+  available_to_all: boolean;
+  owner_company_id?: number;
+  stats?: CompendiumStats;
+}
+
+export interface CompendiumPageHeader {
+  id: string;
+  title: string;
+  path: string;
+  titled: boolean;
+}
+
+export interface CompendiumNeighbor {
+  id: string;
+  title: string;
+}
+
+export interface CompendiumPageView {
+  id: string;
+  source: string;
+  tag?: string;
+  title: string;
+  path: string;
+  body: string;
+  links?: CompendiumNeighbor[];
+  backlinks?: CompendiumNeighbor[];
+}
+
+export interface CompanyCompendium {
+  company_id: number;
+  base: CompendiumSource[];
+  customer: CompendiumSource[];
+}

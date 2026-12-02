@@ -1,0 +1,14 @@
+{
+  "id": "web-testing",
+  "label": "Web testing playbook",
+  "tag": "WEB",
+  "blurb": "Authorized web application testing reference: access control (IDOR/BOLA, privilege escalation), injection surfaces (SQL injection, template injection), and authentication weaknesses. Use it to choose which WSTG/CWE class to test and what evidence proves it.",
+  "synonyms": {
+    "idor": "access-control/idor.md",
+    "bola": "access-control/idor.md",
+    "bac": "access-control/broken-access-control.md",
+    "privesc": "access-control/broken-access-control.md",
+    "sqli": "injection/sql-injection.md",
+    "ssti": "injection/template-injection.md"
+  }
+}

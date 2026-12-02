@@ -106,6 +106,11 @@ services:
       # Mount skills/ from the project root into the container (overriding the image's built-in /app/skills);
       # skill changes require no image rebuild — the container reads the host copy.
       - ./skills:/app/skills
+      # Compendium corpora the operator imports (customer-tier reference docs). The
+      # embedded base corpora are compiled in; this host dir holds imported ones so
+      # they survive rebuilds and can be inspected/backed up. A separate name from
+      # the repo's compendium/ Go package avoids any clash at /app/compendium.
+      - ./compendium-data:/app/compendium
     logging: *default-logging
     restart: unless-stopped
 
