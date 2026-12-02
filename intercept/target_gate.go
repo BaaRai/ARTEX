@@ -39,6 +39,11 @@ type targetStore interface {
 	// ActivePins returns the active pins that may cover (host, port) in scope,
 	// the pin on the exact port first.
 	ActivePins(scope db.TargetScopeRef, host string, port int) ([]*db.TargetPin, error)
+	// EgressGrants returns the normalized egress entries an operator approved
+	// for the scope's task: its approved task_scope rows and the entries
+	// frozen by approved company grants. Task allow rules play no role in the
+	// gate and are not part of this set. A scope without a task has no grants.
+	EgressGrants(scope db.TargetScopeRef) ([]db.ScopeEgress, error)
 	// Exemptions returns the stored exemption list and its digest.
 	Exemptions() ([]db.TargetExemption, string, error)
 	// LogDecision records an outcome no human took.
@@ -61,6 +66,13 @@ func (s dbTargetStore) BlockRules(scope db.TargetScopeRef) ([]db.AssetInterceptR
 
 func (s dbTargetStore) ActivePins(scope db.TargetScopeRef, host string, port int) ([]*db.TargetPin, error) {
 	return s.d.ActiveTargetPins(scope, host, port)
+}
+
+func (s dbTargetStore) EgressGrants(scope db.TargetScopeRef) ([]db.ScopeEgress, error) {
+	if scope.TaskID == 0 {
+		return nil, nil // a conversation scope has no task egress grants
+	}
+	return s.d.TaskEgressGrants(scope.TaskID)
 }
 
 func (s dbTargetStore) Exemptions() ([]db.TargetExemption, string, error) {
@@ -121,10 +133,11 @@ type targetCheck struct {
 
 // What let a target pass, recorded in checkedTarget.cover.
 const (
-	coverDerived  = "derived"   // an exemption derived from the configuration
-	coverStored   = "stored"    // a stored exemption that holds
-	coverPin      = "pin"       // a pin that holds every resolved address
-	coverNameOnly = "name_only" // a pin that is name-only for this call
+	coverDerived  = "derived"     // an exemption derived from the configuration
+	coverStored   = "stored"      // a stored exemption that holds
+	coverPin      = "pin"         // a pin that holds every resolved address
+	coverNameOnly = "name_only"   // a pin that is name-only for this call
+	coverScope    = "scope_grant" // an operator-approved egress grant that covers the target
 )
 
 // checkedTarget is one target of the call and what the gate learned about it.
@@ -161,6 +174,10 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	ex, err := i.loadExemptions()
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the exemption list could not be read: "+err.Error())
+	}
+	grants, err := i.targets.EgressGrants(c.ref)
+	if err != nil {
+		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the egress grants could not be read: "+err.Error())
 	}
 
 	// Block rules come first, and an exempt or pinned host that matches one is
@@ -233,6 +250,14 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 			}
 			// A void exemption is not a block: the target goes on like any other.
 			ct.exemptVoid = true
+		}
+		if scopeGrantCover(grants, ct) {
+			// The operator already approved this address space: the grant is a
+			// standing decision of theirs, recorded once like a pin use, and no
+			// human is asked again for a target inside it.
+			ct.cover = coverScope
+			uses = append(uses, func() { c.scopeGrantUsed(ct) })
+			continue
 		}
 		if ct.err != nil {
 			return c.block(TargetResolveFailed, "resolve_failed", ct, c.resolveFailure(ct))
@@ -359,6 +384,87 @@ func (c *targetCheck) pinUsed(ct *checkedTarget, pin *db.TargetPin, nameOnly boo
 	t := ct.audit("pin_match")
 	t.PinID, t.PinVersion, t.PinnedIPs, t.NameOnlyEffective = pin.ID, pin.Version, pin.PinnedIPs, pin.NameOnlyEffective || nameOnly
 	c.log("allowed", fmt.Sprintf("Target %s is covered by pin v%d of %s.", ct.Target, pin.Version, c.scope.scopeName()), "", t)
+}
+
+// scopeGrantCover reports whether an operator-approved egress grant covers the
+// target. It mirrors the sandbox proxy's allowlist rules (sandbox/policy.go)
+// exactly: a domain must match a granted domain (exact or subdomain), and an
+// IP literal or a range must fall inside granted CIDRs; a range target is
+// covered only when the whole range sits inside one grant. Ports play no role
+// in a grant, which is why a grant can never be answered by the pin lookup
+// alone: pins are keyed by host and port, grants by address.
+func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
+	if len(grants) == 0 {
+		return false
+	}
+	inCIDR := func(v string, addr netip.Addr) bool {
+		if pfx, err := netip.ParsePrefix(v); err == nil {
+			return pfx.Contains(addr)
+		}
+		if a, err := netip.ParseAddr(v); err == nil {
+			return a.Unmap() == addr
+		}
+		return false
+	}
+	switch ct.Kind {
+	case TargetDomain:
+		h := strings.ToLower(strings.TrimSuffix(ct.Host, "."))
+		if h == "" {
+			return false
+		}
+		for _, g := range grants {
+			if g.Kind == "domain" && (h == g.Value || strings.HasSuffix(h, "."+g.Value)) {
+				return true
+			}
+		}
+	case TargetCIDR:
+		pfx, err := netip.ParsePrefix(ct.Host)
+		if err != nil {
+			return false
+		}
+		pfx = pfx.Masked()
+		for _, g := range grants {
+			if g.Kind != "cidr" {
+				continue
+			}
+			gp, err := netip.ParsePrefix(g.Value)
+			if err != nil {
+				a, aerr := netip.ParseAddr(g.Value)
+				if aerr != nil {
+					continue
+				}
+				gp = netip.PrefixFrom(a, a.BitLen())
+			}
+			gp = gp.Masked()
+			if gp.Bits() <= pfx.Bits() && gp.Contains(pfx.Addr().Unmap()) {
+				return true
+			}
+		}
+	default: // an IP literal; the resolver answer is not consulted, the written address is
+		h := strings.TrimPrefix(strings.TrimSuffix(ct.Host, "]"), "[")
+		addr, err := netip.ParseAddr(h)
+		if err != nil {
+			return false
+		}
+		addr = addr.Unmap()
+		for _, g := range grants {
+			if g.Kind == "cidr" && inCIDR(g.Value, addr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// scopeGrantUsed logs the first call of this process that an approved grant
+// covers: the decision is the operator's standing grant, so it records a
+// system-decided allowed row like the pin and exemption paths do.
+func (c *targetCheck) scopeGrantUsed(ct *checkedTarget) {
+	key := "scope|" + c.scope.scopeName() + "|" + db.TargetKey(ct.Host, ct.Port)
+	if _, seen := c.i.firstUse.LoadOrStore(key, true); seen {
+		return
+	}
+	c.log("allowed", fmt.Sprintf("Target %s is covered by an operator-approved egress grant for %s.", ct.Target, c.scope.scopeName()), "", ct.audit("scope_grant"))
 }
 
 // blockRule matches the asset block rules against a target: its name, and its
