@@ -249,6 +249,11 @@ func run() int {
 	}
 	defer mgr.Close()
 
+	// The sandbox dialer must let WebFetch reach the panel's recording proxy
+	// (the one address the WebFetch tool is deliberately configured with); see
+	// agent.SetRecordingProxyAddr. Empty when the recording proxy is disabled.
+	agent.SetRecordingProxyAddr(mgr.ProxyAddr())
+
 	// Emit prominent startup warnings if egress enforcement is off or active tasks run without target_gate.
 	ungatedActive := 0
 	if tasks, err := mgr.PG().ListTasks(); err == nil {

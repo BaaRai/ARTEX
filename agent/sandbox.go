@@ -208,6 +208,20 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	return pol
 }
 
+// recordingProxyAddr, when non-empty, is the panel's traffic-recording proxy
+// ("127.0.0.1:8788"). The sandbox dialer below treats a connection to it as
+// allowed: WebFetch is configured with this proxy on purpose (every fetch is
+// recorded), so the loopback target here is the proxy itself, not a sandbox
+// escape. Without the exemption the panel's own WebFetch is dead in
+// ARTEX_SANDBOX=required mode: the dial policy sees its proxy address (a
+// loopback IP) and denies it before the real target is ever inspected.
+var recordingProxyAddr string
+
+// SetRecordingProxyAddr records the address of the panel's recording proxy for
+// the sandbox dialer exemption. Called by the server assembly after the
+// traffic proxy starts; an empty value disables the exemption.
+func SetRecordingProxyAddr(addr string) { recordingProxyAddr = addr }
+
 // sandboxScopeDialContext wraps baseDial so every TCP connection made by panel
 // WebFetch in ARTEX_SANDBOX=required mode validates and pins the target IP via
 // the task's sandbox.EgressPolicy (blocking non-scope IPs, IMDS, loopback,
@@ -228,6 +242,16 @@ func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDia
 		port, err := strconv.Atoi(portStr)
 		if err != nil || port <= 0 || port > 65535 {
 			return nil, fmt.Errorf("sandbox %s blocked invalid port %q", label, portStr)
+		}
+		// The panel's own recording proxy is an allowed dial target by design:
+		// WebFetch connects to it with the real target host inside the CONNECT.
+		// The proxy then applies its own gates (target gate, recording, pacing).
+		if recordingProxyAddr != "" && net.JoinHostPort(host, portStr) == recordingProxyAddr {
+			if baseDial != nil {
+				return baseDial(ctx, network, addr)
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
 		}
 		pinnedIP, err := policy.ResolveAndCheck(ctx, host)
 		if err != nil {
