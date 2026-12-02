@@ -13,6 +13,7 @@ export const KIND_LABEL: Record<string, string> = {
   webhook: t("Generic Webhook"),
   telegram: "Telegram",
   email: t("Email"),
+  slack: "Slack",
 };
 
 // Config field definitions per channel.
@@ -96,6 +97,17 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
       kind: "textarea",
       help: t(
         "Leave empty to use the built-in default template. Variables: {{.Title}} {{.Batch}} {{.Count}} {{.HomeURL}} {{.SentAt}}, plus .Name/.VulnClass/.Severity/.Summary/.Assets/.DetailURL/.StatusLabel under range .Items. Use {{json .Xxx}} instead of {{.Xxx}} to insert strings, or quotes in titles will break the JSON.",
+      ),
+    },
+  ],
+  slack: [
+    {
+      key: "webhook",
+      label: "Webhook URL",
+      kind: "text",
+      placeholder: "https://hooks.slack.com/services/...",
+      help: t(
+        "In Slack: create an app at api.slack.com/apps, turn on Incoming Webhooks, click 'Add New Webhook', pick a channel (or yourself for direct messages) and paste the URL here. Each URL posts to one destination; to notify several, add one notification channel here per URL. Treat the URL as a secret.",
       ),
     },
   ],

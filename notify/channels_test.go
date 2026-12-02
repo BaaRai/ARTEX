@@ -425,6 +425,7 @@ func TestChannelValidateReportsMissingFields(t *testing.T) {
 		{KindDingTalk, map[string]any{}, "Webhook"},
 		{KindFeishu, map[string]any{}, "Webhook"},
 		{KindWeCom, map[string]any{}, "Webhook"},
+		{KindSlack, map[string]any{}, "Webhook"},
 		{KindTelegram, map[string]any{}, "Bot Token"},
 		{KindTelegram, map[string]any{"bot_token": "t"}, "Chat ID"},
 		{KindEmail, map[string]any{}, "SMTP"},
@@ -481,9 +482,9 @@ func TestEmailSMTPErrorClassification(t *testing.T) {
 }
 
 func TestRegistryCoversAllKinds(t *testing.T) {
-	// All six channels are required — a missing one would silently vanish from
+	// All seven channels are required — a missing one would silently vanish from
 	// the UI dropdown.
-	want := []string{KindDingTalk, KindEmail, KindFeishu, KindTelegram, KindWebhook, KindWeCom}
+	want := []string{KindDingTalk, KindEmail, KindFeishu, KindSlack, KindTelegram, KindWebhook, KindWeCom}
 	got := Kinds()
 	if len(got) != len(want) {
 		t.Fatalf("channel count should be %d, got %d: %v", len(want), len(got), got)
