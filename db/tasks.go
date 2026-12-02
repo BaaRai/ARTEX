@@ -311,6 +311,31 @@ func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64, approvedB
 	if !approvedByOperator {
 		src = "agent"
 	}
+	// #830: migration 0025 made each company-scope row an explicit operator
+	// decision, so a company whose whole inventory is operator-approved carries
+	// standing operator consent. An LLM-selected company of that kind grants
+	// nothing new at spawn: its task link is inserted approved and its grant
+	// frozen, exactly as an operator selection would, and chat-spawned tasks
+	// stop starting with an empty allowlist against a company the operator
+	// configured. A company holding any agent-written (unapproved) row, or with
+	// no scope rows at all, stays coverage-only: add_company_scope and invented
+	// ids still cannot self-grant. Provenance is kept either way: source stays
+	// agent, the approval column records who consented.
+	var inherited []int64
+	if !approvedByOperator {
+		var err error
+		inherited, err = companiesWithFullyApprovedScopeTx(tx, companyIDs)
+		if err != nil {
+			return err
+		}
+	}
+	grantIDs := companyIDs
+	if !approvedByOperator {
+		grantIDs = inherited
+	}
+	if grantIDs == nil {
+		grantIDs = []int64{}
+	}
 	var inserted int
 	err := tx.QueryRow(`
 WITH requested(company_id, position) AS (
@@ -318,13 +343,14 @@ WITH requested(company_id, position) AS (
     FROM unnest($2::bigint[]) WITH ORDINALITY AS requested(company_id, position)
 ), inserted AS (
     INSERT INTO task_scope(task_id, kind, company_id, source, reason, approved_by_operator)
-    SELECT $1, 'company', companies.id, $3, 'associated with company at task creation', $4
+    SELECT $1, 'company', companies.id, $3, 'associated with company at task creation',
+           $4::boolean OR requested.company_id = ANY($5::bigint[])
     FROM requested
     JOIN companies ON companies.id=requested.company_id
     ORDER BY requested.position
     RETURNING company_id
 )
-SELECT count(*) FROM inserted`, taskID, companyIDs, src, approvedByOperator).Scan(&inserted)
+SELECT count(*) FROM inserted`, taskID, companyIDs, src, approvedByOperator, grantIDs).Scan(&inserted)
 	if err != nil {
 		return err
 	}
@@ -357,14 +383,50 @@ SET source=EXCLUDED.source,
     source_node_id=NULL`, taskID, companyIDs, taskCompanyAssetSource); err != nil {
 		return err
 	}
-	if approvedByOperator {
-		// Freeze the company inventory this operator decision covers: the sandbox
-		// proxy reads the snapshot, not live company_scope/assets.
-		if err := snapshotCompanyEgress(tx, taskID, companyIDs); err != nil {
+	if len(grantIDs) > 0 {
+		// Freeze the company inventory this operator decision covers: the
+		// sandbox proxy reads the snapshot, not live company_scope/assets. For
+		// an agent spawn that is only the inherited companies; the snapshot
+		// itself copies 0025-approved rows only.
+		if err := snapshotCompanyEgress(tx, taskID, grantIDs); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// companiesWithFullyApprovedScopeTx returns the requested companies whose
+// company_scope inventory exists and is entirely operator-approved (the
+// company-level consent migration 0025 introduced). Selecting such a company
+// at spawn introduces no address the operator has not already approved for it;
+// companies without scope rows (an id the LLM invented, or an empty inventory)
+// and companies holding any unapproved row are excluded, because promoting
+// those rows would be the agent granting itself coverage.
+func companiesWithFullyApprovedScopeTx(tx *sql.Tx, companyIDs []int64) ([]int64, error) {
+	if len(companyIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(`
+SELECT ids.id
+FROM unnest($1::bigint[]) AS ids(id)
+WHERE EXISTS (SELECT 1 FROM company_scope cs WHERE cs.company_id = ids.id)
+  AND NOT EXISTS (SELECT 1 FROM company_scope cs
+                  WHERE cs.company_id = ids.id
+                    AND cs.approved_by_operator IS DISTINCT FROM TRUE)
+ORDER BY ids.id`, companyIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 func insertTaskRelations(tx *sql.Tx, taskID int64, sourceIDs []int64) error {

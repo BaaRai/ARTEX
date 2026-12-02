@@ -63,3 +63,101 @@ RETURNING approved_by_operator`, companyID).Scan(&fresh); err != nil {
 		t.Fatal("a row written after the migration defaulted to approved_by_operator=true")
 	}
 }
+
+// TestSpawnInheritsFullyApprovedCompany (#830): a task created by the LLM
+// (CompanyScopeByAgent=true) stamps the company link operator-approved and
+// freezes the egress grant for a company whose entire scope inventory the
+// operator approved. A company holding any unapproved row, and one with no
+// scope rows at all, stay coverage-only, so add_company_scope and invented ids
+// still grant nothing without a fresh operator decision.
+func TestSpawnInheritsFullyApprovedCompany(t *testing.T) {
+	dsn := scratchDSN(t, "spawn_inherit_830")
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("initial Open: %v", err)
+	}
+	defer d.Close()
+	mk := func(name string) int64 {
+		var id int64
+		if err := d.QueryRow(`INSERT INTO companies(name, nkey) VALUES ($1, lower($1)) RETURNING id`, name).Scan(&id); err != nil {
+			t.Fatalf("insert company %s: %v", name, err)
+		}
+		return id
+	}
+	exec := func(stmt string, args ...any) {
+		t.Helper()
+		if _, err := d.Exec(stmt, args...); err != nil {
+			t.Fatalf("seed (%s): %v", stmt, err)
+		}
+	}
+	fullID := mk("SpawnFull Co")
+	exec(`INSERT INTO company_scope(company_id, kind, domain, raw, approved_by_operator) VALUES ($1, 'domain', 'full830.test', 'full830.test', TRUE)`, fullID)
+	exec(`INSERT INTO company_scope(company_id, kind, net, raw, approved_by_operator) VALUES ($1, 'ip', '198.51.100.9/32', '198.51.100.9', TRUE)`, fullID)
+	halfID := mk("SpawnHalf Co")
+	exec(`INSERT INTO company_scope(company_id, kind, domain, raw, approved_by_operator) VALUES ($1, 'domain', 'half830.test', 'half830.test', TRUE)`, halfID)
+	exec(`INSERT INTO company_scope(company_id, kind, domain, raw, approved_by_operator) VALUES ($1, 'domain', 'agent830.test', 'agent830.test', FALSE)`, halfID)
+	emptyID := mk("SpawnEmpty Co")
+
+	task, err := d.CreateTaskWithOptions("spawn830", "goal", TaskCreateOptions{
+		CompanyIDs:          []int64{fullID, halfID, emptyID},
+		CompanyScopeByAgent: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions: %v", err)
+	}
+	want := map[int64]bool{fullID: true, halfID: false, emptyID: false}
+	rows, err := d.Query(`SELECT company_id, approved_by_operator, source FROM task_scope WHERE task_id=$1 AND kind='company'`, task.ID)
+	if err != nil {
+		t.Fatalf("read task_scope: %v", err)
+	}
+	seen := map[int64]bool{}
+	for rows.Next() {
+		var cid int64
+		var approved bool
+		var source string
+		if err := rows.Scan(&cid, &approved, &source); err != nil {
+			t.Fatalf("scan task_scope: %v", err)
+		}
+		seen[cid] = true
+		if approved != want[cid] {
+			t.Errorf("company %d: approved_by_operator=%v, want %v", cid, approved, want[cid])
+		}
+		if source != "agent" {
+			t.Errorf("company %d: source=%q, want agent (provenance must survive inheritance)", cid, source)
+		}
+	}
+	rows.Close()
+	for cid := range want {
+		if !seen[cid] {
+			t.Errorf("company %d has no task_scope link", cid)
+		}
+	}
+	// The snapshot holds exactly the inherited company's approved rows: the
+	// half company's approved row must not be frozen while its link is
+	// unapproved, and nothing comes from the empty company.
+	grants, err := d.CompanyEgressForTask(task.ID, fullID)
+	if err != nil {
+		t.Fatalf("CompanyEgressForTask: %v", err)
+	}
+	if len(grants) != 2 {
+		t.Fatalf("full company egress %v, want the approved domain and IP", grants)
+	}
+	for _, g := range grants {
+		if !(g.Kind == "domain" && g.Value == "full830.test") && !(g.Kind == "cidr" && (g.Value == "198.51.100.9/32" || g.Value == "198.51.100.9")) {
+			t.Errorf("unexpected grant %+v", g)
+		}
+	}
+	if halfGrants, err := d.CompanyEgressForTask(task.ID, halfID); err != nil || len(halfGrants) != 0 {
+		t.Errorf("half company egress %v (%v), want none", halfGrants, err)
+	}
+	if _, err := d.Exec(`DELETE FROM task_scope_egress WHERE task_id=$1 AND company_id IS NULL`, task.ID); err != nil {
+		t.Fatalf("cleanup probe: %v", err)
+	}
+	var stray int
+	if err := d.QueryRow(`SELECT count(*) FROM task_scope_egress WHERE task_id=$1`, task.ID).Scan(&stray); err != nil {
+		t.Fatalf("count egress: %v", err)
+	}
+	if stray != 2 {
+		t.Errorf("task holds %d egress rows, want only the two inherited ones", stray)
+	}
+}
