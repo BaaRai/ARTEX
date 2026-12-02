@@ -277,7 +277,7 @@ const (
 
 func (s *Store) readArchiveChunk(ctx context.Context, key, etag string, start, end, total int64) ([]byte, error) {
 	var lastErr error
-	for attempt := 0; attempt < archiveReadAttempts; attempt++ {
+	for attempt := range archiveReadAttempts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
