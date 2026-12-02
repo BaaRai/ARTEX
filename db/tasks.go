@@ -182,9 +182,21 @@ type TaskCreateOptions struct {
 	// OFF for unscoped tasks; pass an explicit false pointer to opt out.
 	TargetGate *bool
 	// CompanyScopeByAgent marks CompanyIDs supplied by an LLM orchestration tool
-	// (spawn_task) rather than an authenticated operator, leaving task_scope
-	// approved_by_operator=false (coverage-only) to prevent scope drift.
+	// (spawn_task) rather than an authenticated operator. The link is inserted
+	// approved_by_operator=false (coverage-only), except for a company whose
+	// whole scope inventory the operator approved AND to which the calling
+	// task itself holds an operator-approved link (CompanyScopeCallerID): that
+	// standing consent is inherited, so chat-spawned tasks stop starting with
+	// an empty allowlist against companies the operator configured (#830)
+	// while the caller boundary keeps the agent from self-widening reach
+	// (#841).
 	CompanyScopeByAgent bool
+	// CompanyScopeCallerID is the id of the task running spawn_task when
+	// CompanyScopeByAgent is set (0 = no task caller: chat session or direct
+	// API use). Standing company consent is inherited only for companies the
+	// caller task itself holds operator-approved links to; with no task caller
+	// nothing is auto-approved (#841, review 6154399166).
+	CompanyScopeCallerID int64
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -281,7 +293,7 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
 		return nil, err
 	}
-	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs, !opts.CompanyScopeByAgent); err != nil {
+	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs, !opts.CompanyScopeByAgent, opts.CompanyScopeCallerID); err != nil {
 		return nil, err
 	}
 	if err := insertTaskLLMProfiles(tx, t.ID, opts.LLMProfileIDs); err != nil {
@@ -298,7 +310,7 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	return t, tx.Commit()
 }
 
-func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64, approvedByOperator bool) error {
+func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64, approvedByOperator bool, callerTaskID int64) error {
 	if len(companyIDs) == 0 {
 		return nil
 	}
@@ -321,10 +333,15 @@ func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64, approvedB
 	// no scope rows at all, stays coverage-only: add_company_scope and invented
 	// ids still cannot self-grant. Provenance is kept either way: source stays
 	// agent, the approval column records who consented.
+	// #841 review 6154399166 adds the trust boundary: that consent only flows
+	// to a child through a caller that already reaches the company, so an
+	// agent spawn inherits only within the calling task's operator-approved
+	// companies, and a spawn with no task caller (chat session, direct API)
+	// inherits nothing silently.
 	var inherited []int64
 	if !approvedByOperator {
 		var err error
-		inherited, err = companiesWithFullyApprovedScopeTx(tx, companyIDs)
+		inherited, err = companiesInheritableByCallerTx(tx, companyIDs, callerTaskID)
 		if err != nil {
 			return err
 		}
@@ -395,15 +412,20 @@ SET source=EXCLUDED.source,
 	return nil
 }
 
-// companiesWithFullyApprovedScopeTx returns the requested companies whose
-// company_scope inventory exists and is entirely operator-approved (the
-// company-level consent migration 0025 introduced). Selecting such a company
-// at spawn introduces no address the operator has not already approved for it;
-// companies without scope rows (an id the LLM invented, or an empty inventory)
-// and companies holding any unapproved row are excluded, because promoting
-// those rows would be the agent granting itself coverage.
-func companiesWithFullyApprovedScopeTx(tx *sql.Tx, companyIDs []int64) ([]int64, error) {
-	if len(companyIDs) == 0 {
+// companiesInheritableByCallerTx returns the requested companies whose egress
+// inheritance is consented twice over: the company's company_scope inventory
+// exists and is entirely operator-approved (the company-level consent
+// migration 0025 introduced), AND the calling task holds its own
+// operator-approved link to that company (#841, review 6154399166). Selecting
+// such a company at spawn introduces no address the operator has not already
+// approved for it and no reach the caller did not already have; companies
+// without scope rows (an id the LLM invented, or an empty inventory),
+// companies holding any unapproved row, and companies the caller cannot reach
+// are excluded - promoting those would let the agent widen its own sandbox. A
+// callerTaskID of 0 (chat session, direct API) inherits nothing: the child
+// starts coverage-only until the operator confirms the link on the task scope.
+func companiesInheritableByCallerTx(tx *sql.Tx, companyIDs []int64, callerTaskID int64) ([]int64, error) {
+	if len(companyIDs) == 0 || callerTaskID <= 0 {
 		return nil, nil
 	}
 	rows, err := tx.Query(`
@@ -413,7 +435,12 @@ WHERE EXISTS (SELECT 1 FROM company_scope cs WHERE cs.company_id = ids.id)
   AND NOT EXISTS (SELECT 1 FROM company_scope cs
                   WHERE cs.company_id = ids.id
                     AND cs.approved_by_operator IS DISTINCT FROM TRUE)
-ORDER BY ids.id`, companyIDs)
+  AND EXISTS (SELECT 1 FROM task_scope ts
+              WHERE ts.task_id = $2
+                AND ts.kind = 'company'
+                AND ts.company_id = ids.id
+                AND ts.approved_by_operator IS TRUE)
+ORDER BY ids.id`, companyIDs, callerTaskID)
 	if err != nil {
 		return nil, err
 	}
