@@ -635,10 +635,8 @@ ORDER BY b.position, b.id`, findingID)
 	}
 
 	hostMatchesFinding := func(snapHost string) bool {
-		for _, h := range assetHosts {
-			if snapHost == h {
-				return true
-			}
+		if slices.Contains(assetHosts, snapHost) {
+			return true
 		}
 		for _, rd := range assetRootDomains {
 			if snapHost == rd || strings.HasSuffix(snapHost, "."+rd) {

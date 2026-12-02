@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"io/fs"
+	"maps"
 	"net/url"
 	"strings"
 	"testing"
@@ -86,9 +87,7 @@ func withEmbedded(t *testing.T, extra fstest.MapFS) fstest.MapFS {
 		}
 		out[name] = &fstest.MapFile{Data: content}
 	}
-	for name, f := range extra {
-		out[name] = f
-	}
+	maps.Copy(out, extra)
 	return out
 }
 
