@@ -40,7 +40,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
-import type { LLMProfile, Task } from "@/lib/types";
+import type { InterceptPendingSummary, LLMProfile, Task } from "@/lib/types";
 
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
@@ -237,7 +237,8 @@ function TaskDetailInner() {
     "sessions",
     TABS.map((tab) => tab.value),
   );
-  const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
+  const [pendingSummary, setPendingSummary] = React.useState<InterceptPendingSummary>({ total: 0, agents: [] });
+  const interceptPendingCount = pendingSummary.total;
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [archiving, setArchiving] = React.useState(false);
   const [resumingPlanning, setResumingPlanning] = React.useState(false);
@@ -251,19 +252,27 @@ function TaskDetailInner() {
 
   React.useEffect(() => {
     let alive = true;
-    const load = () =>
-      api
-        .interceptTask(id)
-        .then((rows) => {
-          if (alive) setInterceptPendingCount(rows.filter((r) => r.status === "pending").length);
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
+    let inFlight = false;
+    const controller = new AbortController();
+    setPendingSummary({ total: 0, agents: [] });
+    const load = async () => {
+      // The initial load and a visibility refresh must not overlap.
+      if (inFlight || !alive) return;
+      inFlight = true;
+      try {
+        const summary = await api.interceptTaskPendingSummary(id, controller.signal);
+        if (alive) setPendingSummary(summary);
+      } catch {
+        // Keep the last snapshot; the next visible poll retries.
+      } finally {
+        inFlight = false;
+      }
+    };
     void load();
     const stopPolling = setVisibleInterval(load, 5000);
     return () => {
       alive = false;
+      controller.abort();
       stopPolling();
     };
   }, [id]);
@@ -514,7 +523,7 @@ function TaskDetailInner() {
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
-          <SessionsTab taskId={id} taskPaused={task?.status === "paused"} />
+          <SessionsTab taskId={id} taskPaused={task?.status === "paused"} pendingIntercepts={pendingSummary.agents} />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
           <OverviewTab taskId={id} />

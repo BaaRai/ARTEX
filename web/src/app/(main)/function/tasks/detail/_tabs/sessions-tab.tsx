@@ -62,7 +62,7 @@ import type {
   Activity,
   ChatAttachment,
   IntentAsset,
-  InterceptApprovalRow,
+  InterceptPendingSummary,
   Session,
   SessionStatus,
   SessionTokenUsage,
@@ -466,7 +466,15 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
   );
 }
 
-export function SessionsTab({ taskId, taskPaused = false }: { taskId: string; taskPaused?: boolean }) {
+export function SessionsTab({
+  taskId,
+  taskPaused = false,
+  pendingIntercepts,
+}: {
+  taskId: string;
+  taskPaused?: boolean;
+  pendingIntercepts: InterceptPendingSummary["agents"];
+}) {
   const approvalFocus = useApprovalFocus({ taskId });
   const [selectedSessionId, setActiveId] = React.useState(MAIN_ID);
   const focusSession = React.useMemo<Session | undefined>(() => {
@@ -636,8 +644,6 @@ export function SessionsTab({ taskId, taskPaused = false }: { taskId: string; ta
   const [taskTokens, setTaskTokens] = React.useState<TokenTotal | null>(null);
   const [sessionTokens, setSessionTokens] = React.useState<Record<string, SessionTokenUsage>>({});
   const [llmResolutions, setLLMResolutions] = React.useState<TaskLLMResolutions | null>(null);
-  // Pending intercept requests for this task — used to show warning icons on sessions.
-  const [pendingIntercepts, setPendingIntercepts] = React.useState<InterceptApprovalRow[]>([]);
 
   // Refs backing SSE/loading without re-render churn.
   const snapshotRef = React.useRef(0); // task-level snapshot cursor → SSE since=
@@ -835,25 +841,6 @@ export function SessionsTab({ taskId, taskPaused = false }: { taskId: string; ta
         });
     void load();
     const stopPolling = setVisibleInterval(load, 10_000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, [taskId]);
-
-  React.useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .interceptTask(taskId)
-        .then((rows) => {
-          if (alive) setPendingIntercepts(rows.filter((r) => r.status === "pending"));
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const stopPolling = setVisibleInterval(load, 5000);
     return () => {
       alive = false;
       stopPolling();
