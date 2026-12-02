@@ -511,7 +511,8 @@ func TestConversationTargetGateOverHTTP(t *testing.T) {
 // address; decided_by stays the actor class.
 func TestInterceptDecideRecordsApproverOverHTTP(t *testing.T) {
 	g := newGateServer(t)
-	task := g.newTask(t, db.TaskCreateOptions{})
+	gateOn := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &gateOn})
 	scope := taskRef(t, task)
 	pg := g.m.pg
 	decide := func(id int64, decision string) int {
@@ -593,7 +594,8 @@ func TestJWTSubject(t *testing.T) {
 func TestTargetPinRoutes(t *testing.T) {
 	g := newGateServer(t)
 	pg := g.m.pg
-	task, other := g.newTask(t, db.TaskCreateOptions{}), g.newTask(t, db.TaskCreateOptions{})
+	gateOn := true
+	task, other := g.newTask(t, db.TaskCreateOptions{TargetGate: &gateOn}), g.newTask(t, db.TaskCreateOptions{TargetGate: &gateOn})
 	conv, err := pg.CreateConversation("auto", "pin routes", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -675,7 +677,8 @@ func TestTargetPinRoutes(t *testing.T) {
 // that took the intent over attaches to the same request.
 func TestClaimLostEndsGateWait(t *testing.T) {
 	g := newGateServer(t)
-	task := g.newTask(t, db.TaskCreateOptions{})
+	gateOn := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &gateOn})
 	pg, ic := g.m.pg, g.m.interceptor
 	store := task.Store
 	intent, err := store.AddIntent(map[string]any{"summary": "leased"}, 1, nil, "planner")
