@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -214,13 +215,13 @@ func (b *contextBuilder) compactSnapshot(ctx context.Context, base []llm.Message
 	b.progress("compressing_snapshot")
 	groups := messageGroups(base)
 	start, used := len(base), 0
-	for i := len(groups) - 1; i >= 0; i-- {
-		cost := EstimateInputTokens(llm.CompletionRequest{Messages: groups[i]})
+	for _, group := range slices.Backward(groups) {
+		cost := EstimateInputTokens(llm.CompletionRequest{Messages: group})
 		if used+cost > keepTokens {
 			break
 		}
 		used += cost
-		start -= len(groups[i])
+		start -= len(group)
 	}
 	// A provider-reported overflow must change the actual request even when
 	// our estimate considers all messages small enough to retain.
@@ -267,8 +268,8 @@ func (b *contextBuilder) prepare(ctx context.Context, snapshot Snapshot, questio
 	// crowd all primary evidence out. Both count and token limits are enforced.
 	historyLimit := min(16000, max(0, limit/4))
 	count, cost := 0, 0
-	for i := len(b.recent) - 1; i >= 0; i-- {
-		cost += EstimateInputTokens(llm.CompletionRequest{Messages: exchangeMessages(b.recent[i])})
+	for i, v := range slices.Backward(b.recent) {
+		cost += EstimateInputTokens(llm.CompletionRequest{Messages: exchangeMessages(v)})
 		if cost > historyLimit {
 			count = i + 1
 			break
@@ -344,7 +345,7 @@ func (s SideQuestionService) Respond(ctx context.Context, snapshot Snapshot, que
 		return
 	}
 	previousSize := 0
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := range 2 {
 		var req llm.CompletionRequest
 		req, err = b.prepare(ctx, snapshot, question, options, attempt > 0)
 		if err != nil {
