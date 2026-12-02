@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -12,8 +11,7 @@ import (
 )
 
 func TestHealthSyncLoopWritesLatest(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	var mu sync.Mutex
 	saved := map[int64]db.LLMHealth{}
@@ -73,8 +71,7 @@ func TestHealthSyncLoopWritesLatest(t *testing.T) {
 }
 
 func TestHealthSyncRetriesFailedSave(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	var mu sync.Mutex
 	calls := 0
@@ -110,8 +107,7 @@ func TestHealthSyncRetriesFailedSave(t *testing.T) {
 }
 
 func TestHealthSyncEnqueueDoesNotWaitOnSave(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	started := make(chan struct{})
 	release := make(chan struct{})
