@@ -665,6 +665,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond+12*time.Second)
 	defer cancel()
 
+	execStart := time.Now()
 	startResp, err := b.dockerDo(execCtx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
 		"Detach": false,
 		"Tty":    false,
@@ -700,7 +701,11 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	}
 
 	exitCode := *ins.ExitCode
-	timedOut := exitCode == 124
+	// artex-exec-wrap exits 124 when it enforces timeout_ms, but the command
+	// itself can also exit 124 (coreutils `timeout N cmd` does). Only the
+	// wrapper's own timeout can take timeout_ms or longer, so a 124 that came
+	// back sooner is the command's exit code: keep the worker.
+	timedOut := exitCode == 124 && time.Since(execStart) >= time.Duration(req.TimeoutMS)*time.Millisecond
 	if timedOut || ctx.Err() != nil {
 		// Process-group timeout cannot kill setsid/double-fork descendants.
 		// Destroy the captured container, including its PID namespace and cgroup.
