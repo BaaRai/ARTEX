@@ -697,7 +697,7 @@ func TestQueryByCompany(t *testing.T) {
 	}
 	defer cleanupCompany(d, companyID)
 
-	cs.AddScope(companyID, []string{"qbc-test.io"}, "test")
+	cs.AddScope(companyID, []string{"qbc-test.io"}, "test", true)
 
 	id, err := av2.UpsertRootDomain(UpsertRootDomainReq{Domain: "qbc-test.io"})
 	if err != nil {
@@ -752,7 +752,7 @@ func TestQueryByCompanyPaging(t *testing.T) {
 	}
 	defer cleanupCompany(d, companyID)
 
-	if added, _, _, errs := cs.AddScope(companyID, []string{"qbc-paging.io"}, "test"); added != 1 {
+	if added, _, _, errs := cs.AddScope(companyID, []string{"qbc-paging.io"}, "test", true); added != 1 {
 		t.Fatalf("AddScope: added=%d, errors=%v", added, errs)
 	}
 
@@ -828,7 +828,7 @@ func TestCompanyAttributionAtInsertTime(t *testing.T) {
 	}
 	defer cleanupCompany(d, companyID)
 
-	cs.AddScope(companyID, []string{"insertattr.com"}, "test")
+	cs.AddScope(companyID, []string{"insertattr.com"}, "test", true)
 
 	// Now insert a root domain — should be auto-attributed
 	assetID, err := av2.UpsertRootDomain(UpsertRootDomainReq{Domain: "insertattr.com"})
@@ -1198,7 +1198,7 @@ func TestQueryDSLInScopeMembership(t *testing.T) {
 		{src.ID, "root_domain", srcRoot, ""},
 		{task.ID, "ip", "", "198.51.100.0/24"},
 	} {
-		if err := assets.upsertTaskScope(TaskScope{TaskID: sc.tid, Kind: sc.kind, Domain: sc.dom, Net: sc.net}); err != nil {
+		if err := assets.upsertTaskScope(TaskScope{TaskID: sc.tid, Kind: sc.kind, Domain: sc.dom, Net: sc.net, ApprovedByOperator: true}); err != nil {
 			t.Fatalf("seed scope: %v", err)
 		}
 	}

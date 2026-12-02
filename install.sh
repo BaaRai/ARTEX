@@ -43,6 +43,27 @@ stamp_version(){
   fi
   ok "Build identity: ${BUILD_VERSION}${BUILD_REVISION:+ (${BUILD_REVISION:0:12})}"
 }
+# normalize_env rewrites a CRLF .env as LF. A Windows checkout with
+# core.autocrlf=true materializes CRLF, and every value then carries a trailing
+# \r: compose reports an empty required variable and PostgreSQL receives a
+# password with a stray CR. One conversion keeps the rest of the script simple.
+normalize_env(){
+  [ -f .env ] || return 0
+  grep -q $'\r' .env 2>/dev/null || return 0
+  sed -i.bak 's/\r$//' .env && rm -f .env.bak
+  ok ".env converted from CRLF to LF"
+}
+
+# ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once. The panel and the
+# runner authenticate the internal execution API with it; an empty value makes
+# the panel fail closed, so the token is generated with the rest of the setup.
+ensure_runner_token(){
+  [ -f .env ] || return 0
+  grep -q '^ARTEX_RUNNER_TOKEN=[^[:space:]]' .env && return 0
+  set_env ARTEX_RUNNER_TOKEN "$(rand)"
+  ok "ARTEX_RUNNER_TOKEN generated"
+}
+
 # json_str prints $1 as a JSON string literal: backslash, double quote and the
 # control characters read -r can return are escaped.
 json_str(){
@@ -54,19 +75,49 @@ json_str(){
 # sed_repl escapes $1 for the replacement side of s|...|...|: \, | and &.
 sed_repl(){ printf '%s' "$1" | sed 's/[\\|&]/\\&/g'; }
 
-# ── docker environment check / auto-install ───────────────────
-ensure_docker(){
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    ok "docker and docker compose detected"; return
+# ── docker / compose environment check / auto-install ─────────
+COMPOSE_CMD=()
+detect_compose(){
+  local ver
+  if docker compose version >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker compose)
+    return 0
+  elif command -v docker-compose >/dev/null 2>&1; then
+    ver="$(docker-compose --version 2>/dev/null || true)"
+    if [[ "$ver" =~ version[[:space:]]+v?([2-9]|[1-9][0-9]+)\. ]]; then
+      COMPOSE_CMD=(docker-compose)
+      return 0
+    fi
   fi
-  warn "docker / docker compose not detected"
+  return 1
+}
+
+ensure_docker(){
+  local need_compose="${1:-1}"
+  if command -v docker >/dev/null 2>&1; then
+    if [ "$need_compose" = "0" ]; then
+      ok "docker detected"; return
+    fi
+    if detect_compose; then
+      ok "docker and ${COMPOSE_CMD[*]} detected"; return
+    fi
+    die "docker detected, but Compose v2 ('docker compose' plugin or standalone 'docker-compose' v2) was not found; install Docker Compose v2 and retry: https://docs.docker.com/compose/install/"
+  fi
+  warn "docker not detected"
   case "$(uname -s)" in
     Linux)
       if [ "$(ask 'Install Docker automatically? (y/n)' y)" = y ]; then
         install_docker_linux
         sudo usermod -aG docker "$USER" || true
-        docker compose version >/dev/null 2>&1 || sudo docker compose version >/dev/null 2>&1 \
-          || die "docker installed but 'docker compose' is unavailable; install the compose v2 plugin and retry"
+        if [ "$need_compose" != "0" ]; then
+          if ! detect_compose; then
+            if sudo docker compose version >/dev/null 2>&1; then
+              COMPOSE_CMD=(docker compose)
+            else
+              die "docker installed but Compose v2 ('docker compose' or standalone 'docker-compose' v2) is unavailable; install Compose v2 and retry"
+            fi
+          fi
+        fi
         ok "Docker installed (re-login required for the group change to take effect)"
       else
         die "please install docker yourself and retry"
@@ -139,10 +190,35 @@ ensure_buildx(){
   esac
 }
 
+# ensure_docker_engine refuses a container engine the sandbox cannot use, before
+# the four images are built. Rootless Podman answers the Docker CLI through its
+# compat socket, but artex-runner still mounts /var/run/docker.sock inside its
+# container, so the install would end with an unhealthy runner after a full build.
+ensure_docker_engine(){
+  local info
+  if ! info="$(docker info 2>&1)"; then
+    warn "the Docker engine is not reachable:"
+    printf '%s\n' "$info" | sed 's/^/      /' >&2
+    die "start Docker (or add your user to the docker group and log in again), then rerun this script"
+  fi
+  case "${DOCKER_HOST:-}" in
+    *podman*)
+      die "rootless Podman is not supported by the 0.7.1 sandbox: artex-runner mounts /var/run/docker.sock, while Podman exposes its socket under XDG_RUNTIME_DIR. Use Docker Engine (docker-ce or Docker Desktop); Podman compatibility is tracked in issue #742" ;;
+  esac
+  if docker version 2>/dev/null | grep -qi podman; then
+    die "rootless Podman is not supported by the 0.7.1 sandbox: artex-runner mounts /var/run/docker.sock, while Podman exposes its socket under XDG_RUNTIME_DIR. Use Docker Engine (docker-ce or Docker Desktop); Podman compatibility is tracked in issue #742"
+  fi
+  if [ -n "${DOCKER_HOST:-}" ] && [ ! -S /var/run/docker.sock ]; then
+    die "the sandbox runner needs /var/run/docker.sock but it is missing, and DOCKER_HOST is set to ${DOCKER_HOST}. Run Docker with its default socket, or make it available at /var/run/docker.sock; a configurable socket is tracked in issue #742"
+  fi
+}
+
 # ── 1) All-Docker ───────────────────────────────
 install_docker(){
   ensure_docker
   ensure_buildx
+  ensure_docker_engine
+  normalize_env
   if [ ! -f .env ]; then
     cp .env.example .env 2>/dev/null || true
     local pw key
@@ -151,15 +227,20 @@ install_docker(){
     sed -i.bak "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(sed_repl "$pw")|" .env
     sed -i.bak "s|^ANTHROPIC_API_KEY=.*|ANTHROPIC_API_KEY=$(sed_repl "$key")|" .env
     rm -f .env.bak
+    normalize_env
     ok ".env generated (POSTGRES_PASSWORD set)"
   else
     info "reusing existing .env"
   fi
   stamp_version
-  info "building the image from this checkout and starting..."
-  docker compose up -d --build
+  ensure_runner_token
+  info "building the panel and the sandbox images from this checkout..."
+  "${COMPOSE_CMD[@]}" build artex artex-runner
+  "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
+  info "starting..."
+  "${COMPOSE_CMD[@]}" up -d
   ok "started → http://localhost:8787"
-  info "view logs: docker compose logs -f artex"
+  info "view logs: ${COMPOSE_CMD[*]} logs -f artex"
 }
 
 # ── 2) Local build & run ──────────────────────────────
@@ -169,9 +250,9 @@ install_local(){
   echo "  2) Start a PostgreSQL with Docker (requires docker)"
   case "$(ask 'Choose' 1)" in
     2)
-      ensure_docker
+      ensure_docker 0
       local pw; pw="$(ask 'Postgres password (press Enter for random)' "$(rand)")"
-      docker run -d --name artex-pg -p 5432:5432 \
+      docker run -d --name artex-pg -p 127.0.0.1:5432:5432 \
         -e POSTGRES_USER=artex -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=artex \
         -v artex-pg:/var/lib/postgresql/data postgres:16-alpine
       DB_HOST=127.0.0.1 DB_PORT=5432 DB_USER=artex DB_PASS="$pw" DB_NAME=artex DB_SSL=disable ;;
@@ -198,7 +279,9 @@ install_local(){
   }
 }
 JSON
-  ok "config.json generated"
+  # config.json carries the database password: never leave it group/world readable.
+  chmod 600 config.json
+  ok "config.json generated (mode 0600)"
 
   # go environment check
   command -v go >/dev/null 2>&1 || die "Go not detected; please install Go (>=1.26) first: https://go.dev/dl/"

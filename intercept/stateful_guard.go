@@ -476,8 +476,20 @@ func (g *StatefulTargetGuard) ReleaseIntent(taskID string, intentID int64) {
 }
 
 var (
-	mutatingMethodFlagRe = regexp.MustCompile(`(?i)(?:^|\s)(?:-X|--request)\s*=*\s*["']?(POST|PUT|PATCH|DELETE)\b`)
-	mutatingBodyFlagRe   = regexp.MustCompile(`(?i)(?:^|\s)(?:-d|--data|--data-raw|--data-binary|--data-urlencode|-F|--form)(?:\s|=)`)
+	// Flags are case-sensitive: curl -x is the proxy, -f fails on HTTP errors
+	// and -D dumps headers; none of them sends a body. --method is wget's.
+	mutatingMethodFlagRe = regexp.MustCompile(`(?:^|\s)(?:-X|--request|--method)\s*=*\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b`)
+	// A short flag takes its value attached or separate (-d@body.json, -d'{}').
+	// --json, curl -T/--upload-file and wget's --post-data/--post-file send a
+	// body too.
+	mutatingBodyFlagRe = regexp.MustCompile(`(?:^|\s)(?:-d|-F|--data[\w-]*|--json|--form[\w-]*|--upload-file|--post-data|--post-file)(?:[\s=@'"{\\]|$)`)
+	// curl also takes the value fully attached, with no separator at all
+	// (-dfoo=1, -Tshell.php, -Ffile=@payload). Among curl's short flags only d, F
+	// and T send a body, and each is the only flag with that letter, so the
+	// letter right after the dash is unambiguous; a value that merely contains a
+	// d, F or T (-Dheaders.txt) is not. Only curl parses these as values: wget's
+	// -T is a timeout, so this stays scoped to a curl invocation.
+	curlAttachedBodyRe   = regexp.MustCompile(`\bcurl\b[^;&|]*\s-[dFT]`)
 	mutatingScriptCallRe = regexp.MustCompile(`(?i)(?:\.(?:post|put|patch|delete)\s*\(|http\.Post|method\s*[=:]\s*["'](?:POST|PUT|PATCH|DELETE)["']|urlopen\s*\([^)]*data\s*=)`)
 	scriptURLRe          = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
 )
@@ -542,6 +554,7 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 		}
 		mutating = mutatingMethodFlagRe.MatchString(text) ||
 			mutatingBodyFlagRe.MatchString(text) ||
+			curlAttachedBodyRe.MatchString(text) ||
 			mutatingScriptCallRe.MatchString(text)
 	}
 	return hosts, mutating

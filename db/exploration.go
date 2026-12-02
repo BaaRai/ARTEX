@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -291,7 +292,11 @@ func (s *ExplorationStore) AddIntent(payload map[string]any, priority int, ancho
 	if origin == "" {
 		origin = "planner"
 	}
-	return s.AddNode("intent", payload, priority, "open", origin, anchors)
+	normalized, err := normalizeIntentSchedule(payload)
+	if err != nil {
+		return 0, err
+	}
+	return s.AddNode("intent", normalized, priority, "open", origin, anchors)
 }
 
 // AddGoal writes a goal node (state open).
@@ -864,6 +869,36 @@ ORDER BY id DESC LIMIT $4`, s.expID, kind, before, limit+1)
 	return nodes, hasMore, nil
 }
 
+// CollectKindPages accumulates every newest-first page returned by fetch until
+// no older pages remain.
+func CollectKindPages(fetch func(before int64) ([]*Node, bool, error)) ([]*Node, error) {
+	var all []*Node
+	var before int64
+	for {
+		page, hasMore, err := fetch(before)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page...)
+		if !hasMore || len(page) == 0 {
+			return all, nil
+		}
+		nextBefore := page[len(page)-1].ID
+		if nextBefore <= 0 || (before > 0 && nextBefore >= before) {
+			return all, nil
+		}
+		before = nextBefore
+	}
+}
+
+// ListAllByKind returns every node of a kind (newest-first) by paging through
+// ListByKindPage instead of stopping at a single fixed limit.
+func (s *ExplorationStore) ListAllByKind(kind string, pageSize int) ([]*Node, error) {
+	return CollectKindPages(func(before int64) ([]*Node, bool, error) {
+		return s.ListByKindPage(kind, before, pageSize)
+	})
+}
+
 // listByKindPageFiltered is ListByKindPage with an optional summary keyword
 // filter (payload->>'summary' ILIKE %q%). Fetches one extra row so the caller can
 // probe hasMore. Empty q = no filter. Newest-first by id.
@@ -922,7 +957,11 @@ WHERE exploration_id=$1 AND kind='intent' AND state='open'`, s.expID).Scan(&n)
 
 // GetNode returns one node of this exploration by id (nil, nil if not found).
 func (s *ExplorationStore) GetNode(id int64) (*Node, error) {
-	n, err := scanNode(s.db.QueryRow(`SELECT `+nodeCols+` FROM exploration_nodes WHERE id=$1 AND exploration_id=$2`, id, s.expID))
+	return s.GetNodeContext(context.Background(), id)
+}
+
+func (s *ExplorationStore) GetNodeContext(ctx context.Context, id int64) (*Node, error) {
+	n, err := scanNode(s.db.QueryRowContext(ctx, `SELECT `+nodeCols+` FROM exploration_nodes WHERE id=$1 AND exploration_id=$2`, id, s.expID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -1367,7 +1406,7 @@ func (s *ExplorationStore) ClaimIntentToken(id int64, owner string) (string, err
 		return "", err
 	}
 	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='running', owner=$1, unclaim_token=$4, last_heartbeat_at=now()
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open'`, owner, id, s.expID, token)
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open' AND `+intentReadySQL, owner, id, s.expID, token)
 	if err != nil {
 		return "", err
 	}

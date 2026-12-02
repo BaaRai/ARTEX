@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -80,6 +81,9 @@ var jwtLegacyBaseDir = config.BaseDir
 func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
 	if err := os.MkdirAll(keyDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create jwt key dir: %w", err)
+	}
+	if err := os.Chmod(keyDir, 0o700); err != nil {
+		return nil, fmt.Errorf("chmod jwt key dir: %w", err)
 	}
 	path := filepath.Join(keyDir, jwtKeyFilename)
 	if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -272,37 +276,24 @@ func (s *Server) approver(r *http.Request) string {
 	return jwtSubject(tok, s.jwtKey)
 }
 
-// extractToken reads the JWT from Authorization: Bearer header,
-// artex_token cookie, or ?token= query param (for SSE connections).
+// extractToken reads the JWT from Authorization: Bearer only. URLs must never
+// carry reusable session credentials, including for SSE. A cookie is never a
+// session either: the browser attaches cookies to requests a foreign page makes,
+// while a bearer token is put there by the caller. The console sends the bearer
+// header on every API call; its artex_token cookie only tells the Next.js
+// route guard (web/src/proxy.ts) that a login happened.
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
 	}
-	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
-		return c.Value
-	}
-	return r.URL.Query().Get("token")
+	return ""
 }
 
-// cookieAuthenticated reports whether extractToken takes the session from the
-// artex_token cookie. The browser attaches that cookie on its own, to requests
-// a foreign page makes as well; a bearer or query token is put there by the caller.
-func cookieAuthenticated(r *http.Request) bool {
-	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-		return false
-	}
-	c, err := r.Cookie("artex_token")
-	return err == nil && c.Value != ""
-}
-
-// sameOrigin reports whether the browser states that the request comes from a
-// page of this server: Sec-Fetch-Site is same-origin, or Origin names the
-// scheme, host and port the request was sent to. Scripts can set neither
-// header. A request that carries neither is not same-origin.
-func sameOrigin(r *http.Request) bool {
-	if r.Header.Get("Sec-Fetch-Site") == "same-origin" {
-		return true
-	}
+// originMatchesRequest checks strictly whether the Origin header matches the
+// request's scheme and host:port, without trusting Sec-Fetch-Site. Used by
+// cors() before echoing Access-Control-Allow-Origin so a non-browser caller or
+// proxy cannot trigger reflection of an arbitrary Origin via Sec-Fetch-Site.
+func originMatchesRequest(r *http.Request) bool {
 	o, err := url.Parse(r.Header.Get("Origin"))
 	if err != nil || o.Host == "" {
 		return false
@@ -311,7 +302,7 @@ func sameOrigin(r *http.Request) bool {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	return o.Scheme == scheme && hostWithPort(o.Host, scheme) == hostWithPort(r.Host, scheme)
+	return strings.EqualFold(o.Scheme, scheme) && hostWithPort(o.Host, scheme) == hostWithPort(r.Host, scheme)
 }
 
 // hostWithPort returns host in lower case with its port, the scheme's default
@@ -328,11 +319,33 @@ func hostWithPort(host, scheme string) string {
 	return strings.ToLower(u.Hostname()) + ":" + port
 }
 
+// loopbackOrigin reports whether the Origin and the request target are both
+// loopback names, on any port. `next dev` serves the console on :3000 and opens
+// the live streams directly against the Go backend on :8787, which is a
+// cross-origin request that the strict same-origin policy refuses. Only cors()
+// uses this.
+func loopbackOrigin(r *http.Request) bool {
+	o, err := url.Parse(r.Header.Get("Origin"))
+	if err != nil || o.Host == "" {
+		return false
+	}
+	target := url.URL{Host: r.Host}
+	return isLoopbackHost(o.Hostname()) && isLoopbackHost(target.Hostname())
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
 // requireAuth wraps h with JWT validation.
-// /api/auth/*, /api/health and /api/ready are exempt.
-// A state-changing request whose session is the cookie must be same-origin
-// (see sameOrigin), so that a foreign page cannot act with the operator's
-// session. Requests that carry a bearer token, and GET and HEAD, are not checked.
+// /api/auth/*, /api/health and /api/ready are exempt. The session is only ever
+// the bearer token (extractToken), so a foreign page cannot act with the
+// operator's session through a cookie the browser attaches on its own.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -348,13 +361,6 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 		if !s.sessionOK(tok) {
 			writeErr(w, 401, "token is invalid or expired")
 			return
-		}
-		switch r.Method {
-		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-			if cookieAuthenticated(r) && !sameOrigin(r) {
-				writeErr(w, 403, "cross-origin request refused: a cookie session can change state only from the console's own origin; send the token as Authorization: Bearer instead")
-				return
-			}
 		}
 		h.ServeHTTP(w, r)
 	})

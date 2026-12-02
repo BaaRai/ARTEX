@@ -12,6 +12,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -106,6 +107,16 @@ type Config struct {
 	// global policy → built-in default, resolved server-side). See RetryConfig for
 	// the per-layer semantics; zero values = fully inherit the built-in defaults.
 	Retry RetryConfig
+	// HTTPTransport, when non-nil, is the base transport of the HTTP client built
+	// from this config, in place of a clone of http.DefaultTransport. Proxy is
+	// then not applied: the transport carries its own. The server's connection
+	// test sets it to dial through its model URL guard.
+	HTTPTransport http.RoundTripper
+	// RedirectPolicy, when non-nil, vets each redirect that HTTP client follows.
+	// An interface rather than a func field keeps Config comparable.
+	RedirectPolicy interface {
+		CheckRedirect(req *http.Request, via []*http.Request) error
+	}
 }
 
 // RetryConfig holds the retry parameters that travel with one LLM config. The
@@ -228,6 +239,11 @@ func compactionConfig(windowTokens int) *compaction.Config {
 	return &compaction.Config{ContextWindow: windowTokens}
 }
 
+// defaultOpenAIResponsesModel is the model used by the openai-responses format
+// when none is set. OpenAI shuts gpt-5 down on 2026-12-11 and lists
+// gpt-6.2-sol as its replacement (platform deprecations page).
+const defaultOpenAIResponsesModel = "gpt-6.2-sol"
+
 // FromEnv resolves the LLM provider config:
 //
 //	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama (default: inferred from keys)
@@ -273,7 +289,7 @@ func FromEnv() (Config, bool) {
 		c.Format = llm.FormatOpenAIResponses
 		c.APIKey = oaiKey
 		if c.Model == "" {
-			c.Model = "gpt-5"
+			c.Model = defaultOpenAIResponsesModel
 		}
 	case "ollama":
 		c.Format = FormatOllama
@@ -331,7 +347,7 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		// provider appends "/responses"; tolerate a full endpoint URL.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/responses"), "/")
 		if c.Model == "" {
-			c.Model = "gpt-5"
+			c.Model = defaultOpenAIResponsesModel
 		}
 	case "ollama":
 		c.Format = FormatOllama
@@ -384,6 +400,24 @@ func (c Config) Provider() string {
 	return "anthropic"
 }
 
+// sameOriginRedirect keeps a model client on the origin it was configured with.
+// A cross-origin hop is returned as the final response (3xx) instead of being
+// followed, so the request body and credential headers are never replayed at a
+// different host.
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	origin := via[0].URL
+	if !strings.EqualFold(req.URL.Scheme, origin.Scheme) || !strings.EqualFold(req.URL.Host, origin.Host) {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
 // NewProvider builds an llm.Provider from the config. When a rate is set, the
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
@@ -395,6 +429,20 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent, fb)
 	if err != nil {
 		return nil, err
+	}
+	if c.HTTPTransport != nil {
+		qt := client.Transport.(quotaAwareTransport)
+		qt.base = c.HTTPTransport
+		client.Transport = qt
+	}
+	if c.RedirectPolicy != nil {
+		client.CheckRedirect = c.RedirectPolicy.CheckRedirect
+	} else {
+		// Model requests carry credentials (API key header, Anthropic's custom
+		// credential header, provider keys in bodies). Refuse any redirect that
+		// leaves the configured origin so a 30x cannot replay them at another
+		// host; same-origin redirects still work.
+		client.CheckRedirect = sameOriginRedirect
 	}
 	wireFormat := c.Format
 	baseURL := c.BaseURL
@@ -702,6 +750,12 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 			if len(attempts) > 0 && attempts[len(attempts)-1].Status >= 400 {
 				return lat, "", fmt.Errorf("Bedrock gateway returned HTTP %d", attempts[len(attempts)-1].Status)
 			}
+			// Only adapter-generated errors are shown; transport errors may carry
+			// gateway-supplied text.
+			var gwErr *bedrockGatewayError
+			if errors.As(err, &gwErr) {
+				return lat, "", gwErr
+			}
 			return lat, "", fmt.Errorf("Bedrock gateway connection failed")
 		}
 		return lat, "", err
@@ -719,9 +773,30 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	// the discrepancy this check eliminates. No visible body = fail.
 	reply = strings.TrimSpace(reply)
 	if reply == "" {
-		return lat, "", fmt.Errorf("the model returned no content (the request went through, but no text was returned)")
+		return lat, "", emptyReplyError(probe)
 	}
 	return lat, reply, nil
+}
+
+// emptyReplyError explains a completed call whose visible text was empty.
+// Reasoning-only replies and a length stop are named so a thinking model that
+// exhausted its budget is not reported as a transport failure.
+func emptyReplyError(p *connTestProvider) error {
+	reason := strings.TrimSpace(p.stopReason)
+	if p.sawThinking {
+		switch reason {
+		case "max_tokens", "length":
+			return fmt.Errorf("the model returned reasoning and no visible content (finish_reason=%q); the token budget was consumed before it wrote a reply", reason)
+		case "":
+			return fmt.Errorf("the model returned reasoning and no visible content")
+		default:
+			return fmt.Errorf("the model returned reasoning and no visible content (finish_reason=%q)", reason)
+		}
+	}
+	if reason != "" {
+		return fmt.Errorf("the model returned no content (finish_reason=%q)", reason)
+	}
+	return fmt.Errorf("the model returned no content (the request went through, but no text was returned)")
 }
 
 // connTestProvider observes the raw provider response during TestConnection so
@@ -729,6 +804,7 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 type connTestProvider struct {
 	inner       llm.Provider
 	sawToolCall bool
+	sawThinking bool
 	stopReason  string
 }
 
@@ -738,6 +814,9 @@ func (p *connTestProvider) Stream(ctx context.Context, req llm.CompletionRequest
 			if err == nil {
 				if ev.Type == llm.SEToolUseStart {
 					p.sawToolCall = true
+				}
+				if ev.Type == llm.SEThinkingDelta && ev.Text != "" {
+					p.sawThinking = true
 				}
 				if ev.StopReason != "" {
 					p.stopReason = ev.StopReason
@@ -755,6 +834,12 @@ func (p *connTestProvider) Complete(ctx context.Context, req llm.CompletionReque
 	if err == nil {
 		if len(msg.ToolUses()) > 0 {
 			p.sawToolCall = true
+		}
+		for _, b := range msg.Content {
+			if b.Type == llm.BlockThinking && b.Thinking != "" {
+				p.sawThinking = true
+				break
+			}
 		}
 		if stopReason != "" {
 			p.stopReason = stopReason

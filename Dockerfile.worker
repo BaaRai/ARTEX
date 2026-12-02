@@ -1,0 +1,34 @@
+# ARTEX isolated per-task worker image (CONTRACT.md §4).
+# Runs as uid/gid 10001, read-only rootfs, cap_drop ALL, no-new-privileges,
+# mounted ONLY with /app/data/tasks/<id>:/workspace:rw and connected ONLY to
+# the per-task internal network artex-task-<id>.
+FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS wrap-build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
+ARG TARGETOS=linux
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap
+
+FROM debian:bookworm-slim
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
+      nmap openssh-client perl python3 procps; \
+    rm -rf /var/lib/apt/lists/*; \
+    groupadd -g 10001 exec; \
+    useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
+    mkdir -p /workspace /home/exec; \
+    chown -R 10001:10001 /workspace /home/exec; \
+    find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+
+COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
+RUN chmod 0755 /usr/local/bin/artex-exec-wrap
+
+USER 10001:10001
+WORKDIR /workspace
+ENV HOME=/home/exec \
+    LANG=C.UTF-8 \
+    TERM=xterm
+CMD ["sleep", "infinity"]

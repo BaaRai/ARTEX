@@ -169,10 +169,10 @@ func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick fu
 	if s.m.Assets() != nil {
 		tsx.SetAssetStore(s.m.Assets(), s.m.Assets().Companies())
 	}
-	tsx.SetNotify(t.Notify)                       // generic wake-up (write ops without a dedicated callback go through it; no-op for read tools)
-	tsx.SetResumeTask(func() { s.reviveTask(t) }) // set_goals → pulls a completed/paused task back to running
-	tsx.SetNotifyGoal(t.NotifyGoal)               // set_goals → records a goal-added trigger and wakes the planner
-	tsx.SetNotifyHint(t.NotifyHint)               // add_hint → records an "orchestrator added N strategic hints: ..." entry and wakes the planner
+	tsx.SetNotify(t.Notify)                                // generic wake-up (write ops without a dedicated callback go through it; no-op for read tools)
+	tsx.SetResumeTask(func() { s.reviveTaskFromAgent(t) }) // set_goals → pulls a completed/paused task back to running (never timed-out/settling/budget-exhausted)
+	tsx.SetNotifyGoal(t.NotifyGoal)                        // set_goals → records a goal-added trigger and wakes the planner
+	tsx.SetNotifyHint(t.NotifyHint)                        // add_hint → records an "orchestrator added N strategic hints: ..." entry and wakes the planner
 	return pick(tsx).Call(ctx, inner, nil)
 }
 
@@ -359,6 +359,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
 				SourceTaskIDs:        sourceIDs,
 				CompanyIDs:           companyIDs,
+				CompanyScopeByAgent:  true,
 				LLMProfileIDs:        llmIDs,
 				TimeoutSeconds:       a.TimeoutSeconds,
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
@@ -475,8 +476,10 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 
 // toolUpdateFindingReport writes/overwrites a finding's detailed Markdown report.
 // finding_id is the id report_finding returned ("finding recorded: <id>", the
-// finding node id). The write (SetFindingReportByNodeID) is keyed by node_id and
-// task-agnostic, so this host tool needs no task_id / exploration store.
+// finding node id). The write is keyed by node_id, so ownership comes from the
+// run's task (RunInfo / SourceTasks), never the arguments: only the finding's
+// own task may write it, inherited findings stay read-only, and an unknown
+// caller task fails closed.
 func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 	return wrTool("update_finding_report",
 		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: vulnerability overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations.",
@@ -513,6 +516,20 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				return notFound, nil
 			}
 			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			// The write below is keyed by node id and task-agnostic; refuse it
+			// unless the finding belongs to the caller's task (the source task
+			// of this run). Inherited findings stay read-only here as in the
+			// traffic tools, and an unknown caller task fails closed.
+			finding, err := s.m.pg.GetFinding(findingID)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if finding == nil {
+				return notFound, nil
+			}
+			if err := s.findingReportWritableByCaller(ctx, finding); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)

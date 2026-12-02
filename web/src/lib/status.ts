@@ -111,6 +111,13 @@ const delivery: Record<string, StatusMeta> = {
   skipped: { label: t("Skipped"), tone: "neutral" },
 };
 
+// Planner recovery states shown on the task detail page (planner_progress).
+const planning: Record<string, StatusMeta> = {
+  stalled: { label: t("Planning stalled"), tone: "amber" },
+  retrying: { label: t("Planning retrying"), tone: "amber" },
+  needs_attention: { label: t("Planning needs attention"), tone: "red" },
+};
+
 const maps = {
   intent,
   task,
@@ -121,6 +128,7 @@ const maps = {
   audit,
   node,
   delivery,
+  planning,
 } as const;
 
 export type StatusDomain = keyof typeof maps;
