@@ -25,7 +25,11 @@ function isRadixOverlayOpenNow(): boolean {
       "[data-slot='select-content'][data-state='open']",
       "[role='listbox'][data-state='open']",
       "[data-radix-popper-content-wrapper]",
-      "[aria-expanded='true'][data-state='open']",
+      // An open menu-type trigger (DropdownMenu etc.). Only triggers that announce a popup count: the trigger of the
+      // open sheet/dialog itself (aria-haspopup="dialog") and an expanded Collapsible/Accordion (no aria-haspopup) also
+      // carry aria-expanded + data-state=open, and counting them would stop every overlay click from closing that sheet/dialog.
+      // A Popover trigger is aria-haspopup="dialog" too; its open content is already matched by the popper wrapper above.
+      "[aria-haspopup]:not([aria-haspopup='dialog'])[aria-expanded='true'][data-state='open']",
     ].join(","),
   );
 }
