@@ -102,6 +102,10 @@ func (c slackChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 		// digest compact and stops a finding's URL from expanding into a card.
 		"unfurl_links": false,
 		"unfurl_media": false,
+		// Plain "@channel", "@here" or "@user" in finding text must stay text.
+		// Slack's default already leaves them unlinked; setting it here keeps that
+		// from depending on the default. Escaping covers the <!channel> form.
+		"link_names": false,
 	}
 	// Slack answers 200 with a plain "ok"; failures carry a meaningful status
 	// (404 no_service for a revoked hook, 429 rate_limited, ...), which doJSON

@@ -129,6 +129,36 @@ func TestSlackEscapesUntrustedContent(t *testing.T) {
 	}
 }
 
+func TestSlackKeepsPlainMentionsAsText(t *testing.T) {
+	var body map[string]any
+	srv := capturePost(t, "ok", func(t *testing.T, b map[string]any, _ *http.Request) {
+		body = b
+	})
+	m := Message{Items: []Item{{
+		Severity: "high",
+		Name:     "Admin panel @channel",
+		Summary:  "@here @everyone @admin",
+	}}}
+	if _, err := (slackChannel{}).Send(context.Background(), map[string]any{"webhook": slackTestURL(t, srv)}, m); err != nil {
+		t.Fatalf("delivery failed: %v", err)
+	}
+	// link_names must be sent as false, so Slack never turns plain names into mentions.
+	if v, ok := body["link_names"]; !ok || v != false {
+		t.Fatalf("link_names should be sent as false, got %v (present=%v)", v, ok)
+	}
+	text, _ := body["text"].(string)
+	for _, want := range []string{"Admin panel @channel", "@here @everyone @admin"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("plain mention %q should reach Slack as text, got %q", want, text)
+		}
+	}
+	for _, special := range []string{"<!channel>", "<!here>", "<!everyone>"} {
+		if strings.Contains(text, special) {
+			t.Fatalf("plain text was turned into the mention %q: %q", special, text)
+		}
+	}
+}
+
 func TestSlackDigestPacksWithinLimit(t *testing.T) {
 	m := batchMsg(300)
 	for i := range m.Items {
