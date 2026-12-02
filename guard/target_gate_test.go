@@ -332,7 +332,8 @@ func newGateDB(t *testing.T) *gateDB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { d.Close() })
-	task, err := d.CreateTaskWithOptions("guard target gate", "the gate in the hook", db.TaskCreateOptions{})
+	on := true
+	task, err := d.CreateTaskWithOptions("guard target gate", "the gate in the hook", db.TaskCreateOptions{TargetGate: &on})
 	if err != nil {
 		t.Fatal(err)
 	}
