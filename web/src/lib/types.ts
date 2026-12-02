@@ -1967,3 +1967,717 @@ export interface SharedBrowserInput {
   text?: string;
   keyCode?: number;
 }
+
+export type AttackDomain = "enterprise" | "mobile" | "ics";
+
+export interface AttackObject {
+  id: string;
+  stix_type: string;
+  kind: string;
+  domain: AttackDomain;
+  name: string;
+  description: string;
+  external_id: string;
+  url: string;
+  shortname?: string;
+  version?: string;
+  revoked?: boolean;
+  deprecated?: boolean;
+  subtechnique?: boolean;
+  parent_id?: string;
+  parent_external_id?: string;
+  tactics?: string[];
+  tactic_ids?: string[];
+  platforms?: string[];
+  aliases?: string[];
+  data_sources?: string[];
+  detection?: string;
+  attack_spec_version?: string;
+  log_sources?: string[];
+  mutable_elements?: string[];
+  analytic_refs?: string[];
+}
+
+export interface AttackMapping {
+  id: number;
+  task_id: number;
+  entity_type: string;
+  entity_id: number;
+  technique_id: string;
+  technique_name?: string;
+  domain?: AttackDomain;
+  source: string;
+  confidence: number;
+  evidence?: string;
+  status: string;
+  created_at?: string;
+}
+
+export interface AttackCoverageRow {
+  domain: AttackDomain;
+  tactic_id: string;
+  tactic_name: string;
+  technique_id: string;
+  technique_name: string;
+  subtechnique?: boolean;
+  mappings: number;
+  sources?: string[];
+  entities?: string[];
+}
+
+export interface AttackCoverageReport {
+  rows: AttackCoverageRow[];
+  summary: Record<string, number | string>;
+}
+
+export interface AttackCapability {
+  technique_id: string;
+  name: string;
+  domain: AttackDomain;
+  tactics?: string[];
+  mode: string;
+  status: string;
+  description: string;
+  guardrails: string[];
+}
+
+export interface AttackNavigatorLayer {
+  name: string;
+  versions: Record<string, string>;
+  domain: string;
+  description: string;
+  techniques: Record<string, unknown>[];
+  gradient?: Record<string, unknown>;
+}
+
+export interface AttackMatrixTechnique {
+  technique: AttackObject;
+  subtechniques: AttackObject[];
+}
+
+export interface AttackMatrixTactic {
+  tactic: AttackObject;
+  techniques: AttackMatrixTechnique[];
+}
+
+export interface AttackMatrix {
+  domain: AttackDomain;
+  tactics: AttackMatrixTactic[];
+}
+
+export type Emb3dKind = "property" | "threat" | "mitigation" | "identity" | "other";
+
+export interface Emb3dObject {
+  id: string;
+  external_id: string;
+  kind: Emb3dKind;
+  name: string;
+  description?: string;
+  category?: string;
+  maturity?: string;
+  subproperty?: boolean;
+  parent_id?: string;
+  parent_external_id?: string;
+  evidence?: string;
+  cwes?: string;
+  cves?: string;
+  references?: string;
+  iec62443?: string;
+  url?: string;
+  version?: string;
+  spec_version?: string;
+}
+
+export interface Emb3dRelationship {
+  id: string;
+  kind: string;
+  source: string;
+  target: string;
+  source_id?: string;
+  target_id?: string;
+}
+
+export interface Emb3dPropertyInference {
+  id: string;
+  name: string;
+  confidence: number;
+  evidence: string;
+}
+
+export interface Emb3dProfile {
+  id: number;
+  task_id: number;
+  asset_id: number;
+  name: string;
+  properties: string[];
+  created_at?: string;
+}
+
+export interface Emb3dThreatAssessment {
+  threat: Emb3dObject;
+  properties: Emb3dObject[];
+  mitigations: Emb3dObject[];
+}
+
+export interface Emb3dReport {
+  profile?: Emb3dProfile;
+  properties: Emb3dObject[];
+  threats: Emb3dThreatAssessment[];
+  mitigations: Emb3dObject[];
+  summary: Record<string, unknown>;
+}
+
+export interface Emb3dCapability {
+  threat_id: string;
+  name: string;
+  category?: string;
+  maturity?: string;
+  properties?: string[];
+  mitigations?: string[];
+  mode: string;
+  status: string;
+  description: string;
+  guardrails: string[];
+}
+
+export interface Emb3dMapping {
+  id: number;
+  task_id: number;
+  entity_type: string;
+  entity_id: number;
+  object_kind: Emb3dKind;
+  object_id: string;
+  object_name?: string;
+  source: string;
+  confidence: number;
+  evidence?: string;
+  status: string;
+  created_at?: string;
+}
+
+export interface Emb3dCoverageRow {
+  object_kind: Emb3dKind;
+  object_id: string;
+  object_name: string;
+  mappings: number;
+  sources?: string[];
+}
+
+export type D3fendKind =
+  | "tactic"
+  | "technique"
+  | "artifact"
+  | "offensive-technique"
+  | "control"
+  | "reference"
+  | "procedure"
+  | "object-property"
+  | "other";
+
+export interface D3fendObject {
+  id: string;
+  iri?: string;
+  external_id?: string;
+  kind: D3fendKind;
+  name: string;
+  description?: string;
+  article?: string;
+  synonyms?: string[];
+  references?: string[];
+  parents?: string[];
+  tactic?: string;
+  level0?: string;
+  level1?: string;
+}
+
+export interface D3fendRelation {
+  source: string;
+  predicate: string;
+  target: string;
+  source_name?: string;
+  target_name?: string;
+  origin: string;
+}
+
+export interface D3fendMappingRow {
+  query_technique: string;
+  top_technique: string;
+  tactic: string;
+  defensive_technique: string;
+  defensive_artifact: string;
+  offensive_artifact: string;
+  offensive_technique: string;
+  attack_id: string;
+  framework: string;
+  offensive_tactic: string;
+  defensive_technique_id?: string;
+  offensive_technique_id?: string;
+}
+
+export interface D3fendProfile {
+  id: number;
+  task_id: number;
+  asset_id: number;
+  name: string;
+  objects: string[];
+  created_at?: string;
+}
+
+export interface D3fendCountermeasure {
+  object: D3fendObject;
+  confidence: number;
+  evidence: string;
+  attack_id?: string;
+  tactic?: string;
+  top_technique?: string;
+  artifacts?: string[];
+  rows: number;
+}
+
+export interface D3fendAssessmentInput {
+  attack_id?: string;
+  tactic?: string;
+  artifact?: string;
+  text?: string;
+  objects?: string[];
+  limit?: number;
+}
+
+export interface D3fendAssessment {
+  input: D3fendAssessmentInput;
+  profile?: D3fendProfile;
+  candidates: D3fendCountermeasure[];
+  selected: D3fendObject[];
+  summary: Record<string, unknown>;
+}
+
+export interface D3fendCapability {
+  object_id: string;
+  name: string;
+  kind: D3fendKind;
+  tactic?: string;
+  mode: string;
+  status: string;
+  description: string;
+  guardrails: string[];
+}
+
+export interface D3fendMapping {
+  id: number;
+  task_id: number;
+  entity_type: string;
+  entity_id: number;
+  object_kind: D3fendKind;
+  object_id: string;
+  object_name?: string;
+  source: string;
+  confidence: number;
+  evidence?: string;
+  status: string;
+  created_at?: string;
+}
+
+export interface D3fendCoverageRow {
+  object_kind: D3fendKind;
+  object_id: string;
+  object_name: string;
+  mappings: number;
+  sources?: string[];
+}
+
+export type AtlasKind =
+  | "technique"
+  | "tactic"
+  | "mitigation"
+  | "case-study"
+  | "entity"
+  | "software"
+  | "matrix"
+  | "collection"
+  | "other";
+
+export interface AtlasObject {
+  id: string;
+  stix_type: string;
+  kind: AtlasKind;
+  name: string;
+  description?: string;
+  external_id?: string;
+  url?: string;
+  attack_id?: string;
+  attack_url?: string;
+  shortname?: string;
+  version?: string;
+  revoked?: boolean;
+  deprecated?: boolean;
+  subtechnique?: boolean;
+  parent_id?: string;
+  parent_external_id?: string;
+  tactics?: string[];
+  tactic_ids?: string[];
+  platforms?: string[];
+  domains?: string[];
+  aliases?: string[];
+}
+
+export interface AtlasRelationship {
+  id: string;
+  kind: string;
+  source: string;
+  target: string;
+  description?: string;
+}
+
+export interface AtlasProfile {
+  id: number;
+  task_id: number;
+  asset_id: number;
+  name: string;
+  objects: string[];
+  created_at?: string;
+}
+
+export interface AtlasCapability {
+  technique_id: string;
+  name: string;
+  tactics?: string[];
+  mode: string;
+  status: string;
+  description: string;
+  guardrails: string[];
+}
+
+export interface AtlasMapping {
+  id: number;
+  task_id: number;
+  entity_type: string;
+  entity_id: number;
+  technique_id: string;
+  technique_name?: string;
+  tactic_ids?: string[];
+  source: string;
+  confidence: number;
+  evidence?: string;
+  status: string;
+  created_at?: string;
+}
+
+export interface AtlasCoverageRow {
+  tactic_id: string;
+  tactic_name: string;
+  technique_id: string;
+  technique_name: string;
+  subtechnique?: boolean;
+  mappings: number;
+  sources?: string[];
+  entities?: string[];
+}
+
+export interface AtlasNavigatorLayer {
+  name: string;
+  versions: Record<string, string>;
+  domain: string;
+  description: string;
+  techniques: Record<string, unknown>[];
+  gradient?: Record<string, unknown>;
+}
+
+export type FightKind =
+  | "technique"
+  | "tactic"
+  | "mitigation"
+  | "data-source"
+  | "software"
+  | "group"
+  | "campaign"
+  | "case-study"
+  | "matrix"
+  | "other";
+
+export interface FightObject {
+  id: string;
+  external_id?: string;
+  kind: FightKind;
+  name: string;
+  description?: string;
+  bluf?: string;
+  url?: string;
+  version?: string;
+  status?: string;
+  type_code?: string;
+  access_required?: string;
+  architecture_segment?: string;
+  subtechnique?: boolean;
+  parent_id?: string;
+  parent_external_id?: string;
+  tactics?: string[];
+  tactic_ids?: string[];
+  platforms?: string[];
+  attack_id?: string;
+  attack_url?: string;
+  data_sources?: string[];
+  associated_campaigns?: string[];
+  associated_groups?: string[];
+  associated_software?: string[];
+  first_seen?: string;
+  last_seen?: string;
+}
+
+export interface FightRelationship {
+  id: string;
+  kind: string;
+  source: string;
+  target: string;
+  description?: string;
+}
+
+export interface FightProfile {
+  id: number;
+  task_id: number;
+  asset_id: number;
+  name: string;
+  objects: string[];
+  created_at?: string;
+}
+
+export interface FightCapability {
+  technique_id: string;
+  name: string;
+  tactics?: string[];
+  status: string;
+  mode: string;
+  description: string;
+  guardrails: string[];
+}
+
+export interface FightMapping {
+  id: number;
+  task_id: number;
+  entity_type: string;
+  entity_id: number;
+  technique_id: string;
+  technique_name?: string;
+  tactic_ids?: string[];
+  source: string;
+  confidence: number;
+  evidence?: string;
+  status: string;
+  created_at?: string;
+}
+
+export interface FightCoverageRow {
+  tactic_id: string;
+  tactic_name: string;
+  technique_id: string;
+  technique_name: string;
+  subtechnique?: boolean;
+  status?: string;
+  mappings: number;
+  sources?: string[];
+  entities?: string[];
+}
+
+export interface FightNavigatorLayer {
+  name: string;
+  versions: Record<string, string>;
+  domain: string;
+  description: string;
+  techniques: Record<string, unknown>[];
+  gradient?: Record<string, unknown>;
+}
+
+export type EngageKind =
+  | "goal"
+  | "approach"
+  | "activity"
+  | "vulnerability"
+  | "attack-technique"
+  | "attack-tactic"
+  | "reference"
+  | "other";
+
+export interface EngageVulnerability {
+  id: string;
+  description?: string;
+  eav?: string;
+}
+
+export interface EngageAttackTechnique {
+  id: string;
+  name?: string;
+  attack_tactics?: string[];
+}
+
+export interface EngageReference {
+  id: string;
+  title?: string;
+  url?: string;
+  activity_id?: string;
+  activities?: string[];
+}
+
+export interface EngageObject {
+  id: string;
+  external_id?: string;
+  kind: EngageKind;
+  name: string;
+  description?: string;
+  long_description?: string;
+  type?: string;
+  goals?: string[];
+  approaches?: string[];
+  activities?: string[];
+  vulnerabilities?: EngageVulnerability[];
+  attack_techniques?: EngageAttackTechnique[];
+  attack_tactics?: { id: string; name?: string }[];
+  references?: EngageReference[];
+  url?: string;
+}
+
+export interface EngageRelationship {
+  id: string;
+  kind: string;
+  source: string;
+  target: string;
+  description?: string;
+}
+
+export interface EngageAttackMapping {
+  attack_id: string;
+  attack_technique: string;
+  eav_id: string;
+  eav: string;
+  eac_id: string;
+  eac: string;
+}
+
+export interface EngageProfile {
+  id: number;
+  task_id: number;
+  asset_id: number;
+  name: string;
+  objects: string[];
+  created_at?: string;
+}
+
+export interface EngageMapping {
+  id: number;
+  task_id: number;
+  entity_type: string;
+  entity_id: number;
+  activity_id: string;
+  activity_name?: string;
+  goal_ids?: string[];
+  approach_ids?: string[];
+  source: string;
+  confidence: number;
+  evidence?: string;
+  status: string;
+  created_at?: string;
+}
+
+export interface EngageCoverageRow {
+  activity_id: string;
+  activity_name: string;
+  type?: string;
+  goals?: string[];
+  approaches?: string[];
+  mappings: number;
+  sources?: string[];
+  entities?: string[];
+}
+
+export interface EngageLayer {
+  name: string;
+  domain: string;
+  version: string;
+  description: string;
+  goals: Record<string, unknown>[];
+  summary: Record<string, unknown>;
+}
+
+export interface EngageCapability {
+  activity_id: string;
+  name: string;
+  goals?: string[];
+  approaches?: string[];
+  status: string;
+  mode: string;
+  description: string;
+  guardrails: string[];
+}
+
+export type CapecKind = "pattern" | "category" | "view";
+
+export interface CapecTaxonomy {
+  taxonomy: string;
+  entry_id?: string;
+  entry_name?: string;
+}
+
+export interface CapecObject {
+  id: string;
+  external_id?: string;
+  source_id?: string;
+  kind: CapecKind;
+  name: string;
+  description?: string;
+  status?: string;
+  abstraction?: string;
+  url?: string;
+  weaknesses?: string[];
+  taxonomy?: CapecTaxonomy[];
+  members?: string[];
+  mitigations?: string[];
+  prerequisites?: string[];
+  examples?: string[];
+}
+
+export interface CapecRelationship {
+  id: string;
+  kind: string;
+  source: string;
+  target: string;
+  description?: string;
+}
+
+export interface CapecMapping {
+  id: number;
+  task_id: number;
+  entity_type: string;
+  entity_id: number;
+  pattern_id: string;
+  pattern_name?: string;
+  weaknesses?: string[];
+  taxonomy?: string[];
+  source: string;
+  confidence: number;
+  evidence?: string;
+  status: string;
+  created_at?: string;
+}
+
+export interface CapecCoverageRow {
+  pattern_id: string;
+  pattern_name: string;
+  abstraction?: string;
+  status?: string;
+  mappings: number;
+  sources?: string[];
+  entities?: string[];
+  weaknesses?: string[];
+}
+
+export interface CapecCoverageReport {
+  rows: CapecCoverageRow[];
+  summary: Record<string, unknown>;
+}
+
+export interface CapecCapability {
+  pattern_id: string;
+  name: string;
+  status: string;
+  abstraction?: string;
+  description: string;
+  guardrails: string[];
+}

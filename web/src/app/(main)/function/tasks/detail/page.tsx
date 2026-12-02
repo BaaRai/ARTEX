@@ -43,12 +43,20 @@ import { setVisibleInterval } from "@/lib/polling";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { AssetsTab } from "./_tabs/assets-tab";
+import { AtlasTab } from "./_tabs/atlas-tab";
+import { AttackICSTab } from "./_tabs/attack-ics-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
+import { CapecTab } from "./_tabs/capec-tab";
 import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
 import { CredentialsTab } from "./_tabs/credentials-tab";
+import { D3fendTab } from "./_tabs/d3fend-tab";
+import { Emb3dTab } from "./_tabs/emb3d-tab";
+import { EngageTab } from "./_tabs/engage-tab";
+import { FightTab } from "./_tabs/fight-tab";
 import { FindingsTab } from "./_tabs/findings-tab";
 import { GraphTab } from "./_tabs/graph-tab";
 import { InterceptTab } from "./_tabs/intercept-tab";
+import { AttackTab } from "./_tabs/mitre-attack-tab";
 import { OverviewTab } from "./_tabs/overview-tab";
 import { ReportTab } from "./_tabs/report-tab";
 import { RetestsTab } from "./_tabs/retests-tab";
@@ -65,6 +73,14 @@ const TABS = [
   { value: "credentials", label: t("Credentials") },
   { value: "coverage", label: t("Asset coverage") },
   { value: "intercept", label: t("Interception approval") },
+  { value: "attack", label: t("MITRE ATT&CK") },
+  { value: "attack-ics", label: t("MITRE ATT&CK ICS") },
+  { value: "emb3d", label: t("MITRE EMB3D") },
+  { value: "d3fend", label: t("MITRE D3FEND") },
+  { value: "atlas", label: t("MITRE ATLAS") },
+  { value: "fight", label: t("MITRE FiGHT") },
+  { value: "engage", label: t("MITRE Engage") },
+  { value: "capec", label: t("MITRE CAPEC") },
   { value: "report", label: t("Report") },
 ];
 
@@ -542,6 +558,30 @@ function TaskDetailInner() {
         </TabsContent>
         <TabsContent value="intercept" className="mt-0">
           <InterceptTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="attack" className="mt-0">
+          <AttackTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="attack-ics" className="mt-0">
+          <AttackICSTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="emb3d" className="mt-0">
+          <Emb3dTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="d3fend" className="mt-0">
+          <D3fendTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="atlas" className="mt-0">
+          <AtlasTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="fight" className="mt-0">
+          <FightTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="engage" className="mt-0">
+          <EngageTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="capec" className="mt-0">
+          <CapecTab taskId={id} />
         </TabsContent>
         <TabsContent value="report" className="mt-0">
           <ReportTab taskId={id} />

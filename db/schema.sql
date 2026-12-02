@@ -1642,3 +1642,233 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+
+-- MITRE ATT&CK integration: user/planner mappings from ARTEX evidence to
+-- techniques across Enterprise, Mobile and ICS. The STIX catalog itself is
+-- embedded in the binary (mitreattack/data), so only mappings are persisted.
+CREATE TABLE IF NOT EXISTS mitre_attack_mappings (
+    id             BIGSERIAL PRIMARY KEY,
+    task_id        BIGINT NOT NULL,
+    entity_type    TEXT NOT NULL,
+    entity_id      BIGINT NOT NULL DEFAULT 0,
+    technique_id   TEXT NOT NULL,
+    technique_name TEXT NOT NULL DEFAULT '',
+    domain         TEXT NOT NULL DEFAULT '',
+    source         TEXT NOT NULL DEFAULT 'manual',
+    confidence     DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence       TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'observed',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, technique_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_mitre_attack_mappings_task ON mitre_attack_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_mitre_attack_mappings_entity ON mitre_attack_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_mitre_attack_mappings_technique ON mitre_attack_mappings(task_id, technique_id, status);
+
+CREATE TABLE IF NOT EXISTS emb3d_profiles (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL,
+    asset_id   BIGINT NOT NULL DEFAULT 0,
+    name       TEXT NOT NULL DEFAULT '',
+    properties JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, asset_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_emb3d_profiles_task ON emb3d_profiles(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_emb3d_profiles_asset ON emb3d_profiles(task_id, asset_id);
+
+CREATE TABLE IF NOT EXISTS emb3d_mappings (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id   BIGINT NOT NULL DEFAULT 0,
+    object_kind TEXT NOT NULL DEFAULT '',
+    object_id   TEXT NOT NULL,
+    object_name TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT 'manual',
+    confidence  DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence    TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'observed',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, object_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_emb3d_mappings_task ON emb3d_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_emb3d_mappings_entity ON emb3d_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_emb3d_mappings_object ON emb3d_mappings(task_id, object_kind, object_id, status);
+
+CREATE TABLE IF NOT EXISTS d3fend_profiles (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL,
+    asset_id   BIGINT NOT NULL DEFAULT 0,
+    name       TEXT NOT NULL DEFAULT '',
+    objects    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, asset_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_d3fend_profiles_task ON d3fend_profiles(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_d3fend_profiles_asset ON d3fend_profiles(task_id, asset_id);
+
+CREATE TABLE IF NOT EXISTS d3fend_mappings (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id   BIGINT NOT NULL DEFAULT 0,
+    object_kind TEXT NOT NULL DEFAULT '',
+    object_id   TEXT NOT NULL,
+    object_name TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT 'manual',
+    confidence  DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence    TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'observed',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, object_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_d3fend_mappings_task ON d3fend_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_d3fend_mappings_entity ON d3fend_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_d3fend_mappings_object ON d3fend_mappings(task_id, object_kind, object_id, status);
+
+CREATE TABLE IF NOT EXISTS atlas_profiles (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL,
+    asset_id   BIGINT NOT NULL DEFAULT 0,
+    name       TEXT NOT NULL DEFAULT '',
+    objects    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, asset_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_atlas_profiles_task ON atlas_profiles(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_atlas_profiles_asset ON atlas_profiles(task_id, asset_id);
+
+CREATE TABLE IF NOT EXISTS atlas_mappings (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL,
+    entity_type   TEXT NOT NULL,
+    entity_id     BIGINT NOT NULL DEFAULT 0,
+    technique_id  TEXT NOT NULL,
+    technique_name TEXT NOT NULL DEFAULT '',
+    tactic_ids    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    source        TEXT NOT NULL DEFAULT 'manual',
+    confidence    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence      TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'observed',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, technique_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_atlas_mappings_task ON atlas_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_atlas_mappings_entity ON atlas_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_atlas_mappings_technique ON atlas_mappings(task_id, technique_id, status);
+
+CREATE TABLE IF NOT EXISTS fight_profiles (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL,
+    asset_id   BIGINT NOT NULL DEFAULT 0,
+    name       TEXT NOT NULL DEFAULT '',
+    objects    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, asset_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_fight_profiles_task ON fight_profiles(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_fight_profiles_asset ON fight_profiles(task_id, asset_id);
+
+CREATE TABLE IF NOT EXISTS fight_mappings (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL,
+    entity_type   TEXT NOT NULL,
+    entity_id     BIGINT NOT NULL DEFAULT 0,
+    technique_id  TEXT NOT NULL,
+    technique_name TEXT NOT NULL DEFAULT '',
+    tactic_ids    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    source        TEXT NOT NULL DEFAULT 'manual',
+    confidence    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence      TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'observed',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, technique_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_fight_mappings_task ON fight_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_fight_mappings_entity ON fight_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_fight_mappings_technique ON fight_mappings(task_id, technique_id, status);
+
+CREATE TABLE IF NOT EXISTS engage_profiles (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL,
+    asset_id   BIGINT NOT NULL DEFAULT 0,
+    name       TEXT NOT NULL DEFAULT '',
+    objects    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, asset_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_engage_profiles_task ON engage_profiles(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_engage_profiles_asset ON engage_profiles(task_id, asset_id);
+
+CREATE TABLE IF NOT EXISTS engage_mappings (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL,
+    entity_type   TEXT NOT NULL,
+    entity_id     BIGINT NOT NULL DEFAULT 0,
+    activity_id   TEXT NOT NULL,
+    activity_name TEXT NOT NULL DEFAULT '',
+    goal_ids      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    approach_ids  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    source        TEXT NOT NULL DEFAULT 'manual',
+    confidence    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence      TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'observed',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, activity_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_engage_mappings_task ON engage_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_engage_mappings_entity ON engage_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_engage_mappings_activity ON engage_mappings(task_id, activity_id, status);
+
+CREATE TABLE IF NOT EXISTS capec_mappings (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL,
+    entity_type   TEXT NOT NULL,
+    entity_id     BIGINT NOT NULL DEFAULT 0,
+    pattern_id    TEXT NOT NULL,
+    pattern_name  TEXT NOT NULL DEFAULT '',
+    weaknesses    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    taxonomy      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    source        TEXT NOT NULL DEFAULT 'manual',
+    confidence    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence      TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'observed',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id, entity_type, entity_id, pattern_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_capec_mappings_task ON capec_mappings(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_capec_mappings_entity ON capec_mappings(task_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_capec_mappings_pattern ON capec_mappings(task_id, pattern_id, status);
+
+UPDATE tools
+SET key = 'mitre_' || key
+WHERE key LIKE 'atlas_%'
+   OR key LIKE 'capec_%'
+   OR key LIKE 'd3fend_%'
+   OR key LIKE 'emb3d_%'
+   OR key LIKE 'engage_%'
+   OR key LIKE 'fight_%';
+
+UPDATE tool_usage
+SET tool_key = 'mitre_' || tool_key
+WHERE tool_key LIKE 'atlas_%'
+   OR tool_key LIKE 'capec_%'
+   OR tool_key LIKE 'd3fend_%'
+   OR tool_key LIKE 'emb3d_%'
+   OR tool_key LIKE 'engage_%'
+   OR tool_key LIKE 'fight_%';
+
+UPDATE agent_triggers
+SET tool_names = regexp_replace(
+    regexp_replace(
+    regexp_replace(
+    regexp_replace(
+    regexp_replace(
+    regexp_replace(tool_names, '(^|[^[:alnum:]_])atlas_', '\1mitre_atlas_', 'g'),
+                                 '(^|[^[:alnum:]_])capec_', '\1mitre_capec_', 'g'),
+                                 '(^|[^[:alnum:]_])d3fend_', '\1mitre_d3fend_', 'g'),
+                                 '(^|[^[:alnum:]_])emb3d_', '\1mitre_emb3d_', 'g'),
+                                 '(^|[^[:alnum:]_])engage_', '\1mitre_engage_', 'g'),
+                                 '(^|[^[:alnum:]_])fight_', '\1mitre_fight_', 'g')
+WHERE tool_names ~ '(^|[^[:alnum:]_])(atlas|capec|d3fend|emb3d|engage|fight)_';
