@@ -3,11 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 // No read endpoint returns a stored secret in clear, and a masked placeholder
@@ -263,5 +266,111 @@ func TestProxySecretsAPI(t *testing.T) {
 	}
 	if resp := request("POST", "/api/llm/profiles", `{"name":"t-proxy","format":"openai","model":"m","proxy":"__masked__"}`); resp.Code != 400 {
 		t.Fatalf("a placeholder on a new profile must be refused, got HTTP %d", resp.Code)
+	}
+}
+
+// The proxy pool API never returns an address in clear, a masked address sent
+// back keeps the stored one, and no pool call changes the global proxy.
+func TestProxyPoolAPINeverReturnsAddress(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	pg := s.m.PG()
+	clean := func() { pg.Exec(`DELETE FROM proxy_pool WHERE label LIKE 't-ppapi-%'`) }
+	clean()
+	t.Cleanup(clean)
+	const secret = "ppapi-plain-pass-0001"
+	globalBefore := s.m.GlobalProxy()
+
+	resp := request("POST", "/api/proxy-pool", `{"label":"t-ppapi-one","address":"http://u:`+secret+`@pp.example:3128"}`)
+	if resp.Code != 200 || strings.Contains(resp.Body.String(), secret) || strings.Contains(resp.Body.String(), "pp.example") {
+		t.Fatalf("create: HTTP %d, or the address returned: %s", resp.Code, resp.Body.String())
+	}
+	var created proxyPoolDTO
+	if err := json.Unmarshal(resp.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Address != "__masked__" || !created.AddressSet || created.Active || !created.Enabled || created.EgressIP != nil {
+		t.Fatalf("created entry = %+v", created)
+	}
+	id := strconv.FormatInt(created.ID, 10)
+
+	if resp := request("GET", "/api/proxy-pool", ""); resp.Code != 200 || strings.Contains(resp.Body.String(), secret) || !strings.Contains(resp.Body.String(), `"egress_ip":null`) {
+		t.Fatalf("list: HTTP %d, or the address returned: %s", resp.Code, resp.Body.String())
+	}
+
+	// Echo the masked entry back with a new label: the address survives.
+	if resp := request("PATCH", "/api/proxy-pool/"+id, `{"label":"t-ppapi-renamed","address":"__masked__"}`); resp.Code != 200 || strings.Contains(resp.Body.String(), secret) {
+		t.Fatalf("masked update: HTTP %d %s", resp.Code, resp.Body.String())
+	}
+	if e, err := pg.GetProxyPoolEntry(created.ID); err != nil || e.Label != "t-ppapi-renamed" || !strings.Contains(e.Address, secret) {
+		t.Fatalf("a masked placeholder replaced the stored address (%v)", err)
+	}
+
+	for _, c := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{"POST", "/api/proxy-pool", `{"label":"t-ppapi-new","address":"__masked__"}`, 400},
+		{"POST", "/api/proxy-pool", `{"label":"t-ppapi-dup","address":"HTTP://u:` + secret + `@PP.example:3128/"}`, 409},
+		{"POST", "/api/proxy-pool", `{"label":"t-ppapi-bad","address":"pp.example:3128"}`, 400},
+		{"POST", "/api/proxy-pool", `{"label":"","address":"http://nolabel.example"}`, 400},
+		{"PATCH", "/api/proxy-pool/4611686018427387904", `{"label":"t-ppapi-ghost"}`, 404},
+		{"PATCH", "/api/proxy-pool/abc", `{"label":"t-ppapi-ghost"}`, 400},
+		{"DELETE", "/api/proxy-pool/4611686018427387904", "", 404},
+	} {
+		if resp := request(c.method, c.path, c.body); resp.Code != c.want || strings.Contains(resp.Body.String(), secret) {
+			t.Errorf("%s %s %s: HTTP %d, want %d (%s)", c.method, c.path, c.body, resp.Code, c.want, resp.Body.String())
+		}
+	}
+
+	// An entry created disabled stays disabled.
+	resp = request("POST", "/api/proxy-pool", `{"label":"t-ppapi-off","address":"http://off.example","enabled":false}`)
+	var off proxyPoolDTO
+	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &off) != nil || off.Enabled {
+		t.Fatalf("create disabled: HTTP %d %s", resp.Code, resp.Body.String())
+	}
+
+	// The active entry cannot be disabled or deleted. Nothing activates one in
+	// this API yet, so the test sets the flag directly.
+	if _, err := pg.Exec(`UPDATE proxy_pool SET active=true WHERE id=$1`, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if resp := request("PATCH", "/api/proxy-pool/"+id, `{"enabled":false}`); resp.Code != 409 {
+		t.Fatalf("disable the active entry: HTTP %d %s", resp.Code, resp.Body.String())
+	}
+	if resp := request("DELETE", "/api/proxy-pool/"+id, ""); resp.Code != 409 {
+		t.Fatalf("delete the active entry: HTTP %d %s", resp.Code, resp.Body.String())
+	}
+	if _, err := pg.Exec(`UPDATE proxy_pool SET active=false WHERE id=$1`, created.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if resp := request("DELETE", "/api/proxy-pool/"+id, ""); resp.Code != 200 {
+		t.Fatalf("delete: HTTP %d %s", resp.Code, resp.Body.String())
+	}
+	if got := s.m.GlobalProxy(); got != globalBefore {
+		t.Fatal("a proxy pool call changed the global proxy")
+	}
+}
+
+// Every address the pool accepts is one the global proxy accepts, so
+// activating an entry can never fail validation.
+func TestProxyPoolAddressesAreValidGlobalProxies(t *testing.T) {
+	for _, in := range []string{"http://h.example", "HTTPS://u:p@H.example:8443/", "socks5://[2001:db8::1]", "socks5://u@10.0.0.1:9050"} {
+		norm, err := db.NormalizeProxyAddress(in)
+		if err != nil {
+			t.Fatalf("NormalizeProxyAddress(%q): %v", in, err)
+		}
+		if _, err := traffic.ValidateProxyURL(norm); err != nil {
+			t.Errorf("pool address %q is refused as a global proxy: %v", norm, err)
+		}
+	}
+}
+
+// An unexpected store error answers a fixed message, never the error's text.
+func TestProxyPoolStoreErrorIsFixed(t *testing.T) {
+	rec := httptest.NewRecorder()
+	proxyPoolWriteErr(rec, errors.New("store failed near http://u:leak-pass@pp.example:3128"))
+	if rec.Code != 500 || strings.Contains(rec.Body.String(), "leak-pass") || !strings.Contains(rec.Body.String(), "proxy pool store error") {
+		t.Fatalf("HTTP %d %s", rec.Code, rec.Body.String())
 	}
 }
