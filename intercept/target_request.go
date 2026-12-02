@@ -64,14 +64,25 @@ type TargetResult struct {
 }
 
 func (s TargetScope) ref() (db.TargetScopeRef, error) {
-	ref := db.TargetScopeRef{ConversationID: s.ConversationID}
+	ref := db.TargetScopeRef{}
 	if s.TaskID != "" {
+		if s.ConversationID != 0 {
+			return ref, fmt.Errorf("target scope: task and conversation scopes cannot be combined")
+		}
 		id, err := strconv.ParseInt(s.TaskID, 10, 64)
 		if err != nil {
 			return ref, fmt.Errorf("target scope: task id %q: %w", s.TaskID, err)
 		}
+		if id <= 0 {
+			return ref, fmt.Errorf("target scope: task id must be positive")
+		}
 		ref.TaskID = id
+		return ref, nil
 	}
+	if s.ConversationID <= 0 {
+		return ref, fmt.Errorf("target scope: a positive task id or conversation id is required")
+	}
+	ref.ConversationID = s.ConversationID
 	return ref, nil
 }
 
