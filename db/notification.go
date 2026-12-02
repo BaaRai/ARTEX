@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -574,12 +575,7 @@ var GoalInvalidatingFindingStatuses = []string{
 // goal met.
 func FindingStatusInvalidatesGoal(status string) bool {
 	s := strings.ToLower(strings.TrimSpace(status))
-	for _, inv := range GoalInvalidatingFindingStatuses {
-		if s == inv {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(GoalInvalidatingFindingStatuses, s)
 }
 
 // reopenGoalsProvedByNodeTx resets any goal node proved by nodeID back to open

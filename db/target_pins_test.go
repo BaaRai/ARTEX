@@ -172,7 +172,7 @@ AND contype IN ('c','f','p','u') ORDER BY 1`,
 		}
 	}
 	// Only primary keys on the new tables: no CHECK, no foreign key.
-	for _, line := range strings.Split(first, "\n") {
+	for line := range strings.SplitSeq(first, "\n") {
 		if (strings.HasPrefix(line, "target_pins ") || strings.HasPrefix(line, "target_gate_exemption_log ")) && !strings.Contains(line, "_pkey p ") {
 			t.Errorf("unexpected constraint on a target-gate table: %s", line)
 		}
