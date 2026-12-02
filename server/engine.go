@@ -952,6 +952,17 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 			}
 			return
 		}
+		// Loud, not silent (#830): a chat-spawned task can carry scope rows that
+		// grant no egress (agent-stamped company links stay unapproved), leaving
+		// the proxy allowlist empty so every connection 403s with no hint why.
+		if e.m != nil && t.Store != nil {
+			if tid, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil {
+				if msg := emptyEgressScopeWarning(e.m.pg, tid, taskSandboxRunInfo(e.m.pg, e.sandboxDataDir, t.ID)); msg != "" {
+					log.Printf("[sandbox] task %s: %s", t.ID, msg)
+					_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true, Summary: msg})
+				}
+			}
+		}
 	} else if e.sandboxMode == sandbox.ModeOff && t.Store != nil {
 		_, _ = t.Store.AppendActivity(db.Activity{
 			Kind:    "system",
