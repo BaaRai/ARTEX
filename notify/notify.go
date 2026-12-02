@@ -27,6 +27,7 @@ const (
 	KindTelegram = "telegram" // Telegram Bot API
 	KindEmail    = "email"    // SMTP email
 	KindSlack    = "slack"    // Slack Incoming Webhook
+	KindNtfy     = "ntfy"     // ntfy.sh or self-hosted ntfy (push to phone)
 )
 
 // Event kinds, corresponding to notification_events.kind.

@@ -2810,5 +2810,21 @@
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "Quy tắc cho phép không áp dụng cho cổng này: chúng đặt phạm vi tài sản và danh sách ra ngoài của sandbox. Cổng sẽ hỏi cho mọi đích cho đến khi một phê duyệt ghim nó.",
   "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Cổng đang tắt và tác vụ này có quy tắc chặn: chúng sẽ được lưu nhưng không bao giờ được đánh giá cho đích mạng.",
   "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "Phê duyệt mục tiêu đã tắt cho {count} tác vụ chưa hoàn tất ({optOut} tác vụ được tắt rõ ràng). Các biện pháp kiểm soát mạng khác vẫn áp dụng riêng.",
-  "Target-gate status is unavailable. Check task settings before proceeding.": "Không thể xem trạng thái phê duyệt mục tiêu. Hãy kiểm tra cài đặt tác vụ trước khi tiếp tục."
+  "Target-gate status is unavailable. Check task settings before proceeding.": "Không thể xem trạng thái phê duyệt mục tiêu. Hãy kiểm tra cài đặt tác vụ trước khi tiếp tục.",
+  "Server URL": "URL máy chủ",
+  "Leave empty for ntfy.sh; fill in your own server when self-hosting": "Để trống để dùng ntfy.sh; điền máy chủ của bạn nếu tự triển khai",
+  "Topic": "Chủ đề",
+  "Subscribe to this topic in the ntfy app. On a public server, anyone who knows the name can read it: pick a hard-to-guess one": "Đăng ký chủ đề này trong ứng dụng ntfy. Trên máy chủ công khai, ai biết tên đều có thể đọc: hãy chọn tên khó đoán",
+  "Access token": "Mã truy cập",
+  "Optional; takes precedence over username/password": "Tùy chọn; được ưu tiên hơn tên người dùng/mật khẩu",
+  "Automatic (by severity)": "Tự động (theo mức độ nghiêm trọng)",
+  "1 · Min": "1 · Thấp nhất",
+  "2 · Low": "2 · Thấp",
+  "3 · Default": "3 · Mặc định",
+  "4 · High": "4 · Cao",
+  "5 · Urgent": "5 · Khẩn cấp",
+  "Task progress": "Tiến độ tác vụ",
+  "Off (findings only)": "Tắt (chỉ lỗ hổng)",
+  "Milestones: task running / finished": "Mốc: tác vụ đang chạy / kết thúc",
+  "Verbose: milestones + every finished intent": "Chi tiết: các mốc + mỗi ý định hoàn tất"
 }
