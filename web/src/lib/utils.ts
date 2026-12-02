@@ -45,10 +45,24 @@ if (typeof document !== "undefined") {
   );
 }
 
-// radixOverlayWasOpenAtPointerDown returns whether a Radix popover was open at the most
-// recent pointerdown. Sheets/dialogs use it: overlay click with a popover open → dismiss only the popover, keep themselves open.
-export function radixOverlayWasOpenAtPointerDown(): boolean {
-  return overlayOpenAtLastPointerDown;
+// The event Radix passes to a Dialog/Sheet onInteractOutside handler (pointer-down-outside or focus-outside).
+type InteractOutsideEvent = { detail: { originalEvent: Event }; preventDefault(): void };
+
+// preventDismissUnlessOverlayClick is the shared onInteractOutside guard of SheetContent and DialogContent.
+// The only outside interaction it lets close the sheet/dialog: a click on its own overlay (the gray backdrop,
+// matched by overlaySlot) while no Radix popover (Select dropdown etc.) was open at that pointerdown.
+// Everything else is blocked (Esc and the ✕ button still close it):
+//  · clicking an option in the popover → target is not the overlay → blocked;
+//  · clicking inside the sheet/dialog or on the overlay to dismiss an open popover → a popover was open →
+//    blocked (dismiss only the popover, keep the sheet/dialog and what was typed in it);
+//  · when the popover closes, Radix misreads the focus move as focus leaving → target is not the overlay → blocked.
+export function preventDismissUnlessOverlayClick(
+  e: InteractOutsideEvent,
+  overlaySlot: "sheet-overlay" | "dialog-overlay",
+): void {
+  const target = e.detail.originalEvent.target as Element | null;
+  const onOverlay = !!target?.closest?.(`[data-slot='${overlaySlot}']`);
+  if (!onOverlay || overlayOpenAtLastPointerDown) e.preventDefault();
 }
 
 // copyText writes text to the clipboard and returns whether it succeeded.
