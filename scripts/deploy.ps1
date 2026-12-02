@@ -1,0 +1,58 @@
+# Deploy ARTEX with the egress overlay. Run from any location (Windows pwsh, Docker Desktop WSL2).
+# What it does:
+#   1. ff-merge the feature branch into main (set MERGE_BRANCH to skip: pass -SkipMerge)
+#   2. build+up artex + egress-guard with docker-compose.egress.yml
+#   3. ensure the postgres service alias survives network recreation (see note below)
+#   4. tag artex:local as the known-good rollback image
+#
+# NOTE on step 3: when the overlay's fixed IPAM forces a recreation of artex_default,
+# compose re-attaches containers it did NOT recreate via plain `network connect`, which
+# registers only container-name + ID DNS names - the service-name alias (e.g. "postgres")
+# is lost, and the panel crash-loops with "lookup postgres ... no such host". We detect
+# and repair that after every up.
+
+param(
+  [string]$MergeBranch = 'feat/artex-rebuild-20261202',
+  [switch]$SkipMerge,
+  [string]$KnownGoodSuffix = (Get-Date -Format 'yyyyMMdd')
+)
+
+$ErrorActionPreference = 'Stop'
+$main = 'C:\Users\Administrator\Desktop\Projetos\artex'
+Set-Location $main
+
+if (-not $SkipMerge) {
+  Write-Output "== merge $MergeBranch -> main =="
+  git merge --ff-only $MergeBranch
+  if ($LASTEXITCODE -ne 0) { Write-Output "MERGE_FAILED"; exit 1 }
+  git log --oneline -1
+} else {
+  Write-Output "== merge skipped =="
+  git log --oneline -1
+}
+
+Write-Output "== build+up (with egress overlay) =="
+docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d --build artex egress-guard postgres
+if ($LASTEXITCODE -ne 0) { Write-Output "COMPOSE_FAILED"; exit 1 }
+
+Write-Output "== ensure postgres service alias =="
+$aliases = docker inspect artex-postgres-1 -f "{{range .NetworkSettings.Networks}}{{.Aliases}} {{end}}"
+if ($aliases -notmatch '(^|\s)postgres(\s|$)') {
+  # Re-attach with the service alias. Brief (<1s) pg blip; acceptable during deploy.
+  docker network disconnect artex_default artex-postgres-1 2>$null
+  docker network connect --alias postgres artex_default artex-postgres-1
+  Write-Output "postgres alias was MISSING - re-added"
+} else {
+  Write-Output "postgres alias present"
+}
+
+Write-Output "== tag known-good =="
+docker tag artex:local "artex:local-known-good-$KnownGoodSuffix"
+docker image ls "artex:local-known-good-$KnownGoodSuffix" --format "{{.Repository}}:{{.Tag}} {{.Size}}"
+
+Write-Output "== containers =="
+Start-Sleep -Seconds 25
+docker ps --format "{{.Names}} | {{.Status}}" | Select-String -Pattern 'artex|mailhog|ollama'
+Write-Output "== recent artex log =="
+docker logs artex-artex-1 --tail 8 2>&1
+"DONE_DEPLOY"
