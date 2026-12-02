@@ -32,9 +32,15 @@ func TestInterceptBatchDecideHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := "approval-http-batch-decide"
-	// A target request needs a numeric task scope; no foreign key ties it to tasks.
-	targetTask := 900000000 + time.Now().UnixNano()%1000000
+	gateOn := true
+	task, err := d.CreateTaskWithOptions("approval batch", "target approval batch fixture", db.TaskCreateOptions{TargetGate: &gateOn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetTask := task.ID
 	t.Cleanup(func() {
+		_ = d.DeleteTask(task.ID)
+		_, _ = d.Exec(`DELETE FROM target_pins WHERE task_id=$1`, targetTask)
 		_, _ = d.Exec(`DELETE FROM intercept_pending WHERE task_id=$1 OR task_id=$2`, scope, strconv.FormatInt(targetTask, 10))
 	})
 	do := func(method, path, body string) *httptest.ResponseRecorder {
