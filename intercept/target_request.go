@@ -364,12 +364,20 @@ func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTime
 			return waitGone
 		}
 		if err == nil && row.Status != "pending" {
-			// A human decision that won the race still counts. A system close
-			// caused by this same switch is the gate-off wait outcome.
-			if row.DecidedBy != "system" || enabled == nil || enabled() {
+			// A human decision that won the race still counts.
+			if row.DecidedBy != "system" {
 				return row.Status
 			}
-			return waitGateOff
+			if enabled != nil && !enabled() {
+				return waitGateOff
+			}
+			// The persisted reason wins when another instance closed the row
+			// before this instance observed the gate flag change.
+			detail, detailErr := i.db.GetInterceptDetail(id)
+			if detailErr == nil && detail != nil && detail.Audit != nil && detail.Audit.DecisionReason == db.TargetGateDisabledReason {
+				return waitGateOff
+			}
+			return row.Status
 		}
 		if enabled != nil && !enabled() {
 			return waitGateOff

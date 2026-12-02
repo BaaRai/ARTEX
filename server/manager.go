@@ -1119,7 +1119,7 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	wasTargetGateEnabled := task.targetGate.Load()
 	task.targetGate.Store(updated.TargetGate)
 	if wasTargetGateEnabled && !updated.TargetGate {
-		if err := m.interceptor.CloseTargetRequests(pgdb.TargetScopeRef{TaskID: id}, "the target gate was switched off; nothing was pinned"); err != nil {
+		if err := m.interceptor.CloseTargetRequests(pgdb.TargetScopeRef{TaskID: id}, pgdb.TargetGateDisabledReason); err != nil {
 			log.Printf("[target-gate] close requests for task %s: %v", taskID, err)
 		}
 	}

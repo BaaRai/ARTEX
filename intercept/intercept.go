@@ -988,6 +988,10 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 	} else {
 		resolved, err = i.db.ResolveInterceptBy(pendingID, status, action, reason, "human", approver, remoteAddr)
 	}
+	if errors.Is(err, db.ErrTargetGateDisabled) {
+		i.pending.resolve(pendingID, false)
+		return ErrAlreadyDecided
+	}
 	if err != nil {
 		return err
 	}
