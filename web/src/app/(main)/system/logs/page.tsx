@@ -2,11 +2,13 @@
 
 import * as React from "react";
 
+import { toast } from "sonner";
+
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
 import { openSSE } from "@/lib/api";
-import { auth } from "@/lib/auth";
+import { apiFetch } from "@/lib/api-fetch";
 import { MOCK } from "@/lib/mock/enabled";
 import type { LogLine } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -126,10 +128,7 @@ export default function LogsPage() {
     setLoadingHistory(true);
     try {
       const params = minDbId > 0 ? `?before=${minDbId}&limit=200` : `?limit=200`;
-      const token = auth.getToken();
-      const res = await fetch(`/api/logs/history${params}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      const res = await apiFetch(`/logs/history${params}`);
       if (!res.ok) return;
       const data = (await res.json()) as { items: LogLine[]; has_more: boolean };
       if (data.items?.length) {
@@ -153,6 +152,9 @@ export default function LogsPage() {
         });
       }
       setHasMore(data.has_more ?? false);
+    } catch (reason) {
+      // A 403 ForbiddenError carries the server message; a network failure carries its own.
+      toast.error((reason as Error)?.message ?? String(reason));
     } finally {
       setLoadingHistory(false);
     }
