@@ -29,6 +29,11 @@ func openTargetDB(t *testing.T) *DB {
 // the end of the test (pins and approval rows outlive a task delete by design).
 func targetTask(t *testing.T, d *DB, opts TaskCreateOptions) *Task {
 	t.Helper()
+	// A target-pin fixture represents a task that opted in to the target gate.
+	if opts.TargetGate == nil {
+		gateOn := true
+		opts.TargetGate = &gateOn
+	}
 	task, err := d.CreateTaskWithOptions("target gate store", "pins and requests", opts)
 	if err != nil {
 		t.Fatal(err)
@@ -312,6 +317,33 @@ FOR EACH ROW EXECUTE FUNCTION test_refuse_target_pin()`); err != nil {
 	}
 	if pin, ok, err := d.ResolveTargetRequest(id, true, "ARTEX", "198.51.100.9"); err != nil || !ok || pin == nil || pin.Version != 2 {
 		t.Fatalf("approval after the failure was removed: pin=%+v ok=%v err=%v", pin, ok, err)
+	}
+}
+
+func TestResolveTargetRequestDoesNotPinAfterTaskGateDisabled(t *testing.T) {
+	d := openTargetDB(t)
+	gateOn, gateOff := true, false
+	task := targetTask(t, d, TaskCreateOptions{TargetGate: &gateOn})
+	scope := TargetScopeRef{TaskID: task.ID}
+	id, created := openTargetRequest(t, d, scope, "late-approval.example.com", 443, "203.0.113.77")
+	if !created {
+		t.Fatal("target request was not created")
+	}
+	if _, err := d.UpdateTask(task.ID, TaskPatch{TargetGate: &gateOff}); err != nil {
+		t.Fatal(err)
+	}
+
+	pin, ok, err := d.ResolveTargetRequest(id, true, "ARTEX", "198.51.100.9")
+	if err != nil || !ok || pin != nil {
+		t.Fatalf("late approval: pin=%+v ok=%v err=%v, want resolved denial without a pin", pin, ok, err)
+	}
+	row, err := d.GetInterceptDetail(id)
+	if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" ||
+		!strings.Contains(row.Audit.DecisionReason, "target gate was switched off") {
+		t.Fatalf("late-approval row = %+v, %v; want system denial explaining gate disable", row, err)
+	}
+	if pins, err := d.ListTargetPins(scope); err != nil || len(pins) != 0 {
+		t.Fatalf("late approval pins = %+v, err=%v; want none", pins, err)
 	}
 }
 
