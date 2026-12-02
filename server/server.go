@@ -1137,12 +1137,18 @@ func (s *Server) apiRoutes() *apiMux {
 }
 
 func (s *Server) Handler() http.Handler {
-	mux := s.apiRoutes()
+	return s.handlerFor(s.apiRoutes())
+}
+
+// handlerFor builds the production handler around an API mux. Handler uses
+// it with the real route table; tests use it with their own routes, so they
+// exercise the same chain.
+func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	// /api/* goes through CORS, JWT and the route permission check (routes.go);
 	// everything else is served by the embedded frontend (public — auth is
 	// enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := cors(s.requireAuth(mux.requirePerm()))
+	api := cors(s.requireAuth(s.requirePerm(mux)))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	webui := s.webuiHandler()

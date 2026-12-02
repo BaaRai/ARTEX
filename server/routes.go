@@ -7,9 +7,9 @@ import (
 )
 
 // apiMux is the /api/ mux plus the permission recorded for each pattern.
-// Routes are added with Server.handle. requirePerm denies a request whose
-// pattern has no recorded permission, so a route added with a plain
-// HandleFunc call answers 403 instead of being served.
+// Routes are added with Server.handle. requirePerm applies the recorded
+// permission and denies a pattern that has none, so a route added with a
+// plain HandleFunc call answers 403 instead of being served.
 type apiMux struct {
 	*http.ServeMux
 	perms map[string]perm.Perm
@@ -28,13 +28,27 @@ func (s *Server) handle(mux *apiMux, pattern string, p perm.Perm, h http.Handler
 	mux.HandleFunc(pattern, h)
 }
 
-// requirePerm runs after requireAuth. It answers 403 when the pattern that
-// would serve the request has no recorded permission. Requests that match no
-// pattern (404, 405) go to the mux unchanged.
-func (mux *apiMux) requirePerm() http.Handler {
+// requirePerm runs after requireAuth and applies the permission recorded for
+// the pattern that would serve the request:
+//   - no recorded permission: 403, so a route added with a plain HandleFunc
+//     call is denied instead of served;
+//   - perm.Authenticated: 401 without a valid session. requireAuth exempts
+//     paths by prefix (/api/auth/...), and a wildcard pattern such as
+//     "GET /api/{kind}/items" also matches /api/auth/items; this check keeps
+//     such a route behind a session.
+//
+// Requests that match no pattern (404, 405) go to the mux unchanged.
+func (s *Server) requirePerm(mux *apiMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, pattern := mux.Handler(r); pattern != "" {
-			if _, ok := mux.perms[pattern]; !ok {
+			switch p := mux.perms[pattern]; p {
+			case perm.Public:
+			case perm.Authenticated:
+				if !s.sessionOK(extractToken(r)) {
+					writeErr(w, 401, "Unauthorized")
+					return
+				}
+			default:
 				writeErr(w, 403, "Forbidden")
 				return
 			}
