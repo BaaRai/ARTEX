@@ -67,6 +67,9 @@ func TestAssetInterceptRuleAPIRefusesMalformedDomainsPG(t *testing.T) {
 		{"domain_suffix", "*.ivx782.example.com.."},
 		{"domain_suffix", "ivx782"},
 		{"fuzzy_domain", "ivx782..example"},
+		{"exact_domain", "*.ivx782.example.com"},
+		{"exact_domain", "https://ivx782.example.com"},
+		{"exact_domain", "ivx782.example.com:443"},
 	}
 	before := stored()
 	for _, c := range bad {
@@ -106,5 +109,49 @@ func TestAssetInterceptRuleAPIRefusesMalformedDomainsPG(t *testing.T) {
 	}
 	if pattern != "ivx782.example.com" {
 		t.Fatalf("refused update changed the row to %q", pattern)
+	}
+
+	// Task rules run through the same validators on create and update, but need
+	// a real task so the foreign key is satisfied.
+	task, err := d.CreateTaskWithOptions("ivx782 task rule", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	taskPath := "/api/tasks/" + strconv.FormatInt(task.ID, 10) + "/intercept-rules"
+
+	rec = send("POST", taskPath, ruleBody("exact_domain", "Ivx782.Task.Example.COM."))
+	if rec.Code != 200 {
+		t.Fatalf("POST valid task rule: %d %s", rec.Code, rec.Body)
+	}
+	var taskRule db.AssetInterceptRule
+	if err := json.Unmarshal(rec.Body.Bytes(), &taskRule); err != nil {
+		t.Fatal(err)
+	}
+	if taskRule.Pattern != "ivx782.task.example.com" {
+		t.Fatalf("valid task rule stored as %q, want ivx782.task.example.com", taskRule.Pattern)
+	}
+
+	rec = send("PUT", taskPath+"/"+strconv.FormatInt(taskRule.ID, 10), ruleBody("exact_domain", "ivx782.task.example.com.."))
+	if rec.Code != 400 {
+		t.Fatalf("PUT malformed task rule: %d %s, want 400", rec.Code, rec.Body)
+	}
+	var taskPattern string
+	if err := d.QueryRow(`SELECT pattern FROM task_intercept_rules WHERE id=$1`, taskRule.ID).Scan(&taskPattern); err != nil {
+		t.Fatal(err)
+	}
+	if taskPattern != "ivx782.task.example.com" {
+		t.Fatalf("refused task update changed the row to %q", taskPattern)
+	}
+
+	rec = send("PUT", taskPath+"/"+strconv.FormatInt(taskRule.ID, 10), ruleBody("exact_domain", "Ivx782.Task2.Example.COM."))
+	if rec.Code != 200 {
+		t.Fatalf("PUT valid task rule: %d %s", rec.Code, rec.Body)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &taskRule); err != nil {
+		t.Fatal(err)
+	}
+	if taskRule.Pattern != "ivx782.task2.example.com" {
+		t.Fatalf("valid task update stored as %q, want ivx782.task2.example.com", taskRule.Pattern)
 	}
 }

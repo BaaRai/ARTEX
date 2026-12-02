@@ -55,10 +55,14 @@ func canonicalInterceptDomain(s string) (d string, mapped bool) {
 //     trailing dot ("example.com.." is refused, not shortened: one trailing
 //     dot is the DNS root, a second one is a typo, and the intercept layer
 //     drops only one);
-//   - a single label ("com"): it is not a host and would match nothing;
+//   - a single label ("com"): it would match nothing as an exact_domain, and
+//     as a domain_suffix it would cover a whole TLD, so it is refused;
 //   - an IP literal, or a name whose last label is all digits: IPs are
 //     exact_ip or cidr rules, and the intercept layer reads such a host as
 //     an address;
+//   - a URL or wildcard character ("*", "/" or ":"): exact_domain and
+//     domain_suffix take a host name, not a URL or a pattern, and such a rule
+//     would be stored and never match;
 //   - a name with non-ASCII characters, or an "xn--" label, that the IDNA
 //     profile refuses (for example an underscore in an internationalized
 //     label): such a name has no single canonical spelling, so a rule written
@@ -93,6 +97,9 @@ func ValidInterceptDomain(s string) (string, error) {
 	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
 		return "", fmt.Errorf("looks like an IP address (use exact_ip or cidr)")
 	}
+	if strings.ContainsAny(d, "*/:") {
+		return "", fmt.Errorf("contains a URL or wildcard character (*, / or :)")
+	}
 	if !mapped {
 		for _, r := range d {
 			if r > unicode.MaxASCII {
@@ -125,6 +132,12 @@ func ValidFuzzyDomainPattern(s string) (string, error) {
 	d := CanonicalInterceptDomain(t)
 	if d == "" {
 		return "", fmt.Errorf("empty domain")
+	}
+	// Canonicalisation maps the ideographic and fullwidth dots to ".", so a
+	// fullwidth "。。" only becomes a doubled dot here. Check the canonical
+	// form too, or such a pattern is stored as "a..example.com".
+	if strings.Contains(d, "..") {
+		return "", fmt.Errorf("has an empty label (doubled dot)")
 	}
 	return d, nil
 }

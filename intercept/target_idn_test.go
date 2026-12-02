@@ -4,25 +4,27 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
-	"golang.org/x/net/idna"
 )
 
 // The target side (NormalizeTarget) and the rule side
-// (db.CanonicalInterceptDomain) map names with the same IDNA profile: same
-// output and same refusals, underscores included.
-func TestHostProfileMatchesRuleProfile(t *testing.T) {
+// (db.CanonicalInterceptDomain) canonicalize a name the same way, including the
+// ASCII names the IDNA profile refuses and leaves lower-cased as written.
+func TestTargetAndRuleCanonicalizationMatch(t *testing.T) {
 	names := []string{
 		"example.com", "Example.COM", "bücher.example", "BÜCHER.example",
 		"xn--bcher-kva.example", "XN--BCHER-KVA.example", "ｅｘａｍｐｌｅ.com",
 		"faß.de", "例え.テスト", "_dmarc.example.com", "my_host.internal",
 		"_bücher.example.com", "xn--_bcher-4ya.example.com", "xn--zz.example.com",
-		"-a.example.com", "ab--c.example.com", "a‍b.com",
+		"-a.example.com", "ab--c.example.com", "a\u200bb.com",
 	}
 	for _, n := range names {
-		got, gotErr := hostProfile.ToASCII(n)
-		want, wantErr := idna.Lookup.ToASCII(n)
-		if got != want || (gotErr == nil) != (wantErr == nil) {
-			t.Errorf("%q: target profile %q (err %v), rule profile %q (err %v)", n, got, gotErr, want, wantErr)
+		tg, ok := NormalizeTarget("https://" + n + "/")
+		if !ok || tg.Kind != TargetDomain {
+			t.Errorf("NormalizeTarget(%q) = %+v, %v; want a domain", n, tg, ok)
+			continue
+		}
+		if want := db.CanonicalInterceptDomain(n); tg.Host != want {
+			t.Errorf("%q: target host %q, rule canonical %q", n, tg.Host, want)
 		}
 	}
 }

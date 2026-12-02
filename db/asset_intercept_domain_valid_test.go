@@ -38,6 +38,9 @@ func TestValidInterceptDomainRefuses(t *testing.T) {
 		{"underscore in a Unicode label", "_bücher.example.com"},
 		{"punycode of an underscore label", "xn--_bcher-4ya.example.com"},
 		{"invalid punycode label", "xn--zz.example.com"},
+		{"URL with a scheme", "https://example.com"},
+		{"port after the host", "example.com:443"},
+		{"wildcard inside a label", "foo*.example.com"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -160,6 +163,8 @@ func TestValidFuzzyDomainPattern(t *testing.T) {
 		{"a..b", "", true},
 		{"..gov", "", true},
 		{"example.com..", "", true},
+		{"a。。example.com", "", true},
+		{"example.com．．", "", true},
 		{"a b", "", true},
 		{"gov\x00", "", true},
 		{"ex\tample", "", true},
