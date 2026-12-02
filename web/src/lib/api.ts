@@ -353,12 +353,7 @@ export const api = {
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
-  updateTask: (id: string, input: { name?: string; pinned?: boolean; targetGate?: boolean }) =>
-    patch<Task>(`/tasks/${id}`, {
-      ...(input.name !== undefined ? { name: input.name } : {}),
-      ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
-      ...(input.targetGate !== undefined ? { target_gate: input.targetGate } : {}),
-    }),
+  updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
