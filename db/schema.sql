@@ -1642,3 +1642,183 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+
+-- QUARTEX (Quantum AI) migration: provider profiles, active-provider uniqueness
+-- and the auditable QAI job ledger. Fresh installs get the same DDL from
+-- schema.sql; this migration upgrades databases that already ran 0014.
+CREATE TABLE IF NOT EXISTS qai_providers (
+    id            BIGSERIAL PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    vendor        TEXT NOT NULL,
+    base_url      TEXT NOT NULL DEFAULT '',
+    api_key       TEXT,
+    api_key_hint  TEXT NOT NULL DEFAULT '',
+    region        TEXT NOT NULL DEFAULT '',
+    project       TEXT NOT NULL DEFAULT '',
+    backend       TEXT NOT NULL DEFAULT '',
+    model         TEXT NOT NULL DEFAULT '',
+    proxy         TEXT NOT NULL DEFAULT '',
+    options       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    enabled       BOOLEAN NOT NULL DEFAULT true,
+    priority      INTEGER NOT NULL DEFAULT 0,
+    active        BOOLEAN NOT NULL DEFAULT false,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_qai_one_active ON qai_providers(active) WHERE active;
+DROP TRIGGER IF EXISTS trg_qai_providers_upd ON qai_providers;
+CREATE TRIGGER trg_qai_providers_upd BEFORE UPDATE ON qai_providers
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS qai_jobs (
+    id           BIGSERIAL PRIMARY KEY,
+    provider_id  BIGINT REFERENCES qai_providers(id) ON DELETE SET NULL,
+    vendor       TEXT NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('circuit','qubo','inference','qrng','sample')),
+    external_id  TEXT NOT NULL DEFAULT '',
+    state        TEXT NOT NULL CHECK (state IN ('queued','running','completed','failed','canceled')),
+    request      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    result       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    error        TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_qai_jobs_recent ON qai_jobs(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_qai_jobs_provider ON qai_jobs(provider_id, id);
+DROP TRIGGER IF EXISTS trg_qai_jobs_upd ON qai_jobs;
+CREATE TRIGGER trg_qai_jobs_upd BEFORE UPDATE ON qai_jobs
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- QUARTEX-QRT migration: persistent crypto dependency graphs, optimization runs
+-- and migration candidates with their evidence ledger. Fresh installs get the
+-- same DDL from schema.sql; this migration upgrades databases that already ran 0015.
+CREATE TABLE IF NOT EXISTS qrt_graphs (
+    id             BIGSERIAL PRIMARY KEY,
+    task_id        BIGINT NOT NULL,
+    exploration_id BIGINT,
+    scope          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    summary        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_graphs_task ON qrt_graphs(task_id, created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS qrt_nodes (
+    id                  BIGSERIAL PRIMARY KEY,
+    graph_id            BIGINT NOT NULL REFERENCES qrt_graphs(id) ON DELETE CASCADE,
+    node_key            TEXT NOT NULL,
+    kind                TEXT NOT NULL,
+    label               TEXT NOT NULL,
+    payload             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    pqc                 JSONB NOT NULL DEFAULT '[]'::jsonb,
+    score               DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence            JSONB NOT NULL DEFAULT '[]'::jsonb,
+    asset_ids           JSONB NOT NULL DEFAULT '[]'::jsonb,
+    exploration_node_id BIGINT,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(graph_id, node_key)
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_nodes_graph_kind ON qrt_nodes(graph_id, kind);
+
+CREATE TABLE IF NOT EXISTS qrt_edges (
+    id        BIGSERIAL PRIMARY KEY,
+    graph_id  BIGINT NOT NULL REFERENCES qrt_graphs(id) ON DELETE CASCADE,
+    src_key   TEXT NOT NULL,
+    dst_key   TEXT NOT NULL,
+    rel       TEXT NOT NULL,
+    weight    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    evidence  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(graph_id, src_key, dst_key, rel)
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_edges_graph ON qrt_edges(graph_id, src_key, rel);
+
+CREATE TABLE IF NOT EXISTS qrt_runs (
+    id         BIGSERIAL PRIMARY KEY,
+    graph_id   BIGINT NOT NULL REFERENCES qrt_graphs(id) ON DELETE CASCADE,
+    task_id    BIGINT NOT NULL,
+    mode       TEXT NOT NULL,
+    vendor     TEXT NOT NULL DEFAULT '',
+    backend    TEXT NOT NULL DEFAULT '',
+    solver     TEXT NOT NULL DEFAULT '',
+    problem    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    result     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    selected   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    warning    TEXT NOT NULL DEFAULT '',
+    score      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_runs_task ON qrt_runs(task_id, created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS qrt_candidates (
+    id            BIGSERIAL PRIMARY KEY,
+    run_id        BIGINT NOT NULL REFERENCES qrt_runs(id) ON DELETE CASCADE,
+    candidate_key TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    summary       TEXT NOT NULL DEFAULT '',
+    benefit       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    cost          DOUBLE PRECISION NOT NULL DEFAULT 0,
+    score_value   DOUBLE PRECISION NOT NULL DEFAULT 0,
+    asset_ids     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    algorithm_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    evidence      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    intent        TEXT NOT NULL DEFAULT '',
+    nist          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    priority      INTEGER NOT NULL DEFAULT 5,
+    selected      BOOLEAN NOT NULL DEFAULT false,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(run_id, candidate_key)
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_candidates_run ON qrt_candidates(run_id, selected DESC, score_value DESC);
+
+-- QUARTEX-QDT migration: crypto half-life timelines, migration windows and
+-- risk scoring derived from QRT graphs. Fresh installs get the same DDL from
+-- schema.sql; this migration upgrades databases that already ran 0016.
+CREATE TABLE IF NOT EXISTS qrt_qdt_runs (
+    id         BIGSERIAL PRIMARY KEY,
+    graph_id   BIGINT NOT NULL REFERENCES qrt_graphs(id) ON DELETE CASCADE,
+    qrt_run_id BIGINT REFERENCES qrt_runs(id) ON DELETE SET NULL,
+    task_id    BIGINT NOT NULL,
+    horizons   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    summary    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    warning    TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_qdt_runs_task ON qrt_qdt_runs(task_id, created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS qrt_qdt_entries (
+    id                     BIGSERIAL PRIMARY KEY,
+    qdt_run_id             BIGINT NOT NULL REFERENCES qrt_qdt_runs(id) ON DELETE CASCADE,
+    entry_key              TEXT NOT NULL,
+    rule_id                TEXT NOT NULL DEFAULT '',
+    algorithm              TEXT NOT NULL DEFAULT '',
+    asset_ids              JSONB NOT NULL DEFAULT '[]'::jsonb,
+    evidence               JSONB NOT NULL DEFAULT '[]'::jsonb,
+    retention_years        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    half_life_years        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    decrypt_by_year        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    safe_until_year        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    migration_deadline_year DOUBLE PRECISION NOT NULL DEFAULT 0,
+    lead_time_months       INTEGER NOT NULL DEFAULT 0,
+    risk_now               DOUBLE PRECISION NOT NULL DEFAULT 0,
+    risk_at_retention      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    migration_cost         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    window_status          TEXT NOT NULL DEFAULT 'open',
+    replacement            TEXT NOT NULL DEFAULT '',
+    nist                   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    horizon_details        JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(qdt_run_id, entry_key)
+);
+CREATE INDEX IF NOT EXISTS idx_qrt_qdt_entries_run ON qrt_qdt_entries(qdt_run_id, risk_at_retention DESC);
+
+-- Paper 2605.16549: enrich QDT entries with the evidence-based exposure
+-- register fields (confidence, owner, third-party flag, exposure status,
+-- priority score and migration wave).
+ALTER TABLE qrt_qdt_entries ADD COLUMN IF NOT EXISTS exposure_status TEXT NOT NULL DEFAULT 'no';
+ALTER TABLE qrt_qdt_entries ADD COLUMN IF NOT EXISTS evidence_confidence TEXT NOT NULL DEFAULT 'low';
+ALTER TABLE qrt_qdt_entries ADD COLUMN IF NOT EXISTS criticality TEXT NOT NULL DEFAULT 'medium';
+ALTER TABLE qrt_qdt_entries ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT 'unassigned';
+ALTER TABLE qrt_qdt_entries ADD COLUMN IF NOT EXISTS third_party BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE qrt_qdt_entries ADD COLUMN IF NOT EXISTS priority_score DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE qrt_qdt_entries ADD COLUMN IF NOT EXISTS migration_wave INTEGER NOT NULL DEFAULT 4;
+CREATE INDEX IF NOT EXISTS idx_qrt_qdt_entries_wave ON qrt_qdt_entries(qdt_run_id, migration_wave, priority_score DESC);

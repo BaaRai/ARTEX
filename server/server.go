@@ -32,6 +32,8 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/qai"
+	"github.com/Autumn-27/artex/qaiqrt"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -62,6 +64,8 @@ type Server struct {
 	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
+	qai         *qai.Engine
+	qrt         *qaiqrt.Engine
 
 	// browser is the shared Chromium the operator can watch and take over
 	// (sharedbrowser.go); nil when turned off (-shared-browser=false).
@@ -236,6 +240,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.initSetupToken()
 	s.loadPasswordVersion()
 	s.initSideQuestions()
+	s.initQAI()
+	s.initQRT()
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
 	// and again on every policy save (saveLLMRetryPolicy).
 	s.applyRetryPolicy()
@@ -314,6 +320,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		seedPrompts(m.pg)            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
 		warnBrokenSkills(s.skillDir) // surface skills whose frontmatter silently failed to parse
 		s.seedOrchestrationTools()   // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		s.seedQAITools()
+		s.seedQRTTools()
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -1132,6 +1140,39 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/intercept/judge", s.interceptGetJudgeConfig)
 	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
 	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // cumulative token usage of fallback approval
+
+	// QUARTEX (Quantum AI)
+	mux.HandleFunc("GET /api/qai/vendors", s.pgQAIListVendors)
+	mux.HandleFunc("GET /api/qai/providers", s.pgQAIListProviders)
+	mux.HandleFunc("POST /api/qai/providers", s.pgQAISaveProvider)
+	mux.HandleFunc("DELETE /api/qai/providers/{id}", s.pgQAIDeleteProvider)
+	mux.HandleFunc("POST /api/qai/providers/active", s.pgQAIActivateProvider)
+	mux.HandleFunc("POST /api/qai/providers/{id}/test", s.pgQAITestProvider)
+	mux.HandleFunc("GET /api/qai/status", s.pgQAIStatus)
+	mux.HandleFunc("GET /api/qai/jobs", s.pgQAIListJobs)
+	mux.HandleFunc("GET /api/qai/jobs/{id}", s.pgQAIGetJob)
+	mux.HandleFunc("POST /api/qai/jobs/{id}/cancel", s.pgQAICancelJob)
+	mux.HandleFunc("POST /api/qai/run", s.pgQAIRun)
+	mux.HandleFunc("POST /api/qai/pqc", s.pgQAIPQC)
+	mux.HandleFunc("GET /api/qai/pqc/rules", s.pgQAIPQCRules)
+
+	// QUARTEX-QRT (crypto dependency graph + quantum prioritization)
+	mux.HandleFunc("GET /api/qrt/graphs", s.pgQRTListGraphs)
+	mux.HandleFunc("GET /api/qrt/graphs/{id}/cbom", s.pgQRTCBOM)
+	mux.HandleFunc("POST /api/qrt/build", s.pgQRTBuild)
+	mux.HandleFunc("POST /api/qrt/optimize", s.pgQRTOptimize)
+	mux.HandleFunc("GET /api/qrt/runs", s.pgQRTListRuns)
+	mux.HandleFunc("GET /api/qrt/runs/{id}", s.pgQRTGetRun)
+	mux.HandleFunc("GET /api/qrt/runs/{id}/report", s.pgQRTReport)
+	mux.HandleFunc("GET /api/qrt/halflife", s.pgQDTList)
+	mux.HandleFunc("POST /api/qrt/halflife", s.pgQDTCompute)
+	mux.HandleFunc("GET /api/qrt/halflife/{id}", s.pgQDTGet)
+	mux.HandleFunc("GET /api/qrt/halflife/{id}/report", s.pgQDTReport)
+	mux.HandleFunc("GET /api/qrt/dynamic", s.pgQRTDynamicList)
+	mux.HandleFunc("POST /api/qrt/dynamic", s.pgQRTDynamicCreate)
+	mux.HandleFunc("GET /api/qrt/dynamic/{id}", s.pgQRTDynamicGet)
+	mux.HandleFunc("GET /api/qrt/dynamic/{id}/report", s.pgQRTDynamicReport)
+	mux.HandleFunc("POST /api/qrt/intent", s.pgQRTIntent)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the
