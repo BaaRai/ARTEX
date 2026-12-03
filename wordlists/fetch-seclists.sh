@@ -26,22 +26,32 @@
 #   - CRLF stripped, surrounding whitespace trimmed, empty lines dropped,
 #     '#'-comment lines dropped.
 set -euo pipefail
-cd "$(dirname "$0")"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_PATH="$SCRIPT_DIR/$(basename "$0")"
+cd "$SCRIPT_DIR"
 
 CACHE="./.cache"
 OUT="./upstream"
 UA="ARTEX-fetch-wordlists/1.0"
 
-SECLISTS_RAW="https://raw.githubusercontent.com/danielmiessler/SecLists/master"
-OLFA_RAW="https://raw.githubusercontent.com/six2dez/OneListForAll/main"
-N0KOVO_RAW="https://raw.githubusercontent.com/n0kovo/n0kovo_subdomains/main"
-APILIST_RAW="https://raw.githubusercontent.com/chrislockard/api_wordlist/master"
+# Pinned upstream revisions (verified 2026-12-03).
+# Assetnote automated feeds resolve via LATEST:<prefix> and their resolved URL +
+# SHA-256 are recorded in MANIFEST.txt.
+SECLISTS_REV="081acf4308a0822a92d90fbb044f8393985f00ee"
+OLFA_REV="32292ee62433c246826946824471d9b878b016c8"
+N0KOVO_REV="7b922cd6d6d2cb190030cfe719269170d3143692"
+APILIST_REV="5cc5064654bead48d02481c11d4a863de64e9688"
+
+SECLISTS_RAW="https://raw.githubusercontent.com/danielmiessler/SecLists/$SECLISTS_REV"
+OLFA_RAW="https://raw.githubusercontent.com/six2dez/OneListForAll/$OLFA_REV"
+N0KOVO_RAW="https://raw.githubusercontent.com/n0kovo/n0kovo_subdomains/$N0KOVO_REV"
+APILIST_RAW="https://raw.githubusercontent.com/chrislockard/api_wordlist/$APILIST_REV"
 ASSETNOTE_AUTO="https://wordlists-cdn.assetnote.io/data/automated"
 ASSETNOTE_MANUAL="https://wordlists-cdn.assetnote.io/data/manual"
 JHADDIX_DNS="https://gist.githubusercontent.com/jhaddix/86a06c5dc309d08580a018c66354a056/raw/all.txt"
 JHADDIX_CONTENT="https://gist.githubusercontent.com/jhaddix/b80ea67d85c13206125806f0828f4d10/raw/content_discovery_all.txt"
 
-usage() { sed -n '2,20p' "$0" | sed 's/^# \?//'; }
+usage() { sed -n '2,20p' "$SCRIPT_PATH" | sed 's/^# \?//'; }
 
 # --- inventory (numbers from the community survey, Nov 2026) -----------------
 inventory() {
@@ -81,18 +91,37 @@ EOF
 
 # --- helpers -----------------------------------------------------------------
 warn() { printf '[!] %s\n' "$*" >&2; }
+err()  { printf '[ERROR] %s\n' "$*" >&2; }
 info() { printf '[*] %s\n' "$*"; }
 
-# dl <url> <dest>: fetch one file, warn (don't die) on failure.
-dl() {
-  mkdir -p "$(dirname "$2")"
-  if curl -fsSL -A "$UA" --retry 3 --max-time 300 -o "$2" "$1"; then
-    printf '  [+] %s (%s lines)\n' "$2" "$(grep -c '' "$2" || true)"
-    return 0
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    err "no sha256sum or shasum available to verify checksums"
+    return 1
   fi
-  warn "download failed: $1"
-  rm -f "$2"
-  return 1
+}
+
+# dl <url> <dest> [expected_sha256]: fetch one file and verify checksum if given.
+dl() {
+  local url="$1" dest="$2" expected="${3:-}" actual
+  mkdir -p "$(dirname "$dest")"
+  if ! curl -fsSL -A "$UA" --retry 3 --max-time 300 -o "$dest" "$url"; then
+    err "download failed: $url"
+    rm -f "$dest"
+    return 1
+  fi
+  actual="$(sha256_of "$dest")" || { rm -f "$dest"; return 1; }
+  if [ -n "$expected" ] && [ "$actual" != "$expected" ]; then
+    err "checksum mismatch for $dest: expected $expected, got $actual"
+    rm -f "$dest"
+    return 1
+  fi
+  printf '  [+] %s (%s lines, sha256=%s)\n' "$dest" "$(grep -c '' "$dest" || true)" "${actual:0:12}..."
+  return 0
 }
 
 # latest_assetnote <prefix>: newest dated file on the Assetnote CDN index.
@@ -132,19 +161,19 @@ merge_bucket() {
   printf '%s in=%s unique=%s dupes=%s\n' "$bucket" "$before" "$after" "$dupes" >> "$OUT/MANIFEST.txt"
 }
 
-# --- tier definitions: "bucket|name|url" (order = merge priority) -------------
+# --- tier definitions: "bucket|name|url|sha256" (order = merge priority) ------
 tier_small() {
-  echo "content|seclists-common|$SECLISTS_RAW/Discovery/Web-Content/common.txt"
-  echo "content|seclists-raft-small-dirs|$SECLISTS_RAW/Discovery/Web-Content/raft-small-directories.txt"
-  echo "api|seclists-api-endpoints|$SECLISTS_RAW/Discovery/Web-Content/api/api-endpoints.txt"
-  echo "api|seclists-api-seen-in-wild|$SECLISTS_RAW/Discovery/Web-Content/api/api-seen-in-wild.txt"
-  echo "api|seclists-mazen160-api|$SECLISTS_RAW/Discovery/Web-Content/common-api-endpoints-mazen160.txt"
-  echo "api|apilist-seen-in-wild|$APILIST_RAW/api_seen_in_wild.txt"
-  echo "api|apilist-objects|$APILIST_RAW/objects.txt"
-  echo "api|apilist-actions|$APILIST_RAW/actions.txt"
-  echo "api|apilist-common-paths|$APILIST_RAW/common_paths.txt"
-  echo "dns|seclists-subdomains-5k|$SECLISTS_RAW/Discovery/DNS/subdomains-top1million-5000.txt"
-  echo "params|seclists-burp-params|$SECLISTS_RAW/Discovery/Web-Content/burp-parameter-names.txt"
+  echo "content|seclists-common|$SECLISTS_RAW/Discovery/Web-Content/common.txt|47fb86ca6fb3f97e5491161581900d6d99851fb16764eacddf16aa85617c956a"
+  echo "content|seclists-raft-small-dirs|$SECLISTS_RAW/Discovery/Web-Content/raft-small-directories.txt|06e1ac7b390c17eb9e0da416d0599c785a1541813daa95b01c676bc92d55185f"
+  echo "api|seclists-api-endpoints|$SECLISTS_RAW/Discovery/Web-Content/api/api-endpoints.txt|7860e451bec345a022018a4f76c820d2e7e130df480e31b80dc35dda06762a46"
+  echo "api|seclists-api-seen-in-wild|$SECLISTS_RAW/Discovery/Web-Content/api/api-seen-in-wild.txt|6a99a4ad2a774c61298deab5c158e7847da06c387ad8c2c2aaf2022ff2fcf861"
+  echo "api|seclists-mazen160-api|$SECLISTS_RAW/Discovery/Web-Content/common-api-endpoints-mazen160.txt|cd774e12b54e075ac7c34b95b9f2ad908461e0ae43c57fc82976020575adb059"
+  echo "api|apilist-seen-in-wild|$APILIST_RAW/api_seen_in_wild.txt|8ee7d0c1db4161433cafd4653e872ac1756d211c30a34c4679854f3998adbb8b"
+  echo "api|apilist-objects|$APILIST_RAW/objects.txt|4a0c12bb3a5da90597de70549db7b76d9b6b2f6786369e5f7296f432f9f203d9"
+  echo "api|apilist-actions|$APILIST_RAW/actions.txt|93339d167f7384498b80a1dd273dd5979cc7096daf454a3f4c956b82e1fc6779"
+  echo "api|apilist-common-paths|$APILIST_RAW/common_paths.txt|b19b63216e13df1f29939136b7a30c7def8369a147b2430f9c1b09b174eab147"
+  echo "dns|seclists-subdomains-5k|$SECLISTS_RAW/Discovery/DNS/subdomains-top1million-5000.txt|e331367c140298cb179114fdeefa78f58f696219f0dec017a28bb79487cfcf19"
+  echo "params|seclists-burp-params|$SECLISTS_RAW/Discovery/Web-Content/burp-parameter-names.txt|91f7e457415ffd0e4278d13887804036b62240a135a022a6fd6e831a7151899f"
 }
 
 tier_medium_extra() {
@@ -174,7 +203,8 @@ tier_full_extra() {
 # --- commands ------------------------------------------------------------------
 run_tier() { # <tier>
   local tier="$1"
-  local spec="$CACHE/$tier.spec" bucket name url f
+  local spec="$CACHE/$tier.spec" bucket name url expected f
+  local dl_failures=0 merge_failures=0
   mkdir -p "$CACHE/$tier" "$OUT"
   : > "$spec"
   tier_small >> "$spec"
@@ -185,32 +215,55 @@ run_tier() { # <tier>
   {
     echo "tier: $tier"
     echo "date: $(date -u +%FT%TZ)"
+    echo "revisions: seclists=$SECLISTS_REV olfa=$OLFA_REV n0kovo=$N0KOVO_REV apilist=$APILIST_REV"
     echo "note: case-sensitive order-preserving unique merge (Admin/ADMIN/admin kept distinct)"
   } >> "$OUT/MANIFEST.txt"
-  while IFS='|' read -r bucket name url; do
+  while IFS='|' read -r bucket name url expected; do
     [ -n "$bucket" ] || continue
     if [[ "$url" == LATEST:* ]]; then
       f="$(latest_assetnote "${url#LATEST:}" || true)"
-      [ -n "$f" ] || { warn "assetnote index lookup failed for ${url#LATEST:}"; continue; }
+      if [ -z "$f" ]; then
+        err "assetnote index lookup failed for ${url#LATEST:}"
+        dl_failures=$((dl_failures + 1))
+        continue
+      fi
       url="$ASSETNOTE_AUTO/$f"
       info "  assetnote latest: $f"
     fi
     # NOTE: saved under the spec name ($name.txt), so the merge below follows
-    # tier priority order and the resolved dated URL is recorded in MANIFEST.
-    dl "$url" "$CACHE/$tier/$bucket/$name.txt" || true
-    [[ "$url" == "$ASSETNOTE_AUTO/"* ]] && echo "source $bucket/$name -> $url" >> "$OUT/MANIFEST.txt"
+    # tier priority order and the resolved dated URL + sha256 are recorded in MANIFEST.
+    if ! dl "$url" "$CACHE/$tier/$bucket/$name.txt" "${expected:-}"; then
+      dl_failures=$((dl_failures + 1))
+      continue
+    fi
+    echo "source $bucket/$name sha256=$(sha256_of "$CACHE/$tier/$bucket/$name.txt") url=$url" >> "$OUT/MANIFEST.txt"
   done < "$spec"
+  if [ "$dl_failures" -gt 0 ]; then
+    err "$dl_failures source(s) failed to download or verify for tier=$tier"
+    return 1
+  fi
   info "merging with unique check -> $OUT"
   for bucket in content api dns params; do
     parts=()
-    while IFS='|' read -r b n _; do
+    while IFS='|' read -r b n _ _; do
       [ "$b" = "$bucket" ] || continue
       f="$CACHE/$tier/$bucket/$n.txt"
       [ -f "$f" ] && parts+=("$f")
     done < "$spec"
-    [ "${#parts[@]}" -gt 0 ] || { warn "bucket $bucket: nothing downloaded"; continue; }
-    merge_bucket "$bucket" "${parts[@]}" || true
+    if [ "${#parts[@]}" -eq 0 ]; then
+      err "bucket $bucket: nothing downloaded"
+      merge_failures=$((merge_failures + 1))
+      continue
+    fi
+    if ! merge_bucket "$bucket" "${parts[@]}"; then
+      err "bucket $bucket: merge failed"
+      merge_failures=$((merge_failures + 1))
+    fi
   done
+  if [ "$merge_failures" -gt 0 ]; then
+    err "$merge_failures bucket(s) failed to merge for tier=$tier"
+    return 1
+  fi
   info "done. ffuf-ready unique sets:"
   for bucket in content api dns params; do
     [ -f "$OUT/${bucket}.txt" ] && wc -l "$OUT/${bucket}.txt"
@@ -223,7 +276,7 @@ run_tier() { # <tier>
 run_check() {
   local fail=0 spec bucket name url f code
   spec="$(mktemp)"; tier_small > "$spec"; tier_medium_extra >> "$spec"; tier_full_extra >> "$spec"
-  while IFS='|' read -r bucket name url; do
+  while IFS='|' read -r bucket name url _; do
     [ -n "$bucket" ] || continue
     if [[ "$url" == LATEST:* ]]; then
       f="$(latest_assetnote "${url#LATEST:}" || true)"
