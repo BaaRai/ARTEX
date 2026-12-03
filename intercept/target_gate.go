@@ -38,6 +38,9 @@ type targetStore interface {
 	// BlockRules returns the asset block rules that apply to the scope: the
 	// global ones and, for a task, its own. Allow rules play no role in the gate.
 	BlockRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error)
+	// TaskAllowRules identifies proxy-only allows that cannot replace a pin.
+	// Any enabled one keeps mandatory-sandbox calls on the normal gate path.
+	TaskAllowRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error)
 	// ScopePins returns the active pins of the scope. The gate reads them once
 	// per call and picks the candidates of each target with pinsFor.
 	ScopePins(scope db.TargetScopeRef) ([]*db.TargetPin, error)
@@ -64,6 +67,11 @@ func (s dbTargetStore) BlockRules(scope db.TargetScopeRef) ([]db.AssetInterceptR
 		return nil, err
 	}
 	return append(rules, block...), nil
+}
+
+func (s dbTargetStore) TaskAllowRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	_, allow, err := s.d.Assets().TaskInterceptRulesSplit(scope.TaskID)
+	return allow, err
 }
 
 func (s dbTargetStore) ScopePins(scope db.TargetScopeRef) ([]*db.TargetPin, error) {
@@ -132,6 +140,11 @@ func (s dbTargetStore) LogDecision(r db.TargetDecision) error {
 func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolName string, input []byte) ([]TargetRequest, TargetResult) {
 	if scope.Enabled == nil || !scope.Enabled() {
 		return nil, TargetResult{}
+	}
+	if runtimeEgressOwnsCall(ctx, toolName, input) {
+		if owned, res := i.runtimeEgressMayOwnCall(ctx, scope); owned || res.Code != "" {
+			return nil, res
+		}
 	}
 	declared := extractDeclared(toolName, input)
 	if len(declared.targets) == 0 {
