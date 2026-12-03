@@ -834,6 +834,22 @@ func ruleMatches(r compiledRule, toolName string, input []byte) bool {
 	default:
 		return false
 	}
+	if textRuleMatches(r, subject) {
+		return true
+	}
+	// Bash runs a command only after it removes quotes and backslashes and
+	// decodes $'...', so r\m -rf runs rm -rf. A deny or ask rule also meets
+	// the command decoded that way; an allow rule meets the text as written
+	// only, so decoding never widens what it allows.
+	if r.MatchTarget != "tool_input" || (r.Action != "deny" && r.Action != "ask") {
+		return false
+	}
+	decoded, ok := bashDecodedInput(toolName, input)
+	return ok && textRuleMatches(r, decoded)
+}
+
+// textRuleMatches matches a regex or string rule against subject.
+func textRuleMatches(r compiledRule, subject string) bool {
 	if r.MatchType == "regex" {
 		return r.re != nil && r.re.MatchString(subject)
 	}

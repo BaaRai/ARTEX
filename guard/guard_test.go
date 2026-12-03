@@ -180,6 +180,56 @@ func TestTargetOnlyGuardAppliesBuiltinDenyRules(t *testing.T) {
 	}
 }
 
+// The seeded recursive-force-delete rule holds for every shell spelling of the
+// command: Bash removes quotes, backslashes and line continuations and decodes
+// $'...' before it runs rm, so the hook decides on the same words. Both the
+// worker guard and the target-only guard read the rules from the database.
+func TestBuiltinRecursiveDeleteRuleDecodesShellWords(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	const ruleMsg = "Recursive force delete is forbidden"
+	denied := []string{
+		`rm -rf ./x`,
+		`r\m -rf ./x`,
+		`r''m -rf ./x`,
+		`"r"m -rf ./x`,
+		`/bin/r\m -rf ./x`,
+		`$'r\x6d' -rf ./x`,
+		`rm -r''f ./x`,
+		`rm $'-rf' ./x`,
+		`rm -r$'f' ./x`,
+		`rm -R -$'f' ./x`,
+		`command r\m --recursive ./x`,
+		"r\\\nm -rf ./x",
+		"rm -r \\\n -f ./x",
+		"cd ./w\nr\\m -rf ./x",
+		"true\nrm -rf ./x",
+	}
+	for name, g := range map[string]*Guard{
+		"worker guard":      NewWithInterceptor(intercept.New(d)),
+		"target-only guard": NewTargetOnly(intercept.New(d)),
+	} {
+		for _, cmd := range denied {
+			input, _ := json.Marshal(map[string]string{"command": cmd})
+			if block, msg := pre(g, context.Background(), "Bash", string(input)); !block || !strings.Contains(msg, ruleMsg) {
+				t.Errorf("%s: %q block=%v msg=%q, want the recursive-force-delete rule", name, cmd, block, msg)
+			}
+		}
+		input, _ := json.Marshal(map[string]string{"command": "rm -r ./x"})
+		if block, msg := pre(g, context.Background(), "Bash", string(input)); block {
+			t.Errorf("%s: rm -r without force was blocked: %s", name, msg)
+		}
+	}
+}
+
 // A deny rule with an oversized message reaches the model capped, with the
 // platform framing and the guidance intact.
 func TestDenyRuleReasonIsCapped(t *testing.T) {
