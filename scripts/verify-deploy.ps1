@@ -1,0 +1,61 @@
+# Post-deploy verification for ARTEX + egress overlay. Prints status lines; review each expectation inline.
+$ErrorActionPreference = 'Stop'
+$tokenFile = Join-Path $env:TEMP 'opencode\artex_token.txt'
+
+# 1) Panel API alive (fresh login, cache token for follow-up work)
+$body = '{"username":"ARTEX","password":"K9vT#mQ2xWpL!4zR7cBn"}'
+$r = Invoke-RestMethod -Uri 'http://localhost:8787/api/auth/login' -Method Post -Body $body -ContentType 'application/json'
+Set-Content -Path $tokenFile -Value $r.token -NoNewline
+$h = @{ Authorization = "Bearer " + $r.token }
+"login=OK"
+
+# 2) Task 9 (CAIXA-5) healthy and progressing
+$t = Invoke-RestMethod -Uri 'http://localhost:8787/api/tasks/9' -Headers $h
+"task9 status=" + $t.status + " paused=" + $t.paused + " in_flight=" + $t.in_flight
+
+# 3) T4 decision ledger endpoint (rebuild feature; table created by migration 0027)
+try {
+  $d = Invoke-RestMethod -Uri 'http://localhost:8787/api/intercept/decisions?limit=5' -Headers $h
+  "decisions_ledger=HTTP200 count=" + @($d.decisions).Count
+} catch {
+  "decisions_ledger=ERR " + $_.Exception.Message
+}
+
+# 4) Pending intercept queue (should stay low; approve money-path / deny destructive per standing rules)
+$p = Invoke-RestMethod -Uri 'http://localhost:8787/api/intercept/pending?limit=20' -Headers $h
+"pending_intercepts=" + @($p.pending).Count
+@($p.pending) | ForEach-Object { "  #" + $_.id + " t" + $_.task_id + " " + $_.tool_name + " " + $_.agent_name }
+
+# 5) Direct egress enforcement (bypass the residential proxy env so iptables is what's tested):
+#    base domain reachable, fleet target reachable, outside-scope domain rejected.
+$deep = docker exec artex-artex-1 sh -c "unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy; curl -sk -m 15 -o /dev/null -w '%{http_code}' https://api.deepseek.com/"
+"direct_base_domain_deepseek=$deep (expect an HTTP code like 401, not 000)"
+$outside = docker exec artex-artex-1 sh -c "unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy; curl -s -m 8 -o /dev/null -w '%{http_code}' http://example.com/"
+"direct_outside_scope_example=$outside (expect 000 under enforce)"
+$fleet = docker exec artex-artex-1 sh -c "unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy; curl -sk -m 15 -o /dev/null -w '%{http_code}' https://bet065.bet/api/config"
+"direct_fleet_bet065=$fleet (expect 200)"
+
+# 6) Guard state
+$guard = docker logs artex-egress-guard-1 2>&1 | Select-Object -Last 12
+"--- egress-guard logs ---"
+$guard | ForEach-Object { $_ }
+
+# 7) Runner image parity: the running container must use the tagged build, or a
+#    later recreate (host reboot / forced deploy) silently starts a different binary.
+$runImg = docker inspect artex-artex-runner-1 --format '{{.Image}}'
+$tagImg = docker image inspect artex-runner:local --format '{{.Id}}'
+if ($runImg -eq $tagImg) {
+  "runner_image_parity=OK"
+} else {
+  "runner_image_parity=DRIFT running=$runImg tagged=$tagImg (fix: docker compose up -d --no-deps --force-recreate artex-runner)"
+}
+
+# 8) Panel health signals
+$log = docker logs artex-artex-1 --since 30m 2>&1 | Select-String 'listening|open stores|abnormal exit|panic' | Select-Object -Last 8
+"--- recent artex log ---"
+$log | ForEach-Object { $_.Line }
+
+# 9) Refusal corpus (onda 1): recording switch on + informational 24h refusal count
+$rec = docker exec artex-postgres-1 psql -U artex -d artex -t -A -c "SELECT value FROM public.settings WHERE key='llm_record';"
+$refs = docker exec artex-postgres-1 psql -U artex -d artex -t -A -c "SELECT count(*) FROM llm_records WHERE ts >= now() - interval '24 hours' AND position('""stop_reason""' in COALESCE(response_body,'')) > 0 AND (response_body::jsonb)->>'stop_reason' IN ('refusal','content_filter');"
+"llm_record=$rec (expect true) refusals_last_24h=$refs (informational)"
