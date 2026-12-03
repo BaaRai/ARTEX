@@ -1400,6 +1400,10 @@ func (e *Engine) intentWorkContext(ctx context.Context, t *Task) (ectx, workCtx 
 	if esc := e.stallEscalatedProfile(t); esc != 0 {
 		workCtx = withLLMProfilePin(workCtx, esc)
 	}
+	// Onda 1.2: worker intents act directly on the target → offensive step.
+	// Feeds the refusal ladder's matrix (escalation to a stronger model);
+	// every other role stays on the conservative routine default.
+	workCtx = agent.WithStepCategory(workCtx, agent.CategoryForAgentKey("worker"))
 	return ectx, workCtx, workCancel, true
 }
 
