@@ -78,6 +78,7 @@ func TestRunIntentSweepLoopEmitsGateConstantFactAndOperatorHandoff(t *testing.T)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := New(ctx, m, "", m.dir, m.dir)
+	s.allowLoopbackModels = true // the mock LLM listens on loopback (test-only guard seam)
 	t.Cleanup(func() { stopTestServer(t, s, cancel) })
 
 	pid, err := m.pg.SaveProfile(&db.LLMProfile{

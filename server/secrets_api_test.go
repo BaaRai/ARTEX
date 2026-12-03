@@ -154,6 +154,9 @@ func TestMCPMaskedEnvDestinationGuard(t *testing.T) {
 func TestProxySecretsAPI(t *testing.T) {
 	s, _, request := trafficEvidenceServer(t)
 	pg := s.m.PG()
+	// Profile saves pass the model URL guard: the example proxy hosts resolve
+	// to a public address here.
+	s.modelLookupIP = publicLookup
 	t.Cleanup(func() {
 		pg.Exec(`DELETE FROM settings WHERE key IN ('brave_search_api_key','tavily_search_api_key','keenable_search_api_key','web_search_proxy','global_proxy')`)
 		pg.Exec(`DELETE FROM llm_profiles WHERE name='t-proxy'`)
@@ -252,12 +255,12 @@ func TestProxySecretsAPI(t *testing.T) {
 		t.Fatal("the placeholder replaced the stored profile proxy")
 	}
 	// The stored key only stays with the proxy it was saved for.
-	save(`"socks5://llm2.example:1080"`, "", 400)
+	save(`"http://llm2.example:1080"`, "", 400)
 	if proxy() != "http://u:llmp-pass-0011@llm.example:3128" {
 		t.Fatal("a refused proxy change replaced the stored profile proxy")
 	}
-	save(`"socks5://llm2.example:1080"`, "sk-rotated-0012", 200)
-	if proxy() != "socks5://llm2.example:1080" {
+	save(`"http://llm2.example:1080"`, "sk-rotated-0012", 200)
+	if proxy() != "http://llm2.example:1080" {
 		t.Fatal("explicit proxy not saved")
 	}
 	save(`""`, "sk-rotated-0013", 200)
