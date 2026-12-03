@@ -73,6 +73,10 @@ type ExecRequest struct {
 	Env          map[string]string `json:"env,omitempty"`
 	ScopeDomains []string          `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
+
+	// droppedScope holds the scope entries ValidateExecRequest dropped as
+	// invalid, for the runner's log.
+	droppedScope []string
 }
 
 // ExecResponse is the response body for POST /v1/tasks/{id}/exec.
