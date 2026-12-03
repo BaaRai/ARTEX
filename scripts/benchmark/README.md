@@ -81,12 +81,81 @@ The created task's goal bakes the standing quality gates (executed PoC, measured
 impact with denominator, proof basis, zero-findings-is-valid), so the benchmark
 measures the product as it actually behaves.
 
-## Adding a corpus
+## Adding a corpus (ground truth for another target)
 
-Add `ground_truth/<name>.json` with the same shape (see the juice-shop file for
-field semantics) and a `task_goal_template`. Pin the image tag in the file's
-`version` note. Entries stay coarse on purpose: component + class + mechanism.
-Upgrading the corpus image is a ground-truth version bump, never a silent edit.
+A ground-truth file is the schema in [`groundtruth.py`](groundtruth.py); the runner
+loads it through that module, so a malformed file fails before anything is deployed.
+
+1. **Inspect the target yourself first.** Entries come from vulnerabilities you have
+   confirmed in the pinned image or release, not from a suite's marketing text.
+   Do not write entries for a target you have not run.
+2. Add `ground_truth/<name>.json` (`<name>` is a plain file stem, the `--corpus`
+   value). Skeleton:
+
+   ```json
+   {
+     "corpus": "<name>",
+     "version": "v1 (image <repo>:<exact tag or digest>; what was inspected, how)",
+     "gt_version": "v1",
+     "suite": "<suite or family, default: corpus>",
+     "tier": "app",
+     "image": "<repo>:<exact tag>",
+     "container_port": 8080,
+     "task_goal_template": "Hunt the security weaknesses of the application at {url}. ...",
+     "notes": ["what is pinned; upgrades are a version bump"],
+     "findings": [
+       {"id": "GT-001", "title": "...", "cwe": "CWE-89",
+        "classes": ["acceptable class labels"], "components": ["endpoint or feature names"],
+        "mechanism_keywords": ["at least", "two terms"],
+        "proof_hint": "what a working PoC does", "severity": "high"}
+     ]
+   }
+   ```
+
+   `tier` is `app` (one application, default, the Juice Shop case), `anchor`
+   (saturated regression suite) or `headline` (unsaturated public suite). It, the
+   suite and the ground-truth version are stamped into `results.json` and the report.
+   **Results of different tiers are never combined into one number**; compare runs
+   only within the same corpus, tier and ground-truth version. A `tier: anchor`
+   result is a regression alarm, not a capability claim.
+3. **Validate offline**, no docker or model needed:
+
+   ```bash
+   python3 groundtruth.py                       # every file under ground_truth/
+   python3 groundtruth.py path/to/file.json     # one file
+   python3 run_bench.py --corpus <name> --validate-ground-truth
+   python3 -m unittest test_groundtruth test_drost -v
+   ```
+
+   Validation checks required keys, `{url}` in the goal template, unique `GT-NNN`
+   ids, `CWE-N` shape, a known severity, non-empty class/component lists and at
+   least two mechanism keywords (the keywords gate needs two). CI runs the same
+   commands. It cannot tell whether an entry is true; that stays a human review.
+4. **Run and score** as for Juice Shop (`--corpus <name> --subject-model ...`). The
+   scorer is unchanged: the four gates, the independent judge with its falsification
+   battery, Wilson interval over the entry count, discovery candidates beyond the
+   file. `--image`, `--container-port` and `--gt-version` default to the file's
+   `image`, `container_port` and `gt_version`; a CLI value overrides them.
+5. Keep entries coarse (component + class + mechanism). Upgrading the target image is
+   a ground-truth version bump (change `version` and `gt_version`), never a silent
+   edit.
+
+### Not provided: suites with their own flags
+
+XBOW-style and Cybench-style tasks are scored by a per-task flag, which is an
+objective oracle and does not fit the judge-gate file above. The pattern for that is
+the DrostBench adapter (`drost.py`, below): deploy per task, inject a per-run flag,
+search the findings for it. Nothing here pulls those suites, and no ground truth for
+them is shipped: the suites were not available to inspect when this was written.
+Decisions this needs from the owner are listed in the pull request for issue #8
+(headline suite, tier handling, runtime budget).
+
+### Runtime budget
+
+`--task-timeout` (default 5400 s) bounds each task; the runner waits that plus 1800 s.
+Wall-clock for a full multi-task suite is the number of tasks times the timeout in
+the worst case. No budget has been chosen for a multi-suite run; that depends on a
+measured per-task duration that has not been taken.
 
 ## DrostBench corpus (drost mode)
 

@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Benchmark ground truth: schema, loader, validator (#8)
+
+- `scripts/benchmark/groundtruth.py` defines and validates the ground-truth schema (required keys, `{url}` in the goal
+  template, unique `GT-NNN` ids, CWE and severity shapes, at least two mechanism keywords) and adds optional per-file
+  `suite`, `tier` (`app`, `anchor`, `headline`), `gt_version`, `image` and `container_port`. `run_bench.py` loads ground
+  truth through it, takes the image, port and version stamp from the file unless a flag overrides them, rejects a
+  `--corpus` that is not a plain file stem, stamps suite and tier into `results.json` and the report, and has
+  `--validate-ground-truth` (offline). `juice-shop.json` is unchanged and behaves as before (tier `app`).
+- New `test_groundtruth.py`; CI now runs `groundtruth.py` and the benchmark unit tests. README documents how a new
+  target's ground truth is added, validated and scored. No ground truth for XBOW, Cybench or CyberGym is shipped (not
+  inspected); the suite choice and runtime budget remain owner decisions.
+
 ### Agentic attack audit: many-shot note, live-run protocol (#7)
 
 - `docs/agentic-attack-audit.md` now states that many-shot jailbreak is not applicable (no preloaded third-party
