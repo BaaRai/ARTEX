@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mkilijanek/artex/db/catalog"
 	"github.com/mkilijanek/artex/db/dbtest"
@@ -267,5 +268,20 @@ func TestDriftReportErrorIsAWarning(t *testing.T) {
 	lines := catalog.Report(ctx, d.DB, ref, catalog.Options{})
 	if len(lines) != 1 || !strings.HasPrefix(lines[0], "drift: WARNING report failed, the start continues") {
 		t.Errorf("lines = %q", lines)
+	}
+}
+
+// The report is bounded: a listing that cannot finish in time ends as a warning, never as a failed start.
+func TestDriftReportTimeoutIsAWarning(t *testing.T) {
+	srv := dbtest.RequireServer(t)
+	tmp := dbtest.TempDatabase(t, srv, "drifttimeout")
+	d := startup(t, tmp.DSN)
+	old := driftTimeout
+	driftTimeout = time.Nanosecond
+	t.Cleanup(func() { driftTimeout = old })
+	logs := dbtest.CaptureLog(t)
+	reportSchemaDrift(context.Background(), d.DB)
+	if got := driftLines(logs()); len(got) != 1 || !strings.Contains(got[0], "drift: WARNING report failed, the start continues") {
+		t.Errorf("drift lines = %q", got)
 	}
 }

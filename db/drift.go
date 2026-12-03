@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/mkilijanek/artex/db/catalog"
 )
@@ -30,6 +31,10 @@ func embeddedReference() ([]string, error) {
 	return referenceLines, referenceErr
 }
 
+// driftTimeout bounds the whole report: it runs while the schema lock is held, and a listing query that waits
+// behind a foreign lock must not hold up the start. A timeout is a warning like any other error of the report.
+var driftTimeout = 30 * time.Second
+
 // driftOptions are the seams of the startup drift report (a test replaces the server version).
 var driftOptions catalog.Options
 
@@ -42,6 +47,8 @@ func reportSchemaDrift(ctx context.Context, q catalog.Queryer) {
 		log.Print("[schema] drift: WARNING report failed, the start continues (the embedded reference cannot be read)")
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, driftTimeout)
+	defer cancel()
 	defer func() {
 		if recover() != nil {
 			log.Print("[schema] drift: WARNING report failed, the start continues (internal error)")

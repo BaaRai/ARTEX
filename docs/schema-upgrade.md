@@ -247,6 +247,8 @@ Notes.
 - The listing is taken under the schema lock, so another instance that starts at the same time cannot change the
   catalog under it: a concurrent start yields no false difference. A person changing the schema by hand at that
   moment can still be seen half-way.
+- The whole report is bounded to 30 seconds; a listing that waits longer (behind a long transaction of someone else)
+  ends as the `WARNING report failed` line and the start goes on.
 - It is a log line, not a metric or an API. Finding it: `grep 'drift:'` in the server log. A later, explicitly
   enabled mode that refuses to start on drift is not part of this.
 
@@ -724,8 +726,9 @@ message of the gate test):
    correct database". Update the reference sha256 in `db/schema_gate_test.go` and the `current` entry of
    `manifest.json`. The same file is embedded in the server binary (`db/drift.go`) and is what the startup drift report
    compares with, so this step is also what keeps the report quiet: a migration PR that skips it makes every start of
-   the new binary log `drift: missing ...` or `drift: changed ...` lines for its own objects. `TestDriftReportIsNoneOnFreshAndOnEveryRecordedShape`
-   fails in that case, in addition to the gate.
+   the new binary log `drift: missing ...` or `drift: changed ...` lines for its own objects. The gate's reference-hash
+   check already fails until it is done, and `TestDriftReportIsNoneOnFreshAndOnEveryRecordedShape` (run by `go test ./db`,
+   not by `scripts/upgrade-gate.sh`) fails when the reference and the migrations disagree.
 7. Do what the schema change needs beyond the matrix, none of which the gate failure names:
    - A new NOT NULL column of a table in a task archive needs an entry in `archiveRestoreDefaults`
      (`db/upgrade_archive_test.go`) naming the normaliser of the restore path that fills it (`TestUpgradeArchiveColumnsSurviveUpgrade`
