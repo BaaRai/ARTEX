@@ -188,6 +188,26 @@ func TestKubeCancelledExecKeepsTask(t *testing.T) {
 	}
 }
 
+// An IPv6 scope covering ::ffff:0:0/96 must not carry it as an except: the API
+// server rejects the policy and every exec of the task fails.
+func TestKubeIPv6ScopeHasNoMappedExcept(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	kt := &kubeTask{taskID: "t1", hash: kubeTaskHash("t1")}
+	for _, scope := range []string{"::/0", "::/1", "::/8", "::/80"} {
+		eg := dig(b.proxyPolicyObj("artex-p-"+kt.hash, kt, []string{scope}), "spec", "egress").([]any)
+		blk := dig(eg[len(eg)-1], "to", 0, "ipBlock").(map[string]any)
+		if blk["cidr"] != scope {
+			t.Fatalf("scope %s: block %v", scope, blk)
+		}
+		for _, x := range blk["except"].([]string) {
+			if strings.HasPrefix(x, "::ffff:") {
+				t.Errorf("scope %s: IPv4-mapped except %s", scope, x)
+			}
+		}
+	}
+}
+
 // policyAdmits reports whether an egress ipBlock of the policy admits addr.
 // NetworkPolicy rules add up, so one admitting block is enough.
 func policyAdmits(pol map[string]any, addr netip.Addr) bool {
@@ -287,10 +307,12 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 		if c.except == nil && len(ex) > 0 {
 			t.Errorf("scope %s: unexpected except %v", c.scope, ex)
 		}
-		// The API server takes an except only as a strict subset of the block.
+		// The API server takes an except only as a strict subset of the block,
+		// and reads an IPv4-mapped one as IPv4.
+		v4 := func(a netip.Addr) bool { return a.Is4() || a.Is4In6() }
 		for _, e := range ex {
 			sp, ep := netip.MustParsePrefix(c.scope), netip.MustParsePrefix(e)
-			if ep.Addr().Is4() != sp.Addr().Is4() || ep.Bits() <= sp.Bits() || !sp.Contains(ep.Addr()) {
+			if v4(ep.Addr()) != v4(sp.Addr()) || ep.Bits() <= sp.Bits() || !sp.Contains(ep.Addr()) {
 				t.Errorf("scope %s: except %s is not a strict subset", c.scope, e)
 			}
 		}
