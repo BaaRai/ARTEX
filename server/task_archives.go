@@ -234,8 +234,16 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	s.taskAgentMu.Lock()
 	delete(s.taskAgents, taskID)
 	s.taskAgentMu.Unlock()
-	s.m.forgetTask(taskID, job.TaskID)
+	s.forgetArchivedTask(taskID, job.TaskID)
 	return nil
+}
+
+// forgetArchivedTask removes an archived task from the manager and then drops its budget ledger.
+// StopTask already evicted the ledger, but until the manager forgets the task a late hook call
+// still sees it as live and builds a new one; evicting after the task is gone closes that gap.
+func (s *Server) forgetArchivedTask(taskID string, numericID int64) {
+	s.m.forgetTask(taskID, numericID)
+	s.engine.budgetEvict(taskID)
 }
 
 func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {

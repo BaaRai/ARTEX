@@ -198,6 +198,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
 	// and again on every policy save (saveLLMRetryPolicy).
 	s.applyRetryPolicy()
+	wireBudget(s.engine) // observe-only budget ledgers: both hooks before anything can run or be restored
 	// Every task uses a stable task router. An empty explicit chain is resolved by
 	// that router through Agent bindings and then the global provider, so adding a
 	// first chain to a running task takes effect on its very next LLM call.
@@ -752,6 +753,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/task-archives/{id}", s.queueTaskArchiveDelete)
 	mux.HandleFunc("POST /api/task-archives/delete/batch", s.deleteTaskArchivesBatch)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage", s.taskCoverage)
+	mux.HandleFunc("GET /api/tasks/{id}/budget", s.taskBudget)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage-graph", s.taskCoverageGraph)
 	mux.HandleFunc("GET /api/tasks/{id}/asset-refs", s.taskAssetRefs)
 	mux.HandleFunc("POST /api/tasks/{id}/assets", s.attachTaskAssets)
@@ -1969,7 +1971,12 @@ func (s *Server) taskCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cov.Enabled = true
-	writeJSON(w, 200, cov)
+	ans := coverageAnswer{Coverage: cov}
+	if ans.Ledger, err = s.taskCoverageLedger(t); err != nil {
+		log.Printf("[coverage] ledger of task %s unavailable: %v", t.ID, err)
+		ans.LedgerError = "coverage ledger unavailable"
+	}
+	writeJSON(w, 200, ans)
 }
 
 // taskCoverageGraph returns the force-directed asset coverage graph for a task:
@@ -4108,10 +4115,18 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			counts[ty] = len(ns)
 		}
 	}
-	md := report.Markdown(report.Input{
+	in := report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings,
-	})
+	}
+	if t.CoverageEnabled {
+		var err error
+		if in.Coverage, err = s.taskCoverageLedger(t); err != nil {
+			log.Printf("[report] coverage ledger of task %s unavailable: %v", t.ID, err)
+			in.CoverageUnavailable = true
+		}
+	}
+	md := report.Markdown(in)
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte(md))

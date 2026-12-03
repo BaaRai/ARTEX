@@ -19,6 +19,10 @@ type Input struct {
 	GeneratedAt time.Time
 	AssetCounts map[string]int
 	Findings    []*db.Node
+	// Coverage is the coverage ledger; nil leaves the section out. CoverageUnavailable says the
+	// ledger could not be loaded: the section then states that instead of being omitted.
+	Coverage            *db.CoverageLedger
+	CoverageUnavailable bool
 }
 
 type findingView struct {
@@ -88,7 +92,65 @@ func Markdown(in Input) string {
 		}
 	}
 
+	writeCoverage(&b, in)
 	return b.String()
+}
+
+// maxCoverageLines caps the class lines of the coverage section; the rest is a count line.
+const maxCoverageLines = 200
+
+// writeCoverage renders the "Coverage and completeness" section. Class names come out of
+// db.NormalizeCoverageClass (no backtick, no line break) and are set in code spans. Only numbers,
+// ids, class names and statuses are written; no goal text.
+func writeCoverage(b *strings.Builder, in Input) {
+	if in.Coverage == nil && !in.CoverageUnavailable {
+		return
+	}
+	b.WriteString("## Coverage and completeness\n\n")
+	if in.Coverage == nil {
+		b.WriteString("_Status: coverage ledger unavailable. It could not be loaded, so this report says nothing about what was examined._\n\n")
+		return
+	}
+	l := in.Coverage
+	fmt.Fprintf(b, "- Run: **%s**. %s\n", l.Completeness, l.Caveat)
+	if l.Assets != nil {
+		fmt.Fprintf(b, "- Assets tested: %d of %d in scope\n", l.Assets.Tested, l.Assets.Denominator)
+	}
+	fmt.Fprintf(b, "- Intents left open: %d\n", l.Intents.LeftOpen)
+	if l.UnclassifiedGoals > 0 {
+		fmt.Fprintf(b, "- Goals without a risk class: %d (no class obligation)\n", l.UnclassifiedGoals)
+	}
+	b.WriteString("\n")
+	if len(l.Classes) == 0 {
+		b.WriteString("_No risk classes are recorded for this task._\n\n")
+		return
+	}
+	for i, c := range l.Classes {
+		if i == maxCoverageLines {
+			fmt.Fprintf(b, "- ... and %d more\n", len(l.Classes)-maxCoverageLines)
+			break
+		}
+		switch c.Status {
+		case db.CoverageFindingReported:
+			fmt.Fprintf(b, "- `%s`: finding reported (%d confirmed)\n", c.Class, c.Findings)
+		case db.CoverageGoalMet:
+			fmt.Fprintf(b, "- `%s`: goal met (judged by the agent)%s\n", c.Class, evidenceNote(c.EvidenceIDs))
+		default:
+			fmt.Fprintf(b, "- `%s`: not examined: no finding does not mean no issue\n", c.Class)
+		}
+	}
+	b.WriteString("\n")
+}
+
+func evidenceNote(ids []int64) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		parts = append(parts, fmt.Sprint(id))
+	}
+	return ", evidence nodes " + strings.Join(parts, ", ")
 }
 
 func nz(s, d string) string {
