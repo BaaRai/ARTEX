@@ -28,3 +28,30 @@ func TestConfigFromOpenAIResponses(t *testing.T) {
 		t.Fatalf("NewProvider: %v", err)
 	}
 }
+
+// TestOpenAIResponsesDefaultModel: with no model set, the openai-responses
+// format defaults to a model OpenAI still serves. gpt-5 shuts down on
+// 2026-12-11 (OpenAI deprecations page); its listed replacement is gpt-6.2-sol.
+// An explicitly chosen model is kept as is.
+func TestOpenAIResponsesDefaultModel(t *testing.T) {
+	const want = "gpt-6.2-sol"
+	if c := ConfigFrom("openai-responses", "", "", "sk-x", ""); c.Model != want {
+		t.Fatalf("ConfigFrom default model=%q, want %q", c.Model, want)
+	}
+	if c := ConfigFrom("openai-responses", " gpt-5 ", "", "sk-x", ""); c.Model != "gpt-5" {
+		t.Fatalf("ConfigFrom explicit model=%q, want gpt-5 kept", c.Model)
+	}
+
+	t.Setenv("ARTEX_LLM_PROVIDER", "openai-responses")
+	t.Setenv("OPENAI_API_KEY", "sk-oai")
+	t.Setenv("ARTEX_LLM_BASE_URL", "")
+	t.Setenv("ARTEX_LLM_MODEL", "")
+	c, ok := FromEnv()
+	if !ok || c.Model != want {
+		t.Fatalf("FromEnv default model=%q ok=%v, want %q", c.Model, ok, want)
+	}
+	t.Setenv("ARTEX_LLM_MODEL", "gpt-5")
+	if c, ok := FromEnv(); !ok || c.Model != "gpt-5" {
+		t.Fatalf("FromEnv explicit model=%q ok=%v, want gpt-5 kept", c.Model, ok)
+	}
+}

@@ -42,6 +42,8 @@ import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 import type { LLMProfile, Task } from "@/lib/types";
 
+import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
+import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
 import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
@@ -75,14 +77,22 @@ function taskProfileIDs(task: Task): string[] {
   return task.llm_profile_id ? [String(task.llm_profile_id)] : [];
 }
 
+function taskLLMDraft(task: Task): TaskLLMDraft {
+  const profileIDs = taskProfileIDs(task);
+  return {
+    profileIDs,
+    rotate: task.llm_rotate ?? false,
+    activeProfileID: task.active_llm_profile_id ? String(task.active_llm_profile_id) : (profileIDs[0] ?? ""),
+  };
+}
+
 function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: LLMProfile[]; onUpdated: () => void }) {
-  const [open, setOpen] = React.useState(false);
-  const [profileIDs, setProfileIDs] = React.useState<string[]>(() => taskProfileIDs(task));
-  const [llmRotate, setLLMRotate] = React.useState(task.llm_rotate ?? false);
-  const [activeProfileID, setActiveProfileID] = React.useState(
-    task.active_llm_profile_id ? String(task.active_llm_profile_id) : (taskProfileIDs(task)[0] ?? ""),
+  const [state, dispatch] = React.useReducer(taskLLMControlReducer, task, (initialTask) =>
+    initTaskLLMControlState(taskLLMDraft(initialTask)),
   );
-  const [saving, setSaving] = React.useState(false);
+  const { open } = state;
+  const saving = state.requests.save.pending;
+  const { profileIDs, rotate: llmRotate, activeProfileID } = state.draft;
   const popoverContentRef = React.useRef<HTMLDivElement>(null);
 
   const chain = taskProfileIDs(task);
@@ -120,24 +130,20 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
   if (saving) saveLabel = t("Saving");
 
   const syncDraft = React.useCallback(() => {
-    const next = taskProfileIDs(task);
-    setLLMRotate(task.llm_rotate ?? false);
-    setProfileIDs(next);
-    setActiveProfileID(task.active_llm_profile_id ? String(task.active_llm_profile_id) : (next[0] ?? ""));
+    dispatch({ type: "draftReset", draft: taskLLMDraft(task) });
   }, [task]);
 
   const handleOpenChange = (next: boolean) => {
-    setOpen(next);
+    dispatch({ type: "openChanged", open: next });
     if (next) syncDraft();
   };
 
   const handleProfileIDsChange = (next: string[]) => {
-    setProfileIDs(next);
-    setActiveProfileID((current) => (next.includes(current) ? current : (next[0] ?? "")));
+    dispatch({ type: "profileIDsChanged", profileIDs: next });
   };
 
   const save = async () => {
-    setSaving(true);
+    dispatch({ type: "request/started", key: "save" });
     try {
       const result = await api.updateTaskLLMProfiles(
         task.id,
@@ -154,12 +160,12 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
             : t("LLM configs updated"),
         );
       }
-      setOpen(false);
+      dispatch({ type: "openChanged", open: false });
       onUpdated();
     } catch (error) {
       toast.error(t("Update failed: {error}", { error: (error as Error).message }));
     } finally {
-      setSaving(false);
+      dispatch({ type: "request/finished", key: "save" });
     }
   };
 
@@ -202,17 +208,22 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
           profiles={profiles}
           value={profileIDs}
           rotate={llmRotate}
-          onRotateChange={setLLMRotate}
+          onRotateChange={(rotate) => dispatch({ type: "rotateChanged", rotate })}
           onValueChange={handleProfileIDsChange}
           activeProfileId={activeProfileID}
-          onActiveProfileChange={setActiveProfileID}
+          onActiveProfileChange={(next) => dispatch({ type: "activeProfileChanged", activeProfileID: next })}
           inputId="task-llm-profiles"
           disabled={saving}
           portalContainer={popoverContentRef}
         />
 
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={() => setOpen(false)}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => dispatch({ type: "openChanged", open: false })}
+          >
             {t("Close")}
           </Button>
           <Button type="button" size="sm" onClick={save} disabled={saving}>
@@ -229,41 +240,48 @@ function TaskDetailInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
-  const [task, setTask] = React.useState<Task | null>(null);
-  const [paused, setPaused] = React.useState(false);
-  const [loaded, setLoaded] = React.useState(false);
+  const [state, dispatch] = React.useReducer(taskDetailReducer, initialTaskDetailState);
+  const { task, paused, loaded } = state.detail;
   const [tab, setTab] = useQueryState(
     "tab",
     "sessions",
     TABS.map((tab) => tab.value),
   );
-  const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
-  const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
-  const [archiving, setArchiving] = React.useState(false);
-  const [resumingPlanning, setResumingPlanning] = React.useState(false);
+  const { pendingSummary, profiles } = state;
+  const interceptPendingCount = pendingSummary.total;
+  const archiving = state.requests.archive.pending;
+  const resumingPlanning = state.requests.resumePlanning.pending;
 
   React.useEffect(() => {
     api
       .llmProfiles()
-      .then(setProfiles)
-      .catch(() => setProfiles([]));
+      .then((items) => dispatch({ type: "profilesLoaded", profiles: items }))
+      .catch(() => dispatch({ type: "profilesLoaded", profiles: [] }));
   }, []);
 
   React.useEffect(() => {
     let alive = true;
-    const load = () =>
-      api
-        .interceptTask(id)
-        .then((rows) => {
-          if (alive) setInterceptPendingCount(rows.filter((r) => r.status === "pending").length);
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
+    let inFlight = false;
+    const controller = new AbortController();
+    dispatch({ type: "pendingSummaryLoaded", summary: { total: 0, agents: [] } });
+    const load = async () => {
+      // The initial load and a visibility refresh must not overlap.
+      if (inFlight || !alive) return;
+      inFlight = true;
+      try {
+        const summary = await api.interceptTaskPendingSummary(id, controller.signal);
+        if (alive) dispatch({ type: "pendingSummaryLoaded", summary });
+      } catch {
+        // Keep the last snapshot; the next visible poll retries.
+      } finally {
+        inFlight = false;
+      }
+    };
     void load();
     const stopPolling = setVisibleInterval(load, 5000);
     return () => {
       alive = false;
+      controller.abort();
       stopPolling();
     };
   }, [id]);
@@ -284,8 +302,7 @@ function TaskDetailInner() {
           base.engine_mode = s?.engine_mode ?? at.engine_mode;
           base.paused = at.paused;
         }
-        setTask(base);
-        setPaused(at?.paused ?? base.paused ?? false);
+        dispatch({ type: "detailChanged", patch: { task: base, paused: at?.paused ?? base.paused ?? false } });
       })
       .catch(() => {
         // Keep the last rendered task state during a transient poll failure.
@@ -293,7 +310,7 @@ function TaskDetailInner() {
       .finally(() => {
         if (taskLoadInFlight.current === id) {
           taskLoadInFlight.current = null;
-          setLoaded(true);
+          dispatch({ type: "detailChanged", patch: { loaded: true } });
         }
       });
   }, [id]);
@@ -308,7 +325,7 @@ function TaskDetailInner() {
     const next = !paused;
     try {
       await api.controlTask(id, next ? "pause" : "resume");
-      setPaused(next);
+      dispatch({ type: "detailChanged", patch: { paused: next } });
       toast.success(next ? t("Exploration paused") : t("Exploration resumed"));
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
@@ -318,16 +335,16 @@ function TaskDetailInner() {
   // resume_planning clears the planner recovery state of a running task; the
   // server turns it into the full resume for a paused one.
   async function resumePlanning() {
-    setResumingPlanning(true);
+    dispatch({ type: "request/started", key: "resumePlanning" });
     try {
       await api.controlTask(id, "resume_planning");
-      setPaused(false);
+      dispatch({ type: "detailChanged", patch: { paused: false } });
       toast.success(t("Exploration resumed"));
       load();
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
     } finally {
-      setResumingPlanning(false);
+      dispatch({ type: "request/finished", key: "resumePlanning" });
     }
   }
 
@@ -344,14 +361,14 @@ function TaskDetailInner() {
 
   async function archiveTask() {
     if (!task || archiving) return;
-    setArchiving(true);
+    dispatch({ type: "request/started", key: "archive" });
     try {
       await api.archiveTask(task.id);
       toast.success(t("Task queued for archiving"));
       router.push("/function/tasks");
     } catch (error) {
       toast.error(t("Archive failed: {error}", { error: (error as Error).message }));
-      setArchiving(false);
+      dispatch({ type: "request/finished", key: "archive" });
     }
   }
 
@@ -514,7 +531,7 @@ function TaskDetailInner() {
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
-          <SessionsTab taskId={id} taskPaused={task?.status === "paused"} />
+          <SessionsTab taskId={id} taskPaused={task?.status === "paused"} pendingIntercepts={pendingSummary.agents} />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
           <OverviewTab taskId={id} />

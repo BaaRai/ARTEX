@@ -412,3 +412,29 @@ func TestWindowFilterChargesMaxTokens(t *testing.T) {
 		t.Fatalf("sent a request whose prompt+max_tokens cannot fit the window (calls=%d)", small.calls)
 	}
 }
+
+// A provider content/safety refusal (HTTP 400 with a known refusal code) fails
+// over, because a different model may accept the same request; a malformed 400
+// or a request-shape 400 that merely contains "safety" does not.
+func TestShouldFailoverContentPolicy(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"openai cyber_policy", fmt.Errorf(`openai: status 400: {"error":{"code":"cyber_policy"}}`), true},
+		{"openai moderation", fmt.Errorf("openai: status 400: content_policy_violation"), true},
+		{"openai invalid_prompt", fmt.Errorf(`openai: status 400: {"code":"invalid_prompt"}`), true},
+		{"azure content_filter", fmt.Errorf(`azure: status 400: {"code":"content_filter"}`), true},
+		{"openai safety_identifier param", fmt.Errorf("openai: status 400: Unknown parameter: 'safety_identifier'"), false},
+		{"gemini safety_settings param", fmt.Errorf("gemini: status 400: invalid safety_settings"), false},
+		{"plain malformed 400", fmt.Errorf("openai: status 400: bad request"), false},
+		{"500 still fails over", fmt.Errorf("openai: status 500: down"), true},
+	}
+	for _, c := range cases {
+		if got := shouldFailover(ctx, c.err); got != c.want {
+			t.Errorf("%s: shouldFailover=%v, want %v", c.name, got, c.want)
+		}
+	}
+}

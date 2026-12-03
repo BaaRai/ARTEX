@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -80,12 +82,7 @@ func isGoRunDir(dir string) bool {
 			return true
 		}
 	}
-	for _, seg := range strings.Split(filepath.ToSlash(dir), "/") {
-		if seg == "go-build" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "go-build")
 }
 
 // Path returns the config file path. Resolution order:
@@ -230,6 +227,9 @@ func (d Database) buildDSN() string {
 	if host == "" {
 		host = "127.0.0.1"
 	}
+	// A bare IPv6 address needs brackets in a URL authority; JoinHostPort adds
+	// them, so drop any the operator already typed.
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	port := d.Port
 	if port == 0 {
 		port = 5432
@@ -240,7 +240,7 @@ func (d Database) buildDSN() string {
 	}
 	u := url.URL{
 		Scheme: "postgres",
-		Host:   host + ":" + strconv.Itoa(port),
+		Host:   net.JoinHostPort(host, strconv.Itoa(port)),
 		Path:   "/" + d.DBName,
 	}
 	if d.User != "" {

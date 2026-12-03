@@ -166,6 +166,13 @@ func TestDecomposeGoalsValidStructuredToolCallAccepted(t *testing.T) {
 	if prov.calls() != 2 {
 		t.Fatalf("expected 2 turns with no retry, got %d", prov.calls())
 	}
+	// A multi-turn session: the static system prompt (with the tools before it)
+	// must carry a cache breakpoint, or every turn resends it uncached.
+	for i, req := range prov.reqs {
+		if req.DynamicBoundary < 1 {
+			t.Fatalf("request %d: DynamicBoundary=%d, want the system prompt cached", i, req.DynamicBoundary)
+		}
+	}
 }
 
 func TestDecomposeGoalsRejectsEmptyTaskGoalAndEmptyToolArgs(t *testing.T) {

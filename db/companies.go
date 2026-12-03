@@ -120,7 +120,8 @@ RETURNING id, (xmax = 0)`, name, nkey, logoVal).Scan(&id, &created)
 // The company, its valid initial scope rules, and derived asset attribution are
 // committed atomically. Invalid inputs retain the legacy partial-validation
 // contract and are reported without preventing valid rules from being stored.
-func (s *CompanyStore) CreateCompanyWithScope(name, logo string, inputs []ScopeInput, reason string) (
+// approved records whether an operator entered the rules (see insertScopeRulesTx).
+func (s *CompanyStore) CreateCompanyWithScope(name, logo string, inputs []ScopeInput, reason string, approved bool) (
 	id int64, added, skipped, invalid int, validationErrors []string, err error,
 ) {
 	if err := ValidateCompanyScopeInputBounds(inputs); err != nil {
@@ -155,7 +156,7 @@ RETURNING id`, name, nkey, logoVal).Scan(&id); err != nil {
 		return 0, 0, 0, invalid, validationErrors, err
 	}
 
-	added, skipped, needsAttribution, err := insertScopeRulesTx(tx, id, rules, reason)
+	added, skipped, needsAttribution, err := insertScopeRulesTx(tx, id, rules, reason, approved)
 	if err != nil {
 		return 0, 0, 0, invalid, validationErrors, err
 	}
@@ -320,18 +321,18 @@ ORDER BY id`, companyID)
 
 // AddScope parses and inserts scope lines for a company, then reattributes assets.
 // Returns counts of added, skipped, and invalid lines.
-func (s *CompanyStore) AddScope(companyID int64, lines []string, reason string) (added, skipped, invalid int, errors []string) {
+func (s *CompanyStore) AddScope(companyID int64, lines []string, reason string, approved bool) (added, skipped, invalid int, errors []string) {
 	inputs := make([]ScopeInput, 0, len(lines))
 	for _, line := range lines {
 		inputs = append(inputs, ScopeInput{Value: line})
 	}
-	return s.AddScopeInputs(companyID, inputs, reason)
+	return s.AddScopeInputs(companyID, inputs, reason, approved)
 }
 
 // AddScopeInputs inserts structured scope rules. Empty kinds use the automatic
 // CIDR/IP/ICP/domain/keyword classification used by AddScope.
-func (s *CompanyStore) AddScopeInputs(companyID int64, inputs []ScopeInput, reason string) (added, skipped, invalid int, errors []string) {
-	added, skipped, invalid, validationErrors, err := s.AddScopeInputsChecked(companyID, inputs, reason)
+func (s *CompanyStore) AddScopeInputs(companyID int64, inputs []ScopeInput, reason string, approved bool) (added, skipped, invalid int, errors []string) {
+	added, skipped, invalid, validationErrors, err := s.AddScopeInputsChecked(companyID, inputs, reason, approved)
 	if err != nil {
 		validationErrors = append(validationErrors, err.Error())
 	}
@@ -339,8 +340,9 @@ func (s *CompanyStore) AddScopeInputs(companyID int64, inputs []ScopeInput, reas
 }
 
 // AddScopeInputsChecked inserts structured scope rules while keeping input
-// validation separate from storage and transaction errors.
-func (s *CompanyStore) AddScopeInputsChecked(companyID int64, inputs []ScopeInput, reason string) (
+// validation separate from storage and transaction errors. approved records
+// whether an operator entered the rules (see insertScopeRulesTx).
+func (s *CompanyStore) AddScopeInputsChecked(companyID int64, inputs []ScopeInput, reason string, approved bool) (
 	added, skipped, invalid int, validationErrors []string, err error,
 ) {
 	if err := ValidateCompanyScopeInputBounds(inputs); err != nil {
@@ -367,7 +369,7 @@ func (s *CompanyStore) AddScopeInputsChecked(companyID int64, inputs []ScopeInpu
 		}
 		return 0, 0, invalid, errors, nil
 	}
-	added, skipped, needsAttribution, err := insertScopeRulesTx(tx, companyID, rules, reason)
+	added, skipped, needsAttribution, err := insertScopeRulesTx(tx, companyID, rules, reason, approved)
 	if err != nil {
 		return 0, 0, invalid, errors, err
 	}
@@ -430,11 +432,15 @@ func lockCompanyScopeMutation(tx *sql.Tx) error {
 	return err
 }
 
-func insertScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reason string) (
+// insertScopeRulesTx stores rules with approved_by_operator=approved. Pass true
+// only from an operator path: approved domain and IP/CIDR rules are what a later
+// operator company approval copies into task_scope_egress. Agent and sync writes
+// pass false, so they keep attributing assets but never widen sandbox egress.
+func insertScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reason string, approved bool) (
 	added, skipped int, needsAttribution bool, err error,
 ) {
 	for _, rule := range rules {
-		inserted, insertErr := insertScopeRuleTx(tx, companyID, rule, reason)
+		inserted, insertErr := insertScopeRuleTx(tx, companyID, rule, reason, approved)
 		if insertErr != nil {
 			return 0, 0, false, insertErr
 		}
@@ -449,28 +455,34 @@ func insertScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reason
 }
 
 // insertScopeRuleTx inserts a scope rule. inserted=false means a duplicate was
-// ignored by ON CONFLICT, not an error.
-func insertScopeRuleTx(tx *sql.Tx, companyID int64, rule ParsedScope, reason string) (inserted bool, err error) {
+// ignored by ON CONFLICT, not an error. An operator write of a rule an agent
+// already stored approves the existing row and counts as inserted; an agent
+// write never clears an operator approval.
+func insertScopeRuleTx(tx *sql.Tx, companyID int64, rule ParsedScope, reason string, approved bool) (inserted bool, err error) {
+	onConflict := "DO NOTHING"
+	if approved {
+		onConflict = "DO UPDATE SET approved_by_operator = TRUE WHERE NOT company_scope.approved_by_operator"
+	}
 	var res interface{ RowsAffected() (int64, error) }
 	switch rule.Kind {
 	case "domain":
 		res, err = tx.Exec(`
-INSERT INTO company_scope(company_id, kind, domain, raw, reason)
-VALUES ($1, 'domain', $2, $3, $4)
-ON CONFLICT ON CONSTRAINT uq_sv2_domain DO NOTHING`,
-			companyID, rule.Domain, rule.Raw, reason)
+INSERT INTO company_scope(company_id, kind, domain, raw, reason, approved_by_operator)
+VALUES ($1, 'domain', $2, $3, $4, $5)
+ON CONFLICT ON CONSTRAINT uq_sv2_domain `+onConflict,
+			companyID, rule.Domain, rule.Raw, reason, approved)
 	case "ip", "cidr":
 		res, err = tx.Exec(`
-INSERT INTO company_scope(company_id, kind, net, raw, reason)
-VALUES ($1, $2, $3::cidr, $4, $5)
-ON CONFLICT ON CONSTRAINT uq_sv2_net DO NOTHING`,
-			companyID, rule.Kind, rule.Net, rule.Raw, reason)
+INSERT INTO company_scope(company_id, kind, net, raw, reason, approved_by_operator)
+VALUES ($1, $2, $3::cidr, $4, $5, $6)
+ON CONFLICT ON CONSTRAINT uq_sv2_net `+onConflict,
+			companyID, rule.Kind, rule.Net, rule.Raw, reason, approved)
 	case "icp", "keyword":
 		res, err = tx.Exec(`
-INSERT INTO company_scope(company_id, kind, value, raw, reason)
-VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (company_id, kind, value) WHERE kind IN ('icp','keyword') DO NOTHING`,
-			companyID, rule.Kind, rule.Value, rule.Raw, reason)
+INSERT INTO company_scope(company_id, kind, value, raw, reason, approved_by_operator)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (company_id, kind, value) WHERE kind IN ('icp','keyword') `+onConflict,
+			companyID, rule.Kind, rule.Value, rule.Raw, reason, approved)
 	default:
 		return false, fmt.Errorf("unsupported company scope kind %q", rule.Kind)
 	}
@@ -650,17 +662,17 @@ func malformedIPAssetWarningText(total int, samples []string) string {
 }
 
 // UpdateScope replaces all scope rules for a company and reattributes.
-func (s *CompanyStore) UpdateScope(companyID int64, lines []string, reason string) (added, invalid int, errs []string) {
+func (s *CompanyStore) UpdateScope(companyID int64, lines []string, reason string, approved bool) (added, invalid int, errs []string) {
 	inputs := make([]ScopeInput, 0, len(lines))
 	for _, line := range lines {
 		inputs = append(inputs, ScopeInput{Value: line})
 	}
-	return s.UpdateScopeInputs(companyID, inputs, reason)
+	return s.UpdateScopeInputs(companyID, inputs, reason, approved)
 }
 
 // UpdateScopeInputs replaces all rules with a structured set.
-func (s *CompanyStore) UpdateScopeInputs(companyID int64, inputs []ScopeInput, reason string) (added, invalid int, errs []string) {
-	added, invalid, validationErrors, err := s.UpdateScopeInputsChecked(companyID, inputs, reason)
+func (s *CompanyStore) UpdateScopeInputs(companyID int64, inputs []ScopeInput, reason string, approved bool) (added, invalid int, errs []string) {
+	added, invalid, validationErrors, err := s.UpdateScopeInputsChecked(companyID, inputs, reason, approved)
 	if err != nil {
 		validationErrors = append(validationErrors, err.Error())
 	}
@@ -668,8 +680,9 @@ func (s *CompanyStore) UpdateScopeInputs(companyID int64, inputs []ScopeInput, r
 }
 
 // UpdateScopeInputsChecked replaces all rules while separating validation
-// feedback from storage and transaction failures.
-func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeInput, reason string) (
+// feedback from storage and transaction failures. approved records whether an
+// operator entered the rules (see insertScopeRulesTx).
+func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeInput, reason string, approved bool) (
 	added, invalid int, validationErrors []string, err error,
 ) {
 	if err := ValidateCompanyScopeInputBounds(inputs); err != nil {
@@ -698,7 +711,7 @@ func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeI
 	if _, err := tx.Exec(`DELETE FROM company_scope WHERE company_id = $1`, companyID); err != nil {
 		return 0, invalid, errs, err
 	}
-	added, _, _, err = insertScopeRulesTx(tx, companyID, rules, reason)
+	added, _, _, err = insertScopeRulesTx(tx, companyID, rules, reason, approved)
 	if err != nil {
 		return 0, invalid, errs, err
 	}

@@ -215,7 +215,7 @@ func detailedReportLimit(body, heading string, limit int) string {
 // closing fence both count, which is exactly what a Markdown renderer pairs up.
 func unbalancedFence(s string) bool {
 	fences := 0
-	for _, line := range strings.Split(s, "\n") {
+	for line := range strings.SplitSeq(s, "\n") {
 		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "```") {
 			fences++
 		}

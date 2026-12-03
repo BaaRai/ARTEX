@@ -9,11 +9,15 @@ package enrich
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"html"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,6 +31,21 @@ import (
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
 )
+
+// dnsResolversEnv selects the resolvers DNS enrichment may query. DNS leaves the
+// panel directly, not through the recording/egress proxy, so it is a separate
+// egress boundary: an operator who proxies target traffic still exposes target
+// names to whatever resolver this setting selects.
+//
+//	unset     use the deployment's own resolvers (/etc/resolv.conf)
+//	off       disable DNS enrichment entirely (fail closed)
+//	list      comma-separated IP, IP:port or host:port entries
+//
+// No public resolvers are hardcoded: a host without /etc/resolv.conf and without
+// this setting keeps enrichment disabled.
+const dnsResolversEnv = "ARTEX_DNS_RESOLVERS"
+
+const resolvConfPath = "/etc/resolv.conf"
 
 type jobKind int
 
@@ -68,16 +87,7 @@ func New(as *db.AssetStore, proxy func() string, workers int) *Engine {
 	if workers <= 0 {
 		workers = 4
 	}
-	resolv, err := dnsx.New(dnsx.Options{
-		BaseResolvers: dnsx.DefaultResolvers,
-		MaxRetries:    3,
-		QuestionTypes: []uint16{dns.TypeA, dns.TypeAAAA, dns.TypeCNAME},
-		Timeout:       4 * time.Second,
-	})
-	if err != nil {
-		slog.Warn("[enrich] dnsx init failed, DNS resolution disabled", "err", err)
-		resolv = nil
-	}
+	resolv := newResolver(os.Getenv(dnsResolversEnv), os.ReadFile)
 	e := &Engine{
 		as:     as,
 		resolv: resolv,
@@ -89,6 +99,124 @@ func New(as *db.AssetStore, proxy func() string, workers int) *Engine {
 		go e.worker()
 	}
 	return e
+}
+
+// newResolver builds the DNS client from an explicit resolver setting. An empty
+// setting falls back to the deployment's /etc/resolv.conf; anything else that
+// does not yield a usable resolver leaves DNS disabled and logs why, so
+// enrichment never silently sends target names to a public resolver.
+func newResolver(setting string, readFile func(string) ([]byte, error)) *dnsx.DNSX {
+	resolvers, disabled, err := resolveResolverList(setting, readFile)
+	switch {
+	case disabled:
+		slog.Info("[enrich] DNS enrichment disabled by " + dnsResolversEnv)
+		return nil
+	case err != nil:
+		slog.Warn("[enrich] DNS enrichment disabled: invalid "+dnsResolversEnv, "err", err)
+		return nil
+	case len(resolvers) == 0:
+		slog.Warn("[enrich] DNS enrichment disabled: no resolver configured; set " + dnsResolversEnv + " or provide /etc/resolv.conf")
+		return nil
+	}
+	resolv, err := dnsx.New(dnsx.Options{
+		BaseResolvers: resolvers,
+		MaxRetries:    3,
+		QuestionTypes: []uint16{dns.TypeA, dns.TypeAAAA, dns.TypeCNAME},
+		Timeout:       4 * time.Second,
+	})
+	if err != nil {
+		slog.Warn("[enrich] dnsx init failed, DNS resolution disabled", "err", err)
+		return nil
+	}
+	slog.Info("[enrich] DNS enrichment resolvers", "resolvers", strings.Join(resolvers, ","))
+	return resolv
+}
+
+// resolveResolverList parses the setting. disabled reports the explicit off
+// switch; otherwise the returned list is what enrichment may query.
+func resolveResolverList(setting string, readFile func(string) ([]byte, error)) (resolvers []string, disabled bool, err error) {
+	raw := strings.TrimSpace(setting)
+	switch strings.ToLower(raw) {
+	case "off", "none", "disabled":
+		return nil, true, nil
+	case "":
+		return systemResolvers(readFile), false, nil
+	}
+	for _, part := range strings.Split(raw, ",") {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		r, err := normalizeResolver(part)
+		if err != nil {
+			return nil, false, err
+		}
+		if !containsString(resolvers, r) {
+			resolvers = append(resolvers, r)
+		}
+	}
+	return resolvers, false, nil
+}
+
+// systemResolvers reads the deployment's configured nameservers. A missing or
+// unreadable file yields no resolvers, which disables enrichment.
+func systemResolvers(readFile func(string) ([]byte, error)) []string {
+	raw, err := readFile(resolvConfPath)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "nameserver" {
+			continue
+		}
+		r, err := normalizeResolver(fields[1])
+		if err != nil || containsString(out, r) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// normalizeResolver accepts an IP, IP:port, host:port, or a dnsx-style
+// udp:host:port entry and returns the udp:[[host]]:port form dnsx expects.
+func normalizeResolver(entry string) (string, error) {
+	s := strings.TrimSpace(entry)
+	for _, prefix := range []string{"udp:", "tcp:"} {
+		if strings.HasPrefix(s, prefix) {
+			if prefix == "tcp:" {
+				return "", fmt.Errorf("%q: only UDP resolvers are supported", entry)
+			}
+			s = strings.TrimPrefix(s, prefix)
+		}
+	}
+	if s == "" {
+		return "", fmt.Errorf("empty resolver")
+	}
+	if strings.Contains(s, "://") {
+		return "", fmt.Errorf("%q: want host:port, not a URL", entry)
+	}
+	if ip, err := netip.ParseAddr(s); err == nil {
+		return "udp:" + net.JoinHostPort(ip.String(), "53"), nil
+	}
+	host, port, err := net.SplitHostPort(s)
+	if err != nil || host == "" || port == "" {
+		return "", fmt.Errorf("%q: want an IP, IP:port or host:port", entry)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("%q: invalid port %q", entry, port)
+	}
+	return "udp:" + net.JoinHostPort(host, port), nil
+}
+
+func containsString(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }
 
 // buildClient returns an HTTP client that dials via the recording proxy (resolved

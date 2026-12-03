@@ -640,7 +640,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	situational += plannerBudgetBlock(ctx)
 	// Coverage ledger (coverage-only): compact line each round; capped gap list on a
 	// wrap-up round. Its agent-reported gap lines are framed with this message's env.
-	budgetRound, _ := ctx.Value(budgetRoundKey{}).(BudgetRound)
+	budgetRound := budgetRoundFrom(ctx)
 	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
@@ -660,7 +660,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("planner", nil, clamped)
 	}
-	observedProvider := &planningProvider{Provider: p.prov}
+	observedProvider := &planningProvider{Provider: p.prov, budget: budgetRound.Meter}
 	opts := agentcore.Options{
 		Provider:        observedProvider,
 		SystemPrompt:    system,
@@ -684,8 +684,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		BashEnv:               proxyEnv(p.proxyAddr, p.proxyCACert), // Bash subcommands go through the proxy + trust its CA by default
 		WorkingDir:            taskDir,                              // the main run directory <workDir>/tasks/<taskID>/main
 		ToolOutputDir:         TaskToolOutputDir(p.workDir, taskID, taskDir),
-		MaxTurns:              p.maxTurns, // 0 = unlimited (configurable in agent management)
-		MaxDuration:           maxDur,     // 0=unlimited; with a deadline = time remaining until it
+		MaxTurns:              p.turnCap(ctx), // 0 = unlimited; clamped by task turn budget and forced wrap-up cap
+		MaxDuration:           maxDur,         // 0=unlimited; with a deadline = time remaining until it
 		Compaction:            compactionConfig(p.compactionWindow()),
 		// Planning todos shared across wake-ups: keep the serial chain across rounds (the session is new; the store isn't).
 		Todos: p.todoFor(ts.ID()),
@@ -704,6 +704,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
 	}
+	opts.Hooks = wrapPlannerBudgetHooks(opts.Hooks, budgetRound)
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
 	// The session id is the provider-side identity (session header, usage metering)
 	// with or without persistence; Norma only puts it on ctx when it writes a transcript.
@@ -755,7 +756,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 				emit(r)
 			}
 		})
-	if err == nil && !tsx.GoalMet && !tc.Final {
+	if err == nil && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp && (budgetRound.Meter == nil || !budgetRound.Meter.Exhausted()) {
 		err = p.checkPlanningProgress(ctx, ts, tsx, before, terminal, observedProvider.refused.Load(), toolErrors)
 	}
 	return tsx.GoalMet, tsx.Reason, err

@@ -105,8 +105,13 @@ func normalizeDiscoverySurfaceHost(surface string) string {
 	if i := strings.IndexAny(s, "/?#"); i >= 0 {
 		s = s[:i]
 	}
-	if host, _, ok := strings.Cut(s, ":"); ok && !strings.Contains(host, "]") {
-		s = host
+	if strings.HasPrefix(s, "[") {
+		if end := strings.IndexByte(s, ']'); end > 0 {
+			return s[1:end]
+		}
+	}
+	if strings.Count(s, ":") == 1 {
+		s, _, _ = strings.Cut(s, ":")
 	}
 	return strings.TrimSuffix(s, ".")
 }

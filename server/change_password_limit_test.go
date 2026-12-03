@@ -26,7 +26,7 @@ func TestPasswordChangeWaitBlocksByIPAndToken(t *testing.T) {
 	clk := newFakeClock()
 	s := &Server{pwdLimit: newLoginLimiter(clk.now)}
 	const tok = "stolen-session"
-	for i := 0; i < loginMaxAttempts; i++ {
+	for i := range loginMaxAttempts {
 		if wait := s.passwordChangeWait(changePasswordRequest("192.0.2.50:40000", tok)); wait != 0 {
 			t.Fatalf("attempt %d blocked after %v", i+1, wait)
 		}
@@ -36,7 +36,7 @@ func TestPasswordChangeWaitBlocksByIPAndToken(t *testing.T) {
 	}
 
 	s = &Server{pwdLimit: newLoginLimiter(clk.now)}
-	for i := 0; i < loginMaxAttempts; i++ {
+	for i := range loginMaxAttempts {
 		remote := fmt.Sprintf("198.51.100.%d:40000", i+1)
 		if wait := s.passwordChangeWait(changePasswordRequest(remote, tok)); wait != 0 {
 			t.Fatalf("rotated IP attempt %d blocked after %v", i+1, wait)
@@ -47,7 +47,7 @@ func TestPasswordChangeWaitBlocksByIPAndToken(t *testing.T) {
 	}
 
 	s = &Server{pwdLimit: newLoginLimiter(clk.now)}
-	for i := 0; i < loginMaxAttempts; i++ {
+	for i := range loginMaxAttempts {
 		if wait := s.passwordChangeWait(changePasswordRequest("192.0.2.51:40000", tok)); wait != 0 {
 			t.Fatalf("fill attempt %d blocked after %v", i+1, wait)
 		}
@@ -107,9 +107,9 @@ func TestChangePasswordRateLimitReturns429WithRetryAfter(t *testing.T) {
 	clk := newFakeClock()
 	_, _, post := changePasswordServer(t, clk)
 	const ip = "192.0.2.40:40000"
-	for i := 0; i < loginMaxAttempts; i++ {
-		if w := post(ip, "wrong-password-xx", "correct-horse-9"); w.Code != 401 {
-			t.Fatalf("attempt %d: status=%d want 401; body=%s", i+1, w.Code, w.Body.String())
+	for i := range loginMaxAttempts {
+		if w := post(ip, "wrong-password-xx", "correct-horse-9"); w.Code != 403 {
+			t.Fatalf("attempt %d: status=%d want 403; body=%s", i+1, w.Code, w.Body.String())
 		}
 	}
 	w := post(ip, changePasswordOK, "correct-horse-9")
@@ -130,10 +130,10 @@ func TestChangePasswordRateLimitReturns429WithRetryAfter(t *testing.T) {
 func TestChangePasswordRateLimitFollowsStolenTokenAcrossIPs(t *testing.T) {
 	clk := newFakeClock()
 	_, _, post := changePasswordServer(t, clk)
-	for i := 0; i < loginMaxAttempts; i++ {
+	for i := range loginMaxAttempts {
 		remote := fmt.Sprintf("198.51.100.%d:40000", i+1)
-		if w := post(remote, "wrong-password-xx", "correct-horse-9"); w.Code != 401 {
-			t.Fatalf("attempt %d from %s: status=%d want 401; body=%s", i+1, remote, w.Code, w.Body.String())
+		if w := post(remote, "wrong-password-xx", "correct-horse-9"); w.Code != 403 {
+			t.Fatalf("attempt %d from %s: status=%d want 403; body=%s", i+1, remote, w.Code, w.Body.String())
 		}
 	}
 	if w := post("203.0.113.9:40000", changePasswordOK, "correct-horse-9"); w.Code != 429 {
@@ -145,9 +145,9 @@ func TestChangePasswordSuccessResetsCounter(t *testing.T) {
 	clk := newFakeClock()
 	s, tok, post := changePasswordServer(t, clk)
 	const ip = "192.0.2.41:40000"
-	for i := 0; i < loginMaxAttempts-1; i++ {
-		if w := post(ip, "wrong-password-xx", "correct-horse-9"); w.Code != 401 {
-			t.Fatalf("attempt %d: status=%d want 401; body=%s", i+1, w.Code, w.Body.String())
+	for i := range loginMaxAttempts - 1 {
+		if w := post(ip, "wrong-password-xx", "correct-horse-9"); w.Code != 403 {
+			t.Fatalf("attempt %d: status=%d want 403; body=%s", i+1, w.Code, w.Body.String())
 		}
 	}
 	if w := post(ip, changePasswordOK, "correct-horse-2"); w.Code != 200 {
@@ -180,9 +180,9 @@ func TestChangePasswordSuccessResetsCounter(t *testing.T) {
 		s.authChangePassword(rec, r)
 		return rec
 	}
-	for i := 0; i < loginMaxAttempts; i++ {
-		if w := post2("wrong-password-xx", "correct-horse-9"); w.Code != 401 {
-			t.Fatalf("after reset attempt %d: status=%d want 401; body=%s", i+1, w.Code, w.Body.String())
+	for i := range loginMaxAttempts {
+		if w := post2("wrong-password-xx", "correct-horse-9"); w.Code != 403 {
+			t.Fatalf("after reset attempt %d: status=%d want 403; body=%s", i+1, w.Code, w.Body.String())
 		}
 	}
 	if w := post2("wrong-password-xx", "correct-horse-9"); w.Code != 429 {
@@ -195,7 +195,7 @@ func TestChangePasswordUnauthenticatedDoesNotCount(t *testing.T) {
 	s, _, post := changePasswordServer(t, clk)
 	const ip = "192.0.2.42:40000"
 	body := `{"old_password":"wrong-password-xx","new_password":"correct-horse-9"}`
-	for i := 0; i < loginMaxAttempts+1; i++ {
+	for i := range loginMaxAttempts + 1 {
 		r := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(body))
 		r.RemoteAddr = ip
 		r.Header.Set("Authorization", "Bearer not-a-token")
@@ -205,7 +205,7 @@ func TestChangePasswordUnauthenticatedDoesNotCount(t *testing.T) {
 			t.Fatalf("unauthenticated attempt %d: status=%d want 401; body=%s", i+1, w.Code, w.Body.String())
 		}
 	}
-	if w := post(ip, "wrong-password-xx", "correct-horse-9"); w.Code != 401 {
+	if w := post(ip, "wrong-password-xx", "correct-horse-9"); w.Code != 403 {
 		t.Fatalf("counted unauthenticated attempts: status=%d body=%s", w.Code, w.Body.String())
 	}
 }

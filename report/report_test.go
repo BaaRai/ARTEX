@@ -41,7 +41,7 @@ func TestMarkdownCoverageGaps(t *testing.T) {
 // The report lists at most reportMaxGaps gaps, then a count line.
 func TestMarkdownCoverageGapsCap(t *testing.T) {
 	var entries []db.CoverageEntry
-	for i := 0; i < reportMaxGaps+30; i++ {
+	for range reportMaxGaps + 30 {
 		entries = append(entries, db.CoverageEntry{Surface: "/p", RiskArea: "xss", Outcome: db.OutcomeNeedsFollowUp})
 	}
 	md := Markdown(Input{Title: "t", Coverage: db.BuildCoverageLedger(entries, nil, db.CoverageCompleteness{})})
@@ -399,5 +399,98 @@ func TestFindingFilenameUnicodeAndIDSuffix(t *testing.T) {
 	}
 	if !strings.HasSuffix(f1, "_101.md") || !strings.HasSuffix(f2, "_102.md") || f1 == f2 {
 		t.Fatalf("expected preserved distinct ID suffixes: f1=%q f2=%q", f1, f2)
+	}
+}
+
+// Evidence that contains its own ``` line must stay inside its code block in
+// every export that prints it.
+func TestEvidenceWithBacktickFenceStaysInBlock(t *testing.T) {
+	ev := "HTTP/1.1 200 OK\n\n```\n# injected heading\n[click](http://evil.example)"
+	f := &db.DBFinding{ID: 7, Name: "x", Severity: "high", Evidence: ev, CreatedAt: time.Unix(1, 0)}
+	for name, md := range map[string]string{
+		"summary": FindingsMarkdown([]*db.DBFinding{f}, time.Unix(2, 0)),
+		"single":  SingleFindingMarkdown(f, time.Unix(2, 0)),
+	} {
+		i := strings.Index(md, ev)
+		if i < 0 {
+			t.Fatalf("%s: evidence missing", name)
+		}
+		before := md[:i]
+		after := md[i+len(ev):]
+		if !strings.Contains(before, "````\n") || !strings.HasPrefix(after, "\n````\n") {
+			t.Errorf("%s: evidence is not wrapped in a fence longer than its own backticks:\n%s", name, md)
+		}
+	}
+}
+
+// severity is free text from the model. A label outside critical/high/medium/low
+// ("info", "informational") must sort after low in the task report and in the
+// exports, not ahead of critical findings; a legacy capitalised "High" sorts as high.
+func TestUnknownSeveritySortsAfterLow(t *testing.T) {
+	md := Markdown(Input{Title: "t", Findings: []*db.Node{
+		reportNode(1, "info", "banner-disclosure"),
+		reportNode(2, "low", "cookie-flag"),
+		reportNode(3, "critical", "rce"),
+		reportNode(4, "High", "idor"),
+		reportNode(5, "", "unrated"),
+	}})
+	order := []string{"rce", "idor", "cookie-flag", "banner-disclosure", "unrated"}
+	last := -1
+	for _, name := range order {
+		i := strings.Index(md, "] "+name+"\n")
+		if i < 0 || i < last {
+			t.Fatalf("report order is not %v:\n%s", order, md)
+		}
+		last = i
+	}
+
+	now := time.Now()
+	fs := []*db.DBFinding{
+		{ID: 1, Name: "banner-disclosure", Severity: "informational", CreatedAt: now},
+		{ID: 2, Name: "cookie-flag", Severity: "low", CreatedAt: now},
+		{ID: 3, Name: "rce", Severity: "critical", CreatedAt: now},
+	}
+	sortFindingsForExport(fs)
+	if got := []string{fs[0].Name, fs[1].Name, fs[2].Name}; strings.Join(got, ",") != "rce,cookie-flag,banner-disclosure" {
+		t.Fatalf("export order = %v, want rce, cookie-flag, banner-disclosure", got)
+	}
+}
+
+// A finding the operator triaged as false positive, duplicate or ignored is not
+// a vulnerability of the task: the report neither counts nor lists it, whether
+// the label is read from the node payload or only from the standalone row.
+func TestMarkdownLeavesOutTriagedFindings(t *testing.T) {
+	triaged := func(id int64, name, status string) *db.Node {
+		n := reportNode(id, "high", name)
+		n.Payload = []byte(strings.Replace(string(n.Payload), `{`, `{"status":"`+status+`",`, 1))
+		return n
+	}
+	findings := []*db.Node{
+		reportNode(1, "high", "real-idor"),
+		triaged(2, "fp-sqli", db.FindingFalsePositive),
+		triaged(3, "dup-xss", db.FindingDuplicate),
+		reportNode(4, "medium", "ignored-by-row"),
+		triaged(5, "fixed-ssrf", db.FindingFixed),
+	}
+	rows := map[int64]db.FindingQuality{
+		4: {FindingMeta: db.FindingMeta{ID: 40, Status: db.FindingIgnored}},
+	}
+	md := Markdown(Input{Title: "t", Findings: findings, Quality: rows})
+	for _, want := range []string{"Confirmed findings: **2**", "real-idor", "fixed-ssrf",
+		"Left out after triage (false positive, duplicate or ignored): 3"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q in\n%s", want, md)
+		}
+	}
+	for _, gone := range []string{"fp-sqli", "dup-xss", "ignored-by-row"} {
+		if strings.Contains(md, gone) {
+			t.Errorf("triaged finding %q is still in the report:\n%s", gone, md)
+		}
+	}
+
+	// Every finding triaged away: the report says nothing was confirmed.
+	md = Markdown(Input{Title: "t", Findings: []*db.Node{triaged(2, "fp-sqli", db.FindingFalsePositive)}})
+	if !strings.Contains(md, "Confirmed findings: **0**") || !strings.Contains(md, "_No vulnerabilities confirmed this time._") {
+		t.Errorf("all-triaged report still claims findings:\n%s", md)
 	}
 }

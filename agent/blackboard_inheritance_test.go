@@ -48,7 +48,7 @@ func TestGraphOverviewIncludesAssociatedCompanyAssets(t *testing.T) {
 		{Kind: "icp", Value: icp},
 		{Kind: "keyword", Value: keyword},
 	}
-	added, skipped, invalid, scopeErrors := companies.AddScopeInputs(companyID, inputs, "task context test")
+	added, skipped, invalid, scopeErrors := companies.AddScopeInputs(companyID, inputs, "task context test", true)
 	if added != len(inputs) || skipped != 0 || invalid != 0 || len(scopeErrors) != 0 {
 		t.Fatalf("add company scope: added=%d skipped=%d invalid=%d errors=%v", added, skipped, invalid, scopeErrors)
 	}
@@ -241,7 +241,7 @@ func TestBlackboardToolsReadDirectSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 301; i++ {
+	for i := range 301 {
 		if _, err := sourceStore.AddIntent(map[string]any{"summary": fmt.Sprintf("newer live source work %d", i)}, 1, nil, "planner"); err != nil {
 			t.Fatal(err)
 		}

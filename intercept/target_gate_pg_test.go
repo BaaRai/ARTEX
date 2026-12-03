@@ -180,7 +180,7 @@ func TestExemptionFirstUseLoggedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for n := 0; n < 3; n++ {
+	for range 3 {
 		mustPass(t, "stored exemption", ic, scope, "https://pypi.org/simple/")
 		mustPass(t, "derived exemption", ic, scope, "https://llm.example.net/v1/models")
 	}

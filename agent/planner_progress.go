@@ -39,10 +39,13 @@ func (e *PlanningNoProgressError) Error() string {
 }
 
 // The wrapper observes explicit provider refusal flags, without interpreting
-// natural-language refusal text or retrying it on a different provider.
+// natural-language refusal text or retrying it on a different provider. When a
+// planner budget meter is attached, it also enforces the lifetime hard ceiling
+// before sending any further LLM requests.
 type planningProvider struct {
 	llm.Provider
 	refused atomic.Bool
+	budget  *PlannerMeter
 }
 
 func (p *planningProvider) observe(stop string) {
@@ -51,12 +54,19 @@ func (p *planningProvider) observe(stop string) {
 	}
 }
 func (p *planningProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	if p.budget != nil && p.budget.HardExhausted() {
+		return llm.Message{}, "", llm.Usage{}, ErrTaskBudgetExhausted
+	}
 	m, s, u, e := p.Provider.Complete(ctx, req)
 	p.observe(s)
 	return m, s, u, e
 }
 func (p *planningProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
+		if p.budget != nil && p.budget.HardExhausted() {
+			yield(llm.StreamEvent{}, ErrTaskBudgetExhausted)
+			return
+		}
 		for ev, err := range p.Provider.Stream(ctx, req) {
 			p.observe(ev.StopReason)
 			if !yield(ev, err) {
@@ -92,8 +102,12 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if err := ctx.Err(); err != nil {
 		return false, "", err
 	}
+	budgetRound := budgetRoundFrom(ctx)
+	if budgetRound.Meter != nil {
+		defer budgetRound.Meter.Finish()
+	}
 	p.compactor.OnPlannerRound(ctx, ts)
-	if taskClockFrom(ctx).Final {
+	if taskClockFrom(ctx).Final || budgetRound.WrapUp {
 		return p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
 	}
 	parentCtx := ctx
@@ -123,6 +137,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		}
 		if err == nil || met {
 			return met, reason, err
+		}
+		if errors.Is(err, ErrTaskBudgetExhausted) || (budgetRound.Meter != nil && budgetRound.Meter.Exhausted()) {
+			return false, reason, err
 		}
 		if ctx.Err() != nil {
 			err = ctx.Err()

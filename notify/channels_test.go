@@ -34,7 +34,7 @@ func singleMsg() Message {
 // batchMsg builds a batch digest message.
 func batchMsg(n int) Message {
 	m := Message{Batch: true, WindowMinutes: 30, HomeURL: "https://artex.local/function/findings"}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		m.Items = append(m.Items, Item{
 			FindingID: int64(i + 1),
 			Name:      "vuln" + itoa(i+1),
@@ -405,9 +405,9 @@ func TestEmailEscapesStructuralInjection(t *testing.T) {
 
 func mustExtractHeader(t *testing.T, msg, name string) string {
 	t.Helper()
-	for _, line := range strings.Split(msg, "\r\n") {
-		if strings.HasPrefix(line, name+": ") {
-			return strings.TrimPrefix(line, name+": ")
+	for line := range strings.SplitSeq(msg, "\r\n") {
+		if after, ok := strings.CutPrefix(line, name+": "); ok {
+			return after
 		}
 	}
 	t.Fatalf("header %s not found", name)
@@ -425,6 +425,7 @@ func TestChannelValidateReportsMissingFields(t *testing.T) {
 		{KindDingTalk, map[string]any{}, "Webhook"},
 		{KindFeishu, map[string]any{}, "Webhook"},
 		{KindWeCom, map[string]any{}, "Webhook"},
+		{KindSlack, map[string]any{}, "Webhook"},
 		{KindTelegram, map[string]any{}, "Bot Token"},
 		{KindTelegram, map[string]any{"bot_token": "t"}, "Chat ID"},
 		{KindEmail, map[string]any{}, "SMTP"},
@@ -481,9 +482,9 @@ func TestEmailSMTPErrorClassification(t *testing.T) {
 }
 
 func TestRegistryCoversAllKinds(t *testing.T) {
-	// All six channels are required — a missing one would silently vanish from
+	// All seven channels are required — a missing one would silently vanish from
 	// the UI dropdown.
-	want := []string{KindDingTalk, KindEmail, KindFeishu, KindTelegram, KindWebhook, KindWeCom}
+	want := []string{KindDingTalk, KindEmail, KindFeishu, KindSlack, KindTelegram, KindWebhook, KindWeCom}
 	got := Kinds()
 	if len(got) != len(want) {
 		t.Fatalf("channel count should be %d, got %d: %v", len(want), len(got), got)
@@ -521,3 +522,24 @@ func TestPermanentErrorUnwrap(t *testing.T) {
 type permanentSentinel struct{}
 
 func (*permanentSentinel) Error() string { return "sentinel" }
+
+func TestTelegramKeepsUntrustedFieldsOnOneLine(t *testing.T) {
+	single := Message{Items: []Item{{
+		Severity:  "high",
+		Name:      "title",
+		VulnClass: "c\nFake: x",
+		Assets:    []string{"h\nq"},
+	}}}
+	text, _ := telegramHTML(single)
+	for _, forged := range []string{"\nFake", "\nq"} {
+		if strings.Contains(text, forged) {
+			t.Errorf("untrusted newline forged a line %q in %q", forged, text)
+		}
+	}
+	digest := batchMsg(1)
+	digest.Items[0].Name = "a\n2. Critical · fake entry"
+	text, _ = telegramHTML(digest)
+	if strings.Contains(text, "\n2. Critical") {
+		t.Errorf("untrusted newline forged a digest entry in %q", text)
+	}
+}

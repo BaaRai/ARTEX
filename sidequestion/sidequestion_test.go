@@ -128,7 +128,7 @@ func TestBuildRequestCompactionToolPairingAndBudget(t *testing.T) {
 	s := Snapshot{Request: fixture(), Model: Model{WindowTokens: 100000}}
 	s.Request.Messages = append(s.Request.Messages, llm.BoundaryMessage(llm.BoundaryMeta{Trigger: "auto"}), llm.UserText("compressed summary"), s.Request.Messages[3])
 	history := []Exchange{}
-	for i := 0; i < 25; i++ {
+	for range 25 {
 		history = append(history, Exchange{Question: strings.Repeat("q", 100), Answer: "answer", Status: "completed"})
 	}
 	r, err := BuildRequest(s, history, "current question")
@@ -205,7 +205,9 @@ func TestMainSideConcurrencyAndIndependentCancellation(t *testing.T) {
 			p := fakeProvider{stream: func(ctx context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 				return func(y func(llm.StreamEvent, error) bool) {
 					started <- struct{}{}
-					y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 7}}, nil)
+					if !y(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 7}}, nil) {
+						return
+					}
 					<-ctx.Done()
 					y(llm.StreamEvent{}, ctx.Err())
 				}
@@ -224,7 +226,7 @@ func TestMainSideConcurrencyAndIndependentCancellation(t *testing.T) {
 				}
 			}()
 			go func() { a, _ := (SideQuestionService{bound}).Answer(sideCtx, fixture(), true, nil); sideDone <- a }()
-			for i := 0; i < 2; i++ {
+			for range 2 {
 				select {
 				case <-started:
 				case <-time.After(time.Second):

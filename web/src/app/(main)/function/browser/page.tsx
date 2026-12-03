@@ -27,6 +27,8 @@ import { MOCK } from "@/lib/mock/enabled";
 import type { SharedBrowserAction, SharedBrowserInput, SharedBrowserStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { initSharedBrowserPageState, sharedBrowserPageReducer } from "./_state/shared-browser-page.reducer";
+
 // The shared browser: the same Chromium the agents drive through the browser MCP.
 // The page shows its viewed tab live (CDP screencast frames over SSE). Take over to
 // solve a CAPTCHA, enter an OTP or sign in; the agent's browser tools wait while
@@ -65,13 +67,10 @@ function tabLabel(tab: { title: string; url: string }): string {
 }
 
 export default function SharedBrowserPage() {
-  const [status, setStatus] = React.useState<SharedBrowserStatus>(EMPTY);
-  const [frame, setFrame] = React.useState<string>("");
-  const [address, setAddress] = React.useState("");
-  const [editingAddress, setEditingAddress] = React.useState(false);
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState("");
-  const [connected, setConnected] = React.useState(false);
+  const [state, dispatch] = React.useReducer(sharedBrowserPageReducer, EMPTY, initSharedBrowserPageState);
+  const { status, frame, connected } = state;
+  const { value: address, editing: editingAddress } = state.address;
+  const { pending: busy, error } = state.requests.control;
 
   const viewRef = React.useRef<HTMLDivElement>(null);
   const imgRef = React.useRef<HTMLImageElement>(null);
@@ -86,7 +85,7 @@ export default function SharedBrowserPage() {
 
   // Keep the address bar on the viewed tab's URL unless the operator is typing.
   React.useEffect(() => {
-    if (!editingAddress) setAddress(viewedTab?.url ?? "");
+    if (!editingAddress) dispatch({ type: "addressChanged", patch: { value: viewedTab?.url ?? "" } });
   }, [viewedTab?.url, editingAddress]);
 
   // Live view: status and frame events.
@@ -96,15 +95,16 @@ export default function SharedBrowserPage() {
     let closed = false;
     const open = () => {
       es = openSSE("/api/browser/stream");
-      es.onopen = () => setConnected(true);
-      es.onerror = () => setConnected(false); // The stream reconnects by itself.
+      es.onopen = () => dispatch({ type: "connectionChanged", connected: true });
+      es.onerror = () => dispatch({ type: "connectionChanged", connected: false }); // The stream reconnects by itself.
       es.onmessage = (e) => {
         try {
           const ev = JSON.parse(e.data) as
             | { type: "status"; status: SharedBrowserStatus }
             | { type: "frame"; data: string };
-          if (ev.type === "status") setStatus({ ...ev.status, tabs: ev.status.tabs ?? [] });
-          else if (ev.type === "frame") setFrame(ev.data);
+          if (ev.type === "status")
+            dispatch({ type: "statusChanged", status: { ...ev.status, tabs: ev.status.tabs ?? [] } });
+          else if (ev.type === "frame") dispatch({ type: "frameReceived", frame: ev.data });
         } catch {
           /* ignore a malformed event */
         }
@@ -115,10 +115,12 @@ export default function SharedBrowserPage() {
       .browserStatus()
       .then((s) => {
         if (closed) return;
-        setStatus(s);
+        dispatch({ type: "statusChanged", status: s });
         if (s.enabled) open();
       })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) =>
+        dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) }),
+      );
     return () => {
       closed = true;
       es?.close();
@@ -126,15 +128,14 @@ export default function SharedBrowserPage() {
   }, []);
 
   const run = React.useCallback(async (fn: () => Promise<SharedBrowserStatus | undefined>) => {
-    setBusy(true);
-    setError("");
+    dispatch({ type: "request/started", key: "control" });
     try {
       const s = await fn();
-      if (s) setStatus({ ...s, tabs: s.tabs ?? [] });
+      if (s) dispatch({ type: "statusChanged", status: { ...s, tabs: s.tabs ?? [] } });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) });
     } finally {
-      setBusy(false);
+      dispatch({ type: "request/finished", key: "control" });
     }
   }, []);
 
@@ -149,7 +150,11 @@ export default function SharedBrowserPage() {
     const events = queue.current;
     queue.current = [];
     if (!events.length) return;
-    api.browserInput(events).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+    api
+      .browserInput(events)
+      .catch((e: unknown) =>
+        dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) }),
+      );
   }, []);
   const send = React.useCallback(
     (ev: SharedBrowserInput) => {
@@ -233,7 +238,7 @@ export default function SharedBrowserPage() {
 
   const submitAddress = (e: React.FormEvent) => {
     e.preventDefault();
-    setEditingAddress(false);
+    dispatch({ type: "addressChanged", patch: { editing: false } });
     if (address.trim()) void control("goto", address.trim());
   };
 
@@ -356,9 +361,9 @@ export default function SharedBrowserPage() {
               value={address}
               placeholder={t("Address")}
               disabled={!status.running}
-              onFocus={() => setEditingAddress(true)}
-              onBlur={() => setEditingAddress(false)}
-              onChange={(e) => setAddress(e.target.value)}
+              onFocus={() => dispatch({ type: "addressChanged", patch: { editing: true } })}
+              onBlur={() => dispatch({ type: "addressChanged", patch: { editing: false } })}
+              onChange={(e) => dispatch({ type: "addressChanged", patch: { value: e.target.value } })}
             />
           </form>
           {status.tabs.length > 0 && (

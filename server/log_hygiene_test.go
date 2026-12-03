@@ -314,8 +314,7 @@ func TestLogsHistoryMasksCredentialsInOldRows(t *testing.T) {
 	}
 
 	sink := &logSinkT{cap: 3000, subs: map[chan LogLine]struct{}{}, out: &lockedBuffer{}}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	sink.SetDB(ctx, m.pg)
 	if got := sinkText(sink); strings.Contains(got, password) || !strings.Contains(got, "http://olduser:xxxxx@old.test:3128") {
 		t.Errorf("restored ring: want the old row with its password masked; password present=%v", strings.Contains(got, password))

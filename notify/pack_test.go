@@ -42,7 +42,7 @@ func TestMarkdownBodyPacksWholeItemsWithinByteLimit(t *testing.T) {
 		t.Fatalf("the header should state how many items are not included in this message:\n%s", body[:minInt(400, len(body))])
 	}
 	// Only the first kept items should be included.
-	for i := 0; i < kept; i++ {
+	for i := range kept {
 		if !strings.Contains(body, "vuln"+itoa(i+1)) {
 			t.Fatalf("item %d should be in this message:\n%s", i+1, body)
 		}
@@ -121,7 +121,7 @@ func TestTelegramPackingCountsEscapedText(t *testing.T) {
 	if kept <= 0 || kept >= len(m.Items) {
 		t.Fatalf("only a part should fit, got %d", kept)
 	}
-	for i := 0; i < kept; i++ {
+	for i := range kept {
 		if !strings.Contains(text, "vuln"+itoa(i+1)+" end") {
 			t.Fatalf("item %d of %d reported as kept is not whole in the message:\n...%s", i+1, kept, text[max(0, len(text)-300):])
 		}

@@ -100,6 +100,16 @@ func TestExtractTargets(t *testing.T) {
 		{"ping6 2001:db8::1", []Target{{TargetIP, "2001:db8::1", 0}}},
 		{"curl 'http://[2001:db8::1]:8080/'; nc [2001:db8::2]:22", []Target{{TargetIP, "2001:db8::1", 8080}, {TargetIP, "2001:db8::2", 22}}},
 		{"nmap fd00::/8 ::ffff:203.0.113.7", []Target{{TargetCIDR, "fd00::/8", 0}, {TargetIP, "203.0.113.7", 0}}},
+		// An identifier subscript is slice syntax, not a bracketed address: the
+		// bounds read as a valid IPv6 but nothing connects to it. Chained
+		// subscripts after `]` or a call's `)` are the same syntax.
+		{"python3 -c 'd=open(zz.json).read(); s=(sum(int(x) for x in d[::2][::-1]))%10'", nil},
+		{`awk '{n[1::2]=$1}' f`, nil},
+		{"print(a[1][::2])", nil},
+		{"python3 -c 'print(f()[::2])'", nil},
+		{"curl -6 'http://[::2]:8080/x'", []Target{{TargetIP, "::2", 8080}}},
+		{"ping6 [::1]", []Target{{TargetIP, "::1", 0}}},
+		{"ping6 [fe80::1%eth0]", []Target{{TargetIP, "fe80::1", 0}}},
 		{"curl https://app.example.com/a https://APP.example.com/b", []Target{app}},
 		{"git clone git+ssh://git@code.example.com/x.git", []Target{{TargetDomain, "code.example.com", 0}}},
 		{"scp f 203.0.113.7:/tmp/f", []Target{{TargetIP, "203.0.113.7", 0}}},

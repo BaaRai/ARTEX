@@ -10,6 +10,22 @@ export interface CurrentUser {
   role: string;
 }
 
+// clearTokenCookie expires the route-guard cookie with the same attributes
+// setToken uses, so every path that ends a session leaves no cookie behind.
+function clearTokenCookie(): void {
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `${TOKEN_KEY}=; path=/; max-age=0; SameSite=Lax${secure}`;
+}
+
+// clearSession ends the session after the API answered 401: it drops the
+// stored token and the route-guard cookie and sends the browser to /login.
+export function clearSession(): void {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem(TOKEN_KEY);
+  clearTokenCookie();
+  window.location.href = "/login";
+}
+
 export const auth = {
   getToken(): string | null {
     if (typeof window === "undefined") return null;
@@ -29,7 +45,7 @@ export const auth = {
 
   clearToken(): void {
     localStorage.removeItem(TOKEN_KEY);
-    document.cookie = `${TOKEN_KEY}=; path=/; max-age=0`;
+    clearTokenCookie();
   },
 
   // Parse the current user from the JWT payload's sub field; display only, no signature verification.

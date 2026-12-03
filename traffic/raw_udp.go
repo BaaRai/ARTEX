@@ -156,10 +156,7 @@ func (t *Traffic) ListRawUDPDatagrams(f RawUDPFilter) ([]RawUDPDatagram, int, er
 	if limit > 500 {
 		limit = 500
 	}
-	offset := f.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(f.Offset, 0)
 
 	qArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := t.db.Query(`

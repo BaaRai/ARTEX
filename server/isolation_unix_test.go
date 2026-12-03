@@ -97,7 +97,7 @@ func TestCheckIsolationReportsEachExposure(t *testing.T) {
 	})
 	for _, want := range []string{
 		"not the executor uid 10001",
-		"Bash can read " + secret,
+		"Bash opened " + secret + " for reading (mode=-rw-------",
 		"Bash can create files in " + dir,
 		"ARTEX_ISOLATION_CANARY reached Bash",
 		`database session as "artex"`,
@@ -111,6 +111,26 @@ func TestCheckIsolationReportsEachExposure(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Errorf("the write check left a file behind: %v", entries)
+	}
+}
+
+func TestSecretOpenFailureReportsUnexpectedError(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "key")
+	if err := os.Symlink(link, link); err != nil {
+		t.Fatal(err)
+	}
+	if msg := secretOpenFailure("probe", link); !strings.HasPrefix(msg, "probe could not check "+link) {
+		t.Fatalf("unexpected diagnostic for a symlink loop: %q", msg)
+	}
+}
+
+func TestSecretOpenFailureDetectsReadableKeyDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "keys")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if msg := secretOpenFailure("Bash", dir); !strings.Contains(msg, "Bash opened "+dir+" for reading (mode=d") {
+		t.Fatalf("unexpected diagnostic for readable key dir: %q", msg)
 	}
 }
 
@@ -262,7 +282,7 @@ func TestIsolationSpecHasNoPassword(t *testing.T) {
 		DataDir: "/app/data", KeyDir: "/app/keys", ConfigPath: "/app/config.json",
 		DSN: "postgres://artex:s3cr3t-pw@postgres:5432/artex?sslmode=disable",
 	})
-	for _, want := range []string{"/app/keys/jwt.key", "/app/keys/secret.key", "/app/config.json", "/app/data/traffic/_ca/mitmproxy-ca.pem"} {
+	for _, want := range []string{"/app/keys", "/app/keys/jwt.key", "/app/keys/secret.key", "/app/config.json", "/app/data/traffic/_ca/mitmproxy-ca.pem"} {
 		found := false
 		for _, p := range spec.Unreadable {
 			found = found || p == want

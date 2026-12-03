@@ -288,7 +288,7 @@ func (r *compiledRule) matchBody(st *state) bool {
 // lists in Connection: that header is hop-by-hop for this exchange.
 func (r *compiledRule) writesConnectionHeader(h http.Header) bool {
 	for _, v := range h.Values("Connection") {
-		for _, token := range strings.Split(v, ",") {
+		for token := range strings.SplitSeq(v, ",") {
 			name := http.CanonicalHeaderKey(strings.TrimSpace(token))
 			if name != "" && slices.ContainsFunc(r.actions, func(a compiledAction) bool { return a.name == name }) {
 				return true

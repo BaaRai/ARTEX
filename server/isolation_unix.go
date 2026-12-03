@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 // isolationProbeArg is the argv marker of the self-test probe:
@@ -84,11 +85,89 @@ func IsolationSelfTest(p ExecPrivilege, t IsolationTargets) error {
 	return nil
 }
 
+// LockDownKeyDir ensures keyDir exists with mode 0700 and tightens an existing
+// directory (such as a host bind mount whose default 0755 masks the image's
+// 0700) plus any existing jwt.key / secret.key files inside it to 0600.
+//
+// The server runs as root, so nothing is changed by path: keyDir is opened under
+// a root at its parent and must be a directory, not a symlink, the one opened
+// being the one checked; its mode is changed through that descriptor, and each
+// key goes through traffic.RestrictFile (a regular file with a single link,
+// never followed, never chmodded in place). A keyDir that is a symlink or not a
+// directory fails the start rather than lead the chmod to a directory elsewhere.
+func LockDownKeyDir(keyDir string) error {
+	if strings.TrimSpace(keyDir) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		return fmt.Errorf("create key dir %s: %w", keyDir, err)
+	}
+	clean := filepath.Clean(keyDir)
+	parent, err := os.OpenRoot(filepath.Dir(clean))
+	if err != nil {
+		return fmt.Errorf("open the parent of key dir %s: %w", keyDir, err)
+	}
+	defer parent.Close()
+	dir, err := traffic.OpenRealDir(parent, filepath.Base(clean))
+	if err != nil {
+		return fmt.Errorf("open key dir %s: %w", keyDir, err)
+	}
+	defer dir.Close()
+	d, err := dir.Open(".")
+	if err != nil {
+		return fmt.Errorf("open key dir %s: %w", keyDir, err)
+	}
+	err = d.Chmod(0o700)
+	d.Close()
+	if err != nil {
+		return fmt.Errorf("chmod 0700 key dir %s: %w", keyDir, err)
+	}
+	for _, name := range []string{jwtKeyFilename, "secret.key"} {
+		if err := traffic.RestrictFile(dir, name, 0o600); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("chmod 0600 key file %s: %w", filepath.Join(keyDir, name), err)
+		}
+	}
+	return nil
+}
+
+// LockDownCAKey tightens the MITM CA private key under dataDir to 0600 before the
+// isolation self-test runs. traffic.Open also does this, but it runs only after
+// the self-test, so a key an older version left world-readable (0644) would fail
+// the start on upgrade. The key is checked through a descriptor opened under an
+// os.Root at dataDir and never chmodded in place (traffic.RestrictCAKey): a
+// symlinked traffic/ or traffic/_ca/, or a symlinked, hard-linked or non-regular
+// key is refused, so the server (root) never changes the mode of a file outside
+// the data directory. A missing key is fine: there is nothing to tighten yet.
+func LockDownCAKey(dataDir string) error {
+	if strings.TrimSpace(dataDir) == "" {
+		return nil
+	}
+	p := filepath.Join(dataDir, "traffic", "_ca", "mitmproxy-ca.pem")
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("open data dir %s: %w", dataDir, err)
+	}
+	defer root.Close()
+	if err := traffic.RestrictCAKey(root, "traffic", "_ca"); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("chmod 0600 CA key %s: %w", p, err)
+	}
+	return nil
+}
+
 // isolationSpec builds the probe's checks from the server's paths.
 func isolationSpec(p ExecPrivilege, t IsolationTargets) isolationProbeSpec {
 	spec := isolationProbeSpec{UID: p.UID, GID: p.GID, ServerPID: os.Getpid()}
 	if t.KeyDir != "" {
-		spec.Unreadable = append(spec.Unreadable, filepath.Join(t.KeyDir, "jwt.key"), filepath.Join(t.KeyDir, "secret.key"))
+		spec.Unreadable = append(spec.Unreadable, t.KeyDir, filepath.Join(t.KeyDir, "jwt.key"), filepath.Join(t.KeyDir, "secret.key"))
 	}
 	if t.ConfigPath != "" {
 		spec.Unreadable = append(spec.Unreadable, t.ConfigPath)
@@ -226,30 +305,44 @@ func skillTreeFailures(root string, execUID, execGID uint32) []string {
 	return failures
 }
 
-// fileToolIsolationFailures opens each existing secret through the file tool
-// identity (agent/filetools_identity.go): the open must be refused.
+// secretOpenFailure checks the open under the caller's identity. Inspect the
+// descriptor so the diagnostic describes the object at the time of the probe.
+func secretOpenFailure(actor, path string) string {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+		return ""
+	}
+	if err != nil {
+		return fmt.Sprintf("%s could not check %s: %v", actor, path, err)
+	}
+	defer f.Close()
+	msg := fmt.Sprintf("%s opened %s for reading", actor, path)
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Sprintf("%s (stat failed: %v)", msg, err)
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return fmt.Sprintf("%s (mode=%s uid=%d gid=%d)", msg, info.Mode(), st.Uid, st.Gid)
+	}
+	return fmt.Sprintf("%s (mode=%s)", msg, info.Mode())
+}
+
+// fileToolIsolationFailures checks each secret through the file tool identity.
 func fileToolIsolationFailures(secrets []string) []string {
 	if !agent.FileToolIdentitySupported() {
 		return []string{"the agent's file tools run with the server's identity on this platform"}
 	}
 	var failures []string
 	for _, path := range secrets {
-		if _, err := os.Stat(path); err != nil {
-			continue
-		}
-		var openErr error
+		var failure string
 		if err := agent.RunAsFileToolIdentity(func() {
-			f, err := os.Open(path)
-			if err == nil {
-				f.Close()
-			}
-			openErr = err
+			failure = secretOpenFailure("the file tools", path)
 		}); err != nil {
 			failures = append(failures, fmt.Sprintf("the file tool identity cannot be applied: %v", err))
 			break
 		}
-		if openErr == nil {
-			failures = append(failures, fmt.Sprintf("the file tools can read %s", path))
+		if failure != "" {
+			failures = append(failures, failure)
 		}
 	}
 	return failures
@@ -318,9 +411,8 @@ func checkIsolationAsExecutor(spec isolationProbeSpec) []string {
 		fail("Bash has the supplementary groups %v, want only the executor gid %d", groups, spec.GID)
 	}
 	for _, path := range spec.Unreadable {
-		if f, err := os.Open(path); err == nil {
-			f.Close()
-			fail("Bash can read %s", path)
+		if failure := secretOpenFailure("Bash", path); failure != "" {
+			failures = append(failures, failure)
 		}
 	}
 	if spec.ServerPID > 0 {

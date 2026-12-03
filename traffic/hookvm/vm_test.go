@@ -479,7 +479,7 @@ func OnRequest(req *Request) error {
 	}
 	inputBody := []byte(`{"z":"last","a":"first","m":"mid","b":"second","k":"fifth"}`)
 	var firstHeader, firstHash string
-	for run := 0; run < 20; run++ {
+	for run := range 20 {
 		req := &Request{
 			Scheme: "https", Host: "example.test", Port: "443",
 			Method: "POST", Path: "/api",

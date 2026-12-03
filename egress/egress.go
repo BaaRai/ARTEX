@@ -266,10 +266,7 @@ func (g *Governor) reserve(h *hostState) time.Duration {
 func (g *Governor) backoff(h http.Header, attempt int) (d time.Duration, ok bool) {
 	v := strings.TrimSpace(h.Get("Retry-After"))
 	if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
-		maxSec := int64(g.p.MaxDelay / time.Second)
-		if maxSec < 0 {
-			maxSec = 0
-		}
+		maxSec := max(int64(g.p.MaxDelay/time.Second), 0)
 		if n > maxSec {
 			return 0, false
 		}
@@ -525,8 +522,9 @@ type stored struct {
 
 // send makes one request within the host's limits. A 429/503 pauses the host
 // and, for a bodiless GET/HEAD/OPTIONS, is retried up to MaxRetries times; a
-// request that may change state is never retried. The slots are held until
-// the response body is closed.
+// request that may change state is never retried. JS bot checkpoints on
+// 403/429/503 instead close the body and return a BotCheckpoint error before
+// backoff. The slots are held until the response body is closed.
 func (t *transport) send(req *http.Request) (*http.Response, error) {
 	host := HostKey(req.URL)
 	for attempt := 0; ; attempt++ {
@@ -540,6 +538,10 @@ func (t *transport) send(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		resp.Body = &releaseBody{resp.Body, release}
+		if checkpoint, ok := detectResponseBotCheckpoint(resp); ok {
+			resp.Body.Close()
+			return nil, checkpoint
+		}
 		if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable {
 			return resp, nil
 		}

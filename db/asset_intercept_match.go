@@ -3,14 +3,178 @@ package db
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
+	"unicode"
+
+	"golang.org/x/net/idna"
 )
 
 // Matching/enforcement layer for asset interception rules. asset_intercept.go only
 // stores rules; this file matches a target asset's domain/IP/URL candidates against
 // the enabled rules. Called by agent tools (add_intent, insert_assets) before
 // dispatching an intent / inserting assets; a hit means rejection.
+
+// CanonicalInterceptDomain canonicalizes one side of a domain comparison: trim,
+// lower-case, drop one trailing dot, and map to IDNA ASCII (a name IDNA cannot
+// map, such as a fuzzy pattern with a leading dot, is compared as written).
+// Targets are canonicalized by the intercept layer with the same spelling, so a
+// rule stored as "Example.COM." must still match "example.com".
+//
+// It never refuses a name: the matcher calls it on targets too, and a malformed
+// target must still meet the rules. Patterns are checked before they are stored
+// by ValidInterceptDomain.
+//
+// The IDNA profile is idna.Lookup, the one intercept.NormalizeTarget uses. It
+// applies the STD3 rules, so a label with an underscore ("_dmarc.example.com")
+// is refused by the profile and the name is compared lower-cased as written.
+func CanonicalInterceptDomain(s string) string {
+	d, _ := canonicalInterceptDomain(s)
+	return d
+}
+
+// canonicalInterceptDomain is CanonicalInterceptDomain; mapped is false when
+// the IDNA profile refused the name and it was kept as written.
+func canonicalInterceptDomain(s string) (d string, mapped bool) {
+	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
+	if d == "" {
+		return "", false
+	}
+	if ascii, err := idna.Lookup.ToASCII(d); err == nil && ascii != "" {
+		return ascii, true
+	}
+	return d, false
+}
+
+// ValidInterceptDomain checks an exact_domain pattern (and the domain of a
+// domain_suffix pattern) before it is stored, and returns the canonical form,
+// which is always CanonicalInterceptDomain's. It refuses:
+//   - whitespace or a control character inside the name;
+//   - an empty label: a leading dot, "a..example.com", or more than one
+//     trailing dot ("example.com.." is refused, not shortened: one trailing
+//     dot is the DNS root, a second one is a typo, and the intercept layer
+//     drops only one);
+//   - a single label ("com"): it would match nothing as an exact_domain, and
+//     as a domain_suffix it would cover a whole TLD, so it is refused;
+//   - an IP literal, or a name whose last label is all digits: IPs are
+//     exact_ip or cidr rules, and the intercept layer reads such a host as
+//     an address;
+//   - a URL or wildcard character ("*", "/" or ":"): exact_domain and
+//     domain_suffix take a host name, not a URL or a pattern, and such a rule
+//     would be stored and never match;
+//   - a name with non-ASCII characters, or an "xn--" label, that the IDNA
+//     profile refuses (for example an underscore in an internationalized
+//     label): such a name has no single canonical spelling, so a rule written
+//     in Unicode would miss the punycode target and the reverse.
+//
+// An ASCII name without an "xn--" label that the profile refuses (an
+// underscore, a leading or trailing hyphen, "--" in the third and fourth
+// positions) is kept lower-cased as written, as before: lower-casing is all the
+// profile would do to it, so the rule and the target spell it the same way.
+func ValidInterceptDomain(s string) (string, error) {
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", fmt.Errorf("contains whitespace or a control character")
+		}
+	}
+	d, mapped := canonicalInterceptDomain(s)
+	if d == "" {
+		return "", fmt.Errorf("empty domain")
+	}
+	if _, err := netip.ParseAddr(d); err == nil {
+		return "", fmt.Errorf("is an IP address (use exact_ip or cidr)")
+	}
+	labels := strings.Split(d, ".")
+	for _, l := range labels {
+		if l == "" {
+			return "", fmt.Errorf("has an empty label (leading, doubled or extra trailing dot)")
+		}
+	}
+	if len(labels) < 2 {
+		return "", fmt.Errorf("is a single label, not a domain (e.g. example.com)")
+	}
+	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
+		return "", fmt.Errorf("looks like an IP address (use exact_ip or cidr)")
+	}
+	if strings.ContainsAny(d, "*/:") {
+		return "", fmt.Errorf("contains a URL or wildcard character (*, / or :)")
+	}
+	if !mapped {
+		for _, r := range d {
+			if r > unicode.MaxASCII {
+				return "", fmt.Errorf("is not a valid internationalized domain name")
+			}
+		}
+		for _, l := range labels {
+			if strings.HasPrefix(l, "xn--") {
+				return "", fmt.Errorf("has an invalid punycode label: %s", l)
+			}
+		}
+	}
+	return d, nil
+}
+
+// ValidFuzzyDomainPattern checks a fuzzy_domain pattern before it is stored and
+// returns its canonical form. A fuzzy pattern is a substring, so a leading or
+// trailing dot and a single label stay valid (".gov.cn", "example"); whitespace,
+// control characters and an empty label inside it ("a..b") are refused.
+func ValidFuzzyDomainPattern(s string) (string, error) {
+	t := strings.TrimSpace(s)
+	for _, r := range t {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", fmt.Errorf("contains whitespace or a control character")
+		}
+	}
+	if strings.Contains(t, "..") {
+		return "", fmt.Errorf("has an empty label (doubled dot)")
+	}
+	d := CanonicalInterceptDomain(t)
+	if d == "" {
+		return "", fmt.Errorf("empty domain")
+	}
+	// Canonicalisation maps the ideographic and fullwidth dots to ".", so a
+	// fullwidth "。。" only becomes a doubled dot here. Check the canonical
+	// form too, or such a pattern is stored as "a..example.com".
+	if strings.Contains(d, "..") {
+		return "", fmt.Errorf("has an empty label (doubled dot)")
+	}
+	return d, nil
+}
+
+// DomainSuffixPattern canonicalizes a domain_suffix pattern: the domain itself,
+// with one leading "*." or "." dropped, so "*.Example.com" and ".example.com"
+// both mean example.com and its subdomains. Empty when nothing is left.
+func DomainSuffixPattern(s string) string {
+	return CanonicalInterceptDomain(domainSuffixDomain(s))
+}
+
+// ValidDomainSuffixPattern is DomainSuffixPattern for a pattern about to be
+// stored: the domain left once the prefix is dropped must pass
+// ValidInterceptDomain.
+func ValidDomainSuffixPattern(s string) (string, error) {
+	return ValidInterceptDomain(domainSuffixDomain(s))
+}
+
+// domainSuffixDomain drops one leading "*." or "." from a domain_suffix pattern.
+func domainSuffixDomain(s string) string {
+	d := strings.TrimSpace(s)
+	if rest, ok := strings.CutPrefix(d, "*."); ok {
+		return rest
+	}
+	return strings.TrimPrefix(d, ".")
+}
+
+// CanonicalInterceptIP canonicalizes one side of an IP comparison: IPv4-mapped
+// IPv6 addresses are unmapped and any zone is dropped, so "0:0:0:0:0:0:0:1"
+// and "::1" compare equal. ok is false when s is not an IP literal.
+func CanonicalInterceptIP(s string) (string, bool) {
+	a, err := netip.ParseAddr(strings.TrimSpace(s))
+	if err != nil {
+		return "", false
+	}
+	return a.Unmap().WithZone("").String(), true
+}
 
 // AssetInterceptKindLabel returns the human-readable label for kind, used in
 // explanatory messages to the agent.
@@ -22,6 +186,8 @@ func AssetInterceptKindLabel(kind string) string {
 		return "IP (exact)"
 	case "exact_url":
 		return "URL (exact)"
+	case "domain_suffix":
+		return "Domain (suffix)"
 	case "fuzzy_domain":
 		return "Domain (fuzzy)"
 	case "fuzzy_ip":
@@ -46,6 +212,12 @@ func (r AssetInterceptRule) Reason() string {
 // matchOne checks whether a single enabled rule matches the given domain/IP/URL
 // candidates, and returns the concrete matched value.
 //
+// Domains and IPs are canonicalized on BOTH sides before comparing: the target
+// candidates come from the intercept layer in canonical form (lower-case IDNA
+// names, unmapped IP literals), but an operator rule can be stored with any
+// equivalent spelling (upper case, a trailing dot, a fully expanded IPv6
+// address). Comparing the raw strings let such a block rule silently fail open.
+//
 // URL rules match the URL string as given, with no normalisation. Known limit:
 // exact_url misses any other spelling of the same URL (case, percent-encoding
 // such as %2F, a trailing slash, an added query, /./), and fuzzy_url misses an
@@ -58,14 +230,22 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 	}
 	switch r.Kind {
 	case "exact_domain":
+		want := CanonicalInterceptDomain(p)
+		if want == "" {
+			return "", false
+		}
 		for _, d := range domains {
-			if strings.EqualFold(strings.TrimSpace(d), p) {
+			if CanonicalInterceptDomain(d) == want {
 				return d, true
 			}
 		}
 	case "exact_ip":
+		want, ok := CanonicalInterceptIP(p)
+		if !ok {
+			return "", false
+		}
 		for _, ip := range ips {
-			if strings.TrimSpace(ip) == p {
+			if got, ok := CanonicalInterceptIP(ip); ok && got == want {
 				return ip, true
 			}
 		}
@@ -75,16 +255,33 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 				return u, true
 			}
 		}
-	case "fuzzy_domain":
-		lp := strings.ToLower(p)
+	case "domain_suffix":
+		// The domain and its subdomains, on a label boundary: "example.com"
+		// matches "a.example.com" but not "a.example.com.evil.net" or
+		// "badexample.com", which fuzzy_domain's substring match lets through.
+		want := DomainSuffixPattern(p)
+		if want == "" {
+			return "", false
+		}
 		for _, d := range domains {
-			if d != "" && strings.Contains(strings.ToLower(d), lp) {
+			if cd := CanonicalInterceptDomain(d); cd == want || strings.HasSuffix(cd, "."+want) {
+				return d, true
+			}
+		}
+	case "fuzzy_domain":
+		lp := CanonicalInterceptDomain(p)
+		if lp == "" {
+			return "", false
+		}
+		for _, d := range domains {
+			if cd := CanonicalInterceptDomain(d); cd != "" && strings.Contains(cd, lp) {
 				return d, true
 			}
 		}
 	case "fuzzy_ip":
+		lp := strings.ToLower(p)
 		for _, ip := range ips {
-			if ip != "" && strings.Contains(ip, p) {
+			if ip != "" && strings.Contains(strings.ToLower(strings.TrimSpace(ip)), lp) {
 				return ip, true
 			}
 		}

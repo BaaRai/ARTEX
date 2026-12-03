@@ -50,3 +50,32 @@ func TestTestGlobalProxyUsesSavedProxyAndHidesCredentials(t *testing.T) {
 		t.Fatalf("unreachable proxy should fail: %v", out)
 	}
 }
+
+func TestTestGlobalProxyMapsProxyAuthRequired(t *testing.T) {
+	// A proxy that rejects every request with 407 and a proxy-specific body.
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusProxyAuthRequired)
+		_, _ = w.Write([]byte("Proxy Authentication Required by squid/6.1\n"))
+	}))
+	defer proxy.Close()
+	old := globalProxyTestURL
+	globalProxyTestURL = "http://egress.test/"
+	defer func() { globalProxyTestURL = old }()
+
+	saved := strings.Replace(proxy.URL, "http://", "http://user:s3cret@", 1)
+	s := &Server{m: &Manager{globalProxy: saved}}
+	rec := httptest.NewRecorder()
+	s.testGlobalProxy(rec, httptest.NewRequest("POST", "/api/settings/global-proxy/test", strings.NewReader(`{"global_proxy":"`+maskedSecret(saved)+`"}`)))
+
+	respBody := rec.Body.String()
+	if strings.Contains(respBody, "s3cret") || strings.Contains(respBody, "squid") {
+		t.Fatalf("response leaks the proxy address or its raw response: %s", respBody)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["ok"] != false || out["error"] != "proxy authentication failed" {
+		t.Fatalf("407 should map to the fixed message: %v", out)
+	}
+}

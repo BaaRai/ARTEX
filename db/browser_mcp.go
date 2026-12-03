@@ -33,7 +33,7 @@ var npxMetaFlags = map[string]bool{
 }
 
 func playwrightMCPPackageIndex(args []string) (int, bool) {
-	for i := 0; i < len(args); i++ {
+	for i := range args {
 		a := args[i]
 		if npxMetaFlags[a] {
 			continue
