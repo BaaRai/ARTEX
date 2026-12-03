@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/sidequestion"
 )
 
@@ -546,6 +547,16 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				log.Printf("[conv %d] seal retest: %v", c.ID, err)
 			}
 			return
+		}
+		if r != nil {
+			// Inherit the finding task's sandbox run info: the retester's Bash
+			// then routes through that task's worker via artex-runner and WebFetch
+			// enforces the task's operator-approved scope, instead of the
+			// allow-nothing standalone policy. Follow-up turns inherit too, and
+			// WithSandboxRunInfo is inert unless ARTEX_SANDBOX=required.
+			if f, ferr := s.m.pg.GetFinding(r.FindingID); ferr == nil && f != nil && f.TaskID != nil && s.sandboxMode == sandbox.ModeRequired {
+				ctx = agent.WithSandboxRunInfo(ctx, taskSandboxRunInfo(s.m.pg, s.engine.sandboxDataDir, strconv.FormatInt(*f.TaskID, 10)))
+			}
 		}
 		if r != nil && r.Status == "pending" {
 			defer func() {
