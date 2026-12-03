@@ -21,6 +21,9 @@ type fakeDockerConflict struct {
 	inspected   []string
 	holder      *holderSpec
 	createAfter int // first createAfter creates return 409
+	// swapOnInspect: when set, the fake resolves this name->ID mapping for
+	// DELETE requests instead of the holder's ID, simulating a foreign
+	// container taking the name between the inspect and the remove.
 }
 type holderSpec struct {
 	id    string
@@ -136,9 +139,48 @@ func TestCreateConflictReclaimsOutdatedHolder(t *testing.T) {
 	if len(fake.removes) != 1 {
 		t.Fatalf("want exactly one reclaim, got removes %v", fake.removes)
 	}
+	// The reclaim must delete by the inspected holder's ID, never by name:
+	// a foreign container that takes the name between the inspect and the
+	// remove must not be deletable through this path.
+	if fake.removes[0] != "stale-proxy" {
+		t.Fatalf("reclaim must remove holder by ID %q, got remove of %q", "stale-proxy", fake.removes[0])
+	}
 }
 
-func TestCreateConflictReclaimsVanishedHolder(t *testing.T) {
+// TestCreateConflictReclaimsRemovedSpecKey: once #821/#910 land, the spec may
+// REMOVE an ARTEX_* key (unset ARTEX_DENY_RULES / ARTEX_EGRESS_UPSTREAM). The
+// holder that still carries the old value must be reclaimed, not adopted.
+func TestCreateConflictReclaimsRemovedSpecKey(t *testing.T) {
+	spec := conflictSpec("t1")
+	// Same task and image, spec is a subset of the holder env, but the
+	// holder carries an ARTEX_* key the spec no longer sets.
+	fake := &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
+		id:     "stale-rules",
+		image:  "artex-egress:latest",
+		env:    []string{"ARTEX_TASK_ID=t1", "ARTEX_SCOPE_DOMAINS=example.com", "ARTEX_DENY_RULES=old-value"},
+		labels: labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner},
+	}}
+	b := newConflictBackend(t, fake)
+	id, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
+	if err != nil {
+		t.Fatalf("createContainer = %v, want reclaim+recreate", err)
+	}
+	if id == "stale-rules" {
+		t.Fatal("createContainer adopted a holder carrying a removed ARTEX_* key")
+	}
+	if len(fake.removes) != 1 {
+		t.Fatalf("want exactly one reclaim, got removes %v", fake.removes)
+	}
+	if fake.removes[0] != "stale-rules" {
+		t.Fatalf("reclaim must remove holder by ID, got remove of %q", fake.removes[0])
+	}
+}
+
+// TestCreateConflictVanishedHolderNeverRemovesByName: when the holder vanishes
+// (inspect 404), the reclaim must go straight to the recreate without any
+// remove call - a remove-by-name there could delete a foreign container that
+// took the name in the meantime.
+func TestCreateConflictVanishedHolderNeverRemovesByName(t *testing.T) {
 	fake := &fakeDockerConflict{createAfter: 1, holder: nil}
 	b := newConflictBackend(t, fake)
 	id, err := b.createContainer(context.Background(), "artex-egress-t1", conflictSpec("t1"))
@@ -147,6 +189,9 @@ func TestCreateConflictReclaimsVanishedHolder(t *testing.T) {
 	}
 	if id == "" {
 		t.Fatal("createContainer returned empty ID")
+	}
+	if len(fake.removes) != 0 {
+		t.Fatalf("vanished holder must not trigger any remove, got removes %v", fake.removes)
 	}
 }
 

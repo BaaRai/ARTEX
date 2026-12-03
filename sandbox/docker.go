@@ -344,9 +344,9 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusConflict {
-		id, adoptErr := b.adoptContainerByName(ctx, name, spec)
+		reclaimID, adoptErr := b.adoptContainerByName(ctx, name, spec)
 		if adoptErr == nil {
-			return id, nil
+			return reclaimID, nil
 		}
 		if !errors.Is(adoptErr, errReclaimName) {
 			return "", fmt.Errorf("create container %s: HTTP 409: %w", name, adoptErr)
@@ -354,8 +354,17 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 		// Ours but outdated (or gone between the create and the inspect):
 		// reclaim the name and retry the create exactly once. A second 409
 		// after a successful reclaim is reported, not retried further.
-		if rmErr := b.removeContainer(ctx, name); rmErr != nil {
-			return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, rmErr)
+		//
+		// reclaimID is the inspected holder's ID: the removal targets that
+		// container by ID, never the name, so a foreign container that
+		// takes the name between the inspect and the remove cannot be
+		// deleted by mistake (TOCTOU). An empty reclaimID means the holder
+		// vanished (inspect 404): the name is already free, no remove is
+		// needed before the retry.
+		if reclaimID != "" {
+			if rmErr := b.removeContainer(ctx, reclaimID); rmErr != nil {
+				return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, rmErr)
+			}
 		}
 		retryResp, retryErr := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
 		if retryErr != nil {
@@ -391,8 +400,11 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 // It returns the holder's ID when the holder is provably the container the
 // caller was creating (runner trust labels, image, and env all match),
 // errReclaimName when the holder is runner-managed for the same task but
-// outdated (safe to remove and recreate), and errForeignNameHolder when the
-// name belongs to anything this runner did not create (never removed).
+// outdated (safe to remove by ID and recreate), and errForeignNameHolder when
+// the name belongs to anything this runner did not create (never removed).
+// On errReclaimName the ID is also returned when the holder was inspected, or
+// empty when it vanished (inspect 404: nothing holds the name, no remove is
+// needed before the recreate).
 func (b *DockerBackend) adoptContainerByName(ctx context.Context, name string, spec map[string]any) (string, error) {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(name)+"/json", nil)
 	if err != nil {
@@ -401,7 +413,9 @@ func (b *DockerBackend) adoptContainerByName(ctx context.Context, name string, s
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		// The holder vanished between the conflicting create and this
-		// inspect. Nothing holds the name: let the caller recreate it.
+		// inspect. Nothing holds the name: let the caller recreate it
+		// without any remove (removing by name here could delete a
+		// foreign container that took the name in the meantime).
 		return "", errReclaimName
 	}
 	if resp.StatusCode >= 300 {
@@ -432,23 +446,50 @@ func (b *DockerBackend) adoptContainerByName(ctx context.Context, name string, s
 	}
 	specImage, _ := spec["Image"].(string)
 	if specImage == "" || specImage != info.Config.Image {
-		return "", errReclaimName
+		return info.ID, errReclaimName
 	}
 	specEnv, _ := spec["Env"].([]string)
 	if len(specEnv) == 0 {
 		// Nothing to verify against: prefer recreating over adopting blindly.
-		return "", errReclaimName
+		return info.ID, errReclaimName
 	}
-	holderEnv := make(map[string]bool, len(info.Config.Env))
+	// Compare every ARTEX_* key for equality, not just the spec's subset: a
+	// spec that REMOVES an ARTEX_* value (e.g. ARTEX_DENY_RULES or
+	// ARTEX_EGRESS_UPSTREAM unset after a scope or policy change) must not
+	// adopt a stale holder that still carries the old value. Non-ARTEX env
+	// (PATH, HOME, injected runtime vars) is ignored: only this runner's own
+	// contract keys decide adoption.
+	holderEnv := make(map[string]string, len(info.Config.Env))
 	for _, e := range info.Config.Env {
-		holderEnv[e] = true
+		if k, v, ok := strings.Cut(e, "="); ok && strings.HasPrefix(k, "ARTEX_") {
+			holderEnv[k] = v
+		}
 	}
 	for _, e := range specEnv {
-		if !holderEnv[e] {
+		k, v, ok := strings.Cut(e, "=")
+		if !ok || !strings.HasPrefix(k, "ARTEX_") {
+			continue
+		}
+		if holderEnv[k] != v {
 			// Same task, outdated configuration (e.g. a proxy created before
-			// a scope change): recreate under the reclaimed name so the
-			// adopted container can never carry a stale scope.
-			return "", errReclaimName
+			// a scope change, or still carrying a removed ARTEX_* value):
+			// recreate under the reclaimed name so the adopted container
+			// can never carry a stale scope or policy.
+			return info.ID, errReclaimName
+		}
+	}
+	for k := range holderEnv {
+		foundInSpec := false
+		for _, e := range specEnv {
+			if sk, _, ok := strings.Cut(e, "="); ok && sk == k {
+				foundInSpec = true
+				break
+			}
+		}
+		if !foundInSpec {
+			// The holder carries an ARTEX_* key the spec no longer sets
+			// (unset policy/deny rules): stale, must be recreated.
+			return info.ID, errReclaimName
 		}
 	}
 	log.Printf("[runner] create container %s: name already held by runner-managed container %s; adopting it", name, info.ID)
