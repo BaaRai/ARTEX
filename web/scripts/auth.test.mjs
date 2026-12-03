@@ -152,6 +152,27 @@ test("apiFetch sends the bearer token and keeps the caller's headers", async () 
   assert.equal(b.window.location.href, "/tasks");
 });
 
+test("apiFetch keeps credentials same-origin and refuses redirects, even if the caller asks otherwise", async () => {
+  const b = browser(() => ({ status: 200, body: "{}" }));
+  await b.apiFetch("/tasks", { credentials: "include", redirect: "follow" });
+  assert.equal(b.requests[0].init.credentials, "same-origin");
+  assert.equal(b.requests[0].init.redirect, "error");
+});
+
+test("clearToken expires the cookie with the attributes setToken writes", () => {
+  for (const protocol of ["https:", "http:"]) {
+    const b = browser(() => assert.fail("no request expected"), protocol);
+    b.auth.clearToken();
+    assert.equal(b.storage.has("artex_token"), false);
+    assert.ok(b.document.cookie.startsWith("artex_token=;"), b.document.cookie);
+    assert.ok(b.document.cookie.includes("max-age=0"));
+    assert.ok(b.document.cookie.includes("path=/"));
+    assert.ok(b.document.cookie.includes("SameSite=Lax"));
+    assert.equal(b.document.cookie.includes("; Secure"), protocol === "https:");
+    assert.equal(b.window.location.href, "/tasks");
+  }
+});
+
 // http() and every API call that used to call fetch itself.
 const callers = {
   "http()": (b) => b.http("/tasks"),
