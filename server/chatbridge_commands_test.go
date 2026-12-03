@@ -158,7 +158,8 @@ func TestChatBridgeTaskCommands(t *testing.T) {
 	// LLM is configured, so the reply comes back at once. The message is in
 	// the shared main-agent transcript.
 	got = runBridgeCommand(t, s, "", "how is it going?")
-	if !strings.Contains(got, "rule mode") {
+	// With an LLM configured in the shared test database the turn starts in the background instead.
+	if !strings.Contains(got, "rule mode") && !strings.Contains(got, "Sent to the main agent of task #"+task.ID) {
 		t.Fatalf("text = %q", got)
 	}
 	acts, _, err := task.Store.ActivityList(nil, 0, 200)

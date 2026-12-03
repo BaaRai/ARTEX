@@ -9,7 +9,7 @@ import (
 // A chat app is an external data surface: messages leave the deployment,
 // sit on the chat provider's servers and on every member's phone. What the
 // bridge sends is therefore fixed wording, titles, statuses, counts and links
-// by default (issue #5). Free-form text, such as a main-agent answer, goes
+// by default (issue #9). Free-form text, such as a main-agent answer, goes
 // out only when the operator turns on excerpts for the bridge, and then only
 // through SafeText. SafeText is deliberately blunt:
 //

@@ -81,6 +81,7 @@ func TestSignalSidecarDropRecipeRestoresTheDatabase(t *testing.T) {
 		t.Run(variant, func(t *testing.T) {
 			d, tmp, srv := signalFresh(t, "sigdrop")
 			role := srv.NewSidecarRole(t, tmp)
+			dropChatBridgeMigration(t, d) // 5005 is recorded above 5004 on a started database; its recipe runs first
 			if variant == "PUBLIC did not hold TEMPORARY" {
 				signalExec(t, d, `REVOKE TEMPORARY ON DATABASE `+quoteSQLIdent(tmp.Name)+` FROM PUBLIC`)
 			}
@@ -122,6 +123,7 @@ func TestSignalSidecarDropRecipeRestoresTheDatabase(t *testing.T) {
 func TestSignalSidecarDropRecipeIsGuarded(t *testing.T) {
 	d, tmp, srv := signalFresh(t, "sigdropguard")
 	role := srv.NewSidecarRole(t, tmp)
+	dropChatBridgeMigration(t, d) // 5005 is recorded above 5004 on a started database; its recipe runs first
 	ctx := context.Background()
 
 	signalExec(t, d, `UPDATE schema_migrations SET name = '5004_renamed.sql' WHERE version = 5004`)
@@ -175,6 +177,7 @@ func runSignalRecipeOn(t *testing.T, tmp *dbtest.Temp, role string, wait time.Du
 func TestSignalSidecarDropRecipeWarnsWhenTheConfigurationRowIsMissing(t *testing.T) {
 	d, tmp, srv := signalFresh(t, "sigdropwarn")
 	role := srv.NewSidecarRole(t, tmp)
+	dropChatBridgeMigration(t, d) // 5005 is recorded above 5004 on a started database; its recipe runs first
 	signalExec(t, d, `DELETE FROM signal_sidecar_config`)
 	notices, err := runSignalRecipeOn(t, tmp, role.Name, time.Minute)
 	if err != nil {
@@ -195,6 +198,7 @@ func TestSignalSidecarDropRecipeWarnsWhenTheConfigurationRowIsMissing(t *testing
 func TestSignalSidecarDropRecipeGivesUpOnALock(t *testing.T) {
 	d, tmp, srv := signalFresh(t, "sigdroplock")
 	role := srv.NewSidecarRole(t, tmp)
+	dropChatBridgeMigration(t, d) // 5005 is recorded above 5004 on a started database; its recipe runs first
 	ctx := context.Background()
 	holder, err := d.BeginTx(ctx, nil)
 	if err != nil {

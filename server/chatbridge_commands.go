@@ -14,7 +14,7 @@ import (
 	"github.com/mkilijanek/artex/db"
 )
 
-// Task commands of the chat bridges (issue #5, part 2). Each command calls the
+// Task commands of the chat bridges (issue #9). Each command calls the
 // same server function as the web UI, so a pause from the chat app is the
 // same pause as the button: /pause and /resume go through applyTaskControl,
 // and plain text goes through startTaskChat into the task's one main-agent

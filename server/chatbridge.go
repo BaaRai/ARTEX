@@ -16,7 +16,7 @@ import (
 	"github.com/mkilijanek/artex/db"
 )
 
-// The inbound chat bridge (issue #5): one long-poll loop per registered
+// The inbound chat bridge (issue #9): one long-poll loop per registered
 // transport kind, started by server.New. The loop re-reads its row on every
 // round, so saving the configuration (a new token, a new allowlist, enabling
 // or disabling) takes effect without a restart; Reload interrupts a poll that
@@ -63,8 +63,8 @@ type chatBridgeRunner struct {
 	// transport resolves a kind; tests substitute a fake.
 	transport func(kind string) (chatbridge.Transport, bool)
 	// handlers builds the command table of a bridge and the handlers of plain
-	// text and button presses. server.New installs the task commands and
-	// approvals; without them the bridge knows only /help and /whoami.
+	// text and button presses. server.New installs the task commands;
+	// without them the bridge knows only /help and /whoami.
 	handlers func(kind string) chatBridgeHandlerSet
 
 	mu    sync.Mutex
@@ -459,7 +459,7 @@ func configSig(cfg []byte) string {
 }
 
 // chatBridgeLogTag is the log prefix of a bridge: [tgbot] for Telegram as
-// issue #5 proposes, [chatbridge:<kind>] for later transports.
+// issue #9 proposes, [chatbridge:<kind>] for later transports.
 func chatBridgeLogTag(kind string) string {
 	if kind == chatbridge.KindTelegram {
 		return "[tgbot]"

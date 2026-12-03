@@ -80,7 +80,7 @@ type Transport interface {
 	// Validate checks a configuration before it is saved or used.
 	Validate(cfg map[string]any) error
 	// SecretKeys names the configuration fields that are credentials. They
-	// are sealed at rest by the db layer and masked in API responses.
+	// are stored in clear like notification channel credentials and masked in API responses.
 	SecretKeys() []string
 	// DestinationKeys names the fields that decide where the credentials are
 	// sent. Changing one requires re-entering every secret.
