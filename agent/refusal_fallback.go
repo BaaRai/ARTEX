@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"sync/atomic"
 )
 
@@ -206,4 +207,318 @@ func (s *refusalSniffBody) Close() error {
 		return c.Close()
 	}
 	return nil
+}
+
+// --- Structured refusal signal (onda 1) -------------------------------------
+//
+// The legacy sniffer above only answers "did a refusal happen?". The fallback
+// credit ladder needs the full offer carried by the refusal: the classifier
+// category, the fallback_credit_token (present only on participating models)
+// and the prefill claim, plus the content of the refused response itself —
+// the retry may have to echo it back as an assistant message so the accepting
+// model continues from exactly where the refusing one stopped.
+
+// refusalSignal is the structured read of one response: which stop reason it
+// ended with and, when it was a refusal, everything the API offered with it.
+// A zero stopReason means "not a refusal signal" (e.g. end_turn, or a body
+// that is neither SSE nor a message object).
+type refusalSignal struct {
+	stopReason      string // "refusal" | "content_filter" | other | ""
+	category        string // stop_details.category ("" when absent)
+	creditToken     *string // nil = no fallback credit offered (or null)
+	hasPrefillClaim *bool   // nil = field absent (treated as claimed on retry)
+	prefill         []json.RawMessage // raw content blocks of the refused message
+	messageID       string // response id, for operator logs
+}
+
+func (s refusalSignal) isRefusal() bool {
+	return s.stopReason == "refusal" || s.stopReason == "content_filter"
+}
+
+// detectRefusalInBuffer parses a fully buffered 200 response body. It handles
+// both wire shapes: an SSE stream (frames are data: lines; content blocks must
+// be reassembled from content_block_start/delta fragments) and a non-streaming
+// single message object (stop_reason at the root, content array intact).
+func detectRefusalInBuffer(buf []byte) refusalSignal {
+	var sig refusalSignal
+	type acc struct {
+		kind      string
+		id        string
+		name      string
+		text      string
+		inputJSON string
+	}
+	var blocks []*acc
+	byIndex := map[int]*acc{}
+	sse := false
+
+	for _, raw := range bytes.Split(buf, []byte("\n")) {
+		payload, isData := bytes.CutPrefix(bytes.TrimSpace(raw), []byte("data:"))
+		if !isData {
+			continue
+		}
+		payload = bytes.TrimSpace(payload)
+		if len(payload) == 0 || payload[0] != '{' {
+			continue
+		}
+		var head struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(payload, &head) != nil {
+			continue
+		}
+		sse = true
+		switch head.Type {
+		case "message_start":
+			var f struct {
+				Message struct {
+					ID string `json:"id"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(payload, &f) == nil && sig.messageID == "" {
+				sig.messageID = f.Message.ID
+			}
+		case "content_block_start":
+			var f struct {
+				Index int `json:"index"`
+				ContentBlock struct {
+					Type string `json:"type"`
+					ID   string `json:"id"`
+					Name string `json:"name"`
+				} `json:"content_block"`
+			}
+			if err := json.Unmarshal(payload, &f); err == nil {
+				a := &acc{kind: f.ContentBlock.Type, id: f.ContentBlock.ID, name: f.ContentBlock.Name}
+				byIndex[f.Index] = a
+				blocks = append(blocks, a)
+			}
+		case "content_block_delta":
+			var f struct {
+				Index int `json:"index"`
+				Delta struct {
+					Type        string `json:"type"`
+					Text        string `json:"text"`
+					PartialJSON string `json:"partial_json"`
+				} `json:"delta"`
+			}
+			if err := json.Unmarshal(payload, &f); err == nil {
+				if a := byIndex[f.Index]; a != nil {
+					switch f.Delta.Type {
+					case "text_delta":
+						a.text += f.Delta.Text
+					case "input_json_delta":
+						a.inputJSON += f.Delta.PartialJSON
+					}
+				}
+			}
+		case "message_delta":
+			var f struct {
+				Delta struct {
+					StopReason  string `json:"stop_reason"`
+					StopDetails struct {
+						Category        string  `json:"category"`
+						CreditToken     *string `json:"fallback_credit_token"`
+						HasPrefillClaim *bool   `json:"fallback_has_prefill_claim"`
+					} `json:"stop_details"`
+				} `json:"delta"`
+			}
+			if err := json.Unmarshal(payload, &f); err == nil {
+				sig.stopReason = f.Delta.StopReason
+				sig.category = f.Delta.StopDetails.Category
+				sig.creditToken = f.Delta.StopDetails.CreditToken
+				sig.hasPrefillClaim = f.Delta.StopDetails.HasPrefillClaim
+			}
+		}
+	}
+
+	if sse {
+		for _, b := range blocks {
+			switch b.kind {
+			case "text":
+				if r, err := json.Marshal(struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				}{"text", b.text}); err == nil {
+					sig.prefill = append(sig.prefill, r)
+				}
+			case "tool_use":
+				input := json.RawMessage(`{}`)
+			if s := strings.TrimSpace(b.inputJSON); s != "" {
+				var v interface{}
+				if json.Unmarshal([]byte(s), &v) == nil {
+					if r, err := json.Marshal(v); err == nil {
+						input = r
+					}
+				}
+			}
+				if r, err := json.Marshal(struct {
+					Type  string          `json:"type"`
+					ID    string          `json:"id"`
+					Name  string          `json:"name"`
+					Input json.RawMessage `json:"input"`
+				}{"tool_use", b.id, b.name, input}); err == nil {
+					sig.prefill = append(sig.prefill, r)
+				}
+			}
+		}
+		return sig
+	}
+
+	// Non-streaming shape: one message object at the root.
+	trimmed := bytes.TrimSpace(buf)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var f struct {
+			ID         string            `json:"id"`
+			StopReason string            `json:"stop_reason"`
+			StopDetails struct {
+				Category        string  `json:"category"`
+				CreditToken     *string `json:"fallback_credit_token"`
+				HasPrefillClaim *bool   `json:"fallback_has_prefill_claim"`
+			} `json:"stop_details"`
+			Content []json.RawMessage `json:"content"`
+		}
+		if err := json.Unmarshal(trimmed, &f); err == nil {
+			sig.messageID = f.ID
+			sig.stopReason = f.StopReason
+			sig.category = f.StopDetails.Category
+			sig.creditToken = f.StopDetails.CreditToken
+			sig.hasPrefillClaim = f.StopDetails.HasPrefillClaim
+			sig.prefill = f.Content
+		}
+	}
+	return sig
+}
+
+// buildPrefillEcho appends ONE assistant message echoing the refused response's
+// content to the request body — the fallback-credit retry contract (research
+// §2.3, step 3): when the API's fallback_has_prefill_claim is not false, the
+// accepting model must receive the refused continuation as its own previous
+// turn. Rules: text blocks keep their text except trailing whitespace on the
+// final text block; a tool_use block is echoed only if some tool_result in the
+// LAST user message answers its id (an unmatched tool_use would dangle on the
+// wire). Returns the new body and ok=false when nothing qualifies (in which
+// case the input body is returned unchanged).
+func buildPrefillEcho(body []byte, hasPrefillClaim *bool, blocks []json.RawMessage) ([]byte, bool) {
+	if hasPrefillClaim != nil && !*hasPrefillClaim {
+		return body, false
+	}
+	if len(blocks) == 0 {
+		return body, false
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(body, &m); err != nil {
+		return body, false
+	}
+	rawMsgs, ok := m["messages"]
+	if !ok {
+		return body, false
+	}
+	var msgs []json.RawMessage
+	if err := json.Unmarshal(rawMsgs, &msgs); err != nil {
+		return body, false
+	}
+
+	matched := matchedToolResultIDs(msgs)
+	lastTextIdx := -1
+	for i, b := range blocks {
+		var head struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(b, &head) == nil && head.Type == "text" {
+			lastTextIdx = i
+		}
+	}
+	content := make([]json.RawMessage, 0, len(blocks))
+	for i, b := range blocks {
+		var head struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(b, &head) != nil {
+			continue
+		}
+		switch head.Type {
+		case "text":
+			var tb struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(b, &tb) != nil {
+				continue
+			}
+			text := tb.Text
+			if i == lastTextIdx {
+				text = strings.TrimRight(text, " \t\r\n")
+			}
+			if text == "" {
+				continue
+			}
+			if r, err := json.Marshal(struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}{"text", text}); err == nil {
+				content = append(content, r)
+			}
+		case "tool_use":
+			var tu struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(b, &tu) != nil || tu.ID == "" || !matched[tu.ID] {
+				continue
+			}
+			content = append(content, b)
+		}
+	}
+	if len(content) == 0 {
+		return body, false
+	}
+
+	echo, err := json.Marshal(struct {
+		Role    string            `json:"role"`
+		Content []json.RawMessage `json:"content"`
+	}{"assistant", content})
+	if err != nil {
+		return body, false
+	}
+	msgs = append(msgs, echo)
+	newMsgs, err := json.Marshal(msgs)
+	if err != nil {
+		return body, false
+	}
+	m["messages"] = newMsgs
+	out, err := json.Marshal(m)
+	if err != nil {
+		return body, false
+	}
+	return out, true
+}
+
+// matchedToolResultIDs collects the tool_use ids answered by tool_result
+// blocks in the LAST user message of the conversation (earlier exchanges are
+// already settled; only the newest user turn can answer the refused tool_use).
+// A string-valued content carries no tool results.
+func matchedToolResultIDs(msgs []json.RawMessage) map[string]bool {
+	ids := map[string]bool{}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		var msg struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if err := json.Unmarshal(msgs[i], &msg); err != nil || msg.Role != "user" {
+			continue
+		}
+		var parts []struct {
+			Type      string `json:"type"`
+			ToolUseID string `json:"tool_use_id"`
+		}
+		if err := json.Unmarshal(msg.Content, &parts); err != nil {
+			return ids
+		}
+		for _, p := range parts {
+			if p.Type == "tool_result" && p.ToolUseID != "" {
+				ids[p.ToolUseID] = true
+			}
+		}
+		return ids
+	}
+	return ids
 }
