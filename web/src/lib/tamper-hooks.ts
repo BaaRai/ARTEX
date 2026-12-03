@@ -40,7 +40,8 @@ export function parseRawResponse(raw: string): ParsedRawResponse {
   const head = separator ? raw.slice(0, separator.index) : raw;
   let body = separator ? raw.slice(separator.index + separator[0].length) : "";
   const [statusLine = "", ...lines] = head.split(/\r?\n/);
-  const statusMatch = /^HTTP\/\S+\s+(\d{3})\b/i.exec(statusLine.trim());
+  // The recorder writes "HTTP <status>" without a version; a full "HTTP/1.1 <status>" line also parses.
+  const statusMatch = /^HTTP(?:\/\S+)?\s+(\d{3})\b/i.exec(statusLine.trim());
   const status = statusMatch ? Number.parseInt(statusMatch[1], 10) : 200;
   const headers: Record<string, string[]> = {};
   for (const line of lines) {
