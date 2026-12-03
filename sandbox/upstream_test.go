@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -24,11 +25,12 @@ import (
 
 func TestParseUpstreamProxy(t *testing.T) {
 	tests := []struct {
-		name    string
-		raw     string
-		wantNil bool
-		wantErr bool
-		want    string // expected UpstreamLabel, "" = don't check
+		name         string
+		raw          string
+		wantNil      bool
+		wantErr      bool
+		want         string // expected UpstreamLabel, "" = don't check
+		wantNoSecret string // for wantErr: error text must not contain this
 	}{
 		{name: "empty is direct", raw: "", wantNil: true},
 		{name: "blank is direct", raw: "   ", wantNil: true},
@@ -49,6 +51,11 @@ func TestParseUpstreamProxy(t *testing.T) {
 		{name: "empty username with password parses", raw: "http://:pw@proxy.corp:3128", want: "http://proxy.corp:3128"},
 		{name: "username too long parses", raw: "http://" + strings.Repeat("u", 256) + "@pw@x@proxy.corp:3128"},
 		{name: "password too long parses", raw: "http://u:" + strings.Repeat("p", 256) + "@proxy.corp:3128"},
+		// Parse-failure text reaches log.Fatalf in the egress container, so the
+		// raw URL (password included) must never be part of the error.
+		{name: "parse failure hides password", raw: "http://usr:sup3rs3cr3t@exa mple.com:3128", wantErr: true, wantNoSecret: "sup3rs3cr3t"},
+		{name: "missing host hides password", raw: "http://usr:sup3rs3cr3t@", wantErr: true, wantNoSecret: "sup3rs3cr3t"},
+		{name: "missing scheme hides password", raw: "usr:sup3rs3cr3t@proxy.internal:3128", wantErr: true, wantNoSecret: "sup3rs3cr3t"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -61,6 +68,9 @@ func TestParseUpstreamProxy(t *testing.T) {
 			case tt.wantErr:
 				if err == nil {
 					t.Fatalf("want error, got %v", u)
+				}
+				if tt.wantNoSecret != "" && strings.Contains(err.Error(), tt.wantNoSecret) {
+					t.Fatalf("error text leaks credential %q: %v", tt.wantNoSecret, err)
 				}
 			default:
 				if err != nil {
@@ -273,9 +283,11 @@ func TestProxyPlainHTTPCarriesUpstream(t *testing.T) {
 		if err != nil {
 			return
 		}
-		// The forwarded request must keep the ORIGINAL name (absolute-form
-		// URI), proving the pin applies to the tunnel, not HTTP semantics.
-		if req.method != "GET" || req.authority != "http://api.example/x" || req.header.Get("Host") != "api.example" {
+		// Past the tunnel the far end is the ORIGIN: the forwarded request
+		// must be origin-form ("/x") with the Host header carrying the
+		// ORIGINAL name — proving the pin applies to the tunnel, not HTTP
+		// semantics.
+		if req.method != "GET" || req.authority != "/x" || req.header.Get("Host") != "api.example" {
 			c.Write([]byte("HTTP/1.1 400 unexpected proxied request\r\n\r\n"))
 			return
 		}
@@ -308,6 +320,135 @@ func TestProxyPlainHTTPCarriesUpstream(t *testing.T) {
 	m := lines[0]
 	if m["decision"] != "allow" || m["protocol"] != "http" || m["upstream"] != "http://"+addr || m["resolved_ip"] != "93.184.216.34" {
 		t.Fatalf("audit = %v", m)
+	}
+}
+
+// TestProxyPlainHTTPUpstreamOriginForms pins review blocker 3: past the
+// tunnel the peer is the origin, so the forwarded request line must be
+// origin-form for the empty path ("/") and must preserve the query verbatim.
+func TestProxyPlainHTTPUpstreamOriginForms(t *testing.T) {
+	tests := []struct {
+		name string
+		get  string
+		want string // request-line target the mock origin must see
+	}{
+		{name: "empty path becomes slash", get: "http://api.example", want: "/"},
+		{name: "query preserved", get: "http://api.example/x?a=b+c&d=1", want: "/x?a=b+c&d=1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ln, addr := mustListener(t)
+			seen := make(chan string, 1)
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				br := bufio.NewReader(c)
+			CONNECTPHASE:
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if line == "\r\n" {
+						break CONNECTPHASE
+					}
+				}
+				c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
+				req, err := httpReadRequest(br)
+				if err != nil {
+					return
+				}
+				seen <- req.authority
+				c.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"))
+			}()
+			lg, _ := newTempLogger(t)
+			p := newPolicyWithUpstream(t, "http://"+addr, lg)
+			ts := httptest.NewServer(NewEgressProxy(p))
+			defer ts.Close()
+			client := &http.Client{Transport: &http.Transport{
+				Proxy: func(*http.Request) (*url.URL, error) { return url.Parse(ts.URL) },
+			}}
+			resp, err := client.Get(tt.get)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			select {
+			case got := <-seen:
+				if got != tt.want {
+					t.Fatalf("origin saw request target %q, want %q", got, tt.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("mock origin never saw a forwarded request")
+			}
+		})
+	}
+}
+
+// TestUpstreamCONNECTHeaderFlood pins review blocker 4: an upstream that
+// answers CONNECT with a 200 status line and then an endless flood with no
+// line ending must fail the dial under a bounded header budget, promptly and
+// without buffering unboundedly. The 3s dial context is longer than the
+// budget check needs and far shorter than an unbounded read's deadline.
+func TestUpstreamCONNECTHeaderFlood(t *testing.T) {
+	ln, addr := mustListener(t)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		if _, err := httpReadRequest(bufio.NewReader(c)); err != nil {
+			return
+		}
+		c.Write([]byte("HTTP/1.1 200 OK\r\n"))
+		c.Write([]byte(strings.Repeat("X", 64*1024))) // no CRLF, ever
+		time.Sleep(6 * time.Second)                   // keep the flood stream open
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	p := newPolicyWithUpstream(t, "http://"+addr, nil)
+	_, _, err := p.DialPinned(ctx, "api.example", 443, "https")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("want bounded header error, got nil")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("header budget did not fail the dial promptly (%v): %v", elapsed, err)
+	}
+}
+
+// TestUpstreamSocks5TruncatedBND pins review blocker 4: a server that stops
+// mid BOUND.ADDR must surface the truncated read as a dial error, not hand
+// back a stream with a hole in it.
+func TestUpstreamSocks5TruncatedBND(t *testing.T) {
+	ln, addr := mustListener(t)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		h := make([]byte, 3) // VER NMETHODS METHOD
+		if _, err := io.ReadFull(br, h); err != nil {
+			return
+		}
+		c.Write([]byte{0x05, 0x00})
+		r := make([]byte, 10) // CONNECT IPv4 form: VER CMD RSV ATYP + 4 + 2
+		if _, err := io.ReadFull(br, r); err != nil {
+			return
+		}
+		c.Write([]byte{0x05, 0x00, 0x00, 0x01, 1, 2, 3}) // BND.IPv4: 3 of 6 bytes
+	}()
+	p := newPolicyWithUpstream(t, "socks5://"+addr, nil)
+	_, _, err := p.DialPinned(context.Background(), "api.example", 8080, "http")
+	if err == nil || !strings.Contains(err.Error(), "bound address") {
+		t.Fatalf("want truncated BND error, got %v", err)
 	}
 }
 
@@ -720,5 +861,291 @@ func TestScopeFingerprintTracksUpstream(t *testing.T) {
 	}
 	if base == changed {
 		t.Fatal("upstream change must alter the fingerprint")
+	}
+	// Review blocker 5: the fingerprint is kept and compared; it must not
+	// retain the raw URL, and a credential change must still alter it.
+	fp := scopeFingerprint([]string{"a.example"}, nil, "http://usr:sup3rs3cr3t@proxy:3128")
+	if strings.Contains(fp, "sup3rs3cr3t") {
+		t.Fatalf("fingerprint must not retain the raw password: %q", fp)
+	}
+	other := scopeFingerprint([]string{"a.example"}, nil, "http://usr:s3cr3t@proxy:3128")
+	if fp == other || base == other {
+		t.Fatal("credential change must alter the fingerprint")
+	}
+}
+
+// --- redaction helper (review blocker 1 sink) --------------------------------
+
+func TestRedactProxyURL(t *testing.T) {
+	tests := []struct{ name, raw, want string }{
+		{name: "empty stays empty", raw: "", want: ""},
+		{name: "no userinfo unchanged", raw: "http://proxy.corp:3128", want: "http://proxy.corp:3128"},
+		{name: "username only kept", raw: "http://usr@proxy.corp:3128", want: "http://usr@proxy.corp:3128"},
+		// Parse failures cannot use url.URL, the textual path must still
+		// strip the userinfo span.
+		{name: "parse failure strips userinfo", raw: "http://usr:pw@exa mple.com:3128", want: "http://[REDACTED]@exa mple.com:3128"},
+		{name: "no scheme passthrough", raw: "proxy.corp:3128", want: "proxy.corp:3128"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := redactProxyURL(tt.raw); got != tt.want {
+				t.Fatalf("redactProxyURL(%q) = %q, want %q", tt.raw, got, tt.want)
+			}
+		})
+	}
+	// The masked-password form is asserted structurally (username kept,
+	// password gone, host intact) so it does not depend on the placeholder
+	// literal.
+	t.Run("password replaced, username and host kept", func(t *testing.T) {
+		got := redactProxyURL("http://usr:pw@proxy.corp:3128")
+		if !strings.HasPrefix(got, "http://usr:") || !strings.HasSuffix(got, "@proxy.corp:3128") || strings.Contains(got, ":pw@") {
+			t.Fatalf("redact = %q; want the password replaced, username and host intact", got)
+		}
+		if got == "http://usr@proxy.corp:3128" {
+			t.Fatal("redact must keep a placeholder for the password, not drop the separator")
+		}
+	})
+}
+
+// --- CONNECT response shapes (reviewer-requested depth) ----------------------
+
+// TestUpstreamCONNECTResponseShapes covers the response-head variants the
+// original suite left at happy-path: extra headers, malformed status,
+// refused codes, and a head that never terminates (EOF inside headers).
+// The success case doubles as a carry-over proof: bytes after the blank
+// line must reach the tunnel intact.
+func TestUpstreamCONNECTResponseShapes(t *testing.T) {
+	tests := []struct {
+		name    string
+		resp    string // bytes the fake upstream writes after CONNECT
+		wantErr string // "" = expect success + "AB" carry-over
+	}{
+		{name: "headers before blank line", resp: "HTTP/1.1 200 OK\r\nProxy-Connection: keep-alive\r\nX-Proxy: corp\r\n\r\nAB", wantErr: ""},
+		{name: "malformed status line", resp: "we are good\r\n\r\n", wantErr: "malformed status line"},
+		{name: "refused 502", resp: "HTTP/1.1 502 Bad Gateway\r\n\r\n", wantErr: "refused"},
+		{name: "head without blank line EOFs", resp: "HTTP/1.1 200 OK\r\nX: y\r\n", wantErr: "headers"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ln, addr := mustListener(t)
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				br := bufio.NewReader(c)
+				if _, err := httpReadRequest(br); err != nil {
+					return
+				}
+				c.Write([]byte(tt.resp))
+				_, _ = io.Copy(c, br)
+			}()
+			p := newPolicyWithUpstream(t, "http://"+addr, nil)
+			conn, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("dial: %v", err)
+				}
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+				pre := make([]byte, 2)
+				if _, err := io.ReadFull(conn, pre); err != nil || string(pre) != "AB" {
+					t.Fatalf("carry bytes = %q, %v; want AB", pre, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("want %q error, got %v", tt.wantErr, err)
+			}
+		})
+	}
+}
+
+// TestUpstreamSocks5BNDShapes: the bound-address field must drain per ATYP
+// (IPv6 variant) and reject unknown ATYPs outright.
+func TestUpstreamSocks5BNDShapes(t *testing.T) {
+	tests := []struct {
+		name    string
+		atyp    byte
+		bnd     []byte
+		wantErr string
+	}{
+		{name: "IPv6 bound addr drained", atyp: 0x04, bnd: make([]byte, 16+2), wantErr: ""},
+		{name: "unknown ATYP refused", atyp: 0x05, bnd: []byte{0, 0}, wantErr: "unknown ATYP"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ln, addr := mustListener(t)
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				br := bufio.NewReader(c)
+				h := make([]byte, 3)
+				if _, err := io.ReadFull(br, h); err != nil {
+					return
+				}
+				c.Write([]byte{0x05, 0x00})
+				r := make([]byte, 10)
+				if _, err := io.ReadFull(br, r); err != nil {
+					return
+				}
+				c.Write(append([]byte{0x05, 0x00, 0x00, tt.atyp}, tt.bnd...))
+				_, _ = io.Copy(c, br)
+			}()
+			p := newPolicyWithUpstream(t, "socks5://"+addr, nil)
+			conn, _, err := p.DialPinned(context.Background(), "api.example", 8080, "http")
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("dial: %v", err)
+				}
+				tunnelRoundTrip(t, conn)
+				conn.Close()
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("want %q error, got %v", tt.wantErr, err)
+			}
+		})
+	}
+}
+
+// --- tunnel conn semantics ----------------------------------------------------
+
+// plainConn strips the CloseWrite capability from a conn (net.Pipe gained its
+// own; the TLS case that motivated the fallback has none either).
+type plainConn struct{ net.Conn }
+
+func TestBufferedConnCloseWrite(t *testing.T) {
+	t.Run("delegates on TCP", func(t *testing.T) {
+		ln, addr := mustListener(t)
+		done := make(chan error, 1)
+		go func() {
+			peer, err := ln.Accept()
+			if err != nil {
+				done <- err
+				return
+			}
+			defer peer.Close()
+			_, err = io.ReadAll(peer) // EOF only after our CloseWrite
+			done <- err
+		}()
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bc := &bufferedConn{Conn: c}
+		if _, err := bc.Write([]byte("hi")); err != nil {
+			t.Fatal(err)
+		}
+		if err := bc.CloseWrite(); err != nil {
+			t.Fatalf("CloseWrite: %v", err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("peer read after CloseWrite: %v", err)
+		}
+		c.Close()
+	})
+	t.Run("falls back to Close without CloseWrite", func(t *testing.T) {
+		p1, p2 := net.Pipe()
+		defer p2.Close()
+		bc := &bufferedConn{Conn: plainConn{p1}}
+		if err := bc.CloseWrite(); err != nil {
+			t.Fatalf("fallback CloseWrite: %v", err)
+		}
+		if _, err := p2.Read(make([]byte, 1)); err == nil {
+			t.Fatal("peer must see the close")
+		}
+	})
+}
+
+// TestProxyPlainHTTPDirectOriginForm guards blocker 3 in the other
+// direction: with no upstream configured, the direct path must keep
+// forwarding origin-form exactly as before — the tunnel rewrite must not
+// leak into it.
+func TestProxyPlainHTTPDirectOriginForm(t *testing.T) {
+	ln, addr := mustListener(t)
+	seen := make(chan [2]string, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		req, err := httpReadRequest(bufio.NewReader(c))
+		if err != nil {
+			return
+		}
+		seen <- [2]string{req.authority, req.header.Get("Host")}
+		c.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"))
+	}()
+	lg, _ := newTempLogger(t)
+	p, err := NewEgressPolicy("direct-form", []string{"api.example"}, nil, lg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Resolver = testResolver()
+	p.Dialer = func(context.Context, string, string) (net.Conn, error) { return net.Dial("tcp", addr) }
+	ts := httptest.NewServer(NewEgressProxy(p))
+	defer ts.Close()
+	client := &http.Client{Transport: &http.Transport{
+		Proxy: func(*http.Request) (*url.URL, error) { return url.Parse(ts.URL) },
+	}}
+	resp, err := client.Get("http://api.example/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "ok" {
+		t.Fatalf("body = %q", body)
+	}
+	select {
+	case got := <-seen:
+		if got[0] != "/x" || got[1] != "api.example" {
+			t.Fatalf("origin saw %v, want [/x api.example]", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("origin never saw a forwarded request")
+	}
+}
+
+// --- ExecRequest entry validation (review blocker 5) -------------------------
+
+// TestValidateExecRequestEgressUpstream: the new wire field must be checked
+// at the entry validator with the same rigor as its sibling fields (NUL,
+// size, parseability), and the rejection must be a 400-class error.
+func TestValidateExecRequestEgressUpstream(t *testing.T) {
+	tests := []struct {
+		name     string
+		upstream string
+		wantErr  bool
+	}{
+		{name: "empty direct ok", upstream: ""},
+		{name: "valid with creds ok", upstream: "http://u:pw@proxy.corp:3128"},
+		{name: "valid socks5 ok", upstream: "socks5://proxy.corp:1080"},
+		{name: "NUL rejected", upstream: "http://proxy\x00corp:3128", wantErr: true},
+		{name: "oversize rejected", upstream: "http://" + strings.Repeat("a", MaxUpstreamURLBytes), wantErr: true},
+		{name: "unparseable rejected", upstream: "proxy.corp:3128", wantErr: true},
+		{name: "bad scheme rejected", upstream: "socks4://proxy.corp:1080", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := &ExecRequest{Argv: []string{"sh"}, EgressUpstream: tt.upstream}
+			err := ValidateExecRequest(req)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("want validation error for %q", tt.upstream)
+				}
+				if !errors.Is(err, ErrBadRequest) {
+					t.Fatalf("want ErrBadRequest, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
 	}
 }

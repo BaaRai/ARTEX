@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -37,20 +38,27 @@ func ParseUpstreamProxy(raw string) (*url.URL, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("parse upstream proxy %q: %w", raw, err)
+		// The *url.Error text quotes the offending URL verbatim, password
+		// included, and this error path ends in log.Fatalf inside the
+		// egress container: report the reason against a redacted URL.
+		inner := err
+		if ue, ok := err.(*url.Error); ok && ue.Err != nil {
+			inner = ue.Err
+		}
+		return nil, fmt.Errorf("parse upstream proxy %q: %w", redactProxyURL(raw), inner)
 	}
 	switch u.Scheme {
 	case "http", "https", "socks5":
 	case "":
-		return nil, fmt.Errorf("upstream proxy %q is missing a scheme (use http://, https://, or socks5://)", raw)
+		return nil, fmt.Errorf("upstream proxy %q is missing a scheme (use http://, https://, or socks5://)", redactProxyURL(raw))
 	default:
 		return nil, fmt.Errorf("unsupported upstream proxy scheme %q (use http, https, or socks5)", u.Scheme)
 	}
 	if u.Host == "" {
-		return nil, fmt.Errorf("upstream proxy %q is missing a host", raw)
+		return nil, fmt.Errorf("upstream proxy %q is missing a host", redactProxyURL(raw))
 	}
 	if u.Hostname() == "" {
-		return nil, fmt.Errorf("upstream proxy %q has an empty host", raw)
+		return nil, fmt.Errorf("upstream proxy %q has an empty host", redactProxyURL(raw))
 	}
 	// Deliberately no stricter checks here: Settings persists anything
 	// traffic.ValidateProxyURL accepts, and the panel-side validator allows
@@ -59,6 +67,32 @@ func ParseUpstreamProxy(raw string) (*url.URL, error) {
 	// legally produced, so those shapes fail per-dial (audited "error") in
 	// the handshake code instead.
 	return u, nil
+}
+
+// redactProxyURL masks userinfo credentials best-effort so parse-failure
+// messages can reach the container log without leaking a password. Uses
+// url.URL.Redact when the URL parses; otherwise strips the userinfo span
+// textually (the parse-failure case is exactly where Redact is unavailable).
+func redactProxyURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.User != nil {
+		if _, hasPw := u.User.Password(); hasPw {
+			u.User = url.UserPassword(u.User.Username(), "xxxxx")
+		}
+		return u.String()
+	}
+	i := strings.Index(raw, "://")
+	if i < 0 {
+		return raw
+	}
+	rest := raw[i+3:]
+	auth := rest
+	if p := strings.IndexByte(rest, '/'); p >= 0 {
+		auth = rest[:p]
+	}
+	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+		return raw[:i+3] + "[REDACTED]" + rest[at:]
+	}
+	return raw
 }
 
 // UpstreamLabel renders the upstream for logs and audit lines without
@@ -136,6 +170,9 @@ func deadlineFromCtx(ctx context.Context, def time.Duration) time.Time {
 	return time.Now().Add(def)
 }
 
+// maxConnectHeadBytes bounds the CONNECT status line plus response headers.
+const maxConnectHeadBytes = 8192
+
 // dialUpstreamCONNECT performs an HTTP CONNECT through an http/https upstream
 // and returns the raw tunnel.
 func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host string, port int) (net.Conn, error) {
@@ -152,8 +189,13 @@ func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host strin
 		c.Close()
 		return nil, fmt.Errorf("connect request to upstream: %w", err)
 	}
-	br := bufio.NewReader(c)
-	line, err := br.ReadString('\n')
+	// Status line and headers are read under a hard byte budget: an
+	// upstream that never sends a line ending cannot make this process
+	// buffer an unbounded stream (the flood case fails the dial inside
+	// the budget instead).
+	lim := io.LimitReader(c, maxConnectHeadBytes)
+	hr := bufio.NewReaderSize(lim, 1024)
+	line, err := hr.ReadString('\n')
 	if err != nil {
 		c.Close()
 		return nil, fmt.Errorf("upstream CONNECT response: %w", err)
@@ -171,7 +213,7 @@ func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host strin
 	}
 	// Drain headers up to the blank line; the tunnel starts right after.
 	for {
-		h, err := br.ReadString('\n')
+		h, err := hr.ReadString('\n')
 		if err != nil {
 			c.Close()
 			return nil, fmt.Errorf("upstream CONNECT headers: %w", err)
@@ -180,8 +222,22 @@ func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host strin
 			break
 		}
 	}
+	// Hand the tunnel whatever the budget reader already buffered past the
+	// header block: no tunnel byte is lost, and tunnel reads are no longer
+	// capped by the header budget. A plain reader chain (not a fresh
+	// bufio.Reader) so bufferedConn.Read cannot mistake "not yet buffered"
+	// for "nothing carried".
+	var carry io.Reader
+	if n := hr.Buffered(); n > 0 {
+		rest := make([]byte, n)
+		if _, err := io.ReadFull(hr, rest); err != nil {
+			c.Close()
+			return nil, fmt.Errorf("upstream CONNECT head: %w", err)
+		}
+		carry = io.MultiReader(bytes.NewReader(rest), c)
+	}
 	_ = c.SetDeadline(time.Time{})
-	return &bufferedConn{Conn: c, r: br}, nil
+	return &bufferedConn{Conn: c, r: carry}, nil
 }
 
 // dialUpstreamSOCKS5 performs a SOCKS5 CONNECT (RFC 1928, with RFC 1929
@@ -273,9 +329,15 @@ func dialUpstreamSOCKS5(ctx context.Context, c net.Conn, u *url.URL, host string
 	}
 	switch hdr[3] {
 	case 0x01:
-		_, _ = io.ReadFull(br, make([]byte, 4+2))
+		if _, err := io.ReadFull(br, make([]byte, 4+2)); err != nil {
+			closeErr(c)
+			return nil, fmt.Errorf("socks5 bound address: %w", err)
+		}
 	case 0x04:
-		_, _ = io.ReadFull(br, make([]byte, 16+2))
+		if _, err := io.ReadFull(br, make([]byte, 16+2)); err != nil {
+			closeErr(c)
+			return nil, fmt.Errorf("socks5 bound address: %w", err)
+		}
 	case 0x03:
 		l, err := br.ReadByte()
 		if err != nil {
@@ -299,17 +361,24 @@ func closeErr(c net.Conn) { _ = c.Close() }
 func binaryPutUint16(b []byte, v uint16) { b[0] = byte(v >> 8); b[1] = byte(v) }
 
 // bufferedConn keeps any bytes the handshake reader pulled past the framing.
+// r is the carry-over stream (nil when the handshake buffered nothing):
+// reads drain r until its EOF, then fall through to the raw conn.
 type bufferedConn struct {
 	net.Conn
-	r *bufio.Reader
+	r io.Reader
 }
 
 func (b *bufferedConn) Read(p []byte) (int, error) {
 	if b.r != nil {
-		if b.r.Buffered() > 0 {
-			return b.r.Read(p)
+		n, err := b.r.Read(p)
+		if n > 0 {
+			return n, nil
 		}
-		b.r = nil
+		if errors.Is(err, io.EOF) {
+			b.r = nil
+		} else {
+			return 0, err
+		}
 	}
 	return b.Conn.Read(p)
 }

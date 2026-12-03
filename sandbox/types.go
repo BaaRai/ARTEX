@@ -38,6 +38,9 @@ const (
 	MaxTimeoutMS     = 3600000
 	MaxOutputBytes   = 1 << 20 // 1 MiB per stream
 	MaxEnvValueBytes = 8192
+	// MaxUpstreamURLBytes bounds the operator's global_proxy URL accepted on
+	// the exec wire: generous for any real proxy URL, hostile to floods.
+	MaxUpstreamURLBytes = 8192
 
 	LabelTask      = "artex.task"
 	LabelComponent = "artex.component"

@@ -3,7 +3,9 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -433,13 +435,19 @@ func (b *DockerBackend) localAuditDir(taskID string) string {
 // scopeFingerprint covers everything that changes the egress proxy's dial
 // behavior: the scope lists AND the upstream transport, so a global-proxy
 // change recreates the task's proxy on the next exec exactly like a scope
-// change does.
+// change does. The upstream may carry credentials, so only its digest is
+// kept: the fingerprint is compared (and may be logged), never the password.
 func scopeFingerprint(domains, cidrs []string, upstream string) string {
 	d := append([]string(nil), domains...)
 	c := append([]string(nil), cidrs...)
 	sort.Strings(d)
 	sort.Strings(c)
-	return strings.Join(d, ",") + "|" + strings.Join(c, ",") + "|" + strings.TrimSpace(upstream)
+	up := "direct"
+	if trimmed := strings.TrimSpace(upstream); trimmed != "" {
+		sum := sha256.Sum256([]byte(trimmed))
+		up = "up:" + hex.EncodeToString(sum[:])
+	}
+	return strings.Join(d, ",") + "|" + strings.Join(c, ",") + "|" + up
 }
 
 func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, egressUpstream string) (*taskContainers, error) {
