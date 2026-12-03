@@ -284,7 +284,8 @@ worker remains confined to the intent it claimed.
   version/conditions, records `Still reproducible / Fixed / Cannot confirm`, and can move the
   finding to `Fixed` automatically. Original evidence and reports are preserved.
 - **Reports and exports**: findings, evidence and task archives, with traffic snapshots kept
-  encrypted at rest.
+  encrypted at rest. Send complete finding reports to saved service APIs with configurable
+  methods, headers and JSON templates; see [Finding API exports](docs/FINDING_EXPORTS.md).
 
 ### Control without slowing down
 
