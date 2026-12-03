@@ -55,7 +55,7 @@ func TestUpgradeDryRunReportIsContentFree(t *testing.T) {
 		Database: "prod_upgradecheck",
 		Before:   map[string]int64{"assets": 3, "tasks": 2, "gone": 1},
 		After:    map[string]int64{"assets": 3, "tasks": 1, "new_table": 0},
-		Catalog:  DiffLines([]string{Entry{"table", "a", "x"}.Line()}, nil),
+		Catalog:  DiffLines([]string{Entry{Kind: "table", Name: "a", Def: "x"}.Line()}, nil),
 	}
 	out := r.String()
 	for _, want := range []string{

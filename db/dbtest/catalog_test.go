@@ -118,9 +118,9 @@ func TestUpgradeCatalogIsStableAcrossRuns(t *testing.T) {
 }
 
 func TestUpgradeDiffLinesNamesObjectsOnly(t *testing.T) {
-	a := Entry{"table", "t1", "def-secret-a"}
-	b := Entry{"table", "t1", "def-secret-b"}
-	diff := DiffLines(Lines([]Entry{a}), Lines([]Entry{b, {"index", "i1", "x"}}))
+	a := Entry{Kind: "table", Name: "t1", Def: "def-secret-a"}
+	b := Entry{Kind: "table", Name: "t1", Def: "def-secret-b"}
+	diff := DiffLines(Lines([]Entry{a}), Lines([]Entry{b, {Kind: "index", Name: "i1", Def: "x"}}))
 	if len(diff) != 2 || diff[0] != "changed table t1" || diff[1] != "unexpected index i1" {
 		t.Fatalf("diff = %v", diff)
 	}
@@ -135,7 +135,7 @@ func TestUpgradeReadReferenceRejectsMalformedLines(t *testing.T) {
 	if _, err := ReadReference(strings.NewReader("table t1 notahash\n")); err == nil {
 		t.Fatal("a line without a sha256 was accepted")
 	}
-	lines, err := ReadReference(strings.NewReader("# header\n\n" + Entry{"table", "t1", "d"}.Line() + "\r\n"))
+	lines, err := ReadReference(strings.NewReader("# header\n\n" + Entry{Kind: "table", Name: "t1", Def: "d"}.Line() + "\r\n"))
 	if err != nil || len(lines) != 1 {
 		t.Fatalf("lines=%v err=%v", lines, err)
 	}

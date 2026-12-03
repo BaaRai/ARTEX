@@ -904,6 +904,7 @@ func (s *migrationStartup) run(d *DB) func(*sql.Conn) error {
 		if err := applyMigrations(ctx, conn, s.all, s.baseline, plan); err != nil {
 			return fmt.Errorf("apply migrations: %w", err)
 		}
+		reportSchemaDrift(ctx, conn) // report only; still under the schema lock
 		if err := d.seedBuiltins(); err != nil {
 			return fmt.Errorf("seed builtins: %w", err)
 		}
