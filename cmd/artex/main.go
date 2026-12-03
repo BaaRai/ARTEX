@@ -57,6 +57,9 @@ func main() {
 func run() int {
 	// The stages of the drop chain are subcommands of this binary. They run before anything
 	// else (no flags, no logging, no banner), so the root stage touches nothing it need not.
+	if len(os.Args) > 1 && os.Args[1] == "skills" {
+		return runSkillsCommand(os.Args[2:], os.Stdout, os.Stderr)
+	}
 	if len(os.Args) > 1 {
 		if code, ok := runStage(os.Args[1], os.Args[2:]); ok {
 			return code
@@ -107,6 +110,8 @@ func run() int {
 		skillDir = abs
 	}
 	log.Printf("[config] skill directory: %s", skillDir)
+	// Bring the live skills up to date with the shipped set before anything loads them.
+	syncSkillsAtStart(skillDir)
 
 	// Activation order. Step 1: read every secret once, then remove it from the environment.
 	// Nothing below can start a tool process before this is done, and isolation start-up refuses

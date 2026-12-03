@@ -193,7 +193,12 @@ COPY --chown=0:0 --chmod=0755 start.sh /app/start.sh
 # Shell shim, root-owned 0755 (COPY keeps the builder's uid unless told otherwise); only the server's PATH points at it (see the file).
 COPY --chown=0:0 --chmod=0755 docker/shims/bash /usr/local/libexec/artex/shims/bash
 RUN chmod +x /app/artex /app/start.sh
-COPY skills/ /app/skills/
+# The shipped skills twice, both root-owned (COPY keeps the builder's uid): /app/skills.dist is the
+# reference set that no volume shadows; `artex skills sync` (and the start-up sync, unless
+# ARTEX_SKILLS_SYNC=off) copies from it into /app/skills, which is the live directory and is usually
+# a host mount (docker-compose.yml). Without a mount /app/skills simply is the image's own copy.
+COPY --chown=0:0 skills/ /app/skills.dist/
+COPY --chown=0:0 skills/ /app/skills/
 # persistence point for data/ (SQLite + jwt.key)
 VOLUME ["/app/data"]
 EXPOSE 8787 8788

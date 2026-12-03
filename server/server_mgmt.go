@@ -1022,8 +1022,8 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 	}
 	nodes := []skillFileNode{}
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue // .shipped/ and the sync's temporary directories are not skills
 		}
 		dirName := e.Name()
 		node := skillFileNode{Name: dirName, Agents: []string{}}
