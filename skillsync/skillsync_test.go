@@ -168,6 +168,9 @@ func TestUnmodifiedBuiltinIsUpdated(t *testing.T) {
 			t.Fatalf("temporary leftover %s", e.Name())
 		}
 	}
+	if left, _ := os.ReadDir(filepath.Join(live, workDirName)); len(left) != 0 {
+		t.Fatalf("work directory not empty: %v", left)
+	}
 }
 
 func TestModifiedKeptAndReported(t *testing.T) {
@@ -212,7 +215,7 @@ func TestUntrackedIsOperatorOwned(t *testing.T) {
 	write(t, live, "alpha/SKILL.md", "pre-existing different", 0o644)
 	write(t, live, "beta/SKILL.md", "beta v1", 0o644) // identical to shipped, no manifest: adopted
 	r := run(t, live, dist, "v1", false)
-	if !slices.Equal(r.KeptUntracked, []string{"alpha"}) || !slices.Equal(r.Unchanged, []string{"beta"}) {
+	if !slices.Equal(r.KeptUntracked, []string{"alpha"}) || !slices.Equal(r.Adopted, []string{"beta"}) {
 		t.Fatalf("report %+v", r)
 	}
 	if read(t, live, "alpha/SKILL.md") != "pre-existing different" || exists(live, ".shipped") {
@@ -292,7 +295,7 @@ func TestInterruptedRunLeavesOldOrNew(t *testing.T) {
 	write(t, dist, "alpha/SKILL.md", "alpha v2", 0o644)
 
 	// crash while staging: a half-written temp directory next to a complete live skill
-	write(t, live, ".sync-tmp-alpha-123/SKILL.md", "half", 0o644)
+	write(t, live, workDirName+"/alpha-123/SKILL.md", "half", 0o644)
 	if read(t, live, "alpha/SKILL.md") != "alpha v1" {
 		t.Fatal("old state expected")
 	}
@@ -301,11 +304,11 @@ func TestInterruptedRunLeavesOldOrNew(t *testing.T) {
 		t.Fatal(err)
 	}
 	// crash in a rename-pair swap: old copy parked, skill missing
-	write(t, live, ".sync-old-beta-456/SKILL.md", "beta v1", 0o644)
+	write(t, live, workDirName+"/old-beta-456/SKILL.md", "beta v1", 0o644)
 	os.RemoveAll(filepath.Join(live, "beta"))
 
 	r := run(t, live, dist, "v2", false)
-	if exists(live, ".sync-tmp-alpha-123") || exists(live, ".sync-old-beta-456") {
+	if exists(live, workDirName+"/alpha-123") || exists(live, workDirName+"/old-beta-456") {
 		t.Fatal("stale directories not cleaned")
 	}
 	if read(t, live, "beta/SKILL.md") != "beta v1" || read(t, live, "alpha/SKILL.md") != "alpha v2" {
@@ -319,11 +322,11 @@ func TestInterruptedRunLeavesOldOrNew(t *testing.T) {
 func TestSwapByRenameKeepsEitherState(t *testing.T) {
 	live := t.TempDir()
 	write(t, live, "a/SKILL.md", "old", 0o644)
-	write(t, live, ".sync-tmp-a-1/SKILL.md", "new", 0o644)
-	if err := swapByRename(filepath.Join(live, ".sync-tmp-a-1"), filepath.Join(live, "a"), live, "a"); err != nil {
+	write(t, live, workDirName+"/a-1/SKILL.md", "new", 0o644)
+	if err := swapByRename(filepath.Join(live, workDirName, "a-1"), filepath.Join(live, "a"), live, "a"); err != nil {
 		t.Fatal(err)
 	}
-	if read(t, live, "a/SKILL.md") != "new" || read(t, live, ".sync-tmp-a-1/SKILL.md") != "old" {
+	if read(t, live, "a/SKILL.md") != "new" || read(t, live, workDirName+"/a-1/SKILL.md") != "old" {
 		t.Fatal("swap result wrong")
 	}
 }
@@ -363,5 +366,56 @@ func TestSummaryIsContentFree(t *testing.T) {
 	r := run(t, live, dist, "v1", false)
 	if strings.Contains(r.Summary(), "SECRET-BODY") || !strings.Contains(r.Summary(), "added=2[alpha,beta]") {
 		t.Fatal(r.Summary())
+	}
+}
+
+// No staging directory may look like a skill to the loader (<entry>/SKILL.md directly below the live directory).
+func TestWorkDirIsNeverASkill(t *testing.T) {
+	live, dist := dirs(t)
+	run(t, live, dist, "v1", false)
+	write(t, dist, "alpha/SKILL.md", "alpha v2", 0o644)
+	write(t, live, "beta/SKILL.md", "edited", 0o644)
+	write(t, dist, "beta/SKILL.md", "beta v2", 0o644)
+	run(t, live, dist, "v2", false)
+	entries, _ := os.ReadDir(live)
+	for _, e := range entries {
+		if e.IsDir() && exists(live, e.Name()+"/SKILL.md") && !slices.Contains([]string{"alpha", "beta"}, e.Name()) {
+			t.Fatalf("%s looks like a skill", e.Name())
+		}
+	}
+}
+
+func TestLinkedWorkDirsAreRefused(t *testing.T) {
+	for _, name := range []string{ShippedDirName, workDirName} {
+		live, dist := dirs(t)
+		run(t, live, dist, "v1", false)
+		outside := t.TempDir()
+		write(t, outside, "keep.txt", "keep", 0o600)
+		if err := os.Chmod(outside, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(live, name)); err != nil {
+			t.Skip(err)
+		}
+		write(t, live, "alpha/SKILL.md", "edited", 0o644)
+		write(t, dist, "alpha/SKILL.md", "alpha v2", 0o644)
+		write(t, dist, "gamma/SKILL.md", "g", 0o644)
+		r, err := Run(Options{Live: live, Dist: dist})
+		if name == workDirName {
+			if err == nil {
+				t.Fatalf("%s: expected an error", name)
+			}
+		} else if err != nil || len(r.Errors) == 0 {
+			t.Fatalf("%s: want a per-skill error, got %v %+v", name, err, r)
+		}
+		if read(t, outside, "keep.txt") != "keep" {
+			t.Fatal("wrote through the link")
+		}
+		if es, _ := os.ReadDir(outside); len(es) != 1 {
+			t.Fatalf("%s: files appeared outside: %v", name, es)
+		}
+		if fi, _ := os.Stat(outside); fi.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: mode of the link target changed to %v", name, fi.Mode().Perm())
+		}
 	}
 }

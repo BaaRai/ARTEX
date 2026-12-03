@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -40,8 +41,11 @@ const (
 	// ShippedDirName holds the newer shipped copies of locally modified skills, below the live directory.
 	ShippedDirName = ".shipped"
 
-	tmpPrefix = ".sync-tmp-"
-	oldPrefix = ".sync-old-"
+	// workDirName is the hidden directory below the live directory where copies are staged before
+	// they are renamed into place. It has no SKILL.md at its top, so it is never loaded as a skill
+	// (the skill loader reads <entry>/SKILL.md only one level down).
+	workDirName = ".artex-sync"
+	oldPrefix   = "old-"
 
 	manifestVersion = 1
 )
@@ -63,7 +67,8 @@ type Report struct {
 	KeptUntracked   []string // in both places, no manifest entry, content differs: operator-owned, kept
 	KeptLocal       []string // only local: untouched
 	RemovedUpstream []string // tracked earlier, no longer shipped: kept
-	Unchanged       []string // identical to the shipped version
+	Adopted         []string // no manifest entry but identical to the shipped version: recorded, nothing else changes
+	Unchanged       []string // tracked and identical to the shipped version
 	Errors          []string // per-skill failures ("name: reason"); the other skills are still processed
 
 	shippedCopies int  // .shipped/<skill> copies written (or that a dry run would write)
@@ -90,7 +95,7 @@ func (r *Report) Summary() string {
 	parts := []string{
 		f("added", r.Added), f("updated", r.Updated), f("kept-modified", r.KeptModified),
 		f("kept-untracked", r.KeptUntracked), f("kept-local", r.KeptLocal),
-		f("removed-upstream", r.RemovedUpstream), fmt.Sprintf("unchanged=%d", len(r.Unchanged)),
+		f("removed-upstream", r.RemovedUpstream), f("adopted", r.Adopted), fmt.Sprintf("unchanged=%d", len(r.Unchanged)),
 	}
 	if len(r.Errors) > 0 {
 		parts = append(parts, fmt.Sprintf("errors=%d[%s]", len(r.Errors), strings.Join(r.Errors, "; ")))
@@ -129,7 +134,9 @@ func Run(o Options) (*Report, error) {
 		if err := os.MkdirAll(o.Live, 0o755); err != nil {
 			return nil, fmt.Errorf("skillsync: %w", err)
 		}
-		cleanStale(o.Live)
+		if err := cleanStale(o.Live); err != nil {
+			return nil, err
+		}
 	}
 	man, err := readManifest(o.Live)
 	if err != nil {
@@ -183,7 +190,11 @@ func Run(o Options) (*Report, error) {
 		}
 		switch {
 		case liveHash == distHash:
-			rep.Unchanged = append(rep.Unchanged, name)
+			if tracked {
+				rep.Unchanged = append(rep.Unchanged, name)
+			} else {
+				rep.Adopted = append(rep.Adopted, name)
+			}
 			// Adopt a copy identical to the shipped one; refresh a stale record (after an interrupted run).
 			if !tracked || entry.Hash != distHash {
 				if !o.DryRun {
@@ -235,7 +246,7 @@ func Run(o Options) (*Report, error) {
 			rep.KeptLocal = append(rep.KeptLocal, name)
 		}
 	}
-	for _, l := range [][]string{rep.Added, rep.Updated, rep.KeptModified, rep.KeptUntracked, rep.KeptLocal, rep.RemovedUpstream, rep.Unchanged} {
+	for _, l := range [][]string{rep.Added, rep.Updated, rep.KeptModified, rep.KeptUntracked, rep.KeptLocal, rep.RemovedUpstream, rep.Adopted, rep.Unchanged} {
 		sort.Strings(l)
 	}
 
@@ -369,7 +380,11 @@ func copyTree(src, dst string) error {
 // stage copies the shipped skill into a fresh temporary directory inside the live directory (same
 // file system, so the later rename is atomic) and returns its path.
 func stage(distDir, live, name string) (string, error) {
-	tmp, err := os.MkdirTemp(live, tmpPrefix+name+"-")
+	work, err := ensureRealDir(filepath.Join(live, workDirName))
+	if err != nil {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp(work, name+"-")
 	if err != nil {
 		return "", err
 	}
@@ -410,11 +425,8 @@ func replace(distDir, liveDir, live, name string) error {
 
 // placeShippedCopy writes .shipped/<name> from the shipped skill, replacing an older copy.
 func placeShippedCopy(distDir, live, name string) error {
-	sdir := filepath.Join(live, ShippedDirName)
-	if err := os.MkdirAll(sdir, 0o755); err != nil {
-		return err
-	}
-	if err := os.Chmod(sdir, 0o755); err != nil {
+	sdir, err := ensureRealDir(filepath.Join(live, ShippedDirName))
+	if err != nil {
 		return err
 	}
 	tmp, err := stage(distDir, live, name)
@@ -444,31 +456,65 @@ func removeShippedCopy(live, name string) {
 	_ = os.Remove(filepath.Join(live, ShippedDirName)) // only if empty
 }
 
-// cleanStale removes temporary directories of an earlier run that was interrupted, and puts back a
-// skill whose old copy was moved aside by a rename-pair swap that did not finish.
-func cleanStale(live string) {
-	entries, err := os.ReadDir(live)
+// ensureRealDir creates dir (0755) if it is missing and returns it. A link or a file in its place is
+// refused: the sync runs as root, and the live directory may be writable by the tool user (isolation
+// check C5 degraded), so it must not follow a planted link out of the skills directory.
+func ensureRealDir(dir string) (string, error) {
+	fi, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return "", err
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
+			return "", err
+		}
+	case err != nil:
+		return "", err
+	case !fi.IsDir():
+		return "", fmt.Errorf("%s is not a plain directory (link or file): refusing to write through it", dir)
+	}
+	return dir, nil
+}
+
+// cleanStale empties the work directory of an earlier run that was interrupted, and puts back a skill
+// whose old copy was moved aside by a rename-pair swap that did not finish.
+func cleanStale(live string) error {
+	work := filepath.Join(live, workDirName)
+	fi, err := os.Lstat(work)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		return
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("skillsync: %s is not a plain directory (link or file): refusing to write through it", work)
+	}
+	entries, err := os.ReadDir(work)
+	if err != nil {
+		return err
 	}
 	for _, e := range entries {
 		n := e.Name()
-		switch {
-		case strings.HasPrefix(n, oldPrefix):
-			// .sync-old-<name>-<random>: restore if the skill is missing, else drop.
+		p := filepath.Join(work, n)
+		if strings.HasPrefix(n, oldPrefix) {
+			// old-<name>-<random>: restore if the skill is missing, else drop.
 			base := strings.TrimPrefix(n, oldPrefix)
 			if i := strings.LastIndex(base, "-"); i > 0 {
 				base = base[:i]
 			}
 			if _, err := os.Lstat(filepath.Join(live, base)); err != nil {
-				_ = os.Rename(filepath.Join(live, n), filepath.Join(live, base))
-				continue
+				if rerr := os.Rename(p, filepath.Join(live, base)); rerr == nil {
+					continue
+				}
 			}
-			_ = os.RemoveAll(filepath.Join(live, n))
-		case strings.HasPrefix(n, tmpPrefix):
-			_ = os.RemoveAll(filepath.Join(live, n))
+		}
+		if err := os.RemoveAll(p); err != nil {
+			log.Printf("[skills-sync] remove %s: %v", p, err)
 		}
 	}
+	return nil
 }
 
 func readManifest(live string) (*manifest, error) {
@@ -498,7 +544,11 @@ func writeManifest(live string, m *manifest) error {
 		return err
 	}
 	b = append(b, '\n')
-	f, err := os.CreateTemp(live, tmpPrefix+"manifest-")
+	work, err := ensureRealDir(filepath.Join(live, workDirName))
+	if err != nil {
+		return fmt.Errorf("skillsync: write manifest: %w", err)
+	}
+	f, err := os.CreateTemp(work, "manifest-")
 	if err != nil {
 		return fmt.Errorf("skillsync: write manifest: %w", err)
 	}

@@ -42,7 +42,8 @@ func syncSkillsAtStart(live string) {
 	}
 	dist := skillsDistDir()
 	if fi, err := os.Stat(dist); err != nil || !fi.IsDir() {
-		return // no shipped set next to this binary (a source checkout, or a plain archive)
+		log.Printf("[skills-sync] no shipped skills at %s: skipped (a source checkout or release archive has none)", dist)
+		return
 	}
 	if a, err := os.Stat(live); err == nil {
 		if b, err := os.Stat(dist); err == nil && os.SameFile(a, b) {

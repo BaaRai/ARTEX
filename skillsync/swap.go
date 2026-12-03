@@ -6,10 +6,14 @@ import (
 )
 
 // swapByRename moves the old copy aside, then the new one in. Between the two renames the skill is
-// missing from its place; the old copy sits in .sync-old-<name>-* in the live directory, and the next
+// missing from its place; the old copy sits in .artex-sync/old-<name>-* in the live directory, and the next
 // run (cleanStale) puts it back. Used where an atomic exchange is not available.
 func swapByRename(tmp, target, live, name string) error {
-	old, err := os.MkdirTemp(live, oldPrefix+name+"-")
+	work, err := ensureRealDir(filepath.Join(live, workDirName))
+	if err != nil {
+		return err
+	}
+	old, err := os.MkdirTemp(work, oldPrefix+name+"-")
 	if err != nil {
 		return err
 	}
