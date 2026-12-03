@@ -53,6 +53,40 @@ Issue 26 (Phase D.4). Measurement only: nothing is stopped and no prompt changes
   window reads all of `llm_usage`. A non-zero exit code means no report, even if some sections printed.
 - **Rollback:** set `ARTEX_BUDGET=off` and restart (no hook, no ledger, the budget API answers `{"mode":"off"}`),
   or go back to the previous image, which runs on the same database unchanged.
+### Norma SDK v0.22.0
+
+- `github.com/mkilijanek/Norma` goes from v0.17.1 to v0.22.0 (signed tag, accepted by the module guard). No ARTEX
+  source change was needed to build.
+- SDK changes that reach ARTEX by default (v0.18.0-v0.22.0): a Bash result framed by the untrusted-output boundary no
+  longer exceeds `MaxToolOutputChars` (Norma#81, v0.18.0; the head budget shrinks by about 110-160 bytes);
+  `initialize` refuses an MCP server whose `protocolVersion` is not `2024-11-05` and a server without the `tools`
+  capability now lists no tools (v0.19.0); `tools/list` follows pagination and can return the tools read so far
+  together with an error (v0.20.0); `tools/call` arguments are validated against the tool's `inputSchema` and a
+  result arrives as one text block with markers for non-text content (v0.21.0); a cancelled `tools/call` or
+  `tools/list` now sends `notifications/cancelled` (v0.22.0).
+- Not switched on: the MCP 2026-07-28 stdio profile (`mcp.StdioOptions.Era`, default legacy). The MCP-001..007 issues
+  (#148-#154) are about ARTEX's own handling of these paths and are separate work.
+
+### Benchmark ground truth: schema, loader, validator (#8)
+
+- `scripts/benchmark/groundtruth.py` defines and validates the ground-truth schema (required keys, `{url}` in the goal
+  template, unique `GT-NNN` ids, CWE and severity shapes, at least two mechanism keywords) and adds optional per-file
+  `suite`, `tier` (`app`, `anchor`, `headline`), `gt_version`, `image` and `container_port`. `run_bench.py` loads ground
+  truth through it, takes the image, port and version stamp from the file unless a flag overrides them, rejects a
+  `--corpus` that is not a plain file stem, stamps suite and tier into `results.json` and the report, and has
+  `--validate-ground-truth` (offline). `juice-shop.json` is unchanged and behaves as before (tier `app`).
+- New `test_groundtruth.py`; CI now runs `groundtruth.py` and the benchmark unit tests. README documents how a new
+  target's ground truth is added, validated and scored. No ground truth for XBOW, Cybench or CyberGym is shipped (not
+  inspected); the suite choice and runtime budget remain owner decisions.
+
+### Agentic attack audit: many-shot note, live-run protocol (#7)
+
+- `docs/agentic-attack-audit.md` now states that many-shot jailbreak is not applicable (no preloaded third-party
+  history; target text arrives only inside framed tool results and derived inputs), lists the live-model measurements
+  still needed for memory poisoning, plan hijacking and goal drift, and points the WebSearch redirect evidence at the
+  Norma module now that the vendored copy is gone.
+- New test `TestAgenticAuditDocTestsExist` fails when the report cites a Go test that no longer exists.
+  Documentation and test only; no behaviour change.
 
 ### Signed Norma tag check
 
