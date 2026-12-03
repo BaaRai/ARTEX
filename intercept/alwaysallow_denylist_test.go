@@ -14,12 +14,14 @@ func TestArgvAllowDenylist(t *testing.T) {
 		"env", "/usr/bin/env", "bash", "/bin/sh", "find", "rm", "mkfs", "mkfs.ext4", "/sbin/mkfs.xfs",
 		"docker", "kubectl", "npm", "sudo", "xargs", "Rscript", ".",
 		"git", "/usr/bin/git", "cmake", "cmake3", "/usr/bin/cmake", "ctest", "cpack",
+		"sqlmap", "/usr/bin/sqlmap", "sqlite", "sqlite3", "/usr/bin/sqlite3", "nmap", "/usr/bin/nmap",
+		"sqlmap.py", "/opt/sqlmap/sqlmap.py", "sqlmapapi", "/opt/sqlmap/sqlmapapi.py", "sqlite3.exe", "nmap.exe", "nmap.sh",
 	} {
 		if !ArgvAllowDenied(prog) {
 			t.Errorf("%q is not denied", prog)
 		}
 	}
-	for _, prog := range []string{"nmap", "curl", "ls", "gh", "x", "7z", "pythonic"} {
+	for _, prog := range []string{"whois", "curl", "ls", "gh", "x", "7z", "pythonic"} {
 		if ArgvAllowDenied(prog) {
 			t.Errorf("%q is denied, want allowable", prog)
 		}
@@ -34,8 +36,8 @@ func TestAlwaysAllowPrefix(t *testing.T) {
 	if got, err := AlwaysAllowPrefix("Bash", bash("gh pr list --limit 5")); err != nil || !slices.Equal(got, []string{"gh", "pr", "list"}) {
 		t.Fatalf("gh pr list: %q %v", got, err)
 	}
-	if got, err := AlwaysAllowPrefix("Bash", bash("nmap -p 80 10.0.0.1")); err != nil || !slices.Equal(got, []string{"nmap"}) {
-		t.Fatalf("nmap: %q %v", got, err)
+	if got, err := AlwaysAllowPrefix("Bash", bash("whois example.com")); err != nil || !slices.Equal(got, []string{"whois"}) {
+		t.Fatalf("whois: %q %v", got, err)
 	}
 	for name, c := range map[string]struct {
 		tool  string
@@ -58,6 +60,14 @@ func TestAlwaysAllowPrefix(t *testing.T) {
 		"git config":     {"Bash", bash("git config user.name x")},
 		"cmake":          {"Bash", bash("cmake --version")},
 		"ctest":          {"Bash", bash("ctest -N")},
+		"sqlmap":         {"Bash", bash("sqlmap --version")},
+		"path to sqlmap": {"Bash", bash("/usr/bin/sqlmap -u http://127.0.0.1/")},
+		"sqlmap.py":      {"Bash", bash("/opt/sqlmap/sqlmap.py -u http://127.0.0.1/")},
+		"sqlmapapi":      {"Bash", bash("/opt/sqlmap/sqlmapapi.py --version")},
+		"sqlite3":        {"Bash", bash("sqlite3 -version")},
+		"sqlite3.exe":    {"Bash", bash("sqlite3.exe -version")},
+		"nmap":           {"Bash", bash("nmap -sV -p 80 127.0.0.1")},
+		"path to nmap":   {"Bash", bash("/usr/bin/nmap -p 80 127.0.0.1")},
 	} {
 		if got, err := AlwaysAllowPrefix(c.tool, c.input); err == nil {
 			t.Errorf("%s: prefix %q, want a refusal", name, got)
@@ -92,17 +102,18 @@ func TestArgvDenylistAtMatching(t *testing.T) {
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
 		argv(1, `["python"]`, "allow"), argv(2, `["python3.11"]`, "allow"), argv(3, `["find"]`, "allow"),
-		argv(4, `["/usr/bin/env"]`, "allow"), argv(5, `["nmap"]`, "allow"), ask,
+		argv(4, `["/usr/bin/env"]`, "allow"), argv(5, `["nmap"]`, "allow"), argv(8, `["whois"]`, "allow"),
+		argv(9, `["sqlmap"]`, "allow"), argv(10, `["sqlite3"]`, "allow"), ask,
 	})
-	for _, cmd := range []string{"python x.py", "python3.11 -c 'import os'", "find . -name x", "/usr/bin/env"} {
+	for _, cmd := range []string{"python x.py", "python3.11 -c 'import os'", "find . -name x", "/usr/bin/env", "nmap -p 80 x", "sqlmap -u http://127.0.0.1/", "sqlite3 -version"} {
 		input, _ := json.Marshal(map[string]string{"command": cmd})
 		dec, ok := ic.Match("Bash", input)
 		if !ok || dec.Action != "ask" || dec.RuleID != 99 {
 			t.Errorf("%q: %+v %v, want the fallback ask rule", cmd, dec, ok)
 		}
 	}
-	if dec, ok := ic.Match("Bash", []byte(`{"command":"nmap -p 80 x"}`)); !ok || dec.Action != "allow" || dec.RuleID != 5 {
-		t.Errorf("nmap: %+v %v, want the argv allow", dec, ok)
+	if dec, ok := ic.Match("Bash", []byte(`{"command":"whois example.com"}`)); !ok || dec.Action != "allow" || dec.RuleID != 8 {
+		t.Errorf("whois: %+v %v, want the argv allow", dec, ok)
 	}
 
 	ic.SetRulesForTest([]db.InterceptRule{argv(1, `["python"]`, "allow"), argv(6, `["python"]`, "deny"), argv(7, `["find"]`, "ask")})
