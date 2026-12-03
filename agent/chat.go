@@ -245,6 +245,18 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if c.guard != nil {
 		opts.Hooks = c.guard.Hooks()
 	}
+	// Background-task tools (Monitor, TaskOutput, TaskStop, TaskList) spawn and
+	// manage LOCAL processes on the panel host. Under ARTEX_SANDBOX=required
+	// that defeats the sandbox: a conversation whose Bash refuses with "no
+	// sandbox execution context" could run the same command locally through
+	// Monitor, outside the sandbox executor and the task egress policy. Fail
+	// closed: no background-task tools in sandbox-required conversations
+	// (worker sessions are unaffected — they execute inside the worker
+	// container, where spawned processes stay under the container's network
+	// isolation and proxy-enforced scope).
+	if SandboxRequired() {
+		opts.DisableBackgroundTasks = true
+	}
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
 	// The session id is the provider-side identity (session header, usage metering)
 	// with or without persistence; Norma only puts it on ctx when it writes a transcript.
