@@ -135,6 +135,8 @@ type Server struct {
 	archiveWake chan struct{}
 	archiveWG   sync.WaitGroup
 	side        *sideQuestionState
+	// det is the detection engine (issue #94). It always exists; its workers run only with ARTEX_DETECTION=on.
+	det *detectionEngine
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -195,6 +197,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.registerTargetPolicy()
 	s.initSetupToken()
 	s.initSideQuestions()
+	s.det = newDetectionEngine(s)
+	s.det.start(ctx)
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
 	// and again on every policy save (saveLLMRetryPolicy).
 	s.applyRetryPolicy()
@@ -813,6 +817,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/findings/stats", s.findingStats)
 	mux.HandleFunc("GET /api/exploration/findings/export", s.findingsExport)
 	s.registerFindingTraffic(mux)
+	s.registerFindingDetections(mux)
 	s.registerFindingComments(mux)
 	mux.HandleFunc("GET /api/exploration/findings/{id}", s.getFinding)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/lineage", s.findingLineage)
