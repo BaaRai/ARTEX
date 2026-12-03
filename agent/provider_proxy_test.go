@@ -34,7 +34,7 @@ func TestQuotaAwareHTTPClientEmptyProxyUsesEnv(t *testing.T) {
 	clearProxyEnv(t)
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
 
-	cli, err := quotaAwareHTTPClient("", "", "", "")
+	cli, err := quotaAwareHTTPClient("", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestQuotaAwareHTTPClientEnvRespectsNoProxy(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
 	t.Setenv("NO_PROXY", "api.deepseek.com")
 
-	cli, err := quotaAwareHTTPClient("", "", "", "")
+	cli, err := quotaAwareHTTPClient("", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestQuotaAwareHTTPClientEnvRespectsNoProxy(t *testing.T) {
 func TestQuotaAwareHTTPClientNoProxyVarsMeansDirect(t *testing.T) {
 	clearProxyEnv(t)
 
-	cli, err := quotaAwareHTTPClient("", "", "", "")
+	cli, err := quotaAwareHTTPClient("", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestQuotaAwareHTTPClientExplicitProxyWinsOverEnv(t *testing.T) {
 	clearProxyEnv(t)
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
 
-	cli, err := quotaAwareHTTPClient("http://residential.gmproxys.com:823", "", "", "")
+	cli, err := quotaAwareHTTPClient("http://residential.gmproxys.com:823", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestQuotaAwareHTTPClientExplicitProxyWinsOverEnv(t *testing.T) {
 func TestQuotaAwareHTTPClientExplicitProxyValidationKept(t *testing.T) {
 	clearProxyEnv(t)
 	for _, bad := range []string{"proxy.invalid", "ftp://proxy.invalid:80"} {
-		if _, err := quotaAwareHTTPClient(bad, "", "", ""); err == nil {
+		if _, err := quotaAwareHTTPClient(bad, "", ""); err == nil {
 			t.Errorf("explicit proxy %q: expected validation error, got nil", bad)
 		}
 	}

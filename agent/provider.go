@@ -96,10 +96,12 @@ type Config struct {
 	// default UA untouched (the historical behavior). Validated by ValidateUserAgent.
 	UserAgent string
 
-	// RefusalFallbackModel, when set on an Anthropic-format client, makes this
-	// client transparently switch to a model that is not caught by Anthropic's
-	// cyber safety classifier after the first refused turn (see
-	// refusal_fallback.go). Empty = feature off for this client.
+	// RefusalFallbackModel, when set on an Anthropic-family client (direct
+	// Anthropic or Bedrock gateway), engages the in-band fallback-credit
+	// ladder (see refusal_fallback.go): a structured refusal gets one retry
+	// on a better model, acceptance pins the client there, and a second
+	// refusal engages the sticky flip to this model for the life of the
+	// process. Empty = feature off for this client.
 	RefusalFallbackModel string
 	// CustomHeaders are static Bedrock gateway headers, one Name: Value per line.
 	CustomHeaders string
@@ -422,11 +424,14 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	// The refusal-fallback ladder (onda 1) rides on Anthropic-family clients:
+	// direct Anthropic and the Bedrock gateway (which speaks Anthropic's wire
+	// format). Every other format never sees it.
 	fb := c.RefusalFallbackModel
-	if c.Format != llm.FormatAnthropic {
-		fb = "" // refusal sniffing is Anthropic-specific
+	if c.Format != llm.FormatAnthropic && c.Format != FormatBedrockGateway {
+		fb = ""
 	}
-	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent, fb)
+	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -471,6 +476,14 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		qt.base = &bedrockGatewayTransport{base: qt.base, baseURL: baseURL, token: apiKey, model: c.Model, headers: headers}
 		client.Transport = qt
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	// Onda 1: mount the refusal-fallback ladder as the OUTERMOST transport,
+	// after every assertion/replacement above (they require client.Transport
+	// to still BE the quota transport). Being outside means its buffer sees
+	// the provider's exact bytes and both the original request and any
+	// in-band retry ride the full chain (proxy, session header, UA, 429/402).
+	if fb != "" {
+		client.Transport = newRefusalFallbackTransport(client.Transport, fb)
 	}
 	lc := llm.Config{
 		Format:     wireFormat,
@@ -588,7 +601,7 @@ func requestBodySnapshot(req *http.Request) string {
 	return string(b)
 }
 
-func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent, refusalFallback string) (*http.Client, error) {
+func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	proxy = strings.TrimSpace(proxy)
 	if proxy == "" {
@@ -617,11 +630,7 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent, refusalFallback st
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}
-	var rt http.RoundTripper = quotaAwareTransport{base: transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey), userAgent: strings.TrimSpace(userAgent)}
-	if fb := strings.TrimSpace(refusalFallback); fb != "" {
-		rt = newRefusalFallbackTransport(rt, fb)
-	}
-	return &http.Client{Transport: rt}, nil
+	return &http.Client{Transport: quotaAwareTransport{base: transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey), userAgent: strings.TrimSpace(userAgent)}}, nil
 }
 
 // MaxUserAgentLen bounds a custom User-Agent value. Generous for real UA strings
