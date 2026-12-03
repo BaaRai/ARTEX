@@ -104,3 +104,11 @@ test("decodeTraceAfter decodes base64 UTF-8 and isTraceLineMasked flags HMAC-mas
     false,
   );
 });
+
+test("parseRawResponse reads the status of a recorded head without an HTTP version", () => {
+  // The traffic recorder stores the response head as "HTTP <status>" (traffic.go).
+  const r = hooks.parseRawResponse("HTTP 404\nContent-Type: text/plain\n\nnot found");
+  assert.equal(r.status, 404);
+  assert.deepEqual(plain(r.headers), { "Content-Type": ["text/plain"] });
+  assert.equal(r.body, "not found");
+});
