@@ -1,0 +1,62 @@
+# EXPERIMENTAL. Docker Desktop overlay for Windows and macOS (any VM-backed Docker host). Layer it
+# over the base file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
+#
+# Why this exists: on a VM-backed Docker host the agent-isolation self-test (the fail-closed
+# privilege drop) refuses to start when /app/data is a HOST bind mount, so the container
+# crash-loops with "self-test failed ... Bash can create files in /app/data ...". At startup the
+# server runs as root and chowns/chmods those paths so the tool user cannot write to them; on
+# Docker Desktop it cannot:
+#   - Windows/WSL forces the bind mount world-writable (0777) and ignores chown/chmod.
+#   - macOS serves the mount as a "fakeowner" filesystem that reports root:root 0755 but does not
+#     enforce it, so another uid can still create files.
+# The same holds for the per-task sandbox: the worker gets data/tasks/<id> handed to uid 30002
+# (docs/SANDBOX.md), which a host bind mount cannot enforce.
+#
+# This overlay replaces the host bind mounts with Docker-managed named volumes, which live in the
+# Docker VM's own filesystem where chown/chmod take effect, so isolation and the sandbox stay ON
+# (do not use -dev-insecure-no-isolation or ARTEX_SANDBOX=off for this). The default
+# docker-compose.yml is not changed: native-Linux installs keep ./data and ./skills.
+#
+# Layout: the panel mounts the `data` volume at /app/data, and two further volumes at the
+# directories the runner shares with it (tasks, egress-audit). The runner finds the path of those
+# two volumes on the Docker host by inspecting its own mounts, so nothing else needs configuring;
+# this overlay clears ARTEX_HOST_WORKSPACE_ROOT and ARTEX_HOST_AUDIT_ROOT for that reason.
+#
+# Not verified on Docker Desktop: the workers bind the volumes' path inside the Docker VM
+# (/var/lib/docker/volumes/.../_data), which is a valid path for the daemon there, but only a Linux
+# host has been tested. If workers fail to start, report it with the runner log.
+#
+# Named volumes persist across rebuilds. /app/skills is seeded from the image's skills the first
+# time its volume is created; later image skill updates do not overwrite it. Look at or copy files
+# from the host with, for example:
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data-copy
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills
+services:
+  artex:
+    # Same container paths as the base file, so these replace its ./data and ./skills binds.
+    volumes:
+      - data:/app/data
+      - tasks:/app/data/tasks
+      - egress-audit:/app/data/egress-audit
+      - skills:/app/skills
+
+  artex-runner:
+    # Replaces the runner's ./data/tasks and ./data/egress-audit binds (same container paths);
+    # the volumes are the ones the panel mounts above.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - tasks:/app/data/tasks
+      - egress-audit:/app/data/egress-audit
+    environment:
+      # Empty makes the runner read the host path of the two volumes from its own mounts, whatever
+      # a .env sets for the base file's bind mounts.
+      ARTEX_HOST_WORKSPACE_ROOT: ""
+      ARTEX_HOST_AUDIT_ROOT: ""
+
+volumes:
+  data:
+  tasks:
+  egress-audit:
+  skills:

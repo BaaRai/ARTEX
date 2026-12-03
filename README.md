@@ -118,6 +118,19 @@ Legacy SSE servers usually establish the event stream with `GET /sse`, then rece
 `/message?sessionId=...` returned by the server; when configuring, set the URL to `/sse` and the request header as
 `Authorization=Bearer <token>`.
 
+**Docker Desktop (Windows, macOS) and other VM-backed Docker hosts.** The default file bind-mounts `./data` and `./skills`.
+On these hosts the mount cannot be locked down (Windows/WSL forces it world-writable and ignores `chown`; macOS serves a
+"fakeowner" filesystem), so the agent-isolation self-test fails and the container restarts in a loop. Layer the overlay,
+which replaces the bind mounts with Docker-managed named volumes and keeps isolation and the sandbox on:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
+```
+
+Use the same two `-f` options for every later `docker compose` command (`ps`, `logs`, `down`). The data lives in the
+volumes `data`, `tasks`, `egress-audit` and `skills`, not in `./data`; look at it with `docker compose … cp artex:/app/data ./data-copy`.
+`backup.sh --with-data` and `update.sh` read `./data`, so on these hosts back up with `docker compose … cp`. The overlay is **experimental**: it is tested on Linux only, not on Docker Desktop itself. Native Linux hosts do not need it.
+
 **Published image, no checkout:** [example-deployment/](example-deployment/) is a Docker Compose deployment that runs the pinned release image from GHCR, with optional overrides (digest pin, host data and skills directories, LAN publishing, resource limits).
 
 ### Option 3: download prebuilt binaries (Releases)

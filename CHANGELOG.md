@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Docker Desktop overlay
+
+- New `docker-compose.desktop.yml` (opt-in): layered over `docker-compose.yml`, it replaces the `./data` and `./skills`
+  bind mounts of the panel and the runner's `tasks` and `egress-audit` binds with Docker-managed named volumes, so the
+  agent-isolation self-test and the per-task sandbox work on Docker Desktop for Windows and macOS. The default file is
+  unchanged. From #137 (BaaRai/ARTEX#580), reworked for the runner: tested with a worker writing into the shared
+  `tasks` volume as uid 30002 and the panel reading it on Linux. **Experimental: not tested on Docker Desktop**, where the workers bind the volumes' path inside the Docker VM and the daemon might refuse it; the sturdier fix is a volume mount with a subpath in the runner (follow-up).
+
 ### SDK: the Norma fork as a Go module (#102)
 
 - The vendored `third_party/norma` (v0.4.8 with local patches), `SOURCE.json` and
