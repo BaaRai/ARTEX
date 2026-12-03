@@ -2,14 +2,17 @@ package enrich
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -109,9 +112,71 @@ func TestSandboxClientAllowsScopedTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := sandboxClient(policy).Get(srv.URL)
+	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "t1"})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := sandboxClient(policy).Do(req)
 	if err != nil {
 		t.Fatalf("scoped target refused: %v", err)
 	}
 	resp.Body.Close()
+}
+
+// The sandbox policy narrows the target gate, it does not replace it: a target
+// inside the sandbox scope is still refused without a target scope, and under a
+// gated scope that does not decide it.
+func TestSandboxClientKeepsTargetGate(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+	}))
+	defer srv.Close()
+
+	policy, err := sandbox.NewEgressPolicy("t1", nil, []string{"127.0.0.1/32"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gated := intercept.WithTargetScope(context.Background(), intercept.TargetScope{
+		TaskID: "t1", Enabled: func() bool { return true },
+	})
+	for name, ctx := range map[string]context.Context{"no target scope": context.Background(), "gate on": gated} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp, err := sandboxClient(policy).Do(req); err == nil {
+			resp.Body.Close()
+			t.Fatalf("%s: the sandbox client skipped the target gate", name)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("the target received %d request(s)", hits.Load())
+	}
+}
+
+type countingRoundTripper struct{ calls *atomic.Int32 }
+
+func (c countingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	c.calls.Add(1)
+	return nil, errors.New("normal client used")
+}
+
+// doHTTP must select the sandbox client when the policy hook is set: the normal
+// recording-proxy client would otherwise be used even in required mode.
+func TestDoHTTPUsesSandboxClient(t *testing.T) {
+	var normalCalls atomic.Int32
+	e := New(nil, nil, 1)
+	defer e.Close()
+	e.client = &http.Client{Transport: countingRoundTripper{calls: &normalCalls}}
+	policy, err := sandbox.NewEgressPolicy("t1", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.SetSandboxPolicy(func(context.Context) *sandbox.EgressPolicy { return policy })
+	e.doHTTP(context.Background(), 1, "http://127.0.0.1:1/")
+	if n := normalCalls.Load(); n != 0 {
+		t.Fatalf("doHTTP used the normal client %d time(s) under a sandbox policy", n)
+	}
 }

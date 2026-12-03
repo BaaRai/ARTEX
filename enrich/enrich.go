@@ -271,9 +271,13 @@ func (e *Engine) SetSandboxPolicy(policy func(context.Context) *sandbox.EgressPo
 
 // sandboxClient probes through the task's sandbox egress policy: every connection
 // is resolved, checked and pinned by the policy, with no proxy and no environment
-// proxy, so a proxy cannot route around it. Redirects stay off, as on the
-// recording-proxy client.
+// proxy, so a proxy cannot route around it. The pinned address then goes through
+// the target gate's pinned dialer, as on the recording-proxy client: a probe
+// without a target scope is refused, and a gated scope still needs a pin. This
+// is the order the WebFetch and http tool sandbox dialers use. Redirects stay
+// off, as on the recording-proxy client.
 func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
+	gate := intercept.PinnedDialer("enrich", true)
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		DisableKeepAlives:   true,
@@ -287,8 +291,11 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 			if err != nil || port <= 0 || port > 65535 {
 				return nil, fmt.Errorf("sandbox enrich blocked invalid port %q", portStr)
 			}
-			conn, _, err := policy.DialPinned(ctx, host, port, "enrich")
-			return conn, err
+			ip, err := policy.ResolveAndCheck(ctx, host)
+			if err != nil {
+				return nil, fmt.Errorf("sandbox enrich blocked: %w", err)
+			}
+			return gate(ctx, network, net.JoinHostPort(ip.String(), portStr))
 		},
 	}
 	return &http.Client{
