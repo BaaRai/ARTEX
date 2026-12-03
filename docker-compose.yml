@@ -1,3 +1,12 @@
+# Log rotation for the long-running services: Docker's default json-file driver
+# keeps container logs without a size limit, so a chatty task can fill the disk
+# (on Docker Desktop, a full VM disk turns the whole VM read-only).
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
@@ -18,6 +27,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    logging: *default-logging
     restart: unless-stopped
 
   artex:
@@ -96,6 +106,7 @@ services:
       # Mount skills/ from the project root into the container (overriding the image's built-in /app/skills);
       # skill changes require no image rebuild — the container reads the host copy.
       - ./skills:/app/skills
+    logging: *default-logging
     restart: unless-stopped
 
   artex-runner:
@@ -106,10 +117,14 @@ services:
     networks:
       - runner-net
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      # Only the host side of the engine socket is configurable (rootless Podman
+      # exposes it under XDG_RUNTIME_DIR, issue #742). The in-container path stays
+      # fixed so every deployment dials the same socket from inside the runner.
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
       - ./data/tasks:/app/data/tasks
       - ./data/egress-audit:/app/data/egress-audit
     environment:
+      DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
       ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-artex-worker:local}
       ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-artex-egress-proxy:local}
@@ -124,6 +139,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    logging: *default-logging
     restart: unless-stopped
 
   artex-worker:

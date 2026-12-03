@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -87,13 +88,16 @@ func containerWorkdir(taskDir, workingDir string) string {
 // In ARTEX_SANDBOX=required mode it fails closed (no local fallback) and notifies
 // OnUnavailable when the runner cannot be reached so the engine pauses the task.
 func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeoutMS int, env []string) (sandbox.ExecResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return sandbox.ExecResponse{}, err
+	}
 	ex := activeSandboxExecutor.Load()
 	if ex == nil || ex.Mode != sandbox.ModeRequired {
 		return sandbox.ExecResponse{}, errors.New("sandbox executor not in required mode")
 	}
 	info, ok := SandboxRunInfoFromContext(ctx)
 	if !ok || info.TaskID == "" {
-		return sandbox.ExecResponse{}, fmt.Errorf("%w: missing task sandbox context (no local fallback)", sandbox.ErrRunnerUnavailable)
+		return sandbox.ExecResponse{}, fmt.Errorf("%w: no task sandbox run info in context (no local fallback)", sandbox.ErrMissingSandboxContext)
 	}
 	if ex.Runner == nil {
 		err := fmt.Errorf("%w: runner client is not configured", sandbox.ErrRunnerUnavailable)
@@ -111,7 +115,9 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ScopeCIDRs:   info.ScopeCIDRs,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
-	if err != nil && sandbox.IsUnavailable(err) && ex.OnUnavailable != nil {
+	// A run deadline or task cancellation says nothing about runner health.
+	// Keep this guard even for runner implementations that wrap cancellation.
+	if err != nil && ctx.Err() == nil && sandbox.IsUnavailable(err) && ex.OnUnavailable != nil {
 		ex.OnUnavailable(info.TaskID, err)
 	}
 	return resp, err
@@ -145,6 +151,12 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 	}
 	resp, err := ExecInSandbox(ctx, []string{"bash", "-c", in.Command}, workDir, in.TimeoutMS, env)
 	if err != nil {
+		if errors.Is(err, sandbox.ErrMissingSandboxContext) {
+			// Standalone chat agents carry no task sandbox context (#805): say so,
+			// name the supported workflow, and stop the model from retrying Bash
+			// (the retry loop only burns LLM turns).
+			return actool.Errorf("Error: Bash cannot run here: this standalone conversation has no sandbox execution context, and ARTEX_SANDBOX=required allows no local fallback. Do not retry Bash in this conversation; ask the operator to run this work as a task (or set ARTEX_SANDBOX=off)."), nil
+		}
 		return actool.Errorf(fmt.Sprintf("Error: sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
 	}
 	return formatSandboxExecResult(resp, tc), nil
@@ -199,7 +211,8 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 // sandboxScopeDialContext wraps baseDial so every TCP connection made by panel
 // WebFetch in ARTEX_SANDBOX=required mode validates and pins the target IP via
 // the task's sandbox.EgressPolicy (blocking non-scope IPs, IMDS, loopback,
-// RFC1918, and IPv6 across all hops and redirects).
+// RFC1918, and IPv6). It sees each hop on a direct connection; through a proxy
+// it only sees the proxy, and sandboxRedirectCheck checks the hop.
 func sandboxScopeDialContext(policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return SandboxScopeDialContext("WebFetch", policy, baseDial)
 }
@@ -226,6 +239,22 @@ func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDia
 		}
 		var d net.Dialer
 		return d.DialContext(ctx, network, pinnedAddr)
+	}
+}
+
+// sandboxRedirectCheck refuses a WebFetch redirect hop to a URL the task's
+// egress policy does not allow, before check runs. Through a proxy the sandbox
+// dialer only sees the proxy, so this is where each hop is checked. A nil
+// policy refuses every hop.
+func sandboxRedirectCheck(policy *sandbox.EgressPolicy, check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if policy == nil {
+			return errors.New("sandbox WebFetch blocked redirect: missing task egress policy")
+		}
+		if err := policy.CheckURL(req.Context(), req.URL.String()); err != nil {
+			return fmt.Errorf("sandbox WebFetch blocked redirect: %w", err)
+		}
+		return check(req, via)
 	}
 }
 

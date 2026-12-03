@@ -885,11 +885,11 @@ FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqBody, &reqBlob, &respHe
 }
 
 func splitLegacyHTTP(raw []byte) (string, []byte) {
-	if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
-		return string(raw[:idx]), raw[idx+4:]
+	if before, after, ok := bytes.Cut(raw, []byte("\r\n\r\n")); ok {
+		return string(before), after
 	}
-	if idx := bytes.Index(raw, []byte("\n\n")); idx >= 0 {
-		return string(raw[:idx]), raw[idx+2:]
+	if before, after, ok := bytes.Cut(raw, []byte("\n\n")); ok {
+		return string(before), after
 	}
 	return string(raw), nil
 }

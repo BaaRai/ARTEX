@@ -36,7 +36,7 @@ var alwaysAllowDenylist = func() map[string]bool {
 			"iptables ip6tables nft ufw mount umount swapoff shutdown reboot poweroff halt init telinit crontab " +
 			"insmod rmmod modprobe",
 	} {
-		for _, name := range strings.Fields(group) {
+		for name := range strings.FieldsSeq(group) {
 			m[name] = true
 		}
 	}

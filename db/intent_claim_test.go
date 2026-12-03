@@ -293,7 +293,7 @@ func TestIntentClaimTakeoverRacesHeartbeatAtomically(t *testing.T) {
 	token := claimIntentToken(t, a, id, "work#1")
 
 	var renewed, takenOver int
-	for round := 0; round < 40; round++ {
+	for round := range 40 {
 		ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
 		var heartbeatErr, resetErr error
 		var reclaimed int64

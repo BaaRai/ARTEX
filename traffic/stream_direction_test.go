@@ -13,7 +13,7 @@ import (
 func directionStream(t *testing.T, pairs int) (*Traffic, string) {
 	t.Helper()
 	tr, s, f := unitStream(t, "direction.test")
-	for i := 0; i < pairs; i++ {
+	for i := range pairs {
 		addWS(f, true, websocket.TextMessage, []byte("q"+string(rune('0'+i))))
 		addWS(f, false, websocket.TextMessage, []byte("a"+string(rune('0'+i))))
 	}
@@ -74,7 +74,7 @@ func TestStreamMessagesByDirectionRejectsUnknown(t *testing.T) {
 // A filtered page keeps the meta row, so dropped messages are never hidden.
 func TestStreamMessagesByDirectionKeepsMetaRow(t *testing.T) {
 	tr, s, f := unitStream(t, "direction-meta.test")
-	for i := 0; i < maxStreamMessages+4; i++ {
+	for i := range maxStreamMessages + 4 {
 		addWS(f, i%2 == 0, websocket.TextMessage, []byte("m"))
 	}
 	s.WebSocketMessage(f)

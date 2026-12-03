@@ -90,3 +90,30 @@ func TestResolverFromContext(t *testing.T) {
 		t.Fatalf("ResolveAndCheck = %v, %v; want the context resolver's answer", ip, err)
 	}
 }
+
+// An empty answer with no lookup error is refused, and the denial says the name
+// returned no addresses instead of printing a nil error. A real lookup error is
+// still reported with its cause.
+func TestCheckURLDNSDenialMessage(t *testing.T) {
+	p, err := NewEgressPolicy("dns-egress", []string{"allowed.example"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithResolver(context.Background(), tableResolver(map[string][]string{"empty.allowed.example": {}}))
+
+	err = p.CheckURL(ctx, "http://empty.allowed.example/")
+	if err == nil || !strings.Contains(err.Error(), "egress denied") {
+		t.Fatalf("CheckURL(empty answer) = %v, want a denial", err)
+	}
+	if strings.Contains(err.Error(), "<nil>") {
+		t.Fatalf("CheckURL(empty answer) error = %q, must not print a nil error", err)
+	}
+
+	err = p.CheckURL(ctx, "http://nxdomain.allowed.example/")
+	if err == nil || !strings.Contains(err.Error(), "egress denied") {
+		t.Fatalf("CheckURL(lookup error) = %v, want a denial", err)
+	}
+	if !strings.Contains(err.Error(), "lookup nxdomain.allowed.example: no such host") {
+		t.Fatalf("CheckURL(lookup error) error = %q, want the underlying lookup error", err)
+	}
+}

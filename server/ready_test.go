@@ -208,11 +208,9 @@ func TestReadyConcurrentRequestsShareOnePing(t *testing.T) {
 	const callers = 20
 	results := make([]bool, callers)
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		results[0] = cache.check(context.Background(), ping)
-	}()
+	})
 	<-started
 
 	for i := 1; i < callers; i++ {

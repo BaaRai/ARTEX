@@ -383,10 +383,7 @@ func applyCostEur(d *DB, out []ProfileUsage) error {
 		// fresh share is therefore input minus cache reads minus cache writes;
 		// charging either subset at full input price as well bills it twice.
 		// Clamped at zero for gateways that report the buckets disjointly.
-		fresh := out[i].InputTokens - out[i].CacheReadTokens - out[i].CacheWriteTokens
-		if fresh < 0 {
-			fresh = 0
-		}
+		fresh := max(out[i].InputTokens-out[i].CacheReadTokens-out[i].CacheWriteTokens, 0)
 		cost := float64(fresh)/1e6*pr.in + float64(out[i].OutputTokens)/1e6*pr.outp +
 			float64(out[i].CacheReadTokens)/1e6*pr.cr + float64(out[i].CacheWriteTokens)/1e6*pr.cw
 		c := cost

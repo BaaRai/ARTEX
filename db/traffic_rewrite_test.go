@@ -186,7 +186,7 @@ func TestTrafficRewriteRuleCRUDSealed(t *testing.T) {
 func TestTrafficRewriteRuleLimits(t *testing.T) {
 	d := openRewriteRules(t)
 	var enabled, disabled []int64
-	for i := 0; i < MaxTrafficRewriteRules; i++ {
+	for i := range MaxTrafficRewriteRules {
 		on := i < MaxEnabledTrafficRewriteRules
 		r, err := d.CreateTrafficRewriteRule(rewriteRule(fmt.Sprintf("t-rw-limit-%03d", i), on))
 		if err != nil {

@@ -468,13 +468,13 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 			b.removeContainer(ctx, tc.proxyID)
 			tc.proxyID = ""
 		}
-		workerOK := tc.workerID != "" && b.startContainer(ctx, tc.workerID) == nil
-		if !workerOK && tc.workerID != "" {
-			b.removeContainer(ctx, tc.workerID)
-			tc.workerID = ""
-		}
-		if proxyOK && workerOK {
-			return tc, nil
+		if proxyOK {
+			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
+				return nil, err
+			}
+			if tc.workerID != "" {
+				return tc, nil
+			}
 		}
 	}
 
@@ -547,6 +547,13 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		tc.scopeHash = sh
 	}
 
+	// Recover does not know the proxy's scope. After reconciling the proxy,
+	// start any tracked worker before reusing it, including workers found stopped
+	// after a Docker restart.
+	if err := b.ensureWorkerStarted(ctx, tc); err != nil {
+		return nil, err
+	}
+
 	// Create worker container strictly matching CONTRACT.md §4.
 	if tc.workerID == "" {
 		b.removeContainer(ctx, workerName)
@@ -603,6 +610,21 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 	}
 
 	return tc, nil
+}
+
+// ensureWorkerStarted runs under the task lifecycle lock. Clear a stale ID only
+// after Docker confirms removal or absence so cleanup can be retried on failure.
+func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContainers) error {
+	if tc.workerID == "" {
+		return nil
+	}
+	if startErr := b.startContainer(ctx, tc.workerID); startErr != nil {
+		if removeErr := b.removeContainer(ctx, tc.workerID); removeErr != nil {
+			return errors.Join(startErr, removeErr)
+		}
+		tc.workerID = ""
+	}
+	return nil
 }
 
 // Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/artex-exec-wrap
@@ -665,6 +687,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond+12*time.Second)
 	defer cancel()
 
+	execStart := time.Now()
 	startResp, err := b.dockerDo(execCtx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
 		"Detach": false,
 		"Tty":    false,
@@ -700,7 +723,11 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	}
 
 	exitCode := *ins.ExitCode
-	timedOut := exitCode == 124
+	// artex-exec-wrap exits 124 when it enforces timeout_ms, but the command
+	// itself can also exit 124 (coreutils `timeout N cmd` does). Only the
+	// wrapper's own timeout can take timeout_ms or longer, so a 124 that came
+	// back sooner is the command's exit code: keep the worker.
+	timedOut := exitCode == 124 && time.Since(execStart) >= time.Duration(req.TimeoutMS)*time.Millisecond
 	if timedOut || ctx.Err() != nil {
 		// Process-group timeout cannot kill setsid/double-fork descendants.
 		// Destroy the captured container, including its PID namespace and cgroup.

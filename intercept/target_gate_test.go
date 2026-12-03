@@ -21,6 +21,7 @@ type fakeStore struct {
 	rules  []db.AssetInterceptRule
 	pins   []*db.TargetPin
 	exempt []db.TargetExemption
+	grants []db.ScopeEgress
 	fail   map[string]error // by method name
 	reads  int
 	logged []db.TargetDecision
@@ -55,6 +56,10 @@ func (s *fakeStore) ActivePins(_ db.TargetScopeRef, host string, port int) ([]*d
 
 func (s *fakeStore) Exemptions() ([]db.TargetExemption, string, error) {
 	return s.exempt, fmt.Sprintf("digest-%d", len(s.exempt)), s.read("Exemptions")
+}
+
+func (s *fakeStore) EgressGrants(db.TargetScopeRef) ([]db.ScopeEgress, error) {
+	return s.grants, s.read("EgressGrants")
 }
 
 func (s *fakeStore) LogDecision(r db.TargetDecision) error {
@@ -418,14 +423,12 @@ func TestResolverCacheTTLAndCollapse(t *testing.T) {
 	// Concurrent lookups for one host collapse into one.
 	g.res.hold = make(chan struct{})
 	var wg sync.WaitGroup
-	for n := 0; n < 8; n++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 8 {
+		wg.Go(func() {
 			if res, err := cache.lookup(context.Background(), "app.example.com", false); err != nil || !slices.Equal(res.ips, []string{"203.0.113.7"}) {
 				t.Errorf("lookup = %+v, %v", res, err)
 			}
-		}()
+		})
 	}
 	eventually(t, "the shared lookup", func() bool { return g.res.lookups("app.example.com") == 1 })
 	time.Sleep(20 * time.Millisecond)
@@ -1005,7 +1008,7 @@ func TestPinFirstUseLoggedOncePerVersion(t *testing.T) {
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.store.approve(g.requests("first", g.fetch(appURL)))
-	for n := 0; n < 3; n++ {
+	for range 3 {
 		g.passes("pinned", g.fetch(appURL))
 	}
 	if got := g.store.outcomes(); !slices.Equal(got, []string{"allowed/pin_match"}) {
@@ -1064,4 +1067,94 @@ func TestSystemResolverAndLimits(t *testing.T) {
 	if !slices.Contains(res.ips, "127.0.0.1") && !slices.Contains(res.ips, "::1") {
 		t.Fatalf("localhost = %v, want a loopback address", res.ips)
 	}
+}
+
+// TestTargetGateScopeGrants checks that an operator-approved egress grant
+// covers the targets it grants, exactly as far as the sandbox proxy allows
+// them: every port of a granted CIDR, a granted host alone, a granted domain
+// and its subdomains, and only ranges fully inside a grant. Outside a grant
+// the old pin behaviour stands: the request is raised as before.
+func TestTargetGateScopeGrants(t *testing.T) {
+	g := newGate(t)
+	g.store.grants = []db.ScopeEgress{
+		{Kind: "cidr", Value: "192.0.2.0/24"},
+		{Kind: "cidr", Value: "198.51.100.7"},
+		{Kind: "domain", Value: "lab.test"},
+	}
+	g.res.set("app.lab.test", "203.0.113.7")
+	g.res.set("other.test", "203.0.113.8")
+	g.passes("IP inside a granted CIDR", g.check("Bash", `{"command":"curl http://192.0.2.5:8095/api"}`))
+	g.passes("same IP, another port", g.check("Bash", `{"command":"curl http://192.0.2.5:8096/"}`))
+	g.passes("bare host of a granted IP", g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`))
+	g.passes("exact granted host", g.check("Bash", `{"command":"curl http://198.51.100.7/"}`))
+	g.passes("range inside a granted CIDR", g.check("Bash", `{"command":"nmap 192.0.2.0/28"}`))
+	g.passes("subdomain of a granted domain", g.fetch("https://app.lab.test/x"))
+	r := g.requests("IP outside every grant", g.check("Bash", `{"command":"curl http://203.0.113.9/"}`))
+	if r.Reason != "no_pin" {
+		t.Errorf("outside a grant: reason=%q, want no_pin", r.Reason)
+	}
+	g.requests("domain outside every grant", g.fetch("https://other.test/"))
+	g.requests("range wider than the grant", g.check("Bash", `{"command":"nmap 192.0.2.0/20"}`))
+	// Each covered scope/target key is logged once as a system-decided row.
+	outs := g.store.outcomes()
+	if len(outs) != 6 {
+		t.Fatalf("logged %d decisions %v, want one per covered target", len(outs), outs)
+	}
+	for _, o := range outs {
+		if o != "allowed/scope_grant" {
+			t.Errorf("decision %q, want allowed/scope_grant", o)
+		}
+	}
+	// A second call over the same targets adds no rows.
+	g.check("Bash", `{"command":"curl http://192.0.2.5:8095/api && nc -zv 192.0.2.5"}`)
+	if n := len(g.store.outcomes()); n != 6 {
+		t.Errorf("second call logged %d rows, want the first-use rows only", n)
+	}
+}
+
+// TestTargetGateGrantDoesNotMaskResolveFailure is the reviewer's probe: a
+// granted name that does not resolve must fail closed, not pass on the grant
+// alone. Nothing resolved means no address ever met the IP block rules and an
+// approval could pin nothing, so the resolver error outranks the cover.
+func TestTargetGateGrantDoesNotMaskResolveFailure(t *testing.T) {
+	g := newGate(t)
+	g.store.grants = []db.ScopeEgress{{Kind: "domain", Value: "lab.test"}}
+	g.res.errs["nx.lab.test"] = errors.New("no such host")
+	res := g.blocked("granted name that does not resolve", TargetResolveFailed, g.fetch("https://nx.lab.test/"))
+	if !strings.Contains(res.Reason, "could not resolve nx.lab.test (no such host)") {
+		t.Fatalf("result = %+v", res)
+	}
+	if outs := g.store.outcomes(); len(outs) != 1 || outs[0] != "denied/resolve_failed" {
+		t.Errorf("logged %v, want only the resolve_failed denial", outs)
+	}
+}
+
+// TestTargetGateGrantChangeReaudits is the reviewer's dedupe probe: grant a
+// /32, revoke it, grant a /24. The second use of the same target reflects a
+// different operator decision and is recorded again; repeats under one grant
+// set still record once.
+func TestTargetGateGrantChangeReaudits(t *testing.T) {
+	g := newGate(t)
+	g.store.grants = []db.ScopeEgress{{Kind: "cidr", Value: "192.0.2.5/32"}}
+	g.passes("host inside a granted /32", g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`))
+	g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`)
+	if n := len(g.store.outcomes()); n != 1 {
+		t.Fatalf("logged %d rows under one grant, want 1", n)
+	}
+	g.store.grants = []db.ScopeEgress{{Kind: "cidr", Value: "192.0.2.0/24"}}
+	g.passes("same host under a re-granted /24", g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`))
+	if n := len(g.store.outcomes()); n != 2 {
+		t.Fatalf("logged %d rows after the grant changed, want 2", n)
+	}
+	g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`)
+	if n := len(g.store.outcomes()); n != 2 {
+		t.Fatalf("logged %d rows on a repeat under the new grant, want 2", n)
+	}
+}
+
+// TestTargetGateNoGrantsKeepsPinBehaviour checks that an empty grant set (the
+// default, and every conversation scope) changes nothing: targets need pins.
+func TestTargetGateNoGrantsKeepsPinBehaviour(t *testing.T) {
+	g := newGate(t)
+	g.requests("no grants, no pins", g.check("Bash", `{"command":"curl http://192.0.2.5:8095/api"}`))
 }

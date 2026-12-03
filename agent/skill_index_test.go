@@ -26,16 +26,17 @@ func TestSkillIndexBlock_Empty(t *testing.T) {
 	if got := SkillIndexBlock(nil); got != "" {
 		t.Fatalf("no skills must render nothing, got %q", got)
 	}
-	// An agent without skills keeps its previous prompt byte-for-byte.
+	// An agent without skills keeps its previous prompt byte-for-byte, and the
+	// unchanged prompt is exactly what the cache breakpoint covers (#809).
 	sys, boundary := deferredSystem("SYS", DeferredInfo{})
-	if len(sys) != 1 || sys[0] != "SYS" || boundary != 0 {
-		t.Fatalf("expected [SYS],0 — got %v,%d", sys, boundary)
+	if len(sys) != 1 || sys[0] != "SYS" || boundary != 1 {
+		t.Fatalf("expected [SYS],1 — got %v,%d", sys, boundary)
 	}
 }
 
 func TestSkillIndexBlock_Caps(t *testing.T) {
 	var names []string
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		names = append(names, fmt.Sprintf("skill-with-a-long-name-%03d", i))
 	}
 	block := SkillIndexBlock(names)
@@ -50,8 +51,8 @@ func TestSkillIndexBlock_Caps(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("index must be rule + one names line, got %d lines:\n%s", len(lines), block)
 	}
-	parts := strings.Split(strings.Split(lines[1], " (+")[0], ", ")
-	for _, part := range parts {
+	parts := strings.SplitSeq(strings.Split(lines[1], " (+")[0], ", ")
+	for part := range parts {
 		if !strings.HasPrefix(part, "skill-with-a-long-name-") {
 			t.Fatalf("cut mid-name: %q", part)
 		}

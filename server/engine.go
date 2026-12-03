@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -722,8 +723,7 @@ const emptyTurnNudge = "[Idle-turn reminder] Your last turn produced only thinki
 // isThinkingOnlyTurn reports whether the latest assistant turn produced neither
 // text nor a tool call — i.e. the model spent the whole round thinking.
 func isThinkingOnlyTurn(messages []llm.Message) bool {
-	for i := len(messages) - 1; i >= 0; i-- {
-		m := messages[i]
+	for _, m := range slices.Backward(messages) {
 		if m.Role != llm.RoleAssistant {
 			continue
 		}
@@ -975,10 +975,24 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		e.started.Delete(t.ID)
 		return
 	}
+	// Loud, not silent (#830): a chat-spawned task can carry scope rows that
+	// grant no egress (agent-stamped company links stay unapproved), leaving
+	// the proxy allowlist empty so every connection 403s with no hint why.
+	// Checked only once the task really starts: Run is called again on a task
+	// that is already running (resume, intent rerun, follow-ups), and each of
+	// those calls must not append another warning.
+	if e.sandboxMode == sandbox.ModeRequired && e.m != nil && t.Store != nil {
+		if tid, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil {
+			if msg := emptyEgressScopeWarning(e.m.pg, tid, taskSandboxRunInfo(e.m.pg, e.sandboxDataDir, t.ID)); msg != "" {
+				log.Printf("[sandbox] task %s: %s", t.ID, msg)
+				_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true, Summary: msg})
+			}
+		}
+	}
 	e.touch(t.ID)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.claimSweepLoop(loopCtx, t) })
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		name := fmt.Sprintf("work#%d", i+1)
 		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
 	}
@@ -996,10 +1010,8 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 // plannerHeartbeatInterval parses a task's planner heartbeat interval.
 // db.CreateTask already normalizes it (anything below 600 is raised to 600); this is one more safety net against abnormal in-memory values.
 func plannerHeartbeatInterval(t *Task) time.Duration {
-	sec := t.PlanHeartbeatSeconds
-	if sec < db.MinPlanHeartbeatSeconds { // floor = default = 600 (10min)
-		sec = db.MinPlanHeartbeatSeconds
-	}
+	// floor = default = 600 (10min)
+	sec := max(t.PlanHeartbeatSeconds, db.MinPlanHeartbeatSeconds)
 	return time.Duration(sec) * time.Second
 }
 
@@ -1711,7 +1723,7 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_user", "paused_by_orchestrator", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "task_deleted":
 		return true
 	default:
 		return false
