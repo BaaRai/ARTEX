@@ -226,8 +226,10 @@ func statusOf(err error) int {
 //
 // Never fails over on context cancellation — that's the user stopping a task or a
 // task-level timeout, and burning a backup key on it would both waste credit and
-// pollute the run's termination diagnosis. Never on 400 either: a malformed or
-// over-long request fails identically everywhere.
+// pollute the run's termination diagnosis. A 400 fails over only when it is a
+// provider content/safety refusal (isContentPolicyRefusal): a different model may
+// accept the same request. A malformed or over-long 400 fails identically
+// everywhere and is not retried.
 func shouldFailover(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
@@ -255,21 +257,24 @@ func shouldFailover(ctx context.Context, err error) bool {
 // isContentPolicyRefusal reports whether a 400 is a provider content/safety
 // refusal (which a different model may not share) rather than a malformed
 // request. Such a refusal is worth failing over to a non-refusing fallback.
+//
+// It matches the specific error codes providers return when they decline a
+// prompt on content/safety grounds, not loose words. In particular it does NOT
+// match request-shape 400s that merely contain the word "safety" — OpenAI's
+// safety_identifier parameter or Gemini's safety_settings — which fail
+// identically everywhere and must not trigger failover.
 func isContentPolicyRefusal(err error) bool {
 	if err == nil {
 		return false
 	}
 	s := strings.ToLower(err.Error())
-	for _, marker := range []string{
-		"cyber_policy",
-		"cybersecurity risk",
-		"flagged for possible cybersecurity",
-		"content_policy",
-		"content policy",
-		"invalid_prompt",
-		"safety",
+	for _, code := range []string{
+		"cyber_policy",             // OpenAI offensive-security refusal
+		"content_policy_violation", // OpenAI moderation refusal
+		"invalid_prompt",           // OpenAI flagged-prompt refusal
+		"content_filter",           // Azure OpenAI content filter (ResponsibleAIPolicyViolation)
 	} {
-		if strings.Contains(s, marker) {
+		if strings.Contains(s, code) {
 			return true
 		}
 	}
