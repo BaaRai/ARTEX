@@ -86,9 +86,19 @@ func TestSecurityStartupWarnings(t *testing.T) {
 	out := captureLog(t, func() {
 		LogSecurityStartupWarnings(SecurityPostureCheck{EgressMode: "monitor", UngatedActiveTasks: 2, TargetGateOptedOut: true})
 	})
-	for _, want := range []string{"SECURITY POSTURE WARNING", "EGRESS ENFORCEMENT IS OFF", "EGRESS_MODE=monitor", "TARGET GATE IS OFF ON 2 ACTIVE TASK(S)", "TARGET GATE IS OFF BY OPT-OUT"} {
+	for _, want := range []string{"SECURITY POSTURE WARNING", "EGRESS ENFORCEMENT IS OFF", "EGRESS_MODE=monitor", "TARGET GATE IS OFF ON 2 UNFINISHED TASK(S) AT STARTUP", "TARGET GATE IS OFF BY EXPLICIT OPT-OUT AT STARTUP"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("startup warning output missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "arbitrary hosts") {
+		t.Errorf("target-gate warning overstates network access under sandbox egress:\n%s", out)
+	}
+	unknown := SecurityStartupWarnings(SecurityPostureCheck{
+		EgressMode:                   "enforce",
+		TargetGatePostureUnavailable: true,
+	})
+	if len(unknown) != 1 || !strings.Contains(unknown[0], "STATUS UNKNOWN AT STARTUP") {
+		t.Fatalf("failed posture read must report unknown, not zero: %v", unknown)
 	}
 }

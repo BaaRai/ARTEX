@@ -121,11 +121,12 @@ func logDegradedBanner(cause error, escaped bool) {
 	}
 }
 
-// SecurityPostureCheck describes startup posture warnings for target gating and egress enforcement.
+// SecurityPostureCheck describes the startup snapshot for target approvals and egress enforcement.
 type SecurityPostureCheck struct {
-	EgressMode         string
-	UngatedActiveTasks int
-	TargetGateOptedOut bool
+	EgressMode                   string
+	UngatedActiveTasks           int
+	TargetGateOptedOut           bool
+	TargetGatePostureUnavailable bool
 }
 
 // SecurityStartupWarnings builds loud operator warnings when egress enforcement
@@ -141,14 +142,20 @@ func SecurityStartupWarnings(c SecurityPostureCheck) []string {
 			fmt.Sprintf("EGRESS ENFORCEMENT IS OFF (EGRESS_MODE=%s): outbound connections from agent commands are not restricted by egress-guard. Enable docker-compose.egress.yml with EGRESS_MODE=enforce and populate egress-guard/lists/scope-domains.txt.", mode),
 		)
 	}
+	if c.TargetGatePostureUnavailable {
+		warnings = append(warnings,
+			"TARGET GATE STATUS UNKNOWN AT STARTUP: the task posture could not be read. Review task settings after database access is restored.",
+		)
+		return warnings
+	}
 	if c.TargetGateOptedOut {
 		warnings = append(warnings,
-			"TARGET GATE IS OFF BY OPT-OUT: agent commands may contact unapproved hosts without operator confirmation.",
+			"TARGET GATE IS OFF BY EXPLICIT OPT-OUT AT STARTUP: one or more unfinished tasks do not require approval for declared targets. Other network controls apply separately.",
 		)
 	}
 	if c.UngatedActiveTasks > 0 {
 		warnings = append(warnings,
-			fmt.Sprintf("TARGET GATE IS OFF ON %d ACTIVE TASK(S): those tasks can contact arbitrary hosts without target-gate approval. Enable target_gate on scoped tasks.", c.UngatedActiveTasks),
+			fmt.Sprintf("TARGET GATE IS OFF ON %d UNFINISHED TASK(S) AT STARTUP: declared targets for these tasks do not require target-gate approval. Other network controls apply separately.", c.UngatedActiveTasks),
 		)
 	}
 	return warnings
