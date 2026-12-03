@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Signed releases
+
+- `scripts/sign-release.sh <tag> [--upload]` signs a statement (tag commit, `SHA256SUMS`, digest of the four
+  images) with the maintainer's SSH signing key and attaches `<tag>.statement` and `.statement.sig` to the release;
+  the public key is `release-signers`. Verification: `docs/RELEASE-SIGNING.md`. Done by hand after the release
+  workflow, not in CI; the images are bound by digest, not signed in the registry.
+
 ### SDK: the Norma fork as a Go module (#102)
 
 - The vendored `third_party/norma` (v0.4.8 with local patches), `SOURCE.json` and

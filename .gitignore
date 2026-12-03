@@ -71,3 +71,4 @@ posture-runs/
 
 # benchmark runner output (one dir per run)
 benchmark-results/
+/dist-sign/
