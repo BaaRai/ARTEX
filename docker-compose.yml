@@ -98,6 +98,9 @@ services:
       ARTEX_REFUSAL_FALLBACK_MODEL: ${ARTEX_REFUSAL_FALLBACK_MODEL:-}
       # RSI self-improvement: off | shadow | inject
       ARTEX_RSI_LESSONS: ${ARTEX_RSI_LESSONS:-}
+      # Tampering hooks on the capture proxy (onda 2.1): default off for
+      # backward compatibility; turn on to enable per-task canary planting.
+      ARTEX_TAMPER_HOOKS_ENABLED: ${ARTEX_TAMPER_HOOKS_ENABLED:-0}
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}

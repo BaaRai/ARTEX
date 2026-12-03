@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/canary"
 	"github.com/Autumn-27/artex/notify"
 )
 
@@ -386,6 +387,9 @@ type RecordedFinding struct {
 	FindingID int64           `json:"finding_id,string"`
 	NodeID    int64           `json:"finding_node_id,string"`
 	Traffic   *FindingTraffic `json:"traffic"`
+	// CanaryMatched (onda 2.1): true when the finding text carries THIS task's
+	// canary token — proof the text was reflected from the live target.
+	CanaryMatched bool `json:"canary_matched"`
 }
 
 // ctx is passed in by the caller for this transaction (rather than taking
@@ -442,6 +446,25 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale)
 VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale).Scan(&out.FindingID); err != nil {
 		return nil, err
+	}
+	// Canary mark (onda 2.1): the token is random per task and only exists in
+	// the target's own HTML responses, so a finding quoting THIS task's token
+	// proves the text was reflected from live traffic, not model memory. Only
+	// the task's own token counts — another task's token must not mark it.
+	if in.TaskID > 0 {
+		var tok string
+		if terr := tx.QueryRow(`SELECT token FROM task_canaries WHERE task_id=$1`, in.TaskID).Scan(&tok); terr == nil {
+			text := strings.Join([]string{in.Name, in.Summary, in.Evidence, in.Counterevidence}, "\n")
+			if canary.Contains(text, tok) {
+				if _, uerr := tx.Exec(`UPDATE findings SET canary_matched=true WHERE id=$1`, out.FindingID); uerr == nil {
+					out.CanaryMatched = true
+				} else {
+					return nil, uerr
+				}
+			}
+		} else if !errors.Is(terr, sql.ErrNoRows) {
+			return nil, terr
+		}
 	}
 	// Register a push event in the **same transaction**: committing guarantees
 	// "finding persisted" and "push task exists" are atomic — there is no window
