@@ -134,8 +134,31 @@ const MAX_CHAT_UPLOAD_BYTES = 512 * 1024 * 1024;
 
 export { ApiError, ForbiddenError } from "@/lib/api-fetch";
 
+export const TARGET_GATE_POSTURE_REFRESH_EVENT = "artex:target-gate-posture-refresh";
+
+function changesTargetGatePosture(method: string | undefined, path: string): boolean {
+  if (method === "POST" && path === "/tasks") return true;
+  if (method === "PATCH" && /^\/tasks\/[^/]+$/.test(path)) return true;
+  if (method === "DELETE" && /^\/tasks\/[^/]+$/.test(path)) return true;
+  if (method === "PATCH" && /^\/tasks\/[^/]+\/goals\/[^/]+$/.test(path)) return true;
+  if (method === "POST") {
+    return (
+      /^\/tasks\/[^/]+\/(?:control|goals)$/.test(path) ||
+      /^\/tasks\/[^/]+\/intents\/(?:[^/]+\/rerun|rerun-blocked)$/.test(path) ||
+      /^\/exploration\/findings\/[^/]+\/deepen$/.test(path)
+    );
+  }
+  return false;
+}
+
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
-  if (MOCK) return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
+  if (MOCK) {
+    const result = await mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
+    if (typeof window !== "undefined" && changesTargetGatePosture(init?.method, path)) {
+      window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
+    }
+    return result;
+  }
   const r = await apiFetch(path, {
     ...init,
     headers: {
@@ -145,6 +168,11 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!r.ok) {
     throw new ApiError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`), r.status);
+  }
+  // The global posture banner reads the committed state immediately after task
+  // changes, including the target-gate switch supplied by the task UI.
+  if (typeof window !== "undefined" && changesTargetGatePosture(init?.method, path)) {
+    window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
   }
   if (r.status === 204) return undefined as T;
   return r.json();
@@ -265,6 +293,12 @@ export const api = {
       latest_version?: string;
       isolation?: { mode: "isolated" | "degraded"; reason?: string };
     }>("/health"),
+  targetGatePosture: (signal?: AbortSignal) =>
+    http<{
+      ungated_unfinished_tasks: number;
+      explicit_opt_out_tasks: number;
+      observed_at: string;
+    }>("/target-gate/posture", { signal }),
 
   // ---- auth ----
   authStatus: () => get<{ initialized: boolean }>("/auth/status"),

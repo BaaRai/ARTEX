@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,6 +60,11 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.SetSetting("global_proxy", "") })
+	poolEntry, err := d.CreateProxyPoolEntry("rotate-pool", "http://u:rotate-pool-pass@pool.example.test:3128", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteProxyPoolEntry(poolEntry.ID) })
 
 	rotated, newVer, err := d.RotateSecretKey(context.Background(), keyA, keyB, true)
 	if err != nil {
@@ -90,6 +96,14 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 	proxyVal, ok, err := d.GetSetting("global_proxy")
 	if err != nil || !ok || proxyVal != "http://u:rotate-proxy-pass@127.0.0.1:8080" {
 		t.Fatalf("global_proxy after rotation = %q ok=%v err=%v", proxyVal, ok, err)
+	}
+
+	// The pool address reads back, and its uniqueness hash follows the new key.
+	if e, err := d.GetProxyPoolEntry(poolEntry.ID); err != nil || e.Address != poolEntry.Address {
+		t.Fatalf("pool entry after rotation = %+v err=%v", e, err)
+	}
+	if _, err := d.CreateProxyPoolEntry("rotate-pool-dup", poolEntry.Address, true); !errors.Is(err, ErrProxyPoolDuplicate) {
+		t.Fatalf("duplicate pool address after rotation: %v", err)
 	}
 }
 
