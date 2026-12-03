@@ -138,7 +138,12 @@ func (c *kubeClient) do(ctx context.Context, method, apiPath string, body, out a
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
+		// The error holds the API URL and namespace: log it, return a generic one.
+		if ctx.Err() != nil {
+			return fmt.Errorf("kubernetes API request cancelled: %w", ctx.Err())
+		}
+		log.Printf("[runner] kubernetes API %s %s: %v", method, apiPath, err)
+		return fmt.Errorf("%w: kubernetes API request failed", ErrDockerUnavailable)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
