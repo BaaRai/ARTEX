@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/validators"
 )
 
 // TestDeleteFinding verifies that deleting a finding removes both the findings
@@ -128,6 +130,11 @@ func TestSetFindingStatusMirrorsNodePayload(t *testing.T) {
 		t.Fatalf("payload status=%v payload=%s", p["status"], payload)
 	}
 
+	// Onda 2.4: confirming a top-5-class finding requires a passing deterministic
+	// validation; this test exercises status mirroring, so give it one.
+	if err := d.RecordFindingValidation(context.Background(), fid, validators.ProbeResult{Class: "xss", Outcome: validators.Confirmed}); err != nil {
+		t.Fatal(err)
+	}
 	if _, found, _, err := d.SetFindingStatusWithNotify(context.Background(), fid, FindingConfirmed); err != nil || !found {
 		t.Fatalf("SetFindingStatusWithNotify: found=%v err=%v", found, err)
 	}

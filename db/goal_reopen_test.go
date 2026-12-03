@@ -3,6 +3,8 @@ package db
 import (
 	"context"
 	"testing"
+
+	"github.com/Autumn-27/artex/validators"
 )
 
 func TestFindingStatusReopensProvedGoals(t *testing.T) {
@@ -203,6 +205,9 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 		t.Cleanup(func() {
 			_, _ = d.Exec(`DELETE FROM rsi_lessons WHERE id IN (SELECT lesson_id FROM rsi_lesson_evidence WHERE source_kind='finding' AND source_id=$1)`, recB.FindingID)
 		})
+		if err := d.RecordFindingValidation(ctx, recB.FindingID, validators.ProbeResult{Class: "sqli", Outcome: validators.Confirmed}); err != nil {
+			t.Fatal(err)
+		}
 		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, recB.FindingID, FindingConfirmed); err != nil || !found {
 			t.Fatalf("confirm finding B: found=%v err=%v", found, err)
 		}

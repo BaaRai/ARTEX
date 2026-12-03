@@ -126,11 +126,15 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if created {
+		// The deterministic precheck verdict (onda 2.4) rides along in the
+		// opening message when the finding's class has a deterministic
+		// verifier; everything else starts exactly as before.
+		msg := retest.InitialMessage() + s.findingPrecheckBlock(r.Context(), pg, f)
 		busyKey := s.convBusyKey(conv.ID)
 		s.chatMu.Lock()
 		s.chatBusy[busyKey] = true
 		s.chatMu.Unlock()
-		s.runConversation(conv, retest.InitialMessage(), busyKey)
+		s.runConversation(conv, msg, busyKey)
 	}
 	code := http.StatusOK
 	if created {

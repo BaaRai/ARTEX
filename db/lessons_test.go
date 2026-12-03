@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Autumn-27/artex/validators"
 )
 
 func TestRenderLessonsDataNotInstructions(t *testing.T) {
@@ -594,6 +596,9 @@ func TestExtractLessonsRetractsReversedDisposition(t *testing.T) {
 	}
 	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, neg.ID) })
 
+	if err := d.RecordFindingValidation(t.Context(), fid, validators.ProbeResult{Class: "xss", Outcome: validators.Confirmed}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.SetFindingStatus(fid, FindingConfirmed); err != nil {
 		t.Fatal(err)
 	}
@@ -1317,6 +1322,9 @@ func TestFalsePositiveWithdrawsRetestCaution(t *testing.T) {
 		t.Fatalf("caution after false_positive: status=%s support=%d, want retired 0", status, support)
 	}
 
+	if err := d.RecordFindingValidation(t.Context(), fid, validators.ProbeResult{Class: "xss", Outcome: validators.Confirmed}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.SetFindingStatus(fid, FindingConfirmed); err != nil {
 		t.Fatal(err)
 	}
@@ -1516,6 +1524,9 @@ func TestReconfirmingFindingPreservesWithdrawalHistory(t *testing.T) {
 	})
 
 	// 1. Confirm -> positive lesson created with 1 live evidence row.
+	if err := d.RecordFindingValidation(ctx, fid, validators.ProbeResult{Class: "ssrf", Outcome: validators.Confirmed}); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, _, err := d.SetFindingStatusWithNotify(ctx, fid, FindingConfirmed); err != nil {
 		t.Fatal(err)
 	}
@@ -1611,6 +1622,9 @@ func TestLessonExtractionFailureRollsBackStatusAndRetest(t *testing.T) {
 	})
 
 	// Seed a confirmed finding and its positive lesson.
+	if err := d.RecordFindingValidation(ctx, fid, validators.ProbeResult{Class: "sqli", Outcome: validators.Confirmed}); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, _, err := d.SetFindingStatusWithNotify(ctx, fid, FindingConfirmed); err != nil {
 		t.Fatal(err)
 	}
