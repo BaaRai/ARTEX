@@ -4,6 +4,35 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Chat bot: drive ARTEX from Telegram (issue #9)
+
+- New inbound chat bridge, **off by default and fail closed**. An administrator saves a Telegram bot token under
+  **System -> Chat Bot** (or `PUT /api/chat-bridges/telegram`), switches it on and lists the chat IDs that may use it.
+  Only listed chats are served; an unlisted chat gets one refusal line naming its chat ID and is then ignored, and an
+  empty allowlist serves nobody. In a group, only listed user IDs may give commands. No inbound port: long polling over
+  outbound HTTPS, with the notification channels' address guard (loopback and link-local refused, no cross-host redirect)
+  and no proxy from the environment. Operator guide: `docs/chat-bridge.md`.
+- Commands: `/tasks`, `/task <id>`, `/pause [id]`, `/resume [id]`, `/findings [id]`, `/whoami`, `/help`. They call the
+  same server functions as the web UI (`applyTaskControl`). Any other message goes to the selected task's main agent
+  through the same path as the web chat (`chat` now calls a shared `startTaskChat`; its 409 texts and behaviour are
+  unchanged) and the chat is told when the agent answered. Replies are fixed wording, titles, statuses, counts and
+  links; free-form text (an answer, the description of an unnamed task) goes out only with the per-bot
+  **Send text excerpts** switch, filtered (code dropped, task credentials and common secret shapes masked, 1500
+  characters). Update cursor committed before a batch is acted on (a crash loses a batch rather than replaying it),
+  updates older than two minutes are dropped, the message text is never logged (tag `[tgbot]`).
+- Admin routes `GET /api/chat-bridges`, `PUT /api/chat-bridges/{kind}`, `POST /api/chat-bridges/{kind}/test`: header-only
+  bearer token and a JSON content type, like the Signal routes; the bot token is returned masked. Not implemented: the
+  route classification of `docs/design-analyst-accounts.md`. Until analyst accounts exist, every allowed chat user has the
+  operator's control over every task.
+- Migration `5005_chat_bridges.sql` (`-- downgrade-safe: yes: additive (two tables); earlier releases never reference
+  them`): tables `chat_bridges` and `chat_bridge_chats`. Archiving a task deletes its `chat_bridge_chats` row. Guarded drop
+  recipe `db/testdata/upgrade/rollback-drop-5005.sql` (first in the recipe order), reference catalog regenerated
+  (+28 lines, 2 tables). The bot token is stored in clear in `chat_bridges.config`, like `notification_channels.config`;
+  encryption at rest is not part of this change.
+- Ported from the branch `token-opt/phase-d-hardening` (commits `58bafdbf`, `b6ec42f1`, `e84648f9`, `b83120b6`), adapted:
+  no sealed-at-rest column, one fork migration instead of five, no approval code, and the main-agent turn uses this
+  branch's `ma.Chat`. **Not ported: remote approvals** (Allow and Block buttons), see `docs/chat-bridge.md`, "Deferred".
+
 ### Signed Norma tag check
 
 - `scripts/check-norma-module.sh` (CI step "Norma SDK supply chain") now also requires the pinned SDK tag to be an
