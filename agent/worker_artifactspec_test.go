@@ -25,4 +25,19 @@ func TestArtifactSpecKeepsHostPathOutsideSandbox(t *testing.T) {
 	if !strings.Contains(got, "/app/data/tasks/t1/main") {
 		t.Fatalf("artifactSpec = %q, want the host work dir", got)
 	}
+	if strings.Contains(got, "container path") {
+		t.Fatalf("artifactSpec claims a container path outside sandbox mode: %q", got)
+	}
+}
+
+func TestWorkerArtifactSpecUsesContainerWorkdirInSandbox(t *testing.T) {
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+	got := workerArtifactSpec("/app/data/tasks/t1/i10")
+	if !strings.Contains(got, "/workspace/i10") {
+		t.Fatalf("workerArtifactSpec = %q, want the container work dir", got)
+	}
+	if strings.Contains(got, "/app/data/tasks") {
+		t.Fatalf("workerArtifactSpec leaks the host path: %q", got)
+	}
 }
