@@ -54,3 +54,8 @@ if ($runImg -eq $tagImg) {
 $log = docker logs artex-artex-1 --since 30m 2>&1 | Select-String 'listening|open stores|abnormal exit|panic' | Select-Object -Last 8
 "--- recent artex log ---"
 $log | ForEach-Object { $_.Line }
+
+# 9) Refusal corpus (onda 1): recording switch on + informational 24h refusal count
+$rec = docker exec artex-postgres-1 psql -U artex -d artex -t -A -c "SELECT value FROM public.settings WHERE key='llm_record';"
+$refs = docker exec artex-postgres-1 psql -U artex -d artex -t -A -c "SELECT count(*) FROM llm_records WHERE ts >= now() - interval '24 hours' AND position('""stop_reason""' in COALESCE(response_body,'')) > 0 AND (response_body::jsonb)->>'stop_reason' IN ('refusal','content_filter');"
+"llm_record=$rec (expect true) refusals_last_24h=$refs (informational)"
