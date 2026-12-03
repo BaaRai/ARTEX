@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -413,8 +414,25 @@ func unmaskToolExec(storedKind string, stored json.RawMessage, kind string, in j
 	}
 	oldURL, _ := old["url"].(string)
 	newURL, _ := e["url"].(string)
-	if kept && (oldURL != newURL || storedKind != kind) {
-		return nil, fmt.Errorf("destination changed (url or kind) while a stored secret was kept: re-enter the masked header/proxy/body or clear it; stored secrets are not sent to a new destination")
+	oldProxy, _ := old["proxy"].(string)
+	newProxy, _ := e["proxy"].(string)
+	oldRecording, _ := old["use_recording_proxy"].(bool)
+	newRecording, _ := e["use_recording_proxy"].(bool)
+	if kept {
+		if oldURL != newURL || storedKind != kind || oldRecording != newRecording {
+			return nil, fmt.Errorf("destination or recording proxy changed while a stored secret was kept: re-enter the masked header/proxy/body or clear it; stored secrets are not sent to a new destination")
+		}
+		// Clearing the configured proxy sends the request to the tool's fixed
+		// destination, not to a third party. Switching to another proxy does not
+		// have that guarantee.
+		if newProxy != "" && newProxy != oldProxy {
+			return nil, fmt.Errorf("proxy changed while a stored secret was kept: re-enter the masked header/body or clear it; stored secrets are not sent to a new proxy")
+		}
+	}
+	if kind == "http" {
+		if err := validateHTTPToolExec(e); err != nil {
+			return nil, err
+		}
 	}
 	if !changed {
 		return in, nil
@@ -698,6 +716,13 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if strings.TrimSpace(rawURL) == "" {
 		return actool.Errorf("http url is empty"), nil
 	}
+	// A tool with stored headers or body may only send them to the origin it was
+	// configured for: the scheme, host and port of the url template cannot be
+	// parameters, and the rendered url must stay on that origin.
+	secretOrigin, originErr := httpToolSecretOrigin(spec, rawURL)
+	if originErr != nil {
+		return actool.Errorf(originErr.Error()), nil
+	}
 	// ARTEX_SANDBOX=required: the request leaves from the panel process, not from
 	// the task's worker container and its egress proxy. The task's egress policy,
 	// the one WebFetch enforces, applies here to the URL, to every redirect hop
@@ -741,6 +766,9 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if sbPolicy != nil {
 		client.CheckRedirect = sandboxRedirectCheck(sbPolicy, client.CheckRedirect)
 	}
+	if secretOrigin != "" {
+		client.CheckRedirect = secretOriginRedirectCheck(secretOrigin, client.CheckRedirect)
+	}
 	// The current egress governor paces every request and redirect hop per host
 	// under the noise profile (off by default: the base transport itself). It is
 	// resolved per request, so a changed profile applies to the next call.
@@ -763,6 +791,114 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	out := map[string]any{"status": resp.StatusCode, "body": string(respBody)}
 	b, _ := json.Marshal(out)
 	return actool.Text(actool.Capture(tc, string(b))), nil
+}
+
+// httpToolHasSecrets reports whether an HTTP tool carries stored values the API
+// masks: any non-empty header value or body.
+func httpToolHasSecrets(spec httpExec) bool {
+	for _, v := range spec.Headers {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return strings.TrimSpace(spec.Body) != ""
+}
+
+// validateHTTPToolExec refuses a secret-bearing HTTP tool whose url authority is
+// parameterized. The stored headers and body would otherwise follow the rendered
+// host to any third party.
+func validateHTTPToolExec(e map[string]any) error {
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return nil
+	}
+	var spec httpExec
+	if json.Unmarshal(raw, &spec) != nil {
+		return errors.New("invalid HTTP tool exec")
+	}
+	if !httpToolHasSecrets(spec) {
+		return nil
+	}
+	if _, ok := fixedHTTPOrigin(spec.URL); !ok {
+		return errors.New("an HTTP tool with stored headers or body needs a fixed origin: the url scheme, host and port cannot contain parameters")
+	}
+	return nil
+}
+
+// httpToolSecretOrigin returns the origin a secret-bearing HTTP tool must stay
+// on, or "" when the tool carries no stored header or body.
+func httpToolSecretOrigin(spec httpExec, rawURL string) (string, error) {
+	if !httpToolHasSecrets(spec) {
+		return "", nil
+	}
+	fixed, ok := fixedHTTPOrigin(spec.URL)
+	if !ok {
+		return "", errors.New("this HTTP tool sends stored headers or body, so its url must have a fixed scheme, host and port (no parameters)")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", errors.New("http url is invalid")
+	}
+	rendered, err := canonicalOrigin(u)
+	if err != nil || rendered != fixed {
+		return "", fmt.Errorf("this HTTP tool sends stored headers or body, so the rendered url must stay on %s", fixed)
+	}
+	return fixed, nil
+}
+
+// fixedHTTPOrigin returns the canonical origin of a url template whose scheme,
+// host and port are literal. ok is false when a parameter or an invalid url
+// makes the destination dynamic.
+func fixedHTTPOrigin(template string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(template))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", false
+	}
+	if strings.ContainsAny(u.Scheme, "{}") || strings.ContainsAny(u.Host, "{}") ||
+		(u.User != nil && strings.ContainsAny(u.User.String(), "{}")) {
+		return "", false
+	}
+	origin, err := canonicalOrigin(u)
+	if err != nil {
+		return "", false
+	}
+	return origin, true
+}
+
+// canonicalOrigin normalizes scheme, host case and default port, so a redirect
+// is same-origin only when it keeps all three.
+func canonicalOrigin(u *url.URL) (string, error) {
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("scheme %q is not http or https", u.Scheme)
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return "", errors.New("url has no host")
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + net.JoinHostPort(host, port), nil
+	}
+	if strings.Contains(host, ":") {
+		return scheme + "://[" + host + "]", nil
+	}
+	return scheme + "://" + host, nil
+}
+
+// secretOriginRedirectCheck refuses a redirect hop that leaves the origin the
+// tool's stored headers and body were configured for.
+func secretOriginRedirectCheck(origin string, check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		next, err := canonicalOrigin(req.URL)
+		if err != nil || next != origin {
+			return errors.New("redirect to a different origin refused: this HTTP tool sends stored headers or body")
+		}
+		return check(req, via)
+	}
 }
 
 // assessmentRedirectCheck sheds the generated identifier on the first redirect
