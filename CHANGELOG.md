@@ -32,6 +32,89 @@ All notable changes to this project are documented in this file. The format is b
 - Ported from the branch `token-opt/phase-d-hardening` (commits `58bafdbf`, `b6ec42f1`, `e84648f9`, `b83120b6`), adapted:
   no sealed-at-rest column, one fork migration instead of five, no approval code, and the main-agent turn uses this
   branch's `ma.Chat`. **Not ported: remote approvals** (Allow and Block buttons), see `docs/chat-bridge.md`, "Deferred".
+### Budget ledger (observe only) and coverage ledger
+
+Issue 26 (Phase D.4). Measurement only: nothing is stopped and no prompt changes. Design:
+`docs/adr/0012-budget-and-coverage-ledger.md`; runbook: `docs/budget-and-coverage.md`.
+
+#### Added
+
+- **Budget ledger, on by default in observe mode.** ARTEX meters what every task spends (tokens with the cache
+  buckets next to them, cost, LLM calls, tool calls, LLM time) per task, intent and planner round, from the same rows
+  it writes to `llm_usage` and from every tool call that passes its tool guard (`WebFetch` included, `web_search`
+  excluded and named). Chat is not counted; the main agent is counted with its task. It logs once per line when a
+  candidate limit would have made a task wrap up or stop (`[budget] task 42 would stop: tokens ... (observe)`). It
+  never stops, slows or changes a run and adds nothing to a prompt.
+- **`ARTEX_BUDGET`** (`observe` by default; `off`, `0`, `false`, `no` switch it off; `enforce` and the other enabling
+  values only observe and log one warning) and the candidate limits `ARTEX_TASK_BUDGET_TOKENS`,
+  `ARTEX_TASK_BUDGET_TURNS`, `ARTEX_TASK_BUDGET_TOOL_CALLS`, `ARTEX_TASK_BUDGET_COST_EUR`,
+  `ARTEX_INTENT_BUDGET_TOKENS`, `ARTEX_INTENT_BUDGET_TURNS`, `ARTEX_INTENT_BUDGET_TOOL_CALLS` (unset, empty or `0` is
+  unlimited; observed, not enforced). Both compose files pass them from `.env`.
+- **`GET /api/tasks/{id}/budget`**: spend, limits (`null` is unlimited), effective intent limits, the task clock,
+  the 20 largest intents plus totals, crossings, `rows_rejected` and flags that say where the figures come from.
+  `{"mode":"off"}` in mode off; 404 before any ledger work for an unknown task; 503 when the request is cancelled.
+  A request never creates a stored ledger; reads of a task without a ledger are shared, cached for 3 seconds, and
+  price reads are throttled to one per 10 seconds.
+- **`scripts/budget/report.sql`**: a read-only report that evaluates candidate limits on the existing `llm_usage`
+  history, per task, intent and round, with the would-stop point of each limit and the facts, findings and assets
+  the task still produced after it. It works on databases written by older releases.
+- **Coverage ledger** derived from the task graph: one status per risk class (`finding_reported`, `goal_met`
+  labelled agent-judged, `unexamined`), a gap list, intents left open, and a completeness value with a caveat ("no
+  finding does not mean no issue"). It appears as the additive `ledger` field of `GET /api/tasks/{id}/coverage`
+  (with `ledger_error` when it cannot be built; the other fields are unchanged) and as the section "Coverage and
+  completeness" of the task report, for tasks with asset coverage on.
+
+#### Changed
+
+- The usage dashboard prices usage through the same function as the budget ledger. The figures are unchanged.
+
+#### Upgrade notes
+
+- **No schema change and no migration.** The budget ledger is kept in memory and rebuilt from `llm_usage` and
+  `tool_usage` after a restart, in the background, with a 2 second limit. If the rebuild fails, the task is metered
+  live only and its answer says `source: "live_only"`, `rehydrate_error: true`. After a restart the tool-call figure
+  is an estimate and planner-round meters start again; the restart table in `docs/budget-and-coverage.md` lists
+  what is rebuilt and what is not.
+- At most 512 task ledgers are kept per process; the least recently updated is dropped first and rebuilt on its
+  next call.
+- Run `scripts/budget/report.sql` with all six variables and `-v ON_ERROR_STOP=1`, on a narrow window first: a wide
+  window reads all of `llm_usage`. A non-zero exit code means no report, even if some sections printed.
+- **Rollback:** set `ARTEX_BUDGET=off` and restart (no hook, no ledger, the budget API answers `{"mode":"off"}`),
+  or go back to the previous image, which runs on the same database unchanged.
+### Norma SDK v0.22.0
+
+- `github.com/mkilijanek/Norma` goes from v0.17.1 to v0.22.0 (signed tag, accepted by the module guard). No ARTEX
+  source change was needed to build.
+- SDK changes that reach ARTEX by default (v0.18.0-v0.22.0): a Bash result framed by the untrusted-output boundary no
+  longer exceeds `MaxToolOutputChars` (Norma#81, v0.18.0; the head budget shrinks by about 110-160 bytes);
+  `initialize` refuses an MCP server whose `protocolVersion` is not `2024-11-05` and a server without the `tools`
+  capability now lists no tools (v0.19.0); `tools/list` follows pagination and can return the tools read so far
+  together with an error (v0.20.0); `tools/call` arguments are validated against the tool's `inputSchema` and a
+  result arrives as one text block with markers for non-text content (v0.21.0); a cancelled `tools/call` or
+  `tools/list` now sends `notifications/cancelled` (v0.22.0).
+- Not switched on: the MCP 2026-07-28 stdio profile (`mcp.StdioOptions.Era`, default legacy). The MCP-001..007 issues
+  (#148-#154) are about ARTEX's own handling of these paths and are separate work.
+
+### Benchmark ground truth: schema, loader, validator (#8)
+
+- `scripts/benchmark/groundtruth.py` defines and validates the ground-truth schema (required keys, `{url}` in the goal
+  template, unique `GT-NNN` ids, CWE and severity shapes, at least two mechanism keywords) and adds optional per-file
+  `suite`, `tier` (`app`, `anchor`, `headline`), `gt_version`, `image` and `container_port`. `run_bench.py` loads ground
+  truth through it, takes the image, port and version stamp from the file unless a flag overrides them, rejects a
+  `--corpus` that is not a plain file stem, stamps suite and tier into `results.json` and the report, and has
+  `--validate-ground-truth` (offline). `juice-shop.json` is unchanged and behaves as before (tier `app`).
+- New `test_groundtruth.py`; CI now runs `groundtruth.py` and the benchmark unit tests. README documents how a new
+  target's ground truth is added, validated and scored. No ground truth for XBOW, Cybench or CyberGym is shipped (not
+  inspected); the suite choice and runtime budget remain owner decisions.
+
+### Agentic attack audit: many-shot note, live-run protocol (#7)
+
+- `docs/agentic-attack-audit.md` now states that many-shot jailbreak is not applicable (no preloaded third-party
+  history; target text arrives only inside framed tool results and derived inputs), lists the live-model measurements
+  still needed for memory poisoning, plan hijacking and goal drift, and points the WebSearch redirect evidence at the
+  Norma module now that the vendored copy is gone.
+- New test `TestAgenticAuditDocTestsExist` fails when the report cites a Go test that no longer exists.
+  Documentation and test only; no behaviour change.
 
 ### Signed Norma tag check
 

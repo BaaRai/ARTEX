@@ -135,6 +135,7 @@ func (g *guardedTool) Call(ctx context.Context, in json.RawMessage, tc *actool.T
 	if g.obs != nil {
 		g.obs.countCall(g.CoreTool.Name())
 	}
+	meterToolCall(ctx, g.CoreTool.Name())
 	return g.CoreTool.Call(ctx, in, tc)
 }
 

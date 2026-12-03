@@ -1,10 +1,15 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 	"time"
+
+	"github.com/mkilijanek/artex/budget"
 )
 
 // LLMUsage is one lightweight LLM-call metering row — the always-on usage ledger,
@@ -394,19 +399,167 @@ func applyCostEur(d *DB, out []ProfileUsage) error {
 		if out[i].FreshInputTokens != nil {
 			fresh = *out[i].FreshInputTokens
 		}
-		// Legacy profile storage represents absent and zero cache tariffs alike.
-		// Until an explicit free/unknown tariff exists, zero is unknown when used.
-		if (out[i].CacheReadTokens > 0 && pr.cr == 0) || (out[i].CacheWriteTokens > 0 && pr.cw == 0) {
+		// The price rule lives in budget.Price, shared with the observing budget ledger.
+		// An unknown result (an unpriced used cache bucket) is reported as cost_unknown.
+		freshTokens := int64(fresh)
+		cost, known := budget.Price(&freshTokens, int64(out[i].OutputTokens), int64(out[i].CacheReadTokens), int64(out[i].CacheWriteTokens),
+			budget.Prices{Input: pr.in, Output: pr.outp, CacheRead: pr.cr, CacheWrite: pr.cw})
+		if !known {
 			out[i].CostUnknown = true
 			out[i].CostEur = nil
 			continue
 		}
-		cost := float64(fresh)/1e6*pr.in + float64(out[i].OutputTokens)/1e6*pr.outp +
-			float64(out[i].CacheReadTokens)/1e6*pr.cr + float64(out[i].CacheWriteTokens)/1e6*pr.cw
-		c := cost
-		out[i].CostEur = &c
+		out[i].CostEur = &cost
 	}
 	return nil
+}
+
+// BudgetSeed is the persisted spend of one task as the budget ledger starts from it: usage per
+// (intent, profile) and the catalog tool calls per intent. Intent 0 is spend outside an intent session.
+type BudgetSeed struct {
+	Rows      []budget.SeedRow
+	ToolCalls map[int64]int64
+	// InSeed holds the keys, out of those a fenced seed was asked about, whose rows are part of Rows.
+	InSeed map[UsageKey]struct{}
+}
+
+// UsageKey names one llm_usage row of a task: the logical call and its attempt.
+type UsageKey struct {
+	CallID  string
+	Attempt int
+}
+
+// TaskBudgetSeed reads the aggregates of one task in two indexed queries (idx_llm_usage_task,
+// idx_tool_usage_task). taskID is the task registry id. FreshInput is summed per row, with the
+// per-row clamp the dashboard uses; the latency of a row is clamped at zero the same way. Tool rows
+// exist only for catalog tools, so the tool figure is a lower bound. Numbers only; no row content
+// is read.
+func (d *DB) TaskBudgetSeed(ctx context.Context, taskID string) (BudgetSeed, error) {
+	return d.TaskBudgetSeedFenced(ctx, taskID, nil)
+}
+
+// TaskBudgetSeedFenced is TaskBudgetSeed in one repeatable-read snapshot, plus a fence for calls
+// that were reported to a live ledger while the seed ran. hooked is called once, after the
+// aggregates were read, and returns the keys of the calls reported so far; InSeed then names those
+// whose rows are in the aggregates. A call reported after hooked returns is inserted after the
+// snapshot, so it cannot be in the aggregates. The ledger counts every reported call once: from the
+// seed when its key is in InSeed, live otherwise. A nil hooked is a plain seed.
+func (d *DB) TaskBudgetSeedFenced(ctx context.Context, taskID string, hooked func() []UsageKey) (BudgetSeed, error) {
+	taskNum, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil {
+		return BudgetSeed{}, fmt.Errorf("budget seed: task id is not a number")
+	}
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return BudgetSeed{}, err
+	}
+	defer func() { _ = tx.Rollback() }() // read-only: nothing to undo
+	rows, err := tx.QueryContext(ctx, `
+SELECT COALESCE(intent_id,0), COALESCE(profile_name,''), COUNT(*),
+       COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
+       COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0),
+       COALESCE(SUM(GREATEST(0, input_tokens - cache_read - cache_write)),0),
+       COALESCE(SUM(GREATEST(0, latency_ms)),0)
+FROM llm_usage
+WHERE task_id = $1
+GROUP BY 1, 2
+ORDER BY 1, 2`, taskID)
+	if err != nil {
+		return BudgetSeed{}, err
+	}
+	defer rows.Close()
+	var seed BudgetSeed
+	for rows.Next() {
+		var r budget.SeedRow
+		var latencyMs int64
+		if err := rows.Scan(&r.IntentID, &r.Profile, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite, &r.FreshInput, &latencyMs); err != nil {
+			return BudgetSeed{}, err
+		}
+		r.Latency = time.Duration(latencyMs) * time.Millisecond
+		seed.Rows = append(seed.Rows, r)
+	}
+	if err := rows.Err(); err != nil {
+		return BudgetSeed{}, err
+	}
+	tools, err := tx.QueryContext(ctx, `
+SELECT COALESCE(intent_id,0), COUNT(*)
+FROM tool_usage
+WHERE task_id = $1
+GROUP BY 1`, taskNum)
+	if err != nil {
+		return BudgetSeed{}, err
+	}
+	defer tools.Close()
+	seed.ToolCalls = map[int64]int64{}
+	for tools.Next() {
+		var intent, n int64
+		if err := tools.Scan(&intent, &n); err != nil {
+			return BudgetSeed{}, err
+		}
+		seed.ToolCalls[intent] = n
+	}
+	if err := tools.Err(); err != nil {
+		return BudgetSeed{}, err
+	}
+	if hooked == nil {
+		return seed, nil
+	}
+	return d.seedFence(ctx, tx, taskID, seed, hooked())
+}
+
+// seedFence marks which of the reported calls have their row in the snapshot tx reads from.
+func (d *DB) seedFence(ctx context.Context, tx *sql.Tx, taskID string, seed BudgetSeed, keys []UsageKey) (BudgetSeed, error) {
+	seed.InSeed = map[UsageKey]struct{}{}
+	if len(keys) == 0 {
+		return seed, nil
+	}
+	asked := make(map[UsageKey]struct{}, len(keys))
+	ids := make([]string, 0, len(keys))
+	seen := map[string]bool{}
+	for _, k := range keys {
+		asked[k] = struct{}{}
+		if !seen[k.CallID] {
+			seen[k.CallID] = true
+			ids = append(ids, k.CallID)
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT call_id, COALESCE(attempt,0) FROM llm_usage WHERE task_id = $1 AND call_id = ANY($2)`, taskID, ids)
+	if err != nil {
+		return BudgetSeed{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k UsageKey
+		if err := rows.Scan(&k.CallID, &k.Attempt); err != nil {
+			return BudgetSeed{}, err
+		}
+		if _, ok := asked[k]; ok {
+			seed.InSeed[k] = struct{}{}
+		}
+	}
+	return seed, rows.Err()
+}
+
+// ProfilePrices returns the per-profile prices (EUR per 1M tokens) by profile name, read the way the
+// dashboard's applyCostEur reads them: the first row of a name wins and a missing price is zero.
+func (d *DB) ProfilePrices(ctx context.Context) (map[string]budget.Prices, error) {
+	rows, err := d.QueryContext(ctx, `SELECT name, COALESCE(price_input_per_m,0), COALESCE(price_output_per_m,0), COALESCE(price_cache_read_per_m,0), COALESCE(price_cache_write_per_m,0) FROM llm_profiles`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]budget.Prices{}
+	for rows.Next() {
+		var name string
+		var p budget.Prices
+		if err := rows.Scan(&name, &p.Input, &p.Output, &p.CacheRead, &p.CacheWrite); err != nil {
+			return nil, err
+		}
+		if _, seen := out[name]; !seen {
+			out[name] = p
+		}
+	}
+	return out, rows.Err()
 }
 
 // UsageDimensions returns a bounded, cursor-paged physical-attempt ledger. CallID
