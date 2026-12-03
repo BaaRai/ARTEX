@@ -6,7 +6,8 @@
 > database. `scripts/check-norma-module.sh` (CI step "Norma SDK supply chain") fails on a
 > pseudo-version, a `replace`, a missing `go.sum` line, `GONOSUMDB`/`GOPRIVATE`/`GOINSECURE`
 > covering the module, `GOSUMDB=off`, a `GOFLAGS` without `-mod=readonly`, or a failing
-> `go mod verify`. `go.mod`, `go.sum` and the script have a code owner. The text below is the
+> `go mod verify`, and (since the signed v0.17.1 release) a pinned tag that is not an annotated tag signed by a key
+> in `norma-tag-signers` or that points at a different commit than the one the module proxy served. `go.mod`, `go.sum`, the script and `norma-tag-signers` have a code owner. The text below is the
 > record of the earlier vendored v0.4.8 snapshot; `third_party/norma`, `SOURCE.json` and
 > `scripts/verify-norma-source.py` are gone. Upgrading the SDK: change the fork and tag it
 > first, then bump the tag here with `go get github.com/mkilijanek/Norma@<tag>`.

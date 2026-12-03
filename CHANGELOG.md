@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Signed Norma tag check
+
+- `scripts/check-norma-module.sh` (CI step "Norma SDK supply chain") now also requires the pinned SDK tag to be an
+  annotated tag whose SSH signature verifies against `norma-tag-signers` (namespace `git`, the same key that signs
+  ARTEX releases), and its commit to equal the origin commit the module proxy reports for that version. An unsigned
+  tag (every Norma release before v0.17.1), a tag signed by another key or a tag moved after the module was cached
+  fails the step. The check clones the tag from GitHub, so it needs network access and `ssh-keygen`. GitHub's own
+  "Verified" badge on the fork's tags still depends on registering the key as a signing key (Norma#40).
+
 ### Norma SDK v0.17.1
 
 - `github.com/mkilijanek/Norma` goes from v0.10.1 to v0.17.1, the SSH-signed release of the v0.17.0 code (no code
