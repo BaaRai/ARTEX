@@ -1042,10 +1042,11 @@ export interface Settings {
   // Web search. brave_key_set / tavily_key_set / keenable_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
   web_search_enabled: boolean;
-  web_search_backend: string; // "ddgs" | "brave-free" | "tavily" | "keenable" | "deepseek"
+  web_search_backend: string; // "ddgs" | "brave-free" | "tavily" | "keenable" | "searxng" | "deepseek"
   brave_key_set: boolean;
   tavily_key_set: boolean;
   keenable_key_set: boolean;
+  searxng_base_url?: string; // self-hosted SearXNG root URL ("searxng" backend; no key). On PUT: "" clears.
   // write-only: only sent on PUT to store/clear the key.
   brave_search_api_key?: string;
   tavily_search_api_key?: string;

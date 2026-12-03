@@ -3510,6 +3510,7 @@ export const settings: Settings = {
   brave_key_set: false,
   tavily_key_set: true,
   keenable_key_set: false,
+  searxng_base_url: "",
   web_search_proxy: "",
   global_proxy: "",
   python_interpreter: "/usr/bin/python3",
