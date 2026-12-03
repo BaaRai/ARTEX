@@ -58,6 +58,11 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     },
   });
   if (r.status === 401) {
+    // /auth/* answers 401 for bad credentials, not for an expired session:
+    // keep the session and surface the server message instead of reloading /login.
+    if (path.startsWith("/auth/")) {
+      throw new ApiError(await errorMessage(r, t("Unauthorized")), 401);
+    }
     clearSession();
     throw new Error(t("Unauthorized"));
   }
