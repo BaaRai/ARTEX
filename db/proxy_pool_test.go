@@ -248,3 +248,140 @@ func TestProxyPoolAddressInStartupKeyCheck(t *testing.T) {
 		t.Fatalf("want a key-check failure on proxy_pool.address, got %v", err)
 	}
 }
+
+// anyAddress is an activation check that accepts every address.
+func anyAddress(string) error { return nil }
+
+// globalProxySetting reads the stored global proxy, and checks it is sealed.
+func globalProxySetting(t *testing.T, d *DB) string {
+	t.Helper()
+	var raw string
+	if err := d.QueryRow(`SELECT value FROM settings WHERE key=$1`, GlobalProxySetting).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw != "" && !isEncrypted(raw) {
+		t.Fatal("the global proxy is stored in clear")
+	}
+	v, ok, err := d.GetSetting(GlobalProxySetting)
+	if err != nil || !ok {
+		t.Fatalf("read global proxy: ok=%v err=%v", ok, err)
+	}
+	return v
+}
+
+// Activating an entry saves it active together with the global proxy, and
+// switches away from the previous one; a manual value deactivates the pool.
+func TestProxyPoolActivateAndManual(t *testing.T) {
+	d := openProxyPool(t)
+	t.Cleanup(func() { _ = d.SetManualGlobalProxy("") })
+	a, err := d.CreateProxyPoolEntry("t-pp-act1", "http://u:pa@act1.example:3128", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := d.CreateProxyPoolEntry("t-pp-act2", "socks5://act2.example", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, err := d.CreateProxyPoolEntry("t-pp-act3", "http://act3.example", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := d.ActivateProxyPoolEntry(a.ID, anyAddress)
+	if err != nil || !got.Active || got.Address != a.Address {
+		t.Fatalf("activate a = %+v, %v", got, err)
+	}
+	if v := globalProxySetting(t, d); v != a.Address {
+		t.Fatalf("global proxy after activating a = %q", v)
+	}
+	if _, err := d.ActivateProxyPoolEntry(b.ID, anyAddress); err != nil {
+		t.Fatal(err)
+	}
+	if act, err := d.ActiveProxyPoolEntry(); err != nil || act == nil || act.ID != b.ID {
+		t.Fatalf("active after switching = %+v, %v", act, err)
+	}
+	if e, _ := d.GetProxyPoolEntry(a.ID); e.Active {
+		t.Fatal("the previous entry stayed active")
+	}
+	if v := globalProxySetting(t, d); v != b.Address {
+		t.Fatalf("global proxy after switching = %q", v)
+	}
+
+	if _, err := d.ActivateProxyPoolEntry(off.ID, anyAddress); !errors.Is(err, ErrProxyPoolDisabled) {
+		t.Fatalf("activate a disabled entry: %v", err)
+	}
+	if _, err := d.ActivateProxyPoolEntry(1<<62, anyAddress); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("activate an unknown entry: %v", err)
+	}
+	refuse := errors.New("refused by check")
+	if _, err := d.ActivateProxyPoolEntry(a.ID, func(string) error { return refuse }); !errors.Is(err, refuse) {
+		t.Fatalf("a failed check: %v", err)
+	}
+	if act, _ := d.ActiveProxyPoolEntry(); act == nil || act.ID != b.ID {
+		t.Fatal("a refused activation changed the active entry")
+	}
+	if v := globalProxySetting(t, d); v != b.Address {
+		t.Fatalf("a refused activation changed the global proxy: %q", v)
+	}
+	if id, label, ok, err := d.ActiveProxyPoolEntryLabel(); err != nil || !ok || id != b.ID || label != "t-pp-act2" {
+		t.Fatalf("active label = %d %q %v %v", id, label, ok, err)
+	}
+
+	if err := d.SetManualGlobalProxy("http://manual.example:8080"); err != nil {
+		t.Fatal(err)
+	}
+	if act, err := d.ActiveProxyPoolEntry(); err != nil || act != nil {
+		t.Fatalf("a manual global proxy left an entry active: %+v, %v", act, err)
+	}
+	if v := globalProxySetting(t, d); v != "http://manual.example:8080" {
+		t.Fatalf("global proxy after a manual set = %q", v)
+	}
+}
+
+// A new address clears the entry's last check; the active entry's new
+// address becomes the global proxy. A label change or the same address
+// changes neither.
+func TestProxyPoolAddressChangeResetsCheckAndFollowsGlobal(t *testing.T) {
+	d := openProxyPool(t)
+	t.Cleanup(func() { _ = d.SetManualGlobalProxy("") })
+	e, err := d.CreateProxyPoolEntry("t-pp-move", "http://move1.example:3128", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := func() {
+		t.Helper()
+		if _, err := d.Exec(`UPDATE proxy_pool SET egress_ip='203.0.113.9', last_check_at=now(), last_check_ok=true WHERE id=$1`, e.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checked()
+	label, same := "t-pp-move-renamed", "HTTP://MOVE1.example:3128/"
+	got, err := d.UpdateProxyPoolEntry(e.ID, ProxyPoolEdit{Label: &label, Address: &same})
+	if err != nil || got.EgressIP == nil || got.LastCheckAt == nil || got.LastCheckOK == nil {
+		t.Fatalf("a label change or the same address cleared the check: %+v, %v", got, err)
+	}
+
+	moved := "http://move2.example:3128"
+	got, err = d.UpdateProxyPoolEntry(e.ID, ProxyPoolEdit{Address: &moved})
+	if err != nil || got.EgressIP != nil || got.LastCheckAt != nil || got.LastCheckOK != nil {
+		t.Fatalf("a new address kept the old check: %+v, %v", got, err)
+	}
+	if err := d.SetManualGlobalProxy("http://unrelated.example:1"); err != nil {
+		t.Fatal(err)
+	}
+	if v := globalProxySetting(t, d); v != "http://unrelated.example:1" {
+		t.Fatalf("an inactive entry's edit touched the global proxy: %q", v)
+	}
+
+	if _, err := d.ActivateProxyPoolEntry(e.ID, anyAddress); err != nil {
+		t.Fatal(err)
+	}
+	checked()
+	moved = "socks5://move3.example:1080"
+	if got, err = d.UpdateProxyPoolEntry(e.ID, ProxyPoolEdit{Address: &moved}); err != nil || !got.Active || got.EgressIP != nil {
+		t.Fatalf("move the active entry = %+v, %v", got, err)
+	}
+	if v := globalProxySetting(t, d); v != moved {
+		t.Fatalf("the active entry moved but the global proxy is %q", v)
+	}
+}

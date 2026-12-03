@@ -13,8 +13,9 @@ import (
 // --- proxy pool (#545) ---
 //
 // Stored candidates for the global egress proxy. Operator API only, never an
-// agent tool. This layer stores entries; nothing activates one yet, so the
-// global proxy is unaffected by every call here.
+// agent tool. Activating an entry makes its address the global proxy, so
+// whatever follows the global proxy follows the pool, and nothing else does.
+// Setting the global proxy by hand in Settings deactivates the pool.
 //
 // An address is never returned: reads give maskedSecret and address_set. On
 // update, an address that is absent or masked keeps the stored one.
@@ -31,6 +32,9 @@ type proxyPoolDTO struct {
 	LastCheckOK *bool      `json:"last_check_ok"` // null: never checked
 	CreatedAt   time.Time  `json:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
+	// Applied reports how the global proxy was applied, when the call
+	// changed it (activation, or a new address on the active entry).
+	Applied *globalProxyApply `json:"applied,omitempty"`
 }
 
 func proxyPoolEntryDTO(e db.ProxyPoolEntry) proxyPoolDTO {
@@ -58,7 +62,7 @@ func proxyPoolWriteErr(w http.ResponseWriter, err error) {
 		writeErr(w, 404, "proxy pool entry not found")
 	case errors.Is(err, db.ErrProxyPoolInvalid), errors.Is(err, db.ErrProxyPoolLimit):
 		writeErr(w, 400, err.Error())
-	case errors.Is(err, db.ErrProxyPoolDuplicate), errors.Is(err, db.ErrProxyPoolActive):
+	case errors.Is(err, db.ErrProxyPoolDuplicate), errors.Is(err, db.ErrProxyPoolActive), errors.Is(err, db.ErrProxyPoolDisabled):
 		writeErr(w, 409, err.Error())
 	default:
 		proxyPoolStoreErr(w, err)
@@ -131,12 +135,58 @@ func (s *Server) proxyPoolUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	e, err := pg.UpdateProxyPoolEntry(id, db.ProxyPoolEdit{Label: req.Label, Address: keepIfMasked(req.Address), Enabled: req.Enabled})
+	e, applied, err := s.m.UpdateProxyPoolEntry(id, db.ProxyPoolEdit{Label: req.Label, Address: keepIfMasked(req.Address), Enabled: req.Enabled})
 	if err != nil {
 		proxyPoolWriteErr(w, err)
 		return
 	}
-	writeJSON(w, 200, proxyPoolEntryDTO(e))
+	out := proxyPoolEntryDTO(e)
+	if applied != nil {
+		applied.Agents = s.rebuildAgentsForProxy()
+		out.Applied = applied
+	}
+	writeJSON(w, 200, out)
+}
+
+// proxyPoolActivate makes an entry the global proxy. Saving is all or nothing
+// (an error answers 4xx/5xx and changes nothing); the recorder swap, the
+// browser MCP sync and the agent rebuild that follow are best effort and
+// reported in applied. Existing upstream connections and tunnels drain on the
+// proxy they were opened with.
+func (s *Server) proxyPoolActivate(w http.ResponseWriter, r *http.Request) {
+	if s.pg(w) == nil {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "bad proxy pool entry id")
+		return
+	}
+	e, applied, err := s.m.ActivateProxyPoolEntry(id)
+	if err != nil {
+		proxyPoolWriteErr(w, err)
+		return
+	}
+	applied.Agents = s.rebuildAgentsForProxy()
+	out := proxyPoolEntryDTO(e)
+	out.Applied = &applied
+	writeJSON(w, 200, out)
+}
+
+// rebuildAgentsForProxy rebuilds the agents so capture-off Bash and WebFetch
+// take the new global proxy, as PUT /api/settings does. Best effort.
+func (s *Server) rebuildAgentsForProxy() string {
+	s.cfgMu.Lock()
+	cfg, on := s.llmCfg, s.llmOn
+	s.cfgMu.Unlock()
+	if !on {
+		return applySkipped
+	}
+	if err := s.applyLLM(cfg); err != nil {
+		log.Printf("[proxy-pool] agent rebuild after a global proxy change failed: %v", err)
+		return applyFailed
+	}
+	return applyOK
 }
 
 func (s *Server) proxyPoolDelete(w http.ResponseWriter, r *http.Request) {
@@ -154,4 +204,24 @@ func (s *Server) proxyPoolDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"deleted": id})
+}
+
+// globalProxyView reads the global proxy and the active entry (its id and
+// label, never its address) under globalProxyMu, so the two never come from
+// different writes. entry is nil when none is active or the store is
+// unavailable.
+func (s *Server) globalProxyView() (proxy string, entry map[string]any) {
+	if s.m == nil {
+		return "", nil
+	}
+	s.m.globalProxyMu.Lock()
+	defer s.m.globalProxyMu.Unlock()
+	proxy = s.m.GlobalProxy()
+	if s.m.pg == nil {
+		return proxy, nil
+	}
+	if id, label, ok, err := s.m.pg.ActiveProxyPoolEntryLabel(); err == nil && ok {
+		entry = map[string]any{"id": id, "label": label}
+	}
+	return proxy, entry
 }
