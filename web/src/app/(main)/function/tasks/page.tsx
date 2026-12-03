@@ -100,6 +100,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Label } from "@/components/ui/label";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -3239,6 +3240,9 @@ function CreateTaskSheet({
   const [seedFirstIntent, setSeedFirstIntent] = React.useState(false); // dispatch a seed intent at creation so the worker starts without waiting for the first planner round; off by default, standard plan-then-execute
   const [coverageEnabled, setCoverageEnabled] = React.useState(true); // asset coverage feature; on by default. Off = no coverage computed/displayed, no scope accumulation, scope-related tools hidden (company links unaffected)
   const [interceptRules, setInterceptRules] = React.useState<AssetInterceptRuleInput[]>([]); // task-level asset intercept rules (this task only, never entering the global table)
+  // target gate: the switch that decides whether the block rules above are matched against outbound network
+  // targets at all. "auto" sends nothing, so the backend keeps its default (on for scoped tasks, off otherwise).
+  const [targetGateMode, setTargetGateMode] = React.useState<"auto" | "on" | "off">("auto");
   const [credentials, setCredentials] = React.useState<TaskCredentialInput[]>([]); // test accounts declared at creation (#3); an empty password = the agent registers that account and records it
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const [uploading, setUploading] = React.useState(false);
@@ -3307,6 +3311,7 @@ function CreateTaskSheet({
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
+        targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3334,6 +3339,7 @@ function CreateTaskSheet({
       setSeedFirstIntent(false);
       setCoverageEnabled(true);
       setInterceptRules([]);
+      setTargetGateMode("auto");
       setCredentials([]);
       setUploadCount(0);
       draftIdRef.current = "";
@@ -3497,7 +3503,7 @@ function CreateTaskSheet({
               <AssetInterceptRulesEditor value={interceptRules} onChange={setInterceptRules} />
               <FieldDescription>
                 {t(
-                  'Applies to this task only and is not written to global rules. Evaluation order: "Block" rules (including global ones) match first, and a hit forbids testing; with no hit and "Allow" rules configured for this task, an asset must match an allow rule to be permitted, otherwise testing is likewise forbidden; with no allow rules configured, no whitelist is active.',
+                  'Applies to this task only and is not written to global rules. Evaluation order: "Block" rules (including global ones) match first, and a hit forbids testing; with no hit and "Allow" rules configured for this task, an asset must match an allow rule to be permitted, otherwise testing is likewise forbidden; with no allow rules configured, no whitelist is active. Assets are always checked, but outbound network targets are checked only while the task\'s target gate is on (Advanced settings).',
                 )}
               </FieldDescription>
             </Field>
@@ -3590,7 +3596,7 @@ function CreateTaskSheet({
                 <ChevronRightIcon className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
                 {t("Advanced settings")}
                 <span className="ml-auto font-normal text-muted-foreground text-xs">
-                  {t("Timeout · Heartbeat · First intent")}
+                  {t("Timeout · Heartbeat · First intent · Coverage · Target gate")}
                 </span>
               </CollapsibleTrigger>
               <CollapsibleContent className="grid gap-5 pt-5">
@@ -3657,6 +3663,32 @@ function CreateTaskSheet({
                       'On by default: computes and displays test coverage, shows testing progress on the situational graph, and automatically accumulates the test scope. When off, coverage is no longer computed or displayed, the situational graph shows assets without progress, and agents no longer receive scope-related tools. Disabling does not affect "Linked company asset scope".',
                     )}
                   </p>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="target-gate-mode">{t("Network target gate")}</Label>
+                  <NativeSelect
+                    id="target-gate-mode"
+                    className="w-72"
+                    value={targetGateMode}
+                    onChange={(e) => setTargetGateMode(e.target.value as "auto" | "on" | "off")}
+                  >
+                    <NativeSelectOption value="auto">{t("Auto (on when the task is scoped)")}</NativeSelectOption>
+                    <NativeSelectOption value="on">{t("On (approve every outbound target)")}</NativeSelectOption>
+                    <NativeSelectOption value="off">{t("Off (no target approvals)")}</NativeSelectOption>
+                  </NativeSelect>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      'The gate checks the targets an agent call declares, and it is the only place where the "block" rules above are evaluated against network targets: with it off, those rules never stop a connection. A declared target that no approval pin covers waits about five minutes for your decision, then the call is refused — a timeout cannot approve. "Auto" leaves the backend default: on when the task links a company or carries any asset rule, off otherwise, so an allow-only list also turns it on. In sandbox mode the gate sees the call, not the worker\'s sockets, which the sandbox egress list governs; the gate also switches on the panel-hosted shared browser. Editable mid-run from the task overview.',
+                    )}
+                  </p>
+                  {targetGateMode === "off" &&
+                    interceptRules.some((r) => r.enabled && r.action !== "allow" && r.pattern.trim() !== "") && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400">
+                        {t(
+                          "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.",
+                        )}
+                      </p>
+                    )}
                 </div>
               </CollapsibleContent>
             </Collapsible>

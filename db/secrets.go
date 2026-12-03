@@ -352,6 +352,9 @@ func loadSecretKey(ctx context.Context, conn *sql.Conn, keyDir string) ([]byte, 
 	if err := os.MkdirAll(keyDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create secret key dir: %w", err)
 	}
+	if err := os.Chmod(keyDir, 0o700); err != nil {
+		return nil, fmt.Errorf("chmod secret key dir: %w", err)
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // never overwrite a key
 	if err != nil {
 		return nil, fmt.Errorf("write secret key: %w", err)
@@ -420,4 +423,114 @@ func backfillSecrets(ctx context.Context, conn *sql.Conn, box *secretBox) (int, 
 		}
 	}
 	return total, nil
+}
+
+// ParseSecretKey parses a 32-byte base64- or hex-encoded secret key.
+func ParseSecretKey(s string) ([]byte, error) {
+	return parseSecretKey(s)
+}
+
+// RotateSecretKey decrypts every sealed secret across all secretColumns with
+// oldKey, re-encrypts them under newKey with fresh nonces, and optionally
+// increments auth.password_version to invalidate all existing JWT sessions, all
+// inside one atomic database transaction under the schema advisory lock.
+func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalidateSessions bool) (rotated int, newPwdVersion int64, err error) {
+	oldBox, err := newSecretBox(oldKey)
+	if err != nil {
+		return 0, 0, fmt.Errorf("old secret key: %w", err)
+	}
+	newBox, err := newSecretBox(newKey)
+	if err != nil {
+		return 0, 0, fmt.Errorf("new secret key: %w", err)
+	}
+	err = withSchemaMigrationLock(ctx, d.DB, func(conn *sql.Conn) error {
+		tx, err := conn.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback() //nolint:errcheck
+
+		for _, c := range secretColumns {
+			type rowUpdate struct {
+				id       any
+				oldRaw   string
+				newValue string
+			}
+			var updates []rowUpdate
+			rows, err := tx.QueryContext(ctx, `SELECT `+c.idCol()+`, `+c.col+`::text FROM `+c.table+` WHERE `+c.col+` IS NOT NULL`+c.rowFilter())
+			if err != nil {
+				return fmt.Errorf("scan %s: %w", c.aad(), err)
+			}
+			for rows.Next() {
+				var id any
+				var raw string
+				if err := rows.Scan(&id, &raw); err != nil {
+					rows.Close()
+					return fmt.Errorf("scan %s: %w", c.aad(), err)
+				}
+				var plain string
+				if isSealed(c, raw) {
+					plain, err = oldBox.open(c, raw)
+					if err != nil {
+						rows.Close()
+						return fmt.Errorf("decrypt %s id=%v with old key: %w", c.aad(), id, err)
+					}
+				} else {
+					plain = raw
+				}
+				resealed, err := newBox.seal(c, plain)
+				if err != nil {
+					rows.Close()
+					return fmt.Errorf("re-encrypt %s id=%v with new key: %w", c.aad(), id, err)
+				}
+				if isSealed(c, resealed) {
+					updates = append(updates, rowUpdate{id: id, oldRaw: raw, newValue: resealed})
+				}
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return fmt.Errorf("iterate %s: %w", c.aad(), err)
+			}
+			rows.Close()
+
+			cast := ""
+			if c.json {
+				cast = "::jsonb"
+			}
+			for _, u := range updates {
+				res, err := tx.ExecContext(ctx, `UPDATE `+c.table+` SET `+c.col+`=$1`+cast+` WHERE `+c.idCol()+`=$2 AND `+c.col+`::text=$3`, u.newValue, u.id, u.oldRaw)
+				if err != nil {
+					return fmt.Errorf("update %s id=%v: %w", c.aad(), u.id, err)
+				}
+				if n, _ := res.RowsAffected(); n > 0 {
+					rotated++
+				}
+			}
+		}
+
+		if invalidateSessions {
+			var rawVer string
+			var cur int64
+			err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key='auth.password_version'`).Scan(&rawVer)
+			if err != nil && err != sql.ErrNoRows {
+				return fmt.Errorf("read auth.password_version: %w", err)
+			}
+			if err == nil {
+				_, _ = fmt.Sscan(strings.TrimSpace(rawVer), &cur)
+			}
+			newPwdVersion = cur + 1
+			if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES ('auth.password_version', $1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, fmt.Sprintf("%d", newPwdVersion)); err != nil {
+				return fmt.Errorf("bump auth.password_version: %w", err)
+			}
+		}
+
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		activeSecretBox.Store(newBox)
+		sub := deriveSubKey(newKey, trafficTraceDomain)
+		trafficTraceKey.Store(&sub)
+		return nil
+	})
+	return rotated, newPwdVersion, err
 }

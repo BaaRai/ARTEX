@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -201,10 +202,5 @@ func waitForTaskDeleteResult(done <-chan error) error {
 }
 
 func containsDeleteHost(hosts []string, want string) bool {
-	for _, host := range hosts {
-		if host == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(hosts, want)
 }

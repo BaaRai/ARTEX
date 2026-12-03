@@ -71,18 +71,32 @@ func ExtractTargets(toolName string, input []byte) []Target {
 	return extractDeclared(toolName, input).targets
 }
 
+// UnwrapExtraTool returns the tool an ExecuteExtraTool call runs and that
+// tool's input. The hook and the target gate see the wrapper, never the inner
+// name: the target gate reads the inner call through this function, and the
+// guard evaluates the intercept rules on it. ok is false when toolName is not
+// the wrapper, or when the wrapper input declares no inner tool (the wrapper
+// then runs nothing).
+func UnwrapExtraTool(toolName string, input []byte) (inner string, innerInput []byte, ok bool) {
+	if toolName != executeExtraTool {
+		return toolName, input, false
+	}
+	var in struct {
+		ToolName string          `json:"tool_name"`
+		Params   json.RawMessage `json:"params"`
+	}
+	if json.Unmarshal(input, &in) != nil || in.ToolName == "" || in.ToolName == executeExtraTool {
+		return toolName, input, false
+	}
+	return in.ToolName, in.Params, true
+}
+
 // extractDeclared reads what a tool call declares: its targets, as
 // ExtractTargets returns them, and the URLs it writes, as written, for the URL
 // block rules. A URL is kept only when it names a target.
 func extractDeclared(toolName string, input []byte) targetList {
-	if toolName == executeExtraTool {
-		var in struct {
-			ToolName string          `json:"tool_name"`
-			Params   json.RawMessage `json:"params"`
-		}
-		if json.Unmarshal(input, &in) == nil && in.ToolName != "" && in.ToolName != executeExtraTool {
-			toolName, input = in.ToolName, in.Params
-		}
+	if inner, innerInput, ok := UnwrapExtraTool(toolName, input); ok {
+		toolName, input = inner, innerInput
 	}
 	if noTargetTools[toolName] {
 		return targetList{}
@@ -246,6 +260,12 @@ func (l *targetList) scan(s string) {
 		l.opaque = true
 	}
 	b := []byte(s)
+	// Left context for the subscript guard below must come from the
+	// original bytes: a matched bracket is blanked as it is read, so by
+	// the time a chained subscript like `a[1][::2]` is examined, the `]`
+	// before it has been blanked and no longer proves the glue.
+	orig := make([]byte, len(b))
+	copy(orig, b)
 	blank := func(from, to int) {
 		for i := from; i < to; i++ {
 			b[i] = ' '
@@ -282,6 +302,19 @@ func (l *targetList) scan(s string) {
 		return found
 	})
 	each(reBracketed, func(m []int) bool {
+		if m[0] > 0 && (isWord(orig[m[0]-1]) || orig[m[0]-1] == ']' || orig[m[0]-1] == ')') {
+			// Not a bracketed address: a subscript glued to an expression.
+			// A bracketed IPv6 stands at the edge of a token or follows `:`,
+			// `/` or `@` in a URL; it is never glued to a word character, and
+			// never glued to the `]` or `)` that close a subscript or a call.
+			// `d[::2][::-1]` is a Python step slice, `a[1][::2]` a chained
+			// subscript and `f()[::2]` a subscript on a call result: the
+			// brackets hold slice bounds that happen to read as a valid
+			// address. Consume the subscript, so the IPv6 rule below does not
+			// read the same bounds again.
+			blank(m[0], m[1])
+			return false
+		}
 		a, err := netip.ParseAddr(string(b[m[2]:m[3]]))
 		if err != nil {
 			return false

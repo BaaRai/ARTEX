@@ -8,17 +8,22 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const output = ts.transpileModule(fs.readFileSync(path.join(web, "src/lib/api.ts"), "utf8"), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
+const transpile = (file) =>
+  ts.transpileModule(fs.readFileSync(path.join(web, file), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+const output = transpile("src/lib/api.ts");
+// api.ts sends its requests through these two modules; they run for real.
+const helpers = { "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"), "@/lib/auth": transpile("src/lib/auth.ts") };
 const MiB = 1024 * 1024;
 
 function setup(mock = false) {
   const requests = [];
   const forms = [];
   const exports = {};
-  vm.runInNewContext(output, {
-    exports,
+  const loaded = {};
+  const sandbox = (moduleExports) => ({
+    exports: moduleExports,
     require(name) {
       if (name === "@/lib/mock/enabled") return { MOCK: mock };
       if (name === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock request") };
@@ -26,6 +31,13 @@ function setup(mock = false) {
       // English passthrough: assertions below match the source (English) messages.
       if (name === "@/i18n")
         return { t: (key, vars) => key.replace(/\{(\w+)\}/g, (m, k) => (vars && k in vars ? String(vars[k]) : m)) };
+      if (name in helpers) {
+        if (!loaded[name]) {
+          loaded[name] = {};
+          vm.runInNewContext(helpers[name], sandbox(loaded[name]));
+        }
+        return loaded[name];
+      }
       throw new Error("Unexpected import: " + name);
     },
     FormData: class {
@@ -42,6 +54,7 @@ function setup(mock = false) {
       return { ok: true, json: async () => ({ attachments: [] }) };
     },
   });
+  vm.runInNewContext(output, sandbox(exports));
   return { api: exports.api, requests, forms };
 }
 

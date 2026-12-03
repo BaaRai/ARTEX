@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -175,9 +176,7 @@ func sendThrough(t *testing.T, tr *Traffic, proxyURL, method, target, body strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	for k, vs := range header {
-		req.Header[k] = vs
-	}
+	maps.Copy(req.Header, header)
 	resp, err := proxyClient(t, tr, proxyURL).Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -570,7 +569,7 @@ func TestSnapshotSweepDebounce(t *testing.T) {
 	tb.reserve(key(1), live)
 	tb.tick() // first sweep: none before
 	start := tb.sweeps.Load()
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		tb.requestSweep()
 		tb.tick()
 	}
@@ -616,7 +615,7 @@ func TestSnapshotSweeperStopsOnClose(t *testing.T) {
 // capacity tombstone stands for the flow.
 func TestSnapshotCapacityTombstone(t *testing.T) {
 	tb := newSnapTable()
-	for i := 0; i < maxSnapEntries; i++ {
+	for i := range maxSnapEntries {
 		e, _ := liveEntry(1)
 		if !tb.reserve(key(i), e) {
 			t.Fatalf("reservation %d failed", i)
@@ -638,7 +637,7 @@ func TestSnapshotCapacityTombstone(t *testing.T) {
 
 	// The 64 MiB budget bounds the entries too.
 	tb = newSnapTable()
-	for i := 0; i < 64; i++ {
+	for i := range 64 {
 		e, _ := liveEntry(1 << 20)
 		if !tb.reserve(key(i), e) {
 			t.Fatalf("reservation %d failed", i)

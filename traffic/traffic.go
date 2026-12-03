@@ -35,6 +35,7 @@ import (
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/lqqyt2423/go-mitmproxy/cert"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	_ "modernc.org/sqlite"
 )
@@ -300,6 +301,12 @@ type Traffic struct {
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
 func Open(dir, addr string) (*Traffic, error) {
+	// A symlinked dir or _ca, or a symlinked or hard-linked CA file, would lead
+	// the writes below and go-mitmproxy's own out of dir: refuse it before anything
+	// is created (cakey_unix.go).
+	if err := checkCATree(dir); err != nil {
+		return nil, fmt.Errorf("check the MITM CA directory: %w", err)
+	}
 	for _, d := range []string{dir, filepath.Join(dir, "_index"), filepath.Join(dir, "_ca")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
@@ -336,20 +343,35 @@ func Open(dir, addr string) (*Traffic, error) {
 		t.ftsq.resume()
 	}
 
+	// Again just before the CA is loaded or created.
+	if err := checkCATree(dir); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("check the MITM CA directory: %w", err)
+	}
+	// The CA is created (if missing) and loaded here, under a verified root, never
+	// by go-mitmproxy: it would write the files by path, following a symlink or a
+	// hard link planted while it generates the key (ca.go).
+	ca, err := loadCA(dir)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("load the MITM CA: %w", err)
+	}
 	p, err := mproxy.NewProxy(&mproxy.Options{
 		Addr:        addr,
 		SslInsecure: true,
-		CaRootPath:  filepath.Join(dir, "_ca"),
+		NewCaFunc:   func() (cert.CA, error) { return ca, nil },
 	})
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	// go-mitmproxy writes the CA private key with os.Create (0666 less the umask),
-	// readable by every local user, the agents' executor included. Only the proxy
-	// in this process needs it. The certificate beside it (CACertPath) stays
-	// readable: the agents' tools trust it.
-	if err := os.Chmod(filepath.Join(dir, "_ca", "mitmproxy-ca.pem"), 0o600); err != nil {
+	// Older versions let go-mitmproxy write the CA private key with os.Create
+	// (0666 less the umask), readable by every local user, the agents' executor
+	// included. Only the proxy in this process needs it. The certificate beside it
+	// (CACertPath) stays readable: the agents' tools trust it. The key is checked
+	// through a descriptor under dir and never chmodded by path or in place
+	// (cakey_unix.go).
+	if err := restrictCAKey(dir); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("restrict the MITM CA key: %w", err)
 	}
@@ -561,7 +583,7 @@ func ValidateProxyURL(raw string) (*url.URL, error) {
 }
 
 // CACertPath returns the PEM CA cert clients must trust to verify HTTPS through
-// the MITM proxy (go-mitmproxy writes it here on first start).
+// the MITM proxy (loadCA writes it here on first start).
 func (t *Traffic) CACertPath() string {
 	return filepath.Join(t.dir, "_ca", "mitmproxy-ca-cert.pem")
 }
@@ -1961,8 +1983,7 @@ func writeHostDeleteStageJournal(path string, journal hostDeleteStageJournal) er
 // first, and drops the staging directory once everything is home.
 func restoreTrees(stageDir string, moves []stagedTrafficPath) error {
 	var errs []error
-	for i := len(moves) - 1; i >= 0; i-- {
-		move := moves[i]
+	for _, move := range slices.Backward(moves) {
 		if _, err := os.Lstat(move.source); err == nil {
 			errs = append(errs, fmt.Errorf("restore destination already exists: %s", move.source))
 			continue

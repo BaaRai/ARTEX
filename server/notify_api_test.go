@@ -429,7 +429,7 @@ func TestNotifyDigestBatchesMultipleFindingsIntoOneMessage(t *testing.T) {
 		"mode":   db.NotifyModeDigest,
 		"config": map[string]any{"webhook": hook.URL},
 	})
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		f.record(t, fmt.Sprintf("digest vuln %d", i+1), "high")
 	}
 	ctx := context.Background()
@@ -594,7 +594,7 @@ func TestNotifyDeliveriesHistoryAndRetry(t *testing.T) {
 	}
 	ch := f.channel(t, chID)
 	// Keep delivering until the retry budget is exhausted.
-	for i := 0; i < db.MaxNotifyAttempts; i++ {
+	for range db.MaxNotifyAttempts {
 		f.n.stepRealtime(ctx, ch, 50, "")
 		if _, err := f.pg.Exec(`UPDATE notification_deliveries SET next_attempt_at = now() - interval '1 minute' WHERE channel_id=$1`, chID); err != nil {
 			t.Fatal(err)
@@ -870,7 +870,7 @@ func TestNotifyNoDeepLinkWithoutBaseURL(t *testing.T) {
 func TestNotifyDigestSegmentsAndDefersRemainder(t *testing.T) {
 	f := newNotifyFixture(t)
 	hook := newFakeWebhook(t)
-	// Use WeCom: its 4096-byte markdown limit is the tightest of the six channels.
+	// Use WeCom: its 4096-byte markdown limit is among the tightest of the channels.
 	chID := f.createChannel(t, map[string]any{
 		"name":   "segmented digest",
 		"kind":   notify.KindWeCom,
@@ -881,7 +881,7 @@ func TestNotifyDigestSegmentsAndDefersRemainder(t *testing.T) {
 	// Make the titles long, so 60 entries far exceed 4096 bytes and segmentation
 	// is guaranteed.
 	longName := strings.Repeat("very long vulnerability name", 6)
-	for i := 0; i < total; i++ {
+	for i := range total {
 		f.record(t, longName+strconv.Itoa(i+1), "high")
 	}
 	ctx := context.Background()

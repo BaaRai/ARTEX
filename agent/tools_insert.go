@@ -475,7 +475,9 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 				return actool.Errorf("failed to create/get company: " + err.Error()), nil
 			}
 			lines := splitLines(a.Scope)
-			added, skipped, invalid, errMsgs := t.cs.AddScope(companyID, lines, a.Reason)
+			// Agent-written rules attribute assets but are never copied into a
+			// task's sandbox egress by an operator company approval.
+			added, skipped, invalid, errMsgs := t.cs.AddScope(companyID, lines, a.Reason, false)
 			out := map[string]any{
 				"company_id": companyID,
 				"added":      added,
@@ -699,7 +701,7 @@ func (t *ToolSet) listCompanies() actool.CoreTool {
 // splitLines splits a multi-line string into non-empty trimmed lines.
 func splitLines(s string) []string {
 	var out []string
-	for _, line := range strings.Split(s, "\n") {
+	for line := range strings.SplitSeq(s, "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" {
 			out = append(out, line)

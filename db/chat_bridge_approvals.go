@@ -107,15 +107,20 @@ func (d *DB) SetChatBridgeApprovalMessage(ctx context.Context, id int64, message
 // UseChatBridgeApproval spends the nonce of a button press. It succeeds once,
 // for the chat and message the buttons were sent to, before they expire, and
 // closes the buttons in the same statement. It returns nil when the press
-// does not count: unknown nonce, another chat or message, expired, or used.
-func (d *DB) UseChatBridgeApproval(ctx context.Context, kind, chatID, messageID, nonceHash, by string) (*ChatBridgeApproval, error) {
+// does not count: unknown nonce, another chat or message, expired, used, or
+// the bridge's configuration changed (config_version) or was disabled since
+// the caller read it, so a member removed after the dispatch snapshot cannot
+// spend a button with stale access.
+func (d *DB) UseChatBridgeApproval(ctx context.Context, kind, chatID, messageID, nonceHash, by string, configVersion int64) (*ChatBridgeApproval, error) {
 	var a ChatBridgeApproval
 	err := d.QueryRowContext(ctx, `
-UPDATE chat_bridge_approvals SET closed_at=NOW(), closed_by=$5
-WHERE kind=$1 AND chat_id=$2 AND message_id=$3 AND message_id<>'' AND nonce_hash=$4
-  AND closed_at IS NULL AND expires_at > NOW()
-RETURNING id, kind, chat_id, pending_id, message_id, message_text, expires_at`,
-		kind, chatID, messageID, nonceHash, by).Scan(&a.ID, &a.Kind, &a.ChatID, &a.PendingID, &a.MessageID, &a.MessageText, &a.ExpiresAt)
+UPDATE chat_bridge_approvals a SET closed_at=NOW(), closed_by=$5
+FROM chat_bridges b
+WHERE a.kind=$1 AND b.kind=a.kind AND b.config_version=$6 AND b.enabled
+  AND a.chat_id=$2 AND a.message_id=$3 AND a.message_id<>'' AND a.nonce_hash=$4
+  AND a.closed_at IS NULL AND a.expires_at > NOW()
+RETURNING a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a.expires_at`,
+		kind, chatID, messageID, nonceHash, by, configVersion).Scan(&a.ID, &a.Kind, &a.ChatID, &a.PendingID, &a.MessageID, &a.MessageText, &a.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

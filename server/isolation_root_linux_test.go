@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // isolationRootFixture is newExecRootFixture with the Bash shim installed, a key
@@ -73,9 +74,36 @@ func TestIsolationSelfTestDetectsReadableSecretAsRoot(t *testing.T) {
 	if err := os.Chmod(key, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	var st syscall.Stat_t
+	if err := syscall.Stat(key, &st); err != nil {
+		t.Fatal(err)
+	}
 	err := IsolationSelfTest(f.priv, f.targets())
-	if err == nil || !strings.Contains(err.Error(), "Bash can read "+key) || !strings.Contains(err.Error(), "the file tools can read "+key) {
-		t.Fatalf("self-test with a world-readable key: %v", err)
+	if err == nil {
+		t.Fatal("self-test accepted a world-readable key")
+	}
+	for _, actor := range []string{"Bash", "the file tools"} {
+		if !strings.Contains(err.Error(), actor+" opened "+key+" for reading (mode=-rw-r--r-- uid=0 gid="+strconv.FormatUint(uint64(st.Gid), 10)+")") {
+			t.Errorf("self-test with a world-readable key did not report its metadata for %s: %v", actor, err)
+		}
+	}
+}
+
+func TestSecretOpenFailureOnFIFO(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A FIFO with no writer must still be reported without waiting for bytes.
+	done := make(chan string, 1)
+	go func() { done <- secretOpenFailure("probe", path) }()
+	select {
+	case msg := <-done:
+		if !strings.Contains(msg, "opened "+path+" for reading (mode=p") {
+			t.Fatalf("unexpected FIFO diagnostic: %q", msg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("probe blocked on a FIFO with no writer")
 	}
 }
 
@@ -129,6 +157,10 @@ func TestPrepareExecPrivilegeOwnsKeysAndConfigAsRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(filepath.SplitList(os.Getenv("PATH"))[0]) })
+	// As at startup (cmd/artex): the 0755 key dir is locked down before the self-test.
+	if err := LockDownKeyDir(keyDir); err != nil {
+		t.Fatal(err)
+	}
 	if err := IsolationSelfTest(f.priv, IsolationTargets{DataDir: f.data, KeyDir: keyDir, ConfigPath: config}); err != nil {
 		t.Fatalf("self-test after PrepareExecPrivilege: %v", err)
 	}
