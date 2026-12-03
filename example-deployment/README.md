@@ -83,8 +83,9 @@ later command (`pull`, `logs`, `exec`, `down`).
   creates and owns its subdirectories itself, so no `chown` on the host is needed; keep the
   directory private (it holds `jwt.key`). It does not copy existing data: stop the stack and copy
   the volume content first if you switch.
-- **skills**: `ARTEX_SKILLS_DIR` (default `./skills`). The mount hides the built-in skills, so
-  seed the directory first (the command is in the file's header). It is not mounted read-only
+- **skills**: `ARTEX_SKILLS_DIR` (default `./skills`). The mount hides the image's own copy, but
+  the image's shipped set (`/app/skills.dist`) is synced into it at start: new and unmodified built-in skills
+  are added or updated, skills you changed are kept (`ARTEX_SKILLS_SYNC=off` disables it). It is not mounted read-only
   because the UI and platform tools create and edit skills there. The directory must not be
   writable by uid 30002 (own it by your user, mode 0755), or the isolation status becomes
   `degraded`. Skills are snapshotted at start: restart after host edits.

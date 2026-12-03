@@ -1,14 +1,15 @@
-# Override: use your own skills directory instead of the skills built into the image.
+# Override: keep the skills in a host directory instead of the copy inside the image.
 #
 #   docker compose -f docker-compose.yml -f docker-compose.skills.yml up -d
 #
 # Directory: ARTEX_SKILLS_DIR (default ./skills next to this file).
 #
-# The mount hides the image's /app/skills completely. An empty or missing directory means
-# NO skills, so seed it first with the built-in ones from the image you run:
-#   mkdir -p skills && docker create --name artex-skills-copy "$ARTEX_IMAGE:$ARTEX_VERSION" \
-#     && docker cp artex-skills-copy:/app/skills/. ./skills && docker rm artex-skills-copy
-#   (use the values from your .env; or copy the skills/ directory of the repository)
+# The mount hides the image's own /app/skills but not /app/skills.dist, the set shipped with the
+# image. At every start (and with `docker compose exec artex /app/artex skills sync`; add --dry-run to
+# preview) the server fills this directory from it: missing skills are added, built-in skills you
+# never edited are updated, skills you edited or added are kept (a newer shipped copy of an edited
+# one is left in .shipped/<name>/). Nothing is deleted. An empty directory therefore needs no
+# seeding. Turn it off with ARTEX_SKILLS_SYNC=off. Details: docs/skills-sync.md in the repository.
 #
 # Why it is NOT read-only: the web UI and the platform tools create and edit skills
 # (POST /api/skills, PUT /api/skills/{name}/files/...), which write into this directory

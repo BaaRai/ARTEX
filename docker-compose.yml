@@ -79,6 +79,8 @@ services:
       # Tool isolation: empty means the default (on). "off" keeps the old behaviour and
       # only adds warnings; see .env.example.
       ARTEX_TOOL_ISOLATION: ${ARTEX_TOOL_ISOLATION:-}
+      # Set to off to stop the start-up sync of the shipped skills into ./skills (docs/skills-sync.md).
+      ARTEX_SKILLS_SYNC: ${ARTEX_SKILLS_SYNC:-}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
@@ -86,8 +88,11 @@ services:
       # Bind the data directory (jwt.key, SQLite, etc.) to data/ in the project root,
       # so it is easy to inspect/back up on the host and survives container rebuilds.
       - ./data:/app/data
-      # Mount skills/ from the project root into the container (overriding the image's built-in /app/skills);
-      # skill changes require no image rebuild — the container reads the host copy.
+      # Mount skills/ from the project root as the live skills directory. It hides the image's own
+      # /app/skills, but not /app/skills.dist: at start (and with `artex skills sync`) the server copies
+      # new and unmodified built-in skills from there into this directory and keeps skills you changed or
+      # added; see docs/skills-sync.md. ARTEX_SKILLS_SYNC=off turns that off. Skill edits on the host
+      # need no image rebuild, only a restart.
       - ./skills:/app/skills
       # The database socket (see the postgres service for the :z label). The mount sits
       # under /run/artex-private so that access can be limited to the server's own user.

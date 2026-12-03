@@ -17,6 +17,19 @@ All notable changes to this project are documented in this file. The format is b
   `db/dbtest`, whose names are unchanged. A later migration regenerates the reference as before (`docs/schema-upgrade.md`,
   "Changing the schema", step 6); the same file now also feeds the report.
 
+### Skills shipped with the image reach a mounted skills directory (#80)
+
+- The image now keeps the shipped skills in `/app/skills.dist` (and still in `/app/skills`, for a deployment
+  without a mount). New package `skillsync` copies from it into the live skills directory: at server start, before
+  skills are loaded (switch off with `ARTEX_SKILLS_SYNC=off`), and with `artex skills sync [--dry-run]`. Missing skills
+  are added; a built-in skill you never edited is replaced as a whole; one you edited is kept and the newer shipped copy
+  is left in `.shipped/<skill>/`; skills with no record in the new `.artex-shipped.json` manifest are treated as yours
+  (an identical copy is recorded and then follows the image); local-only and no-longer-shipped skills are never touched
+  or deleted. Per-skill swap by rename, idempotent, one content-free log line. Skill visibility in the database is not
+  touched. The Skill list in the UI ignores dot directories. Release archives ship no `skills.dist` and are unchanged.
+  Upgrade notes, opt-out and how to adopt a newer shipped version: `docs/skills-sync.md`. The compose files' comments no
+  longer say that the host directory simply overrides the image.
+
 ### Signed releases
 
 - `scripts/sign-release.sh <tag> [--upload]` signs a statement (tag commit, `SHA256SUMS`, digest of the four

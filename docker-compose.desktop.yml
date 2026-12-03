@@ -29,7 +29,8 @@
 # host has been tested. If workers fail to start, report it with the runner log.
 #
 # Named volumes persist across rebuilds. /app/skills is seeded from the image's skills the first
-# time its volume is created; later image skill updates do not overwrite it. Look at or copy files
+# time its volume is created; later image skill updates reach it through the start-up skills sync
+# (/app/skills.dist, docs/skills-sync.md), which keeps skills you changed. Look at or copy files
 # from the host with, for example:
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data-copy
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills
