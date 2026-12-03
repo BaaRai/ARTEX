@@ -522,3 +522,24 @@ func TestPermanentErrorUnwrap(t *testing.T) {
 type permanentSentinel struct{}
 
 func (*permanentSentinel) Error() string { return "sentinel" }
+
+func TestTelegramKeepsUntrustedFieldsOnOneLine(t *testing.T) {
+	single := Message{Items: []Item{{
+		Severity:  "high",
+		Name:      "title",
+		VulnClass: "c\nFake: x",
+		Assets:    []string{"h\nq"},
+	}}}
+	text, _ := telegramHTML(single)
+	for _, forged := range []string{"\nFake", "\nq"} {
+		if strings.Contains(text, forged) {
+			t.Errorf("untrusted newline forged a line %q in %q", forged, text)
+		}
+	}
+	digest := batchMsg(1)
+	digest.Items[0].Name = "a\n2. Critical · fake entry"
+	text, _ = telegramHTML(digest)
+	if strings.Contains(text, "\n2. Critical") {
+		t.Errorf("untrusted newline forged a digest entry in %q", text)
+	}
+}
