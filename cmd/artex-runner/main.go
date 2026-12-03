@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/Autumn-27/artex/sandbox"
 )
@@ -24,13 +25,13 @@ func envOr(k, def string) string {
 	return def
 }
 
-// parseDNSList splits ARTEX_TASK_DNS (comma or space separated IPv4/IPv6
-// addresses) into the DockerConfig.TaskDNS slice. Invalid entries are dropped
-// with a warning rather than failing the runner: DNS placement is a
-// performance tuning knob, not a security control.
+// parseDNSList splits ARTEX_TASK_DNS (comma, space, tab or newline separated
+// IPv4/IPv6 addresses) into the DockerConfig.TaskDNS slice. Invalid entries
+// are dropped with a warning rather than failing the runner: DNS placement
+// is a performance tuning knob, not a security control.
 func parseDNSList(v string) []string {
 	var out []string
-	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' }) {
+	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
 		f = strings.TrimSpace(f)
 		if f == "" {
 			continue

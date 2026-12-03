@@ -534,9 +534,13 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"Memory":         int64(256 << 20),
 				"NanoCpus":       int64(500_000_000),
 				"NetworkMode":    netName,
-				"Dns":            b.cfg.TaskDNS,
 				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
 			},
+		}
+		// Omit "Dns" when unset so the serialized spec stays byte-identical
+		// to the pre-feature form for ARTEX_TASK_DNS-less deployments.
+		if len(b.cfg.TaskDNS) > 0 {
+			proxySpec["HostConfig"].(map[string]any)["Dns"] = b.cfg.TaskDNS
 		}
 		pid, err := b.createContainer(ctx, proxyName, proxySpec)
 		if err != nil {
@@ -603,7 +607,6 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				},
 				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
 				"NetworkMode": netName,
-				"Dns":         b.cfg.TaskDNS,
 			},
 		}
 		wid, err := b.createContainer(ctx, workerName, workerSpec)
