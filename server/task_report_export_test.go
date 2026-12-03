@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mkilijanek/artex/db"
 	"github.com/mkilijanek/artex/db/dbtest"
@@ -130,6 +131,15 @@ func (e *exportEnv) assertNoStaging() {
 // assertNoOpenTransaction fails when a database connection is still in use.
 func (e *exportEnv) assertNoOpenTransaction() {
 	e.t.Helper()
+	// database/sql releases the connection of a transaction or a result set whose
+	// request context ended from a goroutine of its own, so a request cancelled in
+	// the middle of a stream can leave the connection in use for a moment after the
+	// handler returned. A leaked transaction never lets go: wait a bounded time for
+	// the release, and fail if the connection is still held after it.
+	deadline := time.Now().Add(5 * time.Second)
+	for e.pg.Stats().InUse != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if n := e.pg.Stats().InUse; n != 0 {
 		e.t.Fatalf("%d database connections still in use after the request", n)
 	}
