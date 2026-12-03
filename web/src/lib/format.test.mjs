@@ -56,3 +56,9 @@ test("formatShortDateTime honours the seconds, year and empty options", () => {
   assert.equal(formatShortDateTime("", { empty: "—" }), "—");
   assert.equal(formatShortDateTime(undefined), "");
 });
+
+test("formatBytes moves to the next unit instead of rounding up to 1024.0", () => {
+  assert.equal(formatBytes(1024 ** 2 - 1), "1.0 MB");
+  assert.equal(formatBytes(1024 ** 3 - 1), "1.0 GB");
+  assert.equal(formatBytes(1023), "1023 B");
+});
