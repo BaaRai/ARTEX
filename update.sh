@@ -2,7 +2,7 @@
 # ARTEX update script: (1) Docker update (rebuild the image from this checkout)  (2) local build update (rebuild the binary)
 # Counterpart of install.sh: install handles the first-time setup, update upgrades to a new version.
 # No manual DB migration needed — artex idempotently re-runs schema.sql on every start (with ADD COLUMN/CREATE
-# INDEX IF NOT EXISTS), so "restart equals migrate". Data (pgdata volume, ./data, ./skills) is not affected.
+# INDEX IF NOT EXISTS), so "restart equals migrate". Data (pgdata volume, ./data) is not affected; ./skills receives new and unmodified shipped skills at start (docs/skills-sync.md).
 set -euo pipefail
 cd "$(cd "$(dirname "$0")" && pwd)"
 

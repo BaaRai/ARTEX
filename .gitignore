@@ -72,3 +72,8 @@ posture-runs/
 # benchmark runner output (one dir per run)
 benchmark-results/
 /dist-sign/
+
+# skills sync (docs/skills-sync.md): written into the live skills directory
+skills/.artex-shipped.json
+skills/.shipped/
+skills/.artex-sync/
