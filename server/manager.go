@@ -25,6 +25,7 @@ import (
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	actool "github.com/Autumn-27/norma/tool"
@@ -980,6 +981,11 @@ func (m *Manager) GlobalProxy() string {
 // capture-off path (bash env / WebFetch) picks up the change too.
 func (m *Manager) SetGlobalProxy(raw string) error {
 	raw = strings.TrimSpace(raw)
+	// Same byte cap the exec wire and the per-task proxy enforce: a value
+	// accepted here must never become an unusable poison pill downstream.
+	if len(raw) > sandbox.MaxUpstreamURLBytes {
+		return fmt.Errorf("global_proxy exceeds %d bytes", sandbox.MaxUpstreamURLBytes)
+	}
 	if raw != "" {
 		if _, err := traffic.ValidateProxyURL(raw); err != nil {
 			return err
