@@ -44,14 +44,19 @@ func TestValidateEnvRejectsForbiddenPatternsAndOversizedValues(t *testing.T) {
 }
 
 func TestFilterPanelEnvKeepsWorkerPythonBytecodeEnv(t *testing.T) {
-	got := FilterPanelEnv([]string{"PYTHONPYCACHEPREFIX=/workspace/c", "PYTHONDONTWRITEBYTECODE=", "PYTHONNOUSERSITE=", "FOO=bar"})
-	for _, k := range []string{"PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE"} {
-		if _, ok := got[k]; ok {
-			t.Fatalf("panel env overrides %s: %v", k, got)
-		}
+	got := FilterPanelEnv([]string{"PYTHONPYCACHEPREFIX=/workspace/c", "PYTHONDONTWRITEBYTECODE=", "PYTHONNOUSERSITE=",
+		"pythonpycacheprefix=/workspace/c", "PythonDontWriteBytecode=", "pythonnousersite=", "FOO=bar"})
+	if len(got) != 1 || got["FOO"] != "bar" {
+		t.Fatalf("panel env = %v, want only FOO", got)
 	}
-	if got["FOO"] != "bar" {
-		t.Fatalf("FOO dropped: %v", got)
+}
+
+func TestValidateEnvRefusesWorkerPythonBytecodeEnv(t *testing.T) {
+	for _, k := range []string{"PYTHONPYCACHEPREFIX", "pythonpycacheprefix", "PYTHONDONTWRITEBYTECODE",
+		"PythonDontWriteBytecode", "PYTHONNOUSERSITE", "pythonNoUserSite"} {
+		if err := ValidateEnv(map[string]string{k: ""}); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("ValidateEnv(%s) = %v, want ErrBadRequest", k, err)
+		}
 	}
 }
 
