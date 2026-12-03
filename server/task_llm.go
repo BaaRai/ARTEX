@@ -832,6 +832,8 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// RSI shadow mode: select evidence-backed lessons for this task. Off by
 	// default; shadow logs what would be shown, inject appends the block.
 	s.wireTaskLessons(t, wk, pl)
+	// Canary tokens (onda 2.1): best-effort plant per task; idempotent.
+	s.wireTaskCanary(t)
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
 	main.SetFindingRecorder(s.evidenceStore())
 	main.SetCompactionWindowResolver(mainRuntime.CompactionWindow)
