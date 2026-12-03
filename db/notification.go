@@ -658,6 +658,9 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 		// idempotent replays must not produce push noise.
 		return from, true, false, false, nil
 	}
+	if err := gateFindingConfirmed(ctx, tx, id, status, vulnclass); err != nil {
+		return from, true, false, false, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE findings SET status=$2 WHERE id=$1`, id, status); err != nil {
 		return from, true, false, false, err
 	}

@@ -844,6 +844,19 @@ func (d *DB) SetFindingStatus(id int64, status string) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	var vulnclass string
+	err = tx.QueryRowContext(ctx, `SELECT vulnclass FROM findings WHERE id=$1`, id).Scan(&vulnclass)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	// The low-level setter runs on its own background ctx, which can never carry
+	// the operator override — callers here are code paths, not humans.
+	if err := gateFindingConfirmed(ctx, tx, id, status, vulnclass); err != nil {
+		return 0, err
+	}
 	var nodeID sql.NullInt64
 	err = tx.QueryRowContext(ctx, `UPDATE findings SET status=$1 WHERE id=$2 RETURNING node_id`, status, id).Scan(&nodeID)
 	if err == sql.ErrNoRows {
