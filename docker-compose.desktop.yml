@@ -40,6 +40,37 @@ services:
       - keys:/app/keys
       - skills:/app/skills
 
+  artex-runner:
+    # The base file binds the runner's /app/data/tasks and /app/data/egress-audit
+    # to ./data/... on the host. With the artex service moved to the `data` named
+    # volume above, those binds point at DIFFERENT storage than the panel writes
+    # to: the panel creates /app/data/tasks/<id>/<intent> inside the volume while
+    # the worker gets an empty host directory mounted at /workspace, so every
+    # exec dies with `OCI runtime exec failed: ... chdir to cwd
+    # ("/workspace/<intent>"): no such file or directory`. Re-point both at the
+    # same volume, by subpath, so panel and runner share one filesystem.
+    volumes:
+      - type: volume
+        source: data
+        target: /app/data/tasks
+        volume:
+          subpath: tasks
+      - type: volume
+        source: data
+        target: /app/data/egress-audit
+        volume:
+          subpath: egress-audit
+    environment:
+      # resolveHostWorkspaceRoot (sandbox/docker.go) normally discovers the host
+      # path behind /app/data/tasks by inspecting the runner's own bind mount.
+      # A volume mount reports the volume root as its Source, which would drop
+      # the subpath, so give the worker bind source explicitly. These are paths
+      # inside the Docker VM, which is where the daemon resolves bind sources.
+      # The `artex_` prefix is the compose project name; change it if you run
+      # with -p / COMPOSE_PROJECT_NAME set to something else.
+      ARTEX_HOST_WORKSPACE_ROOT: /var/lib/docker/volumes/artex_data/_data/tasks
+      ARTEX_HOST_AUDIT_ROOT: /var/lib/docker/volumes/artex_data/_data/egress-audit
+
 volumes:
   data:
   keys:
