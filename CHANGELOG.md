@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Signed releases
+
+- `scripts/sign-release.sh <tag> [--upload]` signs a statement (tag commit, `SHA256SUMS`, digest of the four
+  images) with the maintainer's SSH signing key and attaches `<tag>.statement` and `.statement.sig` to the release;
+  the public key is `release-signers`. Verification: `docs/RELEASE-SIGNING.md`. Done by hand after the release
+  workflow, not in CI; the images are bound by digest, not signed in the registry.
+
 ### Docker Desktop overlay
 
 - New `docker-compose.desktop.yml` (opt-in): layered over `docker-compose.yml`, it replaces the `./data` and `./skills`

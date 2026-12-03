@@ -22,3 +22,6 @@
 /go.mod                    @mkilijanek
 /go.sum                    @mkilijanek
 /scripts/check-norma-module.sh @mkilijanek
+# The signing key of releases and the script that uses it.
+/release-signers          @mkilijanek
+/scripts/sign-release.sh  @mkilijanek
