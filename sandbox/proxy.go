@@ -112,6 +112,17 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	outReq.RequestURI = ""
 	outReq.Header.Del("Proxy-Connection")
 	outReq.Header.Del("Proxy-Authorization")
+	if p.Policy.Upstream != nil {
+		// The tunnel lands on a proxy, so the forwarded request must be
+		// absolute-form (RFC 9110 §7.1: a client behind a proxy sends the
+		// absolute URI). A plain Transport with a custom DialContext does
+		// not know it faces a proxy and writes origin-form; the transport's
+		// own absolute-form path is an unexported flag, so the absolute URL
+		// is carried in URL.Opaque, which RequestURI() emits verbatim. The
+		// Host header keeps the ORIGINAL name for virtual hosting: the pin
+		// governs the tunnel, not HTTP semantics.
+		outReq.URL.Opaque = r.URL.String()
+	}
 
 	tr := &http.Transport{
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
@@ -240,8 +251,8 @@ func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn)
 	go func() {
 		defer wg.Done()
 		c2u, _ = io.Copy(upstream, clientBuf)
-		if tc, ok := upstream.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
+		if cw, ok := upstream.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
 		}
 	}()
 	go func() {

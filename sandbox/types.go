@@ -73,6 +73,11 @@ type ExecRequest struct {
 	Env          map[string]string `json:"env,omitempty"`
 	ScopeDomains []string          `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
+	// EgressUpstream is the operator's global proxy (Settings), applied by
+	// the per-task egress proxy as dial transport for ALLOWED flows only.
+	// Empty = direct. The worker never sees it; credentials stay in the
+	// egress container env.
+	EgressUpstream string `json:"egress_upstream,omitempty"`
 }
 
 // ExecResponse is the response body for POST /v1/tasks/{id}/exec.

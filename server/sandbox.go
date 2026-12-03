@@ -97,6 +97,14 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	if pg == nil {
 		return info, errors.New("no database")
 	}
+	// Operator's global egress proxy (Settings -> global_proxy). Stamped per
+	// exec so a Settings change takes effect on the task's next exec; the
+	// runner compares it with the task's egress container fingerprint and
+	// recreates the proxy when it changed, exactly like a scope change.
+	// Empty (no row or cleared) = direct dial, the historical behavior.
+	if v, ok, _ := pg.GetSetting(settingGlobalProxy); ok {
+		info.EgressUpstream = strings.TrimSpace(v)
+	}
 	tid, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || tid <= 0 {
 		return info, fmt.Errorf("invalid task id %q", taskID)

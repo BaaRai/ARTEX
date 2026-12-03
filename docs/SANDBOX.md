@@ -135,6 +135,10 @@ This behavior is surfaced explicitly rather than failing silently:
 - Approving a pending target-gate request via `POST /api/intercept/pending/{id}/decide` or `POST /api/intercept/pending/batch-decide` includes `sandbox_egress_note` in the JSON response when `ARTEX_SANDBOX=required`.
 - Every sandbox egress denial from the per-task proxy (`HTTP 403`), `WebFetch`, and the shared browser states verbatim that target-gate approval only clears the tool gate and directs the operator to approve the target in Task Scope.
 
+### Global Egress Proxy and the Task Proxy
+
+When the operator configures a global proxy (Settings → global proxy), the per-task egress proxy uses it as its **upstream transport**: an allowed connection is carried through the corporate proxy (HTTP `CONNECT` tunnel or SOCKS5 `CONNECT`, Basic proxy auth, TLS to the upstream when its scheme is `https://`) instead of being dialed directly. The decision layer is never delegated: the task proxy still resolves, validates and pins the target address before the upstream is dialed, `CONNECT`/SOCKS5 carry the pinned literal rather than the name, and a denied target never opens a connection to the upstream at all. The upstream is part of the task proxy's scope fingerprint, so changing the global proxy recreates the egress proxy of a running task on its next exec — the same semantics as a scope change. An empty global proxy keeps the historical direct dial. The worker never receives the upstream address or its credentials (they exist only in the egress container's environment), and each `egress.jsonl` line records a credential-free `upstream` label identifying the transport that carried the bytes.
+
 ### Upgrade Notes (Migration `0023`)
 
 - Migration `0023_task_scope_operator_approval.sql` adds `task_scope.approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE` and backfills `approved_by_operator = TRUE` for all existing `source = 'manual'` rows so upgraded operator-scoped tasks retain sandbox egress immediately.
