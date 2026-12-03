@@ -2808,5 +2808,7 @@
   "The gate state could not be read.": "Không đọc được trạng thái cổng.",
   "This task has finished, so no tool call reads this gate.": "Tác vụ này đã kết thúc nên không còn lệnh gọi công cụ nào đọc cổng này.",
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "Quy tắc cho phép không áp dụng cho cổng này: chúng đặt phạm vi tài sản và danh sách ra ngoài của sandbox. Cổng sẽ hỏi cho mọi đích cho đến khi một phê duyệt ghim nó.",
-  "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Cổng đang tắt và tác vụ này có quy tắc chặn: chúng sẽ được lưu nhưng không bao giờ được đánh giá cho đích mạng."
+  "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Cổng đang tắt và tác vụ này có quy tắc chặn: chúng sẽ được lưu nhưng không bao giờ được đánh giá cho đích mạng.",
+  "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "Phê duyệt mục tiêu đã tắt cho {count} tác vụ chưa hoàn tất ({optOut} tác vụ được tắt rõ ràng). Các biện pháp kiểm soát mạng khác vẫn áp dụng riêng.",
+  "Target-gate status is unavailable. Check task settings before proceeding.": "Không thể xem trạng thái phê duyệt mục tiêu. Hãy kiểm tra cài đặt tác vụ trước khi tiếp tục."
 }
