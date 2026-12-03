@@ -295,8 +295,10 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	proxied := i.upstreamProxy
 	i.mu.RUnlock()
 	// Behind the upstream proxy the proxy chooses the address: the approval is
-	// for the name, and the pin created from this row says so.
-	nameOnly := proxied != nil && proxied()
+	// for the name, and the pin created from this row says so. A direct hop is
+	// not behind it: the tool dials it itself, so the approval and its pin bind
+	// the addresses a human reads.
+	nameOnly := !DirectHop(ctx) && proxied != nil && proxied()
 
 	dec := Decision{Action: "ask"}
 	if ask != nil {
