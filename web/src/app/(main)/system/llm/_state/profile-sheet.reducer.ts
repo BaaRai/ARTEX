@@ -6,7 +6,7 @@ import {
   requestReducer,
 } from "@/lib/reducers/request";
 import { setSlice } from "@/lib/reducers/slice";
-import type { LLMRetryOverride } from "@/lib/types";
+import type { LLMProfile, LLMRetryOverride } from "@/lib/types";
 
 // LLM profile formats. The default in the create form is "anthropic"; "ollama" is the
 // keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1).
@@ -38,7 +38,10 @@ export type ProfileForm = {
   maxTokens: string;
   /** Which field name carries the cap; the "none" sentinel = max_tokens. */
   maxTokensField: string;
-  /** Custom session header name; empty = not sent. */
+  sessionHeaderMode: NonNullable<LLMProfile["session_header_mode"]>;
+  sessionRecoveryMode: NonNullable<LLMProfile["session_recovery_mode"]>;
+  promptCacheKeyMode: NonNullable<LLMProfile["prompt_cache_key_mode"]>;
+  /** Custom session header name; only sent in custom mode. */
   sessionHeaderKey: string;
   /** Custom User-Agent; empty = keep the default UA. */
   userAgent: string;

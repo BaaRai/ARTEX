@@ -19,6 +19,9 @@ const form = {
   streaming: true,
   maxTokens: "0",
   maxTokensField: "none",
+  sessionHeaderMode: "auto",
+  sessionRecoveryMode: "auto",
+  promptCacheKeyMode: "auto",
   sessionHeaderKey: "",
   userAgent: "",
   customHeaders: "",
@@ -78,4 +81,24 @@ test("opened replaces the form and drops the model list but keeps in-flight requ
   assert.equal(s.keyHint, "sk-…1234");
   assert.deepEqual(s.models, { items: [], open: false, query: "" });
   assert.equal(s.requests.save.pending, true);
+});
+
+test("affinity changes preserve output caps and reopening resets all policy modes", () => {
+  const configured = { ...form, maxTokens: "32768", maxTokensField: "max_completion_tokens" };
+  const edited = reduce([
+    { type: "opened", form: configured, keyHint: "" },
+    { type: "formFieldChanged", patch: { sessionHeaderMode: "custom", sessionHeaderKey: "x-session-id" } },
+    { type: "formFieldChanged", patch: { sessionRecoveryMode: "off", promptCacheKeyMode: "session" } },
+  ]);
+  assert.equal(edited.form.sessionHeaderMode, "custom");
+  assert.equal(edited.form.sessionHeaderKey, "x-session-id");
+  assert.equal(edited.form.sessionRecoveryMode, "off");
+  assert.equal(edited.form.promptCacheKeyMode, "session");
+  assert.equal(edited.form.maxTokens, "32768");
+  assert.equal(edited.form.maxTokensField, "max_completion_tokens");
+  const reopened = reduce([{ type: "opened", form: { ...form }, keyHint: "new" }], edited);
+  assert.equal(reopened.form.sessionHeaderMode, "auto");
+  assert.equal(reopened.form.sessionRecoveryMode, "auto");
+  assert.equal(reopened.form.promptCacheKeyMode, "auto");
+  assert.equal(reopened.form.sessionHeaderKey, "");
 });
