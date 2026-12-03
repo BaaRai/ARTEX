@@ -2876,5 +2876,9 @@
   "Download a file or send complete reports to a saved service API.": "Téléchargez un fichier ou envoyez les rapports complets à l’API d’un service enregistré.",
   "Export destination": "Destination d’export",
   "Service API": "API de service",
-  "Send reports": "Envoyer les rapports"
+  "Send reports": "Envoyer les rapports",
+  "Export grouping": "Regroupement de l’export",
+  "No grouping": "Sans regroupement",
+  "Findings linked to multiple assets appear in each group. Findings without a linked asset go to Unassigned.": "Les vulnérabilités liées à plusieurs actifs apparaissent dans chaque groupe. Celles sans actif sont regroupées dans Non attribué.",
+  "The default JSON body sends groups. Custom templates must use .Groups to output asset groups.": "Le corps JSON par défaut envoie les groupes. Les modèles personnalisés doivent utiliser .Groups pour exporter les groupes d’actifs."
 }

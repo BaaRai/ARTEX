@@ -14,6 +14,19 @@ status and report stage. There is no automatic retry. After a timeout or network
 error, check the receiver before sending again because it may have accepted the
 request already.
 
+Choose **Export grouping → By asset** to group by each linked asset ID (domain,
+IP, service or other concrete asset), rather than merging assets by root domain.
+A finding linked to multiple assets appears in each corresponding group, once
+per asset. Findings with no surviving linked asset go to **Unassigned**. The
+scope still selects findings; grouping retains all of their linked assets.
+
+Grouped Markdown contains one report section per asset; grouped ZIP files use
+one directory per asset with complete reports and their evidence attachments.
+Grouped CSV adds Asset ID, Asset Type and Asset columns. Grouped JSON downloads
+contain an array of `{asset, count, findings}` objects, with `asset: null` for
+Unassigned. Asset grouping is optional; file formats remain unchanged when
+**No grouping** is selected.
+
 ## Request body
 
 With no template, the JSON body has this shape:
@@ -66,6 +79,20 @@ its output. A receiver that expects a different envelope or field names can use:
 }
 ```
 
+For grouped API exports, the default body is
+`{"source":"artex","count":N,"groups":[{"asset":{"id":"…","type":"…","label":"…"},"count":M,"findings":[…]}]}`.
+The top-level count is the number of distinct exported findings; the sum of group
+counts can be larger when findings are linked to several assets. Templates also
+receive `.GroupBy` and `.Groups`. Each group exposes `.Asset`, `.Count` and
+`.Findings`; `.Asset` is nil for Unassigned. For example:
+
+```gotemplate
+{"total": {{.Count}}, "groups": {{json .Groups}}}
+```
+
+Existing custom templates remain unchanged. A template using `.Findings`
+continues to render a flat list; use `.Groups` to render the grouped structure.
+
 Syntax is checked when saving; rendering and JSON validity are checked against
 the selected findings before sending. Adapt the template to the receiver's
 schema, including any severity mapping or required fields. Application-level
@@ -96,4 +123,4 @@ Authenticated API routes:
   service specified by `{"service_id": 1}` and returns `{count, status}`.
 
 The last route also accepts `scope=filtered` with the existing finding filters,
-or `scope=all`. The existing `GET` file-export endpoint is unchanged.
+or `scope=all`. Both file and API exports accept optional `group_by=asset`.

@@ -2876,5 +2876,9 @@
   "Download a file or send complete reports to a saved service API.": "下载文件，或将完整报告发送到已保存服务的 API。",
   "Export destination": "导出目标",
   "Service API": "服务 API",
-  "Send reports": "发送报告"
+  "Send reports": "发送报告",
+  "Export grouping": "导出分组",
+  "No grouping": "不分组",
+  "Findings linked to multiple assets appear in each group. Findings without a linked asset go to Unassigned.": "关联多个资产的漏洞会出现在各自分组中；未关联资产的漏洞放入“未归属”组。",
+  "The default JSON body sends groups. Custom templates must use .Groups to output asset groups.": "默认 JSON 请求体会发送分组；自定义模板需使用 .Groups 输出资产分组。"
 }

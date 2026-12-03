@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -29,7 +30,7 @@ type findingExportConfig struct {
 
 func parseFindingExportTemplate(raw string) (*template.Template, error) {
 	if strings.TrimSpace(raw) == "" {
-		raw = `{"source":"artex","count":{{.Count}},"findings":{{json .Findings}}}`
+		raw = `{"source":"artex","count":{{.Count}},{{if eq .GroupBy "asset"}}"groups":{{json .Groups}}{{else}}"findings":{{json .Findings}}{{end}}}`
 	}
 	return template.New("export").Option("missingkey=error").Funcs(template.FuncMap{
 		"json": func(v any) (string, error) {
@@ -198,25 +199,34 @@ func (s *Server) findingExportDTOs(findings []*db.DBFinding) []FindingDTO {
 	assets := s.resolveFindingAssets(findings)
 	out := make([]FindingDTO, 0, len(findings))
 	for _, f := range findings {
-		for i := range f.TrafficBindings {
-			f.TrafficBindings[i].Snapshot.ReqHead = ""
-			f.TrafficBindings[i].Snapshot.RespHead = ""
+		dto := findingFromDB(f, assets)
+		// JSON omits captured headers; ZIP still needs the original head blocks.
+		dto.TrafficBindings = slices.Clone(f.TrafficBindings)
+		for i := range dto.TrafficBindings {
+			dto.TrafficBindings[i].Snapshot.ReqHead = ""
+			dto.TrafficBindings[i].Snapshot.RespHead = ""
 		}
-		out = append(out, findingFromDB(f, assets))
+		out = append(out, dto)
 	}
 	return out
 }
 
-func renderFindingExport(cfg findingExportConfig, findings []FindingDTO) ([]byte, error) {
+func renderFindingExport(cfg findingExportConfig, findings []FindingDTO, groupBy string) ([]byte, error) {
 	tpl, err := parseFindingExportTemplate(cfg.BodyTemplate)
 	if err != nil {
 		return nil, errors.New("invalid export body template")
 	}
 	var body bytes.Buffer
+	var groups []findingExportGroup
+	if groupBy == "asset" {
+		groups = groupFindingExports(findings)
+	}
 	if err := tpl.Execute(&body, struct {
 		Count    int
 		Findings []FindingDTO
-	}{len(findings), findings}); err != nil {
+		GroupBy  string
+		Groups   []findingExportGroup
+	}{len(findings), findings, groupBy, groups}); err != nil {
 		return nil, errors.New("export template could not be rendered; check template field names")
 	}
 	if !json.Valid(body.Bytes()) {
@@ -262,6 +272,11 @@ func (s *Server) exportFindingsToService(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, err.Error())
 		return
 	}
+	groupBy, err := findingExportGrouping(r.URL.Query())
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	service, err := s.m.pg.FindingExportServiceByID(r.Context(), req.ServiceID)
 	if err != nil {
 		findingExportServiceError(w, err)
@@ -295,7 +310,7 @@ func (s *Server) exportFindingsToService(w http.ResponseWriter, r *http.Request)
 		evidenceError(w, err)
 		return
 	}
-	body, err := renderFindingExport(cfg, s.findingExportDTOs(findings))
+	body, err := renderFindingExport(cfg, s.findingExportDTOs(findings), groupBy)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
