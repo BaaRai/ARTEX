@@ -2808,5 +2808,7 @@
   "The gate state could not be read.": "L'état du contrôle n'a pas pu être lu.",
   "This task has finished, so no tool call reads this gate.": "Cette tâche est terminée : aucun appel d'outil ne lit ce contrôle.",
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "Les règles d'autorisation ne s'appliquent pas à ce contrôle : elles définissent le scope des actifs et la liste de sortie de la sandbox. Le contrôle demande chaque cible jusqu'à ce qu'une approbation l'épingle.",
-  "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Le contrôle est désactivé et cette tâche a des règles de blocage : elles seront stockées mais jamais évaluées pour les cibles réseau."
+  "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Le contrôle est désactivé et cette tâche a des règles de blocage : elles seront stockées mais jamais évaluées pour les cibles réseau.",
+  "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "Les approbations de cibles sont désactivées pour {count} tâches inachevées ({optOut} désactivations explicites). Les autres contrôles réseau s’appliquent séparément.",
+  "Target-gate status is unavailable. Check task settings before proceeding.": "L’état de l’approbation des cibles est indisponible. Vérifiez les paramètres des tâches avant de continuer."
 }

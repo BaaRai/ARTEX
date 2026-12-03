@@ -43,6 +43,28 @@ const mockInterceptHistory = structuredClone(D.interceptHistory);
 const mockInterceptPending = structuredClone(D.interceptPending);
 const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
+
+export function getMockTargetGatePosture(
+  tasks: readonly (Pick<Task, "status" | "target_gate"> & { target_gate_opt_out?: boolean })[],
+) {
+  let ungated = 0;
+  let explicitOptOut = 0;
+  for (const task of tasks) {
+    if (task.status === "done" || task.status === "failed" || task.status === "timeout") continue;
+    if (typeof task.target_gate !== "boolean" || typeof task.target_gate_opt_out !== "boolean") {
+      throw new Error("Unknown target gate state in mock task");
+    }
+    if (!task.target_gate) {
+      ungated++;
+      if (task.target_gate_opt_out) explicitOptOut++;
+    }
+  }
+  return {
+    ungated_unfinished_tasks: ungated,
+    explicit_opt_out_tasks: explicitOptOut,
+    observed_at: new Date().toISOString(),
+  };
+}
 const mockFindings = structuredClone(D.findings);
 const mockLLMRecords = structuredClone(D.llmRecords);
 const mockTaskTemplates = structuredClone(D.taskTemplates);
@@ -1072,6 +1094,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/auth/status") return { initialized: true };
   if (path === "/auth/login" || path === "/auth/init") return { token: "mock-demo" };
   if (path === "/auth/change-password") return { ok: true };
+  if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
 
   // ── task cold archives ──
   if (path === "/task-archives" && m === "GET") {
@@ -1193,7 +1216,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const categoryID = typeof b.category_id === "number" ? b.category_id : undefined;
     const category = categoryID === undefined ? undefined : mockTaskCategories.find((item) => item.id === categoryID);
     if (categoryID !== undefined && !category) throw new Error("task category not found");
-    const created: Task = {
+    const requestedTargetGate = typeof b.target_gate === "boolean" ? b.target_gate : undefined;
+    const hasScope = companyIDs.length > 0 || (Array.isArray(b.intercept_rules) && b.intercept_rules.length > 0);
+    const created: Task & { target_gate_opt_out?: boolean } = {
       id,
       name: String(b.name ?? ""),
       category_id: category?.id,
@@ -1201,6 +1226,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       description: String(b.description ?? "New task"),
       goal: String(b.goal ?? ""),
       status: "created",
+      target_gate: requestedTargetGate ?? hasScope,
+      target_gate_opt_out: requestedTargetGate === false,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
@@ -1219,11 +1246,6 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       llm_failover_state: profileIDs.length ? "ready" : "default",
       source_task_ids: sourceTaskIDs,
       company_ids: companyIDs,
-      // Same default the backend applies: on for scoped tasks (linked companies or task-level rules), off otherwise.
-      target_gate:
-        typeof b.target_gate === "boolean"
-          ? b.target_gate
-          : companyIDs.length > 0 || (Array.isArray(b.intercept_rules) && b.intercept_rules.length > 0),
     };
     const numericTaskID = nextMockTaskAssetID++;
     mockTaskAssetIDs.set(id, numericTaskID);
@@ -1377,7 +1399,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const task = mockTasks.find((item) => item.id === seg[1]);
     if (!task) throw new Error("task not found");
     if (typeof b.name === "string") task.name = b.name.trim();
-    if (typeof b.target_gate === "boolean") task.target_gate = b.target_gate;
+    if (typeof b.target_gate === "boolean") {
+      task.target_gate = b.target_gate;
+      task.target_gate_opt_out = !b.target_gate;
+    }
     if (typeof b.pinned === "boolean") {
       task.pinned = b.pinned;
       task.pinned_at = b.pinned ? (task.pinned_at ?? new Date().toISOString()) : null;
