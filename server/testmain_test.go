@@ -59,6 +59,13 @@ func TestMain(m *testing.M) {
 		os.Exit(run())
 	}
 	defer conn.Exec(`SELECT pg_advisory_unlock(7337741002)`) //nolint:errcheck
+	// Self-heal: a run killed mid-way (timeout, SIGTERM) leaks its fixture rows,
+	// and leaked tamper hooks eventually trip the 20-enabled/50-total caps so
+	// unrelated tests fail on the next start. This database belongs to this
+	// package's suite only, so a pristine start is always safe.
+	if err := (&db.DB{DB: conn}).PurgeAllTables(); err != nil {
+		log.Fatalf("test database purge: %v", err)
+	}
 	os.Exit(run())
 }
 
