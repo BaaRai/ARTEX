@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Norma SDK v0.17.1
+
+- `github.com/mkilijanek/Norma` goes from v0.10.1 to v0.17.1, the SSH-signed release of the v0.17.0 code (no code
+  change between them). The module guard (`scripts/check-norma-module.sh`) accepts it. No ARTEX source change was
+  needed to build.
+- Behaviour that reaches ARTEX by default: Write, Edit and MultiEdit replace the file atomically (temporary file in the
+  target's directory, then rename; ownership, hard links and extended attributes are not kept) and read through the
+  bounded regular-file reader (v0.11.1); Grep no longer runs `npm install -g @vscode/ripgrep` (v0.12.0; ARTEX already
+  sets `NORMA_RIPGREP_NO_INSTALL`); MCP stdio servers run in their own process group and are closed idempotently
+  (v0.12.1).
+- Opt-in features this change does **not** switch on: WebFetch strict mode (`NORMA_WEBFETCH_STRICT`, v0.13.0), required
+  resource enforcement (`NORMA_RESOURCE_ENFORCEMENT`, v0.14.0) and the PTY, file-system and stdio execution backends
+  (v0.15.0-v0.17.0). A host that sets `NORMA_RESOURCE_ENFORCEMENT=required` now also fails at connect for a local MCP
+  stdio server. v0.20.0 exists; it was not taken because #102 asked for v0.17.1.
+
 ### Schema drift report at startup
 
 - After the migrations, while the schema lock is still held, the server compares the database catalog with the
