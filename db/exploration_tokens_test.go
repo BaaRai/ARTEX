@@ -58,7 +58,7 @@ func TestTokenStatsBySessionUsesCompleteIntentHistory(t *testing.T) {
 	// More than ActivityPage's default limit proves this aggregate reads the
 	// persisted history directly instead of summing the currently loaded page.
 	const completedRuns = 205
-	for i := 0; i < completedRuns; i++ {
+	for i := range completedRuns {
 		appendResult(&intentID, fmt.Sprintf("work#%d", i%3+1), 1, 2, 3, 4)
 	}
 

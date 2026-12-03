@@ -37,6 +37,12 @@ trap forward INT TERM
 
 delay=1
 while :; do
+	# A stop that arrived after the last check (e.g. during the backoff below) must not start artex again.
+	if [ "$stopping" -eq 1 ]; then
+		echo "[artex] stopped"
+		exit 0
+	fi
+
 	"$BIN" "$@" &
 	child=$!
 
@@ -62,7 +68,13 @@ while :; do
 			;;
 		*)
 			echo "[artex] abnormal exit (code=$code), restarting in ${delay}s" >&2
-			sleep "$delay"
+			# Sleep in the background and wait on it: a trap runs only after a foreground command
+			# returns, but it interrupts wait at once, and forward() kills the sleep. A stop during
+			# the backoff (up to 60 seconds, past docker stop's 10-second grace period) then exits now.
+			sleep "$delay" &
+			child=$!
+			wait "$child"
+			child=0
 			delay=$((delay * 2))
 			[ "$delay" -gt "$MAX_DELAY" ] && delay=$MAX_DELAY
 			;;

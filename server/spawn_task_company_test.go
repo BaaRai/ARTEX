@@ -39,7 +39,7 @@ func TestSpawnTaskCompanyIDsScopeAndFilter(t *testing.T) {
 	// 2. Create two companies; acme has a declared domain scope.
 	acmeID, _, _, _, _, err := m.pg.Companies().CreateCompanyWithScope("spawn-acme", "", []db.ScopeInput{
 		{Kind: "domain", Value: "acme.example.test"},
-	}, "test")
+	}, "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -298,6 +298,37 @@ func TestPinnedDialNameOnlyPinDialsByName(t *testing.T) {
 	}
 }
 
+// A grant covers the name, not the connection: off-proxy the dial binds the
+// resolved addresses the decision compared, like an address-pinned cover;
+// behind a proxy the cover is name-only and the name goes to the proxy.
+func TestPinnedDialScopeGrantDialsResolvedAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		proxied bool
+		want    string
+	}{
+		{"direct", false, "127.0.0.1:"}, {"proxied", true, "app.lab.test:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, rec := dialGate(t)
+			srv, _, port := pinnedServer(t, "grant-dial")
+			g.res.set("app.lab.test", "127.0.0.1")
+			g.store.grants = []db.ScopeEgress{{Kind: "domain", Value: "lab.test"}}
+			g.ic.SetUpstreamProxyCheck(func() bool { return tc.proxied })
+			if tc.proxied {
+				rec.route("app.lab.test:"+port, srv.Listener.Addr().String())
+			}
+			if body, err := get(g.ctx(), pinnedClient(true), "http://app.lab.test:"+port+"/"); err != nil || body != "grant-dial" {
+				t.Fatalf("fetch: %q, %v", body, err)
+			}
+			got := rec.calls()
+			if len(got) != 1 || !strings.HasPrefix(got[0], tc.want) {
+				t.Fatalf("dialled %v, want one dial to %s<port>", got, tc.want)
+			}
+		})
+	}
+}
+
 // The dial reads its address as the check reads the URL: same key for case,
 // trailing dot, Unicode, IPv6 brackets and IPv4-mapped IPv6. net/http dials the
 // ASCII form of a Unicode name with the scheme's port written (S3).

@@ -114,3 +114,36 @@ if ! tail -n 3 "$DIR/selftest.sh" | grep -qE 'fail.*-eq 0|exit'; then
   exit 1
 fi
 echo "PASS: selftest.sh exits non-zero on failure"
+
+# Test 4: unset EGRESS_MODE defaults to enforce when scope lists have entries
+echo "example.com" > "$TMP/lists/scope-domains.txt"
+: > "$IP6_STATE"
+set +e
+PATH="$TMP/bin:$PATH" IPTABLES_BIN="$TMP/bin/iptables" IP6TABLES_BIN="$TMP/bin/ip6tables" \
+  DNSMASQ_STARTED_FILE="$TMP/started4" \
+  EGRESS_MODE="" ARTEX_SUBNET=172.31.250.0/24 ARTEX_GATEWAY=172.31.250.1 \
+  ARTEX_SUBNET6=fd00:artex::/64 \
+  bash "$TMP/entrypoint_test.sh" >"$TMP/t4.log" 2>&1
+set -e
+if ! grep -q "defaulting to EGRESS_MODE=enforce" "$TMP/t4.log"; then
+  echo "FAIL: expected auto-enforce when scope-domains.txt is populated"
+  cat "$TMP/t4.log"
+  exit 1
+fi
+echo "PASS: unset EGRESS_MODE defaults to enforce when scope lists exist"
+
+# Test 5: unset EGRESS_MODE falls back to monitor with loud warning when scope lists are empty
+: > "$TMP/lists/scope-domains.txt"
+: > "$TMP/lists/scope-cidrs.txt"
+set +e
+PATH="$TMP/bin:$PATH" IPTABLES_BIN="$TMP/bin/iptables" IP6TABLES_BIN="$TMP/bin/ip6tables" \
+  DNSMASQ_STARTED_FILE="$TMP/started5" \
+  EGRESS_MODE="" ARTEX_SUBNET=172.31.250.0/24 ARTEX_GATEWAY=172.31.250.1 \
+  bash "$TMP/entrypoint_test.sh" >"$TMP/t5.log" 2>&1
+set -e
+if ! grep -q "WARNING: EGRESS_MODE=monitor" "$TMP/t5.log"; then
+  echo "FAIL: expected loud warning when EGRESS_MODE falls back to monitor"
+  cat "$TMP/t5.log"
+  exit 1
+fi
+echo "PASS: empty scope lists fall back to monitor with loud warning"

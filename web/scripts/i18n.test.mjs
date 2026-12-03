@@ -67,11 +67,55 @@ test("Chinese browser tags, fallback languages, invalid preferences and blocked 
   for (const tag of ["zh", "zh-CN", "zh-SG", "zh-Hans-CN", "ZH-cn"]) {
     assert.equal(load({ languages: [tag] }).api.locale, "zh-CN");
   }
-  assert.equal(load({ saved: "invalid", languages: ["fr-FR", "zh-CN"] }).api.locale, "zh-CN");
+  assert.equal(load({ saved: "invalid", languages: ["de-DE", "zh-CN"] }).api.locale, "zh-CN");
   assert.equal(load({ blocked: true, languages: ["zh-CN"] }).api.locale, "zh-CN");
   assert.equal(load({ languages: null, language: "zh-CN" }).api.locale, "zh-CN");
   assert.equal(load({ languages: [], language: "zh-CN" }).api.locale, "en");
-  assert.equal(load({ languages: ["fr-FR"] }).api.locale, "en");
+  assert.equal(load({ languages: ["de-DE"] }).api.locale, "en");
+});
+
+test("saved Brazilian Portuguese preference wins and sets the document and Intl locale", () => {
+  const { api, document } = load({ saved: "pt-BR", languages: ["tr-TR"] });
+  assert.equal(api.locale, "pt-BR");
+  assert.equal(api.intlLocale, "pt-BR");
+  assert.equal(document.documentElement.lang, "pt-BR");
+  assert.equal(api.t("Language"), "Idioma");
+  assert.equal(api.t("{count} tasks", { count: 3 }), "3 tarefas");
+  assert.equal(api.t("Task #{id}", { id: 7 }), "Tarefa #7");
+  assert.equal(api.t("constructor"), "constructor");
+  assert.equal(api.t("__proto__"), "__proto__");
+});
+
+test("Portuguese browser tags, fallback languages and blocked storage", () => {
+  for (const tag of ["pt", "pt-BR", "pt-PT", "PT-br"]) {
+    assert.equal(load({ languages: [tag] }).api.locale, "pt-BR");
+  }
+  assert.equal(load({ saved: "invalid", languages: ["de-DE", "pt-BR"] }).api.locale, "pt-BR");
+  assert.equal(load({ blocked: true, languages: ["pt-BR"] }).api.locale, "pt-BR");
+  assert.equal(load({ languages: null, language: "pt-BR" }).api.locale, "pt-BR");
+  assert.equal(load({ languages: [], language: "pt-BR" }).api.locale, "en");
+});
+
+test("saved French preference wins and sets the document and Intl locale", () => {
+  const { api, document } = load({ saved: "fr", languages: ["tr-TR"] });
+  assert.equal(api.locale, "fr");
+  assert.equal(api.intlLocale, "fr-FR");
+  assert.equal(document.documentElement.lang, "fr");
+  assert.equal(api.t("Language"), "Langue");
+  assert.equal(api.t("{count} tasks", { count: 3 }), "3 tâches");
+  assert.equal(api.t("Task #{id}", { id: 7 }), "Tâche #7");
+  assert.equal(api.t("constructor"), "constructor");
+  assert.equal(api.t("__proto__"), "__proto__");
+});
+
+test("French browser tags, fallback languages and blocked storage", () => {
+  for (const tag of ["fr", "fr-FR", "fr-CA", "fr-BE", "FR-ch"]) {
+    assert.equal(load({ languages: [tag] }).api.locale, "fr");
+  }
+  assert.equal(load({ saved: "invalid", languages: ["de-DE", "fr-FR"] }).api.locale, "fr");
+  assert.equal(load({ blocked: true, languages: ["fr-FR"] }).api.locale, "fr");
+  assert.equal(load({ languages: null, language: "fr-FR" }).api.locale, "fr");
+  assert.equal(load({ languages: [], language: "fr-FR" }).api.locale, "en");
 });
 
 test("existing English and Turkish preferences and formatting are preserved", () => {
@@ -95,4 +139,18 @@ test("switching persists the existing storage key and reloads once", () => {
   const blocked = load({ blocked: true });
   assert.doesNotThrow(() => blocked.api.setLocale("zh-CN"));
   assert.equal(blocked.reloads(), 1);
+});
+
+test("switching to Brazilian Portuguese persists the locale and reloads once", () => {
+  const state = load();
+  state.api.setLocale("pt-BR");
+  assert.deepEqual(state.writes, [["artex.locale", "pt-BR"]]);
+  assert.equal(state.reloads(), 1);
+});
+
+test("switching to French persists the locale and reloads once", () => {
+  const state = load();
+  state.api.setLocale("fr");
+  assert.deepEqual(state.writes, [["artex.locale", "fr"]]);
+  assert.equal(state.reloads(), 1);
 });

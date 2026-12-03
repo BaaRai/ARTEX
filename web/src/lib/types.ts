@@ -41,6 +41,7 @@ export interface Task {
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
+  target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -1437,6 +1438,7 @@ export type AssetInterceptKind =
   | "exact_domain"
   | "exact_ip"
   | "exact_url"
+  | "domain_suffix"
   | "fuzzy_domain"
   | "fuzzy_ip"
   | "fuzzy_url"
@@ -1965,4 +1967,10 @@ export interface SharedBrowserInput {
   code?: string;
   text?: string;
   keyCode?: number;
+}
+
+// Compact task/session badge data; full approval details are loaded on demand.
+export interface InterceptPendingSummary {
+  total: number;
+  agents: { agent_name: string; count: number }[];
 }

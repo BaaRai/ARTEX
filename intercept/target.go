@@ -29,9 +29,12 @@ type Target struct {
 // with. A URL of another scheme without an explicit port has port 0.
 var schemePorts = map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
 
-// hostProfile maps a name the way a lookup does (case, width, punycode) without
-// the strict rules that would refuse an underscore label.
-var hostProfile = idna.New(idna.MapForLookup(), idna.BidiRule())
+// hostProfile maps a name the way a lookup does (case, width, punycode). It is
+// idna.Lookup, the profile db.CanonicalInterceptDomain applies to asset rules,
+// so a target and a rule written the same way canonicalize the same way. It
+// applies the STD3 rules: a label with an underscore is refused, and
+// normalizeHost then keeps the name lower-cased as written.
+var hostProfile = idna.Lookup
 
 // NormalizeTarget parses one target written as a URL with a scheme, or as a
 // host, host:port, [IPv6]:port, IP literal or CIDR. The name is lower-cased, its
@@ -162,7 +165,7 @@ func validHostname(h string) bool {
 	if len(h) > 253 {
 		return false
 	}
-	for _, label := range strings.Split(h, ".") {
+	for label := range strings.SplitSeq(h, ".") {
 		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}

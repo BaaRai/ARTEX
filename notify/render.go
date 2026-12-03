@@ -128,10 +128,7 @@ func packItemCount(items []Item, maxSize, reserve int, footer string, size func(
 	if maxSize <= 0 {
 		return len(items)
 	}
-	budget := maxSize - reserve - size(footer)
-	if budget < 0 {
-		budget = 0
-	}
+	budget := max(maxSize-reserve-size(footer), 0)
 	used := 0
 	for i, it := range items {
 		used += size(render(it, i))

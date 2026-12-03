@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"mime"
 	"net"
@@ -33,6 +34,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
 )
@@ -269,6 +271,14 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
+	if s.sandboxClient != nil && s.sandboxMode == sandbox.ModeRequired {
+		dctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		_, derr := s.sandboxClient.Delete(dctx, id)
+		cancel()
+		if derr != nil && !errors.Is(derr, sandbox.ErrNotFound) {
+			log.Printf("[sandbox] delete task %s container resources: %v", id, derr)
+		}
+	}
 	result, err := s.m.DeleteTask(id, opts)
 	if err != nil {
 		var committed *taskDeleteCommittedError
@@ -495,20 +505,14 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		profileChanged = true
 	}
 	if req.MaxTurns != nil {
-		mt := *req.MaxTurns
-		if mt < 0 {
-			mt = 0
-		}
+		mt := max(*req.MaxTurns, 0)
 		if err := pg.SetAgentMaxTurns(a.Key, mt); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
 	}
 	if req.RunSeconds != nil {
-		rs := *req.RunSeconds
-		if rs < 0 {
-			rs = 0
-		}
+		rs := max(*req.RunSeconds, 0)
 		if err := pg.SetAgentRunSeconds(a.Key, rs); err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -676,10 +680,7 @@ func (s *Server) pgSaveWrapup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.MaxTurns != nil {
-		n := *body.MaxTurns
-		if n < 0 {
-			n = 0
-		}
+		n := max(*body.MaxTurns, 0)
 		if err := pg.SetAgentWrapupMaxTurns(a.Key, n); err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -727,10 +728,7 @@ func (s *Server) pgSaveTaskTimeoutWrapup(w http.ResponseWriter, r *http.Request)
 	}
 	turns := a.TaskTimeoutWrapupMaxTurns // keep the existing value when not provided
 	if body.MaxTurns != nil {
-		turns = *body.MaxTurns
-		if turns < 0 {
-			turns = 0
-		}
+		turns = max(*body.MaxTurns, 0)
 	}
 	if err := pg.SetAgentTaskTimeoutWrapup(a.Key, body.Prompt, turns); err != nil {
 		writeErr(w, 500, err.Error())
@@ -1480,8 +1478,8 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 	type kv struct{ k, v string }
 	var pairs []kv
 	for _, l := range lines[1:fmEnd] {
-		if idx := strings.IndexByte(l, ':'); idx >= 0 {
-			pairs = append(pairs, kv{strings.TrimSpace(l[:idx]), strings.TrimSpace(l[idx+1:])})
+		if before, after, ok := strings.Cut(l, ":"); ok {
+			pairs = append(pairs, kv{strings.TrimSpace(before), strings.TrimSpace(after)})
 		} else if strings.TrimSpace(l) != "" {
 			pairs = append(pairs, kv{"", l}) // preserve non-key lines verbatim
 		}
@@ -2472,7 +2470,7 @@ func urlEffectivePort(u *url.URL) (int, bool) {
 
 func parsePrivateModelEndpoints(raw string) map[string]bool {
 	out := map[string]bool{}
-	for _, entry := range strings.Split(raw, ",") {
+	for entry := range strings.SplitSeq(raw, ",") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
@@ -2686,6 +2684,73 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 	return u, nil
 }
 
+// allowDefaultOllama lets the guard dial the exact host:port of the built-in
+// Ollama default. That URL is code-owned, not caller input: caller-supplied
+// URLs are not relaxed.
+func (g *modelURLGuard) allowDefaultOllama() {
+	if du, err := url.Parse(agent.DefaultOllamaBaseURL); err == nil {
+		if addr, err := netip.ParseAddr(du.Hostname()); err == nil {
+			if port, ok := urlEffectivePort(du); ok {
+				g.allowDialAddr(addr, port)
+			}
+		}
+	}
+}
+
+// CheckRedirect is the CheckRedirect of a client dialing through the guard:
+// each redirect target is validated like the original URL. With an HTTP proxy
+// the proxy fetches the target itself, so the dial guard alone would not see it.
+func (g *modelURLGuard) CheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxModelRedirects {
+		return &modelURLRefusalError{msg: "too many redirects"}
+	}
+	if len(via) > 0 {
+		prev := via[len(via)-1].URL
+		prevScheme := strings.ToLower(prev.Scheme)
+		nextScheme := strings.ToLower(req.URL.Scheme)
+		if nextScheme != prevScheme {
+			if !(prevScheme == "http" && nextScheme == "https" && sameRedirectHost(prev, req.URL)) {
+				return &modelURLRefusalError{msg: "redirect scheme change is not allowed"}
+			}
+		}
+	}
+	if _, err := g.validateURL(req.Context(), req.URL.String(), "redirect"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// modelTransport returns a transport that dials through the guard (every
+// connection, to the target or to the proxy, is checked on the address it
+// connects to), never reads the *_PROXY environment, and uses proxyURL when
+// non-nil. Shared by POST /api/llm/models and POST /api/llm/test.
+func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.Transport {
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	transport.Proxy = nil
+	if proxyURL != nil {
+		transport.Proxy = http.ProxyURL(proxyURL)
+	}
+	if s.modelRootCAs != nil {
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
+		} else {
+			transport.TLSClientConfig = transport.TLSClientConfig.Clone()
+		}
+		transport.TLSClientConfig.RootCAs = s.modelRootCAs
+	}
+	dialCtx := (&net.Dialer{Timeout: 10 * time.Second, Control: guard.blockDial}).DialContext
+	if s.modelDialContext != nil {
+		dialCtx = s.modelDialContext
+	}
+	transport.DialContext = dialCtx
+	return transport
+}
+
 // pgListModels fetches available models from the provider's API endpoint.
 // Supports OpenAI-format (GET /models), Anthropic-format (GET /v1/models) and
 // Ollama (keyless OpenAI-compatible GET /v1/models on the local server); for
@@ -2823,13 +2888,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	if defaultOllama {
 		// The built-in Ollama default is code-owned, not caller input: allow
 		// dialing its exact host:port without relaxing caller-supplied URLs.
-		if du, err := url.Parse(agent.DefaultOllamaBaseURL); err == nil {
-			if addr, err := netip.ParseAddr(du.Hostname()); err == nil {
-				if port, ok := urlEffectivePort(du); ok {
-					guard.allowDialAddr(addr, port)
-				}
-			}
-		}
+		guard.allowDefaultOllama()
 	} else {
 		for _, c := range candidates {
 			if _, err := guard.validateURL(r.Context(), c.url, "endpoint"); err != nil {
@@ -2840,53 +2899,13 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build HTTP client with strict dial guard, redirect validation, and optional proxy.
-	var transport *http.Transport
-	if base, ok := http.DefaultTransport.(*http.Transport); ok {
-		transport = base.Clone()
-	} else {
-		transport = &http.Transport{}
-	}
-	transport.Proxy = nil
-	if proxyURL != nil {
-		transport.Proxy = http.ProxyURL(proxyURL)
-	}
-	if s.modelRootCAs != nil {
-		if transport.TLSClientConfig == nil {
-			transport.TLSClientConfig = &tls.Config{}
-		} else {
-			transport.TLSClientConfig = transport.TLSClientConfig.Clone()
-		}
-		transport.TLSClientConfig.RootCAs = s.modelRootCAs
-	}
-	dialCtx := (&net.Dialer{Timeout: 10 * time.Second, Control: guard.blockDial}).DialContext
-	if s.modelDialContext != nil {
-		dialCtx = s.modelDialContext
-	}
-	transport.DialContext = dialCtx
+	transport := s.modelTransport(guard, proxyURL)
 	defer transport.CloseIdleConnections()
 
 	client := &http.Client{
-		Transport: transport,
-		Timeout:   30 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxModelRedirects {
-				return &modelURLRefusalError{msg: "too many redirects"}
-			}
-			if len(via) > 0 {
-				prev := via[len(via)-1].URL
-				prevScheme := strings.ToLower(prev.Scheme)
-				nextScheme := strings.ToLower(req.URL.Scheme)
-				if nextScheme != prevScheme {
-					if !(prevScheme == "http" && nextScheme == "https" && sameRedirectHost(prev, req.URL)) {
-						return &modelURLRefusalError{msg: "redirect scheme change is not allowed"}
-					}
-				}
-			}
-			if _, err := guard.validateURL(req.Context(), req.URL.String(), "redirect"); err != nil {
-				return err
-			}
-			return nil
-		},
+		Transport:     transport,
+		Timeout:       30 * time.Second,
+		CheckRedirect: guard.CheckRedirect,
 	}
 
 	// Try each candidate; return the first that yields a non-empty model list.

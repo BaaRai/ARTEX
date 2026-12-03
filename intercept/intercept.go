@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -548,10 +549,8 @@ func (i *Interceptor) getSettingChoice(key, def string, allowed ...string) strin
 		return def
 	}
 	v = strings.TrimSpace(v)
-	for _, a := range allowed {
-		if v == a {
-			return v
-		}
+	if slices.Contains(allowed, v) {
+		return v
 	}
 	return def
 }
@@ -987,6 +986,12 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 		_, resolved, err = i.db.ResolveTargetRequest(pendingID, allowed, approver, remoteAddr)
 	} else {
 		resolved, err = i.db.ResolveInterceptBy(pendingID, status, action, reason, "human", approver, remoteAddr)
+	}
+	if errors.Is(err, db.ErrTargetGateDisabled) {
+		// The click was turned into a system denial (no pin, no approver):
+		// report it as already decided, with the reason, and never as a success.
+		i.pending.resolve(pendingID, false)
+		return fmt.Errorf("%w: %w", ErrAlreadyDecided, err)
 	}
 	if err != nil {
 		return err

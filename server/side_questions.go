@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
@@ -270,10 +271,10 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 	return p, true
 }
 
-func (s *Server) registerSideRoutes(mux *http.ServeMux) {
+func (s *Server) registerSideRoutes(mux *apiMux) {
 	for _, route := range []struct{ path, kind string }{{"/api/conversations/{id}", "conversation"}, {"/api/tasks/{id}/chat", "main"}, {"/api/tasks/{id}/intents/{iid}", "worker"}} {
 		for _, method := range []string{"GET", "POST", "DELETE"} {
-			mux.HandleFunc(method+" "+route.path+"/side-questions", func(w http.ResponseWriter, r *http.Request) {
+			s.handle(mux, method+" "+route.path+"/side-questions", perm.Authenticated, func(w http.ResponseWriter, r *http.Request) {
 				p, ok := s.sideParent(w, r, route.kind)
 				if ok {
 					s.handleSideQuestions(w, r, p)
@@ -281,8 +282,8 @@ func (s *Server) registerSideRoutes(mux *http.ServeMux) {
 			})
 		}
 	}
-	mux.HandleFunc("GET /api/side-questions/{requestID}/events", s.sideEvents)
-	mux.HandleFunc("POST /api/side-questions/{requestID}/cancel", s.cancelSideRequest)
+	s.handle(mux, "GET /api/side-questions/{requestID}/events", perm.Authenticated, s.sideEvents)
+	s.handle(mux, "POST /api/side-questions/{requestID}/cancel", perm.Authenticated, s.cancelSideRequest)
 }
 
 func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p sidequestion.Parent) {
@@ -497,7 +498,7 @@ func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sideq
 		e.Status = "failed"
 		e.Error = runErr.Error()
 	}
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := range 3 {
 		if _, err := persist(); err == nil {
 			break
 		}

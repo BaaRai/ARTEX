@@ -352,7 +352,7 @@ func (d *DB) TaskCompanyIDs(taskID int64) ([]int64, error) {
 func (d *DB) TaskCompanyIDsContext(ctx context.Context, taskID int64) ([]int64, error) {
 	rows, err := d.QueryContext(ctx, `
 SELECT company_id FROM task_scope
-WHERE task_id=$1 AND kind='company' AND company_id IS NOT NULL
+WHERE task_id=$1 AND kind='company' AND company_id IS NOT NULL AND approved_by_operator=true
 ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err

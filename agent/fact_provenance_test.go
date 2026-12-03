@@ -324,7 +324,7 @@ func TestFactEvidenceLines(t *testing.T) {
 		}
 	}
 	var many strings.Builder
-	for i := 0; i < factEvidenceMaxLines+5; i++ {
+	for i := range factEvidenceMaxLines + 5 {
 		many.WriteString("recorded output line " + strconv.Itoa(i) + "\n")
 	}
 	if n := len(factEvidenceLines(many.String())); n != factEvidenceMaxLines {

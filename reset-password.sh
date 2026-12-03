@@ -206,13 +206,32 @@ else
   command -v docker >/dev/null 2>&1 || die "docker not found"
   CONTAINER="${CONTAINER:-postgres}"
 
-  # Choose the exec method: prefer docker compose exec (service name), otherwise docker exec (container name)
+  # Detect an available Compose v2 command (prefer CLI plugin, fall back to standalone v2)
+  declare -a COMPOSE_CMD=()
+  detect_compose() {
+    local ver
+    if docker compose version >/dev/null 2>&1; then
+      COMPOSE_CMD=(docker compose)
+      return 0
+    elif command -v docker-compose >/dev/null 2>&1; then
+      ver="$(docker-compose --version 2>/dev/null || true)"
+      if [[ "$ver" =~ version[[:space:]]+v?([2-9]|[1-9][0-9]+)\. ]]; then
+        COMPOSE_CMD=(docker-compose)
+        return 0
+      fi
+    fi
+    return 1
+  }
+
+  # Choose the exec method: prefer compose exec (service name), otherwise docker exec (container name)
   if [[ -z "$EXEC_KIND" ]]; then
-    if docker compose version >/dev/null 2>&1 && [[ -f docker-compose.yml ]]; then
+    if detect_compose && [[ -f docker-compose.yml ]]; then
       EXEC_KIND="compose"
     else
       EXEC_KIND="docker"
     fi
+  elif [[ "$EXEC_KIND" == "compose" ]]; then
+    detect_compose || die "--exec compose was specified, but neither 'docker compose' nor standalone 'docker-compose' v2 was detected"
   fi
 
   # psql credentials inside the container: command line first, then POSTGRES_* from .env, then compose defaults (artex)
@@ -234,7 +253,7 @@ else
   # -e with a name only (no value) → inherited from the current environment, so the password never appears in the docker command argv.
   declare -a EXEC_CMD
   if [[ "$EXEC_KIND" == "compose" ]]; then
-    EXEC_CMD=(docker compose exec -T -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
+    EXEC_CMD=("${COMPOSE_CMD[@]}" exec -T -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
               psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
   else
     EXEC_CMD=(docker exec -i -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -469,6 +470,14 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}
 	if err := pg.EnsureLLMUsageTable(); err != nil {
 		log.Printf("[llmusage] create table: %v", err)
+	}
+	// Before any task runs: settle the file staging of a deletion that did not
+	// finish. What cannot be settled stays staged and is reported.
+	if err := recoverTaskFileStages(dir, func(id int64) (bool, error) {
+		task, err := pg.GetTask(id)
+		return task != nil, err
+	}); err != nil {
+		log.Printf("[task-delete] recover file staging: %v", err)
 	}
 	m := &Manager{
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
@@ -1116,7 +1125,13 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	// Live switch (#86): runRound reads the flag per round, so the next
 	// planning round (edge or heartbeat) already respects the new value.
 	task.PlanQuietMode = updated.PlanQuietMode
+	wasTargetGateEnabled := task.targetGate.Load()
 	task.targetGate.Store(updated.TargetGate)
+	if wasTargetGateEnabled && !updated.TargetGate {
+		if err := m.interceptor.CloseTargetRequests(pgdb.TargetScopeRef{TaskID: id}, pgdb.TargetGateDisabledReason); err != nil {
+			log.Printf("[target-gate] close requests for task %s: %v", taskID, err)
+		}
+	}
 	return task, nil
 }
 
@@ -1840,16 +1855,17 @@ type stagedTaskPath struct {
 }
 
 type taskFileDeleteStage struct {
-	stageDir string
-	moves    []stagedTaskPath
-	deleted  bool
-	done     bool
+	stageDirs []string
+	moves     []stagedTaskPath
+	deleted   bool
+	done      bool
 }
 
 // stageTaskFiles atomically renames the task workspace, its command-output spill
-// directory and owned transcripts to a same-filesystem staging directory. The
-// trailing dash in the transcript prefix is significant: exploration 12 must not
-// match exploration 123.
+// directory and owned transcripts into staging directories next to their sources.
+// These parents can be separate mounts (for example, a task workspace bind mount
+// inside the Docker Desktop data volume). The trailing dash in the transcript
+// prefix is significant: exploration 12 must not match exploration 123.
 func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDeleteStage, error) {
 	stage := &taskFileDeleteStage{}
 	var targets []string
@@ -1882,22 +1898,22 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 		return stage, nil
 	}
 
-	parent := filepath.Join(dataDir, ".delete-staging")
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return nil, err
-	}
-	stage.stageDir, err = os.MkdirTemp(parent, "task-"+taskID+"-")
-	if err != nil {
-		return nil, err
-	}
+	byParent := make(map[string]string)
 	for _, source := range targets {
-		staged := filepath.Join(stage.stageDir, fmt.Sprintf("%d-%s", len(stage.moves), filepath.Base(source)))
+		parent := filepath.Dir(source)
+		stageDir := byParent[parent]
+		if stageDir == "" {
+			stageDir, err = os.MkdirTemp(parent, ".delete-staging-"+taskID+"-")
+			if err != nil {
+				return nil, rollbackTaskDelete(fmt.Errorf("create task file stage in %s: %w", parent, err), nil, stage)
+			}
+			stage.stageDirs = append(stage.stageDirs, stageDir)
+			byParent[parent] = stageDir
+		}
+		staged := filepath.Join(stageDir, filepath.Base(source))
 		if err := os.Rename(source, staged); err != nil {
 			cause := fmt.Errorf("stage task file %s: %w", source, err)
-			if restoreErr := stage.rollback(); restoreErr != nil {
-				return nil, errors.Join(cause, fmt.Errorf("restore partially staged task files: %w", restoreErr))
-			}
-			return nil, cause
+			return nil, rollbackTaskDelete(cause, nil, stage)
 		}
 		stage.moves = append(stage.moves, stagedTaskPath{source: source, staged: staged})
 	}
@@ -1909,9 +1925,18 @@ func (s *taskFileDeleteStage) commit() error {
 	if s == nil || s.done {
 		return nil
 	}
-	err := os.RemoveAll(s.stageDir)
 	s.done = true
-	return err
+	return s.removeStageDirs()
+}
+
+func (s *taskFileDeleteStage) removeStageDirs() error {
+	var errs []error
+	for _, dir := range s.stageDirs {
+		if err := os.RemoveAll(dir); err != nil {
+			errs = append(errs, fmt.Errorf("remove task file stage %s: %w", dir, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (s *taskFileDeleteStage) rollback() error {
@@ -1919,8 +1944,7 @@ func (s *taskFileDeleteStage) rollback() error {
 		return nil
 	}
 	var errs []error
-	for i := len(s.moves) - 1; i >= 0; i-- {
-		move := s.moves[i]
+	for _, move := range slices.Backward(s.moves) {
 		if _, err := os.Lstat(move.source); err == nil {
 			errs = append(errs, fmt.Errorf("restore destination already exists: %s", move.source))
 			continue
@@ -1936,12 +1960,10 @@ func (s *taskFileDeleteStage) rollback() error {
 			errs = append(errs, fmt.Errorf("restore %s: %w", move.source, err))
 		}
 	}
-	if len(errs) == 0 && s.stageDir != "" {
-		if err := os.RemoveAll(s.stageDir); err != nil {
-			errs = append(errs, fmt.Errorf("remove task file stage: %w", err))
-		}
-	}
 	s.done = true
+	if len(errs) == 0 {
+		return s.removeStageDirs()
+	}
 	return errors.Join(errs...)
 }
 
@@ -1956,6 +1978,118 @@ func deleteTaskFiles(dataDir, taskID string, explorationID int64) (bool, error) 
 		return deleted, err
 	}
 	return deleted, nil
+}
+
+const taskFileStagePrefix = ".delete-staging-"
+
+// taskFileStageID returns the task ID in the name of a directory stageTaskFiles
+// creates: .delete-staging-<canonical task ID>-<decimal os.MkdirTemp suffix>.
+func taskFileStageID(name string) (string, bool) {
+	rest, ok := strings.CutPrefix(name, taskFileStagePrefix)
+	if !ok {
+		return "", false
+	}
+	id, suffix, ok := strings.Cut(rest, "-")
+	if !ok || suffix == "" || strings.Trim(suffix, "0123456789") != "" {
+		return "", false
+	}
+	if canonical, ok := canonicalTaskID(id); !ok || canonical != id {
+		return "", false
+	}
+	return id, true
+}
+
+// taskFileStageEntryValid reports whether name can be an entry stageTaskFiles
+// moved from parent for taskID: the task workspace or spill directory, or an
+// exploration transcript (exp<N>-...).
+func taskFileStageEntryValid(dataDir, parent, taskID, name string) bool {
+	if parent != filepath.Join(dataDir, "transcripts") {
+		return name == taskID
+	}
+	digits, _, ok := strings.Cut(strings.TrimPrefix(name, "exp"), "-")
+	return strings.HasPrefix(name, "exp") && ok && digits != "" && strings.Trim(digits, "0123456789") == ""
+}
+
+// recoverTaskFileStages resolves the staging directories a task deletion leaves
+// next to the files it moves when it does not finish: a crash between staging and
+// the purge, or a failed rollback or purge. taskAlive reports whether the task is
+// still in the database. The staging of a deleted task is removed. The staged
+// entries of a live task move back when their original path is free; an entry
+// whose path exists again, or an unexpected name, stays in the owner-only staging
+// directory, which shareRunDirs does not share. Symlinks are never followed.
+func recoverTaskFileStages(dataDir string, taskAlive func(int64) (bool, error)) error {
+	var errs []error
+	// The parents stageTaskFiles stages in: the task workspace, the spill
+	// directory (agent.TaskSpillDir) and the transcripts.
+	parents := []string{
+		filepath.Join(dataDir, "tasks"),
+		filepath.Join(dataDir, "spill", "tasks"),
+		filepath.Join(dataDir, "transcripts"),
+	}
+	for _, parent := range parents {
+		entries, err := os.ReadDir(parent)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, entry := range entries {
+			taskID, ok := taskFileStageID(entry.Name())
+			if !ok || !entry.IsDir() {
+				continue
+			}
+			stageDir := filepath.Join(parent, entry.Name())
+			n, _ := strconv.ParseInt(taskID, 10, 64)
+			alive, err := taskAlive(n)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("check task %s for %s: %w", taskID, stageDir, err))
+				continue
+			}
+			if !alive {
+				if err := os.RemoveAll(stageDir); err != nil {
+					errs = append(errs, fmt.Errorf("remove task file stage %s: %w", stageDir, err))
+				}
+				continue
+			}
+			if err := restoreTaskFileStage(dataDir, parent, stageDir, taskID); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// restoreTaskFileStage moves the entries of stageDir back into parent, never over
+// an existing path, and removes stageDir once it is empty.
+func restoreTaskFileStage(dataDir, parent, stageDir, taskID string) error {
+	staged, err := os.ReadDir(stageDir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range staged {
+		if !taskFileStageEntryValid(dataDir, parent, taskID, e.Name()) {
+			errs = append(errs, fmt.Errorf("unexpected entry %q kept in task file stage %s", e.Name(), stageDir))
+			continue
+		}
+		dest := filepath.Join(parent, e.Name())
+		if _, err := os.Lstat(dest); err == nil {
+			errs = append(errs, fmt.Errorf("restore destination already exists, kept in task file stage %s: %s", stageDir, dest))
+			continue
+		} else if !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("inspect restore destination %s: %w", dest, err))
+			continue
+		}
+		if err := os.Rename(filepath.Join(stageDir, e.Name()), dest); err != nil {
+			errs = append(errs, fmt.Errorf("restore %s: %w", dest, err))
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return os.Remove(stageDir)
 }
 
 func (m *Manager) Task(id string) (*Task, bool) {

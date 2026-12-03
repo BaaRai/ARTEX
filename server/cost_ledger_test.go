@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -80,8 +79,7 @@ func TestProfilePricesThroughAPI(t *testing.T) {
 	if m.pg == nil {
 		db.SkipNoPG(t)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
 
 	body, _ := json.Marshal(map[string]any{
