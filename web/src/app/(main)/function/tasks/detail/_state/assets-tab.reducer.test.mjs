@@ -62,3 +62,16 @@ test("a successful load after a failed search clears the error and shows the row
   assert.deepEqual(s.list.items, rows);
   assert.equal(s.list.total, 1);
 });
+
+test("a successful load with the same counts after a failed search still clears the error", () => {
+  const counts = { domain: 3 };
+  const rows = [{ id: 1, value: "a.example" }];
+  const s = reduce([
+    { type: "assetsLoaded", rows, total: 1, counts },
+    { type: "searchFailed", error: "bad dsl" },
+    { type: "assetsLoaded", rows: [], total: 0, counts },
+  ]);
+  assert.equal(s.listMeta.dslError, "");
+  assert.deepEqual(s.list.items, []);
+  assert.equal(s.list.total, 0);
+});
