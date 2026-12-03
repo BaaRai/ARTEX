@@ -6,8 +6,8 @@ import (
 )
 
 var (
-	automationDeniedPolicy  = regexp.MustCompile(`(?:automated[^.]{0,120}(?:prohibit|forbid|disallow|not allowed|not permitted)|(?:prohibit|forbid|disallow|not allowed|not permitted)[^.]{0,120}automated|manual testing only|manual testing must be used)`)
-	automationAllowedPolicy = regexp.MustCompile(`(?:automated (?:security )?(?:scanning|scans|scanners|testing|tools) (?:is |are )?(?:allowed|permitted)|automation (?:is )?(?:allowed|permitted))`)
+	automationDeniedPolicy      = regexp.MustCompile(`(?:automated[^.]{0,120}(?:prohibit|forbid|disallow|not allowed|not permitted)|(?:prohibit|forbid|disallow|not allowed|not permitted)[^.]{0,120}automated|manual testing only|manual testing must be used)`)
+	automationAllowedPolicy     = regexp.MustCompile(`(?:automated (?:security )?(?:scanning|scans|scanners|testing|tools) (?:is |are )?(?:allowed|permitted)|automation (?:is )?(?:allowed|permitted))`)
 	automationConditionalPolicy = regexp.MustCompile(`\b(?:only|except|unless|approval|approved|permission|contact|staging|production|restricted|conditional|condition|must first|prior to)\b`)
 )
 
