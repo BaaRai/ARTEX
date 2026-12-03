@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strconv"
@@ -39,6 +40,15 @@ func main() {
 	policy, err := sandbox.NewEgressPolicy(taskID, domains, cidrs, logger)
 	if err != nil {
 		log.Fatalf("[egress-proxy] invalid scope policy: %v", err)
+	}
+	// Ranges no scope may open (set by the Kubernetes backend: cluster networks,
+	// API server, metadata).
+	for _, c := range sandbox.ParseCSV(os.Getenv("ARTEX_NEVER_CIDRS")) {
+		pfx, err := netip.ParsePrefix(c)
+		if err != nil {
+			log.Fatalf("[egress-proxy] invalid ARTEX_NEVER_CIDRS entry %q: %v", c, err)
+		}
+		policy.Never = append(policy.Never, pfx.Masked())
 	}
 	proxy := sandbox.NewEgressProxy(policy)
 
