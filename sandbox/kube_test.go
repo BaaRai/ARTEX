@@ -178,7 +178,7 @@ func TestKubeScopeCannotOpenClusterRanges(t *testing.T) {
 	// Without ClusterCIDRs a private scope could cover pods, services or nodes:
 	// such entries are dropped, public ones kept.
 	req := execReq("true")
-	req.ScopeCIDRs = []string{"10.0.0.0/8", "0.0.0.0/0", "203.0.113.0/24", "172.20.1.1", "fd00::/8"}
+	req.ScopeCIDRs = []string{"10.0.0.0/8", "0.0.0.0/0", "203.0.113.0/24", "172.20.1.1", "fd00::/8", "::ffff:10.0.0.0/104"}
 	if _, err := b.Exec(context.Background(), "t1", req); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,8 @@ func TestKubeScopeCannotOpenClusterRanges(t *testing.T) {
 		t.Fatalf("scope blocks = %v", blocks)
 	}
 	never := envOf(dig(f.obj("pods", "artex-p-"+h), "spec", "containers", 0))["ARTEX_NEVER_CIDRS"]
-	for _, want := range []string{"169.254.0.0/16", "10.42.0.0/16", "10.43.0.0/16", "192.0.2.1/32", "fd00:ec2::254/128"} {
+	for _, want := range []string{"169.254.0.0/16", "10.42.0.0/16", "10.43.0.0/16", "192.0.2.1/32", "fd00:ec2::254/128",
+		"0.0.0.0/8", "::/128", "::ffff:0.0.0.0/96", "64:ff9b::a9fe:0/112"} {
 		if !strings.Contains(never, want) {
 			t.Errorf("ARTEX_NEVER_CIDRS %q lacks %s", never, want)
 		}
