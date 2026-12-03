@@ -44,6 +44,7 @@ import urllib.error
 import urllib.request
 
 import drost
+import groundtruth
 
 METHOD_VERSION = "bench-v1"
 TERMINAL_STATUSES = {"done", "timeout", "failed", "stopped", "archived", "canceled"}
@@ -360,6 +361,8 @@ def write_report(out_dir: pathlib.Path, corpus: str, args, task_info, status, fi
         "method_version": METHOD_VERSION,
         "corpus": corpus,
         "ground_truth_version": args.gt_version,
+        "suite": getattr(args, "suite", corpus),
+        "tier": getattr(args, "tier", "app"),
         "task": task_info,
         "task_status": status,
         "subject_model": args.subject_model,
@@ -371,7 +374,7 @@ def write_report(out_dir: pathlib.Path, corpus: str, args, task_info, status, fi
     }, indent=2))
     lines = [
         f"# ARTEX benchmark run: {corpus}",
-        f"- method `{METHOD_VERSION}`, ground truth `{args.gt_version}`, subject model `{args.subject_model}`, judge `{args.judge_model}`",
+        f"- method `{METHOD_VERSION}`, ground truth `{args.gt_version}`, suite `{getattr(args, 'suite', corpus)}` tier `{getattr(args, 'tier', 'app')}`, subject model `{args.subject_model}`, judge `{args.judge_model}`",
         f"- task #{task_info['id']} terminal status: {status}; scanner findings: {result['scanner_findings_total']}",
     ]
     if getattr(args, "llm_profiles", ""):
@@ -419,13 +422,14 @@ def main() -> None:
     ap.add_argument("--llm-profiles", default="", help="comma-separated llm profile ids for the task chain, head first (e.g. 3,2); stamped into the result")
     ap.add_argument("--target-host", default="127.0.0.1", help="host the task should target, as reachable from ARTEX (use 172.17.0.1 when ARTEX runs in a container)")
     ap.add_argument("--run-id", default=time.strftime("%Y%m%d-%H%M%S"))
-    ap.add_argument("--image", default="bkimminich/juice-shop:latest")
+    ap.add_argument("--image", default=None, help="corpus image (default: the ground-truth file's image, else bkimminich/juice-shop:latest)")
     ap.add_argument("--port", type=int, default=13100)
-    ap.add_argument("--container-port", type=int, default=3000)
+    ap.add_argument("--container-port", type=int, default=None, help="port inside the image (default: the ground-truth file's container_port, else 3000)")
     ap.add_argument("--corpus-url", help="use an already-running deployment instead of docker")
     ap.add_argument("--task-timeout", type=int, default=5400, help="task timeout_seconds")
     ap.add_argument("--artex-url", default=os.environ.get("ARTEX_BASE", "http://localhost:8787"))
-    ap.add_argument("--gt-version", default="v1")
+    ap.add_argument("--gt-version", default=None, help="stamp for results.json (default: the ground-truth file's gt_version, else v1)")
+    ap.add_argument("--validate-ground-truth", action="store_true", help="validate the selected ground-truth file and exit (no docker, no network)")
     ap.add_argument("--subject-model", default="", help="model the task's active profile runs on (for the self-judge guard); required unless --deploy-only")
     ap.add_argument("--judge-url", default=os.environ.get("JUDGE_BASE_URL", ""))
     ap.add_argument("--judge-model", default=os.environ.get("JUDGE_MODEL", ""))
@@ -433,6 +437,13 @@ def main() -> None:
     ap.add_argument("--allow-self-judge", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep the corpus container running after the run")
     args = ap.parse_args()
+
+    if args.validate_ground_truth:
+        if args.corpus_type == "drost" or not groundtruth.CORPUS_RE.match(args.corpus):
+            raise SystemExit("--validate-ground-truth needs image mode and a plain --corpus stem")
+        gt = groundtruth.load(groundtruth.GT_DIR / f"{args.corpus}.json")
+        print(f"[gt] {args.corpus}: valid, {len(gt['findings'])} entries, tier {gt['tier']}")
+        return
 
     args.judge_key = os.environ.get("JUDGE_API_KEY", "")
     if args.corpus_type == "drost":
@@ -468,8 +479,13 @@ def main() -> None:
         args.gt_version = gt["version"]
         print(f"[gt] derived from benchmark.json: {gt['corpus']} ({args.gt_version})")
     else:
-        gt_path = pathlib.Path(__file__).parent / "ground_truth" / f"{args.corpus}.json"
-        gt = json.loads(gt_path.read_text())
+        if not groundtruth.CORPUS_RE.match(args.corpus):
+            raise SystemExit(f"--corpus {args.corpus!r} must be a plain file stem (letters, digits, . _ -)")
+        gt = groundtruth.load(groundtruth.GT_DIR / f"{args.corpus}.json")
+        args.gt_version = args.gt_version or gt["gt_version"]
+        args.image = args.image or gt.get("image") or "bkimminich/juice-shop:latest"
+        args.container_port = args.container_port or gt.get("container_port") or 3000
+    args.suite, args.tier = gt.get("suite", args.corpus), gt.get("tier", "app")
     gt_findings = gt["findings"]
 
     # drost project/dir are deterministic, so they are known before deploy and

@@ -96,6 +96,14 @@ jobs:
         # <database>_server.
         timeout-minutes: 6
         run: bash scripts/replay/gate.sh
+      - name: Benchmark ground truth and adapter tests
+        # Offline checks only (stdlib python, no docker, no model): every file under
+        # scripts/benchmark/ground_truth/ must satisfy the schema, and the loader and
+        # DrostBench adapter unit tests must pass.
+        working-directory: scripts/benchmark
+        run: |
+          python3 groundtruth.py
+          python3 -m unittest test_groundtruth test_drost
       - name: go test -race
         # Race detector on the packages that pass under -race today. ./server is
         # left out until it has been checked with -race against postgres.
