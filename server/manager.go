@@ -417,6 +417,8 @@ func (m *Manager) Enrich() *enrich.Engine { return m.enrich }
 // NewManager connects to PostgreSQL and, if proxyAddr is non-empty, starts the
 // traffic-recording proxy. PostgreSQL is required (it is the single data source).
 func NewManager(dir, proxyAddr string) (*Manager, error) {
+	// Before any agent or tool exists (datadir_private.go).
+	disableNormaRipgrepInstall()
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, err
@@ -432,6 +434,13 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
+	}
+	// cmd/artex runs this before the isolation self-test and fails the start on
+	// an error unless the operator opts out (ARTEX_ALLOW_UNISOLATED=1), as for the
+	// key directory. Here it covers every other way a Manager is built, and only
+	// logs: the start decision is made there.
+	if err := LockDownPrivateDataDirs(dir); err != nil {
+		log.Printf("[data] keep transcripts and noa owner-only: %v", err)
 	}
 	dsn, source, err := pgdb.DSN()
 	if err != nil {
