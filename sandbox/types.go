@@ -21,6 +21,10 @@ const (
 	EnvAuditRoot     = "ARTEX_AUDIT_ROOT"
 	EnvTaskNetPrefix = "ARTEX_TASK_NET_PREFIX"
 	EnvEgressNet     = "ARTEX_EGRESS_NET"
+	EnvRunnerBackend = "ARTEX_RUNNER_BACKEND"
+
+	BackendDocker     = "docker"
+	BackendKubernetes = "kubernetes"
 
 	DefaultRunnerURL     = "http://artex-runner:8789"
 	DefaultRunnerAddr    = ":8789"
@@ -81,6 +85,10 @@ type ExecRequest struct {
 	// Empty = direct. The worker never sees it; credentials stay in the
 	// egress container env.
 	EgressUpstream string `json:"egress_upstream,omitempty"`
+
+	// droppedScope holds the scope entries ValidateExecRequest dropped as
+	// invalid, for the runner's log.
+	droppedScope []string
 }
 
 // ExecResponse is the response body for POST /v1/tasks/{id}/exec.
