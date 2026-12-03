@@ -239,11 +239,39 @@ func shouldFailover(ctx context.Context, err error) bool {
 	case code == 0:
 		return true // no status → transport-level failure (reset / DNS / timeout)
 	case code == 400:
-		return false // bad or over-long request: identical everywhere
+		// A provider content/safety refusal (e.g. OpenAI cyber_policy) is NOT
+		// "identical everywhere": a non-refusing fallback model may well accept
+		// the same request, so fail over to it. A malformed/over-long 400 still
+		// fails identically everywhere and does not.
+		return isContentPolicyRefusal(err)
 	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
 		return true
 	case code >= 500:
 		return true
+	}
+	return false
+}
+
+// isContentPolicyRefusal reports whether a 400 is a provider content/safety
+// refusal (which a different model may not share) rather than a malformed
+// request. Such a refusal is worth failing over to a non-refusing fallback.
+func isContentPolicyRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"cyber_policy",
+		"cybersecurity risk",
+		"flagged for possible cybersecurity",
+		"content_policy",
+		"content policy",
+		"invalid_prompt",
+		"safety",
+	} {
+		if strings.Contains(s, marker) {
+			return true
+		}
 	}
 	return false
 }
