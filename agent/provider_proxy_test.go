@@ -37,7 +37,7 @@ func TestQuotaAwareHTTPClientEmptyProxyUsesEnv(t *testing.T) {
 	clearProxyEnv(t)
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
 
-	cli, err := quotaAwareHTTPClient("", "", "", "")
+	cli, err := quotaAwareHTTPClient("", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestQuotaAwareHTTPClientEnvRespectsNoProxy(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
 	t.Setenv("NO_PROXY", "api.deepseek.com")
 
-	cli, err := quotaAwareHTTPClient("", "", "", "")
+	cli, err := quotaAwareHTTPClient("", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestQuotaAwareHTTPClientEnvRespectsNoProxy(t *testing.T) {
 func TestQuotaAwareHTTPClientNoProxyVarsMeansDirect(t *testing.T) {
 	clearProxyEnv(t)
 
-	cli, err := quotaAwareHTTPClient("", "", "", "")
+	cli, err := quotaAwareHTTPClient("", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestQuotaAwareHTTPClientExplicitProxyWinsOverEnv(t *testing.T) {
 	clearProxyEnv(t)
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
 
-	cli, err := quotaAwareHTTPClient("http://residential.gmproxys.com:823", "", "", "")
+	cli, err := quotaAwareHTTPClient("http://residential.gmproxys.com:823", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestQuotaAwareHTTPClientExplicitProxyWinsOverEnv(t *testing.T) {
 func TestQuotaAwareHTTPClientExplicitProxyValidationKept(t *testing.T) {
 	clearProxyEnv(t)
 	for _, bad := range []string{"proxy.invalid", "ftp://proxy.invalid:80"} {
-		if _, err := quotaAwareHTTPClient(bad, "", "", ""); err == nil {
+		if _, err := quotaAwareHTTPClient(bad, "", ""); err == nil {
 			t.Errorf("explicit proxy %q: expected validation error, got nil", bad)
 		}
 	}
@@ -124,7 +124,7 @@ func TestQuotaAwareHTTPClientProxyErrorsOmitAddress(t *testing.T) {
 		"//user:pw-secret@proxy.example:3128",   // missing scheme
 	}
 	for _, raw := range cases {
-		_, err := quotaAwareHTTPClient(raw, "", "", "")
+		_, err := quotaAwareHTTPClient(raw, "", "")
 		if err == nil {
 			t.Errorf("quotaAwareHTTPClient(%q) expected error, got nil", raw)
 			continue
@@ -153,7 +153,7 @@ func TestQuotaAwareHTTPClientAcceptsValidProxy(t *testing.T) {
 		"https://proxy.example.com:3128",
 		"socks5://user:pass@10.0.0.1:1080",
 	} {
-		if _, err := quotaAwareHTTPClient(raw, "", "", ""); err != nil {
+		if _, err := quotaAwareHTTPClient(raw, "", ""); err != nil {
 			t.Fatalf("quotaAwareHTTPClient(%q) unexpected error: %v", raw, err)
 		}
 	}
