@@ -63,6 +63,7 @@ function browser(respond, protocol = "https:") {
   const window = { location: { protocol, href: "/tasks" } };
   const document = { cookie: "artex_token=1" };
   const requests = [];
+  const sseCalls = [];
   const loaded = {};
   const load = (name) => {
     if (!loaded[name]) {
@@ -71,6 +72,8 @@ function browser(respond, protocol = "https:") {
         exports: loaded[name],
         require,
         window,
+        // Empty base keeps sseUrl same-origin; the test checks the constructor arguments.
+        process: { env: { NEXT_PUBLIC_SSE_BASE: "" } },
         document,
         FormData,
         URLSearchParams,
@@ -100,13 +103,21 @@ function browser(respond, protocol = "https:") {
     if (name === "@/i18n") return { t: (key, vars) => key.replace(/\{(\w+)\}/g, (_, k) => String(vars?.[k])) };
     if (name === "@/lib/mock/enabled") return { MOCK: false };
     if (name === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock request") };
-    if (name === "@/lib/sse") return { SSEStream: class {} };
+    if (name === "@/lib/sse")
+      return {
+        SSEStream: class {
+          constructor(...args) {
+            sseCalls.push(args);
+          }
+        },
+      };
     throw new Error(`Unexpected import: ${name}`);
   }
   return {
     ...load("@/lib/auth"),
     ...load("@/lib/api-fetch"),
     ...load("@/lib/api"),
+    sseCalls,
     storage,
     window,
     document,
@@ -153,6 +164,7 @@ const callers = {
   report: (b) => b.api.report(),
   chatUpload: (b) => b.api.chatUpload("task", "1", []),
   uploadSkill: (b) => b.api.uploadSkill({ name: "s.zip" }),
+  changePassword: (b) => b.api.changePassword("old", "new"),
   interceptGetToolConfig: (b) => b.api.interceptGetToolConfig(),
   interceptSetToolConfig: (b) => b.api.interceptSetToolConfig([]),
 };
@@ -205,16 +217,112 @@ test("other errors from http() are unchanged", async () => {
   assert.equal(b.window.location.href, "/tasks");
 });
 
-// Only the shared helper and the SSE client call fetch directly. Everything
-// else goes through apiFetch, so 401 and 403 are handled in one place.
-test("no other source file calls fetch directly", () => {
+test("openSSE wires the token getter and clearSession into SSEStream", () => {
+  const b = browser(() => assert.fail("no request expected"));
+  b.openSSE("/events");
+  assert.equal(b.sseCalls.length, 1);
+  const [url, getToken, unauthorized] = b.sseCalls[0];
+  assert.equal(url, "/events");
+  assert.equal(getToken, b.getToken);
+  assert.equal(unauthorized, b.clearSession);
+});
+
+test("a 401 from /auth/login keeps the session and reports the server message", async () => {
+  const b = browser(() => ({ status: 401, body: '{"error":"Incorrect username or password"}' }));
+  const err = await b.api.login("ARTEX", "wrong").then(
+    () => assert.fail("login should fail"),
+    (e) => e,
+  );
+  assert.ok(err instanceof b.ApiError, String(err));
+  assert.equal(err.status, 401);
+  assert.equal(err.message, "Incorrect username or password");
+  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+  assert.equal(b.window.location.href, "/tasks");
+  assert.ok(!b.document.cookie.includes("max-age=0"), b.document.cookie);
+});
+
+test("a 401 from /auth/login without a JSON body falls back to Unauthorized", async () => {
+  const b = browser(() => ({ status: 401, body: "<html>401</html>" }));
+  const err = await b.api.login("ARTEX", "wrong").then(
+    () => assert.fail("login should fail"),
+    (e) => e,
+  );
+  assert.ok(err instanceof b.ApiError && err.status === 401 && err.message === "Unauthorized", String(err));
+  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+  assert.equal(b.window.location.href, "/tasks");
+});
+
+test("changePassword keeps the session on a wrong current password", async () => {
+  const b = browser(() => ({ status: 403, body: '{"error":"Current password is wrong"}' }));
+  const err = await b.api.changePassword("old", "new").then(
+    () => assert.fail("change-password should fail"),
+    (e) => e,
+  );
+  assert.ok(err instanceof b.ForbiddenError, String(err));
+  assert.equal(err.status, 403);
+  assert.equal(err.message, "Current password is wrong");
+  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+  assert.equal(b.window.location.href, "/tasks");
+});
+
+test("FormData uploads leave Content-Type to the browser", async () => {
+  for (const call of [
+    (b) => b.api.workspaceUpload("dir", []),
+    (b) => b.api.chatUpload("task", "1", []),
+    (b) => b.api.uploadSkill({ name: "s.zip" }),
+  ]) {
+    const b = browser(() => ({ status: 200, body: "{}" }));
+    await call(b);
+    assert.equal(b.requests.length, 1);
+    assert.equal(new Headers(b.requests[0].init.headers).get("Content-Type"), null);
+  }
+});
+
+// Only the shared helper and the SSE client touch the network directly. Everything
+// else goes through apiFetch, so 401 and 403 are handled in one place. The parse
+// ignores comments and string literals; aliases of fetch cannot be detected.
+test("no other source file calls the network directly", () => {
   const src = new URL("../src/", import.meta.url);
   const allowed = new Set(["lib/api-fetch.ts", "lib/sse.ts"]);
+  const direct = (file, text) => {
+    const kinds = {
+      tsx: ts.ScriptKind.TSX,
+      jsx: ts.ScriptKind.JSX,
+      js: ts.ScriptKind.JS,
+      mjs: ts.ScriptKind.JS,
+      cjs: ts.ScriptKind.JS,
+    };
+    const kind = kinds[file.slice(file.lastIndexOf(".") + 1)] ?? ts.ScriptKind.TS;
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+    let found = false;
+    const visit = (node) => {
+      if (found) return;
+      if (ts.isCallExpression(node)) {
+        const callee = node.expression;
+        if (ts.isIdentifier(callee)) {
+          if (callee.text === "fetch" || callee.text === "sendBeacon") found = true;
+        } else if (ts.isPropertyAccessExpression(callee)) {
+          const name = callee.name.text;
+          const base = callee.expression;
+          if (name === "fetch" && ts.isIdentifier(base) && ["window", "globalThis", "self"].includes(base.text))
+            found = true;
+          if (name === "sendBeacon") found = true;
+        }
+      } else if (ts.isNewExpression(node)) {
+        const callee = node.expression;
+        if (ts.isIdentifier(callee) && ["XMLHttpRequest", "EventSource"].includes(callee.text)) found = true;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return found;
+  };
   const offenders = [];
   for (const entry of readdirSync(src, { recursive: true })) {
     const file = String(entry).split(sep).join("/");
-    if (!/\.(ts|tsx)$/.test(file) || allowed.has(file)) continue;
-    if (/(^|[^\w.])fetch\(/m.test(readFileSync(new URL(file, src), "utf8"))) offenders.push(file);
+    if (!/\.(ts|tsx|js|mjs|cjs|jsx)$/.test(file) || allowed.has(file)) continue;
+    if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(file)) continue;
+    if (direct(file, readFileSync(new URL(file, src), "utf8"))) offenders.push(file);
   }
   assert.deepEqual(offenders, []);
 });
