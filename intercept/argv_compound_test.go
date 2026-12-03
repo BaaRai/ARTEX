@@ -231,20 +231,20 @@ func TestArgvAllowRemainsStrict(t *testing.T) {
 		cmd  string
 		want bool
 	}{
-		{"nmap -p 80 x", true},
-		{"command nmap x", false},
-		{"nmap x; true", false},
-		{"bash -c 'nmap x'", false},
-		{"/usr/bin/nmap x", false},
-		{"sudo nmap x", false},
-		{"env FOO=1 nmap x", false},
-		{"nmap $(id)", false},
+		{"whois -p 80 x", true},
+		{"command whois x", false},
+		{"whois x; true", false},
+		{"bash -c 'whois x'", false},
+		{"/usr/bin/whois x", false},
+		{"sudo whois x", false},
+		{"env FOO=1 whois x", false},
+		{"whois $(id)", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.cmd, func(t *testing.T) {
-			_, got := matchSingleArgvRule("allow", `["nmap"]`, "Bash", bashInput(tc.cmd))
+			_, got := matchSingleArgvRule("allow", `["whois"]`, "Bash", bashInput(tc.cmd))
 			if got != tc.want {
-				t.Errorf("allow [\"nmap\"] on %q = %v, want %v", tc.cmd, got, tc.want)
+				t.Errorf("allow [\"whois\"] on %q = %v, want %v", tc.cmd, got, tc.want)
 			}
 		})
 	}
@@ -256,15 +256,15 @@ func TestArgvCompoundMalformedInputDoesNotPanic(t *testing.T) {
 		[]byte(``),
 		[]byte(`not json`),
 		[]byte(`{}`),
-		bashInput(`nmap 'unterminated`),
-		bashInput(`nmap $(`),
+		bashInput(`whois 'unterminated`),
+		bashInput(`whois $(`),
 		bashInput(`if then fi; (( (`),
 		bashInput(`bash -c "unterminated`),
 		bashInput(`eval "((("`),
 	}
 	for _, action := range []string{"deny", "ask", "allow"} {
 		for _, in := range inputs {
-			if dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", in); ok {
+			if dec, ok := matchSingleArgvRule(action, `["whois"]`, "Bash", in); ok {
 				t.Errorf("%s matched malformed input %q: %+v", action, string(in), dec)
 			}
 		}
@@ -274,18 +274,18 @@ func TestArgvCompoundMalformedInputDoesNotPanic(t *testing.T) {
 func TestArgvPriorityPreservedWithCompoundDeny(t *testing.T) {
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
-		{ID: 1, Name: "allow simple nmap", Enabled: true, Priority: 100, MatchTarget: "tool_input", MatchType: "argv", Pattern: `["nmap"]`, Action: "allow"},
-		{ID: 2, Name: "deny compound nmap", Enabled: true, Priority: 50, MatchTarget: "tool_input", MatchType: "argv", Pattern: `["nmap"]`, Action: "deny"},
+		{ID: 1, Name: "allow simple whois", Enabled: true, Priority: 100, MatchTarget: "tool_input", MatchType: "argv", Pattern: `["whois"]`, Action: "allow"},
+		{ID: 2, Name: "deny compound whois", Enabled: true, Priority: 50, MatchTarget: "tool_input", MatchType: "argv", Pattern: `["whois"]`, Action: "deny"},
 	})
 
 	// Simple command hits the higher-priority allow rule.
-	dec, ok := ic.Match("Bash", bashInput("nmap -p 80 x"))
+	dec, ok := ic.Match("Bash", bashInput("whois -p 80 x"))
 	if !ok || dec.Action != "allow" || dec.RuleID != 1 {
-		t.Fatalf("simple nmap: got (%+v, %v), want allow rule 1", dec, ok)
+		t.Fatalf("simple whois: got (%+v, %v), want allow rule 1", dec, ok)
 	}
 	// Compound command fails the strict allow rule and falls through to the deny rule.
-	dec, ok = ic.Match("Bash", bashInput("nmap -p 80 x; true"))
+	dec, ok = ic.Match("Bash", bashInput("whois -p 80 x; true"))
 	if !ok || dec.Action != "deny" || dec.RuleID != 2 {
-		t.Fatalf("compound nmap: got (%+v, %v), want deny rule 2", dec, ok)
+		t.Fatalf("compound whois: got (%+v, %v), want deny rule 2", dec, ok)
 	}
 }
