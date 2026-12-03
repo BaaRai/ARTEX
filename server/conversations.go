@@ -496,7 +496,11 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 	if len(userMessage) == 1 {
 		ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: userMessage[0]})
 	}
-	go s.runConversationTurn(ctx, cancel, c, msg, busyKey)
+	s.conversationWG.Add(1)
+	go func() {
+		defer s.conversationWG.Done()
+		s.runConversationTurn(ctx, cancel, c, msg, busyKey)
+	}()
 }
 
 // runConversationSync runs ONE agent turn on a conversation and BLOCKS until the
@@ -509,6 +513,8 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, so
 	// them as a server-owned value (never from tool arguments) so finding tools
 	// can scope writes to the originating task; no source task = no task context.
 	ctx = agent.WithSourceTasks(ctx, sourceTaskIDs)
+	s.conversationWG.Add(1)
+	defer s.conversationWG.Done()
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
@@ -565,6 +571,13 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			if !started {
 				return
 			}
+			sandboxCtx, cleanup, err := s.retestSandboxContext(ctx, r)
+			if err != nil {
+				finishReason = err.Error()
+				return
+			}
+			ctx = sandboxCtx
+			defer cleanup()
 		}
 	}
 	if ctx.Err() != nil {
