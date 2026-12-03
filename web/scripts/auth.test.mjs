@@ -155,6 +155,7 @@ test("clearToken expires the cookie with the attributes setToken writes", () => 
     assert.equal(b.storage.has("artex_token"), false);
     assert.ok(b.document.cookie.startsWith("artex_token=;"), b.document.cookie);
     assert.ok(b.document.cookie.includes("max-age=0"));
+    assert.ok(b.document.cookie.includes("path=/"));
     assert.ok(b.document.cookie.includes("SameSite=Lax"));
     assert.equal(b.document.cookie.includes("; Secure"), protocol === "https:");
     assert.equal(b.window.location.href, "/tasks");
