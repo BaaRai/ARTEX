@@ -85,6 +85,11 @@ Fatos de base (relatório de pesquisa, validado): a refusal chega como **HTTP 20
 2.3 **Accounting tokens-per-cell**: custo atribuído por finding/nó de grafo; relatório final por task (quantas tokens cada célula de descoberta custou).
    - AC: consulta/report + test com grafo sintético.
 
+2.4 **Validators determinísticos top-N** (delta 7 do survey — maior alavanca de FP restante após canary): probes não-AI parametrizados p/ SQLi/XSS/SSTI/path-traversal/SSRF rodando sobre a evidência já capturada (replay amarrado + assinatura determinística de resposta); LLM segue como risk-gate de ações, nunca validador de finding. Substrato existente: retester + binding MITM.
+    - AC: fixtures por classe (TP/FP/edge) + finding só vira "verified" com passe do validator ou replay limpo.
+2.5 **Runbook SSO/SAML/OIDC** (lacuna vertical bancos/gov: ~80% SSO): skill nova `skills/sso-idp/SKILL.md` — /saml/metadata, .well-known/openid-configuration, fluxo ACS/redirect, clock-skew, attribute-mapping, IDOR em assertion, service credentials; visibilidade worker+pentest como os demais skills (`agent_skill_visibility`).
+    - AC: seed de visibilidade nos papéis corretos (test) + snapshot do bloco de skills no promptcatalog.
+
 ### Onda 3 — Orçamento inteligente & resiliência de gateway (P2)
 
 3.1 **Effort-aware fan-out + Reason oracle "goal-met"**: o fan-out acompanha estimativa de esforço restante e um oracle de razão verifica meta atingida antes de continuar (referência CAIRN: tarefas ≥1M tokens **76.5% mais rápidas** com oracle de goal-met).
@@ -98,6 +103,23 @@ Fatos de base (relatório de pesquisa, validado): a refusal chega como **HTTP 20
 4.1 **Identidade coerente por sessão** — base real atual (mais fina que parece): UA global `ARTEX_TARGET_USER_AGENT` aplicada **só quando o request não tem UA** (`egress/egress.go:48,64-78`) + pacing do noise profile; o egress-guard **não tem** lógica de identidade; a lane de browser (Playwright MCP chromium/firefox) tem fingerprint próprio que **já contradiz** a lane HTTP; TLS/JA3 (o gap real da pesquisa) não tem mecanismo em stdlib Go além de lib tipo utls. Escopo decidido: lane stdlib = **uma identidade única e consistente** (UA/headers/ordem) por sessão-alvo, limitação JA3 documentada; **Camoufox/Patchright** atrás de flag cobre a lane browser (opt-in futuro, fora do escopo crítico).
    - AC: teste de consistência de headers/ordem por identidade entre requests consecutivos da mesma sessão.
 
+### Onda 5 — Monetização/VDP (P2 · após onda 3)
+
+Objetivo: fazer o finding sair da fila de triage e virar pagamento — scoring padrão, export padrão, guidance estruturada por alvo e harness de avaliação que mantém os números internos honestos. Fecha os deltas sem dono (6, 8) e a lacuna vertical cripto.
+
+5.1 **CVSS vector por finding**: coluna `cvss_vector` em `findings` (+ score derivado v3.1); retester/judge sugerem vetor, humano confirma na revisão; severidade ordinal atual mantém compatibilidade.
+    - AC: migration + round-trip CRUD + teste de derivação score×vector.
+5.2 **Export SARIF + PDF/HTML**: `GET /api/exploration/findings/export?format=sarif|pdf|html` além de md/csv/json; SARIF 2.1.0 mapeando o CWE já embutido em `knowledge/data/cwe.json`; PDF/HTML por template estático (sem dependência Go pesada — decidir no plano).
+    - AC: fixture de findings → SARIF válido contra schema + smoke de geração dos 3 formatos.
+5.3 **Assessment guidance estruturada (F9)**: schema de primeira classe por empresa/alvo — áreas de risco, avoid-lists (janelas/IPs que não bater), credenciais conhecidas, specs/API docs, achados anteriores — injetado no pipeline de playbook (seeding do planner + TAREFA.md).
+    - AC: migration + CRUD + injeção no prompt do planner (snapshot test).
+5.4 **Playbook cripto WS/tx-flow**: skill `skills/crypto-ws/SKILL.md` — WebSocket upgrade/heartbeat/nonce replay, assinatura de tx, IDOR em balance/order, manipulação de tick via feed; visibilidade worker+pentest.
+    - AC: seed de visibilidade + snapshot.
+5.5 **Eval harness v2**: anti-memorização (variantes/shuffle dos alvos do benchmark) + scoring stage-level sobre o DROST existente; ambiente de defesa reativa opt-in futuro.
+    - AC: run com alvo variante produz score comparável + relatório stage-level.
+
+Fechamento dos itens sem dono da auditoria 2026-12-03: delta 8 (eval harness) → 5.5; delta 6 (F9 guidance) → 5.3; delta 9 (OPSEC nome colisão) = watch operacional, sem código; worker-image split (scanners ausentes da imagem slim) = correção de deploy na onda corrente (ARTEX_WORKER_IMAGE ou Dockerfile.worker mais gordo — decisão no plano).
+
 ## 5. Decisões registradas (pendências zeradas pelo agente)
 
 1. **Abordagem B** (a recomendada) — executoria integral autorizada.
@@ -105,6 +127,7 @@ Fatos de base (relatório de pesquisa, validado): a refusal chega como **HTTP 20
 3. **Planner**: mantém Opus (perfil 1) por ora — qualidade de planejamento vale mais que a economia marginal; reavaliar após o accounting tokens-per-cell (onda 2). Rebind é ação de runtime, sem deploy.
 4. **Noise profile**: `aggressive` confirmado no live (log 22:35:56Z); o `quiet` do boot era o default de processo pré-settings. Fechado.
 5. **Camoufox/Patchright**: opcional/adiado atrás de flag; não bloqueia ondas 1–3.
+6. **Abordagem A aprovada pelo operador (2026-12-03)**: emenda 2.4/2.5 entra na Onda 2 + nasce a Onda 5 monetização/VDP (5.1–5.5); ondas 3/4 intocadas; OPSEC nome colisão = watch item; worker-image split corrigido no deploy corrente (decisão no plano).
 
 ## 6. Estratégia de entrega
 
