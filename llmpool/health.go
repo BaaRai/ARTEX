@@ -194,6 +194,15 @@ func (r *Registry) RecordCall(ctx context.Context, id int64, stream, committed b
 		}
 		return false, ""
 	}
+	if isContentPolicyRefusal(err) {
+		// A content/safety refusal is the model's own policy, not an outage:
+		// shouldFailover routes the request to the next profile, but the refusal
+		// must not move this profile's health score. Otherwise softTrip refusals
+		// of one prompt would bench an otherwise-healthy profile. Neutral: it
+		// neither trips nor clears (no Pass), so a real failure already on record
+		// stays put.
+		return false, ""
+	}
 	if stream && committed {
 		return false, ""
 	}
