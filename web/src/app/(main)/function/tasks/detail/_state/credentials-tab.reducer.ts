@@ -46,7 +46,7 @@ export function credentialsTabReducer(state: CredentialsTabState, action: Creden
   if (isRequestAction<"add">(action)) return setSlice(state, "requests", requestReducer(state.requests, action));
   switch (action.type) {
     case "listLoaded":
-      // The tab polls every 15 s; an unchanged list keeps the same state, so it does not re-render.
+      // The tab polls every 15 s; an unchanged list returns the same state object, so React can bail out of the update.
       if (!state.error && JSON.stringify(state.items) === JSON.stringify(action.items)) return state;
       return { ...state, items: action.items, error: "" };
     case "failed":

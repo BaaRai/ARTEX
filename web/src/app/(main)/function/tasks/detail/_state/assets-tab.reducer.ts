@@ -46,7 +46,10 @@ export type AssetsTabState = {
   filters: AssetsFilters;
   /** Zero-based pages. */
   pagination: Pagination;
-  /** `loaded` is false until the first load for the current view settles (shows the spinner row). */
+  /**
+   * `loaded` is false until the first load settles, and again after a manual refresh until that load settles
+   * (shows the spinner row). Tab, page and query changes do not reset it.
+   */
   list: ListState<Asset>;
   listMeta: AssetsListMeta;
   dialogs: AssetsDialogs;
@@ -96,7 +99,7 @@ export function assetsTabReducer(state: AssetsTabState, action: AssetsTabAction)
         pagination: toFirstPage(state.pagination),
       };
     case "assetsLoaded":
-      // The tab polls every 10 s; an unchanged page keeps the same state, so it does not re-render.
+      // The tab polls every 10 s; an unchanged page returns the same state object, so React can bail out of the update.
       if (
         !state.listMeta.dslError &&
         state.list.total === action.total &&

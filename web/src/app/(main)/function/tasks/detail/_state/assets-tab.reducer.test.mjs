@@ -37,3 +37,28 @@ test("an unchanged poll keeps the same state; a changed one does not", () => {
   assert.equal(reduce([structuredClone(loaded)], s), s);
   assert.notEqual(reduce([{ ...loaded, counts: { domain: 2 } }], s), s);
 });
+
+test("a poll that changes one nested field of one row updates that row", () => {
+  const rows = [
+    { id: 1, value: "a.example", open_ports: [{ port: 80, service: "http" }] },
+    { id: 2, value: "b.example", open_ports: [] },
+  ];
+  const s = reduce([{ type: "assetsLoaded", rows, total: 2, counts: { domain: 2 } }]);
+  const next = structuredClone(rows);
+  next[0].open_ports[0].service = "https";
+  const updated = reduce([{ type: "assetsLoaded", rows: next, total: 2, counts: { domain: 2 } }], s);
+  assert.notEqual(updated, s);
+  assert.equal(updated.list.items[0].open_ports[0].service, "https");
+  assert.deepEqual(updated.list.items[1], rows[1]);
+});
+
+test("a successful load after a failed search clears the error and shows the rows", () => {
+  const rows = [{ id: 1, value: "a.example" }];
+  const s = reduce([
+    { type: "searchFailed", error: "bad dsl" },
+    { type: "assetsLoaded", rows, total: 1, counts: { domain: 1 } },
+  ]);
+  assert.equal(s.listMeta.dslError, "");
+  assert.deepEqual(s.list.items, rows);
+  assert.equal(s.list.total, 1);
+});
