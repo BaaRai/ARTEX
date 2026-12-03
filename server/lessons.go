@@ -65,6 +65,52 @@ func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 	}
 }
 
+// canaryTokensOff reports whether per-task canary tokens are disabled for this
+// process (ARTEX_CANARY_TOKENS=0|false|off; any other value = on).
+func canaryTokensOff() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_CANARY_TOKENS"))) {
+	case "0", "false", "off":
+		return true
+	default:
+		return false
+	}
+}
+
+// wireTaskCanary plants the task's canary token (onda 2.1) best-effort on the
+// bundle build: the capture-proxy tampering hook then delivers the marker into
+// the target's HTML responses, and RecordFinding marks findings that quote the
+// token. An error never blocks the agent bundle — the task just runs without a
+// planted canary.
+func (s *Server) wireTaskCanary(t *Task) {
+	if t == nil {
+		return
+	}
+	if canaryTokensOff() {
+		log.Printf("[canary] task %s off", t.ID)
+		return
+	}
+	pg := s.m.PG()
+	if pg == nil {
+		return
+	}
+	taskID, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil {
+		return
+	}
+	tok, created, err := pg.EnsureTaskCanary(context.Background(), taskID)
+	switch {
+	case err != nil:
+		log.Printf("[canary] task %d warn: %v", taskID, err)
+	case created:
+		log.Printf("[canary] task %d planted %s", taskID, tok)
+	default:
+		log.Printf("[canary] task %d existing %s", taskID, tok)
+	}
+	// Load the new/changed hook onto the live proxy now instead of waiting for
+	// the next restart; a no-op while ARTEX_TAMPER_HOOKS_ENABLED is off.
+	s.m.reloadTamperHooks()
+}
+
 // taskLessons returns the lessons visible to one task plus the rendered block.
 // Read-only: it never extracts.
 func (s *Server) taskLessons(w http.ResponseWriter, r *http.Request) {
