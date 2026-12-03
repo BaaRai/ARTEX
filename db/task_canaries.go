@@ -15,6 +15,9 @@ import (
 // token into its HTML responses.
 func CanaryHookName(taskID int64) string { return fmt.Sprintf("canary-task-%d", taskID) }
 
+// ErrNoTaskCanary is returned when rotating a task that has no canary planted yet.
+var ErrNoTaskCanary = errors.New("no canary planted yet")
+
 // canaryHookMatchers limits the hook to HTML responses; the program itself
 // re-checks the Content-Type and stays out everywhere else (fail-open).
 var canaryHookMatchers = json.RawMessage(`{"resp_headers":[{"name":"content-type","value_regex":"text/html"}]}`)
@@ -108,4 +111,37 @@ func (d *DB) ensureCanaryHook(ctx context.Context, taskID int64, token string) e
 	}
 	_, e := d.ExecContext(ctx, `UPDATE task_canaries SET hook_id=$2 WHERE task_id=$1`, taskID, id)
 	return e
+}
+
+// RotateTaskCanary issues a fresh token for a task that already has a canary
+// planted, re-sealing the SAME tampering hook in a new version (still enabled).
+// From the rotation on, only the new token is planted in responses and only it
+// counts for finding marks — evidence quoting the old token stops matching.
+// Fails with ErrNoTaskCanary when nothing was planted, or when the hook row
+// was lost from traffic_tamper_hooks.
+func (d *DB) RotateTaskCanary(ctx context.Context, taskID int64) (token string, err error) {
+	var old string
+	var hid int64
+	err = d.QueryRowContext(ctx, `SELECT token, COALESCE(hook_id, 0) FROM task_canaries WHERE task_id=$1`, taskID).Scan(&old, &hid)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", fmt.Errorf("task %d: %w", taskID, ErrNoTaskCanary)
+	case err != nil:
+		return "", err
+	}
+	if hid == 0 {
+		return "", fmt.Errorf("task %d: canary has no tampering hook recorded", taskID)
+	}
+	token = canary.Generate()
+	source := canary.HookSource(token)
+	if _, e := d.UpdateTrafficTamperHook(hid, func(stored TrafficTamperHook) (TrafficTamperHook, error) {
+		stored.Source = source
+		return stored, nil
+	}); e != nil {
+		return "", e
+	}
+	if _, e := d.ExecContext(ctx, `UPDATE task_canaries SET token=$2 WHERE task_id=$1`, taskID, token); e != nil {
+		return "", e
+	}
+	return token, nil
 }
