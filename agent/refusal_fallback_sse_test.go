@@ -148,13 +148,15 @@ func TestNoFlipOnEndTurn(t *testing.T) {
 }
 
 // The refusal frame arriving split across many small reads must still be seen,
-// and the passthrough bytes must arrive intact.
+// and the passthrough bytes must arrive intact. Onda 1: the buffered refusal
+// triggers one in-band retry; the stub serves a FRESH identical refusal stream
+// per call, so the retry is refused too and the turn goes terminal with the
+// sticky flip (the returned bytes stay the first refusal's, intact).
 func TestRefusalFlipsAcrossChunkedReads(t *testing.T) {
 	full := []byte(`data: {"type":"message_delta","delta":{"stop_reason":"refusal"}}
 `)
-	r := &chunkedReader{data: full, n: 3}
 	rt := roundTripStub(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: r}, nil
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: &chunkedReader{data: full, n: 3}}, nil
 	})
 	fb := newRefusalFallbackTransport(rt, "claude-sonnet-4-6")
 	resp, err := fb.RoundTrip(refusalProbeReq())

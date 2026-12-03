@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 )
@@ -14,26 +15,51 @@ import (
 // transport level. The classifier has been observed to reject pentest-flavored
 // prompts on some Claude models (stop_reason "refusal", category "cyber") while
 // other models accept the identical payload, and the API currently exposes no
-// server-side fallback for the affected models. So this wrapper does what the
-// operators do in front of their gateways: sniff response bodies for a refusal,
-// and once one is seen, transparently rewrite the model field of subsequent
-// /v1/messages requests to a model that is not caught by the classifier.
+// server-side fallback for the affected models.
 //
-// Semantics: the first refused request passes through unchanged — it is the
-// trigger turn and its refusal is still visible to callers (and to the LLM
-// recorder). Every later request from this client goes to the fallback model.
-// The flip persists for the life of the process; rebuilding the provider/client
-// resets it.
+// Onda 1 (fallback-credit ladder): requests for claude-* models ride the
+// anthropic-beta fallback-credit header and their 200 streams are buffered up
+// to refusalBufferCap so the full refusal offer (category, credit token,
+// prefill claim, content) can be read. A structured refusal is resolved
+// in-band with at most one retry chosen by ladderTarget: an offered credit is
+// spent on claude-sonnet-5, an offensive step without credit escalates to
+// claude-opus-4-8, and everything else (including any opus refusal) drops to
+// the fallback model. An accepted retry pins the client to the accepting model
+// (pinnedModel) for all subsequent turns; a second refusal ends the turn,
+// replaying the FIRST refusal bytes verbatim (so the engine's idle-turn rule
+// sees the final refusal) and engaging the legacy sticky flip. Streams above
+// the cap, non-claude models, and unreadable bodies keep the pure legacy
+// behavior: live sniffing, sticky flip to the fallback model after the first
+// refusal, for the life of the process.
 
 // refusalSSELineCap bounds how long a buffered (incomplete) line may grow
 // before it stops being a plausible event frame; content deltas can hold large
 // single-line JSON, and nothing that long is ever a message_delta.
 const refusalSSELineCap = 64 << 10
 
+// refusalBufferCap bounds how much of a 200 stream the ladder buffers to read
+// the full refusal offer before deciding; above it the transport degrades to
+// the legacy live sniff (no in-band retry).
+const refusalBufferCap = 1 << 20
+
+// defaultRefusalFallbackModel is the sticky fallback model when
+// ARTEX_REFUSAL_FALLBACK_MODEL is unset (docker-compose sets it explicitly).
+const defaultRefusalFallbackModel = "claude-sonnet-4-6"
+
+// Ladder targets (onda 1 matrix): the credit-participating model, the only
+// model allowed to spend an offered credit, and the strongest
+// classifier-tolerant model (whose own refusals are terminal by definition).
+const (
+	modelSonnet55 = "claude-sonnet-5-5"
+	modelSonnet5  = "claude-sonnet-5"
+	modelOpus48   = "claude-opus-4-8"
+)
+
 type refusalFallbackTransport struct {
 	base          http.RoundTripper
 	fallbackModel string
-	flipped       atomic.Bool
+	flipped       atomic.Bool  // legacy sticky: terminal refusal → env fallback
+	pinnedModel   atomic.Value // stores string: sticky-to-accepted model (overrides the flip)
 }
 
 func newRefusalFallbackTransport(base http.RoundTripper, fallbackModel string) *refusalFallbackTransport {
@@ -41,7 +67,34 @@ func newRefusalFallbackTransport(base http.RoundTripper, fallbackModel string) *
 }
 
 func (t *refusalFallbackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.fallbackModel != "" && t.flipped.Load() {
+	if t.fallbackModel == "" {
+		return t.base.RoundTrip(req)
+	}
+	model := requestModel(req)
+	if !strings.HasPrefix(model, "claude-") {
+		// Non-claude model (deepseek/ollama/openai, ...) or unreadable body:
+		// exact legacy behavior (live sniff + sticky flip), no buffering, no
+		// retry, no credit header.
+		return t.roundTripLegacy(req)
+	}
+	return t.roundTripLadder(req, model)
+}
+
+// RoundTripMust is RoundTrip that panics on transport error; deterministic
+// callers and test scaffolding use it to surface wire failures loudly.
+func (t *refusalFallbackTransport) RoundTripMust(req *http.Request) *http.Response {
+	resp, err := t.RoundTrip(req)
+	if err != nil {
+		panic(err)
+	}
+	return resp
+}
+
+// roundTripLegacy is the pre-onda-1 behavior, kept verbatim: when the client
+// is flipped, subsequent requests are rewritten to the fallback model, and
+// every 200 body is sniffed live for a refusal that engages the flip.
+func (t *refusalFallbackTransport) roundTripLegacy(req *http.Request) (*http.Response, error) {
+	if t.flipped.Load() {
 		if nb, ok := swapRequestModel(req, t.fallbackModel); ok {
 			req.Body = io.NopCloser(bytes.NewReader(nb))
 			req.ContentLength = int64(len(nb))
@@ -57,14 +110,227 @@ func (t *refusalFallbackTransport) RoundTrip(req *http.Request) (*http.Response,
 	// Only sniff 200s: non-2xx responses carry no stop_reason and the body
 	// (often a small JSON error) must flow through untouched for upstream
 	// status handling.
-	if resp.StatusCode == http.StatusOK && t.fallbackModel != "" && !t.flipped.Load() {
-		resp.Body = newRefusalSniffBody(resp.Body, func() {
-			if t.flipped.CompareAndSwap(false, true) {
-				log.Printf("[llm] provider refused a turn (Anthropic cyber classifier); switching this client to fallback model %q for all subsequent turns", t.fallbackModel)
-			}
-		})
+	if resp.StatusCode == http.StatusOK && !t.flipped.Load() {
+		resp.Body = newRefusalSniffBody(resp.Body, t.fireFlip)
 	}
 	return resp, nil
+}
+
+func (t *refusalFallbackTransport) fireFlip() {
+	if t.flipped.CompareAndSwap(false, true) {
+		log.Printf("[llm] provider refused a turn (Anthropic cyber classifier); switching this client to fallback model %q for all subsequent turns", t.fallbackModel)
+	}
+}
+
+// roundTripLadder is the claude-* path (onda 1): the request rides the
+// fallback-credit beta header, the 200 stream is buffered up to
+// refusalBufferCap, and a structured refusal is resolved in-band with at most
+// one retry per ladderTarget. Acceptance pins the client to the accepting
+// model; a second refusal terminates the turn (replaying the original bytes)
+// and engages the legacy sticky flip.
+func (t *refusalFallbackTransport) roundTripLadder(req *http.Request, model string) (*http.Response, error) {
+	// Sticky-to-accepted overrides the legacy sticky flip: once a model proved
+	// it accepts this client's traffic, every claude turn goes straight to it.
+	target := t.pinnedModelString()
+	if target == "" && t.flipped.Load() {
+		target = t.fallbackModel
+	}
+	if target != "" {
+		if nb, ok := swapRequestModel(req, target); ok {
+			req.Body = io.NopCloser(bytes.NewReader(nb))
+			req.ContentLength = int64(len(nb))
+			req.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(nb)), nil
+			}
+			model = target
+		}
+	}
+	req.Header.Set("anthropic-beta", fallbackCreditBetaValue)
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp == nil {
+		return resp, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return resp, nil // 429/402 etc.: passthrough untouched
+	}
+	buf, complete := readAtMost(resp.Body, refusalBufferCap)
+	if !complete {
+		// Above the buffer cap: degrade to the legacy live path. Everything
+		// already consumed (cap+1 bytes) plus the still-open stream are
+		// re-served through the sniffer, which flips on a refusal frame past
+		// the cap. resp.Body stays open — the wrapper closes it when the
+		// consumer is done.
+		resp.Body = newRefusalSniffBody(&multiReadCloser{
+			r: io.MultiReader(bytes.NewReader(buf), resp.Body),
+			c: resp.Body,
+		}, t.fireFlip)
+		return resp, nil
+	}
+	resp.Body.Close()
+	sig := detectRefusalInBuffer(buf)
+	if !sig.isRefusal() {
+		return replayResponse(resp, buf), nil
+	}
+	next := ladderTarget(model, StepCategoryFrom(req.Context()), sig, t.fallbackModel)
+	retryReq, ok := buildLadderRequest(req, next, sig)
+	if !ok {
+		// Target equals the model already on the wire (e.g. the worker runs
+		// the fallback itself): re-issue the same body once — one extra draw
+		// before the turn can go terminal.
+		if !resetRequestBody(req) {
+			t.fireFlip()
+			return replayResponse(resp, buf), nil
+		}
+		retryReq = req
+	}
+	resp2, err2 := t.base.RoundTrip(retryReq)
+	if err2 != nil || resp2 == nil || resp2.StatusCode != http.StatusOK {
+		drainRespBody(resp2)
+		t.fireFlip()
+		log.Printf("[llm] ladder: retry to %s failed (%v); sticky to %s (request %s)", next, err2, t.fallbackModel, idOrDash(sig.messageID))
+		return replayResponse(resp, buf), nil
+	}
+	buf2, complete2 := readAtMost(resp2.Body, refusalBufferCap)
+	if !complete2 {
+		resp2.Body = newRefusalSniffBody(&multiReadCloser{
+			r: io.MultiReader(bytes.NewReader(buf2), resp2.Body),
+			c: resp2.Body,
+		}, t.fireFlip)
+		return resp2, nil
+	}
+	resp2.Body.Close()
+	sig2 := detectRefusalInBuffer(buf2)
+	if sig2.isRefusal() {
+		t.fireFlip()
+		log.Printf("[llm] ladder: second refusal on %s (%s) after retry to %s (request %s); sticky to %s", model, catOrNone(sig.category), next, idOrDash(sig.messageID), t.fallbackModel)
+		return replayResponse(resp, buf), nil
+	}
+	t.pinnedModel.Store(next)
+	log.Printf("[llm] ladder: refusal on %s resolved by %s (%s); pinning client to %s", model, next, catOrNone(sig.category), next)
+	return replayResponse(resp2, buf2), nil
+}
+
+// requestModel reads the top-level "model" from the request body without
+// consuming it; "" when the body can't be re-read or carries no model field.
+func requestModel(req *http.Request) string {
+	if req.GetBody == nil {
+		return ""
+	}
+	rc, err := req.GetBody()
+	if err != nil {
+		return ""
+	}
+	defer rc.Close()
+	raw, err := io.ReadAll(rc)
+	if err != nil {
+		return ""
+	}
+	var m struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	return m.Model
+}
+
+// ladderTarget is the onda 1 matrix: a model that offered a credit is retried
+// on the only model allowed to spend it; an opus refusal is terminal by
+// definition (nothing above it); an offensive step without credit escalates to
+// the strongest classifier-tolerant model; everything else drops to the env
+// fallback.
+func ladderTarget(model string, cat StepCategory, sig refusalSignal, fallback string) string {
+	if sig.creditToken != nil && model == modelSonnet55 {
+		return modelSonnet5
+	}
+	if model == modelOpus48 {
+		return fallback
+	}
+	if cat == StepOffensive {
+		return modelOpus48
+	}
+	return fallback
+}
+
+// readAtMost drains r into at most cap+1 bytes and reports whether the stream
+// ended within the cap (complete=true means buf holds the entire body).
+func readAtMost(r io.Reader, cap int) ([]byte, bool) {
+	buf, _ := io.ReadAll(io.LimitReader(r, int64(cap)+1))
+	return buf, len(buf) <= cap
+}
+
+// replayResponse serves a fully buffered body in place of the live stream,
+// fixing up the length headers.
+func replayResponse(orig *http.Response, buf []byte) *http.Response {
+	hdr := orig.Header.Clone()
+	hdr.Del("Content-Length")
+	hdr.Del("Transfer-Encoding")
+	hdr.Set("Content-Length", strconv.Itoa(len(buf)))
+	return &http.Response{
+		StatusCode:    orig.StatusCode,
+		Header:        hdr,
+		Body:          io.NopCloser(bytes.NewReader(buf)),
+		ContentLength: int64(len(buf)),
+	}
+}
+
+// multiReadCloser pairs a composite reader with the closer that actually owns
+// the stream beneath it.
+type multiReadCloser struct {
+	r io.Reader
+	c io.Closer
+}
+
+func (m *multiReadCloser) Read(p []byte) (int, error) { return m.r.Read(p) }
+func (m *multiReadCloser) Close() error               { return m.c.Close() }
+
+// resetRequestBody re-seats the request body from GetBody so the same
+// *http.Request can be RoundTripped again (RoundTrippers read req.Body once).
+func resetRequestBody(req *http.Request) bool {
+	if req.GetBody == nil {
+		return false
+	}
+	rc, err := req.GetBody()
+	if err != nil {
+		return false
+	}
+	raw, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil {
+		return false
+	}
+	req.Body = io.NopCloser(bytes.NewReader(raw))
+	req.ContentLength = int64(len(raw))
+	return true
+}
+
+// drainRespBody discards a response body we must consume but not surface.
+func drainRespBody(resp *http.Response) {
+	if resp != nil && resp.Body != nil {
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+}
+
+func (t *refusalFallbackTransport) pinnedModelString() string {
+	if v, ok := t.pinnedModel.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
+func catOrNone(category string) string {
+	if category != "" {
+		return category
+	}
+	return "no-credit"
+}
+
+func idOrDash(id string) string {
+	if id != "" {
+		return id
+	}
+	return "-"
 }
 
 // swapRequestModel returns the request body with its top-level "model" replaced
@@ -174,9 +440,9 @@ func (s *refusalSniffBody) Read(p []byte) (int, error) {
 // nested delta.stop_reason) and non-streaming message objects (root
 // stop_reason).
 type refusalEvent struct {
-	Type         string `json:"type"`
-	StopReason   string `json:"stop_reason"`
-	Delta        struct {
+	Type       string `json:"type"`
+	StopReason string `json:"stop_reason"`
+	Delta      struct {
 		StopReason string `json:"stop_reason"`
 	} `json:"delta"`
 }
@@ -223,12 +489,12 @@ func (s *refusalSniffBody) Close() error {
 // A zero stopReason means "not a refusal signal" (e.g. end_turn, or a body
 // that is neither SSE nor a message object).
 type refusalSignal struct {
-	stopReason      string // "refusal" | "content_filter" | other | ""
-	category        string // stop_details.category ("" when absent)
-	creditToken     *string // nil = no fallback credit offered (or null)
-	hasPrefillClaim *bool   // nil = field absent (treated as claimed on retry)
+	stopReason      string            // "refusal" | "content_filter" | other | ""
+	category        string            // stop_details.category ("" when absent)
+	creditToken     *string           // nil = no fallback credit offered (or null)
+	hasPrefillClaim *bool             // nil = field absent (treated as claimed on retry)
 	prefill         []json.RawMessage // raw content blocks of the refused message
-	messageID       string // response id, for operator logs
+	messageID       string            // response id, for operator logs
 }
 
 func (s refusalSignal) isRefusal() bool {
@@ -280,7 +546,7 @@ func detectRefusalInBuffer(buf []byte) refusalSignal {
 			}
 		case "content_block_start":
 			var f struct {
-				Index int `json:"index"`
+				Index        int `json:"index"`
 				ContentBlock struct {
 					Type string `json:"type"`
 					ID   string `json:"id"`
@@ -343,14 +609,14 @@ func detectRefusalInBuffer(buf []byte) refusalSignal {
 				}
 			case "tool_use":
 				input := json.RawMessage(`{}`)
-			if s := strings.TrimSpace(b.inputJSON); s != "" {
-				var v interface{}
-				if json.Unmarshal([]byte(s), &v) == nil {
-					if r, err := json.Marshal(v); err == nil {
-						input = r
+				if s := strings.TrimSpace(b.inputJSON); s != "" {
+					var v interface{}
+					if json.Unmarshal([]byte(s), &v) == nil {
+						if r, err := json.Marshal(v); err == nil {
+							input = r
+						}
 					}
 				}
-			}
 				if r, err := json.Marshal(struct {
 					Type  string          `json:"type"`
 					ID    string          `json:"id"`
@@ -368,8 +634,8 @@ func detectRefusalInBuffer(buf []byte) refusalSignal {
 	trimmed := bytes.TrimSpace(buf)
 	if len(trimmed) > 0 && trimmed[0] == '{' {
 		var f struct {
-			ID         string            `json:"id"`
-			StopReason string            `json:"stop_reason"`
+			ID          string `json:"id"`
+			StopReason  string `json:"stop_reason"`
 			StopDetails struct {
 				Category        string  `json:"category"`
 				CreditToken     *string `json:"fallback_credit_token"`

@@ -41,7 +41,10 @@ func refusalReq(t *testing.T, body string) *http.Request {
 const refusalReply = "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\",\"stop_details\":{\"category\":\"cyber\"}}}\n"
 const endTurnReply = "{\"type\":\"message_stop\"}"
 
-func TestRefusalFallbackFlipsAfterRefusedTurn(t *testing.T) {
+// Evolved for onda 1: an opus refusal without a credit resolves in-band by
+// retrying the fallback model, which accepts — so the client pins to the
+// accepted model instead of flipping.
+func TestRefusalFallbackResolvesByRetryAndPins(t *testing.T) {
 	rt := &refusalRT{reply: func(n int) []byte {
 		if n == 1 {
 			return []byte(refusalReply)
@@ -57,11 +60,14 @@ func TestRefusalFallbackFlipsAfterRefusedTurn(t *testing.T) {
 	if _, err := io.ReadAll(resp.Body); err != nil {
 		t.Fatalf("drain body: %v", err)
 	}
-	if !fb.flipped.Load() {
-		t.Fatal("flipped=false after reading a refusal turn, want true")
+	if fb.flipped.Load() {
+		t.Error("flipped=true after an acceptance resolution, want pin instead")
+	}
+	if got, _ := fb.pinnedModel.Load().(string); got != "claude-sonnet-4-6" {
+		t.Fatalf("pinnedModel = %q, want claude-sonnet-4-6", got)
 	}
 
-	// Second turn must arrive on the wire with the fallback model.
+	// Second turn must arrive on the wire with the pinned model.
 	if _, err := fb.RoundTrip(refusalReq(t, `{"model":"claude-opus-4-8","messages":[{"role":"user","content":"hi"}]}`)); err != nil {
 		t.Fatalf("second RoundTrip: %v", err)
 	}
