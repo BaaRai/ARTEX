@@ -1,0 +1,187 @@
+package sandbox
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+)
+
+// fakeDockerConflict routes container create/inspect/remove against an
+// in-memory holder so createContainer's 409 path can be exercised without a
+// Docker daemon.
+type fakeDockerConflict struct {
+	mu          sync.Mutex
+	creates     int
+	removes     []string
+	inspected   []string
+	holder      *holderSpec
+	createAfter int // first createAfter creates return 409
+}
+type holderSpec struct {
+	id    string
+	image string
+	env   []string
+	labels
+}
+type labels map[string]string
+
+func (f *fakeDockerConflict) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
+			f.creates++
+			if f.creates <= f.createAfter {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte("Conflict. The container name is already in use."))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "fresh-" + fmt.Sprint(f.creates)})
+		case r.Method == http.MethodGet && len(r.URL.Path) > len("/containers/") && r.URL.Path[len(r.URL.Path)-5:] == "/json":
+			name := r.URL.Path[len("/containers/") : len(r.URL.Path)-5]
+			f.inspected = append(f.inspected, name)
+			if f.holder == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": f.holder.id,
+				"Config": map[string]any{
+					"Image":  f.holder.image,
+					"Env":    f.holder.env,
+					"Labels": f.holder.labels,
+				},
+			})
+		case r.Method == http.MethodDelete && len(r.URL.Path) > len("/containers/"):
+			name := r.URL.Path[len("/containers/"):]
+			f.removes = append(f.removes, name)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func newConflictBackend(t *testing.T, fake *fakeDockerConflict) *DockerBackend {
+	t.Helper()
+	b := NewDockerBackend(DockerConfig{WorkspaceRoot: t.TempDir(), AuditRoot: t.TempDir()})
+	srv := httptest.NewServer(fake.handler())
+	t.Cleanup(srv.Close)
+	transport := b.http.Transport.(*http.Transport)
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	return b
+}
+
+func conflictSpec(taskID string) map[string]any {
+	return map[string]any{
+		"Image": "artex-egress:latest",
+		"Labels": map[string]string{
+			LabelTask:      taskID,
+			LabelComponent: ComponentProxy,
+			LabelManagedBy: ManagedByRunner,
+		},
+		"Env": []string{"ARTEX_TASK_ID=" + taskID, "ARTEX_SCOPE_DOMAINS=example.com"},
+	}
+}
+
+func TestCreateConflictAdoptsMatchingHolder(t *testing.T) {
+	spec := conflictSpec("t1")
+	fake := &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
+		id:     "existing-proxy",
+		image:  "artex-egress:latest",
+		env:    []string{"ARTEX_TASK_ID=t1", "ARTEX_SCOPE_DOMAINS=example.com", "EXTRA=1"},
+		labels: labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner},
+	}}
+	b := newConflictBackend(t, fake)
+	id, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
+	if err != nil {
+		t.Fatalf("createContainer = %v, want adopt", err)
+	}
+	if id != "existing-proxy" {
+		t.Fatalf("createContainer = %s, want adopted existing-proxy", id)
+	}
+	if len(fake.removes) != 0 {
+		t.Fatalf("adopted holder must not be removed, got removes %v", fake.removes)
+	}
+}
+
+func TestCreateConflictReclaimsOutdatedHolder(t *testing.T) {
+	spec := conflictSpec("t1")
+	// Same task and image, but the holder predates a scope change: its env
+	// lacks the ARTEX_SCOPE_DOMAINS the spec carries.
+	fake := &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
+		id:     "stale-proxy",
+		image:  "artex-egress:latest",
+		env:    []string{"ARTEX_TASK_ID=t1"},
+		labels: labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner},
+	}}
+	b := newConflictBackend(t, fake)
+	id, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
+	if err != nil {
+		t.Fatalf("createContainer = %v, want reclaim+recreate", err)
+	}
+	if id == "stale-proxy" {
+		t.Fatal("createContainer adopted a stale-scope holder")
+	}
+	if len(fake.removes) != 1 {
+		t.Fatalf("want exactly one reclaim, got removes %v", fake.removes)
+	}
+}
+
+func TestCreateConflictReclaimsVanishedHolder(t *testing.T) {
+	fake := &fakeDockerConflict{createAfter: 1, holder: nil}
+	b := newConflictBackend(t, fake)
+	id, err := b.createContainer(context.Background(), "artex-egress-t1", conflictSpec("t1"))
+	if err != nil {
+		t.Fatalf("createContainer = %v, want recreate after vanished holder", err)
+	}
+	if id == "" {
+		t.Fatal("createContainer returned empty ID")
+	}
+}
+
+func TestCreateConflictRefusesForeignHolder(t *testing.T) {
+	spec := conflictSpec("t1")
+	fake := &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
+		id:     "foreign",
+		image:  "artex-egress:latest",
+		env:    []string{"ARTEX_TASK_ID=t1", "ARTEX_SCOPE_DOMAINS=example.com"},
+		labels: labels{}, // no runner trust labels
+	}}
+	b := newConflictBackend(t, fake)
+	_, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
+	if err == nil {
+		t.Fatal("createContainer adopted a foreign container")
+	}
+	if len(fake.removes) != 0 {
+		t.Fatalf("foreign holder must never be removed, got removes %v", fake.removes)
+	}
+}
+
+func TestCreateConflictRefusesOtherTasksHolder(t *testing.T) {
+	spec := conflictSpec("t1")
+	fake := &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
+		id:     "other-task-proxy",
+		image:  "artex-egress:latest",
+		env:    []string{"ARTEX_TASK_ID=t2", "ARTEX_SCOPE_DOMAINS=example.com"},
+		labels: labels{LabelTask: "t2", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner},
+	}}
+	b := newConflictBackend(t, fake)
+	_, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
+	if err == nil {
+		t.Fatal("createContainer adopted another task's container")
+	}
+	if len(fake.removes) != 0 {
+		t.Fatalf("another task's holder must never be removed, got removes %v", fake.removes)
+	}
+}
