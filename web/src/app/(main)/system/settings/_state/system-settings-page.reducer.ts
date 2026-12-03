@@ -25,6 +25,8 @@ export type WebSearchSettings = {
   enabled: boolean;
   backend: string;
   proxy: string;
+  /** Base URL of the self-hosted SearXNG instance (not a secret, so the server echoes it). */
+  searxngUrl: string;
 };
 
 export type ApiKeyProvider = "brave" | "tavily" | "keenable";
@@ -46,6 +48,7 @@ export type SettingsRequest =
   | "braveKey"
   | "tavilyKey"
   | "keenableKey"
+  | "searxngUrl"
   | "proxy"
   | "globalProxy"
   | "workers"
@@ -82,7 +85,7 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     injectWorker: true,
     noaCompaction: false,
   },
-  webSearch: { enabled: false, backend: "ddgs", proxy: "" },
+  webSearch: { enabled: false, backend: "ddgs", proxy: "", searxngUrl: "" },
   apiKeys: {
     brave: { set: false, input: "" },
     tavily: { set: false, input: "" },
@@ -95,6 +98,7 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     "braveKey",
     "tavilyKey",
     "keenableKey",
+    "searxngUrl",
     "proxy",
     "globalProxy",
     "workers",
@@ -127,6 +131,7 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
       enabled: !!s.web_search_enabled,
       backend: s.web_search_backend || "ddgs",
       proxy: s.web_search_proxy ?? "",
+      searxngUrl: s.searxng_base_url ?? "",
     }),
   );
   next = setApiKey(next, "brave", { set: !!s.brave_key_set });

@@ -1,0 +1,41 @@
+# Optional SearXNG sidecar: a self-hosted metasearch engine for the web_search
+# tool ("SearXNG" source in System settings), so web search needs no API key.
+# Enable by adding this overlay to every compose command:
+#   docker compose -f docker-compose.yml -f docker-compose.searxng.yml up -d
+# Then choose "SearXNG (self-hosted)" in System settings -> Web search, set the
+# base URL to http://searxng:8080 and press Test.
+#
+# Upgrade: this is the upstream image (https://github.com/searxng/searxng), not a
+# fork. Pick a newer tag from https://hub.docker.com/r/searxng/searxng/tags, run
+# `docker buildx imagetools inspect <image>:<tag>` and use the top-level index
+# digest (it must list linux/amd64 and linux/arm64), as for the other pins.
+services:
+  searxng:
+    # Tag for readability, digest for immutability: the tag alone can be moved.
+    image: docker.io/searxng/searxng:2026.12.1-21ec6283b@sha256:d33fb80abb0cfc1fcb131d2d6eb85f9de0db11c6b0c37b173f2131611cc5566e
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      # Signs SearXNG's own cookies and links. Set a long random value in .env
+      # (e.g. `openssl rand -hex 32`); the default below only suits a private,
+      # unexposed instance and is the reason the port is bound to loopback.
+      SEARXNG_SECRET: ${ARTEX_SEARXNG_SECRET:-artex-private-searxng-secret-change-me}
+      # The Wikimedia and OpenStreetMap engines refuse to load without a contact
+      # URL (their usage policy asks for one in the User-Agent). Set your own in .env.
+      SEARXNG_CONTACT_URL: ${ARTEX_SEARXNG_CONTACT_URL:-https://github.com/BaaRai/ARTEX}
+    ports:
+      # Loopback only. ARTEX in Docker reaches it as http://searxng:8080 over the
+      # compose network; the host port is for an ARTEX running outside Docker
+      # (http://127.0.0.1:8080) and for opening the SearXNG UI yourself.
+      - "127.0.0.1:${ARTEX_SEARXNG_PORT:-8080}:8080"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    # Same rotation as the main compose file (a YAML anchor cannot cross files).
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
