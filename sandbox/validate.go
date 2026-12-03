@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"fmt"
-	"log"
 	"net/netip"
 	"path"
 	"regexp"
@@ -16,8 +15,13 @@ var (
 	scopeDomainRE = regexp.MustCompile(`^(\*\.)?[\p{L}\p{N}_-]+(\.[\p{L}\p{N}_-]+)*\.?$`)
 )
 
-// MaxScopeEntries caps scope_domains and scope_cidrs (each) in one request.
-const MaxScopeEntries = 1024
+// MaxScopeEntries caps scope_domains and scope_cidrs (each) in one request, and
+// MaxScopeBytes their comma-joined length: the egress proxy gets each list as one
+// environment string, which Linux limits to 128 KiB.
+const (
+	MaxScopeEntries = 8192
+	MaxScopeBytes   = 120 << 10
+)
 
 // ValidateTaskID verifies a task ID is safe for Docker names, labels, and workspace paths.
 func ValidateTaskID(id string) error {
@@ -55,7 +59,11 @@ func IsForbiddenEnvName(name string) bool {
 func isReservedEnvName(name string) bool {
 	u := strings.ToUpper(name)
 	switch u {
-	case "PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "BASH_ENV", "ENV", "GCONV_PATH", "PYTHONPATH":
+	case "PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+		"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "PROMPT_COMMAND",
+		"GCONV_PATH", "GLIBC_TUNABLES", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME",
+		"NODE_OPTIONS", "PERL5OPT", "PERL5LIB", "RUBYOPT", "JAVA_TOOL_OPTIONS",
+		"GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS":
 		return true
 	}
 	return strings.HasPrefix(u, "LD_")
@@ -131,37 +139,60 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if len(req.ScopeDomains) > MaxScopeEntries || len(req.ScopeCIDRs) > MaxScopeEntries {
 		return fmt.Errorf("%w: more than %d scope entries", ErrBadRequest, MaxScopeEntries)
 	}
-	var dropped int
-	req.ScopeDomains, dropped = filterScope(req.ScopeDomains, validScopeDomain)
-	n := dropped
-	req.ScopeCIDRs, dropped = filterScope(req.ScopeCIDRs, validScopeCIDR)
-	if n += dropped; n > 0 {
-		log.Printf("[runner] exec request: dropped %d invalid scope entries", n)
+	var d1, d2 []string
+	req.ScopeDomains, d1 = filterScope(req.ScopeDomains, canonScopeDomain)
+	req.ScopeCIDRs, d2 = filterScope(req.ScopeCIDRs, canonScopeCIDR)
+	req.droppedScope = append(d1, d2...)
+	if joinedLen(req.ScopeDomains) > MaxScopeBytes || joinedLen(req.ScopeCIDRs) > MaxScopeBytes {
+		return fmt.Errorf("%w: scope lists longer than %d bytes", ErrBadRequest, MaxScopeBytes)
 	}
 	return ValidateEnv(req.Env)
 }
 
-// filterScope keeps the entries ok accepts. Both backends join scope entries
-// with commas into the egress proxy's environment, so an entry holding a comma
-// would add entries nobody approved; it is dropped whole, never split. The
-// panel builds scope from free-text fields, so one odd entry must not fail
-// every command: a narrower scope fails closed at the deny-by-default proxy.
-func filterScope(entries []string, ok func(string) bool) ([]string, int) {
-	out := entries[:0:0]
+// filterScope keeps the canonical form of each entry canon accepts and returns
+// the dropped ones. Backends join scope entries with commas into the egress
+// proxy's environment, so only the canonical form (which never holds a comma,
+// space or IPv6 zone) is passed on, and an invalid entry is dropped whole,
+// never split. The panel builds scope from free-text fields, so one odd entry
+// must not fail every command: a narrower scope fails closed at the
+// deny-by-default proxy.
+func filterScope(entries []string, canon func(string) (string, bool)) (kept, dropped []string) {
+	kept = entries[:0:0]
 	for _, e := range entries {
-		if ok(e) {
-			out = append(out, e)
+		if c, ok := canon(e); ok {
+			kept = append(kept, c)
+		} else {
+			dropped = append(dropped, e)
 		}
 	}
-	return out, len(entries) - len(out)
+	return kept, dropped
 }
 
-func validScopeDomain(d string) bool { return len(d) <= 253 && scopeDomainRE.MatchString(d) }
-
-func validScopeCIDR(c string) bool {
-	if _, err := netip.ParsePrefix(c); err == nil {
-		return true
+func joinedLen(entries []string) int {
+	n := 0
+	for _, e := range entries {
+		n += len(e) + 1
 	}
-	_, err := netip.ParseAddr(c)
-	return err == nil
+	return n
+}
+
+func canonScopeDomain(d string) (string, bool) {
+	return d, len(d) <= 253 && scopeDomainRE.MatchString(d)
+}
+
+// canonScopeCIDR returns a prefix or address in canonical form. An address with
+// a zone is refused (the zone may hold any text, commas included), and an
+// IPv4-mapped IPv6 entry becomes the IPv4 range it maps.
+func canonScopeCIDR(c string) (string, bool) {
+	if p, err := netip.ParsePrefix(c); err == nil {
+		if p.Addr().Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
+		return p.Masked().String(), true
+	}
+	a, err := netip.ParseAddr(c)
+	if err != nil || a.Zone() != "" {
+		return "", false
+	}
+	return a.Unmap().String(), true
 }
