@@ -186,3 +186,23 @@ func TestKubeCancelledExecKeepsTask(t *testing.T) {
 		t.Fatalf("cancelled exec = %v; %d pods, %d tasks", err, f.count("pods"), b.WorkerCount())
 	}
 }
+
+// An IPv6 scope covering ::ffff:0:0/96 must not carry it as an except: the API
+// server rejects the policy and every exec of the task fails.
+func TestKubeIPv6ScopeHasNoMappedExcept(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	kt := &kubeTask{taskID: "t1", hash: kubeTaskHash("t1")}
+	for _, scope := range []string{"::/0", "::/1"} {
+		eg := dig(b.proxyPolicyObj("artex-p-"+kt.hash, kt, []string{scope}), "spec", "egress").([]any)
+		blk := dig(eg[len(eg)-1], "to", 0, "ipBlock").(map[string]any)
+		if blk["cidr"] != scope {
+			t.Fatalf("scope %s: block %v", scope, blk)
+		}
+		for _, x := range blk["except"].([]string) {
+			if strings.HasPrefix(x, "::ffff:") {
+				t.Errorf("scope %s: IPv4-mapped except %s", scope, x)
+			}
+		}
+	}
+}
