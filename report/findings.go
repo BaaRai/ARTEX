@@ -36,6 +36,16 @@ func findingTitle(f *db.DBFinding) string {
 	return nz(f.Name, nz(f.VulnClass, "Uncategorized"))
 }
 
+// canaryVerdict renders the canary verdict word for exports: "matched" when
+// the captured evidence quoted the task's own planted token (strong echo/leak
+// proof), "absent" otherwise.
+func canaryVerdict(matched bool) string {
+	if matched {
+		return "matched"
+	}
+	return "absent"
+}
+
 // FindingsMarkdown combines a batch of findings into a summary report (summary + grouped by severity,
 // each entry with class/status/owning task/evidence/detailed report).
 func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
@@ -78,6 +88,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 			fmt.Fprintf(&b, "- **Task**: %s\n", desc)
 		}
 		fmt.Fprintf(&b, "- **Found at**: %s\n", f.CreatedAt.Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(&b, "- **Canary**: %s\n", canaryVerdict(f.CanaryMatched))
 		q := qualityFromDBFinding(f)
 		b.WriteString(qualityBullets(q, false))
 		if s := strings.TrimSpace(f.Summary); s != "" {
@@ -108,6 +119,7 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 		fmt.Fprintf(&b, "- **Task**: %s\n", desc)
 	}
 	fmt.Fprintf(&b, "- **Found at**: %s\n", f.CreatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "- **Canary**: %s\n", canaryVerdict(f.CanaryMatched))
 	fmt.Fprintf(&b, "- **Generated at**: %s\n", generatedAt.Format("2006-01-02 15:04:05"))
 	q := qualityFromDBFinding(f)
 	b.WriteString(qualityBullets(q, false))
