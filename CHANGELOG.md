@@ -12,6 +12,7 @@ All notable changes to this project are documented in this file. The format is b
 ### Added
 
 - **`domain_suffix` asset interception rule kind**: a domain and its subdomains, matched on a label boundary. `example.com` matches `example.com` and `a.example.com`, but not `a.example.com.other.net` or `badexample.com`, which `fuzzy_domain`'s substring match also lets through; that makes it the kind to use for a task allow-list that covers a site. `*.example.com` and `.example.com` are stored as `example.com`. It is the label-boundary semantics the sandbox egress policy already applies, and a `domain_suffix` allow rule is now a scope domain for that policy too (`taskSandboxRunInfo` already read the kind). `fuzzy_domain` is unchanged. Migration `0026_asset_intercept_domain_suffix.sql` widens the `kind` CHECK constraint of both rule tables.
+- **Bundled ffuf wordlists**: `wordlists/` ships four curated offline-first lists (`common.txt`, `api.txt`, `subdomains.txt`, `params.txt`, 27,442 bytes total). The image bakes them at `/opt/wordlists` (`WORDLISTS_DIR`/`FFUF_WORDLISTS_DIR`), the release zips include them, and `api-security` points ffuf at the concrete paths; `wordlists/fetch-seclists.sh` pulls bigger community sets on demand (SecLists, Assetnote, Jhaddix, OneListForAll, n0kovo, api_wordlist) in `--small`/`--medium`/`--full` tiers, merged per bucket with a case-sensitive order-preserving unique check (`Admin`/`ADMIN`/`admin` stay distinct — targets are case-sensitive).
 
 ### Fixed
 
