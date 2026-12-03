@@ -48,6 +48,18 @@ func SandboxRequired() bool {
 	return ex != nil && ex.Mode == sandbox.ModeRequired
 }
 
+// DisableBackgroundTasksInSandbox reports whether the SDK's background-task
+// tools (Monitor/TaskOutput/TaskStop/TaskList) must stay out of a session.
+// In ARTEX_SANDBOX=required mode they execute the command as a local process
+// of the panel host: Monitor spawns it with tc.Tasks.Spawn, outside the
+// runner, the per-task egress proxy, the egress policy and the audit log,
+// defeating the fail-closed Bash posture ("no local fallback") for the very
+// same session. Sessions assembled in that mode disable them; the same
+// streaming use cases run as a sandboxed Bash call with a timeout instead.
+func DisableBackgroundTasksInSandbox() bool {
+	return SandboxRequired()
+}
+
 // SandboxRunInfo carries per-task sandbox metadata on context.Context.
 type SandboxRunInfo struct {
 	TaskID       string

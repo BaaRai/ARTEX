@@ -168,6 +168,10 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 
 		// On by default; ARTEX_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
+		// ARTEX_SANDBOX=required: Monitor would spawn the command locally on the
+		// panel host, outside the runner and the egress policy (see
+		// DisableBackgroundTasksInSandbox).
+		DisableBackgroundTasks: DisableBackgroundTasksInSandbox(),
 	}
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
