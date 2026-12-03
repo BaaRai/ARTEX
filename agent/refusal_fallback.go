@@ -492,6 +492,86 @@ func buildPrefillEcho(body []byte, hasPrefillClaim *bool, blocks []json.RawMessa
 	return out, true
 }
 
+// fallbackCreditBetaValue is the anthropic-beta feature header that opts a
+// request into fallback-credit accounting. The SAME value must ride the
+// original request (which earns the credit) and the retry (which spends it);
+// the API rejects requests whose credit state is inconsistent across the pair.
+const fallbackCreditBetaValue = "fallback-credit-2026-07-01"
+
+// buildLadderRequest derives the in-band retry of a refused Anthropic request:
+// the body is re-emitted with its model field replaced by target, the offered
+// fallback_credit_token attached (only when the API actually offered one), and
+// — when the refusal carries prefill content — one assistant message echoing
+// it appended to messages. Every other field (system, tools, tool_choice,
+// thinking, cache_control, ...) is preserved byte-for-byte. Headers are cloned
+// from the original with anthropic-beta forced to the credit value. ok=false
+// when the body cannot be re-read, is not a JSON object with a model, or is
+// already on target (nothing to retry) — the caller then keeps the legacy
+// path.
+func buildLadderRequest(req *http.Request, target string, sig refusalSignal) (*http.Request, bool) {
+	if req.GetBody == nil {
+		return nil, false
+	}
+	rc, err := req.GetBody()
+	if err != nil {
+		return nil, false
+	}
+	defer rc.Close()
+	raw, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, false
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, false
+	}
+	modelRaw, ok := m["model"]
+	if !ok {
+		return nil, false
+	}
+	var cur string
+	if json.Unmarshal(modelRaw, &cur) != nil || cur == "" || cur == target {
+		return nil, false
+	}
+	// Apply the prefill echo on the original body first: it may add an
+	// assistant message, and re-parsing its output keeps every other field
+	// untouched in one consistent map.
+	if len(sig.prefill) > 0 {
+		echoed, did := buildPrefillEcho(raw, sig.hasPrefillClaim, sig.prefill)
+		if did {
+			var mm map[string]json.RawMessage
+			if json.Unmarshal(echoed, &mm) != nil {
+				return nil, false
+			}
+			m = mm
+		}
+	}
+	nextModel, err := json.Marshal(target)
+	if err != nil {
+		return nil, false
+	}
+	m["model"] = nextModel
+	if sig.creditToken != nil && *sig.creditToken != "" {
+		tokenRaw, err := json.Marshal(*sig.creditToken)
+		if err != nil {
+			return nil, false
+		}
+		m["fallback_credit_token"] = tokenRaw
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return nil, false
+	}
+	nreq, err := http.NewRequestWithContext(req.Context(), req.Method, req.URL.String(), bytes.NewReader(out))
+	if err != nil {
+		return nil, false
+	}
+	headers := req.Header.Clone()
+	headers.Set("anthropic-beta", fallbackCreditBetaValue)
+	nreq.Header = headers
+	return nreq, true
+}
+
 // matchedToolResultIDs collects the tool_use ids answered by tool_result
 // blocks in the LAST user message of the conversation (earlier exchanges are
 // already settled; only the newest user turn can answer the refused tool_use).
