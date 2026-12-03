@@ -3642,6 +3642,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NotifyEnabled    *bool   `json:"notify_enabled"`
 		NotifyBaseURL    *string `json:"notify_public_base_url"`
 		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
+		// Detection engine model profile (issue #94): null = keep, 0 = clear (fall back to the task's, then the active profile).
+		DetectionLLMProfileID *int64 `json:"detection_llm_profile_id"`
 		userAgentPatch
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -3658,6 +3660,27 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if failed != nil {
 			writeErr(w, 500, failed.Error())
+			return
+		}
+	}
+	if req.DetectionLLMProfileID != nil {
+		id := *req.DetectionLLMProfileID
+		if id < 0 {
+			writeErr(w, 400, "detection_llm_profile_id must be a profile id, or 0 to clear it")
+			return
+		}
+		if id > 0 {
+			if p, err := s.m.pg.ProfileByID(id); err != nil || p == nil {
+				writeErr(w, 400, "detection_llm_profile_id names no LLM profile")
+				return
+			}
+		}
+		val := ""
+		if id > 0 {
+			val = strconv.FormatInt(id, 10)
+		}
+		if err := s.m.pg.SetSetting("detection_llm_profile_id", val); err != nil {
+			writeErr(w, 500, err.Error())
 			return
 		}
 	}

@@ -39,7 +39,7 @@ type detModel struct {
 	calls  []detCall
 	answer func(n int, req llm.CompletionRequest) (text, stop string, err error)
 	// block makes the model wait for the context (a slow or stuck provider).
-	block   bool
+	block   atomic.Bool
 	running atomic.Int32
 	peak    atomic.Int32
 	release chan struct{}
@@ -63,7 +63,7 @@ func (m *detModel) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 			break
 		}
 	}
-	if m.block {
+	if m.block.Load() {
 		select {
 		case <-ctx.Done():
 			return llm.Message{}, "", llm.Usage{}, ctx.Err()
@@ -508,7 +508,7 @@ func TestDetectionEngineCallAndInputBudget(t *testing.T) {
 	if run.Status != "completed" {
 		t.Fatalf("run: %+v", run)
 	}
-	if n := h2.model.count(); n > 8 || n != 2+2*detect.MaxRepairRounds {
+	if n := h2.model.count(); n > 8 || n != 2+detect.MaxRepairRounds {
 		t.Errorf("model calls with a validator: %d", n)
 	}
 	for _, r := range h2.rules(run.ID) {
@@ -604,14 +604,14 @@ func TestDetectionEngineProviderErrorTimeoutAndPanic(t *testing.T) {
 
 	// A slow call ends the run model_timeout; a slow run ends run_timeout.
 	slow := newDetHarness(t, goodAnswers)
-	slow.model.block = true
+	slow.model.block.Store(true)
 	slow.e.callTimeout = 80 * time.Millisecond
 	slow.startWorkers()
 	if run := slow.wait(slow.startRun(slow.a.finding), "completed", "failed", "stopped"); run.EndCode != "model_timeout" {
 		t.Fatalf("call timeout: %+v", run)
 	}
 	long := newDetHarness(t, goodAnswers)
-	long.model.block = true
+	long.model.block.Store(true)
 	long.e.callTimeout, long.e.runTimeout = 30*time.Second, 150*time.Millisecond
 	long.startWorkers()
 	if run := long.wait(long.startRun(long.a.finding), "completed", "failed", "stopped"); run.EndCode != "run_timeout" || run.Status != "failed" {
@@ -685,7 +685,7 @@ func TestDetectionEngineNoProfileAndRecordingProxy(t *testing.T) {
 
 func TestDetectionEngineStopMakesNoFurtherCall(t *testing.T) {
 	h := newDetHarness(t, goodAnswers)
-	h.model.block = true
+	h.model.block.Store(true)
 	h.startWorkers()
 	id := h.startRun(h.a.finding)
 	deadline := time.Now().Add(10 * time.Second)
@@ -745,7 +745,7 @@ func TestDetectionEngineRestartRecovery(t *testing.T) {
 
 func TestDetectionEngineConcurrencyCap(t *testing.T) {
 	h := newDetHarness(t, goodAnswers)
-	h.model.block = true
+	h.model.block.Store(true)
 	h.e.concurrency = 2
 	var ids []int64
 	ids = append(ids, h.startRun(h.a.finding))
@@ -765,7 +765,7 @@ func TestDetectionEngineConcurrencyCap(t *testing.T) {
 	if running != 2 || h.model.peak.Load() != 2 {
 		t.Fatalf("running=%d peak=%d, want the cap of 2", running, h.model.peak.Load())
 	}
-	h.model.block = false
+	h.model.block.Store(false)
 	close(h.model.release)
 	for _, id := range ids {
 		h.wait(id, "completed")
@@ -1105,7 +1105,7 @@ func TestDetectionSnapshotThatCannotBeDecodedIsAnInputError(t *testing.T) {
 
 func TestDetectionEngineFindingDeletedMidRunEndsQuietly(t *testing.T) {
 	h := newDetHarness(t, goodAnswers)
-	h.model.block = true
+	h.model.block.Store(true)
 	fid := h.extraFinding("doomed")
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
@@ -1127,5 +1127,49 @@ func TestDetectionEngineFindingDeletedMidRunEndsQuietly(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "failed code") {
 		t.Errorf("the worker must end quietly:\n%s", logs.String())
+	}
+}
+
+func TestDetectionEngineRepairRoundsAreCountedPerRunAndNeverLoseRules(t *testing.T) {
+	// Four repairable rules, a validator that always reports a syntax error, and repair answers that are always
+	// malformed. The run must still complete with every rule kept, within eight calls.
+	h := newDetHarness(t, func(n int, req llm.CompletionRequest) (string, string, error) {
+		switch req.System[0] {
+		case detect.SystemReconstruct:
+			return detR("attempt", "success"), "end_turn", nil
+		case detect.SystemSynthesise:
+			return detS([]map[string]any{detRule("attempt", detSigmaNet), detRule("attempt", detSigmaNet), detRule("success", detSigmaNet), detRule("success", detSigmaNet)},
+				"post_exploitation", "agent_behavior"), "end_turn", nil
+		}
+		return "not a rule", "end_turn", nil
+	})
+	h.e.validator = detValidatorFunc(func(req detect.ValidateRequest) detect.ValidateResult {
+		return detect.ValidateResult{State: detect.StateSyntaxError, Message: "bad"}
+	})
+	h.startWorkers()
+	run := h.wait(h.startRun(h.a.finding), "completed", "failed", "stopped")
+	if run.Status != "completed" || len(h.rules(run.ID)) != 4 {
+		t.Fatalf("run %+v rules %d", run, len(h.rules(run.ID)))
+	}
+	if n := h.model.count(); n > 8 {
+		t.Fatalf("model calls: %d", n)
+	}
+	for _, r := range h.rules(run.ID) {
+		if r.Validation != "syntax_error" {
+			t.Errorf("rule validation %s", r.Validation)
+		}
+	}
+}
+
+func TestDetectionSettingsProfileIsValidated(t *testing.T) {
+	a := newTicketAPI(t)
+	if w := a.do("PUT", "/api/settings", "application/json", `{"detection_llm_profile_id":99999999}`, ""); w.Code != 400 {
+		t.Fatalf("unknown profile: %d %s", w.Code, w.Body)
+	}
+	if w := a.do("PUT", "/api/settings", "application/json", `{"detection_llm_profile_id":-1}`, ""); w.Code != 400 {
+		t.Fatalf("negative: %d", w.Code)
+	}
+	if w := a.do("PUT", "/api/settings", "application/json", `{"detection_llm_profile_id":0}`, ""); w.Code != 200 {
+		t.Fatalf("clear: %d %s", w.Code, w.Body)
 	}
 }

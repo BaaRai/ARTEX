@@ -273,6 +273,7 @@ type detectionRun struct {
 	taskID  string
 	calls   int
 	maxCall int
+	repairs int // repair rounds used by the whole run (at most detect.MaxRepairRounds)
 }
 
 // run executes the steps of one run. Every error path ends in a documented state; a run that was stopped or
@@ -357,7 +358,12 @@ func (r *detectionRun) execute(c *db.ClaimedDetection) error {
 		return r.ctxOr(err, failure("input_error"))
 	}
 	window := cfg.CompactionWindow()
-	sel, man, err := detect.Select(in, detect.Budget(window), window, e.newFrame())
+	frame := e.newFrame()
+	budget := detect.Budget(window) - detect.PromptOverhead(in.Routing, in.Notes, frame)
+	if budget < 0 {
+		budget = 0
+	}
+	sel, man, err := detect.Select(in, budget, window, frame)
 	if man.Items != nil {
 		if mErr := e.pg.SetDetectionManifest(context.Background(), r.id, man.JSON()); mErr != nil && errors.Is(mErr, db.ErrDetectionNotRunning) {
 			return mErr
@@ -539,9 +545,10 @@ func (r *detectionRun) validate(rules []detect.FinalRule) error {
 			}
 			_ = r.logStep("validate", round+1, vstatus, res.State, "", len(fr.Rule.Sigma), 0, started)
 			fr.Validation, fr.PositiveHits, fr.BaselineHits, fr.Detail = res.State, res.PositiveHits, res.BaselineHits, res.Detail
-			if !res.Repairable() || round >= detect.MaxRepairRounds || r.calls+1 > r.maxCall {
+			if !res.Repairable() || r.repairs >= detect.MaxRepairRounds || r.calls >= r.maxCall {
 				break
 			}
+			r.repairs++
 			repaired, giveUp, err := r.repair(fr, res, round+1)
 			if err != nil {
 				return err
@@ -574,8 +581,8 @@ func (r *detectionRun) repair(fr *detect.FinalRule, res detect.ValidateResult, r
 		return detect.ParseS(text, detect.SContext{Routing: only, Supported: map[string]bool{orig.Stage: true}, OnlyStage: orig.Stage})
 	})
 	if err != nil {
-		if code, ok := failureCode(err); ok && code == "model_output_invalid" {
-			return nil, false, nil
+		if code, ok := failureCode(err); ok && (code == "model_output_invalid" || code == "model_budget") {
+			return nil, false, nil // the rule keeps its last verdict; nothing recorded so far is lost
 		}
 		return nil, false, err
 	}
@@ -621,6 +628,7 @@ func (r *detectionRun) record(shapeR *detect.ShapeR, rules []detect.FinalRule, s
 			return err
 		}
 		log.Printf("[detect] run=%d record failed", r.id)
+		_ = r.logStep("record", 2, "failed", "record_error", "", bytes, 0, started)
 		return failure("record_error")
 	}
 	log.Printf("[detect] run=%d completed outcome=%s rules=%d calls=%d", r.id, outcome, len(inputs), r.calls)

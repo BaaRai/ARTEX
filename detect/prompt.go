@@ -123,3 +123,11 @@ func ReaskLine(code, path string) string {
 	}
 	return s
 }
+
+// PromptOverhead is the size of the parts of the reconstruction message that sit outside the selected data: the
+// frame's introduction, the routing line, the operator's notes and the closing line. The engine takes it off the
+// selection budget, so the whole user message (not just the data) stays within the budget; the system prompt is
+// the separate fixed part of at most 8 KiB.
+func PromptOverhead(routing Routing, notes string, f Framer) int {
+	return len(f.Intro()) + len(routingLine(routing)) + len(operatorLine(notes)) + 160
+}

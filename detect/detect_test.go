@@ -404,3 +404,32 @@ func TestImportsStayPure(t *testing.T) {
 		}
 	}
 }
+
+// The whole reconstruction message, not just the data, stays within the budget: the notes, the routing line and the
+// frame's introduction are taken off the selection budget first.
+func TestReconstructMessageWithinBudgetWorstCase(t *testing.T) {
+	var assets []Asset
+	for i := 0; i < 10; i++ {
+		assets = append(assets, Asset{Technologies: []string{"nginx", "tomcat", "php", "imperva", "f5", "ssh", "redis", "linux", "windows"}, ServiceName: "svc"})
+	}
+	routing := RouteAssets(assets)
+	notes := strings.Repeat("n", 4000)
+	in := Input{Finding: FindingText{Name: "n", Summary: strings.Repeat("s", 9000), Evidence: strings.Repeat("e", 9000), Report: strings.Repeat("r", 9000)}, Routing: routing, Assets: assets, Notes: notes}
+	for i := 0; i < 12; i++ {
+		in.Bindings = append(in.Bindings, Binding{Ref: TrafficRef{BindingID: int64(i + 1), Role: "proof", URL: "http://h.example/p"}, ReqHead: strings.Repeat("a", 5000), RespHead: strings.Repeat("b", 3000)})
+	}
+	for _, window := range []int{32 << 10, 200 << 10} {
+		budget := Budget(window)
+		sel, _, err := Select(in, budget-PromptOverhead(routing, notes, testFrame{}), window, testFrame{})
+		if err != nil {
+			t.Fatalf("window %d: %v", window, err)
+		}
+		user := ReconstructUser(sel, routing, testFrame{})
+		if len(user) > budget {
+			t.Errorf("window %d: the user message is %d bytes, over the budget %d", window, len(user), budget)
+		}
+		if len(user)+len(SystemReconstruct) > budget+8<<10 {
+			t.Errorf("window %d: request %d over budget plus 8 KiB", window, len(user)+len(SystemReconstruct))
+		}
+	}
+}
