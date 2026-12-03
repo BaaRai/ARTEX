@@ -173,7 +173,7 @@ func TestEmbeddedMigrationsContiguous(t *testing.T) {
 // A deployed local image used bounty migrations 0022-0024 before upstream
 // published different migrations at those versions. Opening it with the
 // merged lineage must retain the old checksums in an archive, apply every
-// upstream migration, and replay bounty DDL at versions 0028-0030.
+// upstream migration, and replay bounty DDL at versions 0028-0031.
 func TestOpenAdoptsLegacyBountyMigrationHistory(t *testing.T) {
 	dsn := scratchDSN(t, "legacy_bounty")
 	preBountyFS := fstest.MapFS{}
@@ -227,8 +227,8 @@ func TestOpenAdoptsLegacyBountyMigrationHistory(t *testing.T) {
 		t.Fatalf("open merged migration lineage: %v", err)
 	}
 	currentRows := assertEmbeddedApplied(t, d)
-	if len(currentRows) != 30 {
-		t.Fatalf("current schema_migrations has %d rows, want 30", len(currentRows))
+	if len(currentRows) != 31 {
+		t.Fatalf("current schema_migrations has %d rows, want 31", len(currentRows))
 	}
 	for i, name := range []string{
 		"0022_target_gate_backfill.sql",
@@ -240,6 +240,7 @@ func TestOpenAdoptsLegacyBountyMigrationHistory(t *testing.T) {
 		"0028_bounty_research_tasks.sql",
 		"0029_bounty_approved_host.sql",
 		"0030_bounty_gate_required.sql",
+		"0031_bounty_automation_queue.sql",
 	} {
 		if got := currentRows[21+i].name; got != name {
 			t.Errorf("migration %04d = %s, want %s", 22+i, got, name)

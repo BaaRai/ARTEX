@@ -35,6 +35,7 @@ type Program struct {
 	Currency       string        `json:"currency,omitempty"`
 	RewardCurrency string        `json:"reward_currency,omitempty"`
 	RewardStatus   RewardStatus  `json:"reward_status"`
+	OffersBounties bool          `json:"offers_bounties,omitempty"`
 	MinRewardCents int64         `json:"min_reward_cents,omitempty"`
 	MaxRewardCents int64         `json:"max_reward_cents,omitempty"`
 	Policy         string        `json:"policy,omitempty"`
@@ -183,7 +184,7 @@ func normalizeHackerOnePrograms(payload hackerOneProgramList) []Program {
 		if name == "" {
 			name = handle
 		}
-		out = append(out, Program{Provider: "hackerone", ID: handle, Name: name, URL: "https://hackerone.com/" + url.PathEscape(handle), State: a.SubmissionState, Currency: currency, RewardCurrency: currency, RewardStatus: RewardAmountUnknown, Policy: strings.TrimSpace(a.Policy)})
+		out = append(out, Program{Provider: "hackerone", ID: handle, Name: name, URL: "https://hackerone.com/" + url.PathEscape(handle), State: a.SubmissionState, Currency: currency, RewardCurrency: currency, RewardStatus: RewardAmountUnknown, OffersBounties: a.OffersBounties, Policy: strings.TrimSpace(a.Policy)})
 	}
 	return out
 }

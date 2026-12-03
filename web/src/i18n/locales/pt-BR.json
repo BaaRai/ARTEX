@@ -2833,5 +2833,13 @@
   "The gate state could not be read.": "Não foi possível ler o estado do portão.",
   "This task has finished, so no tool call reads this gate.": "Esta tarefa terminou, então nenhuma chamada de ferramenta lê este portão.",
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "Regras de permissão não se aplicam a este portão: elas definem o escopo de ativos e a lista de saída do sandbox. O portão pede cada destino até que uma aprovação o fixe.",
-  "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "O portão está desligado e esta tarefa tem regras de bloqueio: elas serão armazenadas mas nunca avaliadas para destinos de rede."
+  "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "O portão está desligado e esta tarefa tem regras de bloqueio: elas serão armazenadas mas nunca avaliadas para destinos de rede.",
+  "Save researcher credentials to discover paid programs and automatically start up to three research tasks when their current rules clearly allow automation. Programs with ambiguous rules or unsupported targets wait for review.": "Salve as credenciais de pesquisador para descobrir programas remunerados e iniciar automaticamente até três tarefas de pesquisa quando as regras atuais permitirem claramente a automação. Programas com regras ambíguas ou alvos não compatíveis aguardam revisão.",
+  "Automatic program queue": "Fila automática de programas",
+  "Active bounty tasks": "Tarefas bounty ativas",
+  "Reserved slots": "Vagas reservadas",
+  "Loading automation status…": "Carregando status da automação…",
+  "Last sync": "Última sincronização",
+  "No programs in the queue yet. Saving credentials starts discovery automatically.": "Ainda não há programas na fila. Salvar as credenciais inicia a busca automaticamente.",
+  "Credentials are stored using ARTEX secret settings and never shown again. Saving them starts background discovery and policy review. Only programs with a published cash reward, an exact supported host, and clear permission for automated testing can start automatically. Reports are never submitted automatically.": "As credenciais são armazenadas nas configurações secretas do ARTEX e não são exibidas novamente. Ao salvá-las, a busca e a análise das regras começam em segundo plano. Só podem iniciar automaticamente programas com recompensa em dinheiro publicada, host exato compatível e permissão clara para testes automatizados. Relatórios nunca são enviados automaticamente."
 }

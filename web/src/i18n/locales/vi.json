@@ -2833,5 +2833,13 @@
   "The gate state could not be read.": "Không đọc được trạng thái cổng.",
   "This task has finished, so no tool call reads this gate.": "Tác vụ này đã kết thúc nên không còn lệnh gọi công cụ nào đọc cổng này.",
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "Quy tắc cho phép không áp dụng cho cổng này: chúng đặt phạm vi tài sản và danh sách ra ngoài của sandbox. Cổng sẽ hỏi cho mọi đích cho đến khi một phê duyệt ghim nó.",
-  "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Cổng đang tắt và tác vụ này có quy tắc chặn: chúng sẽ được lưu nhưng không bao giờ được đánh giá cho đích mạng."
+  "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Cổng đang tắt và tác vụ này có quy tắc chặn: chúng sẽ được lưu nhưng không bao giờ được đánh giá cho đích mạng.",
+  "Save researcher credentials to discover paid programs and automatically start up to three research tasks when their current rules clearly allow automation. Programs with ambiguous rules or unsupported targets wait for review.": "Lưu thông tin xác thực của nhà nghiên cứu để tìm các chương trình có thưởng và tự động bắt đầu tối đa ba tác vụ nghiên cứu khi quy tắc hiện tại cho phép tự động hóa một cách rõ ràng. Các chương trình có quy tắc mơ hồ hoặc mục tiêu không được hỗ trợ sẽ chờ xem xét.",
+  "Automatic program queue": "Hàng đợi chương trình tự động",
+  "Active bounty tasks": "Tác vụ bounty đang hoạt động",
+  "Reserved slots": "Số chỗ đã giữ",
+  "Loading automation status…": "Đang tải trạng thái tự động hóa…",
+  "Last sync": "Lần đồng bộ gần nhất",
+  "No programs in the queue yet. Saving credentials starts discovery automatically.": "Chưa có chương trình nào trong hàng đợi. Lưu thông tin xác thực sẽ tự động bắt đầu tìm kiếm.",
+  "Credentials are stored using ARTEX secret settings and never shown again. Saving them starts background discovery and policy review. Only programs with a published cash reward, an exact supported host, and clear permission for automated testing can start automatically. Reports are never submitted automatically.": "Thông tin xác thực được lưu trong cài đặt bí mật của ARTEX và không hiển thị lại. Khi lưu, quá trình tìm kiếm và xem xét chính sách sẽ chạy nền. Chỉ chương trình có tiền thưởng được công bố, máy chủ chính xác được hỗ trợ và cho phép rõ ràng việc kiểm thử tự động mới có thể tự khởi chạy. Báo cáo không bao giờ được gửi tự động."
 }

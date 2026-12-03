@@ -76,6 +76,7 @@ func TestBountyRoutesRequireAuthentication(t *testing.T) {
 	for _, pattern := range []string{
 		"GET /api/bounty/credentials",
 		"PUT /api/bounty/credentials",
+		"GET /api/bounty/automation",
 		"POST /api/bounty/discover",
 		"GET /api/bounty/programs/{provider}/{id}",
 		"POST /api/bounty/programs/{provider}/{id}/start",

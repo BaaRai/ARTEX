@@ -7,6 +7,45 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 )
 
+func TestAutomationEvaluationRequiresPublishedRewardPolicyAndExactHost(t *testing.T) {
+	base := bounty.Program{
+		Provider: "hackerone", ID: "test", Name: "test program", URL: "https://hackerone.com/test",
+		RewardStatus: bounty.RewardAmountPublished,
+		Policy:       "Automated scanners are permitted at low request rates.",
+		Scope:        []bounty.ScopeTarget{{Kind: "domain", Value: "api.example.com", RewardEligible: true}},
+	}
+	row, ready := evaluateBountyProgram(base)
+	if !ready || row.Status != "ready" || row.Target != "api.example.com" || row.ScopeHash == "" {
+		t.Fatalf("explicitly permitted paid exact host = %+v, ready=%v", row, ready)
+	}
+	base.RewardStatus, base.OffersBounties = bounty.RewardAmountUnknown, true
+	row, ready = evaluateBountyProgram(base)
+	if !ready || row.Status != "ready" {
+		t.Fatalf("HackerOne's published offers_bounties flag and eligible scope should qualify: %+v, ready=%v", row, ready)
+	}
+
+	base.Scope[0].Value = "*.example.com"
+	row, ready = evaluateBountyProgram(base)
+	if ready || row.Status != "needs_review" || row.Target != "" {
+		t.Fatalf("wildcard host was auto-authorized: %+v, ready=%v", row, ready)
+	}
+
+	base.Scope[0].Value = "api.example.com"
+	base.Policy = "Manual testing only. Automated scanners are prohibited."
+	row, ready = evaluateBountyProgram(base)
+	if ready || row.Status != "skipped" {
+		t.Fatalf("prohibited automation policy was not skipped: %+v, ready=%v", row, ready)
+	}
+
+	base.Policy = "Automated scanners are permitted."
+	base.RewardStatus = bounty.RewardAmountUnknown
+	base.OffersBounties = false
+	row, ready = evaluateBountyProgram(base)
+	if ready || row.Status != "skipped" {
+		t.Fatalf("unpublished reward was not skipped: %+v, ready=%v", row, ready)
+	}
+}
+
 func TestBountyStartCannotSelectUnrewardedInScopeAsset(t *testing.T) {
 	targets := []bounty.ScopeTarget{
 		{Kind: "domain", Value: "paid.example.test", RewardEligible: true},

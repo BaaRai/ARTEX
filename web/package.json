@@ -29,7 +29,8 @@
     "test:activity-merge": "node --test src/lib/activity-merge.test.mjs",
     "test:chat-mentions": "node --test src/lib/chat-mentions.test.mjs",
     "test:format": "node --test src/lib/format.test.mjs",
-    "test:http-href": "node --test src/lib/http-href.test.mjs"
+    "test:http-href": "node --test src/lib/http-href.test.mjs",
+    "test:bounty-mock": "node --test src/lib/mock/bounty.test.mjs"
   },
   "lint-staged": {
     "*.{js,ts,jsx,tsx}": ["biome check --write --no-errors-on-unmatched"]

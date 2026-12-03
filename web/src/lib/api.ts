@@ -23,6 +23,7 @@ import type {
   Audit,
   BatchCategoryItem,
   BatchControlItem,
+  BountyAutomationStatus,
   BountyCredentialsStatus,
   BountyDiscoveryResult,
   BountyProgramReview,
@@ -270,7 +271,7 @@ export const api = {
       isolation?: { mode: "isolated" | "degraded"; reason?: string };
     }>("/health"),
 
-  // ---- bounty program discovery (read-only until an operator explicitly starts a reviewed task) ----
+  // ---- bounty program discovery and automated queue ----
   bountyCredentials: () => get<BountyCredentialsStatus>("/bounty/credentials"),
   setBountyCredentials: (input: {
     hackerone_username?: string;
@@ -278,6 +279,7 @@ export const api = {
     bugcrowd_username?: string;
     bugcrowd_token?: string;
   }) => put<BountyCredentialsStatus>("/bounty/credentials", input),
+  bountyAutomationStatus: () => get<BountyAutomationStatus>("/bounty/automation"),
   discoverBountyPrograms: () => post<BountyDiscoveryResult>("/bounty/discover", {}),
   bountyProgramReview: (provider: string, id: string) =>
     get<BountyProgramReview>(`/bounty/programs/${encodeURIComponent(provider)}/${encodeURIComponent(id)}`),

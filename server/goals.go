@@ -197,7 +197,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		if err != nil {
 			return false, fmt.Errorf("check bounty task capacity: %w", err)
 		}
-		bountyAtCapacity = activeBountyTasks >= 2
+		bountyAtCapacity = activeBountyTasks >= bountyAutomationLimit
 	}
 
 	// Work added to a task that is already admitted only needs a wake-up. This
@@ -403,7 +403,7 @@ func (s *Server) reconcileConcurrency() {
 				log.Printf("[concurrency] task %s could not check bounty research capacity: %v", task.ID, err)
 				continue
 			}
-			if active >= 2 {
+			if active >= bountyAutomationLimit {
 				continue
 			}
 		} else {

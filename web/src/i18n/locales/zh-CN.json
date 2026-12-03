@@ -2833,5 +2833,13 @@
   "The gate state could not be read.": "无法读取门禁状态。",
   "This task has finished, so no tool call reads this gate.": "该任务已结束，不再有工具调用会读取此门禁。",
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "允许规则不作用于该门禁：它们只设定资产范围和沙盒出站清单。在获得审批固定之前，门禁会对每个目标发起请求。",
-  "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "门禁已关闭，但该任务带有阻止规则：这些规则会被保存，但不会针对网络目标进行评估。"
+  "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "门禁已关闭，但该任务带有阻止规则：这些规则会被保存，但不会针对网络目标进行评估。",
+  "Save researcher credentials to discover paid programs and automatically start up to three research tasks when their current rules clearly allow automation. Programs with ambiguous rules or unsupported targets wait for review.": "保存研究者凭据后，系统会自动查找付费计划；只有当前规则明确允许自动化时，才会自动启动最多三个研究任务。规则含糊或目标不受支持的计划将等待审核。",
+  "Automatic program queue": "自动计划队列",
+  "Active bounty tasks": "正在运行的赏金任务",
+  "Reserved slots": "已预留名额",
+  "Loading automation status…": "正在加载自动化状态…",
+  "Last sync": "上次同步",
+  "No programs in the queue yet. Saving credentials starts discovery automatically.": "队列中暂无计划。保存凭据后会自动开始查找。",
+  "Credentials are stored using ARTEX secret settings and never shown again. Saving them starts background discovery and policy review. Only programs with a published cash reward, an exact supported host, and clear permission for automated testing can start automatically. Reports are never submitted automatically.": "凭据会保存在 ARTEX 的机密设置中，之后不会再次显示。保存后会在后台开始查找计划并检查规则。只有公开了现金奖励、具有受支持的精确主机且明确允许自动化测试的计划才会自动启动。系统绝不会自动提交报告。"
 }

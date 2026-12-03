@@ -42,7 +42,7 @@ func restoreConcurrencySetting(t *testing.T, m *Manager) func() {
 	}
 }
 
-func TestBountyAdmissionQueuesThirdTaskAndStartsItAfterSlotOpens(t *testing.T) {
+func TestBountyAdmissionQueuesFourthTaskAndStartsItAfterSlotOpens(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
@@ -53,7 +53,7 @@ func TestBountyAdmissionQueuesThirdTaskAndStartsItAfterSlotOpens(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tasks := make([]*Task, 3)
+	tasks := make([]*Task, 4)
 	on := true
 	for i := range tasks {
 		tasks[i], err = m.CreateTaskWithOptions(fmt.Sprintf("bounty %d", i), "bounded test", db.TaskCreateOptions{TargetGate: &on})
@@ -70,7 +70,7 @@ func TestBountyAdmissionQueuesThirdTaskAndStartsItAfterSlotOpens(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if i < 2 {
+		if i < 3 {
 			if err := m.SetTaskStatus(tasks[i].ID, "running"); err != nil {
 				t.Fatalf("mark active bounty task: %v", err)
 			}
@@ -87,18 +87,18 @@ func TestBountyAdmissionQueuesThirdTaskAndStartsItAfterSlotOpens(t *testing.T) {
 	})
 
 	s := newAdmissionTestServer(m, nil)
-	queued, err := s.admitTask(tasks[2], "bootstrap")
+	queued, err := s.admitTask(tasks[3], "bootstrap")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !queued || !tasks[2].Queued {
-		t.Fatalf("third bounty task should wait in queue: queued=%v task=%+v", queued, tasks[2])
+	if !queued || !tasks[3].Queued {
+		t.Fatalf("fourth bounty task should wait in queue: queued=%v task=%+v", queued, tasks[3])
 	}
 	if err := m.SetTaskStatus(tasks[0].ID, "done"); err != nil {
 		t.Fatal(err)
 	}
 	s.reconcileConcurrency()
-	if tasks[2].Queued {
+	if tasks[3].Queued {
 		t.Fatal("queued bounty task did not start after an active bounty slot opened")
 	}
 }

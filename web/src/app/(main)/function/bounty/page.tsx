@@ -12,7 +12,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { BountyCredentialsStatus, BountyProgram, BountyProgramReview, BountyTaskStartResult } from "@/lib/types";
+import type {
+  BountyAutomationStatus,
+  BountyCredentialsStatus,
+  BountyProgram,
+  BountyProgramReview,
+  BountyTaskStartResult,
+} from "@/lib/types";
 
 type CredentialForm = {
   hackerone_username: string;
@@ -38,6 +44,7 @@ function reward(program: BountyProgram): string {
 
 export default function BountyProgramsPage() {
   const [credentials, setCredentials] = React.useState<BountyCredentialsStatus | null>(null);
+  const [automation, setAutomation] = React.useState<BountyAutomationStatus | null>(null);
   const [form, setForm] = React.useState(blankCredentials);
   const [programs, setPrograms] = React.useState<BountyProgram[]>([]);
   const [connectorErrors, setConnectorErrors] = React.useState<Record<string, string>>({});
@@ -56,9 +63,21 @@ export default function BountyProgramsPage() {
       setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
+  const refreshAutomation = React.useCallback(async () => {
+    try {
+      setAutomation(await api.bountyAutomationStatus());
+    } catch {
+      // Keep the last known queue state visible during a transient poll error.
+    }
+  }, []);
   React.useEffect(() => {
     void refreshCredentials();
   }, [refreshCredentials]);
+  React.useEffect(() => {
+    void refreshAutomation();
+    const timer = window.setInterval(() => void refreshAutomation(), 10_000);
+    return () => window.clearInterval(timer);
+  }, [refreshAutomation]);
 
   async function saveCredentials(clear = false) {
     setBusy(true);
@@ -69,6 +88,7 @@ export default function BountyProgramsPage() {
         : Object.fromEntries(Object.entries(form).filter(([, value]) => value.trim()));
       setCredentials(await api.setBountyCredentials(values));
       setForm(blankCredentials);
+      void refreshAutomation();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -130,13 +150,19 @@ export default function BountyProgramsPage() {
   }
 
   const configured = Boolean(credentials?.hackerone_configured || credentials?.bugcrowd_configured);
+  const automationQueue = Array.isArray(automation?.queue) ? automation.queue : [];
+  const activeAutomationTasks = typeof automation?.active_tasks === "number" ? automation.active_tasks : 0;
+  const reservedAutomationTasks = typeof automation?.reserved_tasks === "number" ? automation.reserved_tasks : 0;
+  const maxAutomationTasks = typeof automation?.max_active_tasks === "number" ? automation.max_active_tasks : 3;
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-4 md:p-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-semibold text-2xl">{t("Bounty Programs")}</h1>
           <p className="mt-1 max-w-3xl text-muted-foreground text-sm">
-            {t("Find paid bug bounty programs. Discovery is read-only; review rules and scope before research starts.")}
+            {t(
+              "Save researcher credentials to discover paid programs and automatically start up to three research tasks when their current rules clearly allow automation. Programs with ambiguous rules or unsupported targets wait for review.",
+            )}
           </p>
         </div>
         <Button onClick={() => void discover()} disabled={busy || !configured}>
@@ -162,12 +188,62 @@ export default function BountyProgramsPage() {
 
       <Card>
         <CardHeader>
+          <CardTitle>{t("Automatic program queue")}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-muted-foreground text-sm">
+            {automation
+              ? `${t("Active bounty tasks")}: ${activeAutomationTasks}/${maxAutomationTasks} · ${t("Reserved slots")}: ${reservedAutomationTasks}/${maxAutomationTasks}`
+              : t("Loading automation status…")}
+          </p>
+          {automation?.last_sync_at && (
+            <p className="text-muted-foreground text-xs">
+              {t("Last sync")}: {new Date(automation.last_sync_at).toLocaleString()}
+            </p>
+          )}
+          {automation?.sync_error && (
+            <p role="status" className="text-destructive text-sm">
+              {automation.sync_error}
+            </p>
+          )}
+          {automationQueue.length ? (
+            <ul className="space-y-2">
+              {automationQueue.map((item) => (
+                <li
+                  key={`${item.provider}:${item.program_id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm"
+                >
+                  <div className="min-w-0">
+                    <p className="font-medium">
+                      {item.name || item.program_id} <span className="text-muted-foreground">· {item.provider}</span>
+                    </p>
+                    <p className="text-muted-foreground">{item.reason}</p>
+                    {item.target && (
+                      <p className="break-all text-muted-foreground">
+                        {t("Target")}: {item.target}
+                      </p>
+                    )}
+                  </div>
+                  <Badge variant={item.status === "running" ? "default" : "secondary"}>{t(item.status)}</Badge>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-muted-foreground text-sm">
+              {t("No programs in the queue yet. Saving credentials starts discovery automatically.")}
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
           <CardTitle>{t("Researcher API credentials")}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <p className="text-muted-foreground text-sm">
             {t(
-              "Credentials are stored using ARTEX secret settings and never shown again. Use researcher API credentials with access to eligible programs.",
+              "Credentials are stored using ARTEX secret settings and never shown again. Saving them starts background discovery and policy review. Only programs with a published cash reward, an exact supported host, and clear permission for automated testing can start automatically. Reports are never submitted automatically.",
             )}
           </p>
           <div className="grid gap-4 md:grid-cols-2 md:gap-0">

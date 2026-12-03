@@ -1073,6 +1073,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/auth/login" || path === "/auth/init") return { token: "mock-demo" };
   if (path === "/auth/change-password") return { ok: true };
 
+  // ── bounty automation demo: static, inert data only ──
+  if (path === "/bounty/credentials" && m === "GET") return D.bountyCredentialsStatus;
+  if (path === "/bounty/credentials" && m === "PUT") return D.bountyCredentialsStatus;
+  if (path === "/bounty/automation" && m === "GET") return D.bountyAutomationStatus;
+  if (path === "/bounty/discover" && m === "POST") return { programs: [], errors: {} };
+
   // ── task cold archives ──
   if (path === "/task-archives" && m === "GET") {
     const page = Math.max(1, Number(q.get("page")) || 1);

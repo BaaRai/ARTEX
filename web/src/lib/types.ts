@@ -9,6 +9,38 @@ export interface BountyCredentialsStatus {
   bugcrowd_configured: boolean;
 }
 
+export interface BountyAutomationCandidate {
+  provider: "hackerone" | "bugcrowd";
+  program_id: string;
+  name: string;
+  url: string;
+  status:
+    | "pending"
+    | "checking"
+    | "ready"
+    | "needs_review"
+    | "skipped"
+    | "starting"
+    | "running"
+    | "completed"
+    | "failed";
+  reason: string;
+  scope_hash: string;
+  target?: string;
+  task_id?: number;
+  updated_at: string;
+}
+
+export interface BountyAutomationStatus {
+  enabled: boolean;
+  active_tasks: number;
+  reserved_tasks: number;
+  max_active_tasks: number;
+  last_sync_at: string;
+  sync_error: string;
+  queue: BountyAutomationCandidate[];
+}
+
 export interface BountyScopeTarget {
   kind: string;
   value: string;
@@ -27,6 +59,7 @@ export interface BountyProgram {
   currency?: string;
   reward_currency?: string;
   reward_status: "published" | "unknown";
+  offers_bounties?: boolean;
   min_reward_cents?: number;
   max_reward_cents?: number;
   scope?: BountyScopeTarget[];

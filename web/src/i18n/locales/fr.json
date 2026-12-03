@@ -2833,5 +2833,13 @@
   "The gate state could not be read.": "L'état du contrôle n'a pas pu être lu.",
   "This task has finished, so no tool call reads this gate.": "Cette tâche est terminée : aucun appel d'outil ne lit ce contrôle.",
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "Les règles d'autorisation ne s'appliquent pas à ce contrôle : elles définissent le scope des actifs et la liste de sortie de la sandbox. Le contrôle demande chaque cible jusqu'à ce qu'une approbation l'épingle.",
-  "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Le contrôle est désactivé et cette tâche a des règles de blocage : elles seront stockées mais jamais évaluées pour les cibles réseau."
+  "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Le contrôle est désactivé et cette tâche a des règles de blocage : elles seront stockées mais jamais évaluées pour les cibles réseau.",
+  "Save researcher credentials to discover paid programs and automatically start up to three research tasks when their current rules clearly allow automation. Programs with ambiguous rules or unsupported targets wait for review.": "Enregistrez vos identifiants de chercheur pour découvrir des programmes rémunérés et lancer automatiquement jusqu'à trois tâches de recherche lorsque leurs règles actuelles autorisent clairement l'automatisation. Les programmes aux règles ambiguës ou aux cibles non prises en charge attendent une vérification.",
+  "Automatic program queue": "File automatique des programmes",
+  "Active bounty tasks": "Tâches bounty actives",
+  "Reserved slots": "Places réservées",
+  "Loading automation status…": "Chargement de l'état de l'automatisation…",
+  "Last sync": "Dernière synchronisation",
+  "No programs in the queue yet. Saving credentials starts discovery automatically.": "Aucun programme dans la file pour le moment. L'enregistrement des identifiants lance automatiquement la recherche.",
+  "Credentials are stored using ARTEX secret settings and never shown again. Saving them starts background discovery and policy review. Only programs with a published cash reward, an exact supported host, and clear permission for automated testing can start automatically. Reports are never submitted automatically.": "Les identifiants sont stockés dans les paramètres secrets d'ARTEX et ne sont plus affichés. Leur enregistrement lance la recherche et l'analyse des règles en arrière-plan. Seuls les programmes proposant une récompense en espèces publiée, un hôte exact pris en charge et une autorisation claire des tests automatisés peuvent démarrer automatiquement. Aucun rapport n'est envoyé automatiquement."
 }
