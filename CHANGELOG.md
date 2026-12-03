@@ -22,8 +22,16 @@ All notable changes to this project are documented in this file. The format is b
   with byte count and SHA-256) and the synchronous task directory is recreated, which v0.9.1 did not do
   (it spilled only the last 30000 bytes, `ARTEX_SANDBOX=off` only). It also changes deferred tools (Norma#62): the
   target of `ExecuteExtraTool` is authorized, hooked and run under its own name, so ARTEX's pre- and post-tool
-  hooks (target gate, intercept, output-file guard) now see the real tool name in addition to the invoker's;
-  a rewritten input is validated and permission-checked again; without the harness dispatcher the invoker refuses.
+  hooks fire for the real tool name in addition to the invoker's (the SDK's contract, pinned by
+  `TestDeferredToolRunsUnderTheSessionModeAndIsHookedByItsOwnName`; sessions run in bypass mode with no approval
+  callback, so a deferred tool that writes still runs); a rewritten input is validated and permission-checked
+  again; without the harness dispatcher the invoker refuses. Intercept switches and its LLM judge are per tool
+  name, so a deferred call can be reviewed twice (invoker, then target) when both names are enabled.
+- **Disk:** a long Bash result now leaves a complete copy (up to 50 MiB, with SHA-256) in the session's spill
+  directory (`<data>/spill/<kind>/<id>`) instead of about 30 KB; with `ARTEX_SANDBOX=off`. The existing sweep
+  (at start, directories unchanged for 7 days) is the only retention, so disk use of busy sessions grows until then.
+- A capped Bash result may exceed the 30000-character cap by a few characters (measured 30001): the SDK reserves
+  room for the older notice (Norma#81). The replay tests allow 64 characters for that result only.
 - Not done (issue #102 stays open): the behaviour review of the SDK's permission, memory-guard and
   envscrub changes against this line's code, the SDK's own tests at the tag (they run in the fork's CI), and signed
   fork tags (Norma#40).

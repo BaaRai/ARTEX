@@ -72,7 +72,7 @@ func TestScenarioLargeBashResultIsCappedAndSavedInEveryVariant(t *testing.T) {
 				t.Fatalf("%d requests, want 3 (the large command, the bounded read, the end)", len(reqs))
 			}
 			// The cap holds on every request, and nothing like 5 MiB is on the wire.
-			checkToolResultBounds(t, run.obs, false)
+			checkToolResultBoundsSlack(t, run.obs, false, spillCapSlack)
 			for i, rq := range reqs {
 				if rq.BodyBytes > largeBashRequestCeiling {
 					t.Errorf("request %d is %d bytes, above its ceiling of %d: the output was not capped", i, rq.BodyBytes, largeBashRequestCeiling)
@@ -83,7 +83,7 @@ func TestScenarioLargeBashResultIsCappedAndSavedInEveryVariant(t *testing.T) {
 				t.Fatalf("%d tool results in the second request, want 1", len(texts))
 			}
 			big := texts[0]
-			if len(big) < 20000 || len(big) > toolResultCap+toolResultCapSlack {
+			if len(big) < 20000 || len(big) > toolResultCap+spillCapSlack {
 				t.Errorf("the capped result is %d characters, want 20000 to %d", len(big), toolResultCap)
 			}
 			// The result says how much it left out, and that is what was left out.
@@ -91,7 +91,7 @@ func TestScenarioLargeBashResultIsCappedAndSavedInEveryVariant(t *testing.T) {
 			if m == nil {
 				t.Fatalf("the capped result does not say what it omitted")
 			}
-			if n, _ := strconv.Atoi(m[1]); n < largeOutputBytes-toolResultCap-toolResultCapSlack || n > largeOutputBytes-toolResultCap/2 {
+			if n, _ := strconv.Atoi(m[1]); n < largeOutputBytes-toolResultCap-spillCapSlack || n > largeOutputBytes-toolResultCap/2 {
 				t.Errorf("the result reports %d bytes omitted of a %d-byte output", n, largeOutputBytes)
 			}
 			// The complete output is saved to a file named in the result, inside the run's own
