@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"fmt"
 	"strconv"
 )
 
@@ -71,8 +72,9 @@ ON CONFLICT (key) DO NOTHING`, key, value)
 
 // RotatePassword stores hash and increments the monotonic version in one
 // transaction. A failure leaves both rows unchanged. The returned version is
-// the value new sessions must carry.
-func (d *DB) RotatePassword(hashKey, hash, versionKey string) (int64, error) {
+// the value new sessions must carry. When revokeUser is set, every session of
+// that user is revoked in the same transaction.
+func (d *DB) RotatePassword(hashKey, hash, versionKey, revokeUser string) (int64, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, err
@@ -99,16 +101,25 @@ RETURNING value`, versionKey).Scan(&raw); err != nil {
 	if err != nil {
 		return 0, err
 	}
+	if err := revokeSessionsOf(tx, revokeUser); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	return n, nil
 }
 
-// InsertPassword writes the hash only when that key is absent, and sets the
-// version to 1 in the same transaction. inserted is false when the hash
-// already exists; the version row is then left as it was.
-func (d *DB) InsertPassword(hashKey, hash, versionKey string) (version int64, inserted bool, err error) {
+// InsertPassword writes the hash only when that key is absent, and in the same
+// transaction sets the version to 1, or to the stored version plus one when a
+// version row is left from an earlier password (its hash was removed, for
+// example by hand to run the first-time setup again). The version never goes
+// back, so a token bound to an earlier password, which may have no session
+// row to revoke, is not accepted again. inserted is false when the hash
+// already exists; the version row is then left as it was. When revokeUser is
+// set and the hash is written, every session of that user is revoked in the
+// same transaction.
+func (d *DB) InsertPassword(hashKey, hash, versionKey, revokeUser string) (version int64, inserted bool, err error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, false, err
@@ -131,15 +142,38 @@ ON CONFLICT (key) DO NOTHING`, hashKey, sealed)
 	if n == 0 {
 		return 0, false, nil
 	}
-	if _, err := tx.Exec(`
+	var raw string
+	if err := tx.QueryRow(`
 INSERT INTO settings(key, value) VALUES ($1, '1')
-ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, versionKey); err != nil {
+ON CONFLICT (key) DO UPDATE
+SET value = (settings.value::bigint + 1)::text, updated_at = now()
+RETURNING value`, versionKey).Scan(&raw); err != nil {
+		return 0, false, err
+	}
+	version, err = strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, false, err
+	}
+	if err := revokeSessionsOf(tx, revokeUser); err != nil {
 		return 0, false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, false, err
 	}
-	return 1, true, nil
+	return version, true, nil
+}
+
+// revokeSessionsOf revokes every active session of username (any letter
+// case) inside tx. An empty username revokes nothing.
+func revokeSessionsOf(tx *sql.Tx, username string) error {
+	if username == "" {
+		return nil
+	}
+	if _, err := tx.Exec(`UPDATE user_sessions SET revoked_at=now()
+WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM users WHERE lower(username)=lower($1))`, username); err != nil {
+		return fmt.Errorf("revoke sessions: %w", err)
+	}
+	return nil
 }
 
 // GetBool returns the boolean setting, or def when unset/unparseable.
