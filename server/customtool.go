@@ -741,6 +741,20 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if res := intercept.GateRenderedURL(ctx, key, rawURL); res.Code != "" {
 		return actool.Errorf(guard.TargetBlockMessage(res)), nil
 	}
+	// The tool's own proxy is a connection the panel opens too: with the gate
+	// on it is a target, as a proxy named on a Bash command line is, and the
+	// dial is checked again (httpToolTransport). Gate off, it is not checked,
+	// like the tool URL itself, which may name a loopback or private address
+	// in that mode. In required mode the sandbox policy checks the proxy dial.
+	if sbPolicy == nil {
+		if proxy := s.toolOwnProxy(spec); proxy != "" {
+			// The proxy is a direct hop: ARTEX dials it itself, so its pin binds
+			// the addresses the approval resolved, not the name alone.
+			if res := intercept.GateRenderedURL(intercept.WithDirectHop(ctx), key, gateProxyURL(proxy)); res.Code != "" {
+				return actool.Errorf(guard.TargetBlockMessage(res)), nil
+			}
+		}
+	}
 	if err := intercept.CheckStatefulTool(ctx, key, nil, rawURL, method); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
@@ -949,9 +963,16 @@ func sandboxHTTPTransport(tr *http.Transport, policy *sandbox.EgressPolicy) *htt
 // httpToolTransport is the transport of one http tool call, or nil
 // (http.DefaultTransport). A call through a proxy keeps httpProxyTransport: it
 // dials the proxy, which makes the connection to the target. A direct call in
-// a gated scope connects through the pinned dialer, to addresses a pin covers.
+// a gated scope connects through the pinned dialer, to addresses a pin covers;
+// so does the tool's own proxy outside required mode.
 func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExec) *http.Transport {
 	if tr := s.httpProxyTransport(spec); tr != nil {
+		if intercept.GateOn(ctx) && !agent.SandboxRequired() && s.toolOwnProxy(spec) != "" {
+			// The proxy hop is direct: the dial resolves and pins its addresses,
+			// so a proxy name that later answers another address is refused.
+			tr.DialContext = intercept.PinnedDialerDirect(key)
+			tr.DisableKeepAlives = true
+		}
 		return tr
 	}
 	if !intercept.GateOn(ctx) {
@@ -1002,6 +1023,40 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 		}
 	}
 	return tr
+}
+
+// toolOwnProxy returns the proxy URL of the tool's own exec.proxy when the call
+// goes through it, "" when the call is direct or goes through the recording or
+// global proxy, endpoints the gate exempts as configured (see
+// httpProxyTransport).
+func (s *Server) toolOwnProxy(spec httpExec) string {
+	if spec.UseRecordingProxy {
+		if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
+			return ""
+		}
+		if proxyURLString(s.m.GlobalProxy()) != "" {
+			return ""
+		}
+	}
+	proxy := proxyURLString(spec.Proxy)
+	if _, err := url.Parse(proxy); err != nil {
+		return "" // httpProxyTransport goes direct
+	}
+	return proxy
+}
+
+// gateProxyURL is a tool proxy as the gate reads it: without credentials,
+// since the gate records the URL it checks, and with the port net/http dials
+// for a socks5 proxy that names none. "" (no host) fails closed in the gate.
+func gateProxyURL(proxy string) string {
+	u, err := url.Parse(proxyWithoutCredentials(proxy))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if s := strings.ToLower(u.Scheme); (s == "socks5" || s == "socks5h") && u.Port() == "" {
+		u.Host = strings.TrimSuffix(u.Host, ":") + ":1080" // u.Host keeps IPv6 brackets
+	}
+	return u.String()
 }
 
 // proxyURLString returns a proxy address as a URL: a bare host:port gets
