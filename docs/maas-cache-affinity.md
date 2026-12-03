@@ -30,7 +30,11 @@ Profiles persist `session_header_mode`, `session_recovery_mode` and `prompt_cach
 
 Omitted settings preserve the saved values. Without a saved profile, omitted modes are `off` (a supplied legacy header still selects `custom`); setting only the cache-key mode never enables header routing or recovery. New-profile forms default to `off`, and the environment fallback does not enable affinity. Select modes explicitly in a profile to opt in. An older client explicitly sending an empty `session_header_key` without a mode disables the header; explicitly selecting `auto` enables endpoint defaults. Legacy `POST /api/llm` updates preserve the saved policy and output-token limit, validate compatible protocol changes before saving, and rebuild the runtime from the full saved profile.
 
-Settings controls and the draft-policy preview are added by the UI follow-up.
+## Settings preview
+
+The LLM settings drawer exposes the header, recovery and body-key modes, and previews their resolved policy as the endpoint, API format or options change. It distinguishes disabled hints from unsupported automatic defaults. A recognized platform does not guarantee a cache hit.
+
+The authenticated, read-only `POST /api/llm/policy` endpoint uses the same policy resolver and SDK URL defaults as the runtime. It does not load credentials, access the database, resolve DNS, contact a provider or save a profile. Omitted draft modes normalize to `off`, matching runtime options; the UI submits its selected modes explicitly. The UI debounces requests and ignores responses for outdated inputs; draft changes still require Save.
 
 ## Defaults and evidence
 
@@ -59,6 +63,6 @@ Rotated bindings are held per provider instance and origin/logical session, sync
 
 ## Integration and dependency
 
-The provider layer and profile/API integration normalize options before constructing a provider. The UI follow-up adds settings controls and a draft-policy preview; the backend already preserves older clients' omitted and explicitly cleared fields.
+The provider, profile/API and settings UI changes are separate review units. Profile and draft-preview inputs normalize options before constructing or inspecting a provider; older clients retain their omitted-field and explicitly cleared-header semantics.
 
 This uses the same official `github.com/BaaRai/Norma v0.4.13` release as main. Request-scoped cache keys are applied by the ARTEX transport; endpoint fallback mirrors that pinned SDK release and is passed explicitly to the SDK. There is no personal fork or unreleased SDK prerequisite.

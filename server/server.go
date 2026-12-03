@@ -908,6 +908,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/llm", perm.Authenticated, s.getLLM)
 	s.handle(mux, "POST /api/llm", perm.Authenticated, s.setLLM)
 	s.handle(mux, "POST /api/llm/test", perm.Authenticated, s.testLLM)
+	s.handle(mux, "POST /api/llm/policy", perm.Authenticated, s.previewLLMPolicy)
 
 	// asset system
 	s.handle(mux, "GET /api/assets", perm.Authenticated, s.listAssets)
