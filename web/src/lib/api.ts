@@ -44,6 +44,7 @@ import type {
   Finding,
   FindingAssetTree,
   FindingDeepenResponse,
+  FindingExportService,
   FindingGroupsPage,
   FindingQuery,
   FindingReportState,
@@ -629,12 +630,18 @@ export const api = {
     scope: "filtered" | "all" | "selected";
     filters?: Omit<FindingQuery, "page" | "pageSize">;
     ids?: string[];
+    serviceId?: number;
   }) => {
     const p = new URLSearchParams({ format: opts.format, scope: opts.scope });
     if (opts.scope === "selected") {
       p.set("ids", (opts.ids ?? []).join(","));
     } else if (opts.scope === "filtered" && opts.filters) {
       for (const [k, v] of findingFilterParams(opts.filters)) p.set(k, v);
+    }
+    if (opts.serviceId) {
+      return post<{ count: number; status: number }>(`/exploration/findings/export?${p.toString()}`, {
+        service_id: opts.serviceId,
+      });
     }
     const r = await apiFetch(`/exploration/findings/export?${p.toString()}`);
     if (!r.ok) throw new Error(t("Export failed: {error}", { error: r.status }));
@@ -652,6 +659,12 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(url);
   },
+  findingExportServices: () => get<FindingExportService[]>("/finding-export-services"),
+  saveFindingExportService: (service: Omit<FindingExportService, "id"> & { id?: number }) =>
+    http<FindingExportService>(`/finding-export-services${service.id ? `/${service.id}` : ""}`, {
+      method: service.id ? "PUT" : "POST",
+      body: JSON.stringify({ name: service.name, config: service.config }),
+    }),
   getFinding: (id: string, contextTaskId?: string) =>
     get<Finding>(
       `/exploration/findings/${id}${contextTaskId ? `?context_task=${encodeURIComponent(contextTaskId)}` : ""}`,

@@ -921,6 +921,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/findings/asset-tree", perm.Authenticated, s.findingAssetTree)
 	s.handle(mux, "GET /api/exploration/findings/stats", perm.Authenticated, s.findingStats)
 	s.handle(mux, "GET /api/exploration/findings/export", perm.Authenticated, s.findingsExport)
+	s.handle(mux, "POST /api/exploration/findings/export", perm.Authenticated, s.exportFindingsToService)
+	s.handle(mux, "GET /api/finding-export-services", perm.Authenticated, s.listFindingExportServices)
+	s.handle(mux, "POST /api/finding-export-services", perm.Authenticated, s.saveFindingExportService)
+	s.handle(mux, "PUT /api/finding-export-services/{id}", perm.Authenticated, s.saveFindingExportService)
 	s.registerFindingTraffic(mux)
 	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.getFinding)
 	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
@@ -2594,35 +2598,10 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 //	Filter params severity/status/report_state/vulnclass/task_id/q/sort match the list endpoint (used when scope=filtered).
 func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	scope := q.Get("scope")
 	format := q.Get("format")
-
-	var ids []int64
-	var filter db.FindingFilter
-	switch scope {
-	case "selected":
-		for part := range strings.SplitSeq(q.Get("ids"), ",") {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
-			id, err := strconv.ParseInt(part, 10, 64)
-			if err != nil || id <= 0 {
-				writeErr(w, 400, "bad finding id: "+part)
-				return
-			}
-			ids = append(ids, id)
-		}
-		if len(ids) == 0 {
-			writeErr(w, 400, "no findings selected")
-			return
-		}
-	case "all":
-		// empty filter = no conditions added.
-	case "filtered", "":
-		filter = findingFilterFromQuery(q)
-	default:
-		writeErr(w, 400, "bad scope: "+scope)
+	filter, ids, err := findingExportSelection(q)
+	if err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 
@@ -2671,19 +2650,10 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		setDownload("text/csv; charset=utf-8", "findings-"+stamp+".csv")
 		_, _ = w.Write(report.FindingsCSV(fs))
 	case "json":
-		assets := s.resolveFindingAssets(fs)
-		out := make([]FindingDTO, 0, len(fs))
-		for _, f := range fs {
-			for i := range f.TrafficBindings {
-				f.TrafficBindings[i].Snapshot.ReqHead = ""
-				f.TrafficBindings[i].Snapshot.RespHead = ""
-			}
-			out = append(out, findingFromDB(f, assets))
-		}
 		setDownload("application/json; charset=utf-8", "findings-"+stamp+".json")
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(out)
+		_ = enc.Encode(s.findingExportDTOs(fs))
 	default:
 		writeErr(w, 400, "bad format: "+format)
 	}
