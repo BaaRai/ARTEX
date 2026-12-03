@@ -1,6 +1,6 @@
 # Provider cache affinity
 
-The provider layer resolves endpoint-specific cache-routing hints and can recover an expired TokenHub routing binding. Callers explicitly opt in through `agent.Config.Options`; existing profile, environment and connection-test paths continue using their legacy behavior until the configuration integration is added.
+The provider layer resolves endpoint-specific cache-routing hints and can recover an expired TokenHub routing binding. The profile and connection-test APIs pass normalized settings through `agent.Config.Options`; the environment fallback selects automatic defaults. Direct callers that omit the new options retain legacy behavior.
 
 ## Configuration contract
 
@@ -23,6 +23,14 @@ For an explicitly selected policy, omitted modes normalize to `off`, except that
 - `PromptCacheKeyMode`: `auto`, `session`, or `off`; an explicit session key requires the Chat Completions or Responses wire format.
 
 These controls are independent. Turning off the header disables header-based recovery but does not turn off the body key or the provider's own implicit cache. `llmpolicy.Resolve` and `Config.CachePolicy()` resolve policies without DNS or provider requests. Their results contain no credentials, prompts or session identifier values.
+
+## Profile configuration
+
+Profiles persist `session_header_mode`, `session_recovery_mode` and `prompt_cache_key_mode`. Existing nonempty custom headers migrate to `custom`; empty headers migrate to `auto`. Migration is repeatable and preserves explicit `off` settings. The API applies the same normalized policy to active profiles, profile-bound providers and connection tests.
+
+Omitted settings preserve the saved values. Without a saved profile, omitted modes are `off` (a supplied legacy header still selects `custom`); setting only the cache-key mode never enables header routing or recovery. New-profile UI defaults and the environment fallback select their automatic modes explicitly. An older client explicitly sending an empty `session_header_key` without a mode disables the header; explicitly selecting `auto` enables endpoint defaults. Legacy `POST /api/llm` updates preserve the saved policy and output-token limit, validate compatible protocol changes before saving, and rebuild the runtime from the full saved profile.
+
+Settings controls and the draft-policy preview are added by the UI follow-up.
 
 ## Defaults and evidence
 
@@ -51,6 +59,6 @@ Rotated bindings are held per provider instance and origin/logical session, sync
 
 ## Integration and dependency
 
-This change contains the resolver, provider/transport wrapper and their tests. Follow-up changes add profile persistence and API compatibility, then settings controls and a draft-policy preview. Each integration must normalize its options explicitly before constructing a provider, so adding this layer alone does not silently enable automatic routing for legacy callers.
+The provider layer and profile/API integration normalize options before constructing a provider. The UI follow-up adds settings controls and a draft-policy preview; the backend already preserves older clients' omitted and explicitly cleared fields.
 
 This uses the same official `github.com/BaaRai/Norma v0.4.13` release as main. Request-scoped cache keys are applied by the ARTEX transport; endpoint fallback mirrors that pinned SDK release and is passed explicitly to the SDK. There is no personal fork or unreleased SDK prerequisite.
