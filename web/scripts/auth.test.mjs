@@ -241,6 +241,17 @@ test("a 401 from /auth/login keeps the session and reports the server message", 
   assert.ok(!b.document.cookie.includes("max-age=0"), b.document.cookie);
 });
 
+test("a 401 from /auth/login without a JSON body falls back to Unauthorized", async () => {
+  const b = browser(() => ({ status: 401, body: "<html>401</html>" }));
+  const err = await b.api.login("ARTEX", "wrong").then(
+    () => assert.fail("login should fail"),
+    (e) => e,
+  );
+  assert.ok(err instanceof b.ApiError && err.status === 401 && err.message === "Unauthorized", String(err));
+  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+  assert.equal(b.window.location.href, "/tasks");
+});
+
 test("changePassword keeps the session on a wrong current password", async () => {
   const b = browser(() => ({ status: 403, body: '{"error":"Current password is wrong"}' }));
   const err = await b.api.changePassword("old", "new").then(
@@ -274,20 +285,28 @@ test("no other source file calls the network directly", () => {
   const src = new URL("../src/", import.meta.url);
   const allowed = new Set(["lib/api-fetch.ts", "lib/sse.ts"]);
   const direct = (file, text) => {
-    const kind = /\.(tsx|jsx)$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+    const kinds = {
+      tsx: ts.ScriptKind.TSX,
+      jsx: ts.ScriptKind.JSX,
+      js: ts.ScriptKind.JS,
+      mjs: ts.ScriptKind.JS,
+      cjs: ts.ScriptKind.JS,
+    };
+    const kind = kinds[file.slice(file.lastIndexOf(".") + 1)] ?? ts.ScriptKind.TS;
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
     let found = false;
     const visit = (node) => {
       if (found) return;
       if (ts.isCallExpression(node)) {
         const callee = node.expression;
-        if (ts.isIdentifier(callee) && callee.text === "fetch") found = true;
-        else if (ts.isPropertyAccessExpression(callee)) {
+        if (ts.isIdentifier(callee)) {
+          if (callee.text === "fetch" || callee.text === "sendBeacon") found = true;
+        } else if (ts.isPropertyAccessExpression(callee)) {
           const name = callee.name.text;
           const base = callee.expression;
           if (name === "fetch" && ts.isIdentifier(base) && ["window", "globalThis", "self"].includes(base.text))
             found = true;
-          if (name === "sendBeacon" && ts.isIdentifier(base) && base.text === "navigator") found = true;
+          if (name === "sendBeacon") found = true;
         }
       } else if (ts.isNewExpression(node)) {
         const callee = node.expression;
