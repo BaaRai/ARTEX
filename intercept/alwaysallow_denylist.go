@@ -29,6 +29,9 @@ var alwaysAllowDenylist = func() map[string]bool {
 			"mvn gradle dotnet apt apt-get dpkg dnf yum rpm pacman apk brew snap flatpak",
 		// version control and build generators: run hooks, aliases and script files
 		"git cmake ctest cpack",
+		// tools whose flags run code chosen by the caller: a prefix covers every flag
+		// (sqlmapapi: sqlmap's REST API server; argvProgramName strips its .py launcher)
+		"sqlmap sqlmapapi sqlite nmap",
 		// orchestration: run images, playbooks and plans
 		"docker docker-compose podman nerdctl kubectl helm ansible ansible-playbook terraform pulumi vagrant",
 		// destructive
@@ -44,12 +47,21 @@ var alwaysAllowDenylist = func() map[string]bool {
 }()
 
 // argvProgramName normalises a program token for the denylist: the basename,
-// in lower case, without a trailing version (python3.11, php8.2, perl5, pip3)
+// in lower case, without an interpreter or launcher extension (sqlmap.py,
+// sqlite3.exe), without a trailing version (python3.11, php8.2, perl5, pip3)
 // and with every mkfs.* variant reduced to mkfs.
 func argvProgramName(tok string) string {
 	name := strings.ToLower(path.Base(tok))
 	if strings.HasPrefix(name, "mkfs.") {
 		return "mkfs"
+	}
+	// A script or a Windows launcher runs the same program as its bare name:
+	// sqlmap.py, nmap.exe and sqlite3.exe must not slip past the denylist.
+	for _, ext := range []string{".exe", ".cmd", ".bat", ".ps1", ".py", ".pl", ".rb", ".sh", ".bash", ".lua", ".php", ".js"} {
+		if strings.HasSuffix(name, ext) {
+			name = strings.TrimSuffix(name, ext)
+			break
+		}
 	}
 	// Strip a trailing run of digits and dots, but only after a letter, so a
 	// name made only of digits (or ".") is kept as is.
