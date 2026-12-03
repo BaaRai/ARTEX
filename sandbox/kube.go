@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -72,6 +74,8 @@ type KubeConfig struct {
 	// ClusterCIDRs are the cluster's pod, service and node CIDRs. No task scope
 	// can open them (NetworkPolicy except + proxy deny). Without them, scope
 	// CIDRs that overlap private, loopback or link-local ranges are refused.
+	// Where the API server endpoints (default/kubernetes) lie outside them, as
+	// on managed clusters, list their addresses too: only the Service IP is added.
 	ClusterCIDRs []string
 
 	PodReadyTimeout time.Duration
@@ -96,7 +100,7 @@ type kubeTask struct {
 	taskID    string
 	hash      string
 	scopeHash string
-	workerPod string
+	workerPod string // pod names are unique per generation (kubePodName)
 	workerUID string
 	proxyPod  string
 	proxyUID  string
@@ -140,10 +144,14 @@ var DefaultProxyDeniedCIDRs = []string{
 // It includes the unspecified addresses (0.0.0.0/8, ::), which reach the proxy's
 // own host, IPv4-mapped IPv6, and link-local reached through NAT64.
 var kubeNeverCIDRs = []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "168.63.129.16/32", "100.100.100.200/32",
-	"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10", "fd00:ec2::254/128", "64:ff9b::a9fe:0/112"}
+	"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128", "64:ff9b::a9fe:0/112"}
 
 // kubeProbePublicAddr is dialled from the worker to prove it has no direct egress.
-const kubeProbePublicAddr = "1.1.1.1/443"
+// A deny probe passes only when it prints kubeProbeBlocked.
+const (
+	kubeProbePublicAddr = "1.1.1.1/443"
+	kubeProbeBlocked    = "artex-probe:blocked"
+)
 
 // NewKubernetesBackend builds a backend from cfg, filling defaults from the
 // in-cluster environment.
@@ -293,7 +301,8 @@ func (b *KubernetesBackend) Namespace() string { return b.cfg.Namespace }
 //	ARTEX_KUBE_RUNTIME_CLASS        optional RuntimeClass (gvisor, kata, ...)
 //	ARTEX_KUBE_SERVICE_ACCOUNT      service account for task pods (token never mounted)
 //	ARTEX_KUBE_PROXY_DENIED_CIDRS   comma list added to DefaultProxyDeniedCIDRs
-//	ARTEX_KUBE_CLUSTER_CIDRS        pod, service and node CIDRs no scope may open
+//	ARTEX_KUBE_CLUSTER_CIDRS        pod, service and node CIDRs no scope may open, and
+//	                                the API server endpoint addresses when outside them
 //	ARTEX_KUBE_DNS_NAMESPACE        default kube-system
 //	ARTEX_KUBE_DNS_LABELS           comma list of k=v; default k8s-app=kube-dns
 //	ARTEX_KUBE_POD_READY_TIMEOUT    Go duration; default 2m
@@ -359,6 +368,35 @@ func sha256Hex(s string) string {
 // kubeTaskHash keys a task's objects: 128 bits, short enough for names and labels.
 func kubeTaskHash(taskID string) string { return sha256Hex(taskID)[:32] }
 
+// kubeTaskID validates a task ID as given: ValidateTaskID trims, but here the
+// raw ID names directories and annotations.
+func kubeTaskID(id string) error {
+	if id != strings.TrimSpace(id) {
+		return fmt.Errorf("%w: task id has surrounding whitespace", ErrBadRequest)
+	}
+	return ValidateTaskID(id)
+}
+
+// kubePodNameRE matches task pod names: artex-<w|p>-<task hash>-<generation>.
+var kubePodNameRE = regexp.MustCompile(`^artex-([wp])-([0-9a-f]{32})-[0-9a-f]{6}$`)
+
+// kubePodName returns a new pod name for the task, never old. Each pod gets a
+// fresh name, so an exec still on its way to a replaced pod fails (404) instead
+// of landing in its replacement before that one is verified.
+func kubePodName(prefix, hash, old string) string {
+	for {
+		var r [3]byte
+		_, _ = rand.Read(r[:])
+		if n := prefix + hash + "-" + hex.EncodeToString(r[:]); n != old {
+			return n
+		}
+	}
+}
+
+func taskSelector(hash string) string {
+	return "?labelSelector=" + url.QueryEscape(LabelManagedBy+"="+ManagedByRunner+","+LabelTaskHash+"="+hash)
+}
+
 // owned reports whether an object carries the runner's labels for this task.
 func owned(m kubeObjectMeta, hash string) bool {
 	return m.Labels[LabelManagedBy] == ManagedByRunner && m.Labels[LabelTaskHash] == hash
@@ -381,7 +419,7 @@ func (b *KubernetesBackend) WorkerCount() int {
 }
 
 // Recover rebuilds task state from pods carrying artex.managed_by=artex-runner.
-// Only pods with the expected name, a valid task annotation whose hash matches
+// Only pods named by kubePodName, a valid task annotation whose hash matches
 // their label, and services with a real ClusterIP are adopted. Adopted tasks are
 // unverified: their first exec re-applies the policies and re-runs the probes.
 func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
@@ -416,9 +454,9 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 			continue
 		}
 		tid := p.Metadata.Annotations[AnnotationTaskID]
-		prefix := map[string]string{ComponentWorker: "artex-w-", ComponentProxy: "artex-p-"}[p.Metadata.Labels[LabelComponent]]
-		if ValidateTaskID(tid) != nil || kubeTaskHash(tid) != p.Metadata.Labels[LabelTaskHash] ||
-			prefix == "" || p.Metadata.Name != prefix+kubeTaskHash(tid) {
+		m := kubePodNameRE.FindStringSubmatch(p.Metadata.Name)
+		if kubeTaskID(tid) != nil || kubeTaskHash(tid) != p.Metadata.Labels[LabelTaskHash] || m == nil || m[2] != kubeTaskHash(tid) ||
+			map[string]string{"w": ComponentWorker, "p": ComponentProxy}[m[1]] != p.Metadata.Labels[LabelComponent] {
 			continue
 		}
 		kt := &kubeTask{taskID: tid, hash: kubeTaskHash(tid), proxyIP: svcIP[kubeTaskHash(tid)]}
@@ -748,7 +786,8 @@ func configPrefix(c string) (netip.Prefix, error) {
 	return p.Masked(), nil
 }
 
-// scopePrefixes parses scope CIDRs and IPs (already checked by ValidateExecRequest).
+// scopePrefixes parses scope CIDRs and IPs; ValidateExecRequest
+// (sandbox/validate.go) checks and canonicalizes entries.
 // An IPv4-mapped prefix is read as the IPv4 range it maps, so the private-range
 // filter and the never-reachable excepts apply to it.
 func scopePrefixes(cidrs []string) []netip.Prefix {
@@ -768,8 +807,9 @@ func scopePrefixes(cidrs []string) []netip.Prefix {
 
 // scopeForCluster drops, when ClusterCIDRs is not configured, scope CIDRs that
 // overlap private, loopback or link-local ranges: they could cover the cluster's
-// own pods, services or nodes. Like invalid entries (ValidateExecRequest) they
-// are dropped rather than failing every command: the narrower scope fails closed.
+// own pods, services or nodes. Like the invalid entries ValidateExecRequest
+// (sandbox/validate.go) drops, they are dropped rather than failing every
+// command: the narrower scope fails closed.
 func (b *KubernetesBackend) scopeForCluster(cidrs []string) []string {
 	if len(b.cfg.ClusterCIDRs) > 0 {
 		return cidrs
@@ -811,7 +851,7 @@ func (b *KubernetesBackend) applyPolicy(ctx context.Context, obj map[string]any)
 }
 
 // waitPodReady polls until every container of the pod is ready. It fails fast on
-// image pull errors and terminated containers.
+// image pull and container creation errors, crash loops and exited containers.
 func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, b.cfg.PodReadyTimeout)
 	defer cancel()
@@ -828,10 +868,13 @@ func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error
 			for _, cs := range p.Status.ContainerStatuses {
 				if w := cs.State.Waiting; w != nil {
 					switch w.Reason {
-					case "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError", "CreateContainerError":
+					case "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError", "CreateContainerError", "CrashLoopBackOff":
 						log.Printf("[runner] pod %s: %s: %.512s", name, w.Reason, w.Message)
 						return fmt.Errorf("pod %s: %s", name, w.Reason)
 					}
+				}
+				if t := cs.State.Terminated; t != nil {
+					return fmt.Errorf("pod %s: container exited (%.64s)", name, t.Reason)
 				}
 				if !cs.Ready {
 					ready = false
@@ -850,24 +893,25 @@ func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error
 }
 
 // podAlive reports whether the pod is running and ready and, when uid is set, is
-// still the exact pod the runner created.
-func (b *KubernetesBackend) podAlive(ctx context.Context, name, uid string) bool {
+// still the exact pod the runner created. Any other API error (a cancelled
+// request too) is returned: it says nothing about the pod.
+func (b *KubernetesBackend) podAlive(ctx context.Context, name, uid string) (bool, error) {
 	if name == "" {
-		return false
+		return false, nil
 	}
 	p, err := b.getPod(ctx, name)
-	if err != nil || p.Metadata.Deletion != nil || (uid != "" && p.Metadata.UID != uid) {
-		return false
-	}
-	if p.Status.Phase != "Running" {
-		return false
+	if err != nil || p.Metadata.Deletion != nil || (uid != "" && p.Metadata.UID != uid) || p.Status.Phase != "Running" {
+		if isKubeStatus(err, http.StatusNotFound) {
+			err = nil
+		}
+		return false, err
 	}
 	for _, cs := range p.Status.ContainerStatuses {
 		if !cs.Ready {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 // deletePodAndWait removes a pod immediately and waits until it is gone, so its
@@ -940,14 +984,13 @@ func (b *KubernetesBackend) setTask(taskID string, kt *kubeTask) {
 // pod cannot be removed the policies stay so it never runs without isolation.
 // found reports whether anything existed. Must be called with the task lock.
 func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found bool, err error) {
-	sel := "?labelSelector=" + url.QueryEscape(LabelManagedBy+"="+ManagedByRunner+","+LabelTaskHash+"="+hash)
 	for _, kind := range []string{"pods", "services", "networkpolicies"} {
 		var list struct {
 			Items []struct {
 				Metadata kubeObjectMeta `json:"metadata"`
 			} `json:"items"`
 		}
-		if err := b.do(ctx, http.MethodGet, b.nsPath(kind)+sel, nil, &list); err != nil {
+		if err := b.do(ctx, http.MethodGet, b.nsPath(kind)+taskSelector(hash), nil, &list); err != nil {
 			return found, err
 		}
 		var errs []error
@@ -982,12 +1025,22 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		kt = &cp
 	}
 	sh := sha256Hex(scopeFingerprint(scopeDomains, scopeCIDRs))
-	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" &&
-		b.podAlive(ctx, kt.proxyPod, kt.proxyUID) && b.podAlive(ctx, kt.workerPod, kt.workerUID) {
+	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
+	workerOK := false
+	if err == nil {
+		workerOK, err = b.podAlive(ctx, kt.workerPod, kt.workerUID)
+	}
+	if err != nil {
+		return nil, err // the pods may be fine: fail this exec only
+	}
+	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK {
 		return kt, nil
 	}
 	kt.verified = false
-	if err := b.setupTask(ctx, kt, sh, scopeDomains, scopeCIDRs); err != nil {
+	// A scope change replaces both pods, so the probes run in a worker no command
+	// has touched (a hostile process in a used worker could fake them).
+	keep := kt.scopeHash == sh
+	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keep && workerOK, scopeDomains, scopeCIDRs); err != nil {
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
@@ -1003,7 +1056,7 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 	return kt, nil
 }
 
-func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, scopeDomains, scopeCIDRs []string) error {
+func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string) error {
 	b.prepareDirs(kt.taskID)
 	name := func(prefix string) string { return prefix + kt.hash }
 
@@ -1039,29 +1092,37 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 		kt.proxyIP = svc.Spec.ClusterIP
 	}
 
-	var created kubePod
-	// (Re)create the proxy when missing, dead, or the scope changed. A scope
-	// change also replaces the worker, so the probes below run in a worker no
-	// command has touched (a hostile process in a used worker could fake them).
-	scopeChanged := kt.scopeHash != sh
-	if scopeChanged || !b.podAlive(ctx, kt.proxyPod, kt.proxyUID) {
-		if _, err := b.deletePodAndWait(ctx, name("artex-p-"), ""); err != nil {
-			return err
+	// Every task pod except the kept ones goes first (found by label, deleted
+	// by UID), so the Service and the policies only ever match current pods.
+	var pods struct {
+		Items []kubePod `json:"items"`
+	}
+	if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+taskSelector(kt.hash), nil, &pods); err != nil {
+		return err
+	}
+	for _, p := range pods.Items {
+		m := p.Metadata
+		if !(keepProxy && m.Name == kt.proxyPod) && !(keepWorker && m.Name == kt.workerPod) {
+			if _, err := b.deletePodAndWait(ctx, m.Name, m.UID); err != nil {
+				return err
+			}
 		}
+	}
+	var created kubePod
+	if !keepProxy {
 		kt.scopeHash = sh
-		if err := b.create(ctx, "pods", b.proxyPodObj(name("artex-p-"), kt, scopeDomains, scopeCIDRs), &created); err != nil {
+		n := kubePodName("artex-p-", kt.hash, kt.proxyPod)
+		if err := b.create(ctx, "pods", b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs), &created); err != nil {
 			return fmt.Errorf("create proxy pod: %w", err)
 		}
-		kt.proxyPod, kt.proxyUID = name("artex-p-"), created.Metadata.UID
+		kt.proxyPod, kt.proxyUID = n, created.Metadata.UID
 	}
-	if scopeChanged || !b.podAlive(ctx, kt.workerPod, kt.workerUID) {
-		if _, err := b.deletePodAndWait(ctx, name("artex-w-"), ""); err != nil {
-			return err
-		}
-		if err := b.create(ctx, "pods", b.workerPodObj(name("artex-w-"), kt), &created); err != nil {
+	if !keepWorker {
+		n := kubePodName("artex-w-", kt.hash, kt.workerPod)
+		if err := b.create(ctx, "pods", b.workerPodObj(n, kt), &created); err != nil {
 			return fmt.Errorf("create worker pod: %w", err)
 		}
-		kt.workerPod, kt.workerUID = name("artex-w-"), created.Metadata.UID
+		kt.workerPod, kt.workerUID = n, created.Metadata.UID
 	}
 	if err := b.waitPodReady(ctx, kt.proxyPod); err != nil {
 		return err
@@ -1078,8 +1139,9 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 // proxy and the proxy cannot reach DNS, while the denies may not hold yet. So
 // probe both allowed paths, then prove the worker reaches neither the API server
 // nor a public address directly, and the proxy cannot reach the API server
-// (a never-reachable range). A deny probe exits 0 only when every connection
-// fails or times out; setup fails if that never happens. The worker probes are
+// (a never-reachable range). A deny probe passes only when every connection
+// timed out or was refused or unroutable; it prints a token per outcome, and an
+// error (no timeout binary, failed fork, ...) fails setup. The worker probes are
 // trustworthy in a fresh worker (new task, dead worker, scope change); in an
 // adopted one they only re-check. The proxy probe is out of the worker's reach.
 func (b *KubernetesBackend) waitNetworkReady(ctx context.Context, kt *kubeTask) error {
@@ -1089,8 +1151,10 @@ func (b *KubernetesBackend) waitNetworkReady(ctx context.Context, kt *kubeTask) 
 	workerProbe := append(slices.Clone(wrap), fmt.Sprintf("exec 3<>/dev/tcp/%s/%d", kt.proxyIP, DefaultProxyPort))
 	proxyProbe := []string{"getent", "hosts", "kubernetes.default.svc"}
 	deny := func(targets string) string {
-		return `[ -n "$KUBERNETES_SERVICE_HOST" ] || exit 3; for t in "$KUBERNETES_SERVICE_HOST/$KUBERNETES_SERVICE_PORT" ` +
-			targets + `; do timeout 2 bash -c "exec 3<>/dev/tcp/$t" && exit 1; done; exit 0`
+		return `[ -n "$KUBERNETES_SERVICE_HOST" ] || { echo artex-probe:noenv; exit; }
+for t in "$KUBERNETES_SERVICE_HOST/$KUBERNETES_SERVICE_PORT" ` + targets + `; do e=$(timeout 2 bash -c "exec 3<>/dev/tcp/$t" 2>&1); case $?:$e in
+124:*|1:*"Connection refused"*|1:*"No route to host"*|1:*"Network is unreachable"*) ;; 0:*) echo artex-probe:open; exit;; *) echo artex-probe:error; exit;;
+esac; done; echo ` + kubeProbeBlocked
 	}
 	for _, p := range []struct {
 		pod, container string
@@ -1102,18 +1166,24 @@ func (b *KubernetesBackend) waitNetworkReady(ctx context.Context, kt *kubeTask) 
 		{kt.workerPod, kubeWorkerName, append(slices.Clone(wrap), deny(kubeProbePublicAddr)), "worker egress deny"},
 		{kt.proxyPod, kubeProxyName, []string{"bash", "-c", deny("")}, "proxy deny of the API server"},
 	} {
-		var last string
+		isDeny := strings.Contains(p.what, "deny")
 		for {
 			pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
-			_, serr, _, code, err := b.containerExec(pctx, p.pod, p.container, p.argv, 4096)
+			out, serr, _, code, err := b.containerExec(pctx, p.pod, p.container, p.argv, 4096)
 			pcancel()
-			if err == nil && code == 0 {
+			out = strings.TrimSpace(out)
+			if err == nil && code == 0 && (!isDeny || out == kubeProbeBlocked) {
 				break
 			}
-			last = fmt.Sprintf("exit %d err %v %.256s", code, err, strings.TrimSpace(serr))
+			last := fmt.Sprintf("task %s probe %s: exit %d err %v out %.64q stderr %.256q", kt.taskID, p.what, code, err, out, serr)
+			if isDeny && err == nil && out != "artex-probe:open" {
+				log.Printf("[runner] %s", last)
+				return fmt.Errorf("network probe %s failed (see runner log)", p.what) // details stay out of the panel
+			}
 			select {
 			case <-ctx.Done():
-				return fmt.Errorf("network path %s not in effect after %s (network policy not applied? last: %s)", p.what, b.cfg.PodReadyTimeout, last)
+				log.Printf("[runner] %s", last)
+				return fmt.Errorf("network path %s not in effect after %s (network policy not applied?)", p.what, b.cfg.PodReadyTimeout)
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
@@ -1150,7 +1220,7 @@ func kubeExecArgv(req ExecRequest, proxyIP string) []string {
 
 // Exec runs req.Argv inside the task's worker pod through artex-exec-wrap.
 func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
-	if err := ValidateTaskID(taskID); err != nil {
+	if err := kubeTaskID(taskID); err != nil {
 		return ExecResponse{}, err
 	}
 	if err := ValidateExecRequest(&req); err != nil {
@@ -1195,7 +1265,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 // with artex-exec-wrap --kill-uid. If that fails, the worker pod is deleted so no
 // process survives; /workspace stays on the volume for the next exec.
 func (b *KubernetesBackend) Kill(ctx context.Context, taskID string) error {
-	if err := ValidateTaskID(taskID); err != nil {
+	if err := kubeTaskID(taskID); err != nil {
 		return err
 	}
 	return b.killWorker(ctx, taskID, "")
@@ -1240,7 +1310,7 @@ func (b *KubernetesBackend) killWorker(ctx context.Context, taskID, uid string) 
 // process does not track (failed setup, lost state) is still cleaned up. Policies
 // go only after the pods are gone; on failure everything else stays for a retry.
 func (b *KubernetesBackend) Delete(ctx context.Context, taskID string) error {
-	if err := ValidateTaskID(taskID); err != nil {
+	if err := kubeTaskID(taskID); err != nil {
 		return err
 	}
 	unlock, _ := b.lockTask(taskID)

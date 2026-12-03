@@ -32,8 +32,9 @@ type fakeKubeAPI struct {
 	nextIP         int
 	podMode        map[string]string // pod name -> "ready" (default) | "pull-error" | "pending"
 
-	// execFn answers an exec; default echoes argv to stdout with exit 0.
-	execFn func(pod string, argv []string) (stdout, stderr string, exit int)
+	// execFn answers an exec; default echoes argv to stdout with exit 0. denyFn
+	// answers the isolation deny probes; default reports them blocked.
+	execFn, denyFn func(pod string, argv []string) (stdout, stderr string, exit int)
 	// failPing makes pod list return 403.
 	failPing atomic.Bool
 
@@ -207,7 +208,7 @@ func (f *fakeKubeAPI) finalize(kind, name string, o map[string]any) {
 		f.nextIP++
 		o["spec"].(map[string]any)["clusterIP"] = fmt.Sprintf("10.43.0.%d", f.nextIP)
 	case "pods":
-		switch f.podMode[name] {
+		switch f.podMode[name[:max(0, len(name)-7)]] { // keyed by name without the generation
 		case "pull-error":
 			o["status"] = map[string]any{"phase": "Pending", "containerStatuses": []any{map[string]any{
 				"ready": false, "state": map[string]any{"waiting": map[string]any{"reason": "ImagePullBackOff", "message": "pull access denied"}},
@@ -250,6 +251,12 @@ func (f *fakeKubeAPI) serveExec(w http.ResponseWriter, r *http.Request, pod stri
 	f.execs = append(f.execs, argv)
 	f.execContainers = append(f.execContainers, q.Get("container"))
 	fn, pre := f.execFn, f.preFrames
+	if strings.Contains(strings.Join(argv, " "), kubeProbeBlocked) {
+		fn = f.denyFn
+		if fn == nil {
+			fn = func(string, []string) (string, string, int) { return kubeProbeBlocked + "\n", "", 0 }
+		}
+	}
 	up := websocket.Upgrader{Subprotocols: f.subprotocols}
 	f.mu.Unlock()
 	conn, err := up.Upgrade(w, r, nil)
