@@ -80,11 +80,21 @@ worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
 [the worker Dockerfile](../Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
 
-Finding retests run in a conversation without a task sandbox context. In
-required mode, Bash reports a missing task sandbox context and WebFetch can
-reject the request for lack of a task egress policy. When these restrictions
-prevent verification, a retest may return **Cannot confirm**. Check the retest
-transcript for the reason before interpreting the result.
+In required mode, a finding retest gets its own worker, egress proxy and
+workspace at `tasks/retest-<conversation-id>`. Bash and the confined file tools
+share that workspace. The first retest turn inherits the source task's current
+operator-approved egress scope through the same scope builder as normal tasks.
+Finding evidence, retest notes and conversation approval pins do not grant
+egress. A finding without a source task or approved scope can run local commands
+in the worker, but its network access remains denied by default. The conversation's
+target approval gate still applies.
+
+The worker, proxy and network are removed when the retest finishes, fails or is
+cancelled; workspace files and the conversation transcript are retained. A new
+retest uses a new workspace. Follow-up discussion of a completed retest and
+ordinary standalone chats do not gain sandbox execution context (see #805).
+Check the transcript before interpreting **Cannot confirm**: a denied target,
+missing worker dependency or unavailable runner still prevents verification.
 
 ## Security Hardening Notes
 
