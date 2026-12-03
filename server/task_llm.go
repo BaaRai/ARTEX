@@ -8,6 +8,7 @@ import (
 	"iter"
 	"log"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -231,11 +232,8 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 		}
 		sel.profileID = *pt.ActiveLLMProfileID
 		if pin, ok := llmProfilePinFrom(ctx); ok && pin != sel.profileID {
-			for _, id := range pt.ReadyLLMProfileIDs {
-				if id == pin {
-					sel.profileID = pin
-					break
-				}
+			if slices.Contains(pt.ReadyLLMProfileIDs, pin) {
+				sel.profileID = pin
 			}
 		}
 		prov, cfg, ok := r.s.providerForProfile(sel.profileID)

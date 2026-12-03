@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"regexp"
 	"strconv"
@@ -294,7 +295,7 @@ func (d *ruleDecision) consider(dec intercept.Decision, tool string, input []byt
 // ask was carried by a request this call created, so it needs no prompt of its
 // own.
 func (g *Guard) requestTargets(ctx context.Context, scope intercept.TargetScope, ev hook.Event, unpinned []intercept.TargetRequest, ask *intercept.Decision) (res intercept.TargetResult, merged bool) {
-	for pass := 0; pass < targetPasses; pass++ {
+	for range targetPasses {
 		if res = g.gate.RequestTargets(ctx, scope, ev.ToolName, ev.Input, unpinned, ask); res.Code != "" {
 			return res, merged
 		}
@@ -413,9 +414,7 @@ func (g *Guard) Attributions() map[string]int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	out := make(map[string]int, len(g.attrib))
-	for k, v := range g.attrib {
-		out[k] = v
-	}
+	maps.Copy(out, g.attrib)
 	return out
 }
 

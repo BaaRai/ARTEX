@@ -14,9 +14,12 @@ add it later in the UI.
 
 - Docker Engine with the Compose v2 plugin and the buildx plugin. Docker Desktop includes both.
   The checkout build stops at `failed to parse platform` when buildx is missing.
-- Docker Engine, not rootless Podman. The sandbox runner mounts `/var/run/docker.sock`, while Podman
-  exposes its socket under `$XDG_RUNTIME_DIR`; `install.sh` and `update.sh` refuse the engine before
-  building instead of leaving an unhealthy runner after the image build (tracked in #742).
+- Rootless Podman works for the container engine when its API socket is reachable as a Unix socket.
+  The runner always dials `/var/run/docker.sock` inside its container, and Compose mounts the host
+  side from `ARTEX_DOCKER_SOCK`; `install.sh` and `update.sh` resolve a rootless Podman socket
+  (`podman info`), validate it, and write it to `.env`. Set `ARTEX_DOCKER_SOCK` yourself for any other
+  engine path. Task networking, cgroup limits and port publishing under rootless Podman are not
+  verified yet (#742), so the scripts still warn rather than claiming full support.
 - PostgreSQL 16 is started by the Compose files. A local binary or a standalone container needs an
   existing database.
 - An Anthropic or OpenAI compatible API key for exploration. It can be set in `.env` or later in
@@ -47,6 +50,8 @@ docker compose logs artex | grep "Setup token"
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
+# set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
+# (openssl rand -hex 32)
 docker compose up -d --build
 docker compose logs artex | grep "Setup token"
 ```
