@@ -269,13 +269,15 @@ RUN set -eux; \
 # @playwright/cli: provides playwright-cli, verified with --help right after install.
 # Then install playwright (browser management) and preinstall chromium plus its system
 # dependencies via --with-deps. @playwright/mcp and @playwright/cli bundle their own
-# playwright-core, which expects a different Chromium build than
+# playwright-core, which can expect a different Chromium build than
 # playwright@PLAYWRIGHT_VERSION installs, so that build is installed as well (second
 # install line); without it neither can launch a browser. All three packages are
-# pinned; upgrade deliberately.
-ARG PLAYWRIGHT_MCP_VERSION=0.0.83
-ARG PLAYWRIGHT_CLI_VERSION=0.1.22
-ARG PLAYWRIGHT_VERSION=1.64.1
+# pinned; upgrade deliberately. Each pin must bundle Chromium 157.0.8103.50 or later
+# (the pins below all bundle 159.0.8154.6, Playwright revision 1255), and
+# server/playwright_pins_test.go refuses older ones.
+ARG PLAYWRIGHT_MCP_VERSION=0.0.86
+ARG PLAYWRIGHT_CLI_VERSION=0.1.25
+ARG PLAYWRIGHT_VERSION=1.65.1
 # playwright-core's exports map hides cli.js from require.resolve, so run the
 # binary npm links for @playwright/mcp instead: it is the copy MCP actually
 # loads, and it installs the Chromium revision that copy expects.
