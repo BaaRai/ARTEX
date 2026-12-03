@@ -19,6 +19,7 @@ import (
 type fakeStore struct {
 	mu     sync.Mutex
 	rules  []db.AssetInterceptRule
+	allows []db.AssetInterceptRule
 	pins   []*db.TargetPin
 	exempt []db.TargetExemption
 	grants []db.ScopeEgress
@@ -39,6 +40,10 @@ func (s *fakeStore) read(method string) error {
 
 func (s *fakeStore) BlockRules(db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
 	return s.rules, s.read("BlockRules")
+}
+
+func (s *fakeStore) TaskAllowRules(db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	return s.allows, s.read("TaskAllowRules")
 }
 
 func (s *fakeStore) ScopePins(db.TargetScopeRef) ([]*db.TargetPin, error) {
