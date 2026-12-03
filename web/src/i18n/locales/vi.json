@@ -2823,5 +2823,9 @@
   "Download a file or send complete reports to a saved service API.": "Tải tệp xuống hoặc gửi báo cáo đầy đủ đến API của dịch vụ đã lưu.",
   "Export destination": "Đích xuất",
   "Service API": "API dịch vụ",
-  "Send reports": "Gửi báo cáo"
+  "Send reports": "Gửi báo cáo",
+  "Export grouping": "Nhóm khi xuất",
+  "No grouping": "Không nhóm",
+  "Findings linked to multiple assets appear in each group. Findings without a linked asset go to Unassigned.": "Lỗ hổng liên kết với nhiều tài sản sẽ xuất hiện trong từng nhóm. Lỗ hổng chưa có tài sản được đưa vào nhóm Chưa gán.",
+  "The default JSON body sends groups. Custom templates must use .Groups to output asset groups.": "Nội dung JSON mặc định gửi các nhóm. Mẫu tùy chỉnh cần dùng .Groups để xuất nhóm tài sản."
 }

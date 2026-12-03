@@ -41,7 +41,7 @@ func TestFindingExportConfigValidation(t *testing.T) {
 
 func TestFindingExportTemplates(t *testing.T) {
 	findings := []FindingDTO{{FindingID: "42", Name: "quoted \"title\" 漏洞", Report: "# Full report\n\nDetailed evidence", Evidence: "proof"}}
-	body, err := renderFindingExport(findingExportConfig{}, findings)
+	body, err := renderFindingExport(findingExportConfig{}, findings, "")
 	var decoded struct {
 		Source   string       `json:"source"`
 		Count    int          `json:"count"`
@@ -51,7 +51,7 @@ func TestFindingExportTemplates(t *testing.T) {
 		t.Fatalf("full default report: %s %v", body, err)
 	}
 	cfg := findingExportConfig{BodyTemplate: `{"source":"dast","test_title":"example.test","findings":[{{range .Findings}}{"title":{{json .Name}},"description":{{json .Report}},"poc":{{json .Evidence}}}{{end}}]}`}
-	body, err = renderFindingExport(cfg, findings)
+	body, err = renderFindingExport(cfg, findings, "")
 	var custom struct {
 		Findings []struct{ Title, Description, PoC string }
 	}
@@ -59,7 +59,7 @@ func TestFindingExportTemplates(t *testing.T) {
 		t.Fatalf("custom JSON mapping: %s %v", body, err)
 	}
 	for _, raw := range []string{`not JSON`, `{{.Missing}}`, `{{range .Findings}}{{.Unknown}}{{end}}`, `{{`} {
-		if _, err := renderFindingExport(findingExportConfig{BodyTemplate: raw}, findings); err == nil {
+		if _, err := renderFindingExport(findingExportConfig{BodyTemplate: raw}, findings, ""); err == nil {
 			t.Errorf("accepted invalid template %q", raw)
 		}
 	}

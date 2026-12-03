@@ -117,7 +117,7 @@ test("export dialog defaults its scope to the selection", () => {
 
 test("saved export service selection survives reopening without changing file format", () => {
   const s = reduce([
-    { type: "exportDialogChanged", patch: { destination: "service", serviceId: 7, format: "json" } },
+    { type: "exportDialogChanged", patch: { destination: "service", serviceId: 7, format: "json", groupBy: "asset" } },
     { type: "exportOpened" },
     { type: "exportDialogChanged", patch: { open: false } },
     { type: "exportOpened" },
@@ -125,6 +125,8 @@ test("saved export service selection survives reopening without changing file fo
   assert.equal(s.exportDialog.destination, "service");
   assert.equal(s.exportDialog.serviceId, 7);
   assert.equal(s.exportDialog.format, "json");
+  assert.equal(s.exportDialog.groupBy, "asset");
+  assert.equal(createInitialFindingsPageState().exportDialog.groupBy, "none");
 });
 
 test("editChanged accepts values and functional updates", () => {

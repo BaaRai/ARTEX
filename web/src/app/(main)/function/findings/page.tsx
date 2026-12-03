@@ -257,6 +257,7 @@ export default function FindingsPage() {
     try {
       const result = await api.exportFindings({
         format: exportDialog.format,
+        groupBy: exportDialog.groupBy,
         scope: exportDialog.scope,
         filters: {
           severity,
@@ -1458,6 +1459,37 @@ export default function FindingsPage() {
                 </label>
               </RadioGroup>
             </div>
+
+            <Field>
+              <FieldLabel htmlFor="export-grouping">{t("Export grouping")}</FieldLabel>
+              <Select
+                value={exportDialog.groupBy}
+                onValueChange={(groupBy) =>
+                  dispatch({ type: "exportDialogChanged", patch: { groupBy: groupBy as "none" | "asset" } })
+                }
+                disabled={exporting}
+              >
+                <SelectTrigger id="export-grouping">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">{t("No grouping")}</SelectItem>
+                  <SelectItem value="asset">{t("By asset")}</SelectItem>
+                </SelectContent>
+              </Select>
+              {exportDialog.groupBy === "asset" && (
+                <FieldDescription>
+                  {t(
+                    "Findings linked to multiple assets appear in each group. Findings without a linked asset go to Unassigned.",
+                  )}
+                </FieldDescription>
+              )}
+              {exportDialog.groupBy === "asset" && exportDialog.destination === "service" && (
+                <FieldDescription>
+                  {t("The default JSON body sends groups. Custom templates must use .Groups to output asset groups.")}
+                </FieldDescription>
+              )}
+            </Field>
 
             {exportDialog.destination === "service" ? (
               <FindingExportServices

@@ -631,8 +631,10 @@ export const api = {
     filters?: Omit<FindingQuery, "page" | "pageSize">;
     ids?: string[];
     serviceId?: number;
+    groupBy?: "none" | "asset";
   }) => {
     const p = new URLSearchParams({ format: opts.format, scope: opts.scope });
+    if (opts.groupBy === "asset") p.set("group_by", "asset");
     if (opts.scope === "selected") {
       p.set("ids", (opts.ids ?? []).join(","));
     } else if (opts.scope === "filtered" && opts.filters) {

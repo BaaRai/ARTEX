@@ -2604,6 +2604,11 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	groupBy, err := findingExportGrouping(q)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 
 	fs, err := s.m.pg.ListFindingsForExport(filter, ids)
 	if err != nil {
@@ -2622,6 +2627,12 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
+	var groups []findingExportGroup
+	var reportGroups []report.FindingAssetGroup
+	if groupBy == "asset" {
+		groups = groupFindingExports(s.findingExportDTOs(fs))
+		reportGroups = findingExportReportGroups(groups, fs)
+	}
 	stamp := now.Format("20060102-150405")
 	setDownload := func(contentType, filename string) {
 		w.Header().Set("Content-Type", contentType)
@@ -2631,10 +2642,14 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	switch format {
 	case "md-single":
 		setDownload("text/markdown; charset=utf-8", "findings-"+stamp+".md")
-		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
+		if groupBy == "asset" {
+			_, _ = w.Write([]byte(report.FindingsMarkdownByAsset(reportGroups, now)))
+		} else {
+			_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
+		}
 	case "md-zip":
 		path := filepath.Join(stage, "findings.zip")
-		if err := buildFindingsEvidenceZip(path, fs, stage, now); err != nil {
+		if err := buildFindingsEvidenceZip(path, fs, stage, now, reportGroups); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -2648,12 +2663,20 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, "findings.zip", now, file)
 	case "csv":
 		setDownload("text/csv; charset=utf-8", "findings-"+stamp+".csv")
-		_, _ = w.Write(report.FindingsCSV(fs))
+		if groupBy == "asset" {
+			_, _ = w.Write(report.FindingsCSVByAsset(reportGroups))
+		} else {
+			_, _ = w.Write(report.FindingsCSV(fs))
+		}
 	case "json":
 		setDownload("application/json; charset=utf-8", "findings-"+stamp+".json")
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(s.findingExportDTOs(fs))
+		if groupBy == "asset" {
+			_ = enc.Encode(groups)
+		} else {
+			_ = enc.Encode(s.findingExportDTOs(fs))
+		}
 	default:
 		writeErr(w, 400, "bad format: "+format)
 	}
