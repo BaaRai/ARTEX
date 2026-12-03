@@ -4,6 +4,85 @@
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 
+export interface BountyCredentialsStatus {
+  hackerone_configured: boolean;
+  bugcrowd_configured: boolean;
+}
+
+export interface BountyAutomationCandidate {
+  provider: "hackerone" | "bugcrowd";
+  program_id: string;
+  name: string;
+  url: string;
+  status:
+    | "pending"
+    | "checking"
+    | "ready"
+    | "needs_review"
+    | "skipped"
+    | "starting"
+    | "running"
+    | "completed"
+    | "failed";
+  reason: string;
+  scope_hash: string;
+  target?: string;
+  task_id?: number;
+  updated_at: string;
+}
+
+export interface BountyAutomationStatus {
+  enabled: boolean;
+  active_tasks: number;
+  reserved_tasks: number;
+  max_active_tasks: number;
+  last_sync_at: string;
+  sync_error: string;
+  queue: BountyAutomationCandidate[];
+}
+
+export interface BountyScopeTarget {
+  kind: string;
+  value: string;
+  description?: string;
+  reward_min_cents?: number;
+  reward_max_cents?: number;
+  reward_eligible: boolean;
+}
+
+export interface BountyProgram {
+  provider: "hackerone" | "bugcrowd";
+  id: string;
+  name: string;
+  url: string;
+  state: string;
+  currency?: string;
+  reward_currency?: string;
+  reward_status: "published" | "unknown";
+  offers_bounties?: boolean;
+  min_reward_cents?: number;
+  max_reward_cents?: number;
+  scope?: BountyScopeTarget[];
+  exclusions?: BountyScopeTarget[];
+  policy?: string;
+}
+
+export interface BountyDiscoveryResult {
+  programs: BountyProgram[];
+  errors?: Record<string, string>;
+}
+
+export interface BountyProgramReview {
+  program: BountyProgram;
+  scope_hash: string;
+}
+
+export interface BountyTaskStartResult {
+  id: string;
+  status: TaskStatus;
+  queued?: boolean;
+}
+
 export interface Task {
   id: string;
   name?: string; // optional task name; empty/absent = untitled, display falls back to the description

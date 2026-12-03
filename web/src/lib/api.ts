@@ -23,6 +23,11 @@ import type {
   Audit,
   BatchCategoryItem,
   BatchControlItem,
+  BountyAutomationStatus,
+  BountyCredentialsStatus,
+  BountyDiscoveryResult,
+  BountyProgramReview,
+  BountyTaskStartResult,
   ChatAttachment,
   ChatBridge,
   ChatBridgeIdentity,
@@ -265,6 +270,28 @@ export const api = {
       latest_version?: string;
       isolation?: { mode: "isolated" | "degraded"; reason?: string };
     }>("/health"),
+
+  // ---- bounty program discovery and automated queue ----
+  bountyCredentials: () => get<BountyCredentialsStatus>("/bounty/credentials"),
+  setBountyCredentials: (input: {
+    hackerone_username?: string;
+    hackerone_token?: string;
+    bugcrowd_username?: string;
+    bugcrowd_token?: string;
+  }) => put<BountyCredentialsStatus>("/bounty/credentials", input),
+  bountyAutomationStatus: () => get<BountyAutomationStatus>("/bounty/automation"),
+  discoverBountyPrograms: () => post<BountyDiscoveryResult>("/bounty/discover", {}),
+  bountyProgramReview: (provider: string, id: string) =>
+    get<BountyProgramReview>(`/bounty/programs/${encodeURIComponent(provider)}/${encodeURIComponent(id)}`),
+  startBountyTask: (
+    provider: string,
+    id: string,
+    input: { scope_hash: string; target: string; policy_reviewed: boolean },
+  ) =>
+    post<BountyTaskStartResult>(
+      `/bounty/programs/${encodeURIComponent(provider)}/${encodeURIComponent(id)}/start`,
+      input,
+    ),
 
   // ---- auth ----
   authStatus: () => get<{ initialized: boolean }>("/auth/status"),

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -167,6 +168,102 @@ func TestEmbeddedMigrationsContiguous(t *testing.T) {
 			t.Fatalf("embedded migration versions %v are not contiguous: %s is at position %d, want version %d", versions, m.name, i+1, i+1)
 		}
 	}
+}
+
+// A deployed local image used bounty migrations 0022-0024 before upstream
+// published different migrations at those versions. Opening it with the
+// merged lineage must retain the old checksums in an archive, apply every
+// upstream migration, and replay bounty DDL at versions 0028-0031.
+func TestOpenAdoptsLegacyBountyMigrationHistory(t *testing.T) {
+	dsn := scratchDSN(t, "legacy_bounty")
+	preBountyFS := fstest.MapFS{}
+	current, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range current {
+		if m.version > 21 {
+			continue
+		}
+		preBountyFS[m.name] = &fstest.MapFile{Data: []byte(m.sql)}
+	}
+	d, err := openWithMigrations(dsn, preBountyFS)
+	if err != nil {
+		t.Fatalf("create pre-bounty database: %v", err)
+	}
+	conn, err := d.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, legacy := range []struct {
+		current, name string
+		version       int
+	}{
+		{"0028_bounty_research_tasks.sql", "0022_bounty_research_tasks.sql", 22},
+		{"0029_bounty_approved_host.sql", "0023_bounty_approved_host.sql", 23},
+		{"0030_bounty_gate_required.sql", "0024_bounty_gate_required.sql", 24},
+	} {
+		content, err := fs.ReadFile(migrationsFS(), legacy.current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(content)
+		old := migration{version: legacy.version, name: legacy.name, sql: string(content), checksum: hex.EncodeToString(sum[:])}
+		if err := applyMigration(context.Background(), conn, old); err != nil {
+			conn.Close()
+			d.Close()
+			t.Fatalf("apply legacy migration %04d: %v", legacy.version, err)
+		}
+	}
+	conn.Close()
+	legacyRows := readApplied(t, d)
+	if len(legacyRows) != 24 || legacyRows[21].name != "0022_bounty_research_tasks.sql" || legacyRows[23].name != "0024_bounty_gate_required.sql" {
+		t.Fatalf("legacy schema_migrations = %+v, want bounty lineage at versions 22-24", legacyRows)
+	}
+	d.Close()
+
+	d, err = openWithMigrations(dsn, migrationsFS())
+	if err != nil {
+		t.Fatalf("open merged migration lineage: %v", err)
+	}
+	currentRows := assertEmbeddedApplied(t, d)
+	if len(currentRows) != 31 {
+		t.Fatalf("current schema_migrations has %d rows, want 31", len(currentRows))
+	}
+	for i, name := range []string{
+		"0022_target_gate_backfill.sql",
+		"0023_task_scope_operator_approval.sql",
+		"0024_task_scope_egress.sql",
+		"0025_company_scope_approved.sql",
+		"0026_asset_intercept_domain_suffix.sql",
+		"0027_intercept_pending_summary.sql",
+		"0028_bounty_research_tasks.sql",
+		"0029_bounty_approved_host.sql",
+		"0030_bounty_gate_required.sql",
+		"0031_bounty_automation_queue.sql",
+	} {
+		if got := currentRows[21+i].name; got != name {
+			t.Errorf("migration %04d = %s, want %s", 22+i, got, name)
+		}
+	}
+	var archived int
+	if err := d.QueryRow(`SELECT count(*) FROM schema_migrations_legacy`).Scan(&archived); err != nil {
+		t.Fatal(err)
+	}
+	if archived != 3 {
+		t.Fatalf("archived legacy migrations = %d, want 3", archived)
+	}
+	for _, old := range legacyRows[21:24] {
+		var checksum string
+		if err := d.QueryRow(`SELECT checksum FROM schema_migrations_legacy WHERE version=$1 AND name=$2`, old.version, old.name).Scan(&checksum); err != nil {
+			t.Fatalf("archived migration %04d: %v", old.version, err)
+		}
+		if checksum != old.checksum {
+			t.Errorf("archived checksum for migration %04d changed: %s != %s", old.version, checksum, old.checksum)
+		}
+	}
+	d.Close()
+	assertReopenIsNoop(t, dsn, currentRows)
 }
 
 // assertReopenIsNoop opens dsn again and checks that no migration row was added

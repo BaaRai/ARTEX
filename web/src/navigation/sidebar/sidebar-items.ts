@@ -22,6 +22,7 @@ import {
   Sparkles,
   Target,
   Terminal,
+  Trophy,
   Wrench,
 } from "lucide-react";
 
@@ -74,6 +75,7 @@ export const sidebarItems: NavGroup[] = [
       { id: "chat", title: t("Chat"), url: "/chat", icon: MessageSquare },
       { id: "tasks", title: t("Tasks"), url: "/function/tasks", icon: Target },
       { id: "findings", title: t("Findings"), url: "/function/findings", icon: Bug },
+      { id: "bounty", title: t("Bounty Programs"), url: "/function/bounty", icon: Trophy },
       { id: "traffic", title: t("Traffic"), url: "/function/traffic", icon: Activity },
       { id: "browser", title: t("Browser"), url: "/function/browser", icon: Globe },
       { id: "commands", title: t("Tool Execution"), url: "/function/commands", icon: Terminal },

@@ -27,6 +27,23 @@ func jsonResult(v any) (actool.Result, error) {
 	return actool.Text(string(b)), nil
 }
 
+// bountyParentTaskID classifies target-gate contexts without treating
+// conversation IDs as task IDs. The target scope is task-scoped only when it
+// has a task ID and no conversation ID.
+func bountyParentTaskID(scope intercept.TargetScope, ok bool) (int64, bool, error) {
+	if !ok || scope.TaskID == "" {
+		return 0, false, nil
+	}
+	if scope.ConversationID != 0 {
+		return 0, false, fmt.Errorf("target scope cannot refer to both a task and a conversation")
+	}
+	parentID, err := strconv.ParseInt(scope.TaskID, 10, 64)
+	if err != nil || parentID <= 0 {
+		return 0, false, fmt.Errorf("invalid parent task context for subtask")
+	}
+	return parentID, true, nil
+}
+
 // This file implements the P2 "cross-task orchestration tool set" (docs/benchmark-orchestration §2 P2). These are host tools — they need
 // access to the Manager (any task's Store), the Engine (pause), and the task-creation flow, so they live in the server layer.
 // Read tools redirect "the existing per-task tools" to run against the target task's store (build a temporary ToolSet
@@ -300,6 +317,38 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			if a.TimeoutSeconds < 0 {
 				a.TimeoutSeconds = 0
 			}
+			var inheritedBounty *db.BountyTask
+			var bountyTargets []string
+			var bountyAllowRules []db.TaskInterceptRuleInput
+			parentID, taskScoped, scopeErr := bountyParentTaskID(intercept.TargetScopeFromContext(ctx))
+			if scopeErr != nil {
+				return actool.Errorf(scopeErr.Error()), nil
+			}
+			if taskScoped {
+				var lookupErr error
+				inheritedBounty, lookupErr = s.m.PG().BountyTask(ctx, parentID)
+				if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
+					return actool.Errorf("could not verify parent bounty authorization"), nil
+				}
+				if inheritedBounty != nil {
+					parentScopes, err := s.m.Assets().ListTaskScope(parentID)
+					if err != nil {
+						return actool.Errorf("read approved bounty target scope: " + err.Error()), nil
+					}
+					for _, target := range parentScopes {
+						if target.Kind == "subdomain" && target.Domain != "" {
+							bountyTargets = append(bountyTargets, target.Domain)
+						}
+					}
+					if len(bountyTargets) == 0 {
+						return actool.Errorf("bounty subtask blocked: parent has no approved web target scope"), nil
+					}
+					for _, host := range bountyTargets {
+						bountyAllowRules = append(bountyAllowRules, db.TaskInterceptRuleInput{Enabled: true, Action: "allow", Kind: "exact_domain", Pattern: host, Note: "inherited operator-approved bounty host"})
+					}
+					a.Goal += "\n\nThis is a child of an operator-approved bounty research task. Stay within these exact approved target hosts only: " + strings.Join(bountyTargets, ", ") + ". Follow the same program rules and low-rate/read-only limits. Do not submit reports."
+				}
+			}
 			// Read-only source-task inheritance: count cap + each id valid/deduped/existing, the same validation rules as HTTP task creation.
 			if len(a.SourceTaskIDs) > db.MaxTaskSourceCount {
 				return actool.Errorf(fmt.Sprintf("at most %d source tasks may be selected", db.MaxTaskSourceCount)), nil
@@ -337,14 +386,9 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			if pin != nil {
 				llmIDs = []int64{*pin}
 			}
-			// Target gate: a child spawned from a gated scope is gated too, and keeps
-			// the block rules of the calling task. Read from the caller's scope, never
-			// from parent_ref (optional and written by the model). Pins and allow rules
-			// are never copied. Gate-off caller or no scope: created as before.
-			// The caller id is read whether or not the gate is on (#841, review
-			// 6154399166): it is the trust boundary for company-grant inheritance,
-			// and a chat session (ConversationID, no TaskID) leaves it 0 so nothing
-			// is auto-approved for the child.
+			// A child inherits the caller's target gate and block rules. Bounty
+			// children additionally force the gate on and receive an exact-domain
+			// allowlist; no model-supplied parent_ref can grant this authority.
 			var gate *bool
 			var blockRules []db.TaskInterceptRuleInput
 			var callerID int64
@@ -366,6 +410,10 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					}
 				}
 			}
+			if inheritedBounty != nil {
+				on := true
+				gate = &on
+			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
 				SourceTaskIDs:        sourceIDs,
 				CompanyIDs:           companyIDs,
@@ -374,11 +422,33 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				LLMProfileIDs:        llmIDs,
 				TimeoutSeconds:       a.TimeoutSeconds,
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
-				InterceptRules:       blockRules,
+				InterceptRules:       append(blockRules, bountyAllowRules...),
 				TargetGate:           gate,
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if inheritedBounty != nil {
+				childID, _ := strconv.ParseInt(t.ID, 10, 64)
+				cleanupBountyChild := func(cause error) (actool.Result, error) {
+					if _, cleanupErr := s.m.DeleteTask(t.ID, DeleteTaskOptions{}); cleanupErr != nil {
+						log.Printf("[bounty] failed to clean up unstarted child task %s: %v", t.ID, cleanupErr)
+					}
+					s.engine.StopTask(t.ID)
+					return actool.Errorf(cause.Error()), nil
+				}
+				for _, host := range bountyTargets {
+					if _, err := s.m.Assets().AddAgentScope(childID, "subdomain", host, "inherited approved bounty target", "manual"); err != nil {
+						return cleanupBountyChild(fmt.Errorf("bind approved bounty scope to subtask: %w", err))
+					}
+				}
+				if _, err := t.Store.AddConstraint("deny", "Do not access any host except the approved bounty target hosts: "+strings.Join(bountyTargets, ", ")+". Keep all testing read-only and low-rate; do not brute force, cause denial of service, persist changes, or submit a report.", "human"); err != nil {
+					return cleanupBountyChild(fmt.Errorf("bind bounty safety constraints to subtask: %w", err))
+				}
+				inheritedBounty.TaskID = childID
+				if err := s.m.PG().SaveBountyTask(ctx, *inheritedBounty); err != nil {
+					return cleanupBountyChild(fmt.Errorf("register bounty subtask for concurrency control: %w", err))
+				}
 			}
 			if a.ParentRef != "" {
 				t.ParentRef = a.ParentRef

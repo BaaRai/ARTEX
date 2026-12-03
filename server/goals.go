@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -16,6 +17,13 @@ import (
 type goalSpec struct {
 	Text      string
 	VulnClass string
+}
+
+func bountyAdmissionContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 }
 
 // launchTask runs the shared post-creation sequence for a task created via ANY
@@ -173,6 +181,24 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	engineWasPaused := s.engine.IsPaused(t.ID)
 	enabled, limit := s.m.ConcurrencyLimit()
 	ready := s.engine.ReadyFor(t)
+	taskID, parseErr := strconv.ParseInt(t.ID, 10, 64)
+	if parseErr != nil {
+		return false, fmt.Errorf("invalid task id")
+	}
+	bountyCtx, cancelBountyReads := bountyAdmissionContext(s.ctx)
+	defer cancelBountyReads()
+	bountyTask, err := s.m.PG().IsBountyTask(bountyCtx, taskID)
+	if err != nil {
+		return false, fmt.Errorf("check bounty task type: %w", err)
+	}
+	bountyAtCapacity := false
+	if bountyTask {
+		activeBountyTasks, err := s.m.PG().ActiveBountyTaskCount(bountyCtx, taskID)
+		if err != nil {
+			return false, fmt.Errorf("check bounty task capacity: %w", err)
+		}
+		bountyAtCapacity = activeBountyTasks >= bountyAutomationLimit
+	}
 
 	// Work added to a task that is already admitted only needs a wake-up. This
 	// matters when the configured limit was lowered below the current running
@@ -201,7 +227,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 
 	readyBacklog := enabled && s.hasReadyQueuedTask(t.ID)
 	atCapacity := enabled && s.runningTaskCount(t.ID) >= limit
-	shouldQueue := enabled && (!ready || readyBacklog || atCapacity)
+	shouldQueue := enabled && (!ready || readyBacklog || atCapacity) || bountyAtCapacity
 
 	// Install the execution barrier before reviving a terminal/paused task. Without
 	// this ordering, its already-running worker loops can claim the newly-opened
@@ -359,6 +385,30 @@ func (s *Server) reconcileConcurrency() {
 		}
 		task := entry.task
 		lifecycle := task.lifecycleSnapshot()
+		taskID, parseErr := strconv.ParseInt(task.ID, 10, 64)
+		if parseErr != nil {
+			continue
+		}
+		bountyCtx, cancelBountyReads := bountyAdmissionContext(s.ctx)
+		isBounty, err := s.m.PG().IsBountyTask(bountyCtx, taskID)
+		if err != nil {
+			cancelBountyReads()
+			log.Printf("[concurrency] task %s could not be classified for bounty admission: %v", task.ID, err)
+			continue
+		}
+		if isBounty {
+			active, err := s.m.PG().ActiveBountyTaskCount(bountyCtx, taskID)
+			cancelBountyReads()
+			if err != nil {
+				log.Printf("[concurrency] task %s could not check bounty research capacity: %v", task.ID, err)
+				continue
+			}
+			if active >= bountyAutomationLimit {
+				continue
+			}
+		} else {
+			cancelBountyReads()
+		}
 		// Keep FIFO order, but do not consume a concurrency slot for a task
 		// whose explicit chain/global provider is unavailable. It will be retried
 		// after the user configures or resets its LLM chain.

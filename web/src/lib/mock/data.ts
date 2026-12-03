@@ -9,6 +9,8 @@ import type {
   AgentDetail,
   Asset,
   Audit,
+  BountyAutomationStatus,
+  BountyCredentialsStatus,
   Company,
   Conversation,
   ConvTokenSummary,
@@ -47,6 +49,44 @@ import type {
 } from "@/lib/types";
 
 const T = (iso: string) => iso; // readability helper for timestamps
+
+// Mock-only bounty state for the demo. It contains no credentials, runnable
+// target, or active task; policy-review states exercise the queue UI safely.
+export const bountyCredentialsStatus: BountyCredentialsStatus = {
+  hackerone_configured: false,
+  bugcrowd_configured: false,
+};
+
+export const bountyAutomationStatus: BountyAutomationStatus = {
+  enabled: false,
+  active_tasks: 0,
+  reserved_tasks: 0,
+  max_active_tasks: 3,
+  last_sync_at: "2026-12-03T00:00:00Z",
+  sync_error: "",
+  queue: [
+    {
+      provider: "hackerone",
+      program_id: "demo-program",
+      name: "Demo bounty program",
+      url: "https://hackerone.com/demo-program",
+      status: "needs_review",
+      reason: "The demo policy does not explicitly permit automated testing.",
+      scope_hash: "demo-scope-hash",
+      updated_at: "2026-12-03T00:00:00Z",
+    },
+    {
+      provider: "bugcrowd",
+      program_id: "demo-program-2",
+      name: "Demo program with unsupported target",
+      url: "https://bugcrowd.com/engagements/demo-program-2",
+      status: "skipped",
+      reason: "The demo target needs manual review before research can start.",
+      scope_hash: "demo-scope-hash-2",
+      updated_at: "2026-12-03T00:00:00Z",
+    },
+  ],
+};
 
 // ── Tasks ──────────────────────────────────────────────────────────────────
 export const ACTIVE_TASK = "t-acme-web";

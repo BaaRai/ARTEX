@@ -74,6 +74,19 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # against the expected commit, which is the same idea.
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tools
 ARG TARGETARCH
+ARG FOUNDRY_VERSION=v1.10.1
+ARG FOUNDRY_SHA256_AMD64=577ba5548f74748c7e75bd324a98084b8812b1a34001b5c9527c832975ad06bc
+ARG FOUNDRY_SHA256_ARM64=a040ac0f6ec0953ede57a7a130d46b43f185a5167feb69856e37ef03710b230d
+ARG ECHIDNA_VERSION=2.4.0
+ARG ECHIDNA_SHA256_AMD64=a77a90501dd6269e12807156e9d409b160ce0c87fbb36fe323a896a4fb7a2d1d
+ARG ECHIDNA_SHA256_ARM64=9fd8536a7f6510b3177dd3f93d3b78c8c25883d4a1f4fda0ee6939c6ed59df65
+ARG SOLC_VERSION=0.8.39
+ARG SOLC_SHA256_AMD64=b8b0642d46838575d3177628b685564b52f51f2aee546cb4dce781951d23c666
+ARG SOLC_SHA256_ARM64=9dbfa9fe45407d5a0c73a844b0afbc69d5c70ff42867f0334b024218580200e6
+ARG AMASS_VERSION=v5.1.1
+ARG AMASS_SHA256_AMD64=5e22b5f0239e7eb79439d60d43d3cd20dca2478588bc2242e91ab0c4f8fa40dd
+ARG AMASS_SHA256_ARM64=d05aace46ca5216f91226ffd23eeb4ce8ad2aa2548efe3a2bd59e81e6b0765b5
+ARG WAYBACKURLS_VERSION=v0.1.0
 ARG NUCLEI_VERSION=v3.11.1
 ARG NUCLEI_SHA256_AMD64=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6
 ARG NUCLEI_SHA256_ARM64=8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07
@@ -97,13 +110,25 @@ ARG SQLMAP_COMMIT=cceda39208b5aad478de2c3f731df4239d9881f6
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git unzip \
     && rm -rf /var/lib/apt/lists/*
+# Build waybackurls from its pinned Go module so both supported image
+# architectures are covered; Amass publishes checksum-verified release bundles.
+COPY --from=build /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:${PATH}"
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
       amd64) PD_ARCH=amd64; FFUF_ARCH=amd64; DALFOX_ARCH=x86_64; \
+             FOUNDRY_ARCH=linux_amd64; FOUNDRY_SUM="$FOUNDRY_SHA256_AMD64"; \
+             ECHIDNA_ARCH=x86_64; ECHIDNA_SUM="$ECHIDNA_SHA256_AMD64"; \
+             SOLC_ARCH=linux-amd64; SOLC_SUM="$SOLC_SHA256_AMD64"; \
+             AMASS_ARCH=amd64; AMASS_SUM="$AMASS_SHA256_AMD64"; GOARCH=amd64; \
              NUCLEI_SUM="$NUCLEI_SHA256_AMD64"; HTTPX_SUM="$HTTPX_SHA256_AMD64"; \
              SUBFINDER_SUM="$SUBFINDER_SHA256_AMD64"; KATANA_SUM="$KATANA_SHA256_AMD64"; \
              FFUF_SUM="$FFUF_SHA256_AMD64"; DALFOX_SUM="$DALFOX_SHA256_AMD64" ;; \
       arm64) PD_ARCH=arm64; FFUF_ARCH=arm64; DALFOX_ARCH=aarch64; \
+             FOUNDRY_ARCH=linux_arm64; FOUNDRY_SUM="$FOUNDRY_SHA256_ARM64"; \
+             ECHIDNA_ARCH=aarch64; ECHIDNA_SUM="$ECHIDNA_SHA256_ARM64"; \
+             SOLC_ARCH=linux-arm64; SOLC_SUM="$SOLC_SHA256_ARM64"; \
+             AMASS_ARCH=arm64; AMASS_SUM="$AMASS_SHA256_ARM64"; GOARCH=arm64; \
              NUCLEI_SUM="$NUCLEI_SHA256_ARM64"; HTTPX_SUM="$HTTPX_SHA256_ARM64"; \
              SUBFINDER_SUM="$SUBFINDER_SHA256_ARM64"; KATANA_SUM="$KATANA_SHA256_ARM64"; \
              FFUF_SUM="$FFUF_SHA256_ARM64"; DALFOX_SUM="$DALFOX_SHA256_ARM64" ;; \
@@ -121,6 +146,33 @@ RUN set -eux; \
       [ -x "/out/$name" ] || { echo "$name not found in $asset" >&2; exit 1; }; \
       rm -rf /tmp/t; }; \
     gh="https://github.com"; \
+    foundry_asset="foundry_${FOUNDRY_VERSION}_${FOUNDRY_ARCH}.tar.gz"; \
+    curl -fsSL "$gh/foundry-rs/foundry/releases/download/$FOUNDRY_VERSION/$foundry_asset" -o "/tmp/$foundry_asset"; \
+    got="$(sha256sum "/tmp/$foundry_asset" | cut -d' ' -f1)"; \
+    if [ "$FOUNDRY_SUM" != "$got" ]; then echo "checksum mismatch for $foundry_asset: want $FOUNDRY_SUM got $got" >&2; exit 1; fi; \
+    mkdir -p /tmp/foundry; tar -xzf "/tmp/$foundry_asset" -C /tmp/foundry --no-same-owner; \
+    for name in forge cast anvil chisel; do install -m 0755 "/tmp/foundry/$name" "/out/$name"; done; \
+    rm -rf /tmp/foundry "/tmp/$foundry_asset"; \
+    echidna_asset="echidna-${ECHIDNA_VERSION}-${ECHIDNA_ARCH}-linux.tar.gz"; \
+    curl -fsSL "$gh/crytic/echidna/releases/download/v${ECHIDNA_VERSION}/$echidna_asset" -o "/tmp/$echidna_asset"; \
+    got="$(sha256sum "/tmp/$echidna_asset" | cut -d' ' -f1)"; \
+    if [ "$ECHIDNA_SUM" != "$got" ]; then echo "checksum mismatch for $echidna_asset: want $ECHIDNA_SUM got $got" >&2; exit 1; fi; \
+    mkdir -p /tmp/echidna; tar -xzf "/tmp/$echidna_asset" -C /tmp/echidna --no-same-owner; \
+    echidna_bin="$(find /tmp/echidna -type f -name echidna -print -quit)"; \
+    test -n "$echidna_bin"; install -m 0755 "$echidna_bin" /out/echidna; \
+    rm -rf /tmp/echidna "/tmp/$echidna_asset"; \
+    solc_asset="solc-linux-${SOLC_ARCH#linux-}-v${SOLC_VERSION}+commit.ce47f2c8"; \
+    curl -fsSL "https://binaries.soliditylang.org/${SOLC_ARCH}/$solc_asset" -o /out/solc; \
+    got="$(sha256sum /out/solc | cut -d' ' -f1)"; \
+    if [ "$SOLC_SUM" != "$got" ]; then echo "checksum mismatch for solc $SOLC_VERSION: want $SOLC_SUM got $got" >&2; exit 1; fi; \
+    chmod 0755 /out/solc; \
+    amass_asset="amass_linux_${AMASS_ARCH}.tar.gz"; \
+    curl -fsSL "$gh/owasp-amass/amass/releases/download/$AMASS_VERSION/$amass_asset" -o "/tmp/$amass_asset"; \
+    got="$(sha256sum "/tmp/$amass_asset" | cut -d' ' -f1)"; \
+    if [ "$AMASS_SUM" != "$got" ]; then echo "checksum mismatch for $amass_asset: want $AMASS_SUM got $got" >&2; exit 1; fi; \
+    mkdir -p /opt/amass; tar -xzf "/tmp/$amass_asset" -C /opt/amass --strip-components=1; \
+    install -m 0755 /opt/amass/amass /out/amass; rm -f "/tmp/$amass_asset"; \
+    GOBIN=/out GOOS=linux GOARCH="$GOARCH" CGO_ENABLED=0 go install -trimpath "github.com/tomnomnom/waybackurls@$WAYBACKURLS_VERSION"; \
     fetch "$gh/projectdiscovery/nuclei/releases/download/$NUCLEI_VERSION" \
       "nuclei_${NUCLEI_VERSION#v}_linux_${PD_ARCH}.zip" "$NUCLEI_SUM" nuclei; \
     fetch "$gh/projectdiscovery/httpx/releases/download/$HTTPX_VERSION" \
@@ -136,7 +188,11 @@ RUN set -eux; \
     git clone --quiet --depth 1 --branch "$SQLMAP_VERSION" https://github.com/sqlmapproject/sqlmap /opt/sqlmap; \
     commit="$(git -C /opt/sqlmap rev-parse HEAD)"; \
     if [ "$commit" != "$SQLMAP_COMMIT" ]; then echo "sqlmap commit mismatch: want $SQLMAP_COMMIT got $commit" >&2; exit 1; fi; \
-    rm -rf /opt/sqlmap/.git
+    rm -rf /opt/sqlmap/.git; \
+    /out/forge --version; /out/cast --version; /out/anvil --version; \
+    /out/echidna --version; /out/solc --version; \
+    /out/amass -version; \
+    go version -m /out/waybackurls | grep -F 'github.com/tomnomnom/waybackurls'
 
 # -------------------------------------------------------- nuclei templates ---
 # nuclei ships no templates in the binary: on first run it clones
@@ -208,8 +264,18 @@ RUN set -eux; \
 # Pinned, checksum-verified recon binaries and the sqlmap checkout from the tools stage,
 # plus the baked nuclei template set (see the tools stage for why it is baked).
 COPY --from=tools /out/ /usr/local/bin/
+COPY --from=tools /opt/amass/resources /usr/local/share/amass/resources
 COPY --from=tools /opt/sqlmap /opt/sqlmap
 COPY --from=tools /opt/nuclei-templates /opt/nuclei-templates
+ARG SLITHER_VERSION=0.11.6
+COPY requirements-slither.lock /tmp/requirements-slither.lock
+RUN set -eux; \
+    python -m venv /opt/slither; \
+    /opt/slither/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-slither.lock; \
+    /opt/slither/bin/python -c 'from importlib.metadata import version; assert version("slither-analyzer") == "'"$SLITHER_VERSION"'"'; \
+    ln -s /opt/slither/bin/slither /usr/local/bin/slither; \
+    slither --version; \
+    rm -f /tmp/requirements-slither.lock
 # Read by nuclei in preference to $HOME/nuclei-templates, so root and the executor
 # resolve the same set. The directory stays root-owned and world-readable; scans
 # never need to write to it. The second variable keeps the set frozen: without it a
@@ -261,7 +327,6 @@ RUN set -eux; \
     bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs --no-color >/tmp/bbot-dry.log 2>&1 || true; \
     ! grep -qE "Installing|ERRR|CRITICAL" /tmp/bbot-dry.log || { cat /tmp/bbot-dry.log; exit 1; }
 
-
 # Preinstall Playwright MCP and CLI (globally) so no network download is needed at runtime.
 # @playwright/mcp: the seeded browser MCP runs the playwright-mcp binary directly.
 # `npx @playwright/mcp` is not used: it queries the npm registry on every start even
@@ -288,6 +353,9 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
 # directory (server/execpriv_unix.go); the browsers installed above stay in root's
 # cache, which /root's 0711 lets the executor reach.
 ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
+# Expose crytic-compile after the heavyweight BBOT and browser install layers so
+# toolchain updates do not invalidate unrelated dependency setup.
+RUN ln -s /opt/slither/bin/crytic-compile /usr/local/bin/crytic-compile
 WORKDIR /app
 # A passwd and group entry for the agent executor (the default -exec-uid and
 # -exec-gid, 10001). Agent processes and stdio MCP servers run as that uid, and
@@ -303,6 +371,8 @@ COPY --from=build /out/artex /app/artex
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.
 COPY start.sh /app/start.sh
+COPY scripts/web3-eval.py /app/scripts/web3-eval.py
+COPY web3/evaluation/ /app/web3/evaluation/
 RUN chmod +x /app/artex /app/start.sh && mkdir -p -m 0700 /app/keys \
     && chmod 0711 /root
 # No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an

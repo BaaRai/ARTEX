@@ -174,6 +174,7 @@ type Server struct {
 	// Cold task archives run through one persistent FIFO worker. The buffered wake
 	// channel coalesces enqueue bursts; the database remains the source of truth.
 	archiveWake     chan struct{}
+	bountyWake      chan struct{}
 	archiveWG       sync.WaitGroup
 	archiveStore    *archivestore.Store
 	archiveStoreErr error
@@ -216,7 +217,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
-		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
+		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), bountyWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
@@ -318,6 +319,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
 		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
+		go s.runBountyAutomation(s.ctx)
 		// Vulnerability IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
 		// differ from the triggers' business cadence, and neither's failures drag the other down — a stuck push must not affect agent triggers.
 		go newNotifier(s).Run(s.ctx)
@@ -970,6 +972,15 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/llm/records/{id}", perm.Authenticated, s.pgGetLLMRecord)
 	s.handle(mux, "GET /api/settings", perm.Authenticated, s.getSettings)
 	s.handle(mux, "PUT /api/settings", perm.Authenticated, s.putSettings)
+
+	// Paid bounty program discovery. These endpoints use the same authenticated
+	// route gate as the rest of the admin API.
+	s.handle(mux, "GET /api/bounty/credentials", perm.Authenticated, s.bountyCredentials)
+	s.handle(mux, "PUT /api/bounty/credentials", perm.Authenticated, s.updateBountyCredentials)
+	s.handle(mux, "GET /api/bounty/automation", perm.Authenticated, s.bountyAutomationStatus)
+	s.handle(mux, "POST /api/bounty/discover", perm.Authenticated, s.discoverBountyPrograms)
+	s.handle(mux, "GET /api/bounty/programs/{provider}/{id}", perm.Authenticated, s.getBountyProgram)
+	s.handle(mux, "POST /api/bounty/programs/{provider}/{id}/start", perm.Authenticated, s.startBountyTask)
 	s.handle(mux, "GET /api/settings/noise", perm.Authenticated, s.noiseStatus) // current noise profile + per-host counters (no reset)
 	// Vulnerability IM push. Channels are "multi-instance + per-instance filter rules" resources, so they get their own group of
 	// REST endpoints instead of being stuffed into the flat /api/settings key-value store.

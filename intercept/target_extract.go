@@ -139,6 +139,7 @@ type targetList struct {
 	targets []Target
 	seen    map[Target]bool
 	urls    []string // the URLs that name a target, as written
+	opaque  bool     // a network-looking shell target could not be statically read
 }
 
 func (l *targetList) add(t Target) {
@@ -206,13 +207,57 @@ var (
 	// name:port, for a name with a dot and an alphabetic last label, or localhost.
 	// A single label is not read as a host: user:1234 and image:22 are not targets.
 	reHostPort = regexp.MustCompile(`(?i)(?:localhost|[a-z0-9_](?:[a-z0-9_\-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_\-]*[a-z0-9_])?)*\.[a-z][a-z0-9\-]*[a-z0-9]):\d{1,5}`)
+	// Commands that can establish network connections without a literal URL.
+	// Used only to conservatively flag shell-expanded destinations for bounty
+	// gate enforcement, not to classify ordinary tasks.
+	reNetworkCommand      = regexp.MustCompile(`(?i)\b(?:curl|wget|http|https|nc|ncat|netcat|socat|ssh|scp|sftp|ftp|telnet|nmap|ping|traceroute|dig|host|nslookup|python(?:3)?|node|ruby|perl|php|openssl|go\s+run|java)\b`)
+	reBashNetworkRedirect = regexp.MustCompile(`(?i)/dev/(?:tcp|udp)/`)
+	// Only local inspection commands without shell control syntax are allowed
+	// in bounty tasks. This avoids treating a partial shell parser as egress
+	// enforcement; HTTP access stays on the host-aware target-gated tools.
+	reBountyLocalCommand = regexp.MustCompile("(?i)^(?:/bin/|/usr/bin/)?(?:pwd|echo|printf|ls|cat|head|tail|wc|grep|jq|file|stat|sha256sum|strings|basename|dirname|realpath|sort|uniq|cut|tr|whoami|id)(?:[ \\t]+[^;&|<>$()`\\\\\\r\\n]*)?$")
 )
+
+func bountyLocalCommandAllowed(command string) bool {
+	return reBountyLocalCommand.MatchString(strings.TrimSpace(command))
+}
+
+func shellCommand(toolName string, input []byte) (string, bool) {
+	if toolName == executeExtraTool {
+		var in struct {
+			ToolName string          `json:"tool_name"`
+			Params   json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(input, &in) == nil && in.ToolName != "" && in.ToolName != executeExtraTool {
+			return shellCommand(in.ToolName, in.Params)
+		}
+	}
+	switch toolName {
+	case "Bash", "shell_open", "Monitor":
+		return declaredFields(input).Command, true
+	case "shell_send":
+		return declaredFields(input).Text, true
+	default:
+		return "", false
+	}
+}
 
 // scan reads the targets of one string with the command-string rules. Each
 // form is blanked once it is read, so a later rule never reads part of it again.
 func (l *targetList) scan(s string) {
 	if s == "" {
 		return
+	}
+	// A shell expansion in a network-capable command can choose a destination
+	// the static target parser cannot see. Bounty tasks fail closed on this
+	// signal; ordinary tasks retain their existing parsing behavior.
+	if reNetworkCommand.MatchString(s) && strings.ContainsAny(s, "$`") {
+		l.opaque = true
+	}
+	// Bash can open sockets through these pseudo paths without a network
+	// utility or a URL that the target scanner can parse.
+	if reBashNetworkRedirect.MatchString(s) {
+		l.opaque = true
 	}
 	b := []byte(s)
 	// Left context for the subscript guard below must come from the
@@ -246,6 +291,9 @@ func (l *targetList) scan(s string) {
 		if found {
 			// The whole token, path and query included, from the original string.
 			l.urls = append(l.urls, s[m[0]:m[1]])
+		}
+		if !found {
+			l.opaque = true
 		}
 		// The scheme and what follows the authority are never read again. An
 		// authority that named no host is: an address written in it still counts.

@@ -1108,6 +1108,15 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	if err != nil || id <= 0 {
 		return nil, nil
 	}
+	if patch.TargetGate != nil && !*patch.TargetGate {
+		isBounty, err := m.pg.IsBountyTask(context.Background(), id)
+		if err != nil {
+			return nil, fmt.Errorf("could not verify bounty task target gate: %w", err)
+		}
+		if isBounty {
+			return nil, pgdb.ErrBountyTargetGateRequired
+		}
+	}
 	updated, err := m.pg.UpdateTask(id, patch)
 	if err != nil || updated == nil {
 		return nil, err

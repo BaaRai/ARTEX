@@ -18,7 +18,7 @@
     "test:tamper-hooks": "node --test scripts/tamper-hooks.test.mjs",
     "test:upload": "node --test scripts/upload.test.mjs",
     "test:traffic-stream": "node --test scripts/traffic-stream.test.mjs",
-    "test:i18n": "node scripts/check-i18n.mjs && node --test scripts/i18n.test.mjs",
+    "test:i18n": "node scripts/check-i18n.mjs && node --test scripts/i18n.test.mjs scripts/theme-presets.test.mjs",
     "test:bash": "node --test src/lib/bash-exit-status.test.mjs",
     "test:sse": "node --test scripts/sse.test.mjs",
     "test:auth": "node --test scripts/auth.test.mjs",
@@ -29,7 +29,8 @@
     "test:activity-merge": "node --test src/lib/activity-merge.test.mjs",
     "test:chat-mentions": "node --test src/lib/chat-mentions.test.mjs",
     "test:format": "node --test src/lib/format.test.mjs",
-    "test:http-href": "node --test src/lib/http-href.test.mjs"
+    "test:http-href": "node --test src/lib/http-href.test.mjs",
+    "test:bounty-mock": "node --test src/lib/mock/bounty.test.mjs"
   },
   "lint-staged": {
     "*.{js,ts,jsx,tsx}": ["biome check --write --no-errors-on-unmatched"]

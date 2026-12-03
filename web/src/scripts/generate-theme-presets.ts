@@ -88,11 +88,19 @@ const defaultPrimary = {
   dark: defaultDarkPrimaryMatch?.[1]?.trim() ?? "",
 };
 
-presets.unshift({ label: "Default", value: "default", primary: defaultPrimary });
+const defaultPresetLabelToken = "__ARTEX_THEME_PRESET_DEFAULT_LABEL__";
+presets.unshift({ label: defaultPresetLabelToken, value: "default", primary: defaultPrimary });
+
+const serializedPresets = JSON.stringify(presets, null, 2);
+const defaultPresetLabelMarker = JSON.stringify(defaultPresetLabelToken);
+if (!serializedPresets.includes(defaultPresetLabelMarker)) {
+  throw new Error("Default theme preset label marker is missing from generated data");
+}
+const presetSource = serializedPresets.replace(defaultPresetLabelMarker, 't("Default")');
 
 const generatedBlock = `// --- generated:themePresets:start ---
 
-export const THEME_PRESET_OPTIONS = ${JSON.stringify(presets, null, 2)} as const;
+export const THEME_PRESET_OPTIONS = ${presetSource} as const;
 
 export const THEME_PRESET_VALUES = THEME_PRESET_OPTIONS.map((p) => p.value);
 

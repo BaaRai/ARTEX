@@ -70,6 +70,23 @@ func TestEveryRouteHasPermission(t *testing.T) {
 	}
 }
 
+func TestBountyRoutesRequireAuthentication(t *testing.T) {
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	mux := s.apiRoutes()
+	for _, pattern := range []string{
+		"GET /api/bounty/credentials",
+		"PUT /api/bounty/credentials",
+		"GET /api/bounty/automation",
+		"POST /api/bounty/discover",
+		"GET /api/bounty/programs/{provider}/{id}",
+		"POST /api/bounty/programs/{provider}/{id}/start",
+	} {
+		if got := mux.perms[pattern]; got != perm.Authenticated {
+			t.Errorf("%s permission = %v, want authenticated", pattern, got)
+		}
+	}
+}
+
 // No file in the package registers an API route without Server.handle. The
 // only allowed direct calls are the one inside handle and the two root mux
 // routes that split /api/ from the web UI: root.Handle("/api/", ...) and
