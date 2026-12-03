@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Norma SDK v0.22.0
+
+- `github.com/mkilijanek/Norma` goes from v0.17.1 to v0.22.0 (signed tag, accepted by the module guard). No ARTEX
+  source change was needed to build.
+- SDK changes that reach ARTEX by default (v0.18.0-v0.22.0): a Bash result framed by the untrusted-output boundary no
+  longer exceeds `MaxToolOutputChars` (Norma#81, v0.18.0; the head budget shrinks by about 110-160 bytes);
+  `initialize` refuses an MCP server whose `protocolVersion` is not `2024-11-05` and a server without the `tools`
+  capability now lists no tools (v0.19.0); `tools/list` follows pagination and can return the tools read so far
+  together with an error (v0.20.0); `tools/call` arguments are validated against the tool's `inputSchema` and a
+  result arrives as one text block with markers for non-text content (v0.21.0); a cancelled `tools/call` or
+  `tools/list` now sends `notifications/cancelled` (v0.22.0).
+- Not switched on: the MCP 2026-07-28 stdio profile (`mcp.StdioOptions.Era`, default legacy). The MCP-001..007 issues
+  (#148-#154) are about ARTEX's own handling of these paths and are separate work.
+
 ### Signed Norma tag check
 
 - `scripts/check-norma-module.sh` (CI step "Norma SDK supply chain") now also requires the pinned SDK tag to be an

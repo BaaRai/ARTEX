@@ -58,6 +58,8 @@ github.com/mkilijanek/Norma v0.10.1 h1:OenHI0wFNfULSL6x13vL0O5K5nGETf6zEgZAak4jF
 github.com/mkilijanek/Norma v0.10.1/go.mod h1:xrxNLfuuIBrBzeLbfyvInpdBn4kFIKSZxVOhROnrhSk=
 github.com/mkilijanek/Norma v0.17.1 h1:sOXHra0qD1hIM5GlqIffE41N1yEry2h5jY4oXjO/bXQ=
 github.com/mkilijanek/Norma v0.17.1/go.mod h1:xrxNLfuuIBrBzeLbfyvInpdBn4kFIKSZxVOhROnrhSk=
+github.com/mkilijanek/Norma v0.22.0 h1:4nJJmexcCyhrMeTM63Wkze4SvLCYJBtU1kOdjUWZkYE=
+github.com/mkilijanek/Norma v0.22.0/go.mod h1:xrxNLfuuIBrBzeLbfyvInpdBn4kFIKSZxVOhROnrhSk=
 github.com/ncruces/go-strftime v1.0.0 h1:HMFp8mLCTPp341M/ZnA4qaf7ZlsbTc+miZjCLOFAw7w=
 github.com/ncruces/go-strftime v1.0.0/go.mod h1:Fwc5htZGVVkseilnfgOVb9mKy6w1naJmn9CehxcKcls=
 github.com/pkg/diff v0.0.0-20210226163009-20ebb0f2a09e/go.mod h1:pJLUxLENpZxwdsKMEsNbx1VGcRFpLqf3715MtcvvzbA=
