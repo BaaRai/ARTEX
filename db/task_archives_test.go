@@ -222,8 +222,20 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if snapshot.DataCounts["assets"] != 1 || snapshot.DataCounts["exploration_nodes"] < 2 {
 		t.Fatalf("unexpected snapshot counts: %#v", snapshot.DataCounts)
 	}
+	// A chat bridge selection of the task (migration 5005) must not survive archiving: the tasks row stays.
+	const bridgeKind = "t-bridge-archive-roundtrip"
+	if _, err := d.SaveChatBridge(t.Context(), &ChatBridge{Kind: bridgeKind}, false); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = d.Exec(`DELETE FROM chat_bridges WHERE kind=$1`, bridgeKind) }()
+	if err := d.SetChatBridgeTask(t.Context(), bridgeKind, "100", "private", task.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.CompleteTaskArchive(archive.ID, snapshot, "/tmp/test-task.tar.zst", "abc", 100, 50); err != nil {
 		t.Fatal(err)
+	}
+	if sel, err := d.ChatBridgeTask(t.Context(), bridgeKind, "100"); err != nil || sel != "" {
+		t.Fatalf("the chat selection survived archiving: %q, %v", sel, err)
 	}
 	if live, err := d.GetTask(task.ID); err != nil || live != nil {
 		t.Fatalf("archived task must be hidden, got %+v, %v", live, err)

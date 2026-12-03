@@ -21,20 +21,23 @@ const rollbackDropSignalSidecarFile = "rollback-drop-5004.sql"
 // signalSidecarObjectTokens: every catalog line of migration 5004 carries this name.
 const signalSidecarObjectToken = "signal_sidecar"
 
-// referenceWithoutSignalSidecar removes the lines of the objects that migration 5004 creates.
+// referenceWithoutSignalSidecar removes the lines of the objects that migration 5004 creates, and those of 5005,
+// which is dropped before 5004 on a database that this release started.
 func referenceWithoutSignalSidecar(lines []string) []string {
 	var out []string
 	for _, l := range lines {
-		if !strings.Contains(l, signalSidecarObjectToken) {
+		if !strings.Contains(l, signalSidecarObjectToken) && !strings.Contains(l, chatBridgeObjectToken) {
 			out = append(out, l)
 		}
 	}
 	return out
 }
 
-// dropSignalSidecarMigration runs the recipe of 5004 with the default role name.
+// dropSignalSidecarMigration runs the recipe of 5004 with the default role name. A database this release started
+// has 5005 on record as well, so the recipe of 5005 runs first.
 func dropSignalSidecarMigration(t *testing.T, d *DB) {
 	t.Helper()
+	dropChatBridgeMigration(t, d)
 	if err := rollbackRunScript(t, d.DB, rollbackDropSignalSidecarFile); err != nil {
 		t.Fatalf("the 5004 drop failed (%s)", dbtest.AtomicErrorSummary(err))
 	}

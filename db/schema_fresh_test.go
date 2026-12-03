@@ -46,8 +46,9 @@ func loadReference(t *testing.T) []string {
 // tool_rag_observations (migration 5002, docs/phase-d3-plan.md 3.6) and the four detection tables
 // finding_detections, detection_rules, detection_steps and detection_query_results (migration 5003,
 // docs/detector-plan.md section 5), and the two tables signal_sidecar_config and signal_sidecar_status (migration 5004),
-// which come with exactly one view, signal_sidecar_config_v.
-const expectedTables = 65
+// which come with exactly one view, signal_sidecar_config_v, and the two tables chat_bridges and chat_bridge_chats
+// (migration 5005).
+const expectedTables = 67
 
 // AC2: startup on an empty database succeeds and the catalog listing equals the
 // committed reference.
@@ -118,7 +119,7 @@ func TestUpgradeFailedComparisonDoesNotLeakRowsOrPassword(t *testing.T) {
 
 const referenceHeader = `# ARTEX schema reference catalog, PostgreSQL 16 only (docs/phase-d2-plan.md section 5.2).
 # State listed: a fresh database after Open alone (schema.sql, the embedded migrations 0001, 0002, 0003, 0004, 5001, 5002,
-# 5003, 5004 and the ledger table schema_migrations; no Ensure call).
+# 5003, 5004, 5005 and the ledger table schema_migrations; no Ensure call).
 # One line per object: kind name sha256(definition). Sorted. Column order is not listed on purpose
 # (restore uses the same row type on both sides of INSERT ... SELECT *).
 # Listed: tables (kind, persistence), columns (type, nullability, default, collation, identity,
