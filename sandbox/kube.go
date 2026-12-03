@@ -764,7 +764,11 @@ scope:
 			if n.Bits() <= sp.Bits() && n.Contains(sp.Addr()) {
 				continue scope
 			}
-			if sp.Bits() < n.Bits() && sp.Contains(n.Addr()) {
+			// The API server rejects an IPv4-mapped except (::ffff:0:0/96) under
+			// an IPv6 block ("must be a strict subset of cidr"). Mapped
+			// addresses leave the pod as IPv4, where the IPv4 rules apply, and
+			// the proxy unmaps them before its checks.
+			if sp.Bits() < n.Bits() && sp.Contains(n.Addr()) && !n.Addr().Is4In6() {
 				except = append(except, n.String())
 			}
 		}
