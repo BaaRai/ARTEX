@@ -110,6 +110,9 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 	if _, err := conn.ExecContext(ctx, schemaMigrationsTable); err != nil {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
+	if err := adoptLegacyBountyMigrations(ctx, conn, migrations); err != nil {
+		return fmt.Errorf("adopt legacy bounty migrations: %w", err)
+	}
 
 	type appliedRow struct{ name, checksum string }
 	applied := map[int]appliedRow{}
@@ -174,6 +177,102 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 		}
 	}
 	return nil
+}
+
+// The bounty feature was deployed locally with migration versions 22-24 before
+// upstream published its own migrations at those versions. Preserve those
+// historical records, then replay the idempotent bounty migrations at 28-30
+// after the canonical upstream sequence. Never rewrite a published migration.
+func adoptLegacyBountyMigrations(ctx context.Context, conn *sql.Conn, migrations []migration) error {
+	type legacyMigration struct {
+		version, replacementVersion int
+		name, checksum              string
+	}
+	legacy := []legacyMigration{
+		{22, 28, "0022_bounty_research_tasks.sql", "2bf630f64e8528ae19920eaf520e7cacf154be22afe94ffd86c3bbdd96a248bc"},
+		{23, 29, "0023_bounty_approved_host.sql", "f15f0fd531547562f4a7f0ad6970c53c90f99169edd9b48cbef096f79477b19f"},
+		{24, 30, "0024_bounty_gate_required.sql", "4c9a2d21e64f673599f376eb844b5d304e0388886d0f6b43bd3201b6e8ff4e40"},
+	}
+
+	rows, err := conn.QueryContext(ctx, `SELECT version, COALESCE(name,''), COALESCE(checksum,'') FROM schema_migrations WHERE version BETWEEN 22 AND 24 ORDER BY version`)
+	if err != nil {
+		return fmt.Errorf("read legacy migration rows: %w", err)
+	}
+	type archivedRow struct {
+		version        int
+		name, checksum string
+	}
+	var found []archivedRow
+	for rows.Next() {
+		var row archivedRow
+		if err := rows.Scan(&row.version, &row.name, &row.checksum); err != nil {
+			rows.Close()
+			return fmt.Errorf("read legacy migration rows: %w", err)
+		}
+		for _, old := range legacy {
+			if row.version == old.version && row.name == old.name {
+				if row.checksum != old.checksum {
+					rows.Close()
+					return fmt.Errorf("legacy migration %04d (%s) checksum does not match the published file", row.version, row.name)
+				}
+				found = append(found, row)
+				break
+			}
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("read legacy migration rows: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read legacy migration rows: %w", err)
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	byVersion := make(map[int]migration, len(migrations))
+	for _, m := range migrations {
+		byVersion[m.version] = m
+	}
+	for _, row := range found {
+		for _, old := range legacy {
+			if row.version != old.version {
+				continue
+			}
+			m, ok := byVersion[old.replacementVersion]
+			if !ok || m.checksum != old.checksum {
+				return fmt.Errorf("replacement migration %04d does not match the published legacy checksum", old.replacementVersion)
+			}
+			break
+		}
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations_legacy (
+		version INTEGER NOT NULL,
+		name TEXT NOT NULL,
+		checksum TEXT NOT NULL,
+		applied_at TIMESTAMPTZ,
+		archived_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+		PRIMARY KEY (version, name, checksum)
+	)`); err != nil {
+		return fmt.Errorf("create migration archive: %w", err)
+	}
+	for _, row := range found {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations_legacy(version,name,checksum,applied_at)
+			SELECT version,name,checksum,applied_at FROM schema_migrations
+			WHERE version=$1 AND name=$2 AND checksum=$3
+			ON CONFLICT (version,name,checksum) DO NOTHING`, row.version, row.name, row.checksum); err != nil {
+			return fmt.Errorf("archive migration %04d: %w", row.version, err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=$1 AND name=$2 AND checksum=$3`, row.version, row.name, row.checksum); err != nil {
+			return fmt.Errorf("remove conflicting migration record %04d: %w", row.version, err)
+		}
+	}
+	return tx.Commit()
 }
 
 func applyMigration(ctx context.Context, conn *sql.Conn, m migration) error {

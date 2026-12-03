@@ -2817,7 +2817,7 @@
   "Program policy": "Chính sách chương trình",
   "Scope refreshed from the provider just now. Review the full current rules on the official page before activation.": "Phạm vi vừa được cập nhật từ nhà cung cấp. Hãy xem toàn bộ quy tắc hiện hành trên trang chính thức trước khi kích hoạt.",
   "I reviewed the current full program rules and scope on the official page.": "Tôi đã xem toàn bộ quy tắc và phạm vi hiện hành của chương trình trên trang chính thức.",
-  "Approve and create research task": "Phê duyệt và tạo tác vụ nghiên cứu"
+  "Approve and create research task": "Phê duyệt và tạo tác vụ nghiên cứu",
   "Target gate (approve outbound network targets)": "Cổng đích (phê duyệt đích mạng ra ngoài)",
   "Reading the gate state…": "Đang đọc trạng thái cổng…",
   "Off: outbound connections are not checked, so the block rules below are NOT evaluated for network targets. Turn the gate on to enforce them.": "Tắt: kết nối ra ngoài không được kiểm tra, vì vậy các quy tắc chặn bên dưới KHÔNG được đánh giá cho đích mạng. Bật cổng để áp dụng chúng.",

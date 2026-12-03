@@ -2817,7 +2817,7 @@
   "Program policy": "Program politikası",
   "Scope refreshed from the provider just now. Review the full current rules on the official page before activation.": "Kapsam sağlayıcıdan az önce yenilendi. Etkinleştirmeden önce resmi sayfadaki tüm güncel kuralları inceleyin.",
   "I reviewed the current full program rules and scope on the official page.": "Programın güncel kurallarının ve kapsamının tamamını resmi sayfada inceledim.",
-  "Approve and create research task": "Onayla ve araştırma görevi oluştur"
+  "Approve and create research task": "Onayla ve araştırma görevi oluştur",
   "Target gate (approve outbound network targets)": "Hedef kapısı (giden ağ hedeflerini onayla)",
   "Reading the gate state…": "Kapı durumu okunuyor…",
   "Off: outbound connections are not checked, so the block rules below are NOT evaluated for network targets. Turn the gate on to enforce them.": "Kapalı: giden bağlantılar denetlenmez; bu nedenle aşağıdaki engelleme kuralları ağ hedefleri için değerlendirilmez. Yürürlüğe girmeleri için kapıyı açın.",

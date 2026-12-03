@@ -2817,7 +2817,7 @@
   "Program policy": "计划政策",
   "Scope refreshed from the provider just now. Review the full current rules on the official page before activation.": "刚刚从服务提供方刷新了范围。激活前，请在官方页面查看完整的当前规则。",
   "I reviewed the current full program rules and scope on the official page.": "我已在官方页面查看该计划完整的当前规则和范围。",
-  "Approve and create research task": "批准并创建研究任务"
+  "Approve and create research task": "批准并创建研究任务",
   "Target gate (approve outbound network targets)": "目标审批门禁（出站网络目标需审批）",
   "Reading the gate state…": "正在读取门禁状态…",
   "Off: outbound connections are not checked, so the block rules below are NOT evaluated for network targets. Turn the gate on to enforce them.": "已关闭：出站连接不会被检查，因此下方阻止规则不会对网络目标进行评估。开启门禁后这些规则才会生效。",
