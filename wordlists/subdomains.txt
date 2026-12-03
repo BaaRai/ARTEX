@@ -1,7 +1,3 @@
-# ARTEX bundled ffuf wordlist — virtual-host / subdomain discovery (curated, small)
-# Location in image: /opt/wordlists/subdomains.txt | in checkout/release: ./wordlists/subdomains.txt
-# Usage (vhost fuzz):
-#   ffuf -u http://target -H "Host: FUZZ.target" -w /opt/wordlists/subdomains.txt -mc 200,301,302 -of json -o ffuf-vhost.json
 www
 mail
 webmail

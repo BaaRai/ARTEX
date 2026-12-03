@@ -1,9 +1,3 @@
-# ARTEX bundled ffuf wordlist — web content discovery (curated, small)
-# Location in image: /opt/wordlists/common.txt | in checkout/release: ./wordlists/common.txt
-# Usage:
-#   ffuf -u https://target/FUZZ -w /opt/wordlists/common.txt -mc 200,301,302,307,308,401,403 -of json -o ffuf.json
-# Keep this file small (~200 entries) so a default run finishes inside the task deadline.
-# For a bigger run use wordlists/fetch-seclists.sh to pull SecLists upstream.
 admin
 administrator
 login
