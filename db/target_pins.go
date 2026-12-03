@@ -70,9 +70,10 @@ type TargetPin struct {
 	InterceptID    *int64    `json:"intercept_id"`
 	DecidedBy      string    `json:"decided_by"`
 	DecidedFrom    string    `json:"decided_from"`
-	// NameOnlyEffective: approved while the upstream egress proxy was set, so the
-	// pin covers the name and its addresses are not compared. It stays set when
-	// the proxy is removed later.
+	// NameOnlyEffective: approved for traffic that went through a proxy. It is
+	// a record of the approval only: whether a use compares the addresses is
+	// decided per check, from the path of that check (a connection the
+	// platform opens itself always compares them).
 	NameOnlyEffective bool       `json:"name_only_effective"`
 	RevokedAt         *time.Time `json:"revoked_at,omitempty"`
 	RevokedReason     string     `json:"revoked_reason,omitempty"`
