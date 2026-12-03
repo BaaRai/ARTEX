@@ -10,3 +10,17 @@ test("an unchanged poll keeps the same state; a changed one or a recovery does n
   const failed = credentialsTabReducer(s, { type: "failed", error: "offline" });
   assert.equal(credentialsTabReducer(failed, { type: "listLoaded", items }).error, "");
 });
+
+test("a poll that changes one field of one row updates that row", () => {
+  const items = [
+    { id: 1, domain: "a.example", username: "u", note: "" },
+    { id: 2, domain: "b.example", username: "v", note: "" },
+  ];
+  const s = credentialsTabReducer(initialCredentialsTabState, { type: "listLoaded", items });
+  const next = structuredClone(items);
+  next[1].note = "admin";
+  const updated = credentialsTabReducer(s, { type: "listLoaded", items: next });
+  assert.notEqual(updated, s);
+  assert.equal(updated.items[1].note, "admin");
+  assert.deepEqual(updated.items[0], items[0]);
+});
