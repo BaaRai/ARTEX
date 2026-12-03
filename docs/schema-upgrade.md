@@ -208,6 +208,48 @@ deadlock (SQLSTATE `40P01`) is retried up to 4 times, after 100 ms, 250 ms, 500 
 
 `schema.sql` itself, and the wait for the schema advisory lock, still wait **without a limit**.
 
+### Schema drift report
+
+After the migrations and while it still holds the schema lock, every start compares the database catalog with the
+catalog this binary expects (the embedded copy of `db/testdata/upgrade/reference-catalog-pg16.txt`) and logs the result.
+The ledger says which files ran, not what the database looks like now; this report catches a same-named object with
+another definition, an object made by hand, a missing trigger, and an index that a failed `CREATE INDEX CONCURRENTLY`
+left INVALID. It is **report only**: a difference never stops the start and nothing is repaired. Every error of the
+report itself is a warning. The report is at most 50 lines, names objects and kinds only (no row data, no definition,
+no connection string) and states how long it took. It is built for PostgreSQL 16 only (see below).
+
+| Log line (prefix `[schema] drift:`) | Meaning | What to do |
+|---|---|---|
+| `none (N objects checked in T)` | The catalog equals the reference. | Nothing. |
+| `D differences from the reference of this version, report only, nothing is changed (checked in T)` | Summary, first line when there is a difference. | Read the lines below. |
+| `missing <kind> <name>` | The reference has the object, the database does not (a dropped trigger, an index never built, a partial restore). | Find out why; re-create it from `db/schema.sql` or the migration file, or restore the database. A missing trigger or constraint means the rule it enforced is not enforced. |
+| `extra <kind> <name>` | The database has an object the reference does not (a hand-made index, a leftover of a failed change). | Usually harmless. Keep it on purpose, or drop it if nobody remembers why it exists. |
+| `changed <kind> <name>` | Same name, other definition or state: another column list in an index, a changed default, a constraint added `NOT VALID`, a disabled trigger. | Compare with `db/schema.sql` and `db/migrations/`, then `pg_get_indexdef`, `pg_get_triggerdef` or `\d table` on this one object. |
+| `... (not valid)` or `(not ready)` on an index | A failed `CREATE INDEX CONCURRENTLY`: PostgreSQL keeps the index, never uses it, and `CREATE INDEX IF NOT EXISTS` skips it. | `DROP INDEX <name>;` then create it as the migration says (the `0004` runbook above). |
+| `... (not validated)` on a constraint | Added `NOT VALID` and never validated. | `ALTER TABLE ... VALIDATE CONSTRAINT ...` after checking the data. |
+| `... (disabled)` on a trigger | `ALTER TABLE ... DISABLE TRIGGER`. | `ALTER TABLE ... ENABLE TRIGGER ...`, unless it was meant. |
+| `N more differences not listed` | The cap of 50 lines was reached. | Fix the first lines and restart; the rest then shows. |
+| `report skipped (PostgreSQL M; the reference is for PostgreSQL 16)` | The server is not major version 16. No listing query was sent. | Nothing; the report is not offered for that version. |
+| `WARNING report failed, the start continues (...)` | The report could not run (SQLSTATE in the text). | Nothing is wrong with the schema because of it; look at the SQLSTATE only if the line repeats. |
+
+Notes.
+
+- The comparison covers what the reference covers: tables (persistence), columns, constraints (with validation state),
+  indexes (with `indisvalid` and `indisready`), non-internal triggers (with enabled state), functions, sequences,
+  views, and schemas or extensions that should not exist. The list of what it does not cover (owners, grants,
+  comments, storage parameters, row-level security, rules, user types and the rest) is in the header of the
+  reference and in `db/catalog/catalog.go`.
+- `db/schema.sql` re-creates its own triggers and CHECK constraints on every start, before the report, so a hand
+  change to those objects is repaired by the start and does not show. The report matters for what a migration
+  created once: indexes, the triggers of `5003`, the tables.
+- A start after an upgrade that the reference does not yet know (a binary older than the database, with
+  `ARTEX_SCHEMA_ALLOW_NEWER`) shows the newer objects as `extra`.
+- The listing is taken under the schema lock, so another instance that starts at the same time cannot change the
+  catalog under it: a concurrent start yields no false difference. A person changing the schema by hand at that
+  moment can still be seen half-way.
+- It is a log line, not a metric or an API. Finding it: `grep 'drift:'` in the server log. A later, explicitly
+  enabled mode that refuses to start on drift is not part of this.
+
 ### Rollback
 
 Releases up to 0.5.14m never read `schema_migrations`, run their own `schema.sql` (same bytes as 0.5.13m) and start on
@@ -680,7 +722,10 @@ message of the gate test):
    tree the test runs in: from a container, copy it back out (the container does not do it; encoding the file with
    `base64` and writing it in the work tree worked). For `0004` the diff was one line, `index idx_llm_usage_ts`. Review it as a diff: it is the new definition of "a
    correct database". Update the reference sha256 in `db/schema_gate_test.go` and the `current` entry of
-   `manifest.json`.
+   `manifest.json`. The same file is embedded in the server binary (`db/drift.go`) and is what the startup drift report
+   compares with, so this step is also what keeps the report quiet: a migration PR that skips it makes every start of
+   the new binary log `drift: missing ...` or `drift: changed ...` lines for its own objects. `TestDriftReportIsNoneOnFreshAndOnEveryRecordedShape`
+   fails in that case, in addition to the gate.
 7. Do what the schema change needs beyond the matrix, none of which the gate failure names:
    - A new NOT NULL column of a table in a task archive needs an entry in `archiveRestoreDefaults`
      (`db/upgrade_archive_test.go`) naming the normaliser of the restore path that fills it (`TestUpgradeArchiveColumnsSurviveUpgrade`
@@ -920,8 +965,8 @@ this rehearsal; it is covered by tests on recorded shapes.
 
 ## What is still missing
 
-- **A drift report** (a same-named object with another definition, a hand-made object, a missing trigger). Deferred to
-  the backlog on 2026-11-19; the recorded-shape suite and the dry run are the only evidence until then.
+- **A drift report that refuses to start** on a difference. The startup report (see "Schema drift report") only
+  logs; whether it should ever stop a start is not decided, and it has not run in the field yet.
 - **Upstream `0005`** is not ported; it is planned for when the fork next ports an upstream migration numbered above it or
   the traffic-rewrite feature, whichever comes first.
 - Platforms other than linux/amd64 and PostgreSQL versions other than 16, and Windows checkouts (a CRLF conversion

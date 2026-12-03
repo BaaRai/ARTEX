@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Schema drift report at startup
+
+- After the migrations, while the schema lock is still held, the server compares the database catalog with the
+  catalog this binary expects (the embedded `db/testdata/upgrade/reference-catalog-pg16.txt`) and logs
+  `[schema] drift: none (N objects checked in T)` or one line per difference (`missing`, `extra`, `changed`, with a
+  note for an INVALID or not-ready index, an unvalidated constraint and a disabled trigger), at most 50 lines. Report
+  only: a difference never stops the start and nothing is repaired; an error of the report is a warning. Object names
+  and kinds only, no row data. PostgreSQL 16 only: another major version logs one skip line and sends no listing
+  query. Operator guide: `docs/schema-upgrade.md`, "Schema drift report". Issue 85.
+- The catalog listing moved to the leaf package `db/catalog` (no `testing`, no `db` import), shared by the server and by
+  `db/dbtest`, whose names are unchanged. A later migration regenerates the reference as before (`docs/schema-upgrade.md`,
+  "Changing the schema", step 6); the same file now also feeds the report.
+
 ### Signed releases
 
 - `scripts/sign-release.sh <tag> [--upload]` signs a statement (tag commit, `SHA256SUMS`, digest of the four
