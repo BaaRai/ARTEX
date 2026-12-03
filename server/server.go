@@ -1129,6 +1129,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/target-gate/exemptions", perm.Authenticated, s.targetGateGetExemptions)
 	s.handle(mux, "PUT /api/target-gate/exemptions", perm.Authenticated, s.targetGateSetExemptions)
 	s.handle(mux, "GET /api/target-gate/exemptions/history", perm.Authenticated, s.targetGateExemptionHistory)
+	s.handle(mux, "GET /api/target-gate/posture", perm.Authenticated, s.targetGatePosture)
 	s.handle(mux, "GET /api/intercept/judge", perm.Authenticated, s.interceptGetJudgeConfig)
 	s.handle(mux, "PUT /api/intercept/judge", perm.Authenticated, s.interceptSetJudgeConfig)
 	s.handle(mux, "GET /api/intercept/judge/usage", perm.Authenticated, s.interceptJudgeUsage) // cumulative token usage of fallback approval
@@ -1148,7 +1149,15 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	// everything else is served by the embedded frontend (public — auth is
 	// enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := cors(s.requireAuth(s.requirePerm(mux)))
+	securedAPI := cors(s.requireAuth(s.requirePerm(mux)))
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Posture is a live security snapshot. Set no-store before auth so counts
+		// and 401/503 responses cannot be reused from a browser or proxy cache.
+		if r.URL.Path == "/api/target-gate/posture" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		securedAPI.ServeHTTP(w, r)
+	})
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	webui := s.webuiHandler()
