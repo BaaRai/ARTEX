@@ -24,7 +24,7 @@ type scriptedCall struct{ name, input string }
 // runScriptedSession drives a real agentcore session whose provider is a script:
 // one tool call per model turn, then a final text. The tools and deferred wiring are
 // exactly what AugmentTools returned, as the planner and worker hand them over.
-func runScriptedSession(t *testing.T, tools []actool.CoreTool, def DeferredInfo, calls []scriptedCall) {
+func runScriptedSession(t *testing.T, tools []actool.CoreTool, def DeferredInfo, calls []scriptedCall, opts ...func(*agentcore.Options)) {
 	t.Helper()
 	var turns [][]llm.StreamEvent
 	for i, c := range calls {
@@ -48,11 +48,15 @@ func runScriptedSession(t *testing.T, tools []actool.CoreTool, def DeferredInfo,
 			}
 		}
 	}
-	sess := agentcore.NewSession(agentcore.Options{
+	o := agentcore.Options{
 		SystemPrompt: []string{"sys"}, Tools: tools, DeferredTools: def.Deferred, UnlockSet: def.Unlock,
 		PermissionMode: permission.ModeBypass, MaxTurns: len(turns) + 2,
 		Deps: harness.QueryDeps{CallModel: callModel},
-	})
+	}
+	for _, f := range opts {
+		f(&o)
+	}
+	sess := agentcore.NewSession(o)
 	defer sess.Close()
 	for ev, err := range sess.Prompt(t.Context(), "go") {
 		if err != nil {

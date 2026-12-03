@@ -7,21 +7,32 @@ All notable changes to this project are documented in this file. The format is b
 ### SDK: the Norma fork as a Go module (#102)
 
 - The vendored `third_party/norma` (v0.4.8 with local patches), `SOURCE.json` and
-  `scripts/verify-norma-source.py` are replaced by `github.com/mkilijanek/Norma v0.9.1`, a plain `require`
+  `scripts/verify-norma-source.py` are replaced by `github.com/mkilijanek/Norma` (v0.10.1), a plain `require`
   without `replace`; every import is rewritten to the fork's path. `go.mod` moves to Go 1.26.11 (the SDK's
   requirement) and `golang.org/x/*` to the versions it needs.
 - New CI step `scripts/check-norma-module.sh` (exact tag, both `go.sum` lines, no `replace`, checksum database
   on, `-mod=readonly`, `go mod verify`); `go.mod`/`go.sum` have a code owner.
-- **This is a jump from the patched v0.4.8 snapshot to v0.9.1, so behaviour changes with it** (the module-path
+- **This is a jump from the patched v0.4.8 snapshot to a v0.9+ SDK, so behaviour changes with it** (the module-path
   rename is the only change between v0.8.2 and v0.9.1). Known effects: WebFetch gets the SDK's default SSRF guard
   (inactive here: ARTEX always installs its own dialer, also with `ARTEX_SANDBOX=off`); the background-task
   directory is per user (`<tmp>/norma-<uid>`, `agent/output_files.go` follows it); hidden elements are no longer
   rendered by WebFetch; the SDK's environment scrubbing and MCP environment handling are stricter.
-- **Known regression with `ARTEX_SANDBOX=off`:** at v0.9.1 a long Bash result is spilled as its last 30000 bytes
-  only and the sync task directory is not recreated (Norma#69). The fix is in Norma v0.10.1; the follow-up is a
-  bump to it, after a review of the API changes of v0.10.0 (unified tool authorization, Norma#62). In `required`
-  mode Bash runs in the worker and is unaffected.
-- Not done by this change (issue #102 stays open): the behaviour review of the SDK's permission, memory-guard and
+- **Pinned to v0.10.1** (v0.9.1 was the first module release; the module-path rename is the only change between
+  v0.8.2 and v0.9.1). v0.10.1 fixes Norma#69: a long Bash result is saved complete (copy in the output directory,
+  with byte count and SHA-256) and the synchronous task directory is recreated, which v0.9.1 did not do
+  (it spilled only the last 30000 bytes, `ARTEX_SANDBOX=off` only). It also changes deferred tools (Norma#62): the
+  target of `ExecuteExtraTool` is authorized, hooked and run under its own name, so ARTEX's pre- and post-tool
+  hooks fire for the real tool name in addition to the invoker's (the SDK's contract, pinned by
+  `TestDeferredToolRunsUnderTheSessionModeAndIsHookedByItsOwnName`; sessions run in bypass mode with no approval
+  callback, so a deferred tool that writes still runs); a rewritten input is validated and permission-checked
+  again; without the harness dispatcher the invoker refuses. Intercept switches and its LLM judge are per tool
+  name, so a deferred call can be reviewed twice (invoker, then target) when both names are enabled.
+- **Disk:** a long Bash result now leaves a complete copy (up to 50 MiB, with SHA-256) in the session's spill
+  directory (`<data>/spill/<kind>/<id>`) instead of about 30 KB; with `ARTEX_SANDBOX=off`. The existing sweep
+  (at start, directories unchanged for 7 days) is the only retention, so disk use of busy sessions grows until then.
+- A capped Bash result may exceed the 30000-character cap by a few characters (measured 30001): the SDK reserves
+  room for the older notice (Norma#81). The replay tests allow 64 characters for that result only.
+- Not done (issue #102 stays open): the behaviour review of the SDK's permission, memory-guard and
   envscrub changes against this line's code, the SDK's own tests at the tag (they run in the fork's CI), and signed
   fork tags (Norma#40).
 - The SDK tests that read vendored sources (English literals, WebFetch/WebSearch User-Agent) read the module
