@@ -16,6 +16,15 @@ All notable changes to this project are documented in this file. The format is b
   target's ground truth is added, validated and scored. No ground truth for XBOW, Cybench or CyberGym is shipped (not
   inspected); the suite choice and runtime budget remain owner decisions.
 
+### Agentic attack audit: many-shot note, live-run protocol (#7)
+
+- `docs/agentic-attack-audit.md` now states that many-shot jailbreak is not applicable (no preloaded third-party
+  history; target text arrives only inside framed tool results and derived inputs), lists the live-model measurements
+  still needed for memory poisoning, plan hijacking and goal drift, and points the WebSearch redirect evidence at the
+  Norma module now that the vendored copy is gone.
+- New test `TestAgenticAuditDocTestsExist` fails when the report cites a Go test that no longer exists.
+  Documentation and test only; no behaviour change.
+
 ### Signed Norma tag check
 
 - `scripts/check-norma-module.sh` (CI step "Norma SDK supply chain") now also requires the pinned SDK tag to be an
