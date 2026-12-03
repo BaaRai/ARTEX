@@ -164,6 +164,7 @@ const callers = {
   report: (b) => b.api.report(),
   chatUpload: (b) => b.api.chatUpload("task", "1", []),
   uploadSkill: (b) => b.api.uploadSkill({ name: "s.zip" }),
+  changePassword: (b) => b.api.changePassword("old", "new"),
   interceptGetToolConfig: (b) => b.api.interceptGetToolConfig(),
   interceptSetToolConfig: (b) => b.api.interceptSetToolConfig([]),
 };
@@ -240,6 +241,19 @@ test("a 401 from /auth/login keeps the session and reports the server message", 
   assert.ok(!b.document.cookie.includes("max-age=0"), b.document.cookie);
 });
 
+test("changePassword keeps the session on a wrong current password", async () => {
+  const b = browser(() => ({ status: 403, body: '{"error":"Current password is wrong"}' }));
+  const err = await b.api.changePassword("old", "new").then(
+    () => assert.fail("change-password should fail"),
+    (e) => e,
+  );
+  assert.ok(err instanceof b.ForbiddenError, String(err));
+  assert.equal(err.status, 403);
+  assert.equal(err.message, "Current password is wrong");
+  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+  assert.equal(b.window.location.href, "/tasks");
+});
+
 test("FormData uploads leave Content-Type to the browser", async () => {
   for (const call of [
     (b) => b.api.workspaceUpload("dir", []),
@@ -254,23 +268,42 @@ test("FormData uploads leave Content-Type to the browser", async () => {
 });
 
 // Only the shared helper and the SSE client touch the network directly. Everything
-// else goes through apiFetch, so 401 and 403 are handled in one place. Aliases of
-// fetch cannot be detected statically; the common globals and APIs are covered.
+// else goes through apiFetch, so 401 and 403 are handled in one place. The parse
+// ignores comments and string literals; aliases of fetch cannot be detected.
 test("no other source file calls the network directly", () => {
   const src = new URL("../src/", import.meta.url);
   const allowed = new Set(["lib/api-fetch.ts", "lib/sse.ts"]);
-  const direct = [
-    /(^|[^\w.])(?:window|globalThis|self)\s*\.\s*fetch\s*\(/m,
-    /(^|[^\w.])fetch\s*\(/m,
-    /(^|[^\w.])(?:XMLHttpRequest|EventSource)\s*\(/m,
-    /\bsendBeacon\s*\(/m,
-  ];
+  const direct = (file, text) => {
+    const kind = /\.(tsx|jsx)$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+    let found = false;
+    const visit = (node) => {
+      if (found) return;
+      if (ts.isCallExpression(node)) {
+        const callee = node.expression;
+        if (ts.isIdentifier(callee) && callee.text === "fetch") found = true;
+        else if (ts.isPropertyAccessExpression(callee)) {
+          const name = callee.name.text;
+          const base = callee.expression;
+          if (name === "fetch" && ts.isIdentifier(base) && ["window", "globalThis", "self"].includes(base.text))
+            found = true;
+          if (name === "sendBeacon" && ts.isIdentifier(base) && base.text === "navigator") found = true;
+        }
+      } else if (ts.isNewExpression(node)) {
+        const callee = node.expression;
+        if (ts.isIdentifier(callee) && ["XMLHttpRequest", "EventSource"].includes(callee.text)) found = true;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return found;
+  };
   const offenders = [];
   for (const entry of readdirSync(src, { recursive: true })) {
     const file = String(entry).split(sep).join("/");
     if (!/\.(ts|tsx|js|mjs|cjs|jsx)$/.test(file) || allowed.has(file)) continue;
-    const text = readFileSync(new URL(file, src), "utf8");
-    if (direct.some((re) => re.test(text))) offenders.push(file);
+    if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(file)) continue;
+    if (direct(file, readFileSync(new URL(file, src), "utf8"))) offenders.push(file);
   }
   assert.deepEqual(offenders, []);
 });
