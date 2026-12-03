@@ -451,19 +451,24 @@ VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, in.TaskID, o
 	// the target's own HTML responses, so a finding quoting THIS task's token
 	// proves the text was reflected from live traffic, not model memory. Only
 	// the task's own token counts — another task's token must not mark it.
+	// Best-effort by design: the mark is enrichment, never a reason to lose the
+	// finding write. On a pre-0028 schema the SELECT fails; rolling back to
+	// the savepoint restores the aborted transaction (a plain swallowed error
+	// would leave every later statement in the txn failing with SQLSTATE 25P02).
 	if in.TaskID > 0 {
-		var tok string
-		if terr := tx.QueryRow(`SELECT token FROM task_canaries WHERE task_id=$1`, in.TaskID).Scan(&tok); terr == nil {
-			text := strings.Join([]string{in.Name, in.Summary, in.Evidence, in.Counterevidence}, "\n")
-			if canary.Contains(text, tok) {
-				if _, uerr := tx.Exec(`UPDATE findings SET canary_matched=true WHERE id=$1`, out.FindingID); uerr == nil {
-					out.CanaryMatched = true
-				} else {
-					return nil, uerr
+		if _, sperr := tx.Exec(`SAVEPOINT canary_mark`); sperr == nil {
+			var tok string
+			if terr := tx.QueryRow(`SELECT token FROM task_canaries WHERE task_id=$1`, in.TaskID).Scan(&tok); terr == nil {
+				text := strings.Join([]string{in.Name, in.Summary, in.Evidence, in.Counterevidence}, "\n")
+				if canary.Contains(text, tok) {
+					if _, uerr := tx.Exec(`UPDATE findings SET canary_matched=true WHERE id=$1`, out.FindingID); uerr == nil {
+						out.CanaryMatched = true
+					}
 				}
+				_, _ = tx.Exec(`RELEASE SAVEPOINT canary_mark`)
+			} else {
+				_, _ = tx.Exec(`ROLLBACK TO SAVEPOINT canary_mark`)
 			}
-		} else if !errors.Is(terr, sql.ErrNoRows) {
-			return nil, terr
 		}
 	}
 	// Register a push event in the **same transaction**: committing guarantees
