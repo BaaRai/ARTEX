@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"golang.org/x/sys/unix"
@@ -261,8 +262,9 @@ func prepareExecScript(p ExecPrivilege, path string) error {
 // <data>/spill, which the
 // executor group reads and cannot change (makeSpillDir). The key files and the
 // config file (which can hold the database DSN) are restricted to root; the config
-// file is forced to 0600 even when the executor drop is disabled. Nothing
-// else under the data directory changes; directories a
+// file is forced to 0600 even when the executor drop is disabled. Successful
+// directory migrations are recorded outside workspaces (execPermissionCacheDir).
+// Nothing else under the data directory changes; directories a
 // root-only path needs are left as they are. It sets p.ScriptDir to the script
 // directory it creates, and creates the directory of Norma's background-task output
 // under the temp directory (prepareNormaTaskDir); it fails when that directory is
@@ -279,7 +281,7 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 		return nil
 	}
 	gid := int(p.GID)
-	if err := shareRunDirs(dataDir, gid); err != nil {
+	if err := shareRunDirs(dataDir, p.UID, gid); err != nil {
 		return fmt.Errorf("share the run directories with the executor group: %w", err)
 	}
 	agent.SetRunDirMaker(func(base, leaf string) error { return makeRunDir(base, leaf, gid) })
@@ -487,9 +489,19 @@ func makeLeafDir(base, leaf string, gid int, leafMode os.FileMode) error {
 // sessions/ become root:root 0755, each task directory too, and each run directory
 // (sessions/<id>, tasks/<id>/main, tasks/<id>/i<N>) is shared with the executor
 // group with what it holds, like the older entries of a task directory.
-func shareRunDirs(dataDir string, gid int) error {
+// Unchanged roots with a completed migration need no recursive walk.
+func shareRunDirs(dataDir string, uid uint32, gid int) error {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return err
+	}
+	started := time.Now()
+	cache, err := openExecPermissionCache(dataDir)
+	if err != nil {
+		return err
+	}
+	if cache != nil {
+		cache.uid = uid
+		defer cache.root.Close()
 	}
 	for _, sub := range []string{"tasks", "sessions"} {
 		root := filepath.Join(dataDir, sub)
@@ -515,14 +527,17 @@ func shareRunDirs(dataDir string, gid int) error {
 				if id, ok := canonicalTaskID(e.Name()); !ok || id != e.Name() {
 					continue
 				}
-				err = shareTaskDir(dir, gid)
+				err = shareTaskDirWithCache(dir, gid, cache)
 			} else {
-				err = shareRunDir(dir, gid)
+				err = cache.share(dir, gid, func() error { return shareRunDir(dir, gid) })
 			}
 			if err != nil {
 				return err
 			}
 		}
+	}
+	if cache != nil {
+		log.Printf("[exec] run-directory permissions: reused=%d migrated=%d elapsed=%s", cache.reused, cache.migrated, time.Since(started).Round(time.Millisecond))
 	}
 	return nil
 }
@@ -535,6 +550,11 @@ func shareRunDirs(dataDir string, gid int) error {
 // what is inside such an entry and cannot rename, remove or add one. A symlink
 // among them is not followed.
 func shareTaskDir(taskDir string, gid int) error {
+	// Restores always repair the entire extracted tree, regardless of startup state.
+	return shareTaskDirWithCache(taskDir, gid, nil)
+}
+
+func shareTaskDirWithCache(taskDir string, gid int, cache *execPermissionCache) error {
 	if err := setDirOwner(taskDir, 0, 0o755); err != nil {
 		return err
 	}
@@ -545,9 +565,9 @@ func shareTaskDir(taskDir string, gid int) error {
 	for _, e := range entries {
 		path := filepath.Join(taskDir, e.Name())
 		if !agent.IsRunDirName(e.Name()) {
-			err = shareWithExecGroup(path, gid)
+			err = cache.share(path, gid, func() error { return shareWithExecGroup(path, gid) })
 		} else if e.IsDir() {
-			err = shareRunDir(path, gid)
+			err = cache.share(path, gid, func() error { return shareRunDir(path, gid) })
 		}
 		if err != nil {
 			return err
@@ -622,6 +642,7 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	if err != nil {
 		return err
 	}
+	changed := false
 	for _, entry := range entries {
 		name := entry.Name() // one component, relative to the open directory
 		fd, err := unix.Openat(int(f.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -637,12 +658,23 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 		child := os.NewFile(uintptr(fd), name)
 		childErr := shareOpenedExecEntry(child, gid)
 		closeErr := child.Close()
-		if childErr != nil {
+		if errors.Is(childErr, errExecPermissionTreeChanged) {
+			changed = true // Finish the other entries, but do not cache this walk.
+		} else if childErr != nil {
 			return fmt.Errorf("%s: %w", name, childErr)
 		}
 		if closeErr != nil {
 			return fmt.Errorf("%s: %w", name, closeErr)
 		}
+	}
+	// Agents can still be writing inside a workspace during panel startup. Check
+	// every visited directory, not just the run root, before caching completion.
+	after, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if changed || !info.ModTime().Equal(after.ModTime()) {
+		return errExecPermissionTreeChanged
 	}
 	return nil
 }
