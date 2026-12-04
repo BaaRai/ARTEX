@@ -12,6 +12,29 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 )
 
+// looksLikeApprovalPending gates the auto-answer path in toolAskOperator: it
+// must catch the TARGET_APPROVAL_PENDING shape a worker actually asks in, and
+// must not fire on an unrelated question that happens to mention a URL (a
+// CAPTCHA or OTP ask), which would wrongly skip a genuine operator pause.
+func TestLooksLikeApprovalPending(t *testing.T) {
+	cases := []struct {
+		q    string
+		want bool
+	}{
+		{"Target approval is pending for both rootwatch.dev (185.199.108.153:443) and app.rootwatch.dev (104.21.94.120:443). These are the authorized targets for this security assessment. Please approve the connections so I can proceed with SSRF testing.", true},
+		{"The target rootwatch.dev (IP 185.199.108.153:443) requires approval for task 1. The platform shows TARGET_APPROVAL_PENDING.", true},
+		{"target approval is pending", true},
+		{"Please solve the captcha shown in the attached screenshot for https://rootwatch.dev/login.", false},
+		{"Enter the 6-digit code sent to x@y for https://app.rootwatch.dev/verify.", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := looksLikeApprovalPending(c.q); got != c.want {
+			t.Errorf("looksLikeApprovalPending(%q) = %v, want %v", c.q, got, c.want)
+		}
+	}
+}
+
 // A worker's image_path is read from its run directory tasks/<id>/i<N>; the copy is
 // staged in tasks/<id>/uploads.
 func TestStageAskOperatorImage(t *testing.T) {
