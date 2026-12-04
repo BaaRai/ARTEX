@@ -513,7 +513,7 @@ func logsourceText(dataSource string) string {
 }
 
 func (s *Server) toolDetectionQuery() actool.CoreTool {
-	return roTool("run_detection_query",
+	return wrTool("run_detection_query",
 		"Validate one Sigma rule against lab telemetry. The server checks the rule, compiles it, and counts its hits in the attack window of this finding and in the baseline windows; you cannot choose the query, the window or the workspace, and a run may make a limited number of queries. It returns a verdict (validated, noisy, no_hit, telemetry_gap, syntax_error, inconclusive, unvalidated) and counts, never rows. Validate the exact text you will save with record_detection_rule. Without a configured workspace it says so, and the rules you save are recorded as unvalidated.",
 		objSchema(map[string]any{
 			"rule_body":   strParam("the Sigma rule, one YAML document"),
