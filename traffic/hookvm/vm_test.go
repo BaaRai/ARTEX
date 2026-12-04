@@ -301,6 +301,12 @@ func OnRequest(req *Request) error {
 					t.Fatalf("err = %v, want ErrMemoryLimit", err)
 				}
 				// The limit must stop the run before the result is built, not after.
+				// Under -race, regexp allocates new match state for about one in
+				// four of the 8192 matches (about 70 MiB), so only the error is
+				// checked there.
+				if name == "regexp" && raceEnabled {
+					t.Skip("TotalAlloc counts regexp match state under -race")
+				}
 				if got := after.TotalAlloc - before.TotalAlloc; got > 16<<20 {
 					t.Fatalf("the run allocated %d MiB under a 1 MiB budget", got>>20)
 				}
