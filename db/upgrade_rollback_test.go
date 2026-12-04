@@ -40,7 +40,7 @@ func referenceWithoutDetections(lines []string) []string {
 	var out []string
 next:
 	for _, l := range lines {
-		for _, tok := range append([]string{signalSidecarObjectToken}, detectionObjectTokens...) {
+		for _, tok := range append([]string{signalSidecarObjectToken, chatBridgeObjectToken}, detectionObjectTokens...) {
 			if strings.Contains(l, tok) {
 				continue next
 			}

@@ -48,7 +48,7 @@ func signalUpgraded(t *testing.T, label string) (*DB, *dbtest.Temp, *dbtest.Serv
 	t.Helper()
 	srv := dbtest.RequireServer(t)
 	tmp := dbtest.TempDatabase(t, srv, label)
-	startMigrated(t, tmp, migrationSet(t, fstest.MapFS{sidecarMigration: nil}))
+	startMigrated(t, tmp, migrationSet(t, fstest.MapFS{sidecarMigration: nil, chatBridgeMigration: nil}))
 	return startup(t, tmp.DSN), tmp, srv
 }
 
