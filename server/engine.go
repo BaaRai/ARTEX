@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -113,6 +114,7 @@ type Engine struct {
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
 	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
+	graphFP      sync.Map // taskID -> string (graph fingerprint + resume count after the last good round)
 	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
 	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	killDataDir  string
@@ -1042,6 +1044,50 @@ func (e *Engine) quietSkipEdge(t *Task) bool {
 	return err == nil && active
 }
 
+// skipUnchangedEnabled reports whether unchanged-graph edge rounds are skipped:
+// on unless ARTEX_PLANNER_SKIP_UNCHANGED is 0/false/off/no.
+func skipUnchangedEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_PLANNER_SKIP_UNCHANGED"))) {
+	case "0", "false", "off", "no":
+		return false
+	}
+	return true
+}
+
+// graphKey is the value compared across rounds: the store's graph fingerprint
+// plus the resume counter, so an operator's Resume always plans again.
+func graphKey(t *Task) (string, bool) {
+	fp, err := t.Store.GraphFingerprint()
+	if err != nil {
+		return "", false
+	}
+	return strconv.FormatUint(t.planResets.Load(), 10) + "|" + fp, true
+}
+
+// graphUnchangedSinceRound reports whether an edge round can be skipped: no
+// trigger event is pending and the graph matches the last good round's. Fails
+// open (plans) on any store error or when nothing was recorded yet.
+func (e *Engine) graphUnchangedSinceRound(t *Task) bool {
+	if !skipUnchangedEnabled() || t.hasPendingTriggers() {
+		return false
+	}
+	last, ok := e.graphFP.Load(t.ID)
+	if !ok {
+		return false
+	}
+	now, ok := graphKey(t)
+	return ok && now == last.(string)
+}
+
+// rememberGraph saves the graph key after a clean round.
+func (e *Engine) rememberGraph(t *Task) {
+	if key, ok := graphKey(t); ok {
+		e.graphFP.Store(t.ID, key)
+	} else {
+		e.graphFP.Delete(t.ID)
+	}
+}
+
 // plannerGateContext tags a planning round's context for the target gate: the
 // task, the "planner" lane (so an approval request raised from the round shows
 // inline in the planner transcript) and the approval scope. wait bounds how long
@@ -1169,6 +1215,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s quiet: work in flight, goals unchanged, edge round skipped", t.ID)
 			return
 		}
+		// Unchanged graph: an edge with no worker/finding/goal/hint event behind it,
+		// on a graph identical to the one the last successful round already judged
+		// (typically the planner's own writes echoing back), has nothing new to
+		// decide. The heartbeat still runs real rounds on schedule.
+		if src == "edge" && e.graphUnchangedSinceRound(t) {
+			log.Printf("[planner] task %s: graph unchanged since the last round, edge round skipped", t.ID)
+			return
+		}
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
@@ -1224,6 +1278,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			e.cancelExec(t.ID, agent.AbortGoalMet)
 		default:
 			log.Printf("[planner] task %s planning finished", t.ID)
+		}
+		// Record the graph this round left behind, so its own writes echoing back as
+		// an edge don't buy another round. Only after a clean round: a failed one
+		// must be free to retry on the next edge.
+		if err == nil && !met {
+			e.rememberGraph(t)
+		} else {
+			e.graphFP.Delete(t.ID)
 		}
 		// Record the post-round open-goal fingerprint for quiet-mode (#79):
 		// goals opened or closed by this round change it, so a later edge can
