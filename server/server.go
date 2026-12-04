@@ -3764,9 +3764,17 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	pq.MatchNone = q.Get("company") != "" && len(hosts) == 0 // a company owning no host matches nothing
 	ex, matched, _ := tr.Page(pq, page, size)
 	count, _ := tr.Count() // global total, for the stat card
+	enabled := s.m.TrafficEnabled()
+	// The proxy agents use: the local recording proxy with capture on, else
+	// the global egress proxy, which may carry user:pass and is masked as in
+	// GET /api/settings.
+	proxy := maskedSecret(s.m.GlobalProxy())
+	if enabled {
+		proxy = tr.ProxyAddr()
+	}
 	writeJSON(w, 200, map[string]any{
-		"enabled":   s.m.TrafficEnabled(), // reflect the capture toggle
-		"proxy":     s.m.ProxyAddr(),
+		"enabled":   enabled, // reflect the capture toggle
+		"proxy":     proxy,
 		"count":     count,   // total recorded (unfiltered)
 		"total":     matched, // rows matching the current filter (for pagination)
 		"page":      page,
