@@ -119,6 +119,11 @@ export const ruleFormatLabels: Record<string, string> = {
   yara: "YARA",
 };
 
+// A native variant (issue 96) hangs under its Sigma rule and is never validated: views say so next to the rule.
+export function isNativeVariant(rule: { parent_id: number | null; format: string }): boolean {
+  return rule.parent_id != null && rule.format !== "sigma";
+}
+
 // "attack N / baseline M" for a validated rule; null hits mean the rule was not run in that window.
 export function hitsLabel(positive: number | null | undefined, baseline: number | null | undefined): string {
   const f = (n: number | null | undefined) => (n == null ? "n/a" : String(n));

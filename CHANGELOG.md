@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Native rule variants (issue 96, part of the detection engineering epic 87)
+
+Sigma rules of a finding can carry native variants (`waf_imperva`, `waf_f5`, `suricata`, `yara`), stored as children
+of their Sigma rule and always `unvalidated` (default off with the rest of the feature, `ARTEX_DETECTION=on`).
+
+- Variants are written by the model only from the Sigma rule the server accepted (and the reconstruction), never from
+  traffic or finding text, in their own bounded engine step (reserved calls, skipped with no extra call when no native
+  format is routed) and through `record_detection_rule` on the agent path (`format`, `parent_rule_id`; still six tools).
+- One shared check (`detect.CheckVariantBody`): per-format size cap, no control characters, a cheap shape check
+  (Suricata alert line with `msg` and `sid`, YARA rule with `condition`). A format outside the technology routing, a
+  parent that is not an accepted Sigma rule of the same run, a second variant of one format and any validation or hit
+  count on a variant are refused in the database too.
+- The Sigma rule keeps its own state: run outcome, stage report and finding rule counts ignore variants.
+- Web: variants nest under their Sigma rule and are labelled "not validated". Report and exports are issue 93.
+- Details and open points: `docs/detection-validation.md`, "Native rule variants".
+
 ### Detector conversation agent (issue 89, part of the detection engineering epic 87)
 
 The second path of detection engineering: `POST /api/exploration/findings/{id}/detections` with `{"path":"agent"}`

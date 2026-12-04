@@ -159,6 +159,38 @@ type Validator interface {
 (nil when off). `Result.Validation` is one of the `detection_rules.validation` values; `Result.Detail()` is the
 `validation_detail` JSON; `Result.PositiveHits` maps to `positive_hits` and `Result.BaselineHits` (the larger of the baselines) to `baseline_hits`.
 
+## Native rule variants (issue 96)
+
+A Sigma rule can carry native variants for the technology of the finding: `waf_imperva`, `waf_f5`, `suricata`,
+`yara`. They are not validated and say so everywhere they are shown.
+
+- **Stored as children.** A variant is a `detection_rules` row with `parent_id` set to a Sigma rule of the same run
+  (the composite key of migration 5003 keeps it in the run). It inherits the parent's stage, data source and
+  technology, and is always `unvalidated` with no hit counts: no compiler and no workspace query exists for it. The
+  Sigma parent keeps its own state, and the run's outcome, stage report and the finding's rule counts are those of the
+  Sigma rules only.
+- **Which formats.** Only the formats the technology routing lists for the finding's assets and the parent's route
+  (`detect.Routing.VariantFormats`); the database checks this again against the run's frozen snapshot. No model-written
+  KQL exists (epic decision): `kql` is a routed format, but a KQL variant would be compiled by the server from the Sigma
+  text, never written by the model, and neither path writes one today. `yara` is in no route of the specification's
+  table, so a `yara` variant is refused until a route lists it.
+- **Per format checks** (`detect.CheckVariantBody`, shared by the engine, the agent tool and the database): size cap
+  (Suricata 1024 bytes, others 4096), valid UTF-8 without control characters, and a cheap shape check: Suricata is one
+  `alert` line with the header, options in parentheses, `msg` and `sid`; YARA has `rule name {`, `condition:` and ends in
+  `}`; the WAF formats must not be empty. A variant that fails is refused (agent) or dropped and counted (engine).
+- **Engine.** After the validation step, one bounded model step (one call and one re-ask, no tools; logged as
+  `synthesise` attempt 3 and 4, because the run log's step names are fixed by migration 5003). Its input is the accepted
+  Sigma rules (not the rejected ones) and the parsed reconstruction, each framed as data, and nothing of the finding,
+  traffic or trace. Parents are named by labels code assigns. Its two calls are reserved separately from the repair
+  budget and only when some route lists a native format; a run without one makes no extra call and logs the step as
+  skipped (`no_native_format`). A failure of the step leaves the Sigma rules recorded, without variants.
+- **Agent.** `record_detection_rule` takes optional `format` and `parent_rule_id`; the six-tool profile is unchanged. The
+  context tool lists `variant_formats` per route. The default prompt of the agent row is seeded once
+  (`finding_detector_seed_v1`) and is not changed by an upgrade: the tool descriptions and the context carry the rule.
+- **Views, report and exports.** The Detections panel nests variants under their Sigma rule and labels them as not
+  validated. Rule text stays untrusted: it is rendered as text, and the report and export code of issue 93 must fence it
+  in Markdown and make it formula-safe in CSV when it lands.
+
 ## Tested offline, and what needs the owner's lab
 
 Tested with a fake Azure (httptest) and fake compilers: window computation, the reject list, the client (token

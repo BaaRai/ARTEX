@@ -19,6 +19,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { api } from "@/lib/api";
 import {
   hitsLabel,
+  isNativeVariant,
   nestRules,
   RULE_BODY_PREVIEW_LINES,
   ruleFormatLabels,
@@ -69,6 +70,12 @@ function RuleCard({ rule, nested = false }: { rule: DetectionRule; nested?: bool
           <span className="text-muted-foreground text-xs">{hitsLabel(rule.positive_hits, rule.baseline_hits)}</span>
         ) : null}
       </div>
+      {isNativeVariant(rule) ? (
+        <p className="text-muted-foreground text-xs">
+          Native variant of the rule above, written by the model from that Sigma rule. It is not validated: no server
+          compiler or workspace query checks it.
+        </p>
+      ) : null}
       {rule.title ? <p className="whitespace-pre-wrap break-words font-medium text-sm">{rule.title}</p> : null}
       <p className="break-words text-muted-foreground text-xs">
         {[rule.data_source && `source ${rule.data_source}`, rule.technology && `technology ${rule.technology}`]

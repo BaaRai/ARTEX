@@ -112,9 +112,9 @@ export function seedMockDetections() {
     data_source: "http_access",
     title: "KQL compile of the search endpoint rule",
     body: kqlSqli,
-    validation: "validated",
-    positive_hits: 7,
-    baseline_hits: 0,
+    validation: "unvalidated", // a variant is never validated (issue 96); only its Sigma parent is
+    positive_hits: null,
+    baseline_hits: null,
   });
   addRule(r1, {
     stage: "success",
@@ -126,12 +126,12 @@ export function seedMockDetections() {
     baseline_hits: 1,
   });
   addRule(r1, {
-    stage: "agent_behavior",
+    parent_id: s1.id,
     format: "suricata",
     data_source: "network",
     technology: "",
     attack_techniques: [],
-    title: "Scripted probing cadence",
+    title: "Native variant: scripted probing cadence",
     body: 'alert http any any -> any any (msg:"sqlmap-like cadence"; flow:to_server; threshold:type both, track by_src, count 20, seconds 10; sid:9000001; rev:1;)',
     validation: "unvalidated",
   });

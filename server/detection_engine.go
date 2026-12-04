@@ -274,6 +274,13 @@ type detectionRun struct {
 	calls   int
 	maxCall int
 	repairs int // repair rounds used by the whole run (at most detect.MaxRepairRounds)
+
+	// The variant step (issue #96) has its own two calls, reserved only when the routing lists a native format, so
+	// repairs cannot use them up and a run without a native route makes no extra call.
+	variantReserve int
+	inVariants     bool
+	attemptBase    int // added to the attempt number the run log shows for the step in progress
+	budget         int // the input budget in bytes of one model message, from the profile's window
 }
 
 // run executes the steps of one run. Every error path ends in a documented state; a run that was stopped or
@@ -359,6 +366,7 @@ func (r *detectionRun) execute(c *db.ClaimedDetection) error {
 	}
 	window := cfg.CompactionWindow()
 	frame := e.newFrame()
+	r.budget = detect.Budget(window)
 	budget := detect.Budget(window) - detect.PromptOverhead(in.Routing, in.Notes, frame)
 	if budget < 0 {
 		budget = 0
@@ -377,6 +385,9 @@ func (r *detectionRun) execute(c *db.ClaimedDetection) error {
 		return err
 	}
 	routing := in.Routing
+	if routing.HasNativeRoute() {
+		r.variantReserve = detect.MaxModelCallsPerStep
+	}
 
 	// 2. reconstruct (model).
 	rv, err := r.ask("reconstruct", detect.SystemReconstruct, func() string {
@@ -392,7 +403,7 @@ func (r *detectionRun) execute(c *db.ClaimedDetection) error {
 	}
 	if !shapeR.AnyStageSupported() {
 		_ = r.logStep("synthesise", 1, "skipped", "no_stage_supported", "", 0, 0, time.Now())
-		return r.record(shapeR, nil, nil)
+		return r.record(shapeR, nil, nil, variantResult{})
 	}
 
 	// 3. synthesise (model).
@@ -417,7 +428,13 @@ func (r *detectionRun) execute(c *db.ClaimedDetection) error {
 	for _, d := range res.Dropped {
 		final = append(final, detect.FinalRule{Rule: d.Rule, Validation: detect.StateSyntaxError, DropCode: d.Code})
 	}
-	return r.record(shapeR, final, res.Skipped)
+
+	// 7. native variants (model), derived from the Sigma rules that passed the check and the validation step.
+	vr, err := r.variants(shapeR, routing, final)
+	if err != nil {
+		return err
+	}
+	return r.record(shapeR, final, res.Skipped, vr)
 }
 
 func (r *detectionRun) ctxOr(err, fallback error) error {
@@ -440,7 +457,7 @@ func (r *detectionRun) ask(step, system string, user func() string, maxTokens in
 		ans, err := r.call(step, attempt, system, u, maxTokens)
 		if err != nil {
 			if fc, ok := failureCode(err); ok {
-				_ = r.logStep(step, attempt, "failed", fc, "", len(system)+len(u), 0, started)
+				_ = r.logStep(step, attempt+r.attemptBase, "failed", fc, "", len(system)+len(u), 0, started)
 			}
 			return nil, err
 		}
@@ -455,7 +472,7 @@ func (r *detectionRun) ask(step, system string, user func() string, maxTokens in
 			val, perr = parse(ans.Text)
 		}
 		if perr == nil {
-			if err := r.logStep(step, attempt, "ok", "", ans.CallID, len(system)+len(u), len(ans.Text), started); err != nil {
+			if err := r.logStep(step, attempt+r.attemptBase, "ok", "", ans.CallID, len(system)+len(u), len(ans.Text), started); err != nil {
 				return nil, err
 			}
 			return val, nil
@@ -465,7 +482,7 @@ func (r *detectionRun) ask(step, system string, user func() string, maxTokens in
 			pe = &detect.ParseError{Code: "not_json"}
 		}
 		code, path = pe.Code, pe.Path
-		if err := r.logStep(step, attempt, "failed", code, ans.CallID, len(system)+len(u), len(ans.Text), started); err != nil {
+		if err := r.logStep(step, attempt+r.attemptBase, "failed", code, ans.CallID, len(system)+len(u), len(ans.Text), started); err != nil {
 			return nil, err
 		}
 	}
@@ -485,7 +502,11 @@ func (r *detectionRun) call(step string, attempt int, system, user string, maxTo
 	if !ok || status != "running" {
 		return detectionAnswer{}, errDetectionStopped
 	}
-	if r.calls >= r.maxCall {
+	limit := r.maxCall
+	if r.inVariants {
+		limit += r.variantReserve
+	}
+	if r.calls >= limit {
 		return detectionAnswer{}, failure("model_budget")
 	}
 	r.calls++
@@ -599,30 +620,53 @@ func (r *detectionRun) repair(fr *detect.FinalRule, res detect.ValidateResult, r
 }
 
 // record is step 7: rules, stage report, outcome and summary in one transaction, all computed by code.
-func (r *detectionRun) record(shapeR *detect.ShapeR, rules []detect.FinalRule, skipped []detect.SSkip) error {
+func (r *detectionRun) record(shapeR *detect.ShapeR, rules []detect.FinalRule, skipped []detect.SSkip, vr variantResult) error {
 	started := time.Now()
+	// The outcome, the stage report and the counts are those of the Sigma rules: a native variant is never
+	// validated and is not part of any of them.
 	report := detect.BuildReport(shapeR, rules, skipped)
 	outcome := detect.Outcome(rules)
-	summary := detect.Summary(outcome, report, rules)
+	summary := detect.Summary(outcome, report, rules) + vr.summary()
 	reportJSON, err := json.Marshal(report)
 	if err != nil {
 		return failure("record_error")
 	}
 	var inputs []db.DetectionRuleInput
 	bytes := 0
-	for _, fr := range rules {
+	position := map[int]int{} // index of a final rule -> its 1-based position among the inputs
+	for i, fr := range rules {
 		in, ok := toRuleInput(fr, shapeR)
 		if !ok {
 			continue
 		}
 		bytes += len(in.Body)
 		inputs = append(inputs, in)
+		position[i] = len(inputs)
+	}
+	sigmaInputs := len(inputs)
+	for _, v := range vr.list {
+		pos, ok := position[v.parent]
+		if !ok {
+			continue
+		}
+		in := toVariantInput(v.rule, inputs[pos-1])
+		in.ParentRef = pos
+		bytes += len(in.Body)
+		inputs = append(inputs, in)
 	}
 	if err := r.logStep("record", 1, "ok", "", "", bytes, len(reportJSON), started); err != nil {
 		return err
 	}
-	err = r.e.pg.FinishFindingDetection(context.Background(), r.id, db.DetectionFinish{
-		Status: "completed", Outcome: outcome, Summary: summary, StageReport: reportJSON, Rules: inputs})
+	finish := db.DetectionFinish{Status: "completed", Outcome: outcome, Summary: summary, StageReport: reportJSON, Rules: inputs}
+	err = r.e.pg.FinishFindingDetection(context.Background(), r.id, finish)
+	if err != nil && len(inputs) > sigmaInputs && isVariantRefusal(err) {
+		// The database refused a variant (a defect, the variants were checked before): the Sigma rules are
+		// still the run's result, so they are recorded without them.
+		log.Printf("[detect] run=%d variants refused by the database; recording the Sigma rules only", r.id)
+		finish.Rules = inputs[:sigmaInputs]
+		finish.Summary = detect.Summary(outcome, report, rules) + " Native variants could not be recorded."
+		err = r.e.pg.FinishFindingDetection(context.Background(), r.id, finish)
+	}
 	if err != nil {
 		if errors.Is(err, db.ErrDetectionNotRunning) {
 			return err
@@ -663,4 +707,111 @@ func toRuleInput(fr detect.FinalRule, shapeR *detect.ShapeR) (db.DetectionRuleIn
 		in.Title, _ = cutDetectionText(in.Title, 300)
 	}
 	return in, true
+}
+
+// toVariantInput is the stored row of a native variant: it inherits the stage, route and techniques of the Sigma
+// row it hangs under, and is never validated.
+func toVariantInput(v detect.VRule, parent db.DetectionRuleInput) db.DetectionRuleInput {
+	title := v.Title
+	if len(title) > 300 {
+		title, _ = cutDetectionText(title, 300)
+	}
+	return db.DetectionRuleInput{Stage: parent.Stage, Format: v.Format, DataSource: parent.DataSource, Technology: parent.Technology,
+		AttackTechniques: parent.AttackTechniques, Title: title, Body: v.Body,
+		Coverage:         detectionCoverage(detect.SRule{Covers: v.Covers, DoesNotCover: v.DoesNotCover}),
+		Validation:       detect.StateUnvalidated,
+		ValidationDetail: json.RawMessage(`{"reason":"native_variant_not_validated"}`)}
+}
+
+func isVariantRefusal(err error) bool {
+	for _, e := range []error{db.ErrVariantInvalid, db.ErrVariantNoParent, db.ErrVariantParent, db.ErrVariantRoute, db.ErrVariantTwice} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- native variants (issue #96) ---------------------------------------------------------------------------------
+
+// finalVariant is a variant that passed the check: the index of its Sigma rule among the run's final rules.
+type finalVariant struct {
+	parent int
+	rule   detect.VRule
+}
+
+// variantResult is what the variant step hands to the record step.
+type variantResult struct {
+	list     []finalVariant
+	dropped  int
+	degraded bool // the step failed after the Sigma rules were accepted; they are recorded without variants
+}
+
+func (v variantResult) summary() string {
+	s := detect.VariantSummary(len(v.list), v.dropped)
+	if v.degraded {
+		s += " Native variants could not be produced."
+	}
+	return s
+}
+
+// variants is the bounded model step of native variants: one call and at most one re-ask, no tools. Its input is
+// the Sigma rules that passed the server check and the validation step (a rejected rule is no parent) and the parsed
+// reconstruction, each framed as data; no traffic, trace or finding text. Only a rule whose route lists a native
+// format takes part, and a run with none makes no call. Its failures degrade (the Sigma rules are recorded without
+// variants); only a stop or the run timeout end the run.
+func (r *detectionRun) variants(shapeR *detect.ShapeR, routing detect.Routing, final []detect.FinalRule) (variantResult, error) {
+	var parents []detect.VParent
+	var index []int
+	valid := 0
+	for i, fr := range final {
+		if fr.DropCode != "" || fr.Validation == detect.StateSyntaxError {
+			continue
+		}
+		valid++
+		if len(routing.VariantFormats(fr.Rule.Technology, fr.Rule.DataSource)) == 0 {
+			continue
+		}
+		parents = append(parents, detect.VParent{Label: "r" + strconv.Itoa(len(parents)+1), Stage: fr.Rule.Stage, Technology: fr.Rule.Technology,
+			DataSource: fr.Rule.DataSource, Sigma: fr.Rule.Sigma})
+		index = append(index, i)
+	}
+	if len(parents) == 0 {
+		if valid > 0 {
+			_ = r.logStep("synthesise", 1+detect.MaxModelCallsPerStep, "skipped", "no_native_format", "", 0, 0, time.Now())
+		}
+		return variantResult{}, nil
+	}
+	r.inVariants, r.attemptBase = true, detect.MaxModelCallsPerStep
+	defer func() { r.inVariants, r.attemptBase = false, 0 }()
+	// The message is kept within the input budget like the others: the reconstruction goes first, then the last rules.
+	fitted, parents := detect.FitVariantInput(shapeR, parents, routing, r.e.newFrame(), r.budget)
+	if len(parents) == 0 {
+		return variantResult{}, nil
+	}
+	v, err := r.ask("synthesise", detect.SystemVariants, func() string {
+		return detect.VariantsUser(fitted, parents, routing, r.e.newFrame())
+	}, detectionMaxTokensSynth, func(text string) (any, error) { return detect.ParseV(text, parents, routing) })
+	if err != nil {
+		if errors.Is(err, errDetectionStopped) || errors.Is(err, db.ErrDetectionNotRunning) {
+			return variantResult{}, err
+		}
+		if r.ctx.Err() != nil {
+			return variantResult{}, r.ctxFailure(r.ctx.Err())
+		}
+		if code, ok := failureCode(err); ok && code != "run_timeout" {
+			return variantResult{degraded: true}, nil
+		}
+		return variantResult{}, err
+	}
+	res := v.(*detect.VResult)
+	labelIndex := map[string]int{}
+	for k, p := range parents {
+		labelIndex[p.Label] = index[k]
+	}
+	out := variantResult{dropped: len(res.Dropped)}
+	for _, x := range res.Variants {
+		out.list = append(out.list, finalVariant{parent: labelIndex[x.Rule], rule: x})
+	}
+	return out, nil
 }

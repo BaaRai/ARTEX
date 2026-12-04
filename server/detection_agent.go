@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	actool "github.com/mkilijanek/Norma/tool"
 	"github.com/mkilijanek/artex/agent"
@@ -163,10 +164,12 @@ func (s *Server) detectionContext(d *detectorSession) map[string]any {
 		Technology string            `json:"technology"`
 		DataSource string            `json:"data_source"`
 		Logsource  map[string]string `json:"logsource"`
+		// VariantFormats are the native formats record_detection_rule accepts for a Sigma rule of this route.
+		VariantFormats []string `json:"variant_formats"`
 	}
 	routes := []route{}
 	for _, r := range routing.Routes {
-		routes = append(routes, route{r.Technology, r.DataSource, detect.LogSource(r.DataSource)})
+		routes = append(routes, route{r.Technology, r.DataSource, detect.LogSource(r.DataSource), routing.VariantFormats(r.Technology, r.DataSource)})
 	}
 	type binding struct {
 		BindingID  int64  `json:"binding_id"`
@@ -192,7 +195,7 @@ func (s *Server) detectionContext(d *detectorSession) map[string]any {
 		"routes":        routes,
 		"routing_notes": routing.Notes,
 		"stages":        detect.Stages,
-		"rule_format":   "sigma (the only format of this run); rule_body is one YAML document of at most 4096 bytes whose logsource equals the one listed for the data source",
+		"rule_format":   "sigma first: rule_body is one YAML document of at most 4096 bytes whose logsource equals the one listed for the data source. After a Sigma rule is saved you may save native variants of it, one per format listed in variant_formats of its route (record_detection_rule with format and parent_rule_id). A variant is derived from that Sigma rule only, is never validated by the server and is stored and shown as not validated.",
 		"traffic":       map[string]any{"total": d.snap.TrafficTotal, "bound": frameJSON(f, "traffic", bindings)},
 		"truncated":     d.snap.Truncated,
 		"constraints":   frameJSON(f, "constraints", d.constraints),
@@ -700,7 +703,7 @@ func loadStoredVerdict(ctx context.Context, pg *db.DB, runID int64, sha string) 
 
 func (s *Server) toolDetectionRecordRule() actool.CoreTool {
 	return wrTool("record_detection_rule",
-		"Save one Sigma rule of this run. The rule is checked again by the server (route, logsource, size, shape). It has no validation fields: the server attaches the verdict that run_detection_query returned for exactly this rule text, or records the rule as unvalidated when it was never validated or no workspace is configured. Returns the rule id.",
+		"Save one rule of this run: a Sigma rule (the default), or a native variant of a Sigma rule you saved (format waf_imperva, waf_f5, suricata or yara, with parent_rule_id; only formats listed as variant_formats for that rule's route). A Sigma rule is checked again by the server (route, logsource, size, shape); the server attaches the verdict that run_detection_query returned for exactly its text, or records it as unvalidated. A variant is checked for size and shape only, inherits the stage, data source and technology of its parent, derives from that Sigma rule alone, and is always stored as not validated: no query is run for it. Returns the rule id.",
 		objSchema(map[string]any{
 			"stage":             map[string]any{"type": "string", "enum": detect.Stages},
 			"data_source":       strParam("the data_source of the route"),
@@ -710,6 +713,8 @@ func (s *Server) toolDetectionRecordRule() actool.CoreTool {
 			"covers":            strParam("what variants of the attack the rule catches, at most 400 characters"),
 			"does_not_cover":    strParam("what it does not catch, at most 400 characters"),
 			"attack_techniques": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "MITRE ATT&CK ids such as T1190 or T1059.004, at most 8"},
+			"format":            map[string]any{"type": "string", "enum": append([]string{"sigma"}, detect.NativeFormats...), "description": "sigma (default) or the native format of a variant"},
+			"parent_rule_id":    map[string]any{"type": "integer", "description": "for a variant: the rule_id of the Sigma rule of this run it is derived from"},
 		}, "stage", "data_source", "technology", "title", "rule_body", "covers", "does_not_cover"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			d, err := s.detectorSessionFor(ctx, true)
@@ -725,9 +730,17 @@ func (s *Server) toolDetectionRecordRule() actool.CoreTool {
 				Covers           string   `json:"covers"`
 				DoesNotCover     string   `json:"does_not_cover"`
 				AttackTechniques []string `json:"attack_techniques"`
+				Format           string   `json:"format"`
+				ParentRuleID     *int64   `json:"parent_rule_id"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return toolErr(err)
+			}
+			if a.Format != "" && a.Format != "sigma" {
+				return s.recordDetectionVariant(ctx, d, a.Format, a.ParentRuleID, detectionRuleBody(a.RuleBody), a.Title, a.Covers, a.DoesNotCover)
+			}
+			if a.ParentRuleID != nil {
+				return toolErr(errors.New("a Sigma rule has no parent; parent_rule_id is for native variants"))
 			}
 			body := detectionRuleBody(a.RuleBody)
 			rule := detect.SRule{Stage: a.Stage, DataSource: a.DataSource, Technology: a.Technology, Title: a.Title, Sigma: body,
@@ -761,6 +774,49 @@ func (s *Server) toolDetectionRecordRule() actool.CoreTool {
 			}
 			return jsonResult(map[string]any{"saved": true, "rule_id": id, "validation": in2.Validation})
 		})
+}
+
+// recordDetectionVariant saves a native variant (issue #96) under a Sigma rule of this run. The model chooses the
+// format, the text and the parent; the stage, data source and technology come from the parent, the routing is
+// checked against the run's own assets, and the row is unvalidated whatever happens: no workspace query exists for
+// it. The same checks run again in the database.
+func (s *Server) recordDetectionVariant(ctx context.Context, d *detectorSession, format string, parent *int64, body, title, covers, doesNotCover string) (actool.Result, error) {
+	if !detect.IsNativeFormat(format) {
+		return toolErr(fmt.Errorf("the format must be sigma or one of %s; KQL is compiled by the server, never written by the agent", strings.Join(detect.NativeFormats, ", ")))
+	}
+	if parent == nil {
+		return toolErr(db.ErrVariantNoParent)
+	}
+	rules, err := s.m.pg.ListDetectionRules(ctx, d.run.ID)
+	if err != nil {
+		return toolErr(errors.New("the rules of this run cannot be read"))
+	}
+	var p *db.DetectionRule
+	for _, r := range rules {
+		if r.ID == *parent {
+			p = r
+		}
+	}
+	if p == nil || p.Format != "sigma" || p.Validation == detect.StateSyntaxError {
+		return toolErr(db.ErrVariantParent)
+	}
+	if code := detect.CheckVariant(format, body, p.Technology, p.DataSource, d.routing()); code != "" {
+		if code == "variant_format_not_offered" {
+			return toolErr(db.ErrVariantRoute)
+		}
+		return toolErr(fmt.Errorf("the variant was refused by the server check (%s)", code))
+	}
+	if utf8.RuneCountInString(title) > detect.MaxVariantTitle || utf8.RuneCountInString(covers) > 400 || utf8.RuneCountInString(doesNotCover) > 400 {
+		return toolErr(errors.New("the title, covers or does_not_cover is too long"))
+	}
+	in := db.DetectionRuleInput{ParentID: parent, Stage: p.Stage, Format: format, DataSource: p.DataSource, Technology: p.Technology,
+		AttackTechniques: p.AttackTechniques, Title: title, Body: body, Coverage: detectionCoverage(detect.SRule{Covers: covers, DoesNotCover: doesNotCover}),
+		Validation: detect.StateUnvalidated, ValidationDetail: json.RawMessage(`{"reason":"native_variant_not_validated"}`)}
+	id, err := s.m.pg.RecordAgentDetectionRule(ctx, intercept.ConvIDFromContext(ctx), in)
+	if err != nil {
+		return toolErr(err)
+	}
+	return jsonResult(map[string]any{"saved": true, "rule_id": id, "validation": detect.StateUnvalidated})
 }
 
 // detectionCoverage is the coverage text of a rule, in the engine's form.
@@ -883,6 +939,9 @@ func (s *Server) detectionAgentOutcome(runID int64) (string, error) {
 	}
 	final := make([]detect.FinalRule, 0, len(rules))
 	for _, r := range rules {
+		if r.ParentID != nil || r.Format != "sigma" {
+			continue // a native variant is never validated and is not part of the outcome
+		}
 		final = append(final, detect.FinalRule{Validation: r.Validation})
 	}
 	return detect.Outcome(final), nil

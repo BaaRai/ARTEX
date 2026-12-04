@@ -38,6 +38,9 @@ type detModel struct {
 	mu     sync.Mutex
 	calls  []detCall
 	answer func(n int, req llm.CompletionRequest) (text, stop string, err error)
+	// variants answers the variant step (issue #96) when set; by default the model declines with an empty list, so
+	// the tests of the other steps keep their own scripts.
+	variants func(n int, req llm.CompletionRequest) (text, stop string, err error)
 	// block makes the model wait for the context (a slow or stuck provider).
 	block   atomic.Bool
 	running atomic.Int32
@@ -70,7 +73,16 @@ func (m *detModel) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 		case <-m.release:
 		}
 	}
-	text, stop, err := m.answer(n, req)
+	answer := m.answer
+	if len(req.System) > 0 && req.System[0] == detect.SystemVariants {
+		answer = m.variants
+		if answer == nil {
+			answer = func(int, llm.CompletionRequest) (string, string, error) {
+				return `{"v":1,"variants":[]}`, "end_turn", nil
+			}
+		}
+	}
+	text, stop, err := answer(n, req)
 	if err != nil {
 		return llm.Message{}, "", llm.Usage{}, err
 	}
@@ -296,14 +308,26 @@ func TestDetectionEngineRunGoesThroughEveryStep(t *testing.T) {
 		}
 	}
 	steps := h.steps(id)
-	for _, name := range []string{"context", "reconstruct", "synthesise", "record"} {
+	for _, name := range []string{"context", "reconstruct", "record"} {
 		if len(steps[name]) != 1 || steps[name][0].Status != "ok" || steps[name][0].InputBytes <= 0 {
 			t.Errorf("step %s: %+v", name, steps[name])
 		}
 	}
-	for _, name := range []string{"reconstruct", "synthesise"} {
-		if steps[name][0].CallID == "" || steps[name][0].OutputBytes <= 0 {
-			t.Errorf("step %s has no call id or output size: %+v", name, steps[name][0])
+	// "synthesise" holds two lines since issue #96: the rules (attempt 1) and, because the routing of an asset
+	// without technology lists Suricata, the variant step (attempt 3, after the two a re-ask could use).
+	if len(steps["synthesise"]) != 2 || steps["synthesise"][0].Attempt != 1 || steps["synthesise"][1].Attempt != 1+detect.MaxModelCallsPerStep {
+		t.Errorf("step synthesise: %+v", steps["synthesise"])
+	}
+	for _, name := range []string{"synthesise"} {
+		for _, st := range steps[name] {
+			if st.Status != "ok" || st.InputBytes <= 0 {
+				t.Errorf("step %s: %+v", name, st)
+			}
+		}
+	}
+	for _, st := range append(steps["reconstruct"], steps["synthesise"]...) {
+		if st.CallID == "" || st.OutputBytes <= 0 {
+			t.Errorf("step %s has no call id or output size: %+v", st.Step, st)
 		}
 	}
 	// no workspace: compile and validate are skipped with the code, and the rules say why they are unvalidated.
@@ -319,9 +343,9 @@ func TestDetectionEngineRunGoesThroughEveryStep(t *testing.T) {
 	if !strings.HasPrefix(run.Summary, "Outcome unvalidated. 2 Sigma rule(s) recorded") {
 		t.Errorf("summary: %q", run.Summary)
 	}
-	// the calls: two, with the purpose, no tools, and the call ids of the run log.
+	// the calls: three (reconstruct, synthesise, variants), with the purpose, no tools, and the call ids of the run log.
 	calls := h.model.all()
-	if len(calls) != 2 {
+	if len(calls) != 3 {
 		t.Fatalf("model calls: %d", len(calls))
 	}
 	for i, c := range calls {
@@ -329,7 +353,7 @@ func TestDetectionEngineRunGoesThroughEveryStep(t *testing.T) {
 			t.Errorf("call %d: purpose=%q tools=%v", i, c.purpose, c.req.Tools)
 		}
 	}
-	if calls[0].callID != steps["reconstruct"][0].CallID || calls[1].callID != steps["synthesise"][0].CallID {
+	if calls[0].callID != steps["reconstruct"][0].CallID || calls[1].callID != steps["synthesise"][0].CallID || calls[2].callID != steps["synthesise"][1].CallID {
 		t.Error("the run log does not carry the call ids of the calls")
 	}
 	// the target's text is framed and never reaches the log or the content-free columns.
@@ -426,7 +450,7 @@ func TestDetectionEngineRuleLevelSalvage(t *testing.T) {
 	if run.Status != "completed" || run.Outcome != "unvalidated" {
 		t.Fatalf("run: %+v", run)
 	}
-	if h.model.count() != 2 {
+	if h.model.count() != 3 { // reconstruct, synthesise and the variant step
 		t.Errorf("a dropped rule must not cause a re-ask: %d calls", h.model.count())
 	}
 	good, dropped := 0, 0
@@ -499,7 +523,7 @@ func TestDetectionEngineCallAndInputBudget(t *testing.T) {
 		}
 	}
 	h.stop()
-	// with a validator the ceiling is eight; a validator that always finds nothing never gets more than two repairs.
+	// with a validator the ceiling is ten (four base, four repair, two variant calls; eight before issue 96); a validator that always finds nothing never gets more than two repairs.
 	h2 := newDetHarness(t, func(n int, req llm.CompletionRequest) (string, string, error) {
 		if req.System[0] == detect.SystemRepair {
 			return detS([]map[string]any{detRule("attempt", detSigmaNet)}), "end_turn", nil
@@ -517,7 +541,7 @@ func TestDetectionEngineCallAndInputBudget(t *testing.T) {
 	if run.Status != "completed" {
 		t.Fatalf("run: %+v", run)
 	}
-	if n := h2.model.count(); n > 8 || n != 2+detect.MaxRepairRounds {
+	if n := h2.model.count(); n > 5*detect.MaxModelCallsPerStep || n != 3+detect.MaxRepairRounds { // two steps, the repairs, the variant step
 		t.Errorf("model calls with a validator: %d", n)
 	}
 	for _, r := range h2.rules(run.ID) {
@@ -558,7 +582,7 @@ func TestDetectionEngineCompileErrorIsRepairedAndRevalidated(t *testing.T) {
 	})
 	h.startWorkers()
 	run := h.wait(h.startRun(h.a.finding), "completed", "failed", "stopped")
-	if run.Status != "completed" || run.Outcome != "validated" || h.model.count() != 3 {
+	if run.Status != "completed" || run.Outcome != "validated" || h.model.count() != 4 { // reconstruct, synthesise, one repair, the variant step
 		t.Fatalf("run: %+v calls=%d", run, h.model.count())
 	}
 	if len(seen) != 2 || seen[1].Sigma != detSigmaNet || seen[0].RunID != run.ID {
@@ -886,7 +910,7 @@ func TestDetectionEnginePlantedInstructionChangesNothing(t *testing.T) {
 	if run.Status != "completed" {
 		t.Fatalf("run: %+v", run)
 	}
-	if n := h.model.count(); n != 4 {
+	if n := h.model.count(); n != 5 { // two steps with one rejected answer each, then the variant step
 		t.Errorf("model calls: %d, planted text must not change the number of rounds", n)
 	}
 	var onOther int

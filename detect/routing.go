@@ -16,7 +16,7 @@ type Asset struct {
 }
 
 // Route is one offered pair of technology and data source. Formats lists what the specification allows for the
-// pair; the engine generates sigma only, and the others stay stored under their Sigma rule by later work.
+// pair; the engine writes Sigma, and the native formats (see NativeFormats) are written as variants under a Sigma rule.
 type Route struct {
 	Technology string   `json:"technology"`
 	DataSource string   `json:"data_source"`
