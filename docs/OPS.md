@@ -153,3 +153,28 @@ load the host has OOM-rebooted. A silent host-side automation runs
   grown >22 GB before an onda 6 cleanup reclaimed ~7.5 GB.
 - Do not delete the currently deployed tag (see `scripts/verify-deploy.ps1` step 7
   parity checks) or any image in use by a running container.
+
+## 8. Norma fork no build hermético (`third_party/normodl`, onda 3/4)
+
+O go.mod aponta `replace github.com/Autumn-27/norma => github.com/BaaRai/Norma vX`.
+O host de ops autentica como `royalvittamatriz`, que tem **READ** em `BaaRai/*`
+(`gh repo view … --json viewerPermission`) — tags novas podem existir só LOCALMENTE
+e o buildkit (que busca do GitHub/proxy, sem acesso ao `artex-gocache`) morre com
+`unknown revision v0.4.14`. Remédio: a entrada `@v/` semeada do módulo vive em
+`third_party/normodl/` e cada Dockerfile com comandos go faz
+`COPY third_party/normodl /go/pkg/mod/cache/download/github.com/!baa!rai/!norma/@v/`
+antes do primeiro `go mod download|build` (Dockerfile, .runner, .worker,
+.egress-proxy).
+
+**Atualizar o fork:** bumpar o replace → `go mod tidy -e` (o `-e` é obrigatório:
+`web/node_modules` estoura o scan do tidy no mount) → re-semear via container:
+
+```
+docker run --rm -v <repo>:/art -v artex-gocache:/go golang:<pin> sh -c \
+  'mkdir -p /art/third_party/normodl && cd "/go/pkg/mod/cache/download/github.com/!baa!rai/!norma/@v" && cp vNEW.info vNEW.mod vNEW.zip vNEW.ziphash /art/third_party/normodl/'
+```
+
+(zip prefixado com `github.com/BaaRai/Norma@vNEW/` — repo-case SEM escape;
+`git archive --prefix` no clone local gera exatamente isso.) Quando o operador
+der WRITE em `BaaRai/*`, `git push origin main --tags` passa a funcionar e o
+semeado continua valendo como offline-fallback.
