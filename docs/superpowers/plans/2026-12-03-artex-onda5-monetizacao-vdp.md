@@ -202,11 +202,11 @@ Formato pinado de `Brief()` (ordem fixa, seções ausentes quando vazias):
 <specs_notes>
 ```
 
-- [ ] **Step 1: Testes falhando.** PG: round-trip completo (upsert→get→igual, including selagem de creds — ler raw `known_creds::text` no banco NÃO contém o valor plaintext da nota de cred quando a secretColumn sela no formato do sibling traffic_rewrite); upsert 2× → 1 row, `updated_at` avançou; task apagada → row some (cascade). `Brief()`: (a) fixture cheia → bytes exatos pinados (golden string no teste); (b) Assessment zerado → `""`; (c) >8KB (repetir avoid items) → termina com `_(truncated)_` e len ≤ 8192; (d) 2 chamadas → bytes idênticos; (e) emoji/newlines nas notas → preservados como-is. Rota: PUT 200 + GET espelha; kind inválido 400; task inexistente → 404 no GET/PUT (diferencia ausência-de-assessment de ausência-de-task).
-- [ ] **Step 2: Observar FAIL.**
-- [ ] **Step 3: Implementar** (migration → tipos+CRUD+selagem → `Brief()` → rotas).
-- [ ] **Step 4: PASS** (`-run 'TestTaskAssessment|TestBrief'` + `go build ./...`).
-- [ ] **Step 5: Commit** `feat(f9): task assessment schema, CRUD, API, Brief renderer (onda 5.3)`.
+- [x] **Step 1: Testes falhando.** PG: round-trip completo (upsert→get→igual, including selagem de creds — ler raw `known_creds::text` no banco NÃO contém o valor plaintext da nota de cred quando a secretColumn sela no formato do sibling traffic_rewrite); upsert 2× → 1 row, `updated_at` avançou; task apagada → row some (cascade). `Brief()`: (a) fixture cheia → bytes exatos pinados (golden string no teste); (b) Assessment zerado → `""`; (c) >8KB (repetir avoid items) → termina com `_(truncated)_` e len ≤ 8192; (d) 2 chamadas → bytes idênticos; (e) emoji/newlines nas notas → preservados as-is. Rota: PUT 200 + GET espelha; kind inválido 400; task inexistente → 404 no GET/PUT (diferencia ausência-de-assessment de ausência-de-task).
+- [x] **Step 2: Observar FAIL.**
+- [x] **Step 3: Implementar** (migration → tipos+CRUD+selagem → `Brief()` → rotas).
+- [x] **Step 4: PASS** (`-run 'TestTaskAssessment|TestBrief'` + `go build ./...`).
+- [x] **Step 5: Commit** `feat(f9): task assessment schema, CRUD, API, Brief renderer (onda 5.3)`.
 
 ### Task 5 — 5.3 Injeção no seeding do planner + TAREFA.md (snapshot tests)
 

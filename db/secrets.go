@@ -60,10 +60,14 @@ func (c secretColumn) rowFilter() string {
 	return ""
 }
 
-// idCol names the row key: settings and tools rows are keyed by name, the rest by id.
+// idCol names the row key: settings and tools rows are keyed by name, the
+// single-row-per-task assessment table by task_id, the rest by id.
 func (c secretColumn) idCol() string {
 	if c.setting != "" || c == colToolExec {
 		return "key"
+	}
+	if c == colTaskAssessCreds {
+		return "task_id"
 	}
 	return "id"
 }
@@ -98,7 +102,9 @@ var (
 	colHookSource      = secretColumn{"traffic_tamper_hooks", "source", false, ""}
 	colHookVerMatchers = secretColumn{"traffic_tamper_hook_versions", "matchers", true, ""}
 	colHookVerSource   = secretColumn{"traffic_tamper_hook_versions", "source", false, ""}
-	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource}, secretSettingColumns()...)
+	// Operator assessment guidance (F9): credential rows can carry token notes.
+	colTaskAssessCreds = secretColumn{"task_assessments", "known_creds", true, ""}
+	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colTaskAssessCreds}, secretSettingColumns()...)
 )
 
 // secretSettingKeys are the settings stored encrypted, AAD "settings.<key>".
