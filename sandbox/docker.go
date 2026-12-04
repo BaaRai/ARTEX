@@ -437,15 +437,35 @@ func (b *DockerBackend) localAuditDir(taskID string) string {
 	return filepath.Join(b.cfg.AuditRoot, taskID)
 }
 
-func scopeFingerprint(domains, cidrs []string) string {
+func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
 	d := append([]string(nil), domains...)
 	c := append([]string(nil), cidrs...)
 	sort.Strings(d)
 	sort.Strings(c)
-	return strings.Join(d, ",") + "|" + strings.Join(c, ",")
+	r := append([]DenyRule(nil), deny...)
+	sort.Slice(r, func(i, j int) bool {
+		if r[i].Kind != r[j].Kind {
+			return r[i].Kind < r[j].Kind
+		}
+		return r[i].Pattern < r[j].Pattern
+	})
+	var b strings.Builder
+	b.WriteString(strings.Join(d, ","))
+	b.WriteString("|")
+	b.WriteString(strings.Join(c, ","))
+	// Block rules belong in the fingerprint: without them a rule saved while a
+	// task is running would keep the old proxy policy until the worker is
+	// recreated, and the block would silently not apply.
+	for _, rule := range r {
+		b.WriteString("|")
+		b.WriteString(rule.Kind)
+		b.WriteString(":")
+		b.WriteString(rule.Pattern)
+	}
+	return b.String()
 }
 
-func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*taskContainers, error) {
+func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*taskContainers, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	if tc == nil {
@@ -467,7 +487,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 	tc.netName = netName
 	proxyName := "artex-egress-" + taskID
 	workerName := "artex-worker-" + taskID
-	sh := scopeFingerprint(scopeDomains, scopeCIDRs)
+	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
 
 	if tc.scopeHash == sh {
 		proxyOK := tc.proxyID != "" && b.startContainer(ctx, tc.proxyID) == nil
@@ -511,6 +531,14 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 	// Recreate proxy if missing or scope changed.
 	if tc.proxyID == "" || tc.scopeHash != sh {
 		b.removeContainer(ctx, proxyName)
+		denyJSON := "[]"
+		if len(denyRules) > 0 {
+			raw, err := json.Marshal(denyRules)
+			if err != nil {
+				return nil, fmt.Errorf("marshal deny rules: %w", err)
+			}
+			denyJSON = string(raw)
+		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
@@ -518,6 +546,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"ARTEX_TASK_ID=" + taskID,
 				"ARTEX_SCOPE_DOMAINS=" + strings.Join(scopeDomains, ","),
 				"ARTEX_SCOPE_CIDRS=" + strings.Join(scopeCIDRs, ","),
+				"ARTEX_DENY_RULES=" + denyJSON,
 				fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
 				fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
 				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
@@ -643,7 +672,7 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 // (zero shell interpolation, isolated process group, SIGTERM -> 5s -> SIGKILL on timeout).
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
 	start := time.Now()
-	tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
+	tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
 	if err != nil {
 		return ExecResponse{}, err
 	}
