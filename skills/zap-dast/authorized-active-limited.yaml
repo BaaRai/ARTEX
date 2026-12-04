@@ -44,7 +44,6 @@ jobs:
   - type: passiveScan-wait
     parameters:
       maxDuration: 5
-      pollFrequency: 1
   - type: activeScan
     parameters:
       context: artex-authorized-target
@@ -71,7 +70,6 @@ jobs:
   - type: passiveScan-wait
     parameters:
       maxDuration: 5
-      pollFrequency: 1
   - type: report
     parameters:
       template: traditional-json

@@ -44,7 +44,6 @@ jobs:
   - type: passiveScan-wait
     parameters:
       maxDuration: 5
-      pollFrequency: 1
   - type: report
     parameters:
       template: traditional-json

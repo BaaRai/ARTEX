@@ -15,6 +15,7 @@ DOCKERFILE = (ROOT / "Dockerfile.worker").read_text(encoding="utf-8")
 class ZapPlanContractTests(unittest.TestCase):
     def test_passive_plan_is_authenticated_and_has_narrow_context(self) -> None:
         self.assertNotIn("type: activeScan", PASSIVE)
+        self.assertNotIn("pollFrequency", PASSIVE)
         for text in ("method: form", "${ZAP_USERNAME}", "${ZAP_PASSWORD}", r"example\.test", "logout|signout"):
             self.assertIn(text, PASSIVE)
         self.assertIn("maxDepth: 4", PASSIVE)
@@ -22,6 +23,7 @@ class ZapPlanContractTests(unittest.TestCase):
         self.assertIn("threadCount: 1", PASSIVE)
 
     def test_active_plan_only_enables_two_low_strength_rules_with_limits(self) -> None:
+        self.assertNotIn("pollFrequency", ACTIVE)
         for text in ("type: activeScan", "id: 40012", "id: 40018", "defaultThreshold: Off", "defaultStrength: Low"):
             self.assertIn(text, ACTIVE)
         self.assertEqual(ACTIVE.count("        - id:"), 2)
