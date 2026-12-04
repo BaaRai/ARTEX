@@ -26,6 +26,17 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    (`:3128`) and SOCKS5 (`:1080`) with DNS pinning (no rebinding window). Logs
    one JSON line per connection to `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
 
+### Worker image carries the scanner suite (onda 2, 2026-12-03)
+
+Since onda 2, `artex-worker:local` ships the same scanner suite as the main
+image (same `python:3.12-slim-bookworm` base, same pinned binaries: nuclei +
+baked nuclei-templates v10.5.1, httpx, subfinder, katana, ffuf, dalfox,
+sqlmap @ 1.9.9, plus bbot with preinstalled deps and the pinned pip packages).
+The worker container contract is UNCHANGED — 256 MiB / 500M CPU
+(`sandbox/docker.go`), read-only rootfs, `cap-drop ALL`, one mount. Run heavy
+scanners light inside workers: prefer `nuclei -lt high -tms 20s -rl 10` over
+full-rate sweeps and scope bbot to the modules one intent actually needs.
+
 ## Running with the sandbox
 
 The runner, worker and proxy are part of `docker-compose.yml` and

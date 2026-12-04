@@ -32,7 +32,9 @@ if (-not $SkipMerge) {
 }
 
 Write-Output "== build+up (with egress overlay) =="
-docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d --build artex egress-guard postgres
+# artex-worker carries the scanner suite since onda 2 (Dockerfile.worker); it is
+# not a compose dependency of artex, so it must be named here to be rebuilt.
+docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d --build artex egress-guard postgres artex-worker
 if ($LASTEXITCODE -ne 0) { Write-Output "COMPOSE_FAILED"; exit 1 }
 
 Write-Output "== ensure postgres service alias =="

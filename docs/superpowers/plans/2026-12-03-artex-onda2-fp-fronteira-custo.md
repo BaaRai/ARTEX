@@ -329,11 +329,11 @@ Receita (copiar dos pins exatos, sem inventar versão):
 
 ## Ledger
 
-- [ ] Task 1 · commit ______
-- [ ] Task 2 · commit ______
-- [ ] Task 3 · commit ______
-- [ ] Task 4 · commit ______
-- [ ] Task 5 · commit ______
-- [ ] Task 6 · commit ______
-- [ ] Task 7 · commit ______
+- [x] Task 1 · commit 5df3be5
+- [x] Task 2 · commit 0a87574
+- [x] Task 3 · commit c91ebec
+- [x] Task 4 · commit 229a43e (+ 14e6248 fix de purge de fixtures vazadas)
+- [x] Task 5 · commit daabf2d
+- [x] Task 6 · commit c707245
+- [x] Task 7 · commit 5c161e1
 - [ ] Task 8 · commit ______ (wave commit + deploy)
