@@ -11,13 +11,13 @@
 #   --output-dir   where to write (default backups/, relative to the repo root)
 #
 # The database dump runs inside the postgres compose service, so no psql client
-# is needed on the host. Restore:
+# is needed on the host. Restore into an empty database:
 #   gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
-#     psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+#     sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { sed -n '2,15p' "$0" | sed 's/^# \?//'; }
+usage() { sed -n '2,16p' "$0" | sed -E 's/^# ?//'; }
 
 KEEP=14
 OUTPUT_DIR="backups"
