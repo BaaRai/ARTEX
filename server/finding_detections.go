@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -53,6 +54,15 @@ func (s *Server) detectionStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out["queue"] = map[string]any{"pending": pending, "running": running}
+	// The automatic trigger: the settings in force, the cap, and the number of automatic runs (in total and per
+	// task; ?task_id= narrows the per-task list), so the cost of switching it on is visible.
+	taskID, _ := strconv.ParseInt(r.URL.Query().Get("task_id"), 10, 64)
+	if auto, err := s.detectionAutoStatus(r.Context(), taskID); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	} else {
+		out["auto"] = auto
+	}
 	writeJSON(w, 200, out)
 }
 
@@ -106,16 +116,8 @@ func (s *Server) startFindingDetection(w http.ResponseWriter, r *http.Request) {
 		s.startDetectionAgent(w, r, f.ID, req.Notes)
 		return
 	}
-	profile, err := e.resolveProfile(f.TaskID)
-	if err != nil {
-		writeErr(w, 503, "no usable LLM profile resolves for the detection engine; set one or activate a profile")
-		return
-	}
-	if _, cfg, ok := e.providerFor(profile); !ok {
-		writeErr(w, 503, "no usable LLM profile resolves for the detection engine; set one or activate a profile")
-		return
-	} else if proxyIsRecording(cfg.Proxy, e.recordingProxy()) {
-		writeErr(w, 409, "the LLM profile routes through the traffic recording proxy and cannot be used for detection")
+	if code, msg := e.engineStartRefusal(f.TaskID); code != 0 {
+		writeErr(w, code, msg)
 		return
 	}
 	if s.ctx.Err() != nil {
@@ -144,6 +146,25 @@ func (s *Server) startFindingDetection(w http.ResponseWriter, r *http.Request) {
 		e.notify()
 	}
 	writeJSON(w, code, run)
+}
+
+// engineStartRefusal is the check every start of an engine run passes, manual or automatic: a usable model
+// profile that does not route through the traffic recording proxy. It returns the status and the text of the
+// refusal, or 0 when the run may start.
+func (e *detectionEngine) engineStartRefusal(taskID *int64) (int, string) {
+	const noProfile = "no usable LLM profile resolves for the detection engine; set one or activate a profile"
+	profile, err := e.resolveProfile(taskID)
+	if err != nil {
+		return 503, noProfile
+	}
+	_, cfg, ok := e.providerFor(profile)
+	if !ok {
+		return 503, noProfile
+	}
+	if proxyIsRecording(cfg.Proxy, e.recordingProxy()) {
+		return 409, "the LLM profile routes through the traffic recording proxy and cannot be used for detection"
+	}
+	return 0, ""
 }
 
 func (s *Server) detectionFindingID(w http.ResponseWriter, r *http.Request) (int64, bool) {

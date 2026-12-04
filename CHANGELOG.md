@@ -4,6 +4,35 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Automatic detection trigger (issue 92, part of the detection engineering epic 87)
+
+Two settings start a detection run for a finding without the operator (both default off, stored always, acting only
+with `ARTEX_DETECTION=on`; with the switch off the scheduler tick is exactly what it was):
+
+- `detection_auto`: a new finding starts one engine run (`trigger_kind='auto'`), taken from the scheduler's own finding
+  watermark (none added). `detection_auto_after_retest`: a run starts when a retest of the finding completes with the
+  verdict `reproduced`, and not on creation; with both on, only this one applies. Settings are read and written through
+  `GET`/`PUT /api/settings` (admin only, like the rest; no web control yet, that belongs to the UI issue).
+- Exactly one run per finding, also across restarts and watermark replays: the storage rule (one automatic run that is
+  active or completed, one per attempt number) is the idempotency, so a crash between the run and the watermark save
+  replays safely. `detection_auto_retry` (default off, block) lets a later trigger (in practice a second reproduced
+  retest) start the next attempt after failed or stopped ones; there is no timed retry sweep. `false_positive`,
+  `duplicate` and `ignored` findings are skipped, checked under the finding's lock at start time; a status change
+  later is not retried, and an automatic run still queued when its finding is triaged that way is stopped
+  (`end_code=finding_excluded`) at claim instead of spending a model session.
+- The after-retest mode polls completed retests from its own persisted watermark (a retest does not create a finding),
+  so a restart between the retest and the hook loses nothing; it never reaches back more than a day.
+- Cost and load: a run is created pending and the cap is enforced at claim time (`detection_auto_max_concurrent`,
+  1 to 4, default 1; claims are serialized by an advisory lock), so a burst of findings is never dropped and a manual run of another finding is not
+  held behind automatic ones (a manual start on a finding whose automatic run is still queued returns that run). `GET /api/detection/status` has an `auto` block (settings in force, pending and running counts,
+  runs in total and per task; `?task_id=` narrows it).
+- With a validation workspace configured, an automatic run is not claimable before the ingestion delay
+  (`ARTEX_DETECT_INGEST_DELAY`, default 10 minutes), so its rules do not record false telemetry gaps.
+- A failure to start a run is logged (fixed text and ids only) and never stops the scheduler, the watermark or the
+  custom triggers. A burst longer than 15 s of starting is handed on to the next tick.
+- The scheduler now also runs `fireFindings` with no custom trigger when the engine is on, so the watermark does not
+  freeze and enabling the setting later does not replay old findings.
+
 ### Native rule variants (issue 96, part of the detection engineering epic 87)
 
 Sigma rules of a finding can carry native variants (`waf_imperva`, `waf_f5`, `suricata`, `yara`), stored as children
