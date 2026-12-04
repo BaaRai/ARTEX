@@ -48,6 +48,31 @@ const legacySSEProtocolVersion = "2024-11-05"
 
 const defaultTimeout = 120 * time.Second
 
+// supportedVersions are the protocol revisions this client implements for the tools subset
+// (initialize, tools/list, tools/call), newest first. A server must select one of them in its
+// initialize result; anything else is refused before notifications/initialized is sent.
+var supportedVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
+
+func versionSupported(v string) bool {
+	for _, s := range supportedVersions {
+		if s == v {
+			return true
+		}
+	}
+	return false
+}
+
+// Protocol-owned HTTP headers are set after the configured ones, so a configured header of the
+// same name (any case) can never replace the negotiated version, the session, or the framing.
+const (
+	hdrContentType = "Content-Type"
+	hdrAccept      = "Accept"
+	hdrVersion     = "MCP-Protocol-Version"
+	hdrSession     = "Mcp-Session-Id"
+)
+
+const cleanupTimeout = 5 * time.Second
+
 // Byte budgets, variables only so tests can exercise the boundary with small values.
 var (
 	maxMessageBytes  = 8 << 20
@@ -81,6 +106,91 @@ type rpcResponse struct {
 	Error   *rpcError       `json:"error"`
 }
 
+// envelope is a decoded JSON-RPC message with field presence preserved, so a response can be
+// validated strictly (version, id, exactly one of result/error) on every transport path.
+type envelope struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  json.RawMessage `json:"method"`
+	Result  json.RawMessage `json:"result"`
+	Error   json.RawMessage `json:"error"`
+}
+
+func decodeEnvelope(payload []byte) (*envelope, error) {
+	var e envelope
+	if err := json.Unmarshal(payload, &e); err != nil {
+		return nil, fmt.Errorf("mcp: malformed JSON-RPC message: %w", err)
+	}
+	return &e, nil
+}
+
+// isServerMessage reports a server-to-client request or notification (it carries a method).
+func (e *envelope) isServerMessage() bool { return len(e.Method) > 0 }
+
+// numericID returns the integer id; ok is false when it is absent, null, a string or not an integer.
+func (e *envelope) numericID() (int, bool) {
+	if len(e.ID) == 0 || string(e.ID) == "null" {
+		return 0, false
+	}
+	var id int
+	if err := json.Unmarshal(e.ID, &id); err != nil {
+		return 0, false
+	}
+	return id, true
+}
+
+func present(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
+
+// response validates the envelope as the reply to request wantID: jsonrpc "2.0", the same
+// numeric id, and exactly one of result and error.
+func (e *envelope) response(wantID int) (*rpcResponse, error) {
+	if e.JSONRPC != "2.0" {
+		return nil, fmt.Errorf("mcp: invalid JSON-RPC response: jsonrpc is %q, want \"2.0\"", e.JSONRPC)
+	}
+	id, ok := e.numericID()
+	if !ok {
+		return nil, fmt.Errorf("mcp: invalid JSON-RPC response: missing or non-numeric id (request %d)%s", wantID, e.errorHint())
+	}
+	if id != wantID {
+		return nil, fmt.Errorf("mcp: JSON-RPC response id %d does not match request id %d", id, wantID)
+	}
+	hasResult, hasError := present(e.Result), present(e.Error)
+	switch {
+	case hasResult && hasError:
+		return nil, fmt.Errorf("mcp: invalid JSON-RPC response: both result and error are set")
+	case !hasResult && !hasError:
+		return nil, fmt.Errorf("mcp: invalid JSON-RPC response: neither result nor error is set")
+	}
+	out := &rpcResponse{JSONRPC: e.JSONRPC, ID: id}
+	if hasError {
+		var re rpcError
+		if err := json.Unmarshal(e.Error, &re); err != nil {
+			return nil, fmt.Errorf("mcp: invalid JSON-RPC error object: %w", err)
+		}
+		out.Error = &re
+		return out, nil
+	}
+	out.Result = e.Result
+	return out, nil
+}
+
+func (e *envelope) errorHint() string {
+	if !present(e.Error) {
+		return ""
+	}
+	var re rpcError
+	if json.Unmarshal(e.Error, &re) != nil || re.Message == "" {
+		return ""
+	}
+	return ": server reported " + re.Error()
+}
+
+// rpcResult is what the legacy reader hands to a waiting call.
+type rpcResult struct {
+	resp *rpcResponse
+	err  error
+}
+
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
@@ -108,7 +218,7 @@ type Client struct {
 	streamDone   chan struct{}
 	legacyMu     sync.Mutex
 	pendingMu    sync.Mutex
-	pending      map[int]chan *rpcResponse
+	pending      map[int]chan rpcResult
 	streamEnded  chan struct{} // closed when the legacy reader exits
 	streamErr    error         // terminal reader error, valid once streamEnded is closed
 	closeOnce    sync.Once
@@ -224,6 +334,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	hctx, hcancel := context.WithTimeout(ctx, timeout)
 	defer hcancel()
 	if err := c.initialize(hctx); err != nil {
+		_ = c.Close() // release a session the server may already have assigned
 		return nil, err
 	}
 	return c, nil
@@ -263,11 +374,11 @@ func NewSSETimeout(ctx context.Context, server, sseURL string, headers map[strin
 		cancel()
 		return nil, err
 	}
-	req.Header.Set("Accept", "text/event-stream")
 	setUserAgent(req)
 	for k, v := range cleanHeaders {
 		req.Header.Set(k, v)
 	}
+	req.Header.Set(hdrAccept, "text/event-stream")
 	resp, err := hc.Do(req)
 	if err != nil {
 		cancel()
@@ -300,7 +411,7 @@ func NewSSETimeout(ctx context.Context, server, sseURL string, headers map[strin
 		streamBody:   resp.Body,
 		streamCancel: cancel,
 		streamDone:   make(chan struct{}),
-		pending:      make(map[int]chan *rpcResponse),
+		pending:      make(map[int]chan rpcResult),
 		streamEnded:  make(chan struct{}),
 		timeout:      timeout,
 		protocol:     legacySSEProtocolVersion,
@@ -431,33 +542,74 @@ func (c *Client) readLegacySSE(r *bufio.Reader) {
 			c.streamErr = err
 			return
 		}
-		var response rpcResponse
-		if err := json.Unmarshal([]byte(payload), &response); err != nil || response.ID == 0 {
+		env, err := decodeEnvelope([]byte(payload))
+		if err != nil || env.isServerMessage() {
+			continue // not correlatable, or a server-to-client message
+		}
+		id, ok := env.numericID()
+		if !ok || id == 0 {
 			continue
 		}
 		c.pendingMu.Lock()
-		ch := c.pending[response.ID]
-		delete(c.pending, response.ID)
+		ch := c.pending[id]
+		delete(c.pending, id)
 		c.pendingMu.Unlock()
 		if ch != nil {
-			ch <- &response
+			resp, verr := env.response(id)
+			ch <- rpcResult{resp: resp, err: verr}
 		}
 	}
 }
 
+// initialize performs the lifecycle handshake. The server's selected protocol version and its
+// capabilities are validated before notifications/initialized is sent; the negotiated version
+// is then used for every later HTTP request (and the session cleanup).
 func (c *Client) initialize(ctx context.Context) error {
-	version := c.protocol
-	if version == "" {
-		version = protocolVersion
+	c.mu.Lock()
+	offered := c.protocol
+	c.mu.Unlock()
+	if offered == "" {
+		offered = protocolVersion
 	}
-	if _, err := c.call(ctx, "initialize", map[string]any{
-		"protocolVersion": version,
+	raw, err := c.call(ctx, "initialize", map[string]any{
+		"protocolVersion": offered,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "artex", "version": "0.2"},
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
+	version, err := validateInitializeResult(raw)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.protocol = version
+	c.mu.Unlock()
 	return c.notify(ctx, "notifications/initialized", map[string]any{})
+}
+
+// validateInitializeResult returns the server-selected protocol version after checking it is one
+// this client implements and that the server advertises the tools capability.
+func validateInitializeResult(raw json.RawMessage) (string, error) {
+	var res struct {
+		ProtocolVersion string                     `json:"protocolVersion"`
+		Capabilities    map[string]json.RawMessage `json:"capabilities"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return "", fmt.Errorf("mcp: invalid initialize result: %w", err)
+	}
+	if res.ProtocolVersion == "" {
+		return "", errors.New("mcp: invalid initialize result: protocolVersion is missing")
+	}
+	if !versionSupported(res.ProtocolVersion) {
+		return "", fmt.Errorf("mcp: server selected protocol version %q, which this client does not support (supported: %s); upgrade or reconfigure the server",
+			res.ProtocolVersion, strings.Join(supportedVersions, ", "))
+	}
+	if !present(res.Capabilities["tools"]) {
+		return "", errors.New("mcp: server did not advertise the tools capability in its initialize result, so it cannot serve tools/list or tools/call")
+	}
+	return res.ProtocolVersion, nil
 }
 
 // Tools lists the server's tools and adapts them to CoreTools.
@@ -579,15 +731,18 @@ func (c *Client) Close() error {
 	if sid == "" {
 		return nil
 	}
-	req, err := http.NewRequest(http.MethodDelete, c.url, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.url, nil)
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("Mcp-Session-Id", sid)
 	setUserAgent(req)
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
 	}
+	req.Header.Set(hdrVersion, c.negotiatedVersion())
+	req.Header.Set(hdrSession, sid)
 	if resp, err := c.http.Do(req); err == nil {
 		resp.Body.Close()
 	}
@@ -634,13 +789,6 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	version := c.protocol
-	if version == "" {
-		version = protocolVersion
-	}
-	req.Header.Set("MCP-Protocol-Version", version)
 	setUserAgent(req)
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
@@ -648,8 +796,12 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	c.mu.Lock()
 	sid := c.sessionID
 	c.mu.Unlock()
+	req.Header.Set(hdrContentType, "application/json")
+	req.Header.Set(hdrAccept, "application/json, text/event-stream")
+	req.Header.Set(hdrVersion, c.negotiatedVersion())
+	req.Header.Del(hdrSession)
 	if sid != "" {
-		req.Header.Set("Mcp-Session-Id", sid)
+		req.Header.Set(hdrSession, sid)
 	}
 
 	resp, err := c.http.Do(req)
@@ -660,7 +812,7 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 
 	// Capture the session id the server assigns on initialize.
 	if sid == "" {
-		if got := resp.Header.Get("Mcp-Session-Id"); got != "" {
+		if got := resp.Header.Get(hdrSession); got != "" {
 			c.mu.Lock()
 			c.sessionID = got
 			c.mu.Unlock()
@@ -683,11 +835,11 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	if len(raw) > maxMessageBytes {
 		return nil, fmt.Errorf("mcp: json response exceeds %d bytes", maxMessageBytes)
 	}
-	var out rpcResponse
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("mcp: decode json response: %w", err)
+	env, err := decodeEnvelope(raw)
+	if err != nil {
+		return nil, err
 	}
-	return &out, nil
+	return env.response(body.ID)
 }
 
 // legacyRoundTrip posts to the endpoint announced by GET /sse. The HTTP POST
@@ -712,9 +864,9 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	if err != nil {
 		return nil, err
 	}
-	var responseCh chan *rpcResponse
+	var responseCh chan rpcResult
 	if expectResp {
-		responseCh = make(chan *rpcResponse, 1)
+		responseCh = make(chan rpcResult, 1)
 		c.pendingMu.Lock()
 		c.pending[body.ID] = responseCh
 		c.pendingMu.Unlock()
@@ -728,12 +880,12 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
 	setUserAgent(req)
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
 	}
+	req.Header.Set(hdrContentType, "application/json")
+	req.Header.Set(hdrAccept, "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -746,8 +898,8 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 		return nil, nil
 	}
 	select {
-	case response := <-responseCh:
-		return response, nil
+	case r := <-responseCh:
+		return r.resp, r.err
 	case <-c.streamEnded:
 		return nil, fmt.Errorf("mcp sse stream: %w", c.streamErr)
 	case <-ctx.Done():
@@ -755,8 +907,8 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	}
 }
 
-// parseSSE reads an SSE stream and returns the first event whose data is a JSON-RPC
-// response matching wantID (server-to-client requests/notifications are skipped). Lines and
+// parseSSE reads an SSE stream and returns the validated JSON-RPC response to wantID
+// (server-to-client requests/notifications are skipped; a malformed or mismatched response is an error). Lines and
 // events are bounded; the overall read is bounded by the HTTP client timeout.
 func parseSSE(r io.Reader, wantID int) (*rpcResponse, error) {
 	br := bufio.NewReader(r)
@@ -768,12 +920,24 @@ func parseSSE(r io.Reader, wantID int) (*rpcResponse, error) {
 			}
 			return nil, err
 		}
-		var out rpcResponse
-		if err := json.Unmarshal([]byte(payload), &out); err != nil || out.ID != wantID {
-			continue
+		env, err := decodeEnvelope([]byte(payload))
+		if err != nil {
+			return nil, err
 		}
-		return &out, nil
+		if env.isServerMessage() {
+			continue // server-to-client request or notification
+		}
+		return env.response(wantID)
 	}
+}
+
+func (c *Client) negotiatedVersion() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.protocol == "" {
+		return protocolVersion
+	}
+	return c.protocol
 }
 
 func readSnippet(r io.Reader) string {
