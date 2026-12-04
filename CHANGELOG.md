@@ -51,6 +51,16 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- **Leaner defaults for tokens and speed.** Each change keeps an opt-out; see [docs/perf-defaults.md](docs/perf-defaults.md).
+    - An Anthropic profile with no model now defaults to `claude-sonnet-5-5` instead of `claude-opus-4-8`.
+    - Tool RAG is on by default (`ARTEX_TOOL_RAG=0` turns it off). Tools it does not pick are now deferred instead of removed: their names stay listed and they stay callable through the extra-tool search and execute pair.
+    - The worker cache-prefix split is on by default (`ARTEX_CACHE_PREFIX=0` restores the old layout).
+    - A worker with no turn limit stops after 40 turns, with the usual wrap-up turn (`ARTEX_WORKER_DEFAULT_MAX_TURNS`, `0` = unlimited).
+    - A worker that makes 20 tool calls in a row without writing a fact, asset, finding, hypothesis, capability or coverage record has further action tools refused until it records what it learned (`ARTEX_WORKER_STALL_LIMIT`, `0` = off).
+    - An edge wake with no pending trigger, on a graph unchanged since the last clean planner round, no longer runs a planner round (`ARTEX_PLANNER_SKIP_UNCHANGED=0` turns it off).
+    - Intent queues in a worker's launch overview are cut to 10 entries each, with a count of the rest.
+    - `scripts/benchmark/token_report.py` prints token use per role from `/api/llm/context/summary` for before-and-after comparisons.
+
 - **The LLM failover chain treats a provider content/safety refusal as a reason to try the next profile, not a dead end.** `shouldFailover` returned `false` for every HTTP 400, on the grounds that a malformed request fails identically everywhere. That holds for a malformed or over-long request, but not for a provider content/safety refusal: OpenAI returns 400 `cyber_policy` for offensive-security prompts (and Azure returns 400 `content_filter`), while a different, non-refusing model configured later in the chain may accept the same request — so the chain now fails over on a 400 whose body carries a known refusal code (`cyber_policy`, `content_policy_violation`, `invalid_prompt`, `content_filter`). Matching is on those specific codes, so request-shape 400s that merely contain the word *safety* (OpenAI's `safety_identifier`, Gemini's `safety_settings`) are not retried. Because a refusal is the model's own policy and not an outage, it is excluded from the profile's failover-health score: repeated refusals of one prompt no longer trip a healthy profile's circuit breaker.
 
 - **A wrong current password on `POST /api/auth/change-password` answers 403 instead of 401.** A 401 on that route now means the session is missing or expired, and the client clears the session and returns to the login page. A wrong current password is a failed re-check on a valid session, so it answers 403 with the existing message and the change-password dialog keeps the operator signed in. `/api/auth/login` still answers 401 for bad credentials.
@@ -196,7 +206,8 @@ The advisory batch also thanks @p80n-sec, @xfscott, @msegoviag, @Coff0xc, @dhanu
 - **Task scope reads require operator approval** (GHSA-53wc): the asset, company and lesson read paths still honoured agent-written `task_scope` rows, so the planner could widen what it reads. Those reads now require `approved_by_operator`, like the sandbox egress; the coverage ledger still counts every row.
 - **Asset block rules match canonical addresses** (GHSA-3vq4, GHSA-v6j2): `exact_ip`, `exact_domain` and `fuzzy_ip` compared raw strings, so an expanded IPv6, a trailing dot or an uppercase domain silently failed open. Both sides are canonicalized for matching and at save.
 
-- **The installer and the updater normalize a CRLF `.env`**: a Windows checkout writes the file with CRLF, so every value carried a trailing ``; compose then reported the required `ARTEX_RUNNER_TOKEN` as empty and the image build failed before anything started. Both scripts convert `.env` to LF first, and the token check ignores whitespace.
+- **The installer and the updater normalize a CRLF `.env`**: a Windows checkout writes the file with CRLF, so every value carried a trailing `
+`; compose then reported the required `ARTEX_RUNNER_TOKEN` as empty and the image build failed before anything started. Both scripts convert `.env` to LF first, and the token check ignores whitespace.
 - **Workspace reads, listings, downloads and deletes are anchored on the data directory** (hardening follow-up to GHSA-3p3q): the handlers resolved a path and then used it, so a parent swapped for a symlink after the check could redirect a read, a download or a delete. They now use `os.OpenRoot`, require every parent component to be a real directory, refuse a final symlink for reads and allow only the link itself for delete; `wsRead` opens once, rejects non-regular files (a planted FIFO blocked the handler) and reads through the size limit, and archive staging renames go through `os.Root` as well.
 
 ### Other changes since 0.6.0
