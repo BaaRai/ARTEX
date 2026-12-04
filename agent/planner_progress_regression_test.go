@@ -267,7 +267,12 @@ func TestPlannerProgressRoundTimeoutSchedulesRecovery(t *testing.T) {
 	p, s, id := progressFixture(t, stub)
 	deadlineProvider := &progressDeadlineProvider{}
 	p.prov = deadlineProvider
-	p.SetRunTimeout(100 * time.Millisecond)
+	// Budget note (2026-12-04): the whole Plan window (runTimeout+grace) also
+	// covers the pre-provider PlanningSnapshot PG queries. At 100ms+50ms a
+	// loaded shared cluster (17 packages testing in parallel) could spend the
+	// entire budget on the snapshot and the provider never ran (calls=0
+	// flake). 600ms+50ms keeps the test sub-second while leaving headroom.
+	p.SetRunTimeout(600 * time.Millisecond)
 	p.settlementGrace = 50 * time.Millisecond
 	_, _, err := p.Plan(t.Context(), id, nil, s, "comparison", nil, nil, nil)
 	if !errors.Is(err, context.DeadlineExceeded) || deadlineProvider.calls != 1 {
