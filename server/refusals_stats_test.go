@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 // Onda 3.2 operator visibility: GET /api/refusals/stats summarizes the
@@ -15,9 +17,21 @@ import (
 // numbers have to be one glance away (spec AC 2).
 
 func TestRefusalsStatsEndpoint(t *testing.T) {
-	pg, _, s := testCanaryServer(t)
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	if err := pg.InitSecrets(t.TempDir()); err != nil {
+		t.Fatalf("InitSecrets: %v", err)
+	}
+	s := &Server{m: &Manager{pg: pg, tasks: map[string]*Task{}}, engine: NewEngine(nil), ctx: context.Background()}
+
 	taskID := "stats-" + t.Name()
-	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM llm_records WHERE task_id=$1`, taskID) })
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM llm_records WHERE task_id=$1`, taskID); _ = pg.Close() })
 
 	seed := func(status, cat string) {
 		body := `{"stop_reason":"refusal","stop_details":{"category":"` + cat + `"}}`

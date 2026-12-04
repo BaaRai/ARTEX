@@ -132,18 +132,18 @@
 
 ### Task 7 — Gates + wave commit + deploy + smoke
 
-- [ ] **Step 1:** `quick_bv.ps1` (build ./... + vet pacotes tocados: agent server egress db llmpool llmrec intercept) → depois **FULL_GATE_GREEN** (`full_gate.ps1`; sem escrita `.go` durante).
-- [ ] **Step 2:** wave commit desta task (checkboxes + ledger abaixo preenchidos).
+- [x] **Step 1:** `quick_bv.ps1` (build ./... + vet pacotes tocados: agent server egress db llmpool llmrec intercept) → depois **FULL_GATE_GREEN** (`full_gate.ps1`; sem escrita `.go` durante). — GREEN 04/12: buildvet exit=0 (751s) · alltests RC=0 todos os pacotes (server 652s, traffic 325s) · sandboxe2e RC=0 PASSES=24 (78s). Bump Norma v0.4.14 incluso: zip semeado offline no cache (host READ-only no BaaRai/*) com prefixo repo-case + `tidy -e` (node_modules estoura o scan); go.sum ok; BUILD_OK/VET_OK pós-bump nos 6 pacotes da onda.
+- [x] **Step 2:** wave commit desta task (checkboxes + ledger abaixo preenchidos).
 - [ ] **Step 3:** `deploy.ps1 -SkipMerge` → `verify-deploy.ps1` §§1-9 + paridade runner → tag `artex:local-known-good-20261204` (retag).
 - [ ] **Step 4:** smoke em prod: (a) `GET /api/refusals/stats` responde (200, contagens coerentes com verify-deploy); (b) noise snapshot traz contadores novos; (c) após o primeiro `met` real de qualquer task (ou força-se via chat steer), linha `[oracle]` no log; (d) lane `oracle` aparece em `GET /api/tasks/{id}/cells` quando usada; (e) task 9 sobrevive ao restart (engine recupera no boot) com TAREFA+bundle rebuildados.
 - [ ] **Step 5:** ledger + checkboxes; pendência registrada se drost-benchmarks checkout seguir ausente (bench não toca nesta onda).
 
 ## Ledger
 
-- [ ] Task 1 · commit ______
-- [ ] Task 2 · commit ______
-- [ ] Task 3 · commit ______
-- [ ] Task 4 · commit ______
-- [ ] Task 5 · commit ______
-- [ ] Task 6 · commit ______
+- [x] Task 1 · commit 4044167 (fan-out cap por zona de esforço; digest planner bumpado conscious-edit)
+- [x] Task 2 · commit 4f438d8 (oracle goal-met + lanes oracle/célula/budget; rulings no ledger SDD: receiver Planner, fail-open, deny-reabre)
+- [x] Task 3 · commit e76f6b4 (seed direct-solve default-on; disambiguação queue_mode documentada)
+- [x] Task 4 · commit 7c05483 (gap=ZERO: 429 genérico já falha over + trip soft + recupera; testes pinam contrato)
+- [x] Task 5 · commit 6ac63e8 (flag ctx llmrec + sentinel header + status refusal_terminal nos 2 sinks + RefusalCategoryCounts + GET /api/refusals/stats)
+- [x] Task 6 · commit 1f682f3 (contadores 429/503 cumulativos + money window 30min/host → balanced local; slots não redimensionados documentado)
 - [ ] Task 7 · commit ______ (wave commit + deploy)
