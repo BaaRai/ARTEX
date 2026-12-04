@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Security: remote MCP credentials bound to their configured origin (issue 148, MCP-001)
+
+- The configured headers of a remote MCP server (Authorization and any custom API key header) are only sent to the
+  configured scheme, host and effective port, for both Streamable HTTP and legacy SSE. Every redirect hop is checked
+  before it is followed, the SSE-advertised message endpoint (relative, absolute or scheme-relative) must stay on the
+  configured origin, and an https to http downgrade or any other origin change is refused before a request is made.
+- A server that legitimately moves to another host must be reconfigured with the new URL. Deployment egress: issue 126.
 ### Security: MCP configuration secrets are write-only in the management API (issue 149, MCP-002)
 
 - `GET /api/mcp` no longer returns the `env` column (request headers of http/sse servers, process credentials of
