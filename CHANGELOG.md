@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed: bounded scratch space for tool processes in the panel container (issue 175)
+
+- `docker-compose.yml` mounts size-capped tmpfs volumes on the panel's `/tmp` (`ARTEX_TMP_SIZE`, default 1g, `exec`
+  kept) and `/run/artex-tmp` (`ARTEX_SERVER_TMP_SIZE`, default 256m). With `ARTEX_SANDBOX=off` a single scan could
+  fill the unbounded container overlay, which is the Docker storage shared by every container on the host.
+- The bbot-recon skill runs with `TMPDIR` in the task workspace on the data volume, next to its `-o` output directory.
+- `docs/SANDBOX.md` documents the storage layout and bounds per mode. Not done here: a free-space guard before heavy
+  tools, a degraded `/api/health` state, and moving the tool home out of the overlay.
+
 ### Automatic detection trigger (issue 92, part of the detection engineering epic 87)
 
 Two settings start a detection run for a finding without the operator (both default off, stored always, acting only
