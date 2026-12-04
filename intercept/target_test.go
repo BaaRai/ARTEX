@@ -191,9 +191,59 @@ func TestExtractTargetsVersionTokensAndBoundaries(t *testing.T) {
 			want: []Target{app},
 		},
 		{
-			name: "version token with port or slash suffix",
-			cmd:  `curl -H "User-Agent: Chrome/156.0.0.0:443 Safari/537.36" -H "X-Build: Build/10.0.0.0/24" https://app.example.com/`,
-			want: []Target{app},
+			name: "version token with a port or prefix suffix stays a target",
+			cmd:  `curl 156.0.0.0:443 10.0.0.0/24`,
+			want: []Target{{TargetIP, "156.0.0.0", 443}, {TargetCIDR, "10.0.0.0/24", 0}},
+		},
+		{
+			name: "UA version with a port is requested, not dropped",
+			cmd:  `curl -H "User-Agent: Chrome/156.0.0.0:443" https://app.example.com/`,
+			want: []Target{app, {TargetIP, "156.0.0.0", 443}},
+		},
+		{
+			name: "shell parameter default expansion stays a target",
+			cmd:  `curl ${x-192.0.2.10}`,
+			want: []Target{{TargetIP, "192.0.2.10", 0}},
+		},
+		{
+			name: "indirect parameter default expansion stays a target",
+			cmd:  `x=y; curl ${!x-192.0.2.10}`,
+			want: []Target{{TargetIP, "192.0.2.10", 0}},
+		},
+		{
+			name: "shell parameter default in an authority stays a target",
+			cmd:  `curl http://${x-192.0.2.10}:8080/admin`,
+			want: []Target{{TargetIP, "192.0.2.10", 0}},
+		},
+		{
+			name: "shell parameter default CIDR stays a target",
+			cmd:  `nmap ${x-10.0.0.0/24}`,
+			want: []Target{{TargetCIDR, "10.0.0.0/24", 0}},
+		},
+		{
+			name: "quoted /dev/tcp path stays a target",
+			cmd:  `exec 3<>'/dev/'tcp/203.0.113.1/4444`,
+			want: []Target{{TargetIP, "203.0.113.1", 0}},
+		},
+		{
+			name: "doubly quoted /dev/tcp path stays a target",
+			cmd:  `exec 3<>/dev/''tcp/203.0.113.1/4444`,
+			want: []Target{{TargetIP, "203.0.113.1", 0}},
+		},
+		{
+			name: "quoted /dev/udp path stays a target",
+			cmd:  `exec 3<>/dev/""udp/10.0.0.1/53`,
+			want: []Target{{TargetIP, "10.0.0.1", 0}},
+		},
+		{
+			name: "protocol path with a port stays a target",
+			cmd:  `echo tcp/192.0.2.10:8080`,
+			want: []Target{{TargetIP, "192.0.2.10", 8080}},
+		},
+		{
+			name: "network prefix stays a target",
+			cmd:  `echo net/10.0.0.0/24`,
+			want: []Target{{TargetCIDR, "10.0.0.0/24", 0}},
 		},
 		{
 			name: "hyphen-delimited version token",
