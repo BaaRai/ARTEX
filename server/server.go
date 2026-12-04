@@ -920,6 +920,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/messages", perm.Authenticated, s.sendWorkerMessage)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/rerun", perm.Authenticated, s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
 	s.handle(mux, "POST /api/tasks/{id}/intents/rerun-blocked", perm.Authenticated, s.rerunBlocked) // batch-rerun all blocked intents of this task
+	s.handle(mux, "GET /api/refusals/stats", perm.Authenticated, s.refusalStats)                    // refusal corpus per category + terminal split (onda 3.2)
 	s.handle(mux, "POST /api/active", perm.Authenticated, s.setActive)
 
 	s.handle(mux, "GET /api/llm", perm.Authenticated, s.getLLM)
