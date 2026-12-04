@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Security: bounded MCP transport reads, handshake time and stream shutdown (issue 150, MCP-003)
+
+- Every read from a remote MCP server is bounded: a decoded JSON-RPC body and the data of one whole SSE event are at
+  most 8 MiB, one SSE line at most 8 MiB, the legacy endpoint announcement at most 8 KiB. Exactly the limit is
+  accepted, one byte more is refused. The budgets are documented in the `mcphttp` package comment.
+- Legacy SSE setup (GET, endpoint receipt and initialize) is bounded by the connect context and the server's
+  `timeout_seconds` (default 120s), and every later legacy request now honours the same timeout, so approved
+  long-running tools stay configurable per server. An established stream still outlives the connect context.
+- Cancellation, `Close` and any terminal stream error (EOF, oversized event) now release every waiting call, the
+  reader goroutine and the socket, and later calls fail immediately instead of waiting.
+
 ### Security: remote MCP credentials bound to their configured origin (issue 148, MCP-001)
 
 - The configured headers of a remote MCP server (Authorization and any custom API key header) are only sent to the
