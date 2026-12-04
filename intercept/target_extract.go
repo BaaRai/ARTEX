@@ -296,7 +296,9 @@ func (l *targetList) scan(s string) {
 		if start > 0 && (isWord(b[start-1]) || b[start-1] == '.') {
 			return false
 		}
-		if hasVersionPrefix(b, start) {
+		// A port or a prefix length makes the quad a target, not a version
+		// token: a name/version component has neither.
+		if bytes.IndexAny(b[start:end], "/:") < 0 && hasVersionPrefix(b, start) {
 			return false
 		}
 		// The address alone, when what follows it is not a port or a prefix length.
@@ -370,9 +372,11 @@ func isWord(c byte) bool {
 // component of a name/version or name-version token (such as Chrome/156.0.0.0,
 // Edg/156.0.0.0, or app-1.2.3.4).
 //
-// For '/', the name before '/' must not itself be preceded by '/' or '\', so
-// filesystem and Bash network paths like /dev/tcp/203.0.113.1/4444 are still
-// read as targets.
+// The name before the separator must start at a plain word boundary. Text that
+// shell syntax or quoting can make the shell read differently is not a version
+// prefix: ${x-192.0.2.10} and $x-192.0.2.10 are expansions whose value is the
+// address, and a quoted /dev/tcp path (a quote between /dev/ and tcp) is still
+// the /dev/tcp path, so the address stays a target there.
 func hasVersionPrefix(b []byte, start int) bool {
 	if start < 2 {
 		return false
@@ -392,10 +396,27 @@ func hasVersionPrefix(b []byte, start int) bool {
 	if !hasLetter {
 		return false
 	}
-	if sep == '/' && i >= 0 && (b[i] == '/' || b[i] == '\\') {
-		return false
+	return versionBoundaryOK(b, i)
+}
+
+// versionBoundaryOK reports whether the name/version token starts at a plain
+// text boundary. A quote is accepted only when the token it opens also starts
+// at such a boundary, so a quoted /dev/tcp path still resolves to the /dev/tcp
+// word. Shell punctuation such as !, *, ?, +, @, ~, {, }, $, (, ), [, ], a
+// backtick or a backslash is not a boundary: the text after it can be expanded
+// into a different word, so the quad must stay a target.
+func versionBoundaryOK(b []byte, i int) bool {
+	for i >= 0 && (b[i] == '\'' || b[i] == '"') {
+		i--
 	}
-	return true
+	if i < 0 {
+		return true
+	}
+	switch b[i] {
+	case ' ', '\t', '\n', '\r', '\v', '\f', '=', ',', ';':
+		return true
+	}
+	return false
 }
 
 // validPort returns the port s names, 0 when it is not one.
