@@ -30,8 +30,8 @@ import (
 // WebSearchOpts is the web-search backend selection the server pushes into each
 // agent (planner/worker/main). Enabled=false leaves the web_search tool off.
 // Backend is "ddgs" (no key), "brave-free" (BraveKey required), "tavily"
-// (TavilyKey required), or "deepseek" (DeepSeek* required, filled from the
-// active LLM profile). It maps directly onto agentcore.Options.
+// (TavilyKey required), "searxng" (SearXNGURL required, no key), or "deepseek"
+// (DeepSeek* required, filled from the active LLM profile). It maps directly onto agentcore.Options.
 // Proxy is a dedicated egress proxy for the search request (http/https/socks5),
 // independent of the traffic-recording MITM proxy — set it when the search endpoint
 // is only reachable via a VPN/SOCKS proxy. Empty = direct.
@@ -58,6 +58,9 @@ type WebSearchOpts struct {
 	DeepSeekBaseURL string
 	DeepSeekAPIKey  string
 	DeepSeekModel   string
+	// SearXNGURL is the base URL of the self-hosted SearXNG instance the
+	// "searxng" backend queries (no key; see searxng.go).
+	SearXNGURL string
 }
 
 type Worker struct {
@@ -698,7 +701,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		Provider:        w.prov,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
-		Tools:           withWebFetch(ctx, tools, w.proxyAddr, w.proxyCACert),
+		Tools:           w.webSearch.withSearXNG(withWebFetch(ctx, tools, w.proxyAddr, w.proxyCACert)),
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
@@ -708,7 +711,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// when proxy is empty. Every redirect hop goes through the target gate.
 		// Web search (optional). ddgs needs no key; brave-free needs BraveKey; tavily needs TavilyKey.
 		// WebSearchProxy is a dedicated egress proxy (http/https/socks5), unrelated to the traffic-recording MITM proxy; empty = direct.
-		EnableWebSearch:       w.webSearch.Enabled,
+		EnableWebSearch:       w.webSearch.normaWebSearch(),
 		WebSearchBackend:      w.webSearch.Backend,
 		BraveSearchAPIKey:     w.webSearch.BraveKey,
 		TavilySearchAPIKey:    w.webSearch.TavilyKey,

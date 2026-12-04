@@ -4080,6 +4080,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"brave_key_set":            strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
 		"keenable_key_set":         strings.TrimSpace(keenableKey) != "",
+		"searxng_base_url":         s.m.SearXNGURL(),    // no key: a plain URL (credentials are rejected on save)
 		"web_search_proxy":         maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
 		"web_search_proxy_set":     proxy != "",
 		"global_proxy":             maskedSecret(s.m.GlobalProxy()), // global egress proxy, masked when set, "" = direct
@@ -4161,6 +4162,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		BraveKey         *string `json:"brave_search_api_key"`
 		TavilyKey        *string `json:"tavily_search_api_key"`
 		KeenableKey      *string `json:"keenable_search_api_key"`
+		SearXNGURL       *string `json:"searxng_base_url"`   // base URL of the self-hosted SearXNG ("searxng" backend); null = keep, "" = clear
 		WebSearchProxy   *string `json:"web_search_proxy"`   // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
 		GlobalProxy      *string `json:"global_proxy"`       // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
 		PythonInterp     *string `json:"python_interpreter"` // python interpreter path for the custom script tool
@@ -4400,6 +4402,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		changed = true // capture-off egress is baked into agents at build time → rebuild
 	}
+	if req.SearXNGURL != nil {
+		// A malformed URL is a client error, not a 500.
+		if err := s.m.SetSearXNGURL(*req.SearXNGURL); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		changed = true
+	}
 	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.KeenableKey != nil || req.WebSearchProxy != nil {
 		// Fill unspecified fields from current state so a partial PUT doesn't reset them.
 		on, backend, _, _, _, _ := s.m.WebSearch()
@@ -4442,6 +4452,7 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		BraveKey    string `json:"brave_search_api_key"`
 		TavilyKey   string `json:"tavily_search_api_key"`
 		KeenableKey string `json:"keenable_search_api_key"`
+		SearXNGURL  string `json:"searxng_base_url"`
 	}
 	// Empty body is fine — fall back entirely to the saved config below.
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
@@ -4487,7 +4498,18 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wall)
 	defer cancel()
-	results, err := actool.WebSearchProbe(ctx, cfg, probeQuery, 3)
+	var results []actool.SearchResult
+	var err error
+	if strings.TrimSpace(backend) == agent.BackendSearXNG {
+		// SearXNG is probed by ARTEX itself (see agent/searxng.go); the form's unsaved URL wins over the stored one.
+		sxURL := s.m.SearXNGURL()
+		if strings.TrimSpace(req.SearXNGURL) != "" {
+			sxURL = req.SearXNGURL
+		}
+		results, err = agent.SearXNGProbe(ctx, sxURL, proxy, probeQuery, 3)
+	} else {
+		results, err = actool.WebSearchProbe(ctx, cfg, probeQuery, 3)
+	}
 	if err != nil {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error(), "backend": backend})
 		return

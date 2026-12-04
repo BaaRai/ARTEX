@@ -338,7 +338,9 @@ worker remains confined to the intent it claimed.
   [`docs/ghidra.md`](docs/ghidra.md).
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
-  through its own proxy.
+  through its own proxy. A self-hosted [SearXNG](https://github.com/searxng/searxng) sidecar
+  (`docker-compose.searxng.yml`) gives keyless search with no third-party API; see
+  [`docs/searxng.md`](docs/searxng.md).
 - **Single binary**: the Next.js UI is embedded with `go:embed`; PostgreSQL is the only external
   dependency.
 

@@ -1,0 +1,22 @@
+# SearXNG settings for the optional web_search backend (docker-compose.searxng.yml).
+# Layered over SearXNG's own defaults: only what ARTEX needs is set here, so an
+# upgrade of the image keeps taking upstream's defaults for everything else.
+use_default_settings: true
+
+general:
+  instance_name: "ARTEX SearXNG"
+  enable_metrics: false
+
+search:
+  # ARTEX reads results as JSON; the default image only serves HTML.
+  formats:
+    - html
+    - json
+
+server:
+  # The secret comes from SEARXNG_SECRET (see the compose overlay), never from this file.
+  # Private instance: ARTEX is the only client, so the bot limiter (which needs a
+  # Valkey/Redis service) and the public-instance hardening do not apply.
+  limiter: false
+  public_instance: false
+  image_proxy: false

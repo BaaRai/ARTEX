@@ -46,7 +46,7 @@ export default function SystemSettingsPage() {
     requests,
   } = state;
   const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
-  const { enabled: webSearch, backend, proxy: proxyInput } = webSearchState;
+  const { enabled: webSearch, backend, proxy: proxyInput, searxngUrl: searxngUrlInput } = webSearchState;
   const { set: braveKeySet, input: braveKeyInput } = apiKeys.brave;
   const { set: tavilyKeySet, input: tavilyKeyInput } = apiKeys.tavily;
   const { set: keenableKeySet, input: keenableKeyInput } = apiKeys.keenable;
@@ -55,6 +55,7 @@ export default function SystemSettingsPage() {
   const savingKey = requests.braveKey.pending;
   const savingTavilyKey = requests.tavilyKey.pending;
   const savingKeenableKey = requests.keenableKey.pending;
+  const savingSearxngUrl = requests.searxngUrl.pending;
   const savingProxy = requests.proxy.pending;
   const savingGlobalProxy = requests.globalProxy.pending;
   const savingWorkers = requests.workers.pending;
@@ -225,6 +226,18 @@ export default function SystemSettingsPage() {
       .finally(() => dispatch({ type: "request/finished", key: "keenableKey" }));
   };
 
+  const saveSearxngUrl = () => {
+    dispatch({ type: "request/started", key: "searxngUrl" });
+    api
+      .setSettings({ searxng_base_url: searxngUrlInput.trim() })
+      .then((s) => {
+        apply(s); // the server returns the normalized URL
+        toast.success(searxngUrlInput.trim() ? t("Saved SearXNG URL") : t("Cleared SearXNG URL"));
+      })
+      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
+      .finally(() => dispatch({ type: "request/finished", key: "searxngUrl" }));
+  };
+
   const saveProxy = () => {
     dispatch({ type: "request/started", key: "proxy" });
     api
@@ -262,6 +275,7 @@ export default function SystemSettingsPage() {
         brave_search_api_key: braveKeyInput,
         tavily_search_api_key: tavilyKeyInput,
         keenable_search_api_key: keenableKeyInput,
+        searxng_base_url: searxngUrlInput.trim(),
       })
       .then((r) => {
         if (r.ok)
@@ -554,6 +568,7 @@ export default function SystemSettingsPage() {
                     <SelectItem value="brave-free">{t("Brave (free tier · requires key)")}</SelectItem>
                     <SelectItem value="tavily">{t("Tavily (requires key)")}</SelectItem>
                     <SelectItem value="keenable">{t("Keenable (keyless, optional key)")}</SelectItem>
+                    <SelectItem value="searxng">{t("SearXNG (self-hosted · free, no key)")}</SelectItem>
                     <SelectItem value="deepseek">{t("DeepSeek (official)")}</SelectItem>
                   </SelectContent>
                 </Select>
@@ -697,6 +712,34 @@ export default function SystemSettingsPage() {
                   {rich(
                     t(
                       "Queries leave this instance and go to api.keenable.ai. The request carries <b>X-Keenable-Title: ARTEX</b> so the provider can identify the caller. With no key, the public endpoint is rate-limited per IP; a key raises the limit, but the backend works without one.",
+                    ),
+                  )}
+                </p>
+              </div>
+            )}
+
+            {webSearch && backend === "searxng" && (
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="searxng-url" className="text-sm font-normal text-muted-foreground">
+                  {t("SearXNG base URL")}
+                </Label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="searxng-url"
+                    autoComplete="off"
+                    placeholder="http://searxng:8080"
+                    value={searxngUrlInput}
+                    disabled={!loaded || savingSearxngUrl}
+                    onChange={(e) => dispatch({ type: "webSearchChanged", patch: { searxngUrl: e.target.value } })}
+                  />
+                  <Button type="button" onClick={saveSearxngUrl} disabled={!loaded || savingSearxngUrl}>
+                    {t("Save")}
+                  </Button>
+                </div>
+                <p className="text-muted-foreground text-xs leading-relaxed">
+                  {rich(
+                    t(
+                      "Queries go to your own SearXNG instance, which forwards them to the search engines it aggregates. No API key. Start it with <b>docker-compose.searxng.yml</b> and use <b>http://searxng:8080</b> when ARTEX runs in Docker, or <b>http://127.0.0.1:8080</b> for a local run. The instance must have the json format enabled.",
                     ),
                   )}
                 </p>
