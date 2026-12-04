@@ -346,6 +346,22 @@ func (d *DB) TargetRequestKey(id int64) (string, error) {
 // approval returns ErrTargetGateDisabled after committing the denial. If the
 // pin cannot be written the row stays pending.
 func (d *DB) ResolveTargetRequest(id int64, allowed bool, approver, remoteAddr string) (pin *TargetPin, ok bool, err error) {
+	return d.ResolveTargetRequestWith(id, allowed, approver, remoteAddr, nil)
+}
+
+// TargetAddresses are the addresses resolved for a target request that was
+// raised by name only, after a human approved it.
+type TargetAddresses struct {
+	IPs        []string
+	Resolver   string
+	ResolvedAt time.Time
+}
+
+// ResolveTargetRequestWith is ResolveTargetRequest for a request the gate
+// raised by name only (a name nothing approved is not resolved before a human
+// approves it): on approval, resolved gives the addresses to pin when the
+// request displays none. A request that displays addresses ignores resolved.
+func (d *DB) ResolveTargetRequestWith(id int64, allowed bool, approver, remoteAddr string, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, false, err
@@ -406,6 +422,11 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 		if len(audit.Targets) != 1 {
 			return nil, false, fmt.Errorf("target request %d records %d targets, want 1", id, len(audit.Targets))
 		}
+		reason = "user approved the target; the displayed addresses were pinned"
+		if t := &audit.Targets[0]; len(t.ResolvedIPs) == 0 && resolved != nil {
+			t.ResolvedIPs, t.Resolver, t.ResolvedAt = resolved.IPs, resolved.Resolver, resolved.ResolvedAt
+			reason = "user approved the target by name; the addresses it resolved to after the approval were pinned"
+		}
 		scope := TargetScopeRef{ConversationID: convID.Int64}
 		if taskID.Valid {
 			if scope.TaskID, err = strconv.ParseInt(taskID.String, 10, 64); err != nil {
@@ -415,7 +436,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, remoteAddr); err != nil {
 			return nil, false, err
 		}
-		status, action, reason = "allowed", "allow", "user approved the target; the displayed addresses were pinned"
+		status, action = "allowed", "allow"
 		// A plain target request is host-level: no single call owns its result.
 		execution = "unknown"
 		if audit.MergedAsk && audit.Correlation == "exact" {
