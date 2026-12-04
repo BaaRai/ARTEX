@@ -122,3 +122,20 @@ What the script does:
 4. Invalidates all existing JWT sessions (both by replacing `jwt.key` and by
    incrementing `auth.password_version`). Restart ARTEX immediately afterwards so
    the running server loads the new keys.
+
+## 6. RAM watchdog (onda 6)
+
+The Docker Desktop WSL2 VM shares host RAM and cannot page; under parallel test
+load the host has OOM-rebooted. A silent host-side automation runs
+`scripts/ops/ram_watchdog.ps1` every 10 minutes:
+
+- Free RAM < 1.0 GB → logs `LOW`; < 0.5 GB for two consecutive runs → kills every
+  container whose IMAGE name starts with `golang` (anonymous test-leg containers
+  only; compose services are never touched).
+- State: `%TEMP%\opencode\ram_watch.state` (`{"lowSince":"<iso|null>"}`);
+  log: `%TEMP%\opencode\ram_watch.log` (last 200 lines); one status line per run.
+- `-ForceFreeMB <n>` simulates a free-RAM reading for drill runs; `-NoKill` logs
+  the decision instead of killing.
+- Drill: `pwsh -NoProfile -File scripts\ops\ram_watchdog.ps1 -ForceFreeMB 400 -NoKill`
+  then a second identical run to cross the 2-consecutive threshold.
+
