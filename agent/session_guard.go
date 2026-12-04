@@ -38,6 +38,9 @@ type SessionInfo struct {
 	// NoaDir is the session's noa archive directory (<data>/noa/<noa session>), "" when the
 	// session has none. A tool result that names a file in it makes the file readable.
 	NoaDir string
+	// ToolAllow, when non-nil, marks a session of a restricted tool profile (restricted_chat.go): newSession
+	// refuses it unless the tool names are exactly this set and no option adds a tool of its own.
+	ToolAllow []string
 
 	roots *outputRoots // set by newSession
 }
@@ -55,6 +58,11 @@ func newSession(ctx context.Context, opts agentcore.Options, info SessionInfo) (
 		// attachWebFetchPolicy clears this flag after substituting the policy-checked tool; still
 		// set here means the SDK's own WebFetch (no deny-list) would run.
 		return nil, nil, errors.New("session options enable the SDK's WebFetch, which bypasses the egress policy")
+	}
+	if info.ToolAllow != nil {
+		if err := checkRestrictedOptions(opts, info.ToolAllow); err != nil {
+			return nil, nil, err
+		}
 	}
 	iso := sandbox.Current()
 	if iso.On() {

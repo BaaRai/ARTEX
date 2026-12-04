@@ -82,6 +82,11 @@ func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 // CreateConversation opens a new chat thread for agentKey with an initial title.
 // llmProfileID may be nil to use the globally active profile.
 func (d *DB) CreateConversation(agentKey, title string, llmProfileID *int64) (*Conversation, error) {
+	// A detector conversation exists only with a detection run, and CreateFindingDetection creates both in one
+	// transaction. This is the one function every other path (HTTP, triggers, chat bridges) goes through.
+	if agentKey == FindingDetectionAgentKey {
+		return nil, ErrDetectionConversationRefused
+	}
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err

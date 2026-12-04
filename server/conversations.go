@@ -88,6 +88,10 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "agent_key cannot be empty")
 		return
 	}
+	if req.AgentKey == db.FindingDetectionAgentKey {
+		writeErr(w, 409, "a detection conversation exists only with a run: start one from the finding details")
+		return
+	}
 	if utf8.RuneCountInString(req.AgentKey) > maxConversationAgentKeyRunes {
 		writeErr(w, 400, fmt.Sprintf("agent_key must be at most %d characters", maxConversationAgentKeyRunes))
 		return
@@ -532,6 +536,34 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				return
 			}
 			if !started {
+				return
+			}
+		}
+	}
+	// The detector's first turn runs its detection run (issue 89); a follow-up turn may explain the sealed result,
+	// and the write tools refuse a run that is not running.
+	if c.AgentKey == db.FindingDetectionAgentKey {
+		// Read without the run cancellation so an immediate stop still seals pending.
+		run, _, err := s.m.pg.FindingDetectionForConversation(context.Background(), c.ID)
+		if err != nil {
+			log.Printf("[conv %d] load detection run: %v", c.ID, err)
+			if err := s.m.pg.FailPendingDetectionForConversation(c.ID, "The detection run could not be read; please start it again."); err != nil {
+				log.Printf("[conv %d] seal detection run: %v", c.ID, err)
+			}
+			return
+		}
+		if run != nil && run.Status == "pending" {
+			defer func() {
+				if ctx.Err() != nil {
+					finishStatus = "stopped"
+				}
+				s.finishDetectionAgent(run.ID, finishStatus)
+			}()
+			if ctx.Err() != nil {
+				return
+			}
+			started, err := s.m.pg.StartAgentDetection(ctx, run.ID)
+			if err != nil || !started {
 				return
 			}
 		}

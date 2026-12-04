@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/mkilijanek/artex/agent"
 	"github.com/mkilijanek/artex/db"
 )
 
@@ -67,8 +68,19 @@ func (s *Server) startFindingDetection(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Notes string `json:"notes"`
+		// Path chooses who runs the detection: "engine" (default, server-run, no tools) or "agent" (the detector
+		// conversation agent, issue 89).
+		Path string `json:"path"`
 	}
 	if r.ContentLength != 0 && !decodeConversationRequest(w, r, &req) {
+		return
+	}
+	req.Path = strings.TrimSpace(req.Path)
+	if req.Path == "" {
+		req.Path = "engine"
+	}
+	if req.Path != "engine" && req.Path != "agent" {
+		writeErr(w, 400, "path must be engine or agent")
 		return
 	}
 	req.Notes = strings.TrimSpace(req.Notes)
@@ -88,6 +100,10 @@ func (s *Server) startFindingDetection(w http.ResponseWriter, r *http.Request) {
 	e := s.det
 	if !e.enabled {
 		writeErr(w, 409, "detection is switched off on this server")
+		return
+	}
+	if req.Path == "agent" {
+		s.startDetectionAgent(w, r, f.ID, req.Notes)
 		return
 	}
 	profile, err := e.resolveProfile(f.TaskID)
@@ -285,6 +301,15 @@ func (s *Server) stopFindingDetection(w http.ResponseWriter, r *http.Request) {
 	}
 	if stopped {
 		s.det.Stop(id)
+		if run.ConversationID != nil {
+			// The agent path: end the conversation's turn too, so the model stops at its next step.
+			s.chatMu.Lock()
+			cancel := s.chatCancel[s.convBusyKey(*run.ConversationID)]
+			s.chatMu.Unlock()
+			if cancel != nil {
+				cancel(agent.AbortChatStoppedByUser)
+			}
+		}
 	}
 	writeJSON(w, 200, map[string]any{"stopped": stopped})
 }

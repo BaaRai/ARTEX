@@ -84,3 +84,13 @@ func boundTraceResult(result map[string]any, steps []map[string]any) {
 		}
 	}
 }
+
+// TraceSlice is traceSlice for callers outside the package (the detector's trace tool): a bounded excerpt of one
+// step's detail, at most 4096 bytes serialized, with the offsets to continue.
+func TraceSlice(text string, offset, limit int) map[string]any {
+	return traceSlice(text, offset, limit)
+}
+
+// BoundTraceResult is boundTraceResult for callers outside the package: it halves the step details until the encoded
+// result is at most 16 KiB, keeping explicit continuation offsets.
+func BoundTraceResult(result map[string]any, steps []map[string]any) { boundTraceResult(result, steps) }

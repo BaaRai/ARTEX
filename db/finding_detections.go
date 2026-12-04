@@ -392,7 +392,7 @@ func (d *DB) CreateFindingDetection(ctx context.Context, in CreateDetectionInput
 	}
 
 	if conv != nil {
-		msg := detectionInitialMessage(in.FindingID, notes)
+		msg := DetectionInitialMessage(in.FindingID, notes)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_activities(conversation_id,worker,kind,summary,detail) VALUES ($1,$2,'user',$3,$4)`,
 			conv.ID, FindingDetectionAgentKey, fmt.Sprintf("Please write detection rules for vulnerability #%d", in.FindingID), msg); err != nil {
 			return nil, nil, false, err
@@ -454,7 +454,7 @@ func detectionConversationTitle(f *detectionFindingRow) string {
 	return fmt.Sprintf("Detection #%d · %s", f.ID, string(title))
 }
 
-func detectionInitialMessage(findingID int64, notes string) string {
+func DetectionInitialMessage(findingID int64, notes string) string {
 	msg := fmt.Sprintf("Please write detection rules for vulnerability #%d.", findingID)
 	if notes != "" {
 		msg += "\n\nAdditional notes for this run:\n" + notes

@@ -105,6 +105,11 @@ type chatVars struct{ DataDir, Now string }
 // tool_use / tool_result / text / result), tagged with the agent key as the
 // worker lane.
 func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity)) (string, error) {
+	// A key with a code-owned tool profile (the detector) takes its own path on every turn: no base tools, no
+	// WebFetch, no WebSearch, no skills, MCP, host or bound tools, whatever the agent row or the bindings say.
+	if p, ok := restrictedProfile(agentKey); ok {
+		return c.chatRestricted(ctx, p, agentKey, sessionID, message, maxTurns, maxDuration, emit)
+	}
 	// gate the global web-search opts by this agent's own flag.
 	ws := c.webSearch
 	if !webSearch {
