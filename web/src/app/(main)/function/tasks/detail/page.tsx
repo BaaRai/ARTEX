@@ -38,11 +38,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
 import type { LLMProfile, Task } from "@/lib/types";
+import { useDetectionEnabled } from "@/lib/use-detection-enabled";
 
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
 import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
 import { CredentialsTab } from "./_tabs/credentials-tab";
+import { DetectionsTab } from "./_tabs/detections-tab";
 import { FindingsTab } from "./_tabs/findings-tab";
 import { GraphTab } from "./_tabs/graph-tab";
 import { InterceptTab } from "./_tabs/intercept-tab";
@@ -58,6 +60,7 @@ const TABS = [
   { value: "broadcast", label: "Broadcast" },
   { value: "findings", label: "Findings" },
   { value: "retests", label: "Retests" },
+  { value: "detections", label: "Detections" },
   { value: "assets", label: "Test assets" },
   { value: "credentials", label: "Credentials" },
   { value: "coverage", label: "Asset coverage" },
@@ -212,6 +215,8 @@ function TaskDetailInner() {
   const [paused, setPaused] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
   const [tab, setTab] = React.useState("sessions");
+  // Detections ship switched off; the tab exists only while the server says they are on.
+  const detectionEnabled = useDetectionEnabled() === true;
   const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [archiving, setArchiving] = React.useState(false);
@@ -403,7 +408,7 @@ function TaskDetailInner() {
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
-            {TABS.map((t) => (
+            {TABS.filter((t) => t.value !== "detections" || detectionEnabled).map((t) => (
               <TabsTrigger key={t.value} value={t.value}>
                 {t.label}
                 {t.value === "intercept" && interceptPendingCount > 0 && (
@@ -437,6 +442,11 @@ function TaskDetailInner() {
         <TabsContent value="retests" className="mt-0">
           <RetestsTab key={id} taskId={id} />
         </TabsContent>
+        {detectionEnabled ? (
+          <TabsContent value="detections" className="mt-0">
+            <DetectionsTab key={id} taskId={id} />
+          </TabsContent>
+        ) : null}
         <TabsContent value="assets" className="mt-0">
           <AssetsTab taskId={id} />
         </TabsContent>

@@ -323,6 +323,9 @@ type FindingDTO struct {
 	Evidence  string `json:"evidence"`
 	Report    string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
 	TicketID  string `json:"ticket_id"`        // operator-entered external ticket reference; always present, "" when unset
+	// DetectionSummary is the state of the finding's latest detection run. Only the HTTP handlers set it (see
+	// attachDetectionSummaries); no agent tool or prompt builds a FindingDTO from these paths. Absent without a run.
+	DetectionSummary *db.DetectionSummary `json:"detection_summary,omitempty"`
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`

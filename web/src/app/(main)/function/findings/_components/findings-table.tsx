@@ -11,6 +11,7 @@ import {
   FlaskConicalIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
+  ShieldCheckIcon,
   Trash2Icon,
 } from "lucide-react";
 
@@ -36,8 +37,9 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DetectionBadge } from "@/components/detection-badge";
 import { statusMeta } from "@/lib/status";
-import type { ActiveFindingRetest, Finding, FindingStatus, Severity } from "@/lib/types";
+import type { ActiveFindingDetection, ActiveFindingRetest, Finding, FindingStatus, Severity } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
@@ -86,7 +88,7 @@ export function fmtTime(ts: string) {
   });
 }
 
-const COLUMN_COUNT = 10;
+const COLUMN_COUNT = 10; // 11 with the Detection column, which exists only while detections are on
 
 interface FindingsTableProps {
   items: Finding[];
@@ -104,6 +106,10 @@ interface FindingsTableProps {
   onStatusChange: (finding: Finding, next: FindingStatus) => void;
   onRetest: (finding: Finding) => void;
   activeRetests: Record<string, ActiveFindingRetest>;
+  /** Detections are switched on: the Detection column and the row action exist. */
+  detectionEnabled?: boolean;
+  onDetect?: (finding: Finding) => void;
+  activeDetections?: Record<string, ActiveFindingDetection>;
   onDeepen: (finding: Finding) => void;
   onDelete: (finding: Finding) => void;
   /** The select-all checkbox's accessibility label; the flat and grouped views word it differently. */
@@ -127,6 +133,9 @@ export function FindingsTable({
   onStatusChange,
   onRetest,
   activeRetests,
+  detectionEnabled = false,
+  onDetect,
+  activeDetections = {},
   onDeepen,
   onDelete,
   selectAllLabel = "Select all on this page",
@@ -141,8 +150,9 @@ export function FindingsTable({
   }
 
   return (
-    /* Fixed column widths keep expanded content from stretching the table; narrow screens scroll horizontally inside the table only. */
-    <Table className="min-w-[68rem] table-fixed">
+    /* Fixed column widths keep expanded content from stretching the table; narrow screens scroll horizontally inside the table only.
+       The Detection column and the wider Actions column add 9rem, so the Vulnerability column keeps its width. */
+    <Table className={cn("table-fixed", detectionEnabled ? "min-w-[77rem]" : "min-w-[68rem]")}>
       <TableHeader>
         <TableRow>
           <TableHead className="w-8">
@@ -157,10 +167,11 @@ export function FindingsTable({
           <TableHead>Vulnerability</TableHead>
           <TableHead className="w-44">Asset</TableHead>
           <TableHead className="w-28">Status</TableHead>
+          {detectionEnabled ? <TableHead className="w-28">Detection</TableHead> : null}
           <TableHead className="w-32">Ticket ID</TableHead>
           <TableHead className="w-32">Task</TableHead>
           <TableHead className="w-24">Time</TableHead>
-          <TableHead className="w-48">Actions</TableHead>
+          <TableHead className={detectionEnabled ? "w-56" : "w-48"}>Actions</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -168,6 +179,7 @@ export function FindingsTable({
           const rowKey = findingRowKey(f);
           const open = expandedKey === rowKey;
           const retest = f.finding_id ? activeRetests[f.finding_id] : undefined;
+          const detection = f.finding_id ? activeDetections[f.finding_id] : undefined;
           return (
             <React.Fragment key={rowKey}>
               <TableRow
@@ -255,6 +267,15 @@ export function FindingsTable({
                     <StatusBadge domain="finding" value={f.status} dot />
                   )}
                 </TableCell>
+                {detectionEnabled ? (
+                  <TableCell>
+                    {f.finding_id ? (
+                      <DetectionBadge summary={f.detection_summary} active={detection !== undefined} />
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </TableCell>
+                ) : null}
                 <TableCell>
                   {f.ticket_id ? (
                     <span className="block truncate" title={f.ticket_id}>
@@ -281,7 +302,7 @@ export function FindingsTable({
                 </TableCell>
                 <TableCell className="text-xs text-muted-foreground tabular-nums">{fmtTime(f.ts)}</TableCell>
                 <TableCell onClick={(e) => e.stopPropagation()}>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {retest ? (
                       <Button asChild size="sm" variant="ghost">
                         <Link href={`/chat?c=${retest.conversation_id}`} title="View the retest in progress">
@@ -294,6 +315,12 @@ export function FindingsTable({
                       <Button size="sm" variant="ghost" onClick={() => onRetest(f)} title="Retest this vulnerability in a separate conversation">
                         <RotateCcwIcon data-icon="inline-start" />
                         Retest
+                      </Button>
+                    ) : null}
+                    {detectionEnabled && !detection && f.finding_id && !f.inherited && onDetect ? (
+                      <Button size="sm" variant="ghost" onClick={() => onDetect(f)} title="Generate detection rules for this vulnerability">
+                        <ShieldCheckIcon data-icon="inline-start" />
+                        Detect
                       </Button>
                     ) : null}
                     {f.finding_id && f.task_id && (
@@ -339,7 +366,7 @@ export function FindingsTable({
                 <TableRow className="hover:bg-transparent">
                   {/* whitespace-normal overrides TableCell's default nowrap, otherwise the expanded area's text
                       is forced onto one line and overflows the cell. */}
-                  <TableCell colSpan={COLUMN_COUNT} className="bg-muted/30 whitespace-normal">
+                  <TableCell colSpan={COLUMN_COUNT + (detectionEnabled ? 1 : 0)} className="bg-muted/30 whitespace-normal">
                     <div className="flex flex-col gap-2 px-2 py-1">
                       {/* Inline edit: name/category/severity, editable and savable (standalone finding rows only). */}
                       {f.finding_id && edit && (
@@ -453,7 +480,7 @@ export function FindingsTable({
         })}
         {items.length === 0 && (
           <TableRow>
-            <TableCell colSpan={COLUMN_COUNT} className="py-12 text-center text-sm text-muted-foreground">
+            <TableCell colSpan={COLUMN_COUNT + (detectionEnabled ? 1 : 0)} className="py-12 text-center text-sm text-muted-foreground">
               No matching findings.
             </TableCell>
           </TableRow>

@@ -181,6 +181,9 @@ type FindingFilter struct {
 	TaskID    string // task id (in string form; empty/invalid = do not filter by task)
 	Query     string // fuzzy search keyword over name/class/summary/evidence/report body
 	Sort      string // "severity" | "time"
+	// Detection narrows to the state of the finding's latest detection run: none | running | failed | gap |
+	// validated (the DetectionFilter* values). Anything else filters nothing.
+	Detection string
 	// AssetScope is a node key of the asset tree (a:<id> / c:<id> / r:<domain> /
 	// __none__); selecting a node means selecting its whole subtree.
 	// Empty = do not filter by asset.
@@ -243,6 +246,9 @@ func (f FindingFilter) where() (string, []any) {
 	case len(f.assetIDs) > 0:
 		args = append(args, assetIDContainments(f.assetIDs))
 		conds = append(conds, fmt.Sprintf("f.asset_ids @> ANY($%d::jsonb[])", len(args)))
+	}
+	if c := detectionCondition(f.Detection); c != "" {
+		conds = append(conds, c)
 	}
 	if query := strings.TrimSpace(f.Query); query != "" {
 		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)

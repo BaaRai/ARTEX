@@ -4,6 +4,33 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Detections UI (issue 91, part of the detection engineering epic 87)
+
+The interface for finding-bound detection rules. It needs the detection engine of issue 94 (merge that first): the
+run, rule and status routes are the engine's. Everything is hidden while `GET /api/detection/status` does not answer
+`"mode": "on"`, which includes a server that has no engine.
+
+#### Added
+
+- **Detection state in the Findings menu.** A Detection column with a badge (none, running, `N validated`, telemetry
+  gap, failed), a filter by detection state in all three views (flat, by task, by asset), a row action "Detect" next
+  to "Retest", and one lightweight poll of the active runs that refreshes the lists when a run starts or ends.
+- **Detections tab in task details** (after Retests): coverage line for the task's own findings, master-detail list
+  with the same badge and the filters "No detection" and "Telemetry gap".
+- **Shared panel on the task tab and on finding details** (below the retest panel): "Generate detections" with
+  notes, stop, run history, and the rules of the latest run with their Sigma parent and compiled variants nested.
+  Rule text (title, coverage, body) is model output derived from target data and is shown as plain text only; long
+  bodies start collapsed; the copy button copies the plain body.
+- **`detection_summary` on findings** (`status`, `outcome`, `rules_total`, `validated`, `telemetry_gap`,
+  `last_run_at` of the latest run) on the paginated findings list (also the task filter), the task findings list, the
+  finding detail and the PATCH answer. It is attached by the HTTP handlers only: it is not part of `DBFinding`, not in
+  the finding queries agent tools read, and a test checks that no agent tool, chat mention or retest snapshot carries
+  it or any rule text.
+- **`GET /api/exploration/findings/detections/active`**, **`GET /api/tasks/{id}/detection-coverage`** and a
+  `detection` filter (`none`, `running`, `failed`, `gap`, `validated`) on the findings list, groups, asset tree and
+  export. Admin-only like the rest of the API. Coverage is computed from the same summaries as the badges.
+- Mock data for every state (`NEXT_PUBLIC_MOCK=1`): full coverage, telemetry gap, running, failed, none.
+
 ### Budget ledger (observe only) and coverage ledger
 
 Issue 26 (Phase D.4). Measurement only: nothing is stopped and no prompt changes. Design:
