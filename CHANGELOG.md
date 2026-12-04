@@ -11,6 +11,16 @@ All notable changes to this project are documented in this file. The format is b
   before it is followed, the SSE-advertised message endpoint (relative, absolute or scheme-relative) must stay on the
   configured origin, and an https to http downgrade or any other origin change is refused before a request is made.
 - A server that legitimately moves to another host must be reconfigured with the new URL. Deployment egress: issue 126.
+### Security: MCP configuration secrets are write-only in the management API (issue 149, MCP-002)
+
+- `GET /api/mcp` no longer returns the `env` column (request headers of http/sse servers, process credentials of
+  stdio servers). It returns `env_keys`, the key names only. Existing rows are covered with no migration.
+- `POST /api/mcp`: `env` omitted keeps every stored value (enable/disable and any unrelated edit); `env` as an object is
+  the full key set afterwards, where a string replaces, `null` keeps the stored value of that key and a key left out is
+  removed. Keeping a key with no stored value, or a non-string value, is a 400 that names the key and never a value;
+  an update of a missing id is a 404.
+- Web: the edit form lists existing keys as `KEY=<unchanged>`; retyping a value replaces it, deleting the line removes it.
+- Not changed: `args` and a URL with credentials are still returned (not part of the `env` column).
 
 ### Native rule variants (issue 96, part of the detection engineering epic 87)
 
