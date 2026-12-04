@@ -2248,6 +2248,12 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.UserAgent = ua
+	// The endpoint and proxy pass the connection test's guard; the run-time
+	// client enforces it again on every request (guardModelConfig).
+	if err := s.checkModelRoute(r.Context(), agent.ConfigFrom(p.Format, p.Model, p.BaseURL, "", p.Proxy)); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if p.Format == "bedrock-gateway" {
 		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
 		validate.CustomHeaders = p.CustomHeaders
@@ -2749,6 +2755,95 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 	}
 	transport.DialContext = dialCtx
 	return transport
+}
+
+// isDefaultOllama reports whether cfg is an Ollama config on the built-in
+// default URL, which an empty base URL becomes. That URL is code-owned.
+func isDefaultOllama(cfg agent.Config) bool {
+	base := strings.TrimSpace(cfg.BaseURL)
+	return cfg.Format == agent.FormatOllama && (base == "" || base == agent.DefaultOllamaBaseURL)
+}
+
+// checkModelRoute applies the connection test's checks to the endpoint and
+// proxy of a model config that is about to be saved: both must pass the model
+// URL guard, except the built-in Ollama default.
+func (s *Server) checkModelRoute(ctx context.Context, cfg agent.Config) error {
+	guard := newModelURLGuard(s)
+	if p := strings.TrimSpace(cfg.Proxy); p != "" {
+		if _, err := guard.validateURL(ctx, p, "proxy"); err != nil {
+			return err
+		}
+	}
+	if isDefaultOllama(cfg) || strings.TrimSpace(cfg.BaseURL) == "" {
+		return nil
+	}
+	_, err := guard.validateURL(ctx, cfg.BaseURL, "endpoint")
+	return err
+}
+
+// guardModelConfig returns cfg with an HTTP client that goes through the model
+// URL guard like the connection test's: the proxy and each request URL are
+// validated before the request is sent, every connection is checked on the
+// address it dials (a name that later resolves to a refused address is still
+// refused), and a redirect is validated and must stay on the configured origin.
+// Every completion provider the server builds uses it, so a stored profile the
+// guard refuses gets no request, and no key, at run time.
+func (s *Server) guardModelConfig(cfg agent.Config) agent.Config {
+	guard := newModelURLGuard(s)
+	checkURL := true
+	if isDefaultOllama(cfg) {
+		guard.allowDefaultOllama()
+		checkURL = false
+	}
+	proxy := strings.TrimSpace(cfg.Proxy)
+	var proxyURL *url.URL
+	if u, err := url.Parse(proxy); proxy != "" && err == nil && (u.Scheme == "http" || u.Scheme == "https") {
+		proxyURL = u
+	}
+	cfg.HTTPTransport = &guardedModelTransport{guard: guard, base: s.modelTransport(guard, proxyURL), proxy: proxy, checkURL: checkURL}
+	cfg.RedirectPolicy = sameOriginModelRedirects{guard: guard}
+	return cfg
+}
+
+// guardedModelTransport validates the proxy and the request URL with the guard
+// before each request (a refused proxy, SOCKS5 included, refuses every request).
+type guardedModelTransport struct {
+	guard    *modelURLGuard
+	base     *http.Transport
+	proxy    string
+	checkURL bool
+}
+
+func (t *guardedModelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	refuse := func(err error) (*http.Response, error) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	if t.proxy != "" {
+		if _, err := t.guard.validateURL(req.Context(), t.proxy, "proxy"); err != nil {
+			return refuse(err)
+		}
+	}
+	if t.checkURL {
+		if _, err := t.guard.validateURL(req.Context(), req.URL.String(), "endpoint"); err != nil {
+			return refuse(err)
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
+// sameOriginModelRedirects keeps the model client's own rule, a hop that
+// leaves the configured origin is returned as the final response so the
+// credentials are not replayed there, and validates the others with the guard.
+type sameOriginModelRedirects struct{ guard *modelURLGuard }
+
+func (p sameOriginModelRedirects) CheckRedirect(req *http.Request, via []*http.Request) error {
+	if origin := via[0].URL; !strings.EqualFold(req.URL.Scheme, origin.Scheme) || !strings.EqualFold(req.URL.Host, origin.Host) {
+		return http.ErrUseLastResponse
+	}
+	return p.guard.CheckRedirect(req, via)
 }
 
 // pgListModels fetches available models from the provider's API endpoint.
