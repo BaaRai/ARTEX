@@ -146,4 +146,4 @@
 - [x] Task 4 · commit 7c05483 (gap=ZERO: 429 genérico já falha over + trip soft + recupera; testes pinam contrato)
 - [x] Task 5 · commit 6ac63e8 (flag ctx llmrec + sentinel header + status refusal_terminal nos 2 sinks + RefusalCategoryCounts + GET /api/refusals/stats)
 - [x] Task 6 · commit 1f682f3 (contadores 429/503 cumulativos + money window 30min/host → balanced local; slots não redimensionados documentado)
-- [ ] Task 7 · commit ______ (wave commit + deploy)
+- [x] Task 7 · commit f8d0cb2 (wave: gates FULL_GREEN + bump Norma v0.4.14 semeado offline; deploy em seguida nesta janela de baixa atividade)
