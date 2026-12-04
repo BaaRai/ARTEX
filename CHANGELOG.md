@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Detector conversation agent (issue 89, part of the detection engineering epic 87)
+
+The second path of detection engineering: `POST /api/exploration/findings/{id}/detections` with `{"path":"agent"}`
+starts a finding-bound `detector` conversation (default off, `ARTEX_DETECTION=on`). It is not a planner stage and
+never touches the target.
+
+- Code-owned tool profile (`agent.RestrictedProfile`): the agent key selects the tool list in code. The model gets
+  exactly six tools (`get_finding_detection_context`, `get_detection_traffic`, `get_detection_trace`,
+  `run_detection_query`, `record_detection_rule`, `record_detection_result`) and no shell, file, WebFetch, WebSearch,
+  skill, MCP, host, custom, deferred or background tool, whatever the agent row, its bindings or visibility say.
+  `newSession` verifies the final session options against the allow list on every turn.
+- Every tool resolves its run from the conversation id; no schema has a finding, run, task or workspace argument.
+  Rules are checked by the engine's own `detect.CheckRule`; validation, windows and baselines come from `detectvalidate`
+  and are attached by the server, so the model cannot claim a verdict. A run has a cap of 24 workspace queries.
+- The outcome is computed by code from the saved rules; a turn that ends without `record_detection_result` ends
+  `failed` (`no_result`) and keeps its rules. A stop or a deleted conversation seals the run.
+- A `detector` conversation cannot be created through the conversation API, `CreateConversation` or a trigger.
+- Starting is refused with 409 while tools, skills or MCP servers are bound to the detector under Agent management:
+  they have no effect, and the refusal keeps the configuration honest.
+- Trace and traffic reads are scoped to the finding's own task and to the run's frozen snapshot.
+
 ### Detections UI (issue 91, part of the detection engineering epic 87)
 
 The interface for finding-bound detection rules. It needs the detection engine of issue 94 (merge that first): the

@@ -271,19 +271,9 @@ func ParseS(text string, c SContext) (*SResult, error) {
 	}
 	out := &SResult{Skipped: s.Skipped}
 	for _, r := range s.Rules {
-		if code := ruleFieldProblem(r); code != "" {
-			out.Dropped = append(out.Dropped, Dropped{Rule: stripLong(r), Code: code})
-			continue
-		}
-		if !c.Routing.Offered(r.Technology, r.DataSource) {
-			out.Dropped = append(out.Dropped, Dropped{Rule: r, Code: "route_not_offered"})
-			continue
-		}
-		if err := CheckSigma(r.Sigma, LogSource(r.DataSource)); err != nil {
-			code := "sigma_check"
-			var se *SigmaError
-			if errors.As(err, &se) {
-				code = "sigma_" + se.Code
+		if code := CheckRule(r, c.Routing); code != "" {
+			if code == "field_too_long" || code == "bad_technique" {
+				r = stripLong(r)
 			}
 			out.Dropped = append(out.Dropped, Dropped{Rule: r, Code: code})
 			continue
@@ -291,6 +281,29 @@ func ParseS(text string, c SContext) (*SResult, error) {
 		out.Rules = append(out.Rules, r)
 	}
 	return out, nil
+}
+
+// CheckRule is the single check of one rule of shape S, shared by the engine's parser and the agent's recording
+// tool: its fields are within their limits, its technology and data source are a route code offered, and its Sigma
+// text passes CheckSigma against the logsource code owns for the data source. It returns "" for a good rule and
+// otherwise the stable code that is stored with a dropped rule (field_too_long, bad_technique, route_not_offered,
+// sigma_<code>). The stage is not checked here: the caller knows which stages it accepts.
+func CheckRule(r SRule, routing Routing) string {
+	if code := ruleFieldProblem(r); code != "" {
+		return code
+	}
+	if !routing.Offered(r.Technology, r.DataSource) {
+		return "route_not_offered"
+	}
+	if err := CheckSigma(r.Sigma, LogSource(r.DataSource)); err != nil {
+		code := "sigma_check"
+		var se *SigmaError
+		if errors.As(err, &se) {
+			code = "sigma_" + se.Code
+		}
+		return code
+	}
+	return ""
 }
 
 func validStage(s string) bool {

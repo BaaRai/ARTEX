@@ -334,10 +334,18 @@ func TestDetectionAddsNoFindingColumnOrField(t *testing.T) {
 // and that must not be a file an agent can reach.
 var detectionTableReaders = map[string]string{
 	"db/finding_detections.go": "the detection database layer",
+	// Issue 89: the conversation-keyed side of the same layer. Every function takes the conversation id (never a
+	// run or finding id from a tool argument) except the lifecycle ones the server calls when a turn ends.
+	"db/finding_detections_agent.go": "the detection database layer, agent path: reads and writes keyed by the conversation",
 	// Checked for issue 91: its functions are called only by the HTTP handlers of server/detection_summary.go and by
 	// FindingFilter.where, and FindingFilter has no caller outside the findings list, groups, asset tree and export
 	// handlers. No file under agent/ and no tool file reaches them (TestDetectionNoAgentOrToolFileTouchesTheTables).
 	"db/finding_detection_summary.go": "the HTTP-only read side of the detections UI: summary, coverage, active runs, list filter",
+}
+
+// detectorToolFileAPI is the closed list of detection database names the detector's tool file may use.
+var detectorToolFileAPI = map[string]map[string]bool{
+	"server/detection_agent.go": {"FindingDetection": true, "FindDetectionQueryResult": true, "ListDetectionRules": true, "DetectionRule": true},
 }
 
 func TestDetectionTablesAreNamedOnlyByTheirDatabaseLayer(t *testing.T) {
@@ -379,8 +387,19 @@ func TestDetectionNoAgentOrToolFileTouchesTheTables(t *testing.T) {
 		if names := mentionsDetectionTable(text); len(names) > 0 {
 			t.Errorf("%s names the detection tables %v", file, names)
 		}
-		if m := apiNames.FindString(text); m != "" {
-			t.Errorf("%s uses the detection database API (%s)", file, m)
+		// The detector's own tool file (issue 89) is the one exception: it works on the run of its conversation. It
+		// may use only the names listed in detectorToolFileAPI, none of which reads the run, rules or results of
+		// another finding: the run comes from the conversation id, and the others take the id of that run.
+		allowed := detectorToolFileAPI[file]
+		for _, m := range apiNames.FindAllString(text, -1) {
+			if !allowed[m] {
+				t.Errorf("%s uses the detection database API (%s)", file, m)
+			}
+		}
+	}
+	for file := range detectorToolFileAPI {
+		if _, ok := files[file]; !ok {
+			t.Errorf("the exception for %s is stale: the file is not scanned", file)
 		}
 	}
 }

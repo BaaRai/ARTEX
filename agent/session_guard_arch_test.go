@@ -49,6 +49,8 @@ var (
 	reviewedNoBackground = []site{
 		{"agent/provider.go", "connectionTestOptions"},
 		{"agent/goals.go", "DecomposeGoalsWithProvider"},
+		// The detector's restricted profile (issue 89): six domain tools and no shell; newSession verifies it.
+		{"agent/restricted_chat.go", "chatRestricted"},
 	}
 	// The SDK's stdio MCP client: the MCP spawn function file only (the function value is
 	// referenced at file level and called by connectStdioMCP).

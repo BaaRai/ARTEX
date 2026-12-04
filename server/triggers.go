@@ -59,6 +59,10 @@ func (s *Server) pgCreateTrigger(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "triggers are only supported for custom agents")
 		return
 	}
+	if a.Key == db.FindingDetectionAgentKey {
+		writeErr(w, 409, "the detection agent cannot have triggers: a detection run is started from a finding")
+		return
+	}
 	var req triggerReq
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
