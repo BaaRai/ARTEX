@@ -26,27 +26,32 @@
 3. Origin fora da allowlist da identity ⇒ sem UA de assessment (regra de origem existente preservada). Testa em T1.
 4. Requests consecutivos da MESMA sessão-alvo ⇒ mesmo conjunto de identidade; conversas (ConversationID≠0) continuam fora. Testa em T1.
 5. Config malformada nova (`headers` com chave inválida/valor com control char) ⇒ erro de load claro, não panic. Testa em T1.
+6. Lane WebFetch: origin DENTRO da allowlist ⇒ UA/headers da identidade; origin FORA ⇒ default `norma/0.4` (a regra de origem sobrevive à coerência). Testa em T1.
 
 ---
 
-### Task 1 — ApplyTargetIdentity unificado + headers pinned por engagement
+### Task 1 — ApplyTargetIdentity unificado + headers pinned por engagement + lane WebFetch coerente
+
+**Achado de auditoria (pré-read 04/12):** a lane WebFetch NÃO aplica nenhuma identidade hoje — a norma (fork `BaaRai/Norma v0.4.13`, replace no go.mod) hardcode `user-agent: norma/0.4` em todo request (:236, retry direto :242) e o `WebFetchConfig` não tem gancho de headers. Como WebFetch é a lane de recon que mais martela o alvo, a coerência por sessão exige mudar o fork: campos estáticos (`UserAgent`, `Headers`) + funcs por-request (`UAFunc`, `HeadersFunc`) — as funcs preservam a regra de ORIGEM da assessment identity (gate por URL em runtime, algo que config estático não expressa).
 
 **Files:**
-- Modify: `config/task_user_agents.go` (schema `headers` opcional: `map[string]string`, validação = nome de header token-legítimo + valor sem control chars; accessor `Headers()` cópia defensiva; UA/origins intactos)
+- Fork: `BaaRai/Norma` (clone novo em Projetos\Norma; tag `v0.4.14`; push) — `tool/webfetch.go`: WebFetchConfig += `UserAgent string`, `Headers map[string]string`, `UAFunc func(*http.Request) string`, `HeadersFunc func(*http.Request) map[string]string`; runner aplica default `norma/0.4` → UserAgent/Headers → funcs por-request (última palavra); teste no fork cobrindo precedência
+- Modify: `artex/go.mod` (replace ⇒ v0.4.14) + go.sum via `go mod tidy` (container na bridge default, precedente gofpdf)
+- Modify: `config/task_user_agents.go` (schema `headers` opcional: `map[string]string`, validação = nome token-legítimo + valor sem control chars; accessor `Headers()` cópia defensiva; UA/origins intactos)
 - Create: `intercept/target_identity.go` (`ApplyTargetIdentity(req *http.Request) bool` — implementação da precedência pinada; `ApplyAssessmentUserAgent` vira wrapper fino preservado p/ call sites existentes)
-- Modify: call sites p/ o unificado: `server/customtool.go:738`; auditar `agent/webfetch.go` (se a lane webfetch não aplica identity hoje, aplicar aqui — era intenção da config) e registrar o achado no ledger
+- Modify: call sites: `server/customtool.go:738` → unificado; `agent/webfetch.go` withWebFetch passa `UAFunc/HeadersFunc` capturando o `scope` já lido em :27 (decisão por URL em runtime = regra de origem preservada)
 - Modify: `config.example.json` (exemplo com `headers`)
-- Test: `config/task_user_agents_test.go` (extend: headers válidos/inválidos/cópia defensiva), `intercept/target_identity_test.go` (matrix de precedência + paridade zero-value + consecutividade), `server/assessment_identification_test.go` (regressão do call site)
+- Test: `config/task_user_agents_test.go` (extend: headers válidos/inválidos/cópia defensiva), `intercept/target_identity_test.go` (matrix de precedência + paridade zero-value + consecutividade), `server/assessment_identification_test.go` (regressão do call site), `agent/webfetch_identity_test.go` (UAFunc wiring: origin permitido ⇒ identity; fora ⇒ default)
 
 **Interfaces:**
-- Produces: `intercept.ApplyTargetIdentity(req) bool`; `config.AssessmentIdentity.Headers() map[string]string`.
+- Produces: `intercept.ApplyTargetIdentity(req) bool`; `config.AssessmentIdentity.Headers() map[string]string`; norma `WebFetchConfig.{UserAgent,Headers,UAFunc,HeadersFunc}`.
 - Headers pinned aplicados APÓS a regra de UA (nomes canônicos; `User-Agent` no map é ignorado — UA tem regra própria de precedência).
 
-- [ ] **Step 1: RED** — tests de config (headers roundtrip/validação) + matrix de precedência (explícito>identity>env; origin fora; conversa fora; zero-value parity) + teste de consecutividade (2 requests mesmos ctx/sessão ⇒ headers idênticos). FAIL esperado: undefined ApplyTargetIdentity/Headers.
+- [ ] **Step 1: RED** — tests de config (headers roundtrip/validação) + matrix de precedência (explícito>identity>env; origin fora; conversa fora; zero-value parity) + teste de consecutividade (2 requests mesma sessão ⇒ headers idênticos) + teste do wiring webfetch. FAIL esperado: undefined ApplyTargetIdentity/Headers/UAFunc.
 - [ ] **Step 2: rodar e ver FAIL.**
-- [ ] **Step 3: impl** mínima (schema + função unificada + wrapper + call sites + exemplo).
-- [ ] **Step 4: GREEN** — `go test ./config/ ./intercept/ -count=1` + `go test ./server/ -run 'Assessment|CustomTool' -count=1`.
-- [ ] **Step 5: commit** — `feat(identity): ApplyTargetIdentity unificado + headers pinned por engagement (onda 4.1)`.
+- [ ] **Step 3: impl** mínima — fork Norma v0.4.14 primeiro (campos+funcs+teste próprio+tag+push), bump do replace+tidy, depois schema/intercept/call sites/exemplo.
+- [ ] **Step 4: GREEN** — `go test ./config/ ./intercept/ -count=1` + `go test ./agent/ -run 'WebFetch' -count=1` + `go test ./server/ -run 'Assessment|CustomTool' -count=1`.
+- [ ] **Step 5: commit** — `feat(identity): ApplyTargetIdentity unificado + headers pinned por engagement + lane WebFetch coerente via Norma v0.4.14 (onda 4.1)`.
 
 ### Task 2 — Gates + wave commit + deploy + smoke
 
