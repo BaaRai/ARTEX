@@ -1158,7 +1158,7 @@ export default function FindingsPage() {
                           <Button size="icon-sm" variant="ghost" asChild>
                             <Link
                               href={`/function/tasks/detail?id=${Number(group.task_id)}`}
-                              aria-label={`View task #${group.task_id}`}
+                              aria-label={`View task #${Number(group.task_id)}`}
                             >
                               <ArrowUpRightIcon />
                             </Link>
