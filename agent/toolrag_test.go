@@ -124,14 +124,18 @@ func TestToolRAGNeverSelectsUnboundOrDisabled(t *testing.T) {
 	}
 }
 
-func TestToolRAGDefaultOnWithOptOut(t *testing.T) {
+func TestToolRAGDefaultWorkersOnlyWithOverrides(t *testing.T) {
 	for _, tc := range []struct {
-		env  string
-		want bool
-	}{{"", true}, {"on", true}, {"1", true}, {"0", false}, {"off", false}, {" False ", false}, {"no", false}} {
+		env, agent string
+		want       bool
+	}{
+		{"", "worker", true}, {"", "planner", false}, {"", "chat", false},
+		{"on", "planner", true}, {"1", "worker", true},
+		{"0", "worker", false}, {"off", "planner", false}, {" False ", "worker", false},
+	} {
 		t.Setenv(toolRAGEnv, tc.env)
-		if got := toolRAGEnabled(); got != tc.want {
-			t.Fatalf("ARTEX_TOOL_RAG=%q: enabled=%v, want %v", tc.env, got, tc.want)
+		if got := toolRAGEnabled(tc.agent); got != tc.want {
+			t.Fatalf("ARTEX_TOOL_RAG=%q agent=%s: enabled=%v, want %v", tc.env, tc.agent, got, tc.want)
 		}
 	}
 }

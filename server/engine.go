@@ -453,6 +453,7 @@ func (e *Engine) Resume(t *Task) {
 		return
 	}
 	e.paused.Delete(t.ID)
+	e.graphFP.Delete(t.ID) // a resume always plans, whatever the graph
 	t.Notify()
 }
 
@@ -739,7 +740,7 @@ func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (
 		return true, "[Planner real-time steering] " + msg +
 			"\n(This is the planner's immediate instruction for this intent; the tool call was not executed — adjust your next step accordingly. If it conflicts with your current plan, this takes precedence.)", nil
 	}
-	if h.budget != nil && agent.BudgetWrapupBlocks(name) && h.budget.Exhausted() {
+	if tool, _, _ := intercept.UnwrapExtraTool(name, input); h.budget != nil && agent.BudgetWrapupBlocks(tool) && h.budget.Exhausted() {
 		return true, agent.WorkerBudgetWrapup, nil
 	}
 	if h.inner != nil {
@@ -1044,14 +1045,17 @@ func (e *Engine) quietSkipEdge(t *Task) bool {
 	return err == nil && active
 }
 
-// skipUnchangedEnabled reports whether unchanged-graph edge rounds are skipped:
-// on unless ARTEX_PLANNER_SKIP_UNCHANGED is 0/false/off/no.
+// skipUnchangedEnabled reports whether unchanged-graph edge rounds are skipped.
+// Opt-in (ARTEX_PLANNER_SKIP_UNCHANGED=1): some operator actions (asset scope,
+// user-added credentials, a timeout extension) wake the planner with a plain
+// Notify that neither leaves a trigger nor changes exploration_nodes, so with
+// this on they wait for the next heartbeat instead of planning at once.
 func skipUnchangedEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_PLANNER_SKIP_UNCHANGED"))) {
-	case "0", "false", "off", "no":
-		return false
+	case "1", "true", "on", "yes":
+		return true
 	}
-	return true
+	return false
 }
 
 // graphKey is the value compared across rounds: the store's graph fingerprint
@@ -1282,7 +1286,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// Record the graph this round left behind, so its own writes echoing back as
 		// an edge don't buy another round. Only after a clean round: a failed one
 		// must be free to retry on the next edge.
-		if err == nil && !met {
+		if err == nil && !met && t.planResets.Load() == resets {
 			e.rememberGraph(t)
 		} else {
 			e.graphFP.Delete(t.ID)

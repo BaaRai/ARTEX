@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Autumn-27/artex/intercept"
+
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -23,13 +25,24 @@ import (
 
 // DefaultWorkerStallLimit is the number of consecutive tool calls without a
 // write-back after which action tools are refused.
-const DefaultWorkerStallLimit = 20
+const DefaultWorkerStallLimit = 25
 
 // stallProgressTools reset the count: they put what the worker learned into the graph.
 var stallProgressTools = map[string]bool{
 	"record_fact": true, "insert_assets": true, "report_finding": true,
 	"upsert_hypothesis": true, "record_capability": true, "record_coverage": true,
-	"save_task_credential": true,
+	"save_task_credential": true, "ingest_scan_output": true, "ingest_bbot": true,
+	"update_finding_report": true, "bind_finding_traffic": true,
+}
+
+// stallNeutralTools neither count nor reset: reading back the graph or polling a
+// background job is not spinning, and must stay available to a stalled worker
+// so it can look up what to record.
+var stallNeutralTools = map[string]bool{
+	"TaskOutput": true, "graph_overview": true, "node_detail": true, "list_facts": true,
+	"list_findings": true, "list_assets": true, "task_brief": true, "get_intent_context": true,
+	"search_all_worker_traces": true, "list_worker_traces": true, "get_worker_trace": true,
+	"expand_digest": true,
 }
 
 // stallAlwaysAllowed are never refused: write-backs, the operator hand-off, and
@@ -67,7 +80,17 @@ func StallHooks(hooks harness.HookRunner, limit int) harness.HookRunner {
 }
 
 func (h *stallHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
-	if !stallProgressTools[name] && !stallAlwaysAllowed[name] {
+	// Inner hooks (planner steering, budget wrap-up) speak first, so their
+	// messages still reach a stalled worker.
+	var updated []byte
+	if h.inner != nil {
+		block, msg, upd := h.inner.PreToolUse(ctx, name, input)
+		if block {
+			return block, msg, upd
+		}
+		updated = upd
+	}
+	if tool := stallToolName(name, input); stallCounts(tool) {
 		h.mu.Lock()
 		stalled := h.idle >= h.limit
 		h.mu.Unlock()
@@ -78,18 +101,28 @@ func (h *stallHooks) PreToolUse(ctx context.Context, name string, input []byte) 
 				"Recording a fact lets you continue if you have a concrete new lead.", h.limit), nil
 		}
 	}
-	if h.inner != nil {
-		return h.inner.PreToolUse(ctx, name, input)
-	}
-	return false, "", nil
+	return false, "", updated
+}
+
+// stallToolName is the tool a call really runs: a deferred tool arrives wrapped
+// as ExecuteExtraTool{tool_name}.
+func stallToolName(name string, input []byte) string {
+	tool, _, _ := intercept.UnwrapExtraTool(name, input)
+	return tool
+}
+
+// stallCounts reports whether a call adds to the idle count (and is refused once stalled).
+func stallCounts(tool string) bool {
+	return !stallProgressTools[tool] && !stallAlwaysAllowed[tool] && !stallNeutralTools[tool]
 }
 
 func (h *stallHooks) PostToolUse(ctx context.Context, name string, input, result []byte, isErr bool) {
+	tool := stallToolName(name, input)
 	h.mu.Lock()
 	switch {
-	case stallProgressTools[name] && !isErr:
+	case stallProgressTools[tool] && !isErr:
 		h.idle = 0
-	case !stallProgressTools[name] && !stallAlwaysAllowed[name]:
+	case stallCounts(tool):
 		h.idle++
 	}
 	h.mu.Unlock()

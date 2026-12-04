@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/norma/llm"
 )
 
 func TestStallGuardRefusesAfterLimitAndResetsOnWriteBack(t *testing.T) {
@@ -42,6 +44,49 @@ func TestStallGuardRefusesAfterLimitAndResetsOnWriteBack(t *testing.T) {
 	}
 	if block, _ := call("Bash", false); block {
 		t.Fatal("a successful write-back must reset the count")
+	}
+}
+
+func TestStallGuardUnwrapsDeferredAndIgnoresReads(t *testing.T) {
+	ctx := context.Background()
+	h := StallHooks(nil, 2)
+	run := func(name, input string) bool {
+		block, _, _ := h.PreToolUse(ctx, name, []byte(input))
+		if !block {
+			h.PostToolUse(ctx, name, []byte(input), nil, false)
+		}
+		return block
+	}
+	run("Bash", "")
+	run("Bash", "")
+	if !run("ExecuteExtraTool", `{"tool_name":"port_scan","params":{}}`) {
+		t.Fatal("a deferred action tool must be refused once stalled")
+	}
+	if run("node_detail", "") || run("TaskOutput", "") {
+		t.Fatal("graph reads and job polling must stay available")
+	}
+	if run("ExecuteExtraTool", `{"tool_name":"record_coverage","params":{}}`) {
+		t.Fatal("a deferred write-back must be allowed")
+	}
+	if run("Bash", "") {
+		t.Fatal("a deferred write-back must reset the count")
+	}
+}
+
+type blockingHooks struct{}
+
+func (blockingHooks) PreToolUse(context.Context, string, []byte) (bool, string, []byte) {
+	return true, "steer: change course", nil
+}
+func (blockingHooks) PostToolUse(context.Context, string, []byte, []byte, bool) {}
+func (blockingHooks) Stop(context.Context, []llm.Message) (bool, []string, string) {
+	return false, nil, ""
+}
+
+func TestStallGuardLetsInnerHooksSpeakFirst(t *testing.T) {
+	h := StallHooks(blockingHooks{}, 1)
+	if _, msg, _ := h.PreToolUse(context.Background(), "Bash", nil); msg != "steer: change course" {
+		t.Fatalf("msg=%q, want the inner hook's steering message", msg)
 	}
 }
 

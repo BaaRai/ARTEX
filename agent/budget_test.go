@@ -356,3 +356,13 @@ func TestWorkerDefaultTurnCap(t *testing.T) {
 		t.Fatalf("intent budget of 5 turns: cap=%d, want 5", got)
 	}
 }
+
+func TestPlannerWrapupJudgesDeferredToolByItsRealName(t *testing.T) {
+	h := wrapPlannerBudgetHooks(nil, BudgetRound{WrapUp: true})
+	if block, _, _ := h.PreToolUse(context.Background(), "ExecuteExtraTool", []byte(`{"tool_name":"add_task_scope","params":{}}`)); !block {
+		t.Fatal("a scope change through ExecuteExtraTool must be refused during wrap-up")
+	}
+	if block, _, _ := h.PreToolUse(context.Background(), "ExecuteExtraTool", []byte(`{"tool_name":"update_finding_report","params":{}}`)); block {
+		t.Fatal("an allowed deferred tool must not be refused during wrap-up")
+	}
+}

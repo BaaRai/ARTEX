@@ -7,11 +7,11 @@ has an environment variable to turn it off or tune it. Measure any change with
 | Setting | Default | What it does | Turn off |
 | --- | --- | --- | --- |
 | Default Anthropic model | `claude-sonnet-5-5` | Used when an Anthropic profile names no model. Pin a stronger model per role in System → Agents where it pays off (usually the planner). | Set the model on the profile |
-| `ARTEX_TOOL_RAG` | on | Each call carries full schemas only for the core tools and the 12 tools most relevant to the intent (`ARTEX_TOOL_RAG_TOPK`). The rest are listed by name and can be loaded on demand. | `ARTEX_TOOL_RAG=0` |
+| `ARTEX_TOOL_RAG` | workers | Each worker call carries full schemas only for the core tools and the 12 tools most relevant to the intent (`ARTEX_TOOL_RAG_TOPK`). The rest are listed by name and can be loaded on demand. The planner keeps its full, stable tool list so its prompt stays cached across rounds; `ARTEX_TOOL_RAG=1` applies it to every agent. | `ARTEX_TOOL_RAG=0` |
 | `ARTEX_CACHE_PREFIX` | on | Splits the worker system prompt so workers can share its cached static part (Anthropic). | `ARTEX_CACHE_PREFIX=0` |
 | `ARTEX_WORKER_DEFAULT_MAX_TURNS` | 40 | Turn cap for workers whose agent config has no limit. The run ends with a wrap-up turn. | `0` = unlimited |
-| `ARTEX_WORKER_STALL_LIMIT` | 20 | After this many tool calls in a row without a write-back, action tools are refused until the worker records what it learned. | `0` = off |
-| `ARTEX_PLANNER_SKIP_UNCHANGED` | on | Skips an edge-triggered planner round when no event is pending and the graph is unchanged since the last clean round. The heartbeat still plans on schedule. | `ARTEX_PLANNER_SKIP_UNCHANGED=0` |
+| `ARTEX_WORKER_STALL_LIMIT` | 25 | After this many action tool calls in a row without a write-back, action tools are refused until the worker records what it learned. Graph reads and polling a background job don't count. | `0` = off |
+| `ARTEX_PLANNER_SKIP_UNCHANGED` | off | Opt-in. Skips an edge-triggered planner round when no event is pending and the graph is unchanged since the last clean round. Some operator actions (asset scope, a user-added credential, a timeout extension) then wait for the next heartbeat before the planner reacts. | set to `1` to enable |
 
 ## Which provider benefits from what
 

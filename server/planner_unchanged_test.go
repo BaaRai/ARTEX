@@ -29,6 +29,15 @@ func TestPlannerSkipsUnchangedGraphEdge(t *testing.T) {
 	}
 	store := tt.Store
 	e := NewEngine(m)
+	if e.graphUnchangedSinceRound(tt) {
+		t.Fatal("must plan before any round is recorded")
+	}
+	e.rememberGraph(tt)
+	if e.graphUnchangedSinceRound(tt) {
+		t.Fatal("off by default: an unchanged graph must still plan")
+	}
+	t.Setenv("ARTEX_PLANNER_SKIP_UNCHANGED", "1")
+	e.graphFP.Delete(tt.ID)
 	if _, err := store.AddGoal(map[string]any{"summary": "g1"}, "seed"); err != nil {
 		t.Fatal(err)
 	}
@@ -43,9 +52,9 @@ func TestPlannerSkipsUnchangedGraphEdge(t *testing.T) {
 
 	t.Setenv("ARTEX_PLANNER_SKIP_UNCHANGED", "0")
 	if e.graphUnchangedSinceRound(tt) {
-		t.Fatal("opt-out must always plan")
+		t.Fatal("explicitly off must always plan")
 	}
-	t.Setenv("ARTEX_PLANNER_SKIP_UNCHANGED", "")
+	t.Setenv("ARTEX_PLANNER_SKIP_UNCHANGED", "1")
 
 	tt.NotifyDone(42)
 	if e.graphUnchangedSinceRound(tt) {

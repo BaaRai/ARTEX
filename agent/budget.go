@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Autumn-27/artex/intercept"
 	"math"
 	"os"
 	"strconv"
@@ -443,10 +444,12 @@ func wrapPlannerBudgetHooks(hooks harness.HookRunner, r BudgetRound) harness.Hoo
 }
 
 func (h plannerBudgetHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
-	if h.wrapup && PlannerWrapupBlocks(name) {
+	// A deferred tool arrives as ExecuteExtraTool{tool_name}: judge the tool it runs.
+	tool, _, _ := intercept.UnwrapExtraTool(name, input)
+	if h.wrapup && PlannerWrapupBlocks(tool) {
 		return true, PlannerBudgetWrapup, nil
 	}
-	if h.meter != nil && PlannerBudgetExhaustedBlocks(name) && h.meter.Exhausted() {
+	if h.meter != nil && PlannerBudgetExhaustedBlocks(tool) && h.meter.Exhausted() {
 		return true, PlannerBudgetWrapup, nil
 	}
 	if h.inner != nil {

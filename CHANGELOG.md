@@ -53,11 +53,11 @@ All notable changes to this project are documented in this file. The format is b
 
 - **Leaner defaults for tokens and speed.** Each change keeps an opt-out; see [docs/perf-defaults.md](docs/perf-defaults.md).
     - An Anthropic profile with no model now defaults to `claude-sonnet-5-5` instead of `claude-opus-4-8`.
-    - Tool RAG is on by default (`ARTEX_TOOL_RAG=0` turns it off). Tools it does not pick are now deferred instead of removed: their names stay listed and they stay callable through the extra-tool search and execute pair.
+    - Tool RAG is on by default for workers (`ARTEX_TOOL_RAG=1` applies it to every agent, `0` turns it off). Tools it does not pick are now deferred instead of removed: their names stay listed and they stay callable through the extra-tool search and execute pair. Budget wrap-up rules now judge a deferred tool by the tool `ExecuteExtraTool` runs.
     - The worker cache-prefix split is on by default (`ARTEX_CACHE_PREFIX=0` restores the old layout).
     - A worker with no turn limit stops after 40 turns, with the usual wrap-up turn (`ARTEX_WORKER_DEFAULT_MAX_TURNS`, `0` = unlimited).
-    - A worker that makes 20 tool calls in a row without writing a fact, asset, finding, hypothesis, capability or coverage record has further action tools refused until it records what it learned (`ARTEX_WORKER_STALL_LIMIT`, `0` = off).
-    - An edge wake with no pending trigger, on a graph unchanged since the last clean planner round, no longer runs a planner round (`ARTEX_PLANNER_SKIP_UNCHANGED=0` turns it off).
+    - A worker that makes 25 action tool calls in a row without a write-back (fact, asset, finding, hypothesis, capability, coverage, scan ingest) has further action tools refused until it records what it learned. Graph reads and background-job polling don't count (`ARTEX_WORKER_STALL_LIMIT`, `0` = off).
+    - Opt-in `ARTEX_PLANNER_SKIP_UNCHANGED=1` skips an edge planner round when no trigger is pending and the graph is unchanged since the last clean round.
     - Intent queues in a worker's launch overview are cut to 10 entries each, with a count of the rest.
     - `scripts/benchmark/token_report.py` prints token use per role from `/api/llm/context/summary` for before-and-after comparisons.
 
