@@ -1154,10 +1154,10 @@ export default function FindingsPage() {
                         <span className="text-xs tabular-nums text-muted-foreground">
                           {fmtTime(group.last_found_at)}
                         </span>
-                        {group.task_id !== null && (
+                        {group.task_id !== null && Number.isSafeInteger(Number(group.task_id)) && (
                           <Button size="icon-sm" variant="ghost" asChild>
                             <Link
-                              href={`/function/tasks/detail?id=${encodeURIComponent(String(group.task_id))}`}
+                              href={`/function/tasks/detail?id=${Number(group.task_id)}`}
                               aria-label={`View task #${group.task_id}`}
                             >
                               <ArrowUpRightIcon />
