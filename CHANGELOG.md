@@ -30,6 +30,9 @@ run, rule and status routes are the engine's. Everything is hidden while `GET /a
   `detection` filter (`none`, `running`, `failed`, `gap`, `validated`) on the findings list, groups, asset tree and
   export. Admin-only like the rest of the API. Coverage is computed from the same summaries as the badges.
 - Mock data for every state (`NEXT_PUBLIC_MOCK=1`): full coverage, telemetry gap, running, failed, none.
+### Documentation
+
+- docs: threat model for the MCP launcher service (`docs/threat-model-mcp-launcher.md`, #118, epic #117): API surface, socket and image rules, runtime choice, egress, stdio data, STRIDE table, required controls. No code.
 
 ### Detection validation backend (off by default)
 
