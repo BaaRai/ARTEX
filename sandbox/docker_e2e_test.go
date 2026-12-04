@@ -66,7 +66,10 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1) UID/GID 10001, read-only rootfs, no keys/config/DB env.
+	// 1) UID/GID 10001, read-only rootfs, no keys/config/DB env. The python
+	//    base image exports GPG_KEY (build-time signing key); Docker can only
+	//    blank it, never drop it, so the exactly-empty placeholder is waived —
+	//    any real value still fails this check.
 	res, err := backend.Exec(ctx, taskA, ExecRequest{
 		Argv: []string{"bash", "-c", `
 			id -u; id -g
@@ -74,7 +77,7 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 			test ! -e /app/keys/secret.key && echo "NO_SECRET_KEY"
 			test ! -e /app/config.json && echo "NO_CONFIG_JSON"
 			touch /etc/should-fail 2>/dev/null || echo "ROOTFS_RO"
-			env | grep -iE '^(ARTEX_|PG|AWS_|GCP_|AZURE_)|(_KEY|_TOKEN|_PASSWORD|_SECRET)=' || echo "ENV_CLEAN"
+			env | grep -iE '^(ARTEX_|PG|AWS_|GCP_|AZURE_)|(_KEY|_TOKEN|_PASSWORD|_SECRET)=' | grep -v '^GPG_KEY=$' || echo "ENV_CLEAN"
 		`},
 		Workdir:   "/workspace",
 		TimeoutMS: 30000,
