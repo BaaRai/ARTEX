@@ -1212,6 +1212,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false), t.ID)
+		// Onda 3.1: effort-zone fan-out cap for this planner round (nil ledger
+		// ⇒ uncapped, same posture as budgets being off).
+		if l := e.budgetFor(t.ID); l != nil {
+			pctx = agent.WithFanoutCap(pctx, fanoutCapFor(l.State()))
+		}
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)

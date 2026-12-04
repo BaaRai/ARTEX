@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1507,7 +1508,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"consumes":       map[string]any{"type": "array", "description": "capabilities this intent depends on (capability ids or {verb,object} objects)", "items": map[string]any{}},
 			"wait_for_lease": map[string]any{"type": "boolean", "description": "set true when queuing a mutating intent intentionally onto a host with an active mutation lease so the worker calls wait_for_lease first"},
 		}),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Intents    []intentItem `json:"intents"`
 				intentItem              // single mode: top-level summary/asset_ids/parent_ids/priority
@@ -1519,10 +1520,44 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				items = []intentItem{a.intentItem}
 			}
 
+			// Onda 3.1 effort-zone cap: the engine pins WithFanoutCap on the
+			// round ctx from the task's budget state. Overflow items are
+			// dropped priority-ranked (stable: ties keep submission order),
+			// never rejected wholesale — ids keeps full length/order with
+			// id=0 for drops, plus a "capped" warning on the result.
+			capN := FanoutCapFrom(ctx)
+			dropped := map[int]bool{}
+			capped := false
+			if capN > 0 && len(items) > capN {
+				capped = true
+				effPriority := func(it intentItem) int {
+					if it.Priority == 0 {
+						return 5 // matches addOneIntent's default normalization
+					}
+					return it.Priority
+				}
+				order := make([]int, len(items))
+				for i := range order {
+					order[i] = i
+				}
+				sort.SliceStable(order, func(x, y int) bool { return effPriority(items[order[x]]) > effPriority(items[order[y]]) })
+				keep := make(map[int]bool, capN)
+				for _, idx := range order[:capN] {
+					keep[idx] = true
+				}
+				for i := range items {
+					dropped[i] = !keep[i]
+				}
+			}
+
 			ids := make([]int64, len(items))
 			errs := map[string]string{}
 			createdAny := false
 			for i, it := range items {
+				if dropped[i] {
+					errs[strconv.Itoa(i)] = fmt.Sprintf("dropped: effort-zone fan-out cap %d exceeded (batch was priority-ranked); re-submit next round if still uncovered", capN)
+					continue
+				}
 				id, err := t.addOneIntent(it)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
@@ -1552,6 +1587,9 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
 				out["errors"] = errs
+			}
+			if capped {
+				out["warning"] = fmt.Sprintf("capped %d→%d intents by effort-zone fan-out cap; dropped items carry id=0", len(items), capN)
 			}
 			return jsonResult(out)
 		})
