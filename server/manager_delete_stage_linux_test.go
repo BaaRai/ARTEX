@@ -123,7 +123,7 @@ func TestShareRunDirsSkipsDeleteStagingAsRoot(t *testing.T) {
 		t.Fatalf("staging directory mode = %v, want 0700", got)
 	}
 
-	if err := shareRunDirs(dataDir, os.Getgid()); err != nil {
+	if err := shareRunDirs(dataDir, DefaultExecUID, os.Getgid()); err != nil {
 		t.Fatalf("shareRunDirs: %v", err)
 	}
 	after := take()
