@@ -334,6 +334,10 @@ func TestDetectionAddsNoFindingColumnOrField(t *testing.T) {
 // and that must not be a file an agent can reach.
 var detectionTableReaders = map[string]string{
 	"db/finding_detections.go": "the detection database layer",
+	// Checked for issue 91: its functions are called only by the HTTP handlers of server/detection_summary.go and by
+	// FindingFilter.where, and FindingFilter has no caller outside the findings list, groups, asset tree and export
+	// handlers. No file under agent/ and no tool file reaches them (TestDetectionNoAgentOrToolFileTouchesTheTables).
+	"db/finding_detection_summary.go": "the HTTP-only read side of the detections UI: summary, coverage, active runs, list filter",
 }
 
 func TestDetectionTablesAreNamedOnlyByTheirDatabaseLayer(t *testing.T) {
