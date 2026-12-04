@@ -90,6 +90,66 @@ func setUserAgent(req *http.Request) {
 	}
 }
 
+// origin is the (scheme, host, effective port) triple credentials are bound to.
+type origin struct{ scheme, host, port string }
+
+func originOf(raw string) (origin, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return origin{}, err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Hostname() == "" {
+		return origin{}, fmt.Errorf("mcp: URL must be absolute http(s) with a host")
+	}
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if scheme == "https" {
+			port = "443"
+		}
+	}
+	return origin{scheme, strings.ToLower(u.Hostname()), port}, nil
+}
+
+// checkSameOrigin fails unless target has the same scheme, host and effective port as
+// base. A different scheme also covers an https -> http downgrade.
+func checkSameOrigin(base, target string) error {
+	b, err := originOf(base)
+	if err != nil {
+		return err
+	}
+	t, err := originOf(target)
+	if err != nil {
+		return err
+	}
+	if b != t {
+		return fmt.Errorf("mcp: refusing to send credentials to %s://%s:%s, which differs from the configured %s://%s:%s",
+			t.scheme, t.host, t.port, b.scheme, b.host, b.port)
+	}
+	return nil
+}
+
+// newHTTPClient builds the client for one MCP server. Every redirect hop is checked
+// against the configured origin before it is followed, so the configured headers (any
+// name, not just Authorization) never reach another host, port or a downgraded scheme.
+func newHTTPClient(base string, timeout time.Duration, insecure bool) (*http.Client, error) {
+	if _, err := originOf(base); err != nil {
+		return nil, err
+	}
+	hc := &http.Client{Timeout: timeout}
+	if insecure {
+		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	}
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("mcp: stopped after 10 redirects")
+		}
+		return checkSameOrigin(base, req.URL.String())
+	}
+	return hc, nil
+}
+
 func normalizeHeaders(headers map[string]string) (map[string]string, error) {
 	out := make(map[string]string, len(headers))
 	for key, value := range headers {
@@ -118,9 +178,9 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	if timeoutSeconds > 0 {
 		timeout = time.Duration(timeoutSeconds) * time.Second
 	}
-	hc := &http.Client{Timeout: timeout}
-	if insecure {
-		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	hc, err := newHTTPClient(url, timeout, insecure)
+	if err != nil {
+		return nil, err
 	}
 	c := &Client{
 		server:   server,
@@ -143,9 +203,10 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{} // the SSE stream is intentionally long-lived.
-	if insecure {
-		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	// the SSE stream is intentionally long-lived, so no client timeout.
+	hc, err := newHTTPClient(sseURL, 0, insecure)
+	if err != nil {
+		return nil, err
 	}
 	streamCtx, cancel := context.WithCancel(context.Background())
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
@@ -170,6 +231,11 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	}
 	reader := bufio.NewReader(resp.Body)
 	endpoint, err := readSSEEndpoint(reader, sseURL)
+	if err == nil {
+		// The server-advertised endpoint receives the configured credential headers, so
+		// it must stay on the configured origin.
+		err = checkSameOrigin(sseURL, endpoint)
+	}
 	if err != nil {
 		resp.Body.Close()
 		cancel()
