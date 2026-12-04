@@ -175,6 +175,13 @@ docker run --rm -v <repo>:/art -v artex-gocache:/go golang:<pin> sh -c \
 ```
 
 (zip prefixado com `github.com/BaaRai/Norma@vNEW/` — repo-case SEM escape;
-`git archive --prefix` no clone local gera exatamente isso.) Quando o operador
-der WRITE em `BaaRai/*`, `git push origin main --tags` passa a funcionar e o
+`git archive --prefix` no clone local gera exatamente isso.) **Gotchas:** o
+alvo do `go mod download` é sempre `github.com/Autumn-27/norma` (o caminho
+require — com `replace`, o BaaRai não é "known dependency"); apague as linhas
+`BaaRai/Norma` do go.sum antes de re-semear para o go regravar os hashes do
+zip novo (`GOPRIVATE='github.com/BaaRai/*' GOPROXY=off GOSUMDB=off`); o
+`ziphash` NÃO vai pro repo (o go o recalcula). Confira a tag antes de arquivar:
+`git rev-parse vNEW^{commit}` tem que ser o commit do fork — a primeira vez a
+tag ficou no commit pai e o seed veio sem os hooks. Quando o operador der
+WRITE em `BaaRai/*`, `git push origin main --tags` passa a funcionar e o
 semeado continua valendo como offline-fallback.
