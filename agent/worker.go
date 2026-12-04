@@ -440,18 +440,15 @@ func IsRunDirName(name string) bool {
 	return true
 }
 
-// CachePrefixEnv is the opt-in environment flag enabling the worker system
-// prompt cache-prefix split (P3.5 phase C). Off by default: when unset/false,
-// worker system segments and DynamicBoundary are byte-identical to the legacy
-// layout. Planner, mainagent, chat, and goals are unaffected.
+// CachePrefixEnv controls the worker system prompt cache-prefix split (P3.5
+// phase C). On by default, so sibling workers in a task share one cached static
+// prefix instead of each paying full input price for it. ARTEX_CACHE_PREFIX=0
+// (or false/off/no) restores the legacy layout, byte-identical to before.
+// Planner, mainagent, chat, and goals are unaffected.
 const CachePrefixEnv = "ARTEX_CACHE_PREFIX"
 
 func cachePrefixEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(CachePrefixEnv))) {
-	case "1", "true", "on", "yes":
-		return true
-	}
-	return false
+	return !isFalsy(os.Getenv(CachePrefixEnv))
 }
 
 // workerSystemParts splits workerSystem at the first per-intent volatile
@@ -535,6 +532,10 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	// directly referenced by its own intent below, independently of graph windows.
 	delete(data, "planning_continuations")
 	delete(data, "planning_continuations_error")
+	// The intent queues are the planner's working set; a worker only needs a
+	// sample to avoid duplicating work. Long queues are cut to the newest entries
+	// with a count of what was left out, so late workers don't pay for the queue.
+	trimWorkerIntentLists(data)
 	if digests, ok := data["cold_digests"].([]map[string]any); ok {
 		for _, digest := range digests {
 			if body, ok := digest["body"].(string); ok && len([]rune(body)) > 300 {
@@ -553,6 +554,20 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 		"Below is the task's current exploration overview. Two purposes: first, know what others have already found — don't repeat; second, let you relate this intent to the global picture while exploring it.\n" +
 		"**Digressing is good**: while exploring this intent, think deep and associate freely. The only boundary is — don't actually go execute other intents (that's other workers' business, scheduled by the planner). But whenever you associate a valuable clue (cross-asset linkage, the suspected entry of another exploit chain, a global-level suspicious point), **be sure to write it into a fact for the planner** — this is an important output of yours, not optional. Better to report one more for the planner to judge than to swallow it yourself." +
 		sections
+}
+
+// workerIntentListCap bounds each intent queue in a worker's overview.
+const workerIntentListCap = 10
+
+func trimWorkerIntentLists(data map[string]any) {
+	for _, k := range []string{"open_intents", "running_intents", "paused_intents", "recent_done_intents"} {
+		list, ok := data[k].([]map[string]any)
+		if !ok || len(list) <= workerIntentListCap {
+			continue
+		}
+		data[k] = list[:workerIntentListCap]
+		data[k+"_omitted"] = len(list) - workerIntentListCap
+	}
 }
 
 // writeIntentAutoScope records the intent's target assets as auto scope when
@@ -760,6 +775,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		opts.Hooks = hooks
 	}
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
+	// Stall guard: refuse further action tools after a long run of calls with no
+	// write-back, so a spinning worker records what it learned and ends (stall.go).
+	opts.Hooks = StallHooks(opts.Hooks, workerStallLimit())
 	// The session id is the provider-side identity (session header, usage metering)
 	// with or without persistence; Norma only puts it on ctx when it writes a transcript.
 	opts.SessionID = WorkerSessionID(ts.ID(), intent.ID)
