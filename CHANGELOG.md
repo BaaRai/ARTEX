@@ -4,6 +4,26 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added: MCP 2026-07-28 client profile for Streamable HTTP and a compatibility matrix (issue 154, MCP-007)
+
+- `http` MCP servers are now opened with the side-effect-free `server/discover` probe. A modern (2026-07-28) server is
+  served statelessly: per-request `_meta` version and (empty) capabilities, mirrored `MCP-Protocol-Version`,
+  `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` headers, no initialize, no session and no session DELETE. A server that
+  does not answer like a modern one (HTTP 400/404/405 without a modern error body, or a non-modern JSON-RPC error)
+  gets the unchanged legacy handshake. A recognised modern error (-32020/-32021/-32022) is reported with the supported
+  versions and never falls back; auth, network and 5xx failures of the probe are returned, not retried.
+- Unsupported interactions are explicit: `resultType: input_required`, other result types and server-to-client requests
+  are errors. `tools/call` is never replayed after an ambiguous failure. A positive `ttlMs` of tools/list is honoured
+  (0 or none is "immediately stale", which only allows a re-fetch; ARTEX does not re-list before every call). In this
+  era an empty-string `nextCursor` is a valid cursor.
+- `x-mcp-header` annotations are mirrored; tools whose annotations are invalid are excluded from the list.
+- `mcphttp.NewWithProfile` forces `legacy` or `modern`. Behaviour matrix and transport coverage:
+  `docs/mcp-remote-clients.md` (executable as `TestCompatibilityMatrix`).
+- Legacy SSE and stdio are unchanged (legacy era only). The SDK's stdio client already supports the modern profile
+  (`mcp.StdioOptions.Era`); ARTEX does not enable it (open decision, see the pull request).
+- The probe is an extra first request to every `http` server; a legacy server that answers it with something other than
+  the cases above must be fixed or reached over `sse`.
+
 ### Fixed: remote MCP tool results keep structured content and explicit unsupported content (issue 153, MCP-006)
 
 - One shared decoder now serves the agent tool wrapper and the backend `Call` helper. The agent receives the content
