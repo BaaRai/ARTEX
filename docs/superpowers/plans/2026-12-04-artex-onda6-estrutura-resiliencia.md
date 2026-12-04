@@ -276,16 +276,23 @@ Para cada um: índice de funções + decisão mover/exceção. `agent/tools.go` 
 
 ### Task 10: Gate full + wave commit + deploy + verify + ledger
 
-- [ ] **Step 1: Gate full GREEN**
+**Landed (2026-12-04):**
+- [x] **Step 1: Gate full GREEN**
 Run: `pwsh -NoProfile -File scripts\gates\full_gate.ps1` (pernas buildvet ext4-equivalente, alltests, sandboxe2e com volume canônico).
 Expected: `FULL_GATE_GREEN`, todas as pernas exit=0.
-- [ ] **Step 2: Árvore limpa + wave commit residual**
+Done at `f3622d0`: `FULL_GATE_GREEN` (buildvet via perna ext4 — perna 9p estourou o teto de 15min do harness; alltests RC=0 incl. server/traffic 174s; sandboxe2e RC=0 PASSES=24).
+- [x] **Step 2: Árvore limpa + wave commit residual**
 `git status --short` vazio exceto o plan/ledger; commit: `docs(plan): onda 6 ledger closure (hashes)`.
-- [ ] **Step 3: Deploy em janela de baixa atividade**
+Árvore limpa em `f3622d0`; residual host-side (mensagem STALE no verify-deploy) em commit próprio `c2425a6`.
+- [x] **Step 3: Deploy em janela de baixa atividade**
 Conferir `GET /api/tasks/9` (`in_flight==0`?); `pwsh -File scripts\deploy.ps1 -SkipMerge` (grava o baseline do T7 automaticamente) → `pwsh -File scripts\verify-deploy.ps1`.
 Expected: `DONE_DEPLOY`; verify: login OK, task9 status estável (SEM controlar a task — só ler), egress probes como esperado, `runner_image_parity=OK`, `runner_image_fresh=OK`, tag `artex:local-known-good-20261204` (ou do dia do deploy).
-- [ ] **Step 4: Smoke pós-deploy (read-only)**
+t9watch pré-deploy `in_flight=0`; tentativa 1 FALHOU na build do worker (flake `gowitness` do bbot) → fix `7a06ae3` (+probe_guard.sh, deps 142/142) → tentativa 2 `DONE_DEPLOY` 11:15 UTC, tag `artex:local-known-good-20261204`. Verify: login OK · task9 paused in_flight=0 (só leitura) · decisions_ledger 200 · egress probes corretos · `runner_image_parity=OK` (após recreate) · `freshness=STALE` = benigno conhecido (BuildKit 100% cache reusa objeto da imagem anterior; camadas content-addressed provam que casa com o HEAD — mensagem do step 7b esclarece isso).
+- [x] **Step 4: Smoke pós-deploy (read-only)**
 `GET /api/intercept/judge` → `profile_id=6`; log `grep 'stall-escalation'` (zero linhas é OK — evento futuro); `GET /api/intercept/decisions?limit=5` → 200.
-- [ ] **Step 5: Ledger final + nota de encerramento da onda**
+`smoke_t10.ps1` 3/3 OK (judge profile_id=6; zero linhas stall-escalation = armed, não disparado; decisions 200 count=5).
+- [x] **Step 5: Ledger final + nota de encerramento da onda**
 Preencher hashes nos ledgers; anotar: critério V1 (disparo observado fica pro pós-deploy), judge swap revisitável ≤12/13, automations caixa5/t9-watch seguem PAUSADAS até o fim do pacote (reverter então, apontando p/ `scripts/ops/`).
-- [ ] **Step 6: Handoff p/ onda 5 T2** (execução contínua do pacote; sem mensagem de parada ao operador a menos que surja decisão dele).
+Nota de encerramento abaixo. V1: armado conforme probes (setting=5 na cadeia do task 9) + unit-tested + linhas de log implantadas; primeiro disparo real fica registrado nos watches pós-deploy. Auditoria do reboot noturno: único evento Id 41/6008 = 12/03 21:45 local; `ram_watch.log` 31 runs sem strike (mínimo livre 4.5GB — sem cascata OOM); sidecars do task 9 recriados 04:27Z pelo runner pré-deploy (saudáveis desde então); max_node 3822→3832 while-paused = commits de workers adiantados, sem ação. Automations caixa5-v3/t9-watch-v6 seguem PAUSADAS até o fim do pacote; judge swap revisitável ≤12/13 junto com WIF/CVP.
+- [x] **Step 6: Handoff p/ onda 5 T2** (execução contínua do pacote; sem mensagem de parada ao operador a menos que surja decisão dele).
+Onda 5 retomada a partir do próximo task pendente do plano `2026-12-03-artex-onda5-monetizacao-vdp.md`.
