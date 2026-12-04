@@ -1,6 +1,6 @@
 # ADR 0015: MCP servers in separate containers
 
-- **Status:** Proposed (sketch for the owner's decision; nothing is built)
+- **Status:** Accepted in direction by the owner on 2026-12-04 (options B now, C deferred); nothing is built
 - **Date:** 2026-12-04
 - **Related:** [ADR 0001](0001-webfetch-destination-policy.md) (destination policy), [ADR 0006](0006-agent-tools-run-as-a-separate-user.md)
   (tool uid), [ADR 0007](0007-signal-bridge-over-private-socket.md) (private socket), issues #117 and #118 (secure
@@ -64,9 +64,26 @@ dependencies (#98).
   and tests for auth refusal, redirect refusal and timeouts.
 - The existing "Not measured: a real remote backend" in the SDK audit stays true until B is run for real.
 
-## Open questions for the owner
+## Owner decisions (2026-12-04)
 
-1. Is Kata (#117) wanted at all? If yes, B is the path to it and C is secondary.
-2. Which servers are the pilot (suggestion: one offensive server, for example nmap or ffuf)?
-3. May `artex` talk to a container runtime directly, or only through a launcher service?
-4. Is any MCP server expected to run on another host? Only then does C pay for TLS.
+1. **Kata is wanted** (#117). Option B is therefore the main path, and the runtime must be able to be a Kata runtime.
+2. **Pilot:** one offensive server chosen as recommended (nmap or ffuf; the first to be built decides).
+3. **`artex` never talks to a container runtime directly.** A separate **launcher service** does, because a runtime
+   socket in `artex` is root on the host for anything that steers a tool call. The launcher:
+   - takes only a **server name from configuration**, never an image, argument, mount or flag from a caller;
+   - runs **images pinned by digest**, never privileged, no host mounts, read-only root file system, non-root user,
+     `--network none` or an `internal` network, memory, CPU and PID limits;
+   - is reached over a **Unix socket** mode 0600 in a root 0700 directory (as in ADR 0007), so the tool uid cannot
+     open it, and has no TCP listener;
+   - uses a **rootless** runtime or a Kata runtime (containerd), so a container escape does not give root on the host;
+   - hands back the container's stdin and stdout to a `tool.StdioBackend` in `artex`, which declares
+     `ResourceEnforcer` so `RequireResourceControl` accepts it.
+4. **Remote hosts: not now ("maybe someday").** Option C stays deferred; this ADR keeps its conditions so a later
+   decision starts from them.
+
+## Next steps (not started)
+
+- A threat model for the launcher (#118) before code.
+- The launcher and the `StdioBackend`, with tests for: a caller cannot choose an image or argument, the tool uid cannot
+  open the socket, a limit breach kills the container, a failed start never falls back to a local process.
+- One pilot server and a measurement against the local stdio path (start-up time, memory).
