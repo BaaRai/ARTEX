@@ -476,7 +476,7 @@ func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {
 	if updated.ReportEvidenceVersion != 1 || updated.EvidenceVersion != 1 {
 		t.Fatal("report did not record the read evidence version")
 	}
-	for _, format := range []string{"md-single", "json", "csv", "sarif"} {
+	for _, format := range []string{"md-single", "json", "csv", "sarif", "html", "pdf"} {
 		w := req("GET", fmt.Sprintf("/api/exploration/findings/export?scope=selected&ids=%d&format=%s", f.FindingID, format), "")
 		if w.Code != 200 {
 			t.Fatal(format, w.Code, w.Body)
@@ -495,6 +495,26 @@ func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {
 			_ = json.Unmarshal([]byte(body), &env)
 			if env.Version != "2.1.0" {
 				t.Fatal("sarif version:", env.Version)
+			}
+			continue
+		}
+		if format == "html" {
+			if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+				t.Fatal("html content-type:", ct)
+			}
+			body := w.Body.String()
+			if !strings.Contains(body, "<!doctype html>") || !strings.Contains(body, "<style>") {
+				t.Fatal("html body missing doctype/style")
+			}
+			continue
+		}
+		if format == "pdf" {
+			if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/pdf") {
+				t.Fatal("pdf content-type:", ct)
+			}
+			body := w.Body.String()
+			if !strings.HasPrefix(body, "%PDF-") || !strings.Contains(body, "%%EOF") {
+				t.Fatal("pdf magic bytes missing")
 			}
 			continue
 		}
