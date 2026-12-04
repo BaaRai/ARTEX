@@ -10,12 +10,33 @@ ARG TARGETOS=linux
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim AS interactsh-build
+ARG TARGETARCH
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl unzip; \
+    rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) sha=1b7e2f1c2f61b36b8d3ce9857f0f338ad7dba47c32274465c77e868bcbc5eeeb ;; \
+      arm64) sha=53cb19b97fa39ffe152903f61ca0359a2a98b413e9d1d78250d604f0f4308579 ;; \
+      *) echo "unsupported Interactsh architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl --fail --location --silent --show-error \
+      "https://github.com/projectdiscovery/interactsh/releases/download/v1.4.1/interactsh-client_1.4.1_linux_${TARGETARCH}.zip" \
+      -o /tmp/interactsh.zip; \
+    echo "${sha}  /tmp/interactsh.zip" | sha256sum --check --status; \
+    mkdir -p /out; \
+    unzip -p /tmp/interactsh.zip interactsh-client > /out/interactsh-client; \
+    chmod 0755 /out/interactsh-client; \
+    rm /tmp/interactsh.zip
+
+FROM debian:bookworm-slim AS worker-base
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
-      nmap openssh-client perl python3 procps; \
+      nmap openssh-client perl python3 python3-venv procps; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
@@ -24,7 +45,16 @@ RUN set -eux; \
     find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
-RUN chmod 0755 /usr/local/bin/artex-exec-wrap
+COPY --from=interactsh-build /out/interactsh-client /usr/local/bin/interactsh-client
+COPY skills/api-security/scripts/authz_matrix.py /usr/local/bin/artex-authz-matrix
+COPY skills/oast/scripts/annotate_interactions.py /usr/local/bin/artex-oast-annotate
+COPY requirements-schemathesis.lock /tmp/requirements-schemathesis.lock
+RUN set -eux; \
+	chmod 0755 /usr/local/bin/artex-exec-wrap /usr/local/bin/artex-authz-matrix /usr/local/bin/artex-oast-annotate /usr/local/bin/interactsh-client; \
+    python3 -m venv /opt/schemathesis; \
+    /opt/schemathesis/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-schemathesis.lock; \
+    ln -s /opt/schemathesis/bin/schemathesis /usr/local/bin/schemathesis; \
+    rm /tmp/requirements-schemathesis.lock
 
 USER 10001:10001
 WORKDIR /workspace
@@ -32,3 +62,40 @@ ENV HOME=/home/exec \
     LANG=C.UTF-8 \
     TERM=xterm
 CMD ["sleep", "infinity"]
+
+# The optional image adds the heavyweight DAST and cloud-posture runtimes.
+# Select it explicitly with docker-compose.security-tools.yml.
+FROM worker-base AS security-tools
+USER root
+ARG ZAP_VERSION=2.17.1
+ARG ZAP_SHA256=422ef5424c291a6ed7154894e83df3f4e6fbad511465c0ceaf0fc47b0eb24a58
+RUN mkdir -p /opt/artex
+COPY requirements-prowler.lock /tmp/requirements-prowler.lock
+COPY skills/zap-dast/authorized-passive.yaml /opt/artex/authorized-passive.yaml
+COPY skills/zap-dast/authorized-active-limited.yaml /opt/artex/authorized-active-limited.yaml
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends openjdk-17-jre-headless; \
+    rm -rf /var/lib/apt/lists/*; \
+    curl --fail --location --silent --show-error \
+      "https://github.com/zaproxy/zaproxy/releases/download/v${ZAP_VERSION}/ZAP_${ZAP_VERSION}_Linux.tar.gz" \
+      -o /tmp/zap.tar.gz; \
+    echo "${ZAP_SHA256}  /tmp/zap.tar.gz" | sha256sum --check --status; \
+    tar -xzf /tmp/zap.tar.gz -C /opt; \
+    ln -s "/opt/ZAP_${ZAP_VERSION}/zap.sh" /usr/local/bin/zap.sh; \
+    python3 -m venv /opt/prowler; \
+    /opt/prowler/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-prowler.lock; \
+    ln -s /opt/prowler/bin/prowler /usr/local/bin/prowler; \
+    rm -f /tmp/zap.tar.gz /tmp/requirements-prowler.lock; \
+    find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+USER 10001:10001
+RUN set -eux; \
+    interactsh-client -version; \
+    artex-authz-matrix --help >/dev/null; \
+    artex-oast-annotate --help >/dev/null; \
+    schemathesis --version; \
+    prowler -v; \
+    prowler aws --help >/dev/null; \
+    zap.sh -cmd -autocheck /opt/artex/authorized-passive.yaml
+RUN zap.sh -cmd -autocheck /opt/artex/authorized-active-limited.yaml

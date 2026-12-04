@@ -4,9 +4,8 @@
 #   docker compose -f docker-compose.ghcr.yml pull
 #   docker compose -f docker-compose.ghcr.yml up -d
 #
-# The image is published from the next tagged release: v0.7.0 predates the
-# GHCR publish step, so the pull above fails with "denied" until then. Use
-# `docker compose up -d --build` with docker-compose.yml in the meantime.
+# Release v0.7.1 introduced the published GHCR images. Override
+# ARTEX_IMAGE_TAG in .env to select another published version.
 #
 # Set POSTGRES_PASSWORD in .env. The images default to 0.7.1: an upgrade is an
 # explicit ARTEX_IMAGE_TAG edit, not an implicit `pull` of a moving tag (set

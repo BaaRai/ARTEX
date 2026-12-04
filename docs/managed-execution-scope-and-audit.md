@@ -1,9 +1,11 @@
 # Managed execution scope and access audit
 
 Status: **partially implemented; Docker is the current execution backend**.
-Reconciled on 2026-12-02 against main
+The security matrix below is pinned to main
 [`8f91643`](https://github.com/BaaRai/ARTEX/tree/8f91643).
-This PR updates the design and completion assessment only; it changes no runtime
+PR #596's status was checked on 2026-12-04: it was closed without merging, so its
+proposed implementation is not part of main.
+This document updates the design and completion assessment only; it changes no runtime
 behavior, dependency or default.
 
 The original 2026-11-27 Go/bubblewrap choice and fixed four-PR delivery order are
@@ -22,7 +24,8 @@ what this revision replaces and what remains an acceptance requirement.
 ## Completion assessment
 
 “Main” means code merged at the pinned baseline, not every platform qualified.
-“Pending PR” means implemented on a review branch, not available in main.
+“Closed PR” means the proposed implementation is not available in main, even if its
+review branch remains available.
 
 | Original requirement | Current status | Evidence and remaining boundary |
 | --- | --- | --- |
@@ -32,12 +35,12 @@ what this revision replaces and what remains an acceptance requirement.
 | Execution failure/timeout cleanup and deletion | **Main: hardened by merged #764** | [PR #764](https://github.com/BaaRai/ARTEX/pull/764), [exec cleanup tests](../sandbox/exec_cleanup_test.go), [concurrency tests](../sandbox/exec_concurrency_test.go). Unprovable completion/timeouts remove the captured worker; Delete removes worker before network and retains failed cleanup state. This does not prove all policy-revocation/tunnel semantics. |
 | Process and resource containment | **Main: baseline limits implemented** | Non-root worker, read-only rootfs, dropped capabilities, no-new-privileges, Docker CPU/memory/PID limits and bounded exec output. Whole-task network quotas, accounting across panel/MCP/proxy paths and a complete capability matrix remain open. |
 | Connection metadata outside worker control | **Main: implemented** | Proxy-only `egress.jsonl` contains task, host/port, resolved address, decision/protocol and bytes. Main's CONNECT/SOCKS are opaque; these logs are not a full URL index. |
-| Capture-independent HTTP(S) URL/time search | **Pending PR #596: implemented, not merged** | [#596](https://github.com/BaaRai/ARTEX/pull/596), reviewed head `203185f`. Includes existing producers, Docker HTTPS inspection, task proxy authentication, trusted collection and SQLite search/UI. Read the limitations below before calling audit complete. |
-| Exact task/run/tool/action/policy/approval provenance | **Partial / open** | #596 has trusted identities where available; Docker observations identify a task, not an exact worker/run/Bash invocation. A common policy-revision/approval/evidence graph is not implemented. |
+| Capture-independent HTTP(S) URL/time search | **Not in main; PR #596 closed without merge** | [#596](https://github.com/BaaRai/ARTEX/pull/596), reviewed head `203185f`. Its proposed branch includes existing producers, Docker HTTPS inspection, task proxy authentication, trusted collection and SQLite search/UI. The PR was closed on 2026-12-03; read the limitations below before treating this work as an implementation plan or calling audit complete. |
+| Exact task/run/tool/action/policy/approval provenance | **Partial / open** | The proposed #596 branch has trusted identities where available; Docker observations identify a task, not an exact worker/run/Bash invocation. A common policy-revision/approval/evidence graph is not implemented in main. |
 | Recognizable secondary destinations and SSRF/RCE investigation | **Open** | Submitted-target and command/artifact indexing, exact triggering-action links and independently correlated receipts are missing. A remote second hop is outside Docker's network boundary. |
 | One authoritative action/policy/budget contract for every executor | **Partial / open** | Scope checks, target gate, judge and scheduler budgets already exist. Typed deny/port/protocol/method/path rules, independent indirect-action authorization, cross-path consistency and bounded revocation need further implementation/qualification. |
 | Remote-content prompt-injection protection | **Existing layers; end-to-end qualification incomplete** | Code-owned prompt tails, nonce framing and judge warnings exist. Docker bounds some resulting actions; neither Docker nor successful boundary unit tests proves model immunity or complete summary/handoff provenance. |
-| Strict audit durability and complete coverage intervals | **Open** | #596 uses bounded best-effort queues/spools and reports detected loss. It does not stop all work on audit loss or implement a durable, complete coverage-interval ledger. |
+| Strict audit durability and complete coverage intervals | **Open** | The proposed #596 branch uses bounded best-effort queues/spools and reports detected loss. It does not stop all work on audit loss or implement a durable, complete coverage-interval ledger. |
 | New Go/bubblewrap runtime as a release prerequisite | **Replaced by Docker** | [Backend decision](bubblewrap-backend-plan.md). Preserve the old document path for links; a future alternative requires its own demonstrated need and qualification. |
 
 ## Current architecture and trust boundaries
@@ -116,13 +119,15 @@ request, pooled connection and existing tunnel. Pause/Kill targets worker
 processes and may preserve the proxy; Delete removes the proxy/network. Publish
 and test revocation semantics separately rather than inferring them from Delete.
 
-## Audit implementation in pending #596
+## Proposed audit implementation in closed PR #596
 
-The reviewed implementation is
+The proposed implementation is
 [`203185f`](https://github.com/renaesop/ARTEX/tree/203185f6dbb23dadafa8e84e25b196aa2dcbdb93),
-not main. Its [implementation/coverage documentation](https://github.com/renaesop/ARTEX/blob/203185f6dbb23dadafa8e84e25b196aa2dcbdb93/docs/access-audit.md)
-is the source for this section. It must be reconciled with newly merged main work,
-including #764, before merge; branch test results do not certify a future rebase.
+not main. [PR #596](https://github.com/BaaRai/ARTEX/pull/596) was closed without merging
+on 2026-12-03; the author said the work would be retained for private use first. Its
+[implementation/coverage documentation](https://github.com/renaesop/ARTEX/blob/203185f6dbb23dadafa8e84e25b196aa2dcbdb93/docs/access-audit.md)
+describes branch behavior only. Any future implementation must be reconciled with current
+main and reviewed on its own; branch test results do not certify a rebase.
 
 - `native_http`, WebFetch trace, local execution proxy, recording proxy and
   operator-reported imports are separately labeled producers. Docker adds
@@ -161,12 +166,13 @@ mutual-TLS and HTTP/2-only clients are not supported by this inspection path;
 there is no silent opaque HTTPS fallback. Custom private origin CAs belong in the
 proxy image's trust store. Client `curl -k` does not disable upstream verification.
 SOCKS/raw TCP still have connection-only visibility, so full URL coverage is not
-universal even after this PR. Do not equate inspection with method/path enforcement.
+universal even in the proposed branch. Do not equate inspection with method/path enforcement.
 
-Deploy matching panel, runner and egress-proxy images. #596 rejects an unready/old
-proxy image and recreates pre-audit workers to install the trust mount while
-preserving their workspace. A rollback must restore compatible components and
-workers; it must not silently set `ARTEX_SANDBOX=off` or erase retained audit data.
+The proposed #596 branch requires matching panel, runner and egress-proxy images.
+It rejects an unready/old proxy image and recreates pre-audit workers to install
+the trust mount while preserving their workspace. A rollback must restore
+compatible components and workers; it must not silently set `ARTEX_SANDBOX=off`
+or erase retained audit data.
 
 ## Remaining policy and authorization contract
 
@@ -228,6 +234,9 @@ therefore remains open even if every direct request to A is collected:
    not fetch the extracted URL or execute an artifact.
 3. Accept independently obtained callback/OAST or target receipts with real
    correlation. Host/time proximity alone does not establish a causal edge.
+   The `oast` skill's local Interactsh annotator joins only explicit callback
+   IDs to operator-recorded request references and strips raw event data; it does
+   not ingest immutable receipts or create a task-graph causal edge.
    Dynamic/opaque code can remain unresolved; Docker cannot prove a remote negative.
 4. Starting with only a reported destination/time window, expose the triggering
    task and exact action/artifact in the UI/API without live agent disk scanning.
@@ -256,8 +265,8 @@ Never display “no access” when only “no matching retained observation” i
 
 The proposed strict audited profile additionally needs measured backpressure,
 explicit coverage intervals and refusal of new work when neither durable storage
-nor its bounded spool can accept required evidence. #596 does not implement that
-profile. Retention/administrative deletion, archived-task pointers and authorized
+nor its bounded spool can accept required evidence. The proposed #596 branch does
+not implement that profile. Retention/administrative deletion, archived-task pointers and authorized
 raw evidence/export access need their own tested semantics; existing capture and
 archive features must remain usable. Do not weaken redaction to fill provenance
 fields or imply current audit rows are cryptographically tamper-proof.
@@ -291,9 +300,9 @@ PRs or mark all requirements finished to preserve the old PR count.
 
 | Workstream | Current disposition | Next exit gate |
 | --- | --- | --- |
-| #555 design | Update to this Docker baseline and completion matrix | Source-backed distinctions between merged, pending, replaced and open work. Documentation only. |
+| #555 design | Update to this Docker baseline and completion matrix | Keep source-backed distinctions between merged, closed-unmerged, replaced and open work. Documentation only. |
 | Execution backend | Already in main; #764 lifecycle fixes merged | Maintain Docker regression coverage and qualify declared hosts/architectures; no replacement bwrap prerequisite. |
-| #596 audit/search | Direct observation and Docker audit implemented on its Draft branch | Reconcile current main, retain safe collection/TLS/identity behavior, and complete the outstanding investigation acceptance before claiming the full audit feature complete. |
+| #596 audit/search | PR closed without merge; branch implementation is not in main | If resumed, split the work into reviewable storage/query, API, UI and test changes; reconcile each with current main and complete the outstanding investigation acceptance before claiming the feature complete. |
 | Policy/action/budget work | Existing controls plus remaining contracts above | Review changes to the existing paths, with cross-executor policy, indirect-action, prompt-boundary, revocation and quota fixtures; no unimplemented “strict” label. |
 | Additional runtimes/advanced analysis | Optional follow-ups | A concrete need, support contract, maintenance owner and separate qualification. |
 
@@ -307,9 +316,9 @@ rewrite, HAR, archive and governance behavior. Unsupported environments are
 reported separately; a failed promised property must not be relabeled a skip.
 
 Readiness requires measured functional/security acceptance and review. Passing
-automated checks does not complete an unmet product requirement. #596 remains
-Draft for its missing indirect-access investigation workflow; Docker execution
-itself is already implemented upstream.
+automated checks does not complete an unmet product requirement. PR #596 is closed
+without merge, and the indirect-access investigation workflow remains an unmet
+acceptance requirement. Docker execution itself is already implemented upstream.
 
 ## Verification record and limits
 

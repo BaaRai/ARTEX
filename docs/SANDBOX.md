@@ -80,6 +80,34 @@ worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
 [the worker Dockerfile](../Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
 
+The stock worker also provides the bounded authorization-matrix CLI, Schemathesis
+and Interactsh tooling. See the [`api-security`](../skills/api-security/SKILL.md),
+[`api-schema-fuzz`](../skills/api-schema-fuzz/SKILL.md) and
+[`oast`](../skills/oast/SKILL.md) skills for scoped workflows and local fixture
+tests.
+
+### Optional DAST and cloud assessment image
+
+The optional security-tools target adds Java/ZAP and Prowler to the worker. Its
+build verifies the pinned ZAP archive checksum, locked Prowler dependencies, CLI
+versions and both ZAP Automation Framework plans. It is larger than the stock
+worker and is not built by the standard `docker compose up` command.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.security-tools.yml \
+  --profile security-tools build artex-worker-security
+docker compose -f docker-compose.yml -f docker-compose.security-tools.yml \
+  up -d artex-runner
+```
+
+The overlay points new task workers at `artex-worker:security`; the runner must
+be restarted with the overlay after building. To return to the stock worker,
+restart the runner using only `docker-compose.yml`. See the
+[`zap-dast`](../skills/zap-dast/SKILL.md) and
+[`cloud-assessment`](../skills/cloud-assessment/SKILL.md) skills for their
+workflows. Prowler cloud scans remain operator run because task workers do not
+receive provider credentials.
+
 In required mode, a finding retest gets its own worker, egress proxy and
 workspace at `tasks/retest-<conversation-id>`. Bash and the confined file tools
 share that workspace. The first retest turn inherits the source task's current

@@ -18,6 +18,7 @@ jobs:
       go: ${{ steps.filter.outputs.go }}
       web: ${{ steps.filter.outputs.web }}
       python: ${{ steps.filter.outputs.python }}
+      security_tools: ${{ steps.filter.outputs.security_tools }}
       shell: ${{ steps.filter.outputs.shell }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -46,6 +47,16 @@ jobs:
               - '**/*.py'
               - 'scripts/benchmark/**'
               - '.github/**'
+            security_tools:
+              - 'Dockerfile.worker'
+              - 'docker-compose.security-tools.yml'
+              - 'requirements-prowler.*'
+              - 'requirements-schemathesis.*'
+              - 'skills/oast/**'
+              - 'skills/zap-dast/**'
+              - 'skills/cloud-assessment/**'
+              - 'skills/api-schema-fuzz/**'
+              - 'skills/api-security/**'
             # Added files too: a new top-level directory must appear in the bot summary.
             shell:
               - '**/*.sh'
@@ -239,6 +250,16 @@ jobs:
       - run: npm run test:http-href
       - run: npm run build:static
 
+  security-tools:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.security_tools == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Dockerfile.worker runs version checks and ZAP's -autocheck for both plans
+      # in its optional security-tools target.
+      - run: docker build --target security-tools --tag artex-worker:security -f Dockerfile.worker .
+
   python:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
@@ -250,3 +271,8 @@ jobs:
           python-version: "3.12"
       - run: python3 scripts/posture_check_test.py
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
+      - run: python3 skills/api-security/scripts/test_authz_matrix.py -v
+      - run: python3 skills/oast/scripts/test_annotate_interactions.py -v
+      - run: python3 skills/zap-dast/scripts/test_plan_contract.py -v
+      - run: python3 -m pip install --require-hashes -r requirements-schemathesis.lock
+      - run: python3 skills/api-schema-fuzz/scripts/test_schemathesis.py -v
