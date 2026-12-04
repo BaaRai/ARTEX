@@ -1690,6 +1690,20 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 				if !okAct {
 					return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): fact %d is not backed by a matching recorded activity in this task. Goal %d stays open.", ev, goal)), nil
 				}
+				// Every evidence line of a tool_output fact must be in the tool
+				// result it is tied to, checked again here so a fact stored
+				// before that rule, or by any other path, cannot carry free text.
+				if !wantOperator {
+					evidenceRaw, _ := fp["evidence"].(string)
+					quoted, fits := factQuotedLines(evidenceRaw)
+					holds, err := t.ts.ToolResultContainsQuotedLines(actID, quoted)
+					if err != nil {
+						return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): fact %d evidence verification unavailable (%v). Goal %d stays open.", ev, err, goal)), nil
+					}
+					if !fits || len(quoted) == 0 || !holds {
+						return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): a line of fact %d's evidence is not in the tool result it is tied to. Goal %d stays open: record a fact whose every evidence line quotes that tool output verbatim.", ev, goal)), nil
+					}
+				}
 				// For operator_input facts, prevent a benign real operator quote in
 				// evidence from smuggling an unrelated summary claim (e.g. "admin access
 				// granted"): the normalized summary must appear inside the verified
@@ -2007,6 +2021,23 @@ func factEvidenceLines(evidence string) []string {
 	return out
 }
 
+// factQuotedLines returns every non-blank line of a fact's evidence, trimmed,
+// once each. A tool_output fact is tied to a tool result only when that result
+// holds all of them (db.EvidenceLinesIn). ok is false when the evidence has
+// more than factEvidenceMaxLines such lines.
+func factQuotedLines(evidence string) (lines []string, ok bool) {
+	seen := map[string]bool{}
+	for raw := range strings.SplitSeq(evidence, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || seen[line] {
+			continue
+		}
+		seen[line] = true
+		lines = append(lines, line)
+	}
+	return lines, len(lines) <= factEvidenceMaxLines
+}
+
 // factProvenance can identify an activity in this intent. A shared-recorder
 // text match cannot establish which task sent an exchange.
 func (t *ToolSet) factProvenance(source, evidence string, intent int64) (status string, activityID int64, note string) {
@@ -2025,9 +2056,19 @@ func (t *ToolSet) factProvenance(source, evidence string, intent int64) (status 
 		return factProvenanceOperator, id, ""
 	}
 	if source == factSourceToolOutput {
-		id, _, ok, err := t.ts.ToolResultActivityContainingEvidence(intent, lines)
+		quoted, fits := factQuotedLines(evidence)
+		if !fits {
+			return factProvenanceUnverified, 0, fmt.Sprintf("evidence has more than %d lines; quote only the few output lines that prove the fact, each exactly as the tool printed it", factEvidenceMaxLines)
+		}
+		id, _, ok, echoed, incomplete, err := t.ts.ToolResultActivityContainingEvidence(intent, lines, quoted)
 		if err != nil {
 			return factProvenanceUnverified, 0, "the recorded tool activity could not be read, so the evidence is unverified"
+		}
+		if echoed {
+			return factProvenanceUnverified, 0, "the quoted tool output also appears in the input of an earlier tool call of this task (a heredoc, echo, printf, or a file written and read back), and text written into a tool's input is not an observation; quote output the tool produced, not text it was given"
+		}
+		if incomplete {
+			return factProvenanceUnverified, 0, "a line of the evidence is not in the recorded tool_result that holds the rest: every evidence line must quote that one tool output verbatim (a line under 12 characters must be a whole output line); put the command and any commentary in detail, not in evidence"
 		}
 		if !ok {
 			return factProvenanceUnverified, 0, "evidence does not quote any line of this intent's recorded tool_result activity; quote the tool output verbatim instead of paraphrasing it"
@@ -2156,10 +2197,10 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"⚠️Multiple observations from one exploration must be [consolidated into ONE fact], not split into many; whenever they can be merged into one fact, use one: summary = a one-sentence summary of this conclusion, detail = the related details (may contain multiple concrete items). Example: a fingerprinting intent → one fact {summary:'identified the tech stack and response characteristics of site X', detail:'nginx 1.25 / Vue3 / 200 / title=.. / body_len=..'}, rather than one fact each for status code, fingerprint, and title. One intent usually produces exactly one fact; splitting too finely bloats the graph endlessly.\n"+
 		"★facts is the only parameter: facts:[{...}] with one item per [mutually distinct] conclusion, usually exactly one item. Returns an ids array, same length and order as facts. An item without intent_id is linked to the intent you are running.\n"+
 		"⚠️Write only conclusions you [actually saw] in tool output — don't extrapolate. evidence and confidence keep inaccurate conclusions from polluting the graph:\n"+
-		"  · evidence = [one line] of key evidence supporting this conclusion (the command + the one or two most proving output lines), **keep it brief** — details belong in detail; don't paste large output blocks here.\n"+
+		"  · evidence = [one line] of key evidence supporting this conclusion: the one or two most proving output lines, copied verbatim from one tool output, **keep it brief**; the command and other details belong in detail, and large output blocks do not belong here.\n"+
 		"  · confidence = observed (seen directly in output) | inferred (inferred from phenomena).\n"+
 		"  · source = where the content came from: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it) | tool_output (a tool's own result about the target: port states, scanner verdicts, status codes, timings) | third_party_intel (OSINT, CVE databases, public reports) | operator_input (given by the human operator) |       inference (your own reasoning; the default when omitted). Any other value is refused.\n"+
-		"  · **evidence is checked against this intent's recorded activity**: quote the output verbatim. Shell and other free-text tool output can relay a target's words and cannot prove a goal by themselves. For operator_input, quote the operator's message to this intent.\n"+
+		"  · **evidence is checked against this intent's recorded activity**: every evidence line must appear verbatim in the one tool output it quotes (a line under 12 characters must be a whole output line), and text you wrote into a tool's input does not count. Shell and other free-text tool output can relay a target's words and cannot prove a goal by themselves. For operator_input, quote the operator's message to this intent.\n"+
 		"  · **Negative conclusions** (not injectable / port closed / no entry found, etc.) state only \"observation + tentative reading\" — state what you actually saw; whether to abandon the direction is for the planner to decide globally; always provide evidence, mark inferred when the means weren't exhausted or the evidence is weak (including probed only once, looks-like), and mark observed only when truly exhausted and directly seen."+
 		recordFactContractNote,
 		recordFactSchema(),
