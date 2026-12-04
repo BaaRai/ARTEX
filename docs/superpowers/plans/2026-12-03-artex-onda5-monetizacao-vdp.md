@@ -283,8 +283,8 @@ Formato pinado de `Brief()` (ordem fixa, seções ausentes quando vazias):
 
 **Files:** nenhum novo (apenas execução).
 
-- [ ] **Step 1: Gates estreitos** — `go test` docker (padrão da sessão, DSN live) em `./cvss/ ./report/ ./db/ -run 'CVSS|Sarif|Assessment|Brief' ./server/ -run 'CVSS|Assessment|Export' ./agent/ -run 'Assessment'` + `python3 -m unittest test_drost test_run_bench -v` no `scripts/benchmark/`.
-- [ ] **Step 2: Gate full** — `%TEMP%\opencode\full_gate.ps1` até exit 0 (pernas longas auto-background; nenhuma escrita `.go` enquanto roda).
+- [x] **Step 1: Gates estreitos** — `go test` docker (padrão da sessão, DSN live) em `./cvss/ ./report/ ./db/ -run 'CVSS|Sarif|Assessment|Brief' ./server/ -run 'CVSS|Assessment|Export' ./agent/ -run 'Assessment'` + `python3 -m unittest test_drost test_run_bench -v` no `scripts/benchmark/`.
+- [x] **Step 2: Gate full** — `%TEMP%\opencode\full_gate.ps1` até exit 0 (pernas longas auto-background; nenhuma escrita `.go` enquanto roda).
 - [ ] **Step 3: Commit de onda** — `feat: onda 5 — CVSS v3.1, SARIF/HTML/PDF exports, F9 assessment guidance, crypto-ws skill, bench v3`.
 - [ ] **Step 4: Deploy** — `scripts\deploy.ps1 -SkipMerge` → `scripts\verify-deploy.ps1` (§§1–9) → tag `artex:local-known-good-<AAAAmmdd>` (data do deploy).
 - [ ] **Step 5: Smoke bench v3 (AC 5.5)** — se existir checkout local de `drost-benchmarks` (verificar com `Test-Path` o path usado nos runs anteriores): rodar a mesma challenge com `--seed 0` e `--seed 7` → relatórios comparáveis (mesmos estágios reportados, ordem/host diferentes) carregando `variant_seed`. Sem checkout: registrar no ledger `e2e variante pendente (aguarda checkout)` — não bloqueia a onda.
@@ -298,5 +298,5 @@ Formato pinado de `Brief()` (ordem fixa, seções ausentes quando vazias):
 - [x] Task 4 · commit 59cb62b (migration 0031 + CRUD selado + Brief() golden-pinned + rotas GET/PUT; idCol() estendida p/ tabelas key-ed por task_id)
 - [x] Task 5 · commit f1b8312 (frameAssessmentBlock fora-do-envelope + SetAssessmentBlock/RunDir + wireTaskAssessment/TAREFA.md 0600 rewrite-only-on-diff; kill switch ARTEX_ASSESSMENT default inject)
 - [x] Task 6 · commit 5d554f2 (crypto-ws SKILL.md 7 seções pinadas + seed pentest/worker; desvio registrado: SkillIndexBlock é names-only por design, description pinada no teste de frontmatter)
-- [ ] Task 7 · commit ______
+- [x] Task 7 · commit 0c65c0a (bench-v3: shuffle sha256-keyed estável entre plataformas + host_alias por variant + stage_scores/aggregate_gates + Wilson por estágio no resultado; --seed 0 = compat v2 byte-a-byte no plano)
 - [ ] Task 8 · commit ______ (wave commit + deploy)
