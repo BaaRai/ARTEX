@@ -95,7 +95,7 @@ func TestRecoverTaskFileStagesKeepsConflictUnsharedAsRoot(t *testing.T) {
 		assertPathExists(t, filepath.Join(dataDir, rel))
 	}
 
-	if err := shareRunDirs(dataDir, os.Getgid()); err != nil {
+	if err := shareRunDirs(dataDir, DefaultExecUID, os.Getgid()); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{kept, filepath.Join(kept, "78"), filepath.Join(kept, "78", "main")} {
