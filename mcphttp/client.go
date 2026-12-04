@@ -211,19 +211,20 @@ type Client struct {
 	sessionID string
 
 	// legacySSE is the pre-2025 MCP SSE transport used by servers such as GSL5.
-	legacySSE    bool
-	messageURL   string
-	streamBody   io.ReadCloser
-	streamCancel context.CancelFunc
-	streamDone   chan struct{}
-	legacyMu     sync.Mutex
-	pendingMu    sync.Mutex
-	pending      map[int]chan rpcResult
-	streamEnded  chan struct{} // closed when the legacy reader exits
-	streamErr    error         // terminal reader error, valid once streamEnded is closed
-	closeOnce    sync.Once
-	timeout      time.Duration
-	protocol     string
+	legacySSE     bool
+	messageURL    string
+	streamBody    io.ReadCloser
+	streamCancel  context.CancelFunc
+	streamDone    chan struct{}
+	legacyMu      sync.Mutex
+	pendingMu     sync.Mutex
+	pending       map[int]chan rpcResult
+	streamEnded   chan struct{} // closed when the legacy reader exits
+	streamErr     error         // terminal reader error, valid once streamEnded is closed
+	closeOnce     sync.Once
+	outputSchemas map[string]map[string]any // tool -> advertised outputSchema, from the last Tools()
+	timeout       time.Duration
+	protocol      string
 }
 
 // setUserAgent sets the ARTEX User-Agent for this request when the switch resolves one. It runs
@@ -682,9 +683,16 @@ func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 		cursor = next
 	}
 	out := make([]actool.CoreTool, 0, len(all))
+	schemas := map[string]map[string]any{}
 	for _, rt := range all {
 		out = append(out, c.wrap(rt))
+		if rt.OutputSchema != nil {
+			schemas[rt.Name] = rt.OutputSchema
+		}
 	}
+	c.mu.Lock()
+	c.outputSchemas = schemas
+	c.mu.Unlock()
 	return out, nil
 }
 
@@ -700,6 +708,8 @@ type remoteTool struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
+	// OutputSchema, when advertised, is what a result's structuredContent is validated against.
+	OutputSchema map[string]any `json:"outputSchema"`
 }
 
 func (c *Client) wrap(rt remoteTool) actool.CoreTool {
@@ -716,27 +726,22 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			return permission.AskUser("call MCP tool " + full + "?")
 		},
 		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-			var args any
-			if len(in) > 0 {
-				_ = json.Unmarshal(in, &args)
+			// Malformed input is refused before anything is sent to the remote tool.
+			args, err := outboundArguments(in)
+			if err != nil {
+				return actool.Errorf("Error: " + err.Error()), nil
 			}
 			raw, err := c.call(ctx, "tools/call", map[string]any{"name": rt.Name, "arguments": args})
 			if err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
-			var res struct {
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-				IsError bool `json:"isError"`
+			res, err := decodeResult(raw, rt.OutputSchema)
+			if err != nil {
+				return actool.Errorf("Error: " + err.Error()), nil
 			}
-			if err := json.Unmarshal(raw, &res); err != nil {
-				return actool.Errorf("Error: bad MCP response: " + err.Error()), nil
-			}
-			var text string
-			for _, blk := range res.Content {
-				text += blk.Text
+			text := res.agentText()
+			if text == "" {
+				return actool.Result{IsError: res.IsError}, nil
 			}
 			// Consistent with built-in/custom tools: oversized output goes through Capture —
 			// truncated at the session's MaxOutputChars (default 30000), and when
@@ -747,33 +752,51 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 	})
 }
 
-// Call invokes one tool and returns the concatenated text of its content blocks
-// (ScopeSentry answers with a single JSON text block). Unlike the CoreTool wrapper
-// from Tools(), this bypasses the agent permission (AskUser) layer — it is meant
-// for backend batch jobs (e.g. asset sync) that call MCP tools programmatically.
+// Call invokes one tool and returns its text (ScopeSentry answers with a single JSON text
+// block): the concatenated text blocks, or, when there are none, the compact structuredContent
+// JSON. A result with only unsupported content is an error, not an empty success; isError
+// becomes an error carrying the text. Unlike the CoreTool wrapper from Tools(), this bypasses
+// the agent permission (AskUser) layer - it is meant for backend batch jobs (e.g. asset sync)
+// that call MCP tools programmatically. Use CallResult for the full decoded result.
 func (c *Client) Call(ctx context.Context, tool string, args any) (string, error) {
-	raw, err := c.call(ctx, "tools/call", map[string]any{"name": tool, "arguments": args})
+	res, err := c.CallResult(ctx, tool, args)
 	if err != nil {
 		return "", err
 	}
-	var res struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return "", fmt.Errorf("bad MCP response: %w", err)
-	}
-	var text strings.Builder
-	for _, blk := range res.Content {
-		text.WriteString(blk.Text)
-	}
+	text, terr := res.callText()
 	if res.IsError {
-		return text.String(), fmt.Errorf("mcp tool %q error: %s", tool, text.String())
+		if text == "" {
+			text = strings.Join(res.Segments, "\n")
+		}
+		return text, fmt.Errorf("mcp tool %q error: %s", tool, text)
 	}
-	return text.String(), nil
+	if terr != nil {
+		return "", terr
+	}
+	return text, nil
+}
+
+// CallResult invokes one tool and returns the decoded result (see Result). args must marshal to
+// a JSON object (nil means none); structuredContent is validated against the outputSchema the
+// last successful Tools() advertised for the tool, if any. An isError result is returned with
+// IsError set, not as an error.
+func (c *Client) CallResult(ctx context.Context, tool string, args any) (*Result, error) {
+	data, err := json.Marshal(args)
+	if err != nil {
+		return nil, fmt.Errorf("mcp: encode arguments: %w", err)
+	}
+	arguments, err := outboundArguments(data)
+	if err != nil {
+		return nil, fmt.Errorf("mcp: %w", err)
+	}
+	raw, err := c.call(ctx, "tools/call", map[string]any{"name": tool, "arguments": arguments})
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	schema := c.outputSchemas[tool]
+	c.mu.Unlock()
+	return decodeResult(raw, schema)
 }
 
 // Close terminates the MCP session best-effort (DELETE with the session id, per the

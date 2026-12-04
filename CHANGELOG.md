@@ -4,6 +4,23 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed: remote MCP tool results keep structured content and explicit unsupported content (issue 153, MCP-006)
+
+- One shared decoder now serves the agent tool wrapper and the backend `Call` helper. The agent receives the content
+  blocks joined one per line (block boundaries survive; they were concatenated without a separator), plus
+  `structuredContent: <json>` unless a text block already carries that JSON. A structured-only result is no longer an
+  empty success. `isError` is preserved.
+- Image, audio, resource links, embedded resources and unknown block types become an explicit marker naming the type
+  (and the uri for links); nothing is ever fetched from a uri.
+- `structuredContent` is validated against the tool's advertised `outputSchema` (bounded subset, 1 MiB, no external
+  `$ref`); a mismatch is an error result.
+- `Call` (used by the ScopeSentry sync) still returns the concatenated text blocks unchanged; with no text it returns
+  the compact structuredContent, and a result with only unsupported content is an error. New `CallResult` returns the
+  whole decoded result.
+- Tool arguments must be a JSON object: invalid JSON, a non-object or more than 4 MiB is refused before the remote tool
+  is called, and integers are forwarded exactly. `Call` sends `{}` instead of `null` when there are no arguments.
+- The representation is a port of the Norma v0.22.0 stdio client's, so both transports present results alike.
+
 ### Fixed: remote MCP tools/list discovers every page and publishes a complete catalog (issue 152, MCP-005)
 
 - The Streamable HTTP and legacy SSE clients follow the opaque `nextCursor` until the last page instead of reading
