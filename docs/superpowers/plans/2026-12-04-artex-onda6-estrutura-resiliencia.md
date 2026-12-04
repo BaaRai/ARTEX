@@ -2,7 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task (subagent-driven if dispatched). Steps use checkbox (`- [ ]`) syntax for tracking.
 >
-> **Ops scripts (onda 6 H4/H6):** gates and ops scripts are now committed — `scripts/gates/` (`full_gate.ps1`, `final_buildvet_ext4.ps1`) and `scripts/ops/` (`checkin9.ps1`, `t9watch.ps1`, `mailhog_watch.ps1`, `ram_watchdog.ps1`, `sandbox_e2e_leg.ps1`, `resume_task9.ps1`, `parsecheck.ps1`). The "recreate if %TEMP% was wiped" policy ends here; `%TEMP%\opencode` holds only state and logs.
+> **Ops scripts (onda 6 H4/H6):** gates and ops scripts are now committed - `scripts/gates/` (`full_gate.ps1`, `final_buildvet_ext4.ps1`) and `scripts/ops/` (`checkin9.ps1`, `t9watch.ps1`, `mailhog_watch.ps1`, `ram_watchdog.ps1`, `sandbox_e2e_leg.ps1`, `resume_task9.ps1`, `parsecheck.ps1`). The "recreate if %TEMP% was wiped" policy ends here; `%TEMP%\opencode` holds only state and logs.
+>
+> **Convenção de tracking:** caixas `[ ]` e ledger fecham JUNTOS por task — marcar a caixa só com o commit da task landing, e o hash entra na linha do ledger na mesma ação.
 
 **Goal:** fechar toda a dívida de engenharia identificada na auditoria de 2026-12-04 (infra RAM/disco, judge frágil, paridade do runner, docs, god-files, scripts voláteis) e deixar o pacote de deploys do encerramento SOTA sob controle.
 
@@ -162,17 +164,17 @@ git commit -m "fix(intercept): judge credential-exhausted drops straight to fail
 
 Regras (spec §builder-check/4): FreePhysicalMemory < 1.0 GB → log evento `LOW`; < 0.5 GB por **2 execuções consecutivas** → `KILL golang` (contêineres cujas imagens começam com `golang`, via `docker ps --format '{{.ID}} {{.Image}}'`; jamais serviços do compose) e reset do state; entre 0.5–1.0 → mantém estado anterior; > 1.0 → zera. Aceita matar dev container golang manual numa crise (decisão registrada).
 
-- [ ] **Step 1: Escrever o script**
+- [x] **Step 1: Escrever o script**
 `scripts/ops/ram_watchdog.ps1`: param opcional `-ForceFreeMB` (só pra teste, simula leitura); leitura real via `Get-CimInstance Win32_OperatingSystem`; regra de cima; saída = UMA linha (`OK free=5.8GB` / `LOW free=0.9GB` / `KILL free=0.4GB targets=2`); append da mesma linha no log.
-- [ ] **Step 2: Teste funcional das três vias (manual, com -ForceFreeMB)**
+- [x] **Step 2: Teste funcional das três vias (manual, com -ForceFreeMB)**
 Run (um comando por via):
 `pwsh -NoProfile -File scripts\ops\ram_watchdog.ps1 -ForceFreeMB 5000` → `OK`;
 `-ForceFreeMB 900` → `LOW` (e **sem** container morto — subir antes `docker run -d --name ramwd-test <golang-pinned> sleep 300`);
 `-ForceFreeMB 400` uma vez → `LOW`(ou equivalente, sem kill); segunda `-ForceFreeMB 400` → `KILL` e `docker ps | Select-String ramwd-test` vazio (limpar `ramwd-test` do state depois).
 Expected: exatamente esse comportamento; state file refletindo (leitura manual do JSON).
-- [ ] **Step 3: Automation**
+- [x] **Step 3: Automation**
 `automation.create` — name `ram-watchdog`, trigger `{type:"every", every:"10 minutes"}`, action `{type:"shell", command: 'pwsh -NoProfile -File C:\Users\Administrator\Desktop\Projetos\artex\scripts\ops\ram_watchdog.ps1'}`. Silenciosa (sem `send`).
-- [ ] **Step 4: Docs + commit**
+- [x] **Step 4: Docs + commit**
 OPS.md: seção curta (o quê, thresholds, o que mata, onde o log fica, como pausar). Commit:
 
 ```bash
@@ -189,13 +191,13 @@ git commit -m "feat(ops): silent RAM watchdog with two-strike golang kill (onda 
 - Delete (raiz do repo): `build_log.txt`, `build_log_w3.txt`, `.worktrees/` (vazio) — conferir antes que nenhum seja trackeado (`git ls-files`).
 - Modify: `docs/OPS.md` (retenção de imagens + serviços host-side).
 
-- [ ] **Step 1: Copiar scripts p/ repo** (preservando cabeçalhos com lições aprendidas; paths relativos onde der).
-- [ ] **Step 2: Apontar automations ativas p/ caminhos do repo**
+- [x] **Step 1: Copiar scripts p/ repo** (preservando cabeçalhos com lições aprendidas; paths relativos onde der).
+- [x] **Step 2: Apontar automations ativas p/ caminhos do repo**
 Atualizar o comando da automation `mailhog-watchdog` (`aut_2393bcdeb001Gf646g6plHkIke`) para `pwsh -NoProfile -File C:\Users\Administrator\Desktop\Projetos\artex\scripts\ops\mailhog_watch.ps1`. As pausadas (caixa5-v3, t9-watch) já foram reescritas para o repo quando reativarem (T10/nota de fim).
-- [ ] **Step 3: Limpeza de disco**
+- [x] **Step 3: Limpeza de disco**
 Run: `docker builder prune -f` (esperado ~7 GB); `docker image prune -f`; `docker rmi artex:local-known-good-20261128` (destrutivo leve aprovado no design — manter 3 tags known-good: 20261202, 20261202b→apagar também se exceder 3, 20261203, 20261204; regra final: as 3 mais recentes).
 Expected: `docker system df` com reclaimable < 5 GB.
-- [ ] **Step 4: OPS.md + commit**
+- [x] **Step 4: OPS.md + commit**
 Seções: "Retenção de imagens" (regra 3 tags + builder prune > 15 GB) e "Serviços host-side" (mailhog:8025 + watchdogs fora do compose). Commit:
 
 ```bash
@@ -205,7 +207,7 @@ git commit -m "chore(ops): promote gate/ops scripts into repo, disk hygiene, OPS
 
 (na prática: deletar os 2 build_logs e `.worktrees/` do disco; entrar no commit apenas o que for trackeado.)
 
-- [ ] **Step 5: Convenção de tracking**
+- [x] **Step 5: Convenção de tracking**
 No header deste plan e do plan da onda 5: 1 linha "caixas `[ ]` e ledger fecham JUNTOS por task (convenção onda 6)". Commit junto ao anterior.
 
 ---
@@ -221,15 +223,15 @@ O parity step 7 atual compara IMAGEM (roda vs tag) — pega recreate errado, mas
 **Interfaces:**
 - Produces: arquivo `%TEMP%\opencode\deploy_head.txt` contendo `<sha> <epoch-ms>` (duas colunas, uma linha).
 
-- [ ] **Step 1: deploy.ps1 grava baseline**
+- [x] **Step 1: deploy.ps1 grava baseline**
 Logo após `Set-Location $main` (antes de qualquer build):
 `Set-Content (Join-Path $env:TEMP 'opencode\deploy_head.txt') ((git rev-parse HEAD) + ' ' + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())`
-- [ ] **Step 2: verify-deploy.ps1 step 7b**
+- [x] **Step 2: verify-deploy.ps1 step 7b**
 Após o block do step 7: ler `deploy_head.txt`; ausente → `"runner_image_fresh=NO_BASELINE (informational — reboot may have cleared TEMP)"`; presente → comparar `docker image inspect artex-runner:local --format '{{.Created}}'` com o epoch: image mais nova que o baseline → `runner_image_fresh=OK`, senão → `runner_image_fresh=STALE (fix: redeploy or docker compose up -d --no-deps --force-recreate artex-runner)`. Nunca throw.
-- [ ] **Step 3: Verificação funcional**
+- [x] **Step 3: Verificação funcional**
 Run: `pwsh -NoProfile -File scripts\verify-deploy.ps1` agora mesmo (serviços atuais seguem no ar).
 Expected: linha 7b presente — hoje deve dar `NO_BASELINE` (arquivo ainda não existe) ou `OK/STALE` se o deploy do dia já tiver criado tudo em sequência; ambos válidos, o que importa é a linha sair sem erro.
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add scripts/deploy.ps1 scripts/verify-deploy.ps1
@@ -245,10 +247,10 @@ git commit -m "feat(ops): runner freshness baseline in deploy/verify pair (onda 
 
 **Interfaces:** nenhuma (docs).
 
-- [ ] **Step 1: Inventário real**
+- [x] **Step 1: Inventário real**
 Run: `Get-ChildItem -Directory | Where-Object { Test-Path (Join-Path $_.FullName '*.go') }` — lista canônica dos pacotes.
-- [ ] **Step 2: Reescrever §2** com TODOS os pacotes (os 9 faltantes: canary, validators, cvss, quota, enrich, chatbridge, egress-guard, archivestore, hardening) e `report` incluindo formatos reais atuais (md/csv/json + campos CVSS). Nota de rodapé: mains de `cmd/*` são wrappers finos sem testes por convenção (H6/b).
-- [ ] **Step 3: Commit** `docs(arch): package map + report formats current (onda 6 H4b)`.
+- [x] **Step 2: Reescrever §2** com TODOS os pacotes (os 9 faltantes: canary, validators, cvss, quota, enrich, chatbridge, egress-guard, archivestore, hardening) e `report` incluindo formatos reais atuais (md/csv/json + campos CVSS). Nota de rodapé: mains de `cmd/*` são wrappers finos sem testes por convenção (H6/b).
+- [x] **Step 3: Commit** `docs(arch): package map + report formats current (onda 6 H4b)`.
 
 ---
 
@@ -258,15 +260,17 @@ Run: `Get-ChildItem -Directory | Where-Object { Test-Path (Join-Path $_.FullName
 
 Regras (spec): movimento BYTE-exato; 1 commit por cluster; gate (build+vet+testes do pacote) verde APÓS cada commit; teto-mira ~1500 linhas por arquivo novo; o que não dividir coesivamente fica documentado como exceção em `docs/ARCHITECTURE.md` §2 (nota), não vira dívida aberta.
 
-- [ ] **Step 1: Índice de funções**
+- [x] **Step 1: Índice de funções**
 Run: `Select-String -Path server\server.go -Pattern '^func ' | %{ "$($_.LineNumber) $($_.Line)" }` — agrupar por domínio (findings, tasks, settings/config, intercept-config, reports/exports, auth, utils). Decidir os clusters a mover (mínimo: findings + settings/config, até reduzir server.go a < 2500 linhas).
-- [ ] **Step 2..N: Um ciclo por cluster**
+- [x] **Step 2..N: Um ciclo por cluster**
   (a) criar `server/<cluster>_api.go` com `package server` + imports necessários + as funções MOVIDAS (byte-exatas, `git diff -M` puro);
   (b) remover do `server.go`;
   (c) Run: `go build ./... && go vet ./server/` + `go test ./server/ -count=1 -timeout 8m` (9p ok p/ pacote; se estourar 15 min usar perna ext4);
   (d) commit `refactor(server): move <cluster> handlers to server/<cluster>_api.go (onda 6 H5)`.
-- [ ] **Step N+1: Revisão dos outros 4 grandes**
+- [x] **Step N+1: Revisão dos outros 4 grandes**
 Para cada um: índice de funções + decisão mover/exceção. `agent/tools.go` candidato provável (definições de tools agrupáveis por família); os demais, se não houver cluster coeso, nota de exceção em ARCHITECTURE.md (commit docs único no fim: `docs(arch): god-file exceptions register (onda 6 H5)`).
+
+**Landed (2026-12-04):** A `06b862d` · G `969e7ed` · D `3c4c9d9` · E `2cc8893` · F `e30587c` · C `e097067` · B `aded58a` · SMG1 `d8fb81e` · SMG2 `23f11ea` · SMG3 `301e4b1` · AGT1 `b622e83`. Resultado: `server.go` 4954→2167, `server_mgmt.go` 3109→436, `tools.go` 2985→2284; exceções registradas em ARCHITECTURE.md §2.
 
 ---
 

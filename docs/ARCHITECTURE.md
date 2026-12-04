@@ -76,6 +76,42 @@ The frontend lives in `web/` (Next.js 16, React 19) and is embedded into the Go
 binary via `server/webui_embed.go` when built with `-tags embedui`. Operator skills
 are plain `skills/<name>/SKILL.md` directories (19 shipped), loaded from `SkillDir()`.
 
+### God-file register (onda 6 H5)
+
+The legacy god-files were split by cohesive domain during onda 6 — byte-exact
+moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
+
+| File | Lines | Domain |
+|------|-------|--------|
+| `server/server.go` | 2167 | routing, task lifecycle, orchestration core |
+| `server/server_mgmt.go` | 436 | task-delete flow + prompt template helpers (shared by all agent sections) |
+| `server/findings_api.go` | 608 | findings HTTP API |
+| `server/chat_api.go` | 300 | chat/sessions HTTP API |
+| `server/settings_api.go` | 467 | app settings + runtime toggles |
+| `server/traffic_api.go` | 318 | traffic capture HTTP API |
+| `server/activity_api.go` | 500 | activity / worker-log HTTP API |
+| `server/llm_config.go` | 710 | LLM config handlers + profile load/save/apply internals + provider cache |
+| `server/agent_admin_api.go` | 858 | agent, tool & MCP admin handlers |
+| `server/skills_api.go` | 982 | skills filesystem API + visibility endpoints |
+| `server/profile_model_api.go` | 894 | LLM profile admin + SSRF-safe model URL guard |
+| `agent/tools_overview.go` | 723 | graph & related-task overview data builders |
+| `agent/tools.go` | 2284 | ToolSet + per-tool builder closures |
+
+**Documented exceptions** (reviewed during H5, intentionally NOT split — not open debt):
+
+- `traffic/traffic.go` (~2890): one cohesive engine — proxy wiring, request
+  recording, blob spill and search/pagination SQL all interlock through shared
+  receiver state; no self-contained domain cluster inside.
+- `db/exploration.go` (~2466): one cohesive store — the `ExplorationStore`
+  method set is a single CRUD interface over one table family.
+- `agent/tools.go` (~2284 post-split): each tool is a self-contained builder
+  closure over shared `needExploration`/`jsonResult` plumbing; tool "families"
+  are 3–6 tiny tools each, so per-family files would fragment rather than
+  clarify. Revisit only if one family grows past ~500 lines.
+
+Rule applied (spec §H5): split when a cohesive cluster is obvious, otherwise a
+register note here. No open debt.
+
 ## 3. End-to-end flow: goal → finding with evidence
 
 1. **Task creation.** `server.createTask` → `Manager.CreateTaskWithOptions` writes the
