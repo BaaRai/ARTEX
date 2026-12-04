@@ -22,6 +22,7 @@ import (
 	"github.com/mkilijanek/artex/agent"
 	"github.com/mkilijanek/artex/config"
 	"github.com/mkilijanek/artex/db"
+	"github.com/mkilijanek/artex/detectvalidate"
 	"github.com/mkilijanek/artex/notify"
 	"github.com/mkilijanek/artex/sandbox"
 	"github.com/mkilijanek/artex/server"
@@ -135,6 +136,8 @@ func run() int {
 		DSN:          dsn,
 		AuthAsserted: os.Getenv("ARTEX_SIGNAL_DB_AUTH_ASSERTED") == "1",
 	}
+	// The detection validation workspace's credentials, read once like the others and scrubbed with them.
+	detectCfg := detectvalidate.ConfigFromEnv(os.Getenv)
 	server.ScrubSecretEnv()
 
 	// Steps 2-7: kill leftovers, TMPDIR, PATH, permissions, the self-check, the mode.
@@ -197,6 +200,12 @@ func run() int {
 	}
 
 	options := []server.Option{server.WithControlPlane(*addr, *proxy), server.WithEnvLLM(envLLM, envLLMOK)}
+	if dv, err := detectCfg.Build(*proxy); err != nil {
+		log.Printf("[detect] validation backend not started: %v", err)
+	} else if dv != nil {
+		options = append(options, server.WithDetectionValidator(dv))
+		log.Printf("[detect] validation backend configured (workspace queries enabled)")
+	}
 	options = append(options, server.WithSandbox(sandboxClient, sandboxCfg.Mode))
 	if endpointsErr == nil {
 		options = append(options, server.WithDatabaseEndpoints(dbEndpoints))
