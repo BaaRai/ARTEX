@@ -296,6 +296,9 @@ func (l *targetList) scan(s string) {
 		if start > 0 && (isWord(b[start-1]) || b[start-1] == '.') {
 			return false
 		}
+		if hasVersionPrefix(b, start) {
+			return false
+		}
 		// The address alone, when what follows it is not a port or a prefix length.
 		addrEnd := start + bytes.IndexAny(b[start:end], "/:")
 		if addrEnd < start {
@@ -361,6 +364,38 @@ func endsToken(b []byte, i int) bool {
 
 func isWord(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+// hasVersionPrefix reports whether a dotted-quad at b[start:] is the version
+// component of a name/version or name-version token (such as Chrome/156.0.0.0,
+// Edg/156.0.0.0, or app-1.2.3.4).
+//
+// For '/', the name before '/' must not itself be preceded by '/' or '\', so
+// filesystem and Bash network paths like /dev/tcp/203.0.113.1/4444 are still
+// read as targets.
+func hasVersionPrefix(b []byte, start int) bool {
+	if start < 2 {
+		return false
+	}
+	sep := b[start-1]
+	if sep != '/' && sep != '-' {
+		return false
+	}
+	i := start - 2
+	hasLetter := false
+	for i >= 0 && (isWord(b[i]) || b[i] == '-' || b[i] == '.') {
+		if b[i] >= 'a' && b[i] <= 'z' || b[i] >= 'A' && b[i] <= 'Z' {
+			hasLetter = true
+		}
+		i--
+	}
+	if !hasLetter {
+		return false
+	}
+	if sep == '/' && i >= 0 && (b[i] == '/' || b[i] == '\\') {
+		return false
+	}
+	return true
 }
 
 // validPort returns the port s names, 0 when it is not one.
