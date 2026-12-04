@@ -935,7 +935,8 @@ func TestIPPinDoesNotCoverNameOnSameIP(t *testing.T) {
 
 // Behind the upstream egress proxy the proxy chooses the address. Every pin is
 // name-only at call time, whatever its row says: a changed address neither
-// blocks nor asks. A pin approved under the proxy stays name-only without it.
+// blocks nor asks. Without the proxy the addresses are compared again, also
+// for a pin whose row says it was approved name-only.
 func TestUpstreamProxyMakesPinsNameOnlyAtCallTime(t *testing.T) {
 	g := newGate(t)
 	proxied := false
@@ -973,9 +974,12 @@ func TestUpstreamProxyMakesPinsNameOnlyAtCallTime(t *testing.T) {
 	proxied = false
 	g.requests("changed address, proxy off again", g.fetch(appURL))
 
-	// A pin whose row is name-only stays name-only without the proxy.
+	// A pin whose row is name-only is not name-only without the proxy: the row
+	// records how it was approved, not the path of this call.
 	pin.NameOnlyEffective = true
-	g.passes("name-only pin, no proxy", g.fetch(appURL))
+	g.requests("name-only pin, no proxy", g.fetch(appURL))
+	proxied = true
+	g.passes("name-only pin, proxy on again", g.fetch(appURL))
 }
 
 // A custom tool that carries its own proxy cannot enforce an approved IP, so

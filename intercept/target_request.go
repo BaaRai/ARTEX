@@ -44,6 +44,10 @@ type TargetRequest struct {
 	// RedirectFrom is the origin (host:port) of the redirect that leads to the
 	// target; empty when the call names the target itself.
 	RedirectFrom string
+	// NameOnly: the check that raised the request decides traffic a proxy
+	// carries, so the proxy chooses the address. Never set for a connection
+	// the platform opens itself.
+	NameOnly bool
 }
 
 // TargetResult is the outcome of RequestTargets. Code is empty when every
@@ -291,14 +295,10 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 // call writes the row it emits the approval card; an attaching call writes and
 // emits nothing, and never rewrites the addresses a human may be reading.
 func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeRef, scope TargetScope, toolName string, input []byte, t TargetRequest, ask *Decision) (*targetWaiter, error) {
-	i.mu.RLock()
-	proxied := i.upstreamProxy
-	i.mu.RUnlock()
-	// Behind the upstream proxy the proxy chooses the address: the approval is
-	// for the name, and the pin created from this row says so. A direct hop is
-	// not behind it: the tool dials it itself, so the approval and its pin bind
-	// the addresses a human reads.
-	nameOnly := !DirectHop(ctx) && proxied != nil && proxied()
+	// Raised for traffic a proxy carries, the approval covers the name for that
+	// traffic, and the row and the pin record it. Raised for a connection the
+	// platform opens itself, it is never name-only.
+	nameOnly := t.NameOnly
 
 	dec := Decision{Action: "ask"}
 	if ask != nil {
@@ -481,9 +481,10 @@ func targetReason(scope TargetScope, t TargetRequest, ask *Decision, nameOnly bo
 	}
 	fmt.Fprintf(&b, " Approving pins these addresses for %s until revoked.", bound)
 	if nameOnly {
-		b.WriteString(" Egress goes through the upstream proxy, which chooses the address it connects to." +
-			" The addresses listed are what the platform resolved. This approval is name-only." +
-			" The platform does not bind the connection to these addresses.")
+		b.WriteString(" This call's traffic goes through a proxy, which chooses the address it connects to." +
+			" The addresses listed are what the platform resolved. For traffic through a proxy this approval is name-only:" +
+			" the platform does not bind that connection to these addresses." +
+			" A connection the platform opens itself, without a proxy, still goes only to the addresses listed.")
 	}
 	return b.String()
 }

@@ -238,7 +238,8 @@ type Interceptor struct {
 
 // SetUpstreamProxyCheck installs the function that reports whether an upstream
 // egress proxy is configured. Behind one the proxy chooses the address it
-// connects to, so a target approval given while it is set is name-only.
+// connects to, so a tool call checked while it is set uses its pins by name
+// only. A connection PinnedDialer opens itself is never name-only.
 func (i *Interceptor) SetUpstreamProxyCheck(f func() bool) {
 	i.mu.Lock()
 	i.upstreamProxy = f
@@ -247,7 +248,8 @@ func (i *Interceptor) SetUpstreamProxyCheck(f func() bool) {
 
 // SetToolProxyCheck installs the function that reports whether a tool sends its
 // own traffic through a proxy. The proxy then chooses the address it connects
-// to, so a target approval for that call is name-only. Passing nil disables it.
+// to, so the check of that call uses its pins by name only (a connection
+// PinnedDialer opens itself never is). Passing nil disables it.
 func (i *Interceptor) SetToolProxyCheck(f func(string) bool) {
 	i.mu.Lock()
 	i.toolProxy = f
