@@ -1,0 +1,4 @@
+﻿ID,Name,Class,Severity,Status,Task,Found At,Summary,Traffic Evidence Count,Traffic Evidence IDs,Ticket ID
+7,SQL injection in /login,sqli,high,confirmed,lab web,2026-11-03 10:00:00,The id parameter is concatenated.,0,,SEC-1
+9,Reflected XSS,xss,medium,pending,,2026-11-03 11:00:00,q is reflected.,0,,
+11,info,info,info,pending,,2026-11-03 12:00:00,,0,,
