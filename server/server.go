@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/base64"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2704,6 +2705,7 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 //	scope   = filtered (keep the page filters) | all (everything) | selected (checked ids)
 //	format  = md-single (one combined .md) | md-zip (one .md per vulnerability, zipped)
 	//	          | csv | json | sarif (SARIF 2.1.0 log, CWE-mapped rules)
+	//	          | html (self-contained zero-JS page) | pdf (A4 portrait via gofpdf)
 //	ids     = comma-separated finding ids (required when scope=selected)
 //	Filter params severity/status/report_state/vulnclass/task_id/q/sort match the list endpoint (used when scope=filtered).
 // cweResolver maps finding classes to CWEs for SARIF export. The knowledge
@@ -2807,6 +2809,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		setDownload("application/sarif+json; charset=utf-8", "findings-"+stamp+".sarif.json")
 		_, _ = w.Write(report.FindingsSARIF(fs, cweResolver, now))
 	default:
+	case "html": 		setDownload("text/html; charset=utf-8", "findings-"+stamp+".html") 		_, _ = w.Write([]byte(report.FindingsHTML(fs, now))) 	case "pdf": 		var buf bytes.Buffer 		if err := report.FindingsPDF(&buf, fs, now); err != nil { 			writeErr(w, 500, err.Error()) 			return 		} 		setDownload("application/pdf", "findings-"+stamp+".pdf") 		http.ServeContent(w, r, "findings.pdf", now, bytes.NewReader(buf.Bytes()))
 		writeErr(w, 400, "bad format: "+format)
 	}
 }
