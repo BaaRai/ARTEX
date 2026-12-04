@@ -325,18 +325,37 @@ func workerTrafficBlock(recording bool) string {
 	return "\n\n**Traffic tools**:\n- traffic_search / traffic_get / traffic_blob / traffic_messages: review responses, find already-visited resources — **check the traffic first, don't curl the same URL twice**. traffic_search **requires a host** and by default returns only 3 ultra-light index entries (id/method/url/status/resp_len, no response content) — explicitly raise limit when you need more; body_contains does full-text search in request/response bodies (at least 3 characters; supports substrings and CJK text, e.g. for passwords/keys/errors/internal addresses); to see one entry's raw content use traffic_get(id) — oversized bodies show as @blob sha256:<hash>, fetched in segments with traffic_blob(hash). WebSocket (status 101) and SSE (text/event-stream) records are captured too: traffic_get shows the handshake, and traffic_messages(id) lists their messages in order with direction and type."
 }
 
+// promptWorkDir is the work-directory path shown to an agent in its prompt. In
+// sandbox mode the agent's filesystem is the worker container's, where the
+// per-intent run dir is mounted at /workspace/<leaf> — NOT the panel host path
+// under /app/data/tasks. Telling the agent the host path makes it write to a
+// read-only /app in raw shell commands (only the cwd is remapped, not absolute
+// paths inside a command). Outside sandbox mode the host path is the real path.
+func promptWorkDir(runDir string) string {
+	if SandboxRequired() {
+		return containerWorkdir(filepath.Dir(runDir), runDir)
+	}
+	return runDir
+}
+
 // artifactSpec is section [C]: the code-owned, non-editable tail appended to every
 // pentest agent's prompt — intermediate artifacts must land in the shared work
 // dir, never /tmp. Guaranteed present regardless of how the DB body is edited.
 func artifactSpec(dir string) string {
-	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this task's work directory " + dir + "** (a relative path writes here; the absolute path works too) — **do NOT write to /tmp, do NOT use other absolute paths**."
+	dir = promptWorkDir(dir)
+	containerNote := ""
+	if SandboxRequired() {
+		containerNote = "; the absolute path above is the container path for shell commands only"
+	}
+	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this task's work directory " + dir + "** (it is your current working directory — use relative paths for shell commands and file tools" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**."
 }
 
 // workerArtifactSpec is the worker's section [C]: its per-intent run dir is
 // pre-created by the engine (ensureRunDir), so it just writes relative paths there
 // — no manual mkdir, no cross-worker name collisions.
 func workerArtifactSpec(runDir string) string {
-	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + runDir + "** (already created automatically; just write with relative paths there — no manual mkdir needed) — **do NOT write to /tmp, do NOT use other absolute paths**."
+	dir := promptWorkDir(runDir)
+	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + dir + "** (already created automatically and set as your current working directory; just write with relative paths — no manual mkdir needed) — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**."
 }
 
 // mainRunDirName is the run directory of a task's main agent and planner.
@@ -759,7 +778,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	noaSession := WorkerSessionID(ts.ID(), intent.ID)
 	enableNoa(&opts, w.noaEnabledFn, w.workDir, noaSession, noaWarn(noaSession))
 	ctx = attachSideCapture(ctx, &opts)
-	s := agentcore.NewSession(opts)
+	s := newSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
 
 	// Resume prior conversation if this intent was paused/blocked/exhausted and is

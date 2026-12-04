@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/Autumn-27/artex/sandbox"
 )
@@ -22,32 +25,81 @@ func envOr(k, def string) string {
 	return def
 }
 
+// parseDNSList splits ARTEX_TASK_DNS (comma, space, tab or newline separated
+// IPv4/IPv6 addresses) into the DockerConfig.TaskDNS slice. Invalid entries
+// are dropped with a warning rather than failing the runner: DNS placement
+// is a performance tuning knob, not a security control.
+func parseDNSList(v string) []string {
+	var out []string
+	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if net.ParseIP(f) == nil {
+			log.Printf("[runner] ARTEX_TASK_DNS: ignoring invalid address %q", f)
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
+// ("docker", the default, or "kubernetes").
+func buildBackend() (sandbox.Backend, error) {
+	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
+	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
+	workerImage := envOr(sandbox.EnvWorkerImage, sandbox.DefaultWorkerImage)
+	proxyImage := envOr(sandbox.EnvProxyImage, sandbox.DefaultProxyImage)
+
+	switch kind := strings.ToLower(envOr(sandbox.EnvRunnerBackend, sandbox.BackendDocker)); kind {
+	case sandbox.BackendDocker:
+		sock := envOr("DOCKER_SOCK", "/var/run/docker.sock")
+		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
+			sock = strings.TrimPrefix(dh, "unix://")
+		}
+		log.Printf("[runner] backend=docker socket=%s", sock)
+		return sandbox.NewDockerBackend(sandbox.DockerConfig{
+			SocketPath:        sock,
+			WorkerImage:       workerImage,
+			ProxyImage:        proxyImage,
+			WorkspaceRoot:     wsRoot,
+			HostWorkspaceRoot: envOr("ARTEX_HOST_WORKSPACE_ROOT", wsRoot),
+			AuditRoot:         auditRoot,
+			HostAuditRoot:     envOr("ARTEX_HOST_AUDIT_ROOT", auditRoot),
+			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
+			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
+			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
+		}), nil
+	case sandbox.BackendKubernetes:
+		cfg, err := sandbox.KubeConfigFromEnv()
+		if err != nil {
+			return nil, err
+		}
+		cfg.WorkerImage, cfg.ProxyImage = workerImage, proxyImage
+		cfg.WorkspaceRoot, cfg.AuditRoot = wsRoot, auditRoot
+		b, err := sandbox.NewKubernetesBackend(cfg)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("[runner] backend=kubernetes namespace=%s claim=%s", b.Namespace(), cfg.DataClaim)
+		return b, nil
+	default:
+		return nil, fmt.Errorf("invalid %s=%q (want %q or %q)", sandbox.EnvRunnerBackend, kind, sandbox.BackendDocker, sandbox.BackendKubernetes)
+	}
+}
+
 func main() {
 	token := strings.TrimSpace(os.Getenv(sandbox.EnvRunnerToken))
 	if token == "" {
 		log.Fatalf("[runner] %s is required (refusing to start unauthenticated)", sandbox.EnvRunnerToken)
 	}
 	addr := envOr("ARTEX_RUNNER_ADDR", sandbox.DefaultRunnerAddr)
-	sock := envOr("DOCKER_SOCK", "/var/run/docker.sock")
-	if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
-		sock = strings.TrimPrefix(dh, "unix://")
+	backend, err := buildBackend()
+	if err != nil {
+		log.Fatalf("[runner] %v", err)
 	}
-
-	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
-	hostWSRoot := envOr("ARTEX_HOST_WORKSPACE_ROOT", wsRoot)
-	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
-	hostAuditRoot := envOr("ARTEX_HOST_AUDIT_ROOT", auditRoot)
-	backend := sandbox.NewDockerBackend(sandbox.DockerConfig{
-		SocketPath:        sock,
-		WorkerImage:       envOr(sandbox.EnvWorkerImage, sandbox.DefaultWorkerImage),
-		ProxyImage:        envOr(sandbox.EnvProxyImage, sandbox.DefaultProxyImage),
-		WorkspaceRoot:     wsRoot,
-		HostWorkspaceRoot: hostWSRoot,
-		AuditRoot:         auditRoot,
-		HostAuditRoot:     hostAuditRoot,
-		TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
-		EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
-	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

@@ -2828,4 +2828,6 @@
   "No grouping": "Sem agrupamento",
   "Findings linked to multiple assets appear in each group. Findings without a linked asset go to Unassigned.": "Vulnerabilidades ligadas a vários ativos aparecem em cada grupo. As que não possuem ativo ficam em Não atribuído.",
   "The default JSON body sends groups. Custom templates must use .Groups to output asset groups.": "O corpo JSON padrão envia os grupos. Modelos personalizados devem usar .Groups para exportar grupos de ativos."
+  "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "A aprovação de alvos está desativada em {count} tarefas não concluídas ({optOut} desativações explícitas). Outros controles de rede se aplicam separadamente.",
+  "Target-gate status is unavailable. Check task settings before proceeding.": "O status da aprovação de alvos está indisponível. Verifique as configurações das tarefas antes de continuar."
 }

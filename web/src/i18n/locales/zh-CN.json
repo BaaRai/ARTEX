@@ -2828,4 +2828,6 @@
   "No grouping": "不分组",
   "Findings linked to multiple assets appear in each group. Findings without a linked asset go to Unassigned.": "关联多个资产的漏洞会出现在各自分组中；未关联资产的漏洞放入“未归属”组。",
   "The default JSON body sends groups. Custom templates must use .Groups to output asset groups.": "默认 JSON 请求体会发送分组；自定义模板需使用 .Groups 输出资产分组。"
+  "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "有 {count} 个未完成任务关闭了目标审批（其中 {optOut} 个为明确关闭）。其他网络控制仍单独生效。",
+  "Target-gate status is unavailable. Check task settings before proceeding.": "目标审批状态暂时不可用。继续之前请检查任务设置。"
 }

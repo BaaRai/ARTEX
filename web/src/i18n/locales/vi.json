@@ -2828,4 +2828,6 @@
   "No grouping": "Không nhóm",
   "Findings linked to multiple assets appear in each group. Findings without a linked asset go to Unassigned.": "Lỗ hổng liên kết với nhiều tài sản sẽ xuất hiện trong từng nhóm. Lỗ hổng chưa có tài sản được đưa vào nhóm Chưa gán.",
   "The default JSON body sends groups. Custom templates must use .Groups to output asset groups.": "Nội dung JSON mặc định gửi các nhóm. Mẫu tùy chỉnh cần dùng .Groups để xuất nhóm tài sản."
+  "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "Phê duyệt mục tiêu đã tắt cho {count} tác vụ chưa hoàn tất ({optOut} tác vụ được tắt rõ ràng). Các biện pháp kiểm soát mạng khác vẫn áp dụng riêng.",
+  "Target-gate status is unavailable. Check task settings before proceeding.": "Không thể xem trạng thái phê duyệt mục tiêu. Hãy kiểm tra cài đặt tác vụ trước khi tiếp tục."
 }
