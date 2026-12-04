@@ -82,23 +82,27 @@ export default function MCPPage() {
     setForm((f) => ({ ...f, ...patch }));
   }
 
-  function parseEnv(text: string): Record<string, string> {
-    const out: Record<string, string> = {};
+  // Stored values are never sent to the browser: an existing key is listed as KEY=<KEPT> and
+  // goes back as null (keep). Retyping the value replaces it, deleting the line removes the key.
+  const KEPT = "<unchanged>";
+  function parseEnv(text: string): Record<string, string | null> {
+    const out: Record<string, string | null> = {};
     for (const line of text.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       const idx = trimmed.indexOf("=");
       if (idx > 0) {
         const key = trimmed.slice(0, idx).trim();
-        if (key) out[key] = trimmed.slice(idx + 1).trim();
+        if (key) {
+          const value = trimmed.slice(idx + 1).trim();
+          out[key] = value === KEPT ? null : value;
+        }
       }
     }
     return out;
   }
-  function envToText(env: Record<string, string> | undefined): string {
-    return Object.entries(env ?? {})
-      .map(([k, v]) => `${k}=${v}`)
-      .join("\n");
+  function envToText(keys: string[] | undefined): string {
+    return (keys ?? []).map((k) => `${k}=${KEPT}`).join("\n");
   }
 
   function openAdd() {
@@ -117,7 +121,7 @@ export default function MCPPage() {
       command: s.command ?? "",
       args: (s.args ?? []).join(" "),
       url: s.url ?? "",
-      env: envToText(s.env),
+      env: envToText(s.env_keys),
       insecure: s.insecure ?? false,
       timeoutSeconds: s.timeout_seconds ? String(s.timeout_seconds) : "",
     });
