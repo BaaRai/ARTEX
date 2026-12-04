@@ -4,6 +4,36 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Detection validation backend (off by default)
+
+Issue 90, part of the detection engineering epic (issue 87). Design and operator notes:
+`docs/detection-validation.md`. Nothing is reachable from agent tools and the feature ships switched off.
+
+#### Added
+
+- **`detectvalidate` package**: validates a Sigma or KQL rule against one Azure Log Analytics workspace and returns
+  hit counts through a narrow `Validator` interface for the detection engine. Windows come from the capture times
+  (Unix seconds) of the finding's bound traffic: attack = first/last bound traffic plus or minus 15 minutes, baseline
+  = the same span 1 and 7 days earlier, sent as the API `timespan`. A finding without bound traffic is `unvalidated`
+  with a reason.
+- **Ingestion delay**: no query before the last bound traffic is `ARTEX_DETECT_INGEST_DELAY` old (default 10 minutes);
+  an empty window shortly after is deferred, not recorded as a gap; `telemetry_gap` needs a configured liveness
+  query. The result records when the query ran relative to the window.
+- **Server-side reject list for KQL**: `workspace()`, `app()`, `resource()`, `cluster()`, `database()`, `externaldata`,
+  `evaluate`, `search`, `find`, `union` with a wildcard, `set` and management commands are refused on tokens, before
+  the client and again inside it.
+- **Credentials** from `ARTEX_DETECT_CREDENTIALS_FILE` (a 0400 JSON file, preferred) or `ARTEX_DETECT_LA_WORKSPACE_ID`,
+  `_TENANT_ID`, `_CLIENT_ID`, `_CLIENT_SECRET` are read once at startup; every `ARTEX_DETECT_*` variable is then
+  removed from the process environment like the other startup secrets, so worker shells cannot read them. Fixed
+  hosts, redirects refused, the recording proxy refused as detection proxy, token cached in memory only.
+- **Counts only**: stored detail holds hit counts, windows and timing. Sample rows are opt-in
+  (`ARTEX_DETECT_SAMPLES=on`: 5 rows, 20 columns, 256 characters), capped and redacted. The engine can charge its query cap
+  before every query and gets one record per query. Baseline hits inside known attack windows of the same
+  task are labelled and do not make a rule noisy.
+- **Sigma compilation behind an interface**: an operator-provided executable (`ARTEX_DETECT_SIGMA_COMPILER`) with a
+  stdin/stdout/exit-code contract; no Python or pySigma is added to the image. The required pinned tooling and the
+  table mapping are documented as configuration. Not verified against a real Azure workspace: that needs the owner's
+  lab (acceptance criterion 13).
 ### Fixed
 
 - test(server): `TestBudgetObserveChangesNoOutcome` no longer flakes in the full suite. It read the global logger before the budget seed goroutine logged its crossings, and several tests restored a stale writer (`defer log.SetOutput(log.Writer())`, or `os.Stderr`) instead of the previous one. The test now reads a per-engine log sink after the ledgers settle.
