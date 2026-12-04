@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -12,7 +13,7 @@ var sharedHeaders = map[string]string{
 	"X-Content-Type-Options":  "nosniff",
 	"Referrer-Policy":         "same-origin",
 	"X-Frame-Options":         "SAMEORIGIN",
-	"Content-Security-Policy": "frame-ancestors 'self'",
+	"Content-Security-Policy": "frame-ancestors 'self'; img-src 'self' data: blob:",
 }
 
 // consoleOnlyHeaders must stay off the API: they are document headers.
@@ -105,5 +106,30 @@ func TestHSTSFromTrustedProxy(t *testing.T) {
 	untrusted.ServeHTTP(res, spoof)
 	if got := res.Result().Header.Get("Strict-Transport-Security"); got != "" {
 		t.Errorf("untrusted peer: HSTS = %q, want none", got)
+	}
+}
+
+// The console renders Markdown from agent and target text. Without img-src a
+// Markdown image pointing off-origin is fetched as soon as it renders, which
+// leaks whatever the URL carries; the policy keeps images on this origin.
+func TestConsoleCSPImgSrc(t *testing.T) {
+	handler := (&Server{}).Handler()
+
+	for _, path := range []string{"/", "/settings/", "/function/findings/detail/"} {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
+		csp := res.Result().Header.Get("Content-Security-Policy")
+		directives := map[string]string{}
+		for _, d := range strings.Split(csp, ";") {
+			d = strings.TrimSpace(d)
+			name, _, _ := strings.Cut(d, " ")
+			directives[name] = d
+		}
+		if got, want := directives["img-src"], "img-src 'self' data: blob:"; got != want {
+			t.Errorf("%s: CSP img-src = %q, want %q (full policy %q)", path, got, want, csp)
+		}
+		if got, want := directives["frame-ancestors"], "frame-ancestors 'self'"; got != want {
+			t.Errorf("%s: CSP frame-ancestors = %q, want %q (full policy %q)", path, got, want, csp)
+		}
 	}
 }
