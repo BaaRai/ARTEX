@@ -882,6 +882,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/lessons/extract", perm.Authenticated, s.extractTaskLessons)
 	s.handle(mux, "PATCH /api/tasks/{id}", perm.Authenticated, s.updateTaskMetadata)
 	s.handle(mux, "PATCH /api/tasks/{id}/category", perm.Authenticated, s.updateTaskCategory)
+	s.handle(mux, "GET /api/tasks/{id}/assessment", perm.Authenticated, s.taskAssessmentGet)
+	s.handle(mux, "PUT /api/tasks/{id}/assessment", perm.Authenticated, s.taskAssessmentPut)
 	// task-level asset interception/allow rules
 	s.handle(mux, "GET /api/tasks/{id}/intercept-rules", perm.Authenticated, s.taskInterceptListRules)
 	s.handle(mux, "POST /api/tasks/{id}/intercept-rules", perm.Authenticated, s.taskInterceptCreateRule)

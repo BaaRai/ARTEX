@@ -42,6 +42,11 @@ type DBFinding struct {
 	Counterevidence     string // what was tested and did not work; optional, "" = not given
 	ConfidenceRationale string // why the conclusion holds; optional, "" = not given
 
+
+	// CanaryMatched: the finding's captured evidence cites this task's own canary
+	// token - strong echo/leak proof independent of the LLM reading of responses.
+	// Column + scan land with the canary wave (#1305); zero until then.
+	CanaryMatched bool
 	// CVSS v3.1 scoring metadata (onda 5.1): CvssVector is the canonical vector
 	// ("" = not scored), CvssScore the FIRST-computed base score (nil = not
 	// scored), CvssConfirmed marks operator ratification. Additive - severity
