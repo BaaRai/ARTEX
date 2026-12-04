@@ -175,16 +175,22 @@ func newDetHarness(t *testing.T, answer func(int, llm.CompletionRequest) (string
 	ctx, cancel := context.WithCancel(context.Background())
 	a.s.ctx = ctx // the fixture's service context is already cancelled
 	h := &detHarness{t: t, a: a, e: e, model: model, ctx: ctx, cancel: cancel}
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-model.release:
-		default:
-			close(model.release)
-		}
-		e.wg.Wait()
-	})
+	t.Cleanup(h.stop)
 	return h
+}
+
+// stop ends the harness's workers and waits for them. The harnesses of one test share one database, and a worker
+// claims any queued run of it, so a test that uses several harnesses stops each one when its phase is over:
+// otherwise a worker of an earlier phase (with its own model script and timeouts) claims a later phase's run.
+// stop is idempotent and is called from the test goroutine only.
+func (h *detHarness) stop() {
+	h.cancel()
+	select {
+	case <-h.model.release:
+	default:
+		close(h.model.release)
+	}
+	h.e.wg.Wait()
 }
 
 func (h *detHarness) startWorkers() { h.e.start(h.ctx) }
@@ -451,6 +457,7 @@ func TestDetectionEngineNoSupportedStageIsNoRulesWithOneCall(t *testing.T) {
 	if st := h.steps(id)["synthesise"]; len(st) != 1 || st[0].Status != "skipped" {
 		t.Errorf("synthesise must be skipped: %+v", st)
 	}
+	h.stop()
 	// every stage skipped by the synthesis is also no_rules.
 	h2 := newDetHarness(t, func(n int, req llm.CompletionRequest) (string, string, error) {
 		if req.System[0] == detect.SystemReconstruct {
@@ -491,6 +498,7 @@ func TestDetectionEngineCallAndInputBudget(t *testing.T) {
 			t.Errorf("call %d is %d bytes, over the budget %d plus 8 KiB", i, n, budget)
 		}
 	}
+	h.stop()
 	// with a validator the ceiling is eight; a validator that always finds nothing never gets more than two repairs.
 	h2 := newDetHarness(t, func(n int, req llm.CompletionRequest) (string, string, error) {
 		if req.System[0] == detect.SystemRepair {
@@ -600,6 +608,7 @@ func TestDetectionEngineProviderErrorTimeoutAndPanic(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(prevLogOut) })
 	h.startWorkers()
 	run := h.wait(h.startRun(h.a.finding), "completed", "failed", "stopped")
+	h.stop() // the worker logs after it records the end: settle before the log is read
 	if run.EndCode != "provider_error" || strings.Contains(run.Error, "PROVIDERSECRET") || strings.Contains(logs.String(), "PROVIDERSECRET") {
 		t.Fatalf("provider error: %+v\nlog: %s", run, logs.String())
 	}
@@ -612,6 +621,7 @@ func TestDetectionEngineProviderErrorTimeoutAndPanic(t *testing.T) {
 	if run := slow.wait(slow.startRun(slow.a.finding), "completed", "failed", "stopped"); run.EndCode != "model_timeout" {
 		t.Fatalf("call timeout: %+v", run)
 	}
+	slow.stop()
 	long := newDetHarness(t, goodAnswers)
 	long.model.block.Store(true)
 	long.e.callTimeout, long.e.runTimeout = 30*time.Second, 150*time.Millisecond
@@ -619,6 +629,7 @@ func TestDetectionEngineProviderErrorTimeoutAndPanic(t *testing.T) {
 	if run := long.wait(long.startRun(long.a.finding), "completed", "failed", "stopped"); run.EndCode != "run_timeout" || run.Status != "failed" {
 		t.Fatalf("run timeout: %+v", run)
 	}
+	long.stop()
 
 	// A panic ends the run worker_panic, the log has the stack and no request text, and the worker claims the next.
 	var boom atomic.Bool
@@ -640,6 +651,7 @@ func TestDetectionEngineProviderErrorTimeoutAndPanic(t *testing.T) {
 	if run := pan.wait(pan.startRun(second), "completed", "failed", "stopped"); run.Status != "completed" {
 		t.Fatalf("the worker must go on after a panic: %+v", run)
 	}
+	pan.stop() // settle the worker's log writes before the buffer is read
 	if strings.Contains(logs.String(), "PANICTEXT") || !strings.Contains(logs.String(), "worker panic") {
 		t.Errorf("panic log: %s", logs.String())
 	}
@@ -705,6 +717,7 @@ func TestDetectionEngineStopMakesNoFurtherCall(t *testing.T) {
 	if w := h.a.post(fmt.Sprintf("/api/exploration/detections/%d/stop", id), ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"stopped":false`) {
 		t.Fatalf("a second stop is 200: %d %s", w.Code, w.Body)
 	}
+	h.stop()
 	// a pending run is stopped the same way and never claimed.
 	h2 := newDetHarness(t, goodAnswers)
 	pid := h2.startRun(h2.a.finding)
