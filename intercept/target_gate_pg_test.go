@@ -382,17 +382,20 @@ func TestApprovalNeverPinsEmptyAddressList(t *testing.T) {
 	scope := taskScope(t, d, ic, time.Minute)
 	ref := scope.dbRef(t)
 
-	// RequestTargets refuses to open such a request.
+	// RequestTargets refuses to open such a request. (A name nothing approved
+	// is requested without addresses on purpose: Decide resolves it on
+	// approval. Any other request without addresses is refused.)
 	for _, ips := range [][]string{nil, {}} {
 		out := ic.RequestTargets(context.Background(), scope, "WebFetch", webFetchInput,
-			[]TargetRequest{{Host: "app.example.com", Port: 443, Kind: TargetDomain, ResolvedIPs: ips, Reason: "no_pin"}}, nil)
+			[]TargetRequest{{Host: "198.51.100.9", Port: 443, Kind: TargetIP, ResolvedIPs: ips, Reason: "no_pin"}}, nil)
 		if out.Code != TargetResolveFailed || out.PendingID != 0 {
 			t.Fatalf("request with %v: %+v, want %s", ips, out, TargetResolveFailed)
 		}
 	}
 	// One empty target refuses the whole call, before any row is written.
 	out := ic.RequestTargets(context.Background(), scope, "Bash", []byte(`{"command":"x"}`),
-		[]TargetRequest{target("a.example.com", 443, "203.0.113.7"), target("b.example.com", 443)}, nil)
+		[]TargetRequest{target("a.example.com", 443, "203.0.113.7"),
+			{Host: "b.example.com", Port: 443, Kind: TargetDomain, Reason: "new_ip", Pin: &db.TargetPin{ID: 1, Version: 1, PinnedIPs: []string{"203.0.113.8"}}}}, nil)
 	if out.Code != TargetResolveFailed || out.Host != "b.example.com" || allRows(t, d, scope) != 0 {
 		t.Fatalf("mixed call: %+v with %d rows, want %s and no row", out, allRows(t, d, scope), TargetResolveFailed)
 	}
@@ -458,6 +461,10 @@ func TestTargetBlockIsLoggedForConversation(t *testing.T) {
 		_, _ = d.Exec(`DELETE FROM target_pins WHERE conversation_id=$1`, conv.ID)
 	})
 	scope := TargetScope{ConversationID: conv.ID, Enabled: func() bool { return true }, WaitBound: time.Minute, Interceptor: ic}
+	// A pin on another port makes the name one the gate resolves; a name
+	// nothing approved is requested by name and never blocked on its lookup.
+	res.set("app.example.com", "203.0.113.7")
+	pinURL(t, d, ic, scope, "https://app.example.com:8443/")
 	res.errs["app.example.com"] = errors.New("no such host")
 	ctx := WithCall(WithConvID(context.Background(), conv.ID), "WebFetch", fetchInput("https://app.example.com/"))
 	if reqs, out := ic.CheckTargets(ctx, scope, "WebFetch", fetchInput("https://app.example.com/")); out.Code != TargetResolveFailed || len(reqs) != 0 {
