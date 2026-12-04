@@ -1399,6 +1399,7 @@ func (e *Engine) intentWorkContext(ctx context.Context, t *Task) (ectx, workCtx 
 	// the task keeps acting without registering new facts; 0 = plain dispatch.
 	if esc := e.stallEscalatedProfile(t); esc != 0 {
 		workCtx = withLLMProfilePin(workCtx, esc)
+		log.Printf("[stall-escalation] task %s: fact-free streak >= %d, pinning dispatch to profile %d", t.ID, stallEscalateThreshold, esc)
 	}
 	// Onda 1.2: worker intents act directly on the target → offensive step.
 	// Feeds the refusal ladder's matrix (escalation to a stronger model);
