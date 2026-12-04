@@ -710,13 +710,23 @@ func judgeActionLabel(action string) string {
 // Returns (Decision, true) for the first matching enabled rule, or
 // (Decision{}, false) if no rule matches. When the rules cannot be loaded it
 // returns a deny.
+//
+// A deny or ask argv rule that may match (argvPossible) asks, see
+// possibleArgvDecision; a later rule that matches still decides when it
+// denies, since a deny is stricter than that ask.
 func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 	rules, err := i.rules()
 	if err != nil {
 		return storeUnreadableDecision(), true
 	}
+	var possible *Decision
 	for _, r := range rules {
-		if ruleMatches(r, toolName, input) {
+		m := ruleMatch(r, toolName, input)
+		if m == argvPossible && possible == nil {
+			d := possibleArgvDecision(r)
+			possible = &d
+		}
+		if m == argvMatched && (possible == nil || r.Action == "deny") {
 			msg := r.Message
 			if msg == "" {
 				msg = defaultMessage(r.Action, r.Name)
@@ -733,7 +743,42 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 			}, true
 		}
 	}
+	if possible != nil {
+		return *possible, true
+	}
 	return Decision{}, false
+}
+
+// possibleArgvDecision answers a deny or ask argv rule that may match: a part
+// of the command that may run the rule's program is only known when it runs.
+// An ask rule asks as configured. A deny rule asks too, and its approval
+// times out to deny: denying would also refuse every ordinary command whose
+// program is a variable or that pipes a download into a shell, with no way
+// for an operator to let one through, while the ask still runs nothing
+// without an operator's approval.
+func possibleArgvDecision(r compiledRule) Decision {
+	d := persistenceDecision(r)
+	if r.Action == "deny" {
+		d.Action = "ask"
+		d.TimeoutAction = "deny"
+	}
+	d.Message = "intercept rule [" + r.Name + "] may match this command: part of it is only known when it runs, manual approval required"
+	return d
+}
+
+// ruleMatch is ruleMatches, keeping apart a deny or ask argv rule that may
+// match from one that matches.
+func ruleMatch(r compiledRule, toolName string, input []byte) argvMatch {
+	if !r.bad && r.MatchType == "argv" && (r.Action == "deny" || r.Action == "ask") {
+		if r.MatchTarget != "tool_input" {
+			return argvNoMatch
+		}
+		return argvCompoundMatch(r.argv, toolName, input)
+	}
+	if ruleMatches(r, toolName, input) {
+		return argvMatched
+	}
+	return argvNoMatch
 }
 
 // builtinRulePrefix marks the rules seeded by the platform (db.seedDefaultInterceptRules
@@ -813,7 +858,8 @@ func ruleMatches(r compiledRule, toolName string, input []byte) bool {
 		// Allow rules stay strictly limited to a single simple command with
 		// exact derived prefix and denylist enforcement. Deny and ask rules
 		// walk every call in a compound Bash command, stripping known wrappers
-		// and recursing into eval / shell -c payloads.
+		// and recursing into eval / shell -c payloads. One that may match
+		// counts as a match here; Match asks for it instead (ruleMatch).
 		if r.Action == "allow" {
 			if CheckArgvAllow(r.argv) != nil {
 				return false
