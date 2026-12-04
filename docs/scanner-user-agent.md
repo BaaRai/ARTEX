@@ -28,6 +28,24 @@ If your configuration has the pre-release key `assessment_identification`, move 
 
 On their listed origins, task `123` uses `ARTEX-Assessment/1.0 (engagement=FS-17)` and task `456` uses `ARTEX-Assessment/1.0`. Use a reference that both teams can share and that is safe for the receiving service, intermediaries, and their logs. Keep credentials, personal data, and confidential ticket numbers in the private engagement record. See the configuration file search order in the [operations guide](OPS.md#2-configuration-precedence).
 
+### Pinned headers per engagement (onda 4)
+
+Each entry also accepts an optional `headers` map — extra header sets that travel with the identity on every allowed-origin request, so one target session presents one consistent face (for example an engagement ref or an agreed contact header):
+
+```json
+{
+  "task_user_agents": {
+    "123": {
+      "origins": ["https://shop.example.test"],
+      "reference": "FS-17",
+      "headers": { "X-Engagement-Ref": "fs17" }
+    }
+  }
+}
+```
+
+Names must be RFC 7230 tokens; values are single-line (no control characters except tab; UTF-8 allowed). Validation happens at startup like everything else — an invalid file is rejected with a clear error. The pinned set is applied atomically with the User-Agent: it only engages on allowed origins inside the task lane (never conversations), and a header the request already carries always wins. Precedence for the User-Agent itself stays **explicit per-request UA > assessment identity > `ARTEX_TARGET_USER_AGENT` profile env** (the transport layer fills a still-empty header last). The WebFetch lane follows the same rule per URL, so a redirect out of the allowlist keeps the gate but the identity stamp was decided on the original URL. Put `User-Agent` in the map only as a no-op — the UA has its own precedence rule.
+
 ## Phase 1 coverage
 
 The first phase covers ARTEX HTTP custom-tool requests with a matching live task ID and a listed destination origin. It also covers the HTTP enrichment probe if called with that task context for a listed origin. The current production code has no caller that enqueues this probe. Chat requests and editor tests use their normal User-Agent behavior.

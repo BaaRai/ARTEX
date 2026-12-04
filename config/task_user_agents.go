@@ -17,7 +17,20 @@ const assessmentUserAgent = "ARTEX-Assessment/1.0"
 var (
 	assessmentReference = regexp.MustCompile(`^[A-Za-z0-9._-]{0,64}$`)
 	asciiDNSLabel       = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	// RFC 7230 token — the only characters a header NAME may contain.
+	headerToken = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
 )
+
+// headerValueValid allows every byte except controls (tab included) and DEL:
+// pinned values stay single-line and byte-transparent otherwise (UTF-8 ok).
+func headerValueValid(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if c := v[i]; (c < 0x20 && c != '\t') || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
 
 // TaskUserAgents maps opted-in task IDs to their allowed origins and label.
 type TaskUserAgents map[string]AssessmentIdentity
@@ -37,17 +50,20 @@ func (a *TaskUserAgents) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// AssessmentIdentity holds a task's validated assessment identifier and allowed
-// HTTP(S) origins. The zero value is disabled.
+// AssessmentIdentity holds a task's validated assessment identifier, its
+// allowed HTTP(S) origins and the pinned headers that travel with them. The
+// zero value is disabled.
 type AssessmentIdentity struct {
 	userAgent string
 	origins   map[string]struct{}
+	headers   map[string]string
 }
 
 func (a *AssessmentIdentity) UnmarshalJSON(data []byte) error {
 	var entry struct {
-		Reference json.RawMessage `json:"reference"`
-		Origins   []string        `json:"origins"`
+		Reference json.RawMessage   `json:"reference"`
+		Origins   []string          `json:"origins"`
+		Headers   map[string]string `json:"headers"`
 	}
 	if err := json.Unmarshal(data, &entry); err != nil {
 		return err
@@ -77,12 +93,39 @@ func (a *AssessmentIdentity) UnmarshalJSON(data []byte) error {
 		}
 		origins[key] = struct{}{}
 	}
-	*a = AssessmentIdentity{userAgent: ua, origins: origins}
+	headers := make(map[string]string, len(entry.Headers))
+	for name, value := range entry.Headers {
+		if !headerToken.MatchString(name) {
+			return fmt.Errorf("headers key %q must be an RFC 7230 token", name)
+		}
+		if !headerValueValid(value) {
+			return fmt.Errorf("headers value for %q contains a control character", name)
+		}
+		headers[name] = value
+	}
+	if len(headers) == 0 {
+		headers = nil
+	}
+	*a = AssessmentIdentity{userAgent: ua, origins: origins, headers: headers}
 	return nil
 }
 
 // UserAgent returns the stable identifier for this assessment identity.
 func (a AssessmentIdentity) UserAgent() string { return a.userAgent }
+
+// Headers returns the pinned engagement headers of this identity as a fresh
+// copy — mutating the result never reaches the stored identity. Nil when the
+// operator configured none.
+func (a AssessmentIdentity) Headers() map[string]string {
+	if len(a.headers) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(a.headers))
+	for k, v := range a.headers {
+		out[k] = v
+	}
+	return out
+}
 
 // AllowsOrigin reports whether the URL belongs to a configured origin.
 func (a AssessmentIdentity) AllowsOrigin(u *url.URL) bool {

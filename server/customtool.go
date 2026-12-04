@@ -735,7 +735,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
 	// Every redirect hop goes through the target gate, as the rendered URL did.
 	client.CheckRedirect = intercept.RedirectCheck(key)
-	if intercept.ApplyAssessmentUserAgent(req) {
+	if intercept.ApplyTargetIdentity(req) {
 		client.CheckRedirect = assessmentRedirectCheck(client.CheckRedirect)
 	}
 	if sbPolicy != nil {

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/url"
 
 	"github.com/Autumn-27/artex/egress"
@@ -35,8 +36,31 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 		dialer = sandboxScopeDialContext(pol, dialer)
 		disableDirect = true
 	}
-	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: intercept.RedirectCheck("WebFetch"),
-		DialContext: dialer, DisableDirectRetry: disableDirect})
+	fetchCfg := actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: intercept.RedirectCheck("WebFetch"),
+		DialContext: dialer, DisableDirectRetry: disableDirect}
+	if scoped {
+		// Onda 4: the WebFetch lane carries the task's session identity on
+		// in-scope origins (norma v0.4.14 UAFunc/HeadersFunc hooks). Outside
+		// the origin allowlist both hooks return zero values and the norm
+		// default UA stands. Same decision semantics as ApplyTargetIdentity:
+		// the tool itself sets no UA, and a blank UAFunc result makes the
+		// fork fall back to its default.
+		id := scope.AssessmentIdentity
+		inScope := func(u *url.URL) bool { return u != nil && id.AllowsOrigin(u) }
+		fetchCfg.UAFunc = func(req *http.Request) string {
+			if req == nil || !inScope(req.URL) {
+				return ""
+			}
+			return id.UserAgent()
+		}
+		fetchCfg.HeadersFunc = func(req *http.Request) map[string]string {
+			if req == nil || !inScope(req.URL) {
+				return nil
+			}
+			return id.Headers()
+		}
+	}
+	webFetch := actool.NewWebFetch(fetchCfg)
 	var wrapped actool.CoreTool = governedFetch{webFetch}
 	if SandboxRequired() {
 		wrapped = &sandboxScopeWebFetchTool{CoreTool: wrapped, policy: sbPolicy}
