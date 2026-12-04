@@ -221,7 +221,9 @@ func run() int {
 	}
 	// Tighten an existing key directory before running the isolation self-test:
 	// a host bind mount (typically 0755) masks the image's 0700.
-	keyLockErr := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir))
+	// The transcripts and noa archives (whole conversations) too: Norma leaves
+	// them 0755/0644, readable by the executor.
+	keyLockErr := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir), server.LockDownPrivateDataDirs(*dataDir))
 	// Before the stores open and any agent runs: check that the isolation above holds
 	// (server/isolation.go). Startup is fail-closed unless ARTEX_ALLOW_UNISOLATED=1
 	// (or -dev-insecure-no-isolation) is explicitly set.
