@@ -52,7 +52,7 @@ function HeaderLine({ line }: { line: string }) {
   );
 }
 
-function JsonBody({ body }: { body: string }) {
+export function JsonBody({ body }: { body: string }) {
   const parts: React.ReactNode[] = [];
   const tokens = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
   let cursor = 0;
@@ -73,7 +73,7 @@ function JsonBody({ body }: { body: string }) {
   return parts;
 }
 
-function MarkupBody({ body }: { body: string }) {
+export function MarkupBody({ body }: { body: string }) {
   const parts: React.ReactNode[] = [];
   const tags = /<\/?[A-Za-z][^>]*>|<!--[\s\S]*?-->/g;
   let cursor = 0;
