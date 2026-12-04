@@ -1933,7 +1933,7 @@ type createTaskReq struct {
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
 	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
 	Turbo                *bool    `json:"turbo,omitempty"`             // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/false = off. It does not change target_gate, block rules or sandbox egress.
-	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
+	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default ON since onda 3.1 (bounded direct-solve attempt, CAIRN-style Bootstrap); pass false for the classic plan-then-execute flow.
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
 	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default) or "coverage" (Active-SLAM frontier mode)
 	CoverageProfile      string   `json:"coverage_profile,omitempty"`  // built-in profile: web_api, auth_access, recon_surface
@@ -1951,6 +1951,14 @@ type taskCredentialReq struct {
 	Password string `json:"password"`
 	Note     string `json:"note"`
 }
+
+// resolveSeedFirstFlag implements the onda-3.1 bootstrap default: an omitted
+// (null) seed_first_intent means ON — the task starts with ONE bounded
+// direct-solve attempt (CAIRN-style Bootstrap; cap = SeedIntentBudget ≈20% of
+// the task budget, planner wakes on its first fact) before the search
+// machinery takes over. Explicit false keeps the classic plan-then-execute
+// flow. Unrelated to tasks.queue_mode='bootstrap' (first launch vs resume).
+func resolveSeedFirstFlag(v *bool) bool { return v == nil || *v }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskReq
@@ -2056,7 +2064,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
-	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
+	s.launchTask(t, req.Description+" "+req.Goal, resolveSeedFirstFlag(req.SeedFirstIntent))
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
 
