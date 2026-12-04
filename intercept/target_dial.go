@@ -58,6 +58,17 @@ func PinnedDialer(toolName string, scoped bool) func(ctx context.Context, networ
 	}
 }
 
+// PinnedDialerDirect is PinnedDialer for a connection ARTEX opens itself to a
+// named hop, such as a custom HTTP tool's own proxy. The hop is not behind the
+// proxy: the dial is checked and opened on the addresses the decision compared,
+// so a pin for its name cannot be satisfied by a name that later rebinds.
+func PinnedDialerDirect(toolName string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dial := PinnedDialer(toolName, true)
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dial(WithDirectHop(ctx), network, addr)
+	}
+}
+
 // GateOn reports whether ctx carries a target scope whose gate is on.
 func GateOn(ctx context.Context) bool {
 	_, on := renderedScope(ctx)

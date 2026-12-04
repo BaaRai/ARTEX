@@ -591,7 +591,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	}
 	if prov == nil {
 		var err error
-		prov, err = cfg.NewProvider()
+		prov, err = s.guardModelConfig(cfg).NewProvider()
 		if err != nil {
 			return err
 		}
@@ -730,7 +730,9 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 	if !ok {
 		return nil, agent.Config{}, false
 	}
-	prov, err := cfg.NewProvider()
+	// Only the client is built from the guarded copy: the cached cfg stays equal
+	// to loadProfileConfig's, which applyLLM compares with the active profile.
+	prov, err := s.guardModelConfig(cfg).NewProvider()
 	if err != nil {
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
 		return nil, agent.Config{}, false
@@ -1623,6 +1625,11 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	// Keyless formats (Ollama) need no key; the others keep/require one.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		writeErr(w, 400, "api_key required")
+		return
+	}
+	// Same endpoint and proxy guard as a saved profile (checkModelRoute).
+	if err := s.checkModelRoute(r.Context(), cfg); err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	// Validate provider construction before persisting it as the active profile.
@@ -3764,9 +3771,17 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	pq.MatchNone = q.Get("company") != "" && len(hosts) == 0 // a company owning no host matches nothing
 	ex, matched, _ := tr.Page(pq, page, size)
 	count, _ := tr.Count() // global total, for the stat card
+	enabled := s.m.TrafficEnabled()
+	// The proxy agents use: the local recording proxy with capture on, else
+	// the global egress proxy, which may carry user:pass and is masked as in
+	// GET /api/settings.
+	proxy := maskedSecret(s.m.GlobalProxy())
+	if enabled {
+		proxy = tr.ProxyAddr()
+	}
 	writeJSON(w, 200, map[string]any{
-		"enabled":   s.m.TrafficEnabled(), // reflect the capture toggle
-		"proxy":     s.m.ProxyAddr(),
+		"enabled":   enabled, // reflect the capture toggle
+		"proxy":     proxy,
 		"count":     count,   // total recorded (unfiltered)
 		"total":     matched, // rows matching the current filter (for pagination)
 		"page":      page,
