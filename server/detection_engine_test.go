@@ -269,8 +269,9 @@ func TestDetectionEngineRunGoesThroughEveryStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
+	prevLogOut := log.Writer()
 	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	t.Cleanup(func() { log.SetOutput(prevLogOut) })
 	counts := detRowCounts(t, h.a.s.m.pg)
 
 	h.startWorkers()
@@ -594,8 +595,9 @@ func TestDetectionEngineProviderErrorTimeoutAndPanic(t *testing.T) {
 		return "", "", fmt.Errorf("PROVIDERSECRET-8812 upstream said no")
 	})
 	var logs bytes.Buffer
+	prevLogOut := log.Writer()
 	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	t.Cleanup(func() { log.SetOutput(prevLogOut) })
 	h.startWorkers()
 	run := h.wait(h.startRun(h.a.finding), "completed", "failed", "stopped")
 	if run.EndCode != "provider_error" || strings.Contains(run.Error, "PROVIDERSECRET") || strings.Contains(logs.String(), "PROVIDERSECRET") {
@@ -1108,8 +1110,9 @@ func TestDetectionEngineFindingDeletedMidRunEndsQuietly(t *testing.T) {
 	h.model.block.Store(true)
 	fid := h.extraFinding("doomed")
 	var logs bytes.Buffer
+	prevLogOut := log.Writer()
 	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	t.Cleanup(func() { log.SetOutput(prevLogOut) })
 	h.startWorkers()
 	id := h.startRun(fid)
 	deadline := time.Now().Add(10 * time.Second)

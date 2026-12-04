@@ -1603,7 +1603,10 @@ func TestBudgetObserveChangesNoOutcome(t *testing.T) {
 		task := f.newTask()
 		e := f.engine(env)
 		f.wire(e)
-		readLog := captureBudgetLog(t)
+		// The crossing lines go to a per-engine sink, not the process-wide logger: the seed runs on
+		// its own goroutine and logs when it is done, and other tests swap the global logger.
+		warns := &budgetWarnings{}
+		e.budget.logf = warns.warner().logf
 		if _, err := task.Store.AddIntent(map[string]any{"summary": "fixture intent"}, 0, nil, "seed"); err != nil {
 			t.Fatal(err)
 		}
@@ -1626,10 +1629,10 @@ func TestBudgetObserveChangesNoOutcome(t *testing.T) {
 		o.status, o.paused, o.queued = st.Status, st.Paused, st.Queued
 		o.activeWork, _ = task.Store.HasActiveIntent()
 		o.engPaused, o.engSettling = e.IsPaused(task.ID), e.isSettling(task.ID)
-		out := readLog()
+		e.budgetSettle() // the seed goroutine logs the crossings when it finishes
 		llmrec.SetUsageHook(nil)
 		agent.SetToolCallHook(nil)
-		return o, e, out
+		return o, e, strings.Join(warns.all(), "\n")
 	}
 
 	free, eFree, freeLog := run(t, budgetEnv{})

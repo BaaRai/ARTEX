@@ -166,8 +166,9 @@ func TestLockoutLogNamesTheSourceCappedAndSanitised(t *testing.T) {
 	useThrottle(t)
 	g := newLoginRig(t)
 	var buf bytes.Buffer
+	prevLogOut := log.Writer()
 	log.SetOutput(&buf)
-	defer log.SetOutput(log.Writer())
+	defer log.SetOutput(prevLogOut)
 	lockSource(g, "192.0.2.14")
 	if out := buf.String(); !strings.Contains(out, "192.0.2.14") || strings.Count(out, "locked out") != 1 {
 		t.Fatalf("source lockout log: %q", out)
