@@ -245,11 +245,11 @@ Formato pinado de `Brief()` (ordem fixa, seções ausentes quando vazias):
 **Interfaces:**
 - Consumes: `seedBuiltinSkillVisibility` (`db/db.go:425`, insert-if-absent — toggle-off do usuário nunca ressurge); `SkillIndexBlock` (`agent/deferred.go:45`) para o snapshot.
 
-- [ ] **Step 1: Testes falhando.** PG: após boot do DB de teste, rows `enabled=true` p/ `pentest` e `worker`; nenhum outro papel por default (mesmo padrão do teste da onda 2.5). Snapshot: `SkillIndexBlock(["crypto-ws"])` lista a skill (nome+descrição do frontmatter presentes); `SkillIndexBlock(nil)` segue vazio.
-- [ ] **Step 2: Observar FAIL.**
-- [ ] **Step 3: Implementar** (arquivo + seed).
-- [ ] **Step 4: PASS** (`-run 'TestSkillVis'` + `go build ./...`).
-- [ ] **Step 5: Commit** `feat(skills): crypto-ws WebSocket/tx-flow runbook + visibility seed (onda 5.4)`.
+- [x] **Step 1: Testes falhando.** PG: após boot do DB de teste, rows `enabled=true` p/ `pentest` e `worker`; nenhum outro papel por default (mesmo padrão do teste da onda 2.5). Snapshot: `SkillIndexBlock(["crypto-ws"])` lista a skill (nome+descrição do frontmatter presentes); `SkillIndexBlock(nil)` segue vazio.
+- [x] **Step 2: Observar FAIL.**
+- [x] **Step 3: Implementar** (arquivo + seed).
+- [x] **Step 4: PASS** (`-run 'TestSkillVis'` + `go build ./...`).
+- [x] **Step 5: Commit** `feat(skills): crypto-ws WebSocket/tx-flow runbook + visibility seed (onda 5.4)`.
 
 ### Task 7 — 5.5 Eval harness v2: variantes anti-memorização + stage-level scoring (DrostBench)
 
@@ -293,10 +293,10 @@ Formato pinado de `Brief()` (ordem fixa, seções ausentes quando vazias):
 ## Ledger
 
 - [x] Task 1 · commit 3d59f60 (onda 6 T1, 2026-12-04; gate ext4 BUILD_OK/VET_OK, server+cvss tests PASS; constantes validadas contra o calculator JS oficial do FIRST — v3.1 usa coef. 8.22 sem ISS no exploitability)
-- [ ] Task 2 · commit ______
-- [ ] Task 3 · commit ______
-- [ ] Task 4 · commit ______
-- [ ] Task 5 · commit ______
+- [x] Task 2 · commit f4fecc2 (SARIF 2.1.0 + resolver CWE 3 níveis com TODOS os pares pinados da spec; FULL_GATE_GREEN antes do commit)
+- [x] Task 3 · commit 3f05875 (HTML zero-JS + PDF A4 gofpdf; determinismo via SetCatalogSort — gotcha de map-order do gofpdf documentado; FULL_GATE_GREEN)
+- [x] Task 4 · commit 59cb62b (migration 0031 + CRUD selado + Brief() golden-pinned + rotas GET/PUT; idCol() estendida p/ tabelas key-ed por task_id)
+- [x] Task 5 · commit f1b8312 (frameAssessmentBlock fora-do-envelope + SetAssessmentBlock/RunDir + wireTaskAssessment/TAREFA.md 0600 rewrite-only-on-diff; kill switch ARTEX_ASSESSMENT default inject)
 - [ ] Task 6 · commit ______
 - [ ] Task 7 · commit ______
 - [ ] Task 8 · commit ______ (wave commit + deploy)
