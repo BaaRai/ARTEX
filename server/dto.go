@@ -326,6 +326,9 @@ type FindingDTO struct {
 	// DetectionSummary is the state of the finding's latest detection run. Only the HTTP handlers set it (see
 	// attachDetectionSummaries); no agent tool or prompt builds a FindingDTO from these paths. Absent without a run.
 	DetectionSummary *db.DetectionSummary `json:"detection_summary,omitempty"`
+	// Detections is the latest run with its rules (never validation detail), set only by the JSON findings export
+	// while the feature is on (issue 93). Absent when the finding has no run.
+	Detections *db.DetectionExport `json:"detections,omitempty"`
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
