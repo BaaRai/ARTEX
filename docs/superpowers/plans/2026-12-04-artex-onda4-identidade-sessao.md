@@ -1,0 +1,62 @@
+# Onda 4 — Identidade coerente por sessão-alvo (lane stdlib): Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (inline, decisão do operador já dada para ondas 1/2/3/5/6) to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Toda request da lane stdlib contra um alvo roda com UMA identidade consistente por sessão-alvo (task): mesmo User-Agent decision result, conjunto de headers pinned por engagement quando configurado, sem sobreposição indeterminada entre os três mecanismos de UA.
+
+**Architecture:** Hoje há três origens de UA competindo: (1) `Profile.UserAgent` global via env `ARTEX_TARGET_USER_AGENT` aplicada em `egress.RoundTrip` só quando o request NÃO tem UA (egress/egress.go:473-477); (2) `AssessmentIdentity` por task (config/task_user_agents.go, UA fixo `ARTEX-Assessment/1.0` + engagement ref, apply em `intercept.ApplyAssessmentUserAgent` quando origin permitido, customtool.go:738); (3) UA explícito por tool-spec (customtool headers). A onda 4 consolida numa função única `intercept.ApplyTargetIdentity(req)` com precedência pinada **explícito > assessment identity > profile env**, estende o schema de identidade com `headers` opcionais (conjunto pinned por engagement) e PINNA a consistência com teste entre requests consecutivos da mesma sessão (AC da spec). Ordem de chegada dos headers = writer ordenado do net/http (determinística por conjunto); JA3/TLS e backend DOM (Camoufox/Patchright) ficam documentados como futuras ondas (non-goals do pacote).
+
+**Tech Stack:** Go 1.26 (repo), zero migrations, zero deps novas, testes na convivência (config/*_test, intercept/*_test, server/customtool_*).
+
+**Spec:** `docs/superpowers/specs/2026-12-02-artex-sota-improvement-batch-design.md` §4 onda 4 (:101-104) + `docs/superpowers/specs/2026-12-04-artex-onda6-estrutura-resiliencia-design.md:105` + `docs/audit-20261204-artex-completo-vs-pesquisas.md:142`.
+
+## Global Constraints
+
+- TDD por task (RED observado → impl mínima → GREEN → commit próprio); full gate GREEN antes do wave commit/deploy.
+- Deploy: `-SkipMerge` → `verify-deploy.ps1` → tag `artex:local-known-good-<AAAAmmdd>`.
+- Precedência pinada (ruling da spec, não negociável por task): **UA explícito (tool-spec/curl) > AssessmentIdentity da task > Profile.UserAgent env**. Em cada camada "só quando vazio" permanece — a consolidação é um PONTO ÚNICO de decisão, não sobrescritos empilhados.
+- Compatibilidade byte-a-byte quando nenhuma identidade está configurada (zero-value disabled = comportamento de hoje).
+- Bundle cacheado por task: mudanças de wiring valem em task NOVA ou após profile activate (lição 04/12).
+- Sem tocar na lane browser (Playwright MCP) nem no egress-guard (allowlist) nesta onda.
+
+## Review Focus
+
+1. Task SEM identity configurada ⇒ nenhum header novo em request alguma (parity byte-a-byte com hoje). Testa em T1.
+2. Request com UA explícito numa task COM identity ⇒ explícito vence (identity não pisa). Testa em T1.
+3. Origin fora da allowlist da identity ⇒ sem UA de assessment (regra de origem existente preservada). Testa em T1.
+4. Requests consecutivos da MESMA sessão-alvo ⇒ mesmo conjunto de identidade; conversas (ConversationID≠0) continuam fora. Testa em T1.
+5. Config malformada nova (`headers` com chave inválida/valor com control char) ⇒ erro de load claro, não panic. Testa em T1.
+
+---
+
+### Task 1 — ApplyTargetIdentity unificado + headers pinned por engagement
+
+**Files:**
+- Modify: `config/task_user_agents.go` (schema `headers` opcional: `map[string]string`, validação = nome de header token-legítimo + valor sem control chars; accessor `Headers()` cópia defensiva; UA/origins intactos)
+- Create: `intercept/target_identity.go` (`ApplyTargetIdentity(req *http.Request) bool` — implementação da precedência pinada; `ApplyAssessmentUserAgent` vira wrapper fino preservado p/ call sites existentes)
+- Modify: call sites p/ o unificado: `server/customtool.go:738`; auditar `agent/webfetch.go` (se a lane webfetch não aplica identity hoje, aplicar aqui — era intenção da config) e registrar o achado no ledger
+- Modify: `config.example.json` (exemplo com `headers`)
+- Test: `config/task_user_agents_test.go` (extend: headers válidos/inválidos/cópia defensiva), `intercept/target_identity_test.go` (matrix de precedência + paridade zero-value + consecutividade), `server/assessment_identification_test.go` (regressão do call site)
+
+**Interfaces:**
+- Produces: `intercept.ApplyTargetIdentity(req) bool`; `config.AssessmentIdentity.Headers() map[string]string`.
+- Headers pinned aplicados APÓS a regra de UA (nomes canônicos; `User-Agent` no map é ignorado — UA tem regra própria de precedência).
+
+- [ ] **Step 1: RED** — tests de config (headers roundtrip/validação) + matrix de precedência (explícito>identity>env; origin fora; conversa fora; zero-value parity) + teste de consecutividade (2 requests mesmos ctx/sessão ⇒ headers idênticos). FAIL esperado: undefined ApplyTargetIdentity/Headers.
+- [ ] **Step 2: rodar e ver FAIL.**
+- [ ] **Step 3: impl** mínima (schema + função unificada + wrapper + call sites + exemplo).
+- [ ] **Step 4: GREEN** — `go test ./config/ ./intercept/ -count=1` + `go test ./server/ -run 'Assessment|CustomTool' -count=1`.
+- [ ] **Step 5: commit** — `feat(identity): ApplyTargetIdentity unificado + headers pinned por engagement (onda 4.1)`.
+
+### Task 2 — Gates + wave commit + deploy + smoke
+
+- [ ] **Step 1:** `quick_bv.ps1` (build + vet config intercept server agent egress) → **FULL_GATE_GREEN**.
+- [ ] **Step 2:** wave commit (checkboxes + ledger preenchidos).
+- [ ] **Step 3:** deploy `-SkipMerge` → verify §§1-9 + paridade runner → tag known-good do dia.
+- [ ] **Step 4:** smoke: (a) task com identity configurada → requests do alvo carregam o UA pinned (log de tráfego ou node_detail); (b) `/api/refusals/stats` + noise snapshot (onda 3) seguem respondsando pós-restart; (c) task 9 recuperada no boot (engine recovery) sem erro de identidade.
+- [ ] **Step 5:** ledger final + fechamento do pacote (ondas 6→5→3→4 completas).
+
+## Ledger
+
+- [ ] Task 1 · commit ______
+- [ ] Task 2 · commit ______ (wave commit + deploy)
