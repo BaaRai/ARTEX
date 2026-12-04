@@ -59,6 +59,8 @@ var (
 	ErrDetectionRunLimit = fmt.Errorf("this finding already has %d detection runs; delete some of them from its history to start another", MaxDetectionRunsPerFinding)
 	// ErrDetectionRuleLimit is returned when a run would hold more than MaxDetectionRulesPerRun rules.
 	ErrDetectionRuleLimit = fmt.Errorf("a detection run holds at most %d rules", MaxDetectionRulesPerRun)
+	// ErrVariantInvalid is wrapped by the refusal of a variant's own fields: its text, or a validation or hit counts.
+	ErrVariantInvalid = errors.New("the native variant was refused")
 	// ErrVariantNoParent is returned for a rule of a native format without a Sigma rule above it.
 	ErrVariantNoParent = errors.New("a native variant needs the Sigma rule of this run it was derived from (parent rule)")
 	// ErrVariantParent is returned when the parent of a variant is not a usable Sigma rule of the same run.
@@ -983,11 +985,11 @@ func validateDetectionRule(in *DetectionRuleInput) error {
 			return ErrVariantNoParent
 		}
 		if in.Validation != "unvalidated" || in.PositiveHits != nil || in.BaselineHits != nil {
-			return errors.New("a native variant is stored as unvalidated, without hit counts")
+			return fmt.Errorf("%w: it is stored as unvalidated, without hit counts", ErrVariantInvalid)
 		}
 		if detect.IsNativeFormat(in.Format) {
 			if code := detect.CheckVariantBody(in.Format, in.Body); code != "" {
-				return fmt.Errorf("the variant was refused by the server check (%s)", code)
+				return fmt.Errorf("%w by the server check (%s)", ErrVariantInvalid, code)
 			}
 		}
 	}

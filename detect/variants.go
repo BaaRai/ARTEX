@@ -283,6 +283,18 @@ func VariantsUser(r *ShapeR, parents []VParent, routing Routing, f Framer) strin
 	return b.String()
 }
 
+// FitVariantInput keeps the variant message within the budget: the reconstruction is context only and goes first when
+// the whole does not fit, then the last rules (a rule that is cut gets no variant). It never changes a rule's text.
+func FitVariantInput(r *ShapeR, parents []VParent, routing Routing, f Framer, budget int) (*ShapeR, []VParent) {
+	if len(VariantsUser(r, parents, routing, f)) <= budget {
+		return r, parents
+	}
+	for len(parents) > 0 && len(VariantsUser(nil, parents, routing, f)) > budget {
+		parents = parents[:len(parents)-1]
+	}
+	return nil, parents
+}
+
 // VariantSummary is the sentence the run summary gains when native variants were considered: counts only.
 func VariantSummary(recorded, dropped int) string {
 	if recorded == 0 && dropped == 0 {

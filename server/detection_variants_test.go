@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/mkilijanek/Norma/llm"
+	"github.com/mkilijanek/artex/agent"
 	"github.com/mkilijanek/artex/db"
 	"github.com/mkilijanek/artex/detect"
 )
@@ -130,6 +131,9 @@ func TestDetectionEngineRecordsANestedUnvalidatedVariant(t *testing.T) {
 	}
 	if !strings.Contains(calls[0].req.Messages[0].Content[0].Text, "PLANTED-SUMMARY-7c1") {
 		t.Error("the fixture's planted text does not reach the reconstruction step; the check above proves nothing")
+	}
+	if n := len(msg); n > detect.Budget(agent.Config{}.CompactionWindow()) {
+		t.Errorf("the variant message is %d bytes, over the input budget", n)
 	}
 	if calls[2].req.Tools != nil || calls[2].purpose != "detection" {
 		t.Errorf("variant call: tools=%v purpose=%q", calls[2].req.Tools, calls[2].purpose)

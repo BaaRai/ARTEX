@@ -188,6 +188,46 @@ func TestVariantsUserFramesTheSigmaAndCarriesNothingElse(t *testing.T) {
 	}
 }
 
+// The whole variant message stays within the budget even with six Sigma rules of the size cap and a reconstruction at
+// every cap; the system prompt is the separate fixed part.
+func TestVariantsMessageWithinBudgetWorstCase(t *testing.T) {
+	long := func(n int) string { return strings.Repeat("a", n) }
+	r := &ShapeR{V: 1, AttackSummary: long(1200), AttackTechniques: []string{"T1190.001", "T1190.002", "T1190.003", "T1190.004", "T1190.005", "T1190.006", "T1190.007", "T1190.008"}}
+	for i := 0; i < 12; i++ {
+		r.Steps = append(r.Steps, RStep{N: i, Binding: "b1", Method: long(16), Path: long(512), Parameter: long(128), Technique: long(200), ObservedEffect: long(300)})
+	}
+	for i := 0; i < 24; i++ {
+		r.Indicators = append(r.Indicators, RIndicator{Kind: "path", Value: long(256), Where: "request", Binding: "b1"})
+	}
+	r.Stages = map[string]StageSupport{}
+	for _, s := range Stages {
+		r.Stages[s] = StageSupport{Supported: true, Reason: long(200)}
+	}
+	var parents []VParent
+	for i := 0; i < MaxRulesFromModel; i++ {
+		parents = append(parents, VParent{Label: "r" + itoa(i+1), Stage: "attempt", Technology: "imperva", DataSource: "waf", Sigma: long(MaxSigmaBytes)})
+	}
+	routing := RouteAssets([]Asset{{Technologies: []string{"imperva"}}})
+	for _, window := range []int{32 << 10, 200 << 10} {
+		budget := Budget(window)
+		fitted, kept := FitVariantInput(r, parents, routing, testFrame{}, budget)
+		user := VariantsUser(fitted, kept, routing, testFrame{})
+		if len(kept) == 0 {
+			t.Errorf("window %d: no rule is offered", window)
+		}
+		if window >= 200<<10 && (fitted == nil || len(kept) != len(parents)) {
+			t.Errorf("window %d: a message within the budget was cut", window)
+		}
+		t.Logf("window %d: budget %d, variant message %d bytes", window, budget, len(user))
+		if len(user) > budget {
+			t.Errorf("window %d: the variant message is %d bytes, over the budget %d", window, len(user), budget)
+		}
+		if len(user)+len(SystemVariants) > budget+8<<10 {
+			t.Errorf("window %d: request %d over budget plus 8 KiB", window, len(user)+len(SystemVariants))
+		}
+	}
+}
+
 func TestVariantSummary(t *testing.T) {
 	if VariantSummary(0, 0) != "" {
 		t.Error("nothing to say")

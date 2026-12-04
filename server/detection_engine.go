@@ -280,6 +280,7 @@ type detectionRun struct {
 	variantReserve int
 	inVariants     bool
 	attemptBase    int // added to the attempt number the run log shows for the step in progress
+	budget         int // the input budget in bytes of one model message, from the profile's window
 }
 
 // run executes the steps of one run. Every error path ends in a documented state; a run that was stopped or
@@ -365,6 +366,7 @@ func (r *detectionRun) execute(c *db.ClaimedDetection) error {
 	}
 	window := cfg.CompactionWindow()
 	frame := e.newFrame()
+	r.budget = detect.Budget(window)
 	budget := detect.Budget(window) - detect.PromptOverhead(in.Routing, in.Notes, frame)
 	if budget < 0 {
 		budget = 0
@@ -722,7 +724,7 @@ func toVariantInput(v detect.VRule, parent db.DetectionRuleInput) db.DetectionRu
 }
 
 func isVariantRefusal(err error) bool {
-	for _, e := range []error{db.ErrVariantNoParent, db.ErrVariantParent, db.ErrVariantRoute, db.ErrVariantTwice} {
+	for _, e := range []error{db.ErrVariantInvalid, db.ErrVariantNoParent, db.ErrVariantParent, db.ErrVariantRoute, db.ErrVariantTwice} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -782,8 +784,13 @@ func (r *detectionRun) variants(shapeR *detect.ShapeR, routing detect.Routing, f
 	}
 	r.inVariants, r.attemptBase = true, detect.MaxModelCallsPerStep
 	defer func() { r.inVariants, r.attemptBase = false, 0 }()
+	// The message is kept within the input budget like the others: the reconstruction goes first, then the last rules.
+	fitted, parents := detect.FitVariantInput(shapeR, parents, routing, r.e.newFrame(), r.budget)
+	if len(parents) == 0 {
+		return variantResult{}, nil
+	}
 	v, err := r.ask("synthesise", detect.SystemVariants, func() string {
-		return detect.VariantsUser(shapeR, parents, routing, r.e.newFrame())
+		return detect.VariantsUser(fitted, parents, routing, r.e.newFrame())
 	}, detectionMaxTokensSynth, func(text string) (any, error) { return detect.ParseV(text, parents, routing) })
 	if err != nil {
 		if errors.Is(err, errDetectionStopped) || errors.Is(err, db.ErrDetectionNotRunning) {

@@ -523,7 +523,7 @@ func TestDetectionEngineCallAndInputBudget(t *testing.T) {
 		}
 	}
 	h.stop()
-	// with a validator the ceiling is eight; a validator that always finds nothing never gets more than two repairs.
+	// with a validator the ceiling is ten (four base, four repair, two variant calls; eight before issue 96); a validator that always finds nothing never gets more than two repairs.
 	h2 := newDetHarness(t, func(n int, req llm.CompletionRequest) (string, string, error) {
 		if req.System[0] == detect.SystemRepair {
 			return detS([]map[string]any{detRule("attempt", detSigmaNet)}), "end_turn", nil
