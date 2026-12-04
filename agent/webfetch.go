@@ -3,13 +3,48 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/url"
+	"strings"
 
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+// recordingProxyDialAddr returns the host:port the sandbox dialer must allow for
+// this WebFetch's recording proxy, or "" when the proxy is not the recording
+// one. caCert is non-empty ONLY for the recording/MITM proxy (see
+// Manager.ProxyCACert): with capture off the global egress proxy is passed with
+// no CA, so its address — and any credentials in it — never becomes a dial
+// exemption. The proxy arrives as a URL ("http://127.0.0.1:8788"), while a
+// transport dial uses host:port, so parse it instead of comparing the strings.
+func recordingProxyDialAddr(proxy, caCert string) string {
+	if caCert == "" {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(proxy))
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	// The recording proxy is the panel's HTTP MITM. Anything else is a
+	// different proxy and gets no exemption.
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+	default:
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
 
 // withWebFetch returns tools plus the WebFetch tool of an agent session. Every
 // agent kind builds WebFetch here, one tool per run, so that its configuration
@@ -36,7 +71,9 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 	if SandboxRequired() {
 		pol := SandboxEgressPolicy(ctx)
 		sbPolicy = pol
-		dialer = sandboxScopeDialContext(pol, dialer)
+		// The exemption is derived here, from the proxy this tool is actually
+		// configured with, and bound to this dialer only.
+		dialer = sandboxScopeDialContext(pol, recordingProxyDialAddr(proxy, caCert), dialer)
 		checkRedirect = sandboxRedirectCheck(pol, checkRedirect)
 		disableDirect = true
 	}

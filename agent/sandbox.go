@@ -208,18 +208,34 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	return pol
 }
 
-// sandboxScopeDialContext wraps baseDial so every TCP connection made by panel
-// WebFetch in ARTEX_SANDBOX=required mode validates and pins the target IP via
-// the task's sandbox.EgressPolicy (blocking non-scope IPs, IMDS, loopback,
-// RFC1918, and IPv6). It sees each hop on a direct connection; through a proxy
-// it only sees the proxy, and sandboxRedirectCheck checks the hop.
-func sandboxScopeDialContext(policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return SandboxScopeDialContext("WebFetch", policy, baseDial)
+// sandboxScopeDialContext wraps baseDial for one WebFetch tool instance. In
+// ARTEX_SANDBOX=required mode every TCP connection it opens validates and pins
+// the target IP via the task's sandbox.EgressPolicy (blocking non-scope IPs,
+// IMDS, loopback, RFC1918, and IPv6). It sees each hop on a direct connection;
+// through a proxy it only sees the proxy, and sandboxRedirectCheck checks the
+// hop.
+//
+// exemptAddr, when non-empty, is the host:port of the panel's recording proxy:
+// this WebFetch is configured with that proxy on purpose (every fetch is
+// recorded and target-gated), so the dial to the proxy itself is allowed. It is
+// a parameter rather than a process global so the exemption belongs to the tool
+// that actually carries the proxy: a WebFetch (or another panel tool) not
+// configured with the recording proxy still refuses a direct dial to it.
+func sandboxScopeDialContext(policy *sandbox.EgressPolicy, exemptAddr string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return sandboxScopeDialContextExempt("WebFetch", policy, exemptAddr, baseDial)
 }
 
-// SandboxScopeDialContext is the WebFetch sandbox dialer for another panel tool
-// that connects out from the panel process; label names the tool in a refusal.
+// SandboxScopeDialContext is the sandbox dialer for a panel tool that connects
+// out from the panel process; label names the tool in a refusal. It has no
+// recording-proxy exemption: only WebFetch is configured with that proxy.
 func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return sandboxScopeDialContextExempt(label, policy, "", baseDial)
+}
+
+// sandboxScopeDialContextExempt is the shared implementation of the sandbox
+// dialer; exemptAddr is empty unless the caller's transport carries the
+// recording proxy.
+func sandboxScopeDialContextExempt(label string, policy *sandbox.EgressPolicy, exemptAddr string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -228,6 +244,18 @@ func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDia
 		port, err := strconv.Atoi(portStr)
 		if err != nil || port <= 0 || port > 65535 {
 			return nil, fmt.Errorf("sandbox %s blocked invalid port %q", label, portStr)
+		}
+		// The transport's own recording proxy is an allowed dial target by
+		// design: WebFetch connects to it with the real target host inside the
+		// CONNECT. The proxy then applies its own gates (target gate, recording,
+		// pacing). Comparing the canonical host:port also covers a proxy URL that
+		// carries a scheme and credentials.
+		if exemptAddr != "" && net.JoinHostPort(host, portStr) == exemptAddr {
+			if baseDial != nil {
+				return baseDial(ctx, network, addr)
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
 		}
 		pinnedIP, err := policy.ResolveAndCheck(ctx, host)
 		if err != nil {
