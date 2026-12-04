@@ -318,3 +318,63 @@ func TestDefaultJudgeFailActionIsAsk(t *testing.T) {
 		t.Fatalf("defaultJudgeFailAction = %q, want ask", defaultJudgeFailAction)
 	}
 }
+
+// H3 (onda 6): an exhausted judge credential is not a verdict a human should
+// answer — it drops straight to the configured fail_action instead of clogging
+// the intercept queue with judge_failed asks that wait out the full timeout on
+// a provider that keeps failing the same way. Non-credential errors keep the
+// old ask-judge_failed path.
+func TestClosedJudgeCredentialFailFast(t *testing.T) {
+	credErrs := []error{
+		errors.New("HTTP 401: credit balance too low"),
+		errors.New("403 permission denied on key"),
+		errors.New("insufficient_quota: top up your account"),
+		errors.New("unauthorized"),
+		errors.New("forbidden by provider"),
+	}
+	for _, err := range credErrs {
+		t.Run(err.Error(), func(t *testing.T) {
+			cfg := closedCfg() // FailAction allow
+			f := &fakeCompleter{err: err}
+			dec, ok := judgeWith(t.Context(), cfg, nil, f.complete, "Bash", benignArgs)
+			if !ok || dec.Action != "allow" {
+				t.Fatalf("got ok=%v action=%q reason=%q, want fail_action=allow", ok, dec.Action, dec.Message)
+			}
+			if !dec.ModelFallback {
+				t.Fatalf("ModelFallback=false: %+v", dec)
+			}
+			if !strings.Contains(dec.Message, "judge_credential") {
+				t.Fatalf("reason=%q lacks judge_credential", dec.Message)
+			}
+			if f.calls != 1 {
+				t.Fatalf("completer calls=%d, want 1", f.calls)
+			}
+		})
+	}
+	// The configured action must be honored, whatever it is.
+	cfg := closedCfg()
+	cfg.FailAction = "deny"
+	f := &fakeCompleter{err: errors.New("HTTP 401: credit balance too low")}
+	if dec, _ := judgeWith(t.Context(), cfg, nil, f.complete, "Bash", benignArgs); dec.Action != "deny" || !strings.Contains(dec.Message, "judge_credential") {
+		t.Fatalf("fail_action=deny: %+v", dec)
+	}
+	// Non-credential failures stay on the old path: ask + judge_failed.
+	oldPath := []error{
+		errors.New("connection reset by peer"),
+		context.DeadlineExceeded,
+	}
+	for _, err := range oldPath {
+		t.Run("old:"+err.Error(), func(t *testing.T) {
+			cfg := closedCfg()
+			cfg.FailAction = "deny"
+			f := &fakeCompleter{err: err}
+			dec, ok := judgeWith(t.Context(), cfg, nil, f.complete, "Bash", benignArgs)
+			if !ok || dec.Action != "ask" {
+				t.Fatalf("got ok=%v action=%q reason=%q, want old path ask", ok, dec.Action, dec.Message)
+			}
+			if !strings.Contains(dec.Message, "judge_failed") {
+				t.Fatalf("reason=%q lacks judge_failed", dec.Message)
+			}
+		})
+	}
+}

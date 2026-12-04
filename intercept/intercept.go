@@ -603,7 +603,8 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 // returns (Decision, true) when the judge produced a terminal verdict, or
 // (Decision{}, false) when the fallback is disabled or not wired (caller then
 // keeps the current behavior: allow). In closed mode (the default) the decision
-// is code-owned and every failure is ask (see judgeClosed). In freeform mode a
+// is code-owned: every failure is ask except an exhausted credential, which
+// falls back to the configured FailAction (see judgeClosed). In freeform mode a
 // model error or an unparseable reply falls back to the configured FailAction.
 // Ask verdicts carry the human-approval timeout so the existing HandleAsk
 // consumes them unchanged.
@@ -643,8 +644,9 @@ func judgeWith(ctx context.Context, cfg JudgeConfig, rv Reviewer, cp Completer, 
 	var modelInput []byte
 	switch {
 	case closed:
-		// Never sets err and always returns allow, ask or deny: every failure is ask.
-		out, modelInput = judgeClosed(cctx, cp, cfg.ProfileID, policy, tool, arguments)
+		// Never sets err and always returns allow, ask or deny: every failure is
+		// ask, except a credential failure, which returns the fail action.
+		out, modelInput = judgeClosed(cctx, cp, cfg.ProfileID, cfg.FailAction, policy, tool, arguments)
 	case contextErr != nil:
 		// Invalid current arguments cannot be reviewed faithfully, regardless of
 		// the configured model-failure strategy. A human must resolve the input.

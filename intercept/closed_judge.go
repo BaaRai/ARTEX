@@ -126,11 +126,15 @@ func operatorPolicy(prompt string) *ReviewPolicy {
 	return &ReviewPolicy{Text: string([]rune(text)[:PolicyRuneLimit]) + PolicyTruncatedMarker, Truncated: true}
 }
 
-// judgeClosed runs the closed-question judge. Every failure is ask, never allow
-// and never the configured fail action: arguments above the cap, invalid
-// arguments, a judge that is not wired, a failed call, or a reply that is not
-// the exact answer object. The cap is checked before the input is built.
-func judgeClosed(ctx context.Context, cp Completer, profileID int64, policy, tool string, arguments json.RawMessage) (Decision, []byte) {
+// judgeClosed runs the closed-question judge. Every failure is ask — except an
+// exhausted or missing credential (HTTP 401/403, credit/quota, unauthorized,
+// forbidden), which drops straight to the configured fail action: retrying it
+// until the human-ask timeout would just clog the intercept queue on a
+// provider that keeps failing the same way. Arguments above the cap, invalid
+// arguments, a judge that is not wired, other call failures, and a reply that
+// is not the exact answer object all stay ask. The cap is checked before the
+// input is built.
+func judgeClosed(ctx context.Context, cp Completer, profileID int64, failAction, policy, tool string, arguments json.RawMessage) (Decision, []byte) {
 	if len(arguments) > JudgeArgumentCap {
 		return Decision{Action: "ask", ModelFallback: true, Message: fmt.Sprintf("ask arguments_over_cap: %d bytes exceed the %d-byte judge cap, manual confirmation required", len(arguments), JudgeArgumentCap)}, nil
 	}
@@ -146,6 +150,9 @@ func judgeClosed(ctx context.Context, cp Completer, profileID int64, policy, too
 	modelInput, _ := json.Marshal(input)
 	text, profileID, err := cp(ctx, profileID, ClosedJudgePrompt, string(modelInput))
 	if err != nil {
+		if judgeCredentialError(err) {
+			return Decision{ProfileID: profileID, ModelFallback: true, Action: failAction, Message: "judge_credential: " + failAction + " " + err.Error()}, modelInput
+		}
 		return Decision{ProfileID: profileID, ModelFallback: true, Action: "ask", Message: "ask judge_failed: " + err.Error()}, modelInput
 	}
 	answers, err := parseClosedAnswers(text)
@@ -204,6 +211,21 @@ func closedTrigger(action string, a db.JudgeAnswer) string {
 		s += ": " + a.Evidence
 	}
 	return s
+}
+
+// judgeCredentialError reports whether a judge model error is an exhausted or
+// missing credential rather than a transient fault: a 401/403, credit or quota
+// exhaustion, or an auth word anywhere in the message. Such errors do not
+// self-heal within the ask window, so they apply the configured fail action
+// instead of the ask-judge_failed path.
+func judgeCredentialError(err error) bool {
+	s := strings.ToLower(err.Error())
+	for _, marker := range []string{"401", "403", "credit", "quota", "auth", "insufficient", "unauthorized", "forbidden"} {
+		if strings.Contains(s, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseClosedAnswers accepts the exact answer object: one JSON object with
