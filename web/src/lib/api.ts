@@ -600,6 +600,19 @@ export const api = {
     const chunks = await readBodyCapped(r, maxBytes);
     return chunks && new Blob(chunks, { type });
   },
+  // Loads up to the last maxBytes of a workspace file with a suffix Range
+  // request on the download route, or null when the server sent more than
+  // that (it ignored the range).
+  workspaceTail: async (path: string, maxBytes: number, signal?: AbortSignal) => {
+    if (MOCK) throw new Error(t("File too large for online preview/editing."));
+    const r = await apiFetch(`/workspace/download?path=${encodeURIComponent(path)}`, {
+      signal,
+      headers: { Range: `bytes=-${maxBytes}` },
+    });
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const chunks = await readBodyCapped(r, maxBytes);
+    return chunks && new Uint8Array(await new Blob(chunks).arrayBuffer());
+  },
 
   // ---- assets ----
   // Server-side paginated: pass limit/offset, get back the page + full match total.

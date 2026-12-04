@@ -11,14 +11,31 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { formatBytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-import { canHighlight, IMAGE_PREVIEW_MAX_BYTES, type WorkspacePreviewKind } from "../_state/file-preview";
+import {
+  canHighlight,
+  decodeTail,
+  IMAGE_PREVIEW_MAX_BYTES,
+  TAIL_PREVIEW_BYTES,
+  type WorkspacePreviewKind,
+} from "../_state/file-preview";
 
 function downloadFile(path: string) {
   api
     .workspaceDownload(path)
     .catch((err) => toast.error(t("Download failed: {error}", { error: (err as Error).message })));
+}
+
+function DownloadBar({ path }: { path: string }) {
+  return (
+    <div className="flex justify-end border-t p-3">
+      <Button variant="outline" onClick={() => downloadFile(path)}>
+        <DownloadIcon /> {t("Download")}
+      </Button>
+    </div>
+  );
 }
 
 /** Shown in place of a preview: why there is none, and a download button. */
@@ -50,10 +67,27 @@ function splitLines(content: string): string[] {
  * Read-only view of a text file: markdown rendered, anything else as source
  * with line numbers, JSON and HTML/XML highlighted. A file past the
  * canHighlight limits is shown as one plain block so the page stays responsive.
+ * With tail, content is the end of a bigger file: it is shown as one plain
+ * block (its line numbers would not be the file's), scrolled to the end.
  */
-export function WorkspaceTextPreview({ content, kind }: { content: string; kind: WorkspacePreviewKind }) {
+export function WorkspaceTextPreview({
+  content,
+  kind,
+  tail,
+}: {
+  content: string;
+  kind: WorkspacePreviewKind;
+  tail?: { shown: number; total: number };
+}) {
   const [wrap, setWrap] = React.useState(true);
-  const rich = canHighlight(content);
+  const scrollRef = React.useRef<HTMLDivElement>(null);
+  const rich = !tail && canHighlight(content);
+  const atEnd = tail !== undefined;
+
+  React.useEffect(() => {
+    const el = scrollRef.current;
+    if (atEnd && el) el.scrollTop = el.scrollHeight;
+  }, [atEnd]);
 
   if (kind === "markdown" && rich) {
     return (
@@ -69,7 +103,12 @@ export function WorkspaceTextPreview({ content, kind }: { content: string; kind:
     <div className="flex min-h-0 flex-1 flex-col">
       {!rich && (
         <p className="text-muted-foreground border-b px-4 py-2 text-xs">
-          {t("Large file: shown as plain text without line numbers or highlighting.")}
+          {tail
+            ? t("Showing the last {shown} of {total}. Download the file to see all of it.", {
+                shown: formatBytes(tail.shown),
+                total: formatBytes(tail.total),
+              })
+            : t("Large file: shown as plain text without line numbers or highlighting.")}
         </p>
       )}
       <div className="relative min-h-0 flex-1">
@@ -90,7 +129,7 @@ export function WorkspaceTextPreview({ content, kind }: { content: string; kind:
             <TooltipContent side="bottom">{wrapLabel}</TooltipContent>
           </Tooltip>
         </div>
-        <div className="absolute inset-0 overflow-auto py-2 font-mono text-xs">
+        <div ref={scrollRef} className="absolute inset-0 overflow-auto py-2 font-mono text-xs">
           {rich ? (
             splitLines(content).map((line, index) => (
               <div
@@ -172,11 +211,53 @@ export function WorkspaceImagePreview({ path, size, type }: { path: string; size
           onError={() => setState({ status: "failed", error: t("This image could not be displayed.") })}
         />
       </div>
-      <div className="flex justify-end border-t p-3">
-        <Button variant="outline" onClick={() => downloadFile(path)}>
-          <DownloadIcon /> {t("Download")}
-        </Button>
-      </div>
+      <DownloadBar path={path} />
+    </>
+  );
+}
+
+type TailState =
+  | { status: "loading" }
+  | { status: "ready"; text: string; shown: number }
+  | { status: "none" }
+  | { status: "failed"; error: string };
+
+/**
+ * The end of a text file over the server's 2 MiB read limit, fetched with a
+ * Range request, so a long log can still be read where it is newest. A file
+ * whose end looks binary gets the download prompt. Mount it with key={path}.
+ */
+export function WorkspaceTailPreview({ path, size }: { path: string; size: number }) {
+  const [state, setState] = React.useState<TailState>({ status: "loading" });
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    api
+      .workspaceTail(path, TAIL_PREVIEW_BYTES, controller.signal)
+      .then((bytes) => {
+        if (controller.signal.aborted) return;
+        const text = bytes && decodeTail(bytes);
+        setState(text === null ? { status: "none" } : { status: "ready", text, shown: bytes?.byteLength ?? 0 });
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setState({ status: "failed", error: (err as Error).message });
+      });
+    return () => controller.abort();
+  }, [path]);
+
+  if (state.status === "loading") {
+    return <div className="text-muted-foreground flex flex-1 items-center justify-center text-sm">{t("Loading…")}</div>;
+  }
+  if (state.status === "none") {
+    return <WorkspaceNoPreview path={path} message={t("File too large for online preview/editing.")} />;
+  }
+  if (state.status === "failed") {
+    return <WorkspaceNoPreview path={path} message={t("Preview failed: {error}", { error: state.error })} />;
+  }
+  return (
+    <>
+      <WorkspaceTextPreview content={state.text} kind="text" tail={{ shown: state.shown, total: size }} />
+      <DownloadBar path={path} />
     </>
   );
 }

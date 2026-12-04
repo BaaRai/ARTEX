@@ -147,3 +147,19 @@ test("workspaceImage passes on the server's error", async () => {
   const s = setup(false, () => ({ ok: false, status: 400, json: async () => ({ error: "invalid path" }) }));
   await assert.rejects(s.api.workspaceImage("../x.png", "image/png", 10 * MiB), /invalid path/);
 });
+
+test("workspaceTail asks for the last bytes with a suffix range", async () => {
+  const { response } = download([2, 2], { "Content-Length": "4", "Content-Range": "bytes 96-99/100" });
+  const s = setup(false, () => ({ ...response, status: 206 }));
+  const bytes = await s.api.workspaceTail("tasks/3/big.log", 4);
+  assert.equal(s.requests[0].url, "/api/workspace/download?path=tasks%2F3%2Fbig.log");
+  assert.equal(s.requests[0].init.headers.Range, "bytes=-4");
+  assert.deepEqual([...bytes], [7, 7, 7, 7]);
+});
+
+test("workspaceTail gives up when the server ignores the range and sends the whole file", async () => {
+  const { body, response } = download([4, 4, 4], { "Content-Length": "12" });
+  const s = setup(false, () => response);
+  assert.equal(await s.api.workspaceTail("tasks/3/big.log", 4), null);
+  assert.equal(body.cancelled, true);
+});

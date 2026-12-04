@@ -32,7 +32,12 @@ import { formatBytes, formatShortDateTime } from "@/lib/format";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { WorkspaceImagePreview, WorkspaceNoPreview, WorkspaceTextPreview } from "./_components/file-preview";
+import {
+  WorkspaceImagePreview,
+  WorkspaceNoPreview,
+  WorkspaceTailPreview,
+  WorkspaceTextPreview,
+} from "./_components/file-preview";
 import { workspaceImageType, workspacePreviewKind } from "./_state/file-preview";
 import {
   initialWorkspacePageState,
@@ -40,10 +45,14 @@ import {
   workspacePageReducer,
 } from "./_state/workspace-page.reducer";
 
-/** What the file sheet shows: an image, the text preview and editor, or a download prompt. */
-function sheetView(file: WorkspaceFile): "image" | "text" | "none" {
+/**
+ * What the file sheet shows: an image, the text preview and editor, the end of
+ * a file over the server's read limit, or a download prompt.
+ */
+function sheetView(file: WorkspaceFile): "image" | "text" | "tail" | "none" {
   if (workspaceImageType(file.path)) return "image";
-  if (file.binary || file.too_large) return "none";
+  if (file.too_large) return "tail";
+  if (file.binary) return "none";
   return "text";
 }
 
@@ -315,14 +324,13 @@ export default function WorkspacePage() {
                   type={workspaceImageType(edit.file.path) ?? ""}
                 />
               )}
+              {view === "tail" && (
+                <WorkspaceTailPreview key={edit.file.path} path={edit.file.path} size={edit.file.size} />
+              )}
               {view === "none" && (
                 <WorkspaceNoPreview
                   path={edit.file.path}
-                  message={
-                    edit.file.too_large
-                      ? t("File too large for online preview/editing.")
-                      : t("Binary file; online preview/editing is not supported.")
-                  }
+                  message={t("Binary file; online preview/editing is not supported.")}
                 />
               )}
               {view === "text" && (

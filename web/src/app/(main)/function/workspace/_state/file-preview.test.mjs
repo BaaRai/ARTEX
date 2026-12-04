@@ -1,5 +1,6 @@
 import {
   canHighlight,
+  decodeTail,
   HIGHLIGHT_MAX_CHARS,
   HIGHLIGHT_MAX_LINES,
   workspaceImageType,
@@ -45,4 +46,25 @@ test("canHighlight stops at the character and line limits", () => {
   assert.equal(canHighlight("x".repeat(HIGHLIGHT_MAX_CHARS + 1)), false);
   assert.equal(canHighlight("\n".repeat(HIGHLIGHT_MAX_LINES - 1)), true);
   assert.equal(canHighlight("\n".repeat(HIGHLIGHT_MAX_LINES)), false);
+});
+
+const utf8 = (s) => new TextEncoder().encode(s);
+
+test("decodeTail drops the cut first line", () => {
+  assert.equal(decodeTail(utf8("rt of a line\nline 2\nline 3\n")), "line 2\nline 3\n");
+});
+
+test("decodeTail keeps a single long line, minus a cut character", () => {
+  const bytes = utf8("é tail");
+  assert.equal(decodeTail(bytes.subarray(1)), " tail");
+});
+
+test("decodeTail treats NUL bytes and invalid UTF-8 as binary", () => {
+  assert.equal(decodeTail(new Uint8Array([0x0a, 0x41, 0x00, 0x42])), null);
+  assert.equal(decodeTail(new Uint8Array([0x0a, 0x41, 0xff, 0x42])), null);
+});
+
+test("decodeTail leaves out a character cut off at the end", () => {
+  const bytes = utf8("x\nline é");
+  assert.equal(decodeTail(bytes.subarray(0, bytes.length - 1)), "line ");
 });
