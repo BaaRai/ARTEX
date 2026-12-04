@@ -1520,15 +1520,6 @@ func (d *DB) DeleteFindingDetection(ctx context.Context, id int64) (tombstoned b
 	return true, tx.Commit()
 }
 
-// taskHasDetectionRuns reports whether a task's findings have at least one detection run that is not a tombstone.
-// It is what the archive refusal asks (section 6.10); q is the transaction that holds the task or its findings.
-func taskHasDetectionRuns(ctx context.Context, q detectionQuerier, taskID int64) (bool, error) {
-	var has bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM finding_detections d JOIN findings f ON f.id=d.finding_id
-		WHERE f.task_id=$1 AND d.deleted_at IS NULL)`, taskID).Scan(&has)
-	return has, err
-}
-
 // ---- engine support: queue counts, token counts of the run log --------------------------------------------------
 
 // DetectionQueueCounts returns the number of pending and running engine runs, for the status route.

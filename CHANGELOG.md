@@ -4,6 +4,31 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Detections in the task report, exports and archives (issue 93, part of the detection engineering epic 87)
+
+With `ARTEX_DETECTION=on`, the task report and the findings exports carry the detections of each finding, and task
+archives carry them with the finding (default off; with it off every report and export is byte-identical to before).
+
+- **Task report:** a "Detection coverage" section under the summary and a "Detections" subsection per finding (the
+  latest run: stage, format, data source, technology, validation with hit counts, ATT&CK techniques, body in a code
+  fence, telemetry gaps). A finding without a run says `No detection generated.`
+- **Exports:** the same subsection in the Markdown exports (single file and zip); five columns appended to the CSV
+  (`Detection Status`, `Detection Rules Total`, `Detection Validated`, `Detection Telemetry Gaps`, `Attack Techniques`);
+  a `detections` object per finding in the JSON, with native variants nested under their Sigma rule.
+- **Native variants are labelled "not validated"** in the report and the Markdown, and are `unvalidated` with no hit
+  counts in the JSON.
+- **Counts and the rule only.** `validation_detail` (which holds telemetry sample rows when an operator enables
+  `ARTEX_DETECT_SAMPLES`) is never read by a report or an export. Rule text is untrusted: bodies sit in a code fence
+  that nothing inside can close, one-line fields are code spans, CSV cells pass the formula guard.
+- **Task archives carry `finding_detections` and `detection_rules`** (lifting the refusal of the detection storage
+  release). A package with detections is format 4; a package without them is unchanged (format 3, same keys), so an
+  older release refuses only packages it would lose data from. Ids and parent links are kept (same-instance restore);
+  `conversation_id` is `NULL` on restore and a run that was active is restored as `stopped`. A task with a run in
+  progress is refused with `409`, and the purge fails, deleting nothing, if the detection rows changed since the
+  package was written. `detection_steps` and `detection_query_results` are not carried.
+- Documentation: new `docs/detections.md` (configuration, windows, limits, log source mapping, data handling,
+  rollback) and a README section; `docs/schema-upgrade.md` describes the archive change.
+
 ### Native rule variants (issue 96, part of the detection engineering epic 87)
 
 Sigma rules of a finding can carry native variants (`waf_imperva`, `waf_f5`, `suricata`, `yara`), stored as children
@@ -869,7 +894,8 @@ configuration. Runbook: `docs/replay-harness.md`. Design: `docs/adr/0014-replay-
   has detection results, which task archives do not carry yet; delete them from the findings or upgrade to a release
   that archives them`, and the purge refuses with the same text if a run appeared after the job was queued (the job
   then ends as a failed archive and nothing is deleted). Deleted runs do not count; deleting the task is not refused.
-  No release creates detection runs yet, so this affects only a database that already has them.
+  No release creates detection runs yet, so this affects only a database that already has them. (Lifted by issue 93,
+  above: archives carry detections; only a run in progress is refused.)
 
 ### Upgrade notes
 
