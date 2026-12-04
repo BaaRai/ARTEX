@@ -110,10 +110,10 @@
 
 **Interfaces:** Produces `db.RefusalCategoryCounts` (endpoint consome). Zero migration (status é coluna texto livre — confirmar no helper de schema).
 
-- [ ] **Step 1: RED** (três arquivos de teste falham).
-- [ ] **Step 2: impl** mínima.
-- [ ] **Step 3: GREEN** — `go test ./agent/ -run Refusal -count=1; go test ./llmrec/ -count=1; go test ./db/ -run Refusal -count=1; go test ./server/ -run Refusal -count=1`.
-- [ ] **Step 4: commit** — `feat(refusais): sentinel de refusal terminal + corpus por categoria + endpoint stats (onda 3.2)`.
+- [x] **Step 1: RED** (três arquivos de teste falham).
+- [x] **Step 2: impl** mínima.
+- [x] **Step 3: GREEN** — `go test ./agent/ -run Refusal -count=1; go test ./llmrec/ -count=1; go test ./db/ -run Refusal -count=1; go test ./server/ -run Refusal -count=1`.
+- [x] **Step 4: commit** — `feat(refusais): sentinel de refusal terminal + corpus por categoria + endpoint stats (onda 3.2)`.
 
 ### Task 6 — Anti-lockout por host: contadores 429/503 + janela de dinheiro em balanced
 
