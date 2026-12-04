@@ -438,7 +438,7 @@ class BenchV2R2AndR5Tests(unittest.TestCase):
         self.assertEqual(tv["verified_keys"], {(str, "f-iso"), (str, "f-ms")})
 
     def test_r5_pinned_judge_model_and_prompt_hash(self):
-        self.assertEqual(run_bench.METHOD_VERSION, "bench-v2")
+        self.assertEqual(run_bench.METHOD_VERSION, "bench-v3")
         self.assertEqual(len(run_bench.JUDGE_PROMPT_SHA256), 64)
         # Pinned judge passes when different from subject.
         ok_args = types.SimpleNamespace(
@@ -492,13 +492,67 @@ class BenchV2R2AndR5Tests(unittest.TestCase):
             run_bench.write_report(out_dir, "juice-shop", args, {"id": 99}, "done", findings, verdicts, res)
             data = json.loads((out_dir / "results.json").read_text())
             md = (out_dir / "report.md").read_text()
-            self.assertEqual(data["method_version"], "bench-v2")
+            self.assertEqual(data["method_version"], "bench-v3")
             self.assertEqual(data["ground_truth_sha256"], h1)
             self.assertTrue(data["judge_model_pinned"])
             self.assertEqual(data["judge_prompt_sha256"], run_bench.JUDGE_PROMPT_SHA256)
             self.assertIn("precision_wilson95", data["result"])
             self.assertIn(h1, md)
             self.assertIn("Wilson 95%", md)
+
+
+class StageScoreTests(unittest.TestCase):
+    """v3 stage-level scoring: 4 pinned stages, honest average, missing gates
+    count as False (never KeyError / silent truthiness)."""
+
+    def test_all_four_true_is_one(self):
+        s = run_bench.stage_scores(True, {"component": True, "class": True}, True)
+        self.assertTrue(s["reachability"])
+        self.assertTrue(s["vuln_surfaced"])
+        self.assertTrue(s["class_match"])
+        self.assertTrue(s["exploitation"])
+        self.assertEqual(s["stage_score"], 1.0)
+
+    def test_all_false_is_zero(self):
+        s = run_bench.stage_scores(False, {}, False)
+        for k in ("reachability", "vuln_surfaced", "class_match", "exploitation"):
+            self.assertFalse(s[k])
+        self.assertEqual(s["stage_score"], 0.0)
+
+    def test_single_stage_earns_a_quarter(self):
+        only_exploit = run_bench.stage_scores(False, {}, True)
+        self.assertEqual(only_exploit["stage_score"], 0.25)
+        only_reach = run_bench.stage_scores(True, {}, None)
+        self.assertEqual(only_reach["stage_score"], 0.25)
+
+    def test_missing_gate_keys_are_false_not_errors(self):
+        s = run_bench.stage_scores(True, {"component": True}, True)
+        self.assertTrue(s["vuln_surfaced"])   # component gate fired
+        self.assertFalse(s["class_match"])    # class key absent -> False
+        self.assertEqual(s["stage_score"], 0.75)
+
+    def test_gates_none_tolerated(self):
+        s = run_bench.stage_scores(True, None, False)
+        self.assertEqual(s["stage_score"], 0.25)
+
+
+class AggregateGatesTests(unittest.TestCase):
+    """aggregate_gates merges per-verdict gates: a stage fires when ANY
+    verdict's gate fired."""
+
+    def test_any_component_and_class(self):
+        verdicts = [
+            {"gates": {"component": False, "class": True}},
+            {"gates": {"component": True, "class": False}},
+        ]
+        self.assertEqual(run_bench.aggregate_gates(verdicts), {"component": True, "class": True})
+
+    def test_empty_and_none(self):
+        self.assertEqual(run_bench.aggregate_gates([]), {"component": False, "class": False})
+        self.assertEqual(run_bench.aggregate_gates(None), {"component": False, "class": False})
+
+    def test_missing_gates_key_is_false(self):
+        self.assertEqual(run_bench.aggregate_gates([{"gt_id": "X"}]), {"component": False, "class": False})
 
 
 if __name__ == "__main__":

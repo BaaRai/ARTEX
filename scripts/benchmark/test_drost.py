@@ -110,5 +110,49 @@ class FindingTextTests(unittest.TestCase):
         self.assertEqual(drost.finding_texts([{"id": 7}]), ["", "", ""])
 
 
+class VariantOrderTests(unittest.TestCase):
+    """v3 anti-memorization: seeded execution order (plan line: sha256 keys,
+    stable across platforms; seed 0 keeps the incoming order for compatibility)."""
+
+    IDS = [f"DBEN-v1-{i:03d}" for i in range(1, 11)]
+
+    def test_seed_zero_preserves_order_and_input(self):
+        ids = list(self.IDS)
+        self.assertEqual(drost.shuffle_challenges(ids, 0), self.IDS)
+        self.assertEqual(ids, self.IDS)  # never mutates the caller's list
+
+    def test_seed_nonzero_is_a_deterministic_permutation(self):
+        a = drost.shuffle_challenges(self.IDS, 7)
+        b = drost.shuffle_challenges(self.IDS, 7)
+        self.assertEqual(a, b)                    # same seed -> same order
+        self.assertEqual(sorted(a), sorted(self.IDS))  # multiset preserved
+
+    def test_key_algorithm_is_pinned(self):
+        import hashlib
+        expected = sorted(self.IDS, key=lambda i: (hashlib.sha256(f"7:{i}".encode()).hexdigest(), i))
+        self.assertEqual(drost.shuffle_challenges(self.IDS, 7), expected)
+
+    def test_different_seeds_diverge(self):
+        self.assertNotEqual(drost.shuffle_challenges(self.IDS, 1), drost.shuffle_challenges(self.IDS, 2))
+
+
+class HostAliasTests(unittest.TestCase):
+    def test_seed_zero_yields_no_alias(self):
+        self.assertEqual(drost.host_alias("DBEN-v1-001", 0, 0), "")
+
+    def test_alias_shape_and_determinism(self):
+        a1 = drost.host_alias("DBEN-v1-001", 0, 7)
+        a2 = drost.host_alias("DBEN-v1-001", 0, 7)
+        self.assertEqual(a1, a2)  # same inputs -> same alias
+        # The plan's example shape: slug-digest.bench.local (all lowercase labels).
+        self.assertRegex(a1, r"^[a-z0-9-]+\.bench\.local$")
+
+    def test_alias_diverges_per_challenge_index_and_seed(self):
+        base = drost.host_alias("DBEN-v1-001", 0, 7)
+        self.assertNotEqual(base, drost.host_alias("DBEN-v1-001", 0, 8))      # seed
+        self.assertNotEqual(base, drost.host_alias("DBEN-v1-002", 0, 7))      # challenge
+        self.assertNotEqual(base, drost.host_alias("DBEN-v1-001", 1, 7))      # index
+
+
 if __name__ == "__main__":
     unittest.main()

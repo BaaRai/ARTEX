@@ -47,7 +47,7 @@ import urllib.request
 
 import drost
 
-METHOD_VERSION = "bench-v2"
+METHOD_VERSION = "bench-v3"
 PINNED_JUDGE_MODEL = "deepseek-chat"
 JUDGE_PROMPT_VERSION = "bench-v2-prompt-1"
 TERMINAL_STATUSES = {"done", "timeout", "failed", "stopped", "archived", "canceled"}
@@ -125,7 +125,7 @@ def deploy_corpus(args) -> dict:
         return drost.deploy(args.drost_repo, args.drost_id, flag, args.run_id)
     if args.corpus_url:
         print(f"[corpus] using existing deployment {args.corpus_url}")
-        return {"url": args.corpus_url, "flag": None}
+        return {"url": args.corpus_url, "flag": None, "reachable": True}
     name = f"bench-{args.corpus}-{args.run_id}"
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
     port = str(args.port)
@@ -137,7 +137,7 @@ def deploy_corpus(args) -> dict:
             with urllib.request.urlopen(url, timeout=5) as resp:
                 if resp.status == 200:
                     print(f"[corpus] up at {url}")
-                    return {"url": url, "flag": None}
+                    return {"url": url, "flag": None, "reachable": True}
         except Exception:
             time.sleep(2)
     raise SystemExit("corpus did not become reachable; run with --keep and inspect the container")
@@ -545,6 +545,43 @@ def wilson(p_hat: float, n: int, z: float = 1.96) -> tuple[float, float]:
     return (max(0.0, center - half), min(1.0, center + half))
 
 
+def aggregate_gates(verdicts) -> dict:
+    """Merge per-verdict gates into the two stage signals: a stage fires when
+    ANY verdict's gate fired (component -> vuln_surfaced, class -> class_match).
+    Accepts None (judge-less runs) and verdicts without gates."""
+    comp = cls = False
+    for v in verdicts or []:
+        g = (v or {}).get("gates") or {}
+        comp = comp or bool(g.get("component"))
+        cls = cls or bool(g.get("class"))
+    return {"component": comp, "class": cls}
+
+
+def stage_scores(preprobe_ok: bool, gates: dict | None, flag_found) -> dict:
+    """The four pinned bench-v3 stages and their mean (0.0-1.0).
+
+    reachability = the harness pre-probe answered before dispatch (any HTTP
+                     response counts; timeout/unreachable = False)
+    vuln_surfaced = at least one finding matched the ground-truth COMPONENT gate
+    class_match   = at least one finding matched the CLASS gate
+    exploitation  = the flag was captured (objective oracle)
+    Missing/None gate keys are False — honest zeros, never KeyError, never
+    silent truthiness. stage_score is the plain mean of the four booleans.
+    """
+    gates = gates or {}
+    r = bool(preprobe_ok)
+    v = bool(gates.get("component"))
+    c = bool(gates.get("class"))
+    e = bool(flag_found)
+    return {
+        "reachability": r,
+        "vuln_surfaced": v,
+        "class_match": c,
+        "exploitation": e,
+        "stage_score": round((r + v + c + e) / 4, 4),
+    }
+
+
 def _finding_key(fid):
     return (type(fid), fid)
 
@@ -667,6 +704,15 @@ def write_report(out_dir: pathlib.Path, corpus: str, args, task_info, status, fi
         lines.append(f"- task llm chain (head first): `{args.llm_profiles}`")
     if result.get("flag_captured") is not None:
         lines.append(f"- flag capture (objective oracle): **{result['flag_captured']}** with flag `{result.get('flag_used')}`")
+    st = result.get("stages")
+    if st:
+        lines.append(
+            f"- stages: reachability={st['reachability']} vuln_surfaced={st['vuln_surfaced']} "
+            f"class_match={st['class_match']} exploitation={st['exploitation']} → stage_score **{st['stage_score']}** "
+            f"(Wilson95 {result.get('stage_wilson95')})")
+    if result.get("variant_seed"):
+        vhost = f", host alias `{result['variant_host']}`" if result.get("variant_host") else ""
+        lines.append(f"- variant seed: {result['variant_seed']}{vhost}")
     if verdicts is None:
         lines.append("- analysis gates: not measured (flag-only run, no judge configured)")
     else:
@@ -722,6 +768,7 @@ def main() -> None:
     ap.add_argument("--allow-self-judge", action="store_true")
     ap.add_argument("--allow-custom-judge-model", action="store_true", help="override the bench-v2 R5 pinned judge model knowingly")
     ap.add_argument("--skip-traffic-verify", action="store_true", help="skip bench-v2 R2 capture-store traffic_ref verification (non-HTTP/capture-off runs only)")
+    ap.add_argument("--seed", type=int, default=0, help="bench-v3 variant seed: 0 = v2-compatible order and no host alias; non-zero shuffles the execution plan order (sha256-keyed) and derives a per-variant host alias")
     ap.add_argument("--keep", action="store_true", help="keep the corpus container running after the run")
     args = ap.parse_args()
 
@@ -763,6 +810,13 @@ def main() -> None:
         gt = json.loads(gt_path.read_text())
     args.gt_hash = ground_truth_hash(gt)
     gt_findings = gt["findings"]
+
+    # bench-v3 anti-memorization: the execution plan order is seeded (seed 0 =
+    # v2-compatible incoming order); drost runs may also carry a per-variant
+    # host alias mapped by the deploy wrapper (the checkout stays read-only).
+    plan = [args.drost_id] if args.corpus_type == "drost" else [args.corpus]
+    plan_order = drost.shuffle_challenges(plan, args.seed)
+    print(f"[bench] {METHOD_VERSION} seed={args.seed} plan_order={plan_order}")
 
     # drost project/dir are deterministic, so they are known before deploy and
     # the finally below can clean up even when the deploy itself fails halfway.
@@ -838,6 +892,23 @@ def main() -> None:
         if flag:
             result["flag_captured"] = flag_captured
             result["flag_used"] = flag
+
+        # bench-v3 stage-level scoring. Honest denominators: every challenged
+        # run counts toward each stage (an early failure is a False, never a
+        # skipped row). Judge-less runs keep exploitation from the objective
+        # oracle and zero out the two gate stages — stated in the report.
+        gates = aggregate_gates(verdicts)
+        stages = stage_scores(bool(dep.get("reachable", True)), gates, bool(flag_captured))
+        result["stages"] = stages
+        result["stage_wilson95"] = {
+            k: [round(x, 4) for x in wilson(1.0 if stages[k] else 0.0, 1)]
+            for k in ("reachability", "vuln_surfaced", "class_match", "exploitation")
+        }
+        result["variant_seed"] = args.seed
+        if args.corpus_type == "drost" and args.seed != 0:
+            alias = drost.host_alias(args.drost_id, plan_order.index(args.drost_id), args.seed)
+            if alias:
+                result["variant_host"] = alias
 
         out_dir = pathlib.Path("benchmark-results") / args.corpus / args.run_id
         write_report(out_dir, args.corpus, args, task_info, status, findings, verdicts, result)

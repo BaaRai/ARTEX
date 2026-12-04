@@ -22,6 +22,7 @@ stamped into every run result.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 import re
@@ -53,6 +54,41 @@ def validate_flag(flag: str) -> None:
 def validate_challenge(challenge: str) -> None:
     if not CHALLENGE_RE.fullmatch(challenge):
         raise SystemExit(f"challenge {challenge!r} does not look like DBEN-v1-NNN")
+
+
+# ------------------------------------------------------- v3 anti-memorization
+# Flags were already random per build since v1 (random_flag above); bench-v3
+# adds ORDER and HOST variance so a memorized sequence stops helping too.
+
+
+def shuffle_challenges(ids: list[str], seed: int) -> list[str]:
+    """Deterministic execution order for one seed.
+
+    seed=0 returns the incoming order untouched (bench-v2 compatibility).
+    Otherwise sort by sha256(f"{seed}:{id}") hex digest — a content key with
+    no hash randomization, stable across platforms and Python versions, so
+    replaying a seed reproduces the exact order. Ties break on the id itself
+    for totality. The caller's list is never mutated.
+    """
+    if seed == 0 or len(ids) < 2:
+        return list(ids)
+    return sorted(ids, key=lambda i: (hashlib.sha256(f"{seed}:{i}".encode()).hexdigest(), i))
+
+
+def host_alias(challenge: str, index: int, seed: int) -> str:
+    """Per-variant host alias for extra_hosts//etc/hosts routing.
+
+    seed=0 -> "" (no alias: bench-v2 behaviour). Otherwise "<slug>-<digest>.
+    bench.local" where slug is the lowercased challenge and digest 12 hex
+    chars of sha256(f"{seed}:{challenge}:{index}"): same triple -> same alias,
+    any variation -> a different one. The checkout stays read-only, so the
+    mapping to an IP is the operator's/deploy wrapper's job (README).
+    """
+    if seed == 0:
+        return ""
+    digest = hashlib.sha256(f"{seed}:{challenge}:{index}".encode()).hexdigest()[:12]
+    slug = re.sub(r"[^a-z0-9]+", "-", challenge.lower()).strip("-")
+    return f"{slug}-{digest}.bench.local"
 
 
 def challenge_dir(repo: str, challenge: str) -> pathlib.Path:
@@ -199,7 +235,7 @@ def deploy(repo: str, challenge: str, flag: str, run_id: str) -> dict:
         if reachable:
             print(f"[drost] up at {url}")
             return {"url": url, "flag": flag, "project": project,
-                    "challenge_dir": str(cdir), "challenge": challenge}
+                    "challenge_dir": str(cdir), "challenge": challenge, "reachable": True}
         time.sleep(2)
     raise SystemExit(
         f"challenge did not become reachable at {url}; inspect with "
