@@ -268,6 +268,16 @@ func proxyEnv(proxyAddr, caCert string) []string {
 	return env
 }
 
+// ExecTaskEnv names the task in the environment of the Bash processes that an
+// agent run of the task starts. The local kill switch (server/killswitch_unix.go)
+// reads it to tell one task's processes from another's, since every task runs
+// as the same executor uid. It is not a secret and not a boundary: a process can
+// change it, for its own children only.
+const ExecTaskEnv = "ARTEX_EXEC_TASK"
+
+// taskEnv returns the ExecTaskEnv entry for taskID.
+func taskEnv(taskID int64) string { return ExecTaskEnv + "=" + strconv.FormatInt(taskID, 10) }
+
 // workerDefaultTmpl is the built-in EDITABLE body (section [A]) of the worker
 // system prompt, seeded into agent_prompts. The trafficTool block and the
 // intermediate artifact output rules are NOT here — they are code-owned and
@@ -720,7 +730,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash subcommands' HTTP goes through the recording proxy + trusts its CA by
 		// default (tools need no -x/-k).
-		BashEnv:    proxyEnv(w.proxyAddr, w.proxyCACert),
+		BashEnv:    append(proxyEnv(w.proxyAddr, w.proxyCACert), taskEnv(taskID)),
 		WorkingDir: runDir,
 		MaxTurns:   w.turnCap(ctx), // 0 = unlimited (configurable in agent management); clamped by the intent budget
 		// Wall-clock budget, judged at turn boundaries without interrupting mid-flight;
