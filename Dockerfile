@@ -29,6 +29,10 @@ RUN npm run build:static
 FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+# Seeded module-cache entry for the norma fork: BaaRai/* is READ-only from the
+# ops host, so tags like v0.4.14 may exist only locally. Committing the
+# @v/ entry keeps every image build hermetic (third_party/normodl, see OPS.md).
+COPY third_party/normodl /go/pkg/mod/cache/download/github.com/!baa!rai/!norma/@v/
 RUN go mod download
 COPY . .
 # Reuse the frontend built above; build.sh skips its own frontend step.
