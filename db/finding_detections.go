@@ -1427,3 +1427,51 @@ func taskHasDetectionRuns(ctx context.Context, q detectionQuerier, taskID int64)
 		WHERE f.task_id=$1 AND d.deleted_at IS NULL)`, taskID).Scan(&has)
 	return has, err
 }
+
+// ---- engine support: queue counts, token counts of the run log --------------------------------------------------
+
+// DetectionQueueCounts returns the number of pending and running engine runs, for the status route.
+func (d *DB) DetectionQueueCounts(ctx context.Context) (pending, running int, err error) {
+	err = d.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE status='pending'), count(*) FILTER (WHERE status='running')
+		FROM finding_detections WHERE path='engine' AND status IN ('pending','running')`).Scan(&pending, &running)
+	return pending, running, err
+}
+
+// DetectionCallUsage is the token count of one model call of a run, read from the usage ledger by the call id the
+// step recorded.
+type DetectionCallUsage struct {
+	CallID       string `json:"call_id"`
+	InputTokens  int    `json:"input_tokens"`
+	OutputTokens int    `json:"output_tokens"`
+}
+
+// DetectionStepUsage returns the token counts of the calls of a run, keyed by call id. A call the ledger has no
+// row for (ledger recording off, or a substituted model) is absent.
+func (d *DB) DetectionStepUsage(ctx context.Context, id int64) (map[string]DetectionCallUsage, error) {
+	rows, err := d.QueryContext(ctx, `SELECT u.call_id, COALESCE(sum(u.input_tokens),0), COALESCE(sum(u.output_tokens),0)
+		FROM llm_usage u WHERE u.call_id IN (SELECT call_id FROM detection_steps WHERE detection_id=$1 AND call_id <> '')
+		GROUP BY u.call_id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]DetectionCallUsage{}
+	for rows.Next() {
+		var u DetectionCallUsage
+		if err := rows.Scan(&u.CallID, &u.InputTokens, &u.OutputTokens); err != nil {
+			return nil, err
+		}
+		out[u.CallID] = u
+	}
+	return out, rows.Err()
+}
+
+// DetectionRunStatus returns the status of a run and whether it exists; the engine asks it before a model call so
+// a stopped run makes no further call.
+func (d *DB) DetectionRunStatus(ctx context.Context, id int64) (status string, ok bool, err error) {
+	err = d.QueryRowContext(ctx, `SELECT status FROM finding_detections WHERE id=$1`, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return status, err == nil, err
+}

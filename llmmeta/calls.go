@@ -21,7 +21,7 @@ type CallInfo struct {
 // physical attempts remain separate ledger rows.
 func WithCall(ctx context.Context, purpose string, round int) context.Context {
 	switch purpose {
-	case "agent", "transcript_summary", "graph_summary", "side_answer", "side_summary", "judge":
+	case "agent", "transcript_summary", "graph_summary", "side_answer", "side_summary", "judge", "detection":
 	default:
 		purpose = "unclassified"
 	}

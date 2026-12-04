@@ -4,6 +4,37 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Detection engine: bounded model steps, no tools (#94, part of #87)
+
+- New processing engine that writes Sigma rules for one finding without a tool loop. Steps: context and technology
+  routing (code), input selection to a byte budget (code), attack reconstruction (model), rule synthesis (model),
+  compile and validate through a `detect.Validator` interface (code; without a configured workspace every rule is
+  stored `unvalidated` and both steps are logged as skipped, `no_workspace`), bounded repair (at most 2 rounds, only
+  on a syntax error or no hit, never loosening a rule: a rule that cannot be fixed becomes `telemetry_gap`), and record
+  (rules, stage report, outcome and summary computed by code). The model gets no tools: the request carries no tool
+  schema and the engine imports no HTTP client, process or tool package (test).
+- Rule 4 holds by structure: the output shapes have no finding, query, window or count field, unknown and duplicate
+  keys are rejected, the worker passes the run id, and the window comes from the stored snapshot. Target-controlled
+  text reaches the model only inside an always-on data frame (`agent.NewDataFrame`, which ignores
+  `ARTEX_DATA_ENVELOPE`). A malformed answer gets one re-ask that carries a reason code and never the previous answer;
+  a second rejection ends the run `failed` / `model_output_invalid`. A rule with a bad field, route or Sigma text is
+  dropped on its own and stored as `syntax_error`. At most 4 model calls per run (8 with a validator) and a request
+  never exceeds the selection budget plus 8 KiB.
+- Queue: `ARTEX_DETECTION=on` starts the workers (default off: no worker, a start answers 409);
+  `ARTEX_DETECTION_CONCURRENCY` 1 to 4 (default 2); a 120 s call timeout, a 10 minute run timeout and a sweep that
+  fails a run stuck `running` for 20 minutes (`deadline`); a panic ends the run `worker_panic` and the worker goes on.
+  After a restart a run that was `running` is `stopped` / `restart` and pending runs stay queued. One active run per
+  finding holds across the engine and the agent path.
+- API (read routes and delete work with the switch off): `GET /api/detection/status`,
+  `POST|GET /api/exploration/findings/{id}/detections`, `GET /api/exploration/findings/{id}/detection-rules`,
+  `GET|DELETE /api/exploration/detections/{id}`, `GET /api/exploration/detections/{id}/rules`,
+  `POST /api/exploration/detections/{id}/stop`. The run view carries the run log (status, duration, sizes, and token
+  counts from the usage ledger by call id). Model calls are metered under the new purpose `detection`.
+- The profile is the setting `detection_llm_profile_id`, then the task's profile, then the active profile; a profile
+  whose proxy is the traffic recording proxy is refused. No schema change: the `path` column already exists in
+  migration 5003, so no migration is added. Not part of this change: the UI (#91), the Sigma to KQL backend (#90),
+  the agent path (#89).
+
 ### Chat bot: drive ARTEX from Telegram (issue #9)
 
 - New inbound chat bridge, **off by default and fail closed**. An administrator saves a Telegram bot token under

@@ -96,7 +96,8 @@ code-selected purpose. Physical runtime retries share that identity and have
 separate attempt numbers. Harness turns are `agent`; SDK transcript compaction
 uses a separately wrapped provider tagged `transcript_summary`. Cold-graph
 compaction is `graph_summary`, side-question answers/summaries are `side_answer`
-and `side_summary`, and approval judgement is `judge`. Findings/review/chat and
+and `side_summary`, approval judgement is `judge`, and the detection engine's bounded
+model steps (#94) are `detection` (worker lane `detector`). Findings/review/chat and
 goal decomposition use the same instrumented harness path. Purpose never comes
 from prompt inspection. Summaries without a harness round use round zero.
 
