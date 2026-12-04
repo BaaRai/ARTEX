@@ -31,6 +31,7 @@ func TestProfileRouteChangeNeedsKeyForEveryFormat(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	s.allowLoopbackModels = true // the routes below are loopback addresses (test-only guard seam)
 
 	const oldKey = "synthetic-old-key"
 	const header = "X-Example-Route: synthetic-route"
@@ -122,6 +123,7 @@ func TestLegacyLLMEndpointProxyChangeClearsGatewayHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	s.allowLoopbackModels = true // the routes below are loopback addresses (test-only guard seam)
 	post := func(proxy, token string) int {
 		t.Helper()
 		body, _ := json.Marshal(map[string]string{

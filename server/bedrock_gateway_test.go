@@ -117,6 +117,7 @@ func TestLegacyLLMEndpointDoesNotCarryGatewayHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	s.allowLoopbackModels = true // the gateway addresses below are loopback (test-only guard seam)
 	post := func(baseURL, token string) {
 		t.Helper()
 		body, _ := json.Marshal(map[string]string{
