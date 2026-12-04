@@ -52,3 +52,30 @@ func TestBedrockGatewayEnvDoesNotInheritPublicProviderKey(t *testing.T) {
 		t.Fatal("gateway environment was not resolved")
 	}
 }
+
+// An Anthropic profile with no model used to default to Opus, the slowest and most
+// expensive model, for every role. The default is now Sonnet; an explicit model wins.
+func TestFromEnvDefaultAnthropicModelIsSonnet(t *testing.T) {
+	t.Setenv("ARTEX_LLM_PROVIDER", "anthropic")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant")
+	t.Setenv("ARTEX_LLM_MODEL", "")
+	c, ok := FromEnv()
+	if !ok || c.Model != "claude-sonnet-5-5" {
+		t.Fatalf("model=%q ok=%v, want claude-sonnet-5-5", c.Model, ok)
+	}
+	if got := ConfigFrom("anthropic", "", "", "k", "").Model; got != "claude-sonnet-5-5" {
+		t.Fatalf("ConfigFrom default model=%q, want claude-sonnet-5-5", got)
+	}
+}
+
+func TestFromEnvExplicitAnthropicModelWins(t *testing.T) {
+	t.Setenv("ARTEX_LLM_PROVIDER", "anthropic")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant")
+	t.Setenv("ARTEX_LLM_MODEL", "claude-opus-4-8")
+	if c, _ := FromEnv(); c.Model != "claude-opus-4-8" {
+		t.Fatalf("model=%q, want the explicit claude-opus-4-8", c.Model)
+	}
+	if got := ConfigFrom("anthropic", "claude-opus-4-8", "", "k", "").Model; got != "claude-opus-4-8" {
+		t.Fatalf("ConfigFrom model=%q, want claude-opus-4-8", got)
+	}
+}

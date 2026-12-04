@@ -51,6 +51,16 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- **Leaner defaults for tokens and speed.** Each change keeps an opt-out; see [docs/perf-defaults.md](docs/perf-defaults.md).
+    - An Anthropic profile with no model now defaults to `claude-sonnet-5-5` instead of `claude-opus-4-8`.
+    - Tool RAG is on by default for workers (`ARTEX_TOOL_RAG=1` applies it to every agent, `0` turns it off). Tools it does not pick are now deferred instead of removed: their names stay listed and they stay callable through the extra-tool search and execute pair. Budget wrap-up rules now judge a deferred tool by the tool `ExecuteExtraTool` runs.
+    - The worker cache-prefix split is on by default (`ARTEX_CACHE_PREFIX=0` restores the old layout).
+    - A worker with no turn limit stops after 40 turns, with the usual wrap-up turn (`ARTEX_WORKER_DEFAULT_MAX_TURNS`, `0` = unlimited).
+    - A worker that makes 25 action tool calls in a row without a write-back (fact, asset, finding, hypothesis, capability, coverage, scan ingest) has further action tools refused until it records what it learned. Graph reads and background-job polling don't count (`ARTEX_WORKER_STALL_LIMIT`, `0` = off).
+    - Opt-in `ARTEX_PLANNER_SKIP_UNCHANGED=1` skips an edge planner round when no trigger is pending and the graph is unchanged since the last clean round.
+    - Intent queues in a worker's launch overview are cut to 10 entries each, with a count of the rest.
+    - `scripts/benchmark/token_report.py` prints token use per role from `/api/llm/context/summary` for before-and-after comparisons.
+
 - **The LLM failover chain treats a provider content/safety refusal as a reason to try the next profile, not a dead end.** `shouldFailover` returned `false` for every HTTP 400, on the grounds that a malformed request fails identically everywhere. That holds for a malformed or over-long request, but not for a provider content/safety refusal: OpenAI returns 400 `cyber_policy` for offensive-security prompts (and Azure returns 400 `content_filter`), while a different, non-refusing model configured later in the chain may accept the same request — so the chain now fails over on a 400 whose body carries a known refusal code (`cyber_policy`, `content_policy_violation`, `invalid_prompt`, `content_filter`). Matching is on those specific codes, so request-shape 400s that merely contain the word *safety* (OpenAI's `safety_identifier`, Gemini's `safety_settings`) are not retried. Because a refusal is the model's own policy and not an outage, it is excluded from the profile's failover-health score: repeated refusals of one prompt no longer trip a healthy profile's circuit breaker.
 
 - **A wrong current password on `POST /api/auth/change-password` answers 403 instead of 401.** A 401 on that route now means the session is missing or expired, and the client clears the session and returns to the login page. A wrong current password is a failed re-check on a valid session, so it answers 403 with the existing message and the change-password dialog keeps the operator signed in. `/api/auth/login` still answers 401 for bad credentials.

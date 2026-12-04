@@ -102,14 +102,66 @@ func TestToolRAGNeverSelectsUnboundOrDisabled(t *testing.T) {
 		return out
 	})
 	base := append(ragCatalog(25), ragTool("sql_injection_exploit", "Exploit SQL injection in web login form", "url"))
-	out, _, cleanup := AugmentTools(WithToolQuery(t.Context(), ragQuery), "worker", base)
+	out, def, cleanup := AugmentTools(WithToolQuery(t.Context(), ragQuery), "worker", base)
 	defer cleanup()
 	n := ragNames(out)
-	if slices.Contains(n, "sql_injection_exploit") {
-		t.Fatalf("unbound tool selected: %v", n)
+	if slices.Contains(n, "sql_injection_exploit") || slices.Contains(def.Deferred, "sql_injection_exploit") {
+		t.Fatalf("unbound tool reachable: tools=%v deferred=%v", n, def.Deferred)
 	}
-	if len(out) != 4 || !slices.Contains(n, "sqli_probe") {
-		t.Fatalf("got %v, want 2 core + top 2", n)
+	var visible []string
+	for _, name := range n {
+		if !slices.Contains(def.Deferred, name) {
+			visible = append(visible, name)
+		}
+	}
+	if len(visible) != 4 || !slices.Contains(visible, "sqli_probe") {
+		t.Fatalf("visible %v, want 2 core + top 2", visible)
+	}
+	// Unpicked bound tools stay registered and deferred, so the agent can still
+	// load them through the extra-tool pair instead of losing them.
+	if len(out) != 25 || len(def.Deferred) != 21 || !slices.Equal(def.GlobalNames, def.Deferred) {
+		t.Fatalf("tools=%d deferred=%d global=%d, want 25/21/21", len(out), len(def.Deferred), len(def.GlobalNames))
+	}
+}
+
+func TestToolRAGDefaultWorkersOnlyWithOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		env, agent string
+		want       bool
+	}{
+		{"", "worker", true}, {"", "planner", false}, {"", "chat", false},
+		{"on", "planner", true}, {"1", "worker", true},
+		{"0", "worker", false}, {"off", "planner", false}, {" False ", "worker", false},
+	} {
+		t.Setenv(toolRAGEnv, tc.env)
+		if got := toolRAGEnabled(tc.agent); got != tc.want {
+			t.Fatalf("ARTEX_TOOL_RAG=%q agent=%s: enabled=%v, want %v", tc.env, tc.agent, got, tc.want)
+		}
+	}
+}
+
+func TestToolRAGOffKeepsEveryToolVisible(t *testing.T) {
+	t.Setenv(toolRAGEnv, "0")
+	in := ragCatalog(25)
+	out, demoted := applyToolRAG(WithToolQuery(t.Context(), ragQuery), "worker", in, nil, bm25Score)
+	if demoted != nil || !slices.Equal(ragNames(out), ragNames(in)) {
+		t.Fatalf("off: demoted=%v out=%v", demoted, ragNames(out))
+	}
+}
+
+func TestDeferDemotedUnlocksAndKeepsExisting(t *testing.T) {
+	unlock := actool.NewUnlockSet("mcp__srv__crawl")
+	def := DeferredInfo{Deferred: []string{"mcp__srv__crawl", "mcp__srv__gated"}, GlobalNames: []string{"mcp__srv__crawl"}, Unlock: unlock}
+	got := deferDemoted(def, []string{"port_scan"})
+	if !slices.Equal(got.Deferred, []string{"mcp__srv__crawl", "mcp__srv__gated", "port_scan"}) ||
+		!slices.Equal(got.GlobalNames, []string{"mcp__srv__crawl", "port_scan"}) {
+		t.Fatalf("deferred=%v global=%v", got.Deferred, got.GlobalNames)
+	}
+	if !unlock.Has("port_scan") || unlock.Has("mcp__srv__gated") {
+		t.Fatalf("unlock set = %v, want port_scan added and the skill-gated tool still locked", unlock.List())
+	}
+	if !slices.Equal(def.Deferred, []string{"mcp__srv__crawl", "mcp__srv__gated"}) {
+		t.Fatalf("input slice mutated: %v", def.Deferred)
 	}
 }
 

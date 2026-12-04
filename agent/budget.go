@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Autumn-27/artex/intercept"
 	"math"
 	"os"
 	"strconv"
@@ -443,10 +444,12 @@ func wrapPlannerBudgetHooks(hooks harness.HookRunner, r BudgetRound) harness.Hoo
 }
 
 func (h plannerBudgetHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
-	if h.wrapup && PlannerWrapupBlocks(name) {
+	// A deferred tool arrives as ExecuteExtraTool{tool_name}: judge the tool it runs.
+	tool, _, _ := intercept.UnwrapExtraTool(name, input)
+	if h.wrapup && PlannerWrapupBlocks(tool) {
 		return true, PlannerBudgetWrapup, nil
 	}
-	if h.meter != nil && PlannerBudgetExhaustedBlocks(name) && h.meter.Exhausted() {
+	if h.meter != nil && PlannerBudgetExhaustedBlocks(tool) && h.meter.Exhausted() {
 		return true, PlannerBudgetWrapup, nil
 	}
 	if h.inner != nil {
@@ -499,19 +502,41 @@ func (p *Planner) turnCap(ctx context.Context) int {
 	return p.maxTurns
 }
 
-// turnCap is the worker's MaxTurns for this run: its own, clamped by the
-// intent's effective remaining turns (never 0, which harness reads as unlimited).
+// DefaultWorkerMaxTurns caps a worker run whose agent config sets no turn limit
+// (0 = unlimited in agent management). Without it a stuck worker could loop until
+// the task budget or timeout. ARTEX_WORKER_DEFAULT_MAX_TURNS overrides it; 0
+// restores the old unlimited behavior. An explicit per-agent limit always wins.
+const DefaultWorkerMaxTurns = 40
+
+func defaultWorkerMaxTurns() int {
+	v := strings.TrimSpace(os.Getenv("ARTEX_WORKER_DEFAULT_MAX_TURNS"))
+	if v == "" {
+		return DefaultWorkerMaxTurns
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return DefaultWorkerMaxTurns
+	}
+	return n
+}
+
+// turnCap is the worker's MaxTurns for this run: its own (or the default cap when
+// it has none), clamped by the intent budget's remaining turns.
 func (w *Worker) turnCap(ctx context.Context) int {
+	own := w.maxTurns
+	if own <= 0 {
+		own = defaultWorkerMaxTurns()
+	}
 	m, _ := ctx.Value(intentMeterKey{}).(*IntentMeter)
 	if m == nil {
-		return w.maxTurns
+		return own
 	}
 	rem := m.Remaining().Turns
 	if rem == Unlimited {
-		return w.maxTurns
+		return own
 	}
-	if c := int(max(rem, 1)); w.maxTurns <= 0 || c < w.maxTurns {
+	if c := int(max(rem, 1)); own <= 0 || c < own {
 		return c
 	}
-	return w.maxTurns
+	return own
 }
