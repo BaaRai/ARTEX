@@ -303,11 +303,12 @@ error and changes nothing: it **refuses while `0004`, `5002` or `5003` is record
 was edited; then the right way back is the pre-upgrade dump. The next start of the new binary adopts the baseline
 again.
 
-**Order of the recipes.** On a database that this release started (ledger `0001 0002 0003 0004 5001 5002 5003 5004`) run them in
+**Order of the recipes.** On a database that this release started (ledger `0001 0002 0003 0004 5001 5002 5003 5004 5005`) run them in
 this order, each only after the one before it succeeded, and stop at the first one that raises:
 
 | Step | Recipe | Ledger it accepts | What it refuses |
 |---|---|---|---|
+| 0 | drop `5005` (`rollback-drop-5005.sql`, see "Migration 5005") | any ledger whose newest fork version (5000 and above) is `5005` and whose `5005` row has the shipped name; on a started database `1 2 3 4 5001 5002 5003 5004 5005`, afterwards `1 2 3 4 5001 5002 5003 5004` | a ledger without `5005`, with a fork version above it, or with `5005` recorded under another name |
 | 1 | drop `5004` (`rollback-drop-5004.sql`, see "Migration 5004") | any ledger whose newest fork version (5000 and above) is `5004` and whose `5004` row has the shipped name; on a started database `1 2 3 4 5001 5002 5003 5004`, afterwards `1 2 3 4 5001 5002 5003` | a ledger without `5004`, with a fork version above it, or with `5004` recorded under another name |
 | 2 | drop `5003` (`rollback-drop-5003.sql`, see "Migration 5003") | any ledger whose newest fork version (5000 and above) is `5003` and whose `5003` row has the shipped name; afterwards `1 2 3 4 5001 5002` | a ledger without `5003`, with a fork version above it (so `5004` recorded), or with `5003` recorded under another name |
 | 3 | drop `5002` (`rollback-drop-5002.sql`, see "Migration 5002") | any ledger whose newest fork version (5000 and above) is `5002` and whose `5002` row has the shipped name; afterwards `1 2 3 4 5001` | a ledger without `5002`, with a fork version above it (so `5003` or `5004` recorded), or with `5002` recorded under another name |
@@ -449,6 +450,29 @@ start of this release applies the migration; no step is needed from the operator
 - **Order.** Run this drop right after the drop of `5004` (see "Order of the recipes"). The drops of `5002`, the
   `0004` recipe and the cleanup all refuse while `5003` is recorded, and this recipe refuses while `5004` is recorded.
 
+### Migration 5005 (chat bridge tables)
+
+`db/migrations/5005_chat_bridges.sql` (first line `-- downgrade-safe: yes: additive (two tables); earlier releases
+never reference them`) creates `chat_bridges` (one row per chat transport: enabled flag, configuration with the bot
+token in clear JSON like `notification_channels.config`, the chat and user allowlists, `share_text`, the update cursor
+and a config version) and `chat_bridge_chats` (the task a chat selected, a foreign key to `tasks` and to the bridge).
+Issue #9, `docs/chat-bridge.md`. No row is inserted: a new install has no bridge, and a bridge is off until an
+administrator enables it.
+
+- **Ledger.** After a start the ledger holds nine rows and ends with `5005`. The reference catalog has two more tables
+  (67 tables, 28 more lines).
+- **Archive.** Archiving a task keeps its `tasks` row, so the foreign key does not cascade; the archive path deletes
+  the task's `chat_bridge_chats` rows itself (`db/task_archives_restore.go`, tested in `TestTaskArchiveDatabaseRoundTrip`).
+  Neither table is archived or restored.
+- **Downgrade-safe: yes.** A binary that does not ship `5005` refuses the database unless it is started with
+  `ARTEX_SCHEMA_ALLOW_NEWER=5005`.
+- **Drop recipe (destructive for the chat bridge configuration).** `db/testdata/upgrade/rollback-drop-5005.sql` acts
+  only when `5005` is the newest fork migration under its shipped name, and drops the two tables and the ledger row in
+  one transaction. Run it **first** of all the recipes (see "Order of the recipes"); all the others refuse while `5005`
+  is recorded. Tested by `TestMigrationChatBridgeDropRecipeIsGuardedAndReversible`; the older recipes' tests run it first.
+- **Number.** `5005` was the next free fork number on `main` when this was written; an unmerged file that collides is
+  renumbered, with its pin, manifest entry, expected-changes rows, recipe and reference regenerated.
+
 ### Migration 5004 (Signal sidecar)
 
 `db/migrations/5004_signal_sidecar.sql` (first line `-- downgrade-safe: yes: additive (two tables, one view, four
@@ -480,8 +504,8 @@ the server creates and checks it at start when `ARTEX_SIGNAL_DB_PASSWORD` is set
      operator removed it, ends as it was;
   5. deletes the ledger row last.
   The sidecar's own data volume is not touched.
-- **Order.** Run this drop **first** of all the recipes (see "Order of the recipes"). All the others refuse while
-  `5004` is recorded.
+- **Order.** Run this drop right after the drop of `5005` (see "Order of the recipes"). All the later ones refuse while
+  `5004` is recorded, and this recipe refuses while `5005` is recorded.
 - **Restore.** A dump taken after the upgrade holds `GRANT` lines for the role, but not the role (roles belong to the
   cluster). **Create the role first** (statements in the example deployment README, "Backup of the account"), then
   restore. Without the role, the grant lines fail with `role "artex_signal" does not exist`, and with `pg_restore`
@@ -783,7 +807,7 @@ Then run the gate.
   tables the purge now reads (`finding_detections`).
 - Test databases: the cleanup of a temporary database that a role owns waits for a server-user session to end before
   the drop (`db/dbtest/server.go`).
-- Raise `MIN_UPGRADE_TESTS` (now 166) and the counts in its comment.
+- Raise `MIN_UPGRADE_TESTS` (now 168) and the counts in its comment.
 
 **What migration `5004` (Signal sidecar tables, one view, four functions) added to those steps:**
 

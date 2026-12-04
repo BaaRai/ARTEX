@@ -479,3 +479,21 @@ func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, 
 	})
 	return
 }
+
+// GetTrafficEvidenceSnapshot reads one evidence snapshot by its id, or ErrEvidenceNotFound. A detection run reads
+// the exchanges it froze at its start through this, not through the live bindings of the finding.
+func (d *DB) GetTrafficEvidenceSnapshot(ctx context.Context, id string) (*TrafficEvidenceSnapshot, error) {
+	var raw []byte
+	err := d.QueryRowContext(ctx, `SELECT to_jsonb(s) FROM traffic_evidence_snapshots s WHERE s.id=$1`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrEvidenceNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out TrafficEvidenceSnapshot
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

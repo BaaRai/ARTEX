@@ -35,6 +35,65 @@ Issue 90, part of the detection engineering epic (issue 87). Design and operator
   table mapping are documented as configuration. Not verified against a real Azure workspace: that needs the owner's
   lab (acceptance criterion 13).
 
+### Detection engine: bounded model steps, no tools (#94, part of #87)
+
+- New processing engine that writes Sigma rules for one finding without a tool loop. Steps: context and technology
+  routing (code), input selection to a byte budget (code), attack reconstruction (model), rule synthesis (model),
+  compile and validate through a `detect.Validator` interface (code; without a configured workspace every rule is
+  stored `unvalidated` and both steps are logged as skipped, `no_workspace`), bounded repair (at most 2 rounds, only
+  on a syntax error or no hit, never loosening a rule: a rule that cannot be fixed becomes `telemetry_gap`), and record
+  (rules, stage report, outcome and summary computed by code). The model gets no tools: the request carries no tool
+  schema and the engine imports no HTTP client, process or tool package (test).
+- Rule 4 holds by structure: the output shapes have no finding, query, window or count field, unknown and duplicate
+  keys are rejected, the worker passes the run id, and the window comes from the stored snapshot. Target-controlled
+  text reaches the model only inside an always-on data frame (`agent.NewDataFrame`, which ignores
+  `ARTEX_DATA_ENVELOPE`). A malformed answer gets one re-ask that carries a reason code and never the previous answer;
+  a second rejection ends the run `failed` / `model_output_invalid`. A rule with a bad field, route or Sigma text is
+  dropped on its own and stored as `syntax_error`. At most 4 model calls per run (8 with a validator) and a request
+  never exceeds the selection budget plus 8 KiB.
+- Queue: `ARTEX_DETECTION=on` starts the workers (default off: no worker, a start answers 409);
+  `ARTEX_DETECTION_CONCURRENCY` 1 to 4 (default 2); a 120 s call timeout, a 10 minute run timeout and a sweep that
+  fails a run stuck `running` for 20 minutes (`deadline`); a panic ends the run `worker_panic` and the worker goes on.
+  After a restart a run that was `running` is `stopped` / `restart` and pending runs stay queued. One active run per
+  finding holds across the engine and the agent path.
+- API (read routes and delete work with the switch off): `GET /api/detection/status`,
+  `POST|GET /api/exploration/findings/{id}/detections`, `GET /api/exploration/findings/{id}/detection-rules`,
+  `GET|DELETE /api/exploration/detections/{id}`, `GET /api/exploration/detections/{id}/rules`,
+  `POST /api/exploration/detections/{id}/stop`. The run view carries the run log (status, duration, sizes, and token
+  counts from the usage ledger by call id). Model calls are metered under the new purpose `detection`.
+- The profile is the setting `detection_llm_profile_id`, then the task's profile, then the active profile; a profile
+  whose proxy is the traffic recording proxy is refused. No schema change: the `path` column already exists in
+  migration 5003, so no migration is added. Not part of this change: the UI (#91), the Sigma to KQL backend (#90),
+  the agent path (#89).
+
+### Chat bot: drive ARTEX from Telegram (issue #9)
+
+- New inbound chat bridge, **off by default and fail closed**. An administrator saves a Telegram bot token under
+  **System -> Chat Bot** (or `PUT /api/chat-bridges/telegram`), switches it on and lists the chat IDs that may use it.
+  Only listed chats are served; an unlisted chat gets one refusal line naming its chat ID and is then ignored, and an
+  empty allowlist serves nobody. In a group, only listed user IDs may give commands. No inbound port: long polling over
+  outbound HTTPS, with the notification channels' address guard (loopback and link-local refused, no cross-host redirect)
+  and no proxy from the environment. Operator guide: `docs/chat-bridge.md`.
+- Commands: `/tasks`, `/task <id>`, `/pause [id]`, `/resume [id]`, `/findings [id]`, `/whoami`, `/help`. They call the
+  same server functions as the web UI (`applyTaskControl`). Any other message goes to the selected task's main agent
+  through the same path as the web chat (`chat` now calls a shared `startTaskChat`; its 409 texts and behaviour are
+  unchanged) and the chat is told when the agent answered. Replies are fixed wording, titles, statuses, counts and
+  links; free-form text (an answer, the description of an unnamed task) goes out only with the per-bot
+  **Send text excerpts** switch, filtered (code dropped, task credentials and common secret shapes masked, 1500
+  characters). Update cursor committed before a batch is acted on (a crash loses a batch rather than replaying it),
+  updates older than two minutes are dropped, the message text is never logged (tag `[tgbot]`).
+- Admin routes `GET /api/chat-bridges`, `PUT /api/chat-bridges/{kind}`, `POST /api/chat-bridges/{kind}/test`: header-only
+  bearer token and a JSON content type, like the Signal routes; the bot token is returned masked. Not implemented: the
+  route classification of `docs/design-analyst-accounts.md`. Until analyst accounts exist, every allowed chat user has the
+  operator's control over every task.
+- Migration `5005_chat_bridges.sql` (`-- downgrade-safe: yes: additive (two tables); earlier releases never reference
+  them`): tables `chat_bridges` and `chat_bridge_chats`. Archiving a task deletes its `chat_bridge_chats` row. Guarded drop
+  recipe `db/testdata/upgrade/rollback-drop-5005.sql` (first in the recipe order), reference catalog regenerated
+  (+28 lines, 2 tables). The bot token is stored in clear in `chat_bridges.config`, like `notification_channels.config`;
+  encryption at rest is not part of this change.
+- Ported from the branch `token-opt/phase-d-hardening` (commits `58bafdbf`, `b6ec42f1`, `e84648f9`, `b83120b6`), adapted:
+  no sealed-at-rest column, one fork migration instead of five, no approval code, and the main-agent turn uses this
+  branch's `ma.Chat`. **Not ported: remote approvals** (Allow and Block buttons), see `docs/chat-bridge.md`, "Deferred".
 ### Budget ledger (observe only) and coverage ledger
 
 Issue 26 (Phase D.4). Measurement only: nothing is stopped and no prompt changes. Design:
