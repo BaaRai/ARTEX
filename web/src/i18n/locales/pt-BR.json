@@ -2813,5 +2813,6 @@
   "Target-gate status is unavailable. Check task settings before proceeding.": "O status da aprovação de alvos está indisponível. Verifique as configurações das tarefas antes de continuar.",
   "Large file: shown as plain text without line numbers or highlighting.": "Arquivo grande: exibido como texto simples, sem números de linha nem destaque.",
   "This image could not be displayed.": "Não foi possível exibir esta imagem.",
-  "Showing the last {shown} of {total}. Download the file to see all of it.": "Exibindo os últimos {shown} de {total}. Baixe o arquivo para ver tudo."
+  "Showing the last {shown} of {total}. Download the file to see all of it.": "Exibindo os últimos {shown} de {total}. Baixe o arquivo para ver tudo.",
+  "Worker #{id} files": "Arquivos do worker #{id}"
 }
