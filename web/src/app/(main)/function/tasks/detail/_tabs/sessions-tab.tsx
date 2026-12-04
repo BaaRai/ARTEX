@@ -1690,7 +1690,10 @@ export function SessionsTab({
             out the width and defeat the truncation below — the transcript wraps to
             the panel instead of overflowing horizontally. */}
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-              <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
+              <ScrollArea
+                type="auto"
+                className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
+              >
                 <div className="min-w-0 max-w-full p-4" ref={contentRef}>
                   {activeState?.loadingMore && (
                     <div className="flex items-center justify-center gap-2 pb-2 text-xs text-muted-foreground">
