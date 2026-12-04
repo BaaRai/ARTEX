@@ -1,0 +1,2 @@
+# API specification fuzzing tool; lock with hashes for the worker image.
+schemathesis==4.34.4

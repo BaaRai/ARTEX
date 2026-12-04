@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- Added a scoped API security toolset: `artex-authz-matrix` performs operator-authored role-differential checks; Schemathesis runs bounded OpenAPI fuzz tests; Interactsh collects OAST callbacks with a report correlator that omits raw requests, responses and source addresses. Added local fixture tests and CI coverage for the new commands.
+- Added an optional `security-tools` worker image with pinned ZAP 2.17.1 and hash-locked Prowler 5.52.0. ZAP includes authenticated passive and explicitly bounded active plans; the image build checks both plans. Prowler cloud assessments remain operator-run because worker processes do not receive cloud credentials.
+
 ### Security
 
 - **The target gate honors operator-approved egress grants.** The gate compared every target with pins only, while the sandbox proxy allowed every port of an operator-approved CIDR grant: a host already inside a granted task or company scope still raised per-port and bare-host approval prompts (pins match `host:port`, and a request naming the host without a port is covered only by a port-0 pin). `CheckTargets` now also consults the grants the operator approved for the task (its approved, unexpanded `task_scope` rows and the entries frozen into `task_scope_egress` by approved company grants, normalized as the proxy allowlist is): a domain matching a granted domain, an address inside a granted CIDR, or a range fully inside one passes as covered by `scope_grant`, recorded once per process and target key as a system-decided allowed row with the target outcome `scope_grant`. Pins, stored exemptions, block rules and human approvals are unchanged: anything outside a grant is decided as before, and task allow rules play no role, as everywhere in the gate. Related to #830, the mirror gap on the network side.
