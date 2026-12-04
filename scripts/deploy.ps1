@@ -31,6 +31,17 @@ if (-not $SkipMerge) {
   git log --oneline -1
 }
 
+Write-Output "== freshness baseline (H1) =="
+# verify-deploy.ps1 step 7b compares the freshly built image's Created time
+# against this baseline: an image older than the commit being deployed means
+# build cache reuse / stale source, not a fresh build of this tree.
+$headSha = git rev-parse HEAD
+$headMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+$baselineDir = Join-Path $env:TEMP 'opencode'
+New-Item -ItemType Directory -Force -Path $baselineDir | Out-Null
+Set-Content -Path (Join-Path $baselineDir 'deploy_head.txt') -Value "$headSha $headMs" -Encoding utf8
+Write-Output ("deploy_head={0} ({1} ms)" -f $headSha, $headMs)
+
 Write-Output "== build+up (with egress overlay) =="
 # artex-worker carries the scanner suite since onda 2 (Dockerfile.worker); it is
 # not a compose dependency of artex, so it must be named here to be rebuilt.

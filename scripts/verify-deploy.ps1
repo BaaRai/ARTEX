@@ -40,7 +40,43 @@ $guard = docker logs artex-egress-guard-1 2>&1 | Select-Object -Last 12
 "--- egress-guard logs ---"
 $guard | ForEach-Object { $_ }
 
-# 7) Panel health signals
+# 7) Runner image parity: the running container must use the tagged build, or a
+#    later recreate (host reboot / forced deploy) silently starts a different binary.
+$runImg = docker inspect artex-artex-runner-1 --format '{{.Image}}'
+$tagImg = docker image inspect artex-runner:local --format '{{.Id}}'
+if ($runImg -eq $tagImg) {
+  "runner_image_parity=OK"
+} else {
+  "runner_image_parity=DRIFT running=$runImg tagged=$tagImg (fix: docker compose up -d --no-deps --force-recreate artex-runner)"
+}
+
+# 7b) Freshness baseline (H1): the deployed image must be built FROM THIS deploy —
+#     its Created time must be at/after the baseline deploy.ps1 wrote (sha + ts)
+#     before building. An older image means cache reuse of a pre-deploy build.
+#     Missing baseline = informational only (never STALE): first deploys before
+#     the baseline existed can't be judged.
+$baselineFile = Join-Path $env:TEMP 'opencode\deploy_head.txt'
+if (Test-Path $baselineFile) {
+  $parts = (Get-Content $baselineFile -Raw).Trim() -split '\s+'
+  $baseSha = $parts[0]
+  $baseMs = [long]$parts[1]
+  $imgCreated = [DateTimeOffset]::Parse((docker image inspect artex:local --format '{{.Created}}')).ToUnixTimeMilliseconds()
+  $ageSec = [int](([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $imgCreated) / 1000)
+  if ($imgCreated -ge ($baseMs - 60000)) {
+    "freshness=OK image_age=${ageSec}s baseline=$baseSha"
+  } else {
+    "freshness=STALE image older than baseline (baseline=$baseSha $baseMs ms; verify docker compose --build actually rebuilt artex)"
+  }
+} else {
+  "freshness=NO_BASELINE (deploy.ps1 ran before H1 landed, or manual build — informational only)"
+}
+
+# 8) Panel health signals
 $log = docker logs artex-artex-1 --since 30m 2>&1 | Select-String 'listening|open stores|abnormal exit|panic' | Select-Object -Last 8
 "--- recent artex log ---"
 $log | ForEach-Object { $_.Line }
+
+# 9) Refusal corpus (onda 1): recording switch on + informational 24h refusal count
+$rec = docker exec artex-postgres-1 psql -U artex -d artex -t -A -c "SELECT value FROM public.settings WHERE key='llm_record';"
+$refs = docker exec artex-postgres-1 psql -U artex -d artex -t -A -c "SELECT count(*) FROM llm_records WHERE ts >= now() - interval '24 hours' AND position('""stop_reason""' in COALESCE(response_body,'')) > 0 AND (response_body::jsonb)->>'stop_reason' IN ('refusal','content_filter');"
+"llm_record=$rec (expect true) refusals_last_24h=$refs (informational)"
