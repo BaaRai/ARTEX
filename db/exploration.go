@@ -364,6 +364,45 @@ func (s *ExplorationStore) UpdateGoalPayload(id int64, text, vulnclass string) e
 	return nil
 }
 
+// WaiveGoal marks an open goal abandoned with an operator sign-off: the goal is
+// settled (HasOpenGoal counts 'abandoned' as settled, so the task can complete)
+// without destroying the goal record the way DeleteGoal does, and the sign-off
+// reason is stamped into the payload so the completion trail stays honest about
+// HOW the goal closed (operator waiver, not verified evidence). Scoped to
+// kind='goal' AND state='open' so it can never flip a met goal back or touch an
+// intent/fact by id. Returns an error when no open goal with that id exists.
+func (s *ExplorationStore) WaiveGoal(id int64, reason string) error {
+	// Read-modify-write on the payload: preserve text/vulnclass (and anything
+	// else) and only add the waiver marker, unlike UpdateGoalPayload which
+	// rewrites the whole payload.
+	var raw []byte
+	if err := s.db.QueryRow(`SELECT payload FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='goal' AND state='open'`, id, s.expID).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("open goal does not exist")
+		}
+		return err
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return err
+	}
+	payload["waived_by_operator"] = true
+	payload["waiver_reason"] = reason
+	normalized, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1, state='abandoned', content_version=content_version+1 WHERE id=$2 AND exploration_id=$3 AND kind='goal' AND state='open'`,
+		string(normalized), id, s.expID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("open goal does not exist")
+	}
+	return nil
+}
+
 // DeleteGoal hard-deletes a goal node; scoped to kind='goal' so it can never drop
 // an intent/fact by id. The edges (spawns) and anchors reference it with ON DELETE
 // CASCADE, so they go with it; activity.node_id is ON DELETE SET NULL. Returns an

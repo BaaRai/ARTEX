@@ -212,6 +212,11 @@ func plannerGoalAnchor(goal, constraints string) string {
 //	            (Detail = the deleted goal text).
 //	"goal_edited"  — the human edited a goal from the overview's goal management
 //	            (OldGoal→NewGoal texts).
+//	"goal_waived"  — the operator signed off a goal via goal management
+//	            ({"state":"abandoned"} sign-off; Detail = the goal text and the
+//	            recorded reason). The goal is settled without verified agent
+//	            evidence by explicit operator decision; do not dispatch new
+//	            intents for it.
 //	"cancelled" — the human deleted intent IntentID (Detail = the deletion reason).
 //	            The intent is stopped (not deleted) and the reason is attached to it
 //	            as a fact.
@@ -286,6 +291,8 @@ func renderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLookup) st
 			b.WriteString(fmt.Sprintf("\n- The human deleted this goal: %s — the goal has been removed; re-judge the remaining goals/directions accordingly (no need to dispatch intents for it anymore).", ev.Detail))
 		case "goal_edited":
 			b.WriteString(fmt.Sprintf("\n- The human edited a goal, from \"%s\" to \"%s\" — please adjust exploration directions to the new goal (stop dispatching the old directions if they no longer apply).", ev.OldGoal, ev.NewGoal))
+		case "goal_waived":
+			b.WriteString(fmt.Sprintf("\n- The operator signed off this goal as settled without verified agent evidence: %s — the goal is abandoned by explicit operator decision; re-judge the remaining goals accordingly (no need to dispatch intents for it anymore).", ev.Detail))
 		case "planning_recovery":
 			b.WriteString("\nThe previous round left no executable work. Dispatch useful authorized work or report a validated wait.\n")
 			b.WriteString(env.wrap("planning_recovery", ev.Detail))
