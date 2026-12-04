@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Documentation
+
+- docs: threat model for the MCP launcher service (`docs/threat-model-mcp-launcher.md`, #118, epic #117): API surface, socket and image rules, runtime choice, egress, stdio data, STRIDE table, required controls. No code.
+
 ### Fixed
 
 - test(server): `TestBudgetObserveChangesNoOutcome` no longer flakes in the full suite. It read the global logger before the budget seed goroutine logged its crossings, and several tests restored a stale writer (`defer log.SetOutput(log.Writer())`, or `os.Stderr`) instead of the previous one. The test now reads a per-engine log sink after the ledgers settle.
