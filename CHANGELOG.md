@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- Added a scoped API security toolset: `artex-authz-matrix` performs operator-authored role-differential checks; Schemathesis runs bounded OpenAPI fuzz tests; Interactsh collects OAST callbacks with a report correlator that omits raw requests, responses and source addresses. Added local fixture tests and CI coverage for the new commands.
+- Added an optional `security-tools` worker image with pinned ZAP 2.17.1 and hash-locked Prowler 5.52.0. ZAP includes authenticated passive and explicitly bounded active plans; the image build checks both plans. Prowler cloud assessments remain operator-run because worker processes do not receive cloud credentials.
+
 ### Security
 
 - **`GET /api/traffic` no longer returns the global proxy password.** With traffic capture off, its `proxy` field was the saved global egress proxy URL with its `user:pass` in clear, although `GET /api/settings` masks the same setting, and the dashboard requests it on every load. The field now shows `__masked__` when a global proxy is set (sending it back to `PUT /api/settings` keeps the stored proxy, as before), and still shows the local recording proxy address with capture on. Proxy validation errors returned by `PUT /api/settings` no longer quote the submitted address.

@@ -1,0 +1,12 @@
+services:
+  artex-runner:
+    environment:
+      ARTEX_WORKER_IMAGE: artex-worker:security
+
+  artex-worker-security:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+      target: security-tools
+    image: artex-worker:security
+    profiles: ["security-tools"]

@@ -1,0 +1,78 @@
+env:
+  parameters:
+    failOnError: true
+    maxDuration: 1200
+    progressToStdout: true
+  vars:
+    baseUrl: https://example.test
+    username: ${ZAP_USERNAME}
+    password: ${ZAP_PASSWORD}
+  contexts:
+    - name: artex-authorized-target
+      urls:
+        - ${baseUrl}
+      includePaths:
+        - 'https://example\.test(:[0-9]+)?/.*'
+      excludePaths:
+        - 'https://example\.test(:[0-9]+)?/(logout|signout)(\?.*)?$'
+      authentication:
+        method: form
+        parameters:
+          loginPageUrl: ${baseUrl}/login
+          loginRequestUrl: ${baseUrl}/session
+          loginRequestBody: username=${username}&password=${password}
+        verification:
+          method: response
+          loggedInRegex: '(?i)logout|sign out'
+      sessionManagement:
+        method: cookie
+      users:
+        - name: artex-test-user
+          credentials:
+            username: ${username}
+            password: ${password}
+
+jobs:
+  - type: spider
+    parameters:
+      context: artex-authorized-target
+      user: artex-test-user
+      maxDuration: 5
+      maxDepth: 4
+      maxChildren: 40
+      threadCount: 1
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 5
+  - type: activeScan
+    parameters:
+      context: artex-authorized-target
+      user: artex-test-user
+      defaultStrength: Low
+      defaultThreshold: Off
+      maxRuleDurationInMins: 1
+      maxScanDurationInMins: 5
+      delayInMs: 250
+      threadPerHost: 1
+      maxAlertsPerRule: 5
+    policyDefinition:
+      defaultStrength: Low
+      defaultThreshold: Off
+      rules:
+        - id: 40012
+          name: Reflected Cross Site Scripting
+          strength: Low
+          threshold: High
+        - id: 40018
+          name: SQL Injection
+          strength: Low
+          threshold: High
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 5
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: /workspace/.artex/zap
+      reportFile: active-report.json
+      reportTitle: ARTEX authenticated active DAST
