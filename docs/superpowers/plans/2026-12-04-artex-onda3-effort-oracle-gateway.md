@@ -82,10 +82,10 @@
 
 **Interfaces:** não produz para ninguém além do runtime; medição já vem de graça (seed é intent comum ⇒ célula/ledger atribuem).
 
-- [ ] **Step 1: RED** — testes acima falham (default ainda opt-in).
-- [ ] **Step 2: impl** (flip do default + comentários + parity).
-- [ ] **Step 3: GREEN** — `go test ./server/ -run 'Admission|Seed|Orchestr' -count=1`.
-- [ ] **Step 4: commit** — `feat(bootstrap): seed direct-solve default-on com cap de 20% do budget (onda 3.1)`.
+- [x] **Step 1: RED** — testes acima falham (default ainda opt-in).
+- [x] **Step 2: impl** (flip do default + comentários + parity).
+- [x] **Step 3: GREEN** — `go test ./server/ -run 'Admission|Seed|Orchestr' -count=1`.
+- [x] **Step 4: commit** — `feat(bootstrap): seed direct-solve default-on com cap de 20% do budget (onda 3.1)`.
 
 ### Task 4 — Cooldown 429 do gateway Claude coberto (validar + fechar gap)
 
