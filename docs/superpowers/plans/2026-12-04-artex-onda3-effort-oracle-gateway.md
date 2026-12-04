@@ -47,11 +47,11 @@
 - Produces (T2/T3 consomem): `agent.WithFanoutCap(ctx context.Context, n int) context.Context`; `agent.FanoutCapFrom(ctx) int` (default 0 = uncapped); `server.fanoutCapFor(b agent.BudgetState) int`.
 - Regra pinada: `AtMargin || HardExhausted ⇒ 1`; senão `rem tokens < 4×Estimate ⇒ 2`; senão `4` (= paridade com o advisory do prompt). `Estimate<=0` (sem runs ainda) ⇒ zona normal (4).
 
-- [ ] **Step 1: RED** — `agent/fanout_cap_test.go`: ctx roundtrip (default 0; set/get; zero ⇒ "uncapped" no render) + tabela de truncamento chamando `addIntent` via ToolSet fake com 4 intents (prioridades 5,9,7,1): cap 0 ⇒ 4 criados; cap 2 ⇒ ficam {9,7} (ordem original preservada p/ empate) + warning text contém "capped"; cap > len ⇒ no-op. E `server/engine_fanout_test.go`: golden de `fanoutCapFor` (AtMargin→1, rem<4×Est→2, else→4, Estimate=0→4).
-- [ ] **Step 2: rodar e ver FAIL** (`undefined: WithFanoutCap` / `fanoutCapFor`).
-- [ ] **Step 3: impl** — `agent/fanout_cap.go` (ctx key + helpers, espelho de step_category.go); truncamento em `addIntent` (ordenar estável por Priority desc, pegar top-N, warning appendado no resultado da tool); `fanoutCapFor` pura em engine_budget.go; call site no ctx do runRound; 1 linha nova em `plannerSituational` mostrando o cap; bump do digest.
-- [ ] **Step 4: GREEN** — `go test ./agent/ -run 'Fanout|Cap|Hygiene|Progress' -count=1` + `go test ./server/ -run 'Fanout' -count=1` (DSN live p/ server).
-- [ ] **Step 5: commit** — `feat(fanout): cap de intents por zona de esforço com dono de código (onda 3.1)`.
+- [x] **Step 1: RED** — `agent/fanout_cap_test.go`: ctx roundtrip (default 0; set/get; zero ⇒ "uncapped" no render) + tabela de truncamento chamando `addIntent` via ToolSet fake com 4 intents (prioridades 5,9,7,1): cap 0 ⇒ 4 criados; cap 2 ⇒ ficam {9,7} (ordem original preservada p/ empate) + warning text contém "capped"; cap > len ⇒ no-op. E `server/engine_fanout_test.go`: golden de `fanoutCapFor` (AtMargin→1, rem<4×Est→2, else→4, Estimate=0→4).
+- [x] **Step 2: rodar e ver FAIL** (`undefined: WithFanoutCap` / `fanoutCapFor`).
+- [x] **Step 3: impl** — `agent/fanout_cap.go` (ctx key + helpers, espelho de step_category.go); truncamento em `addIntent` (ordenar estável por Priority desc, pegar top-N, warning appendado no resultado da tool); `fanoutCapFor` pura em engine_budget.go; call site no ctx do runRound; 1 linha nova em `plannerSituational` mostrando o cap; bump do digest.
+- [x] **Step 4: GREEN** — `go test ./agent/ -run 'Fanout|Cap|Hygiene|Progress' -count=1` + `go test ./server/ -run 'Fanout' -count=1` (DSN live p/ server).
+- [x] **Step 5: commit** — `feat(fanout): cap de intents por zona de esforço com dono de código (onda 3.1)`.
 
 ### Task 2 — Oracle de razão "goal-met" (Reason pass antes do done)
 

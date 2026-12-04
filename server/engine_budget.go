@@ -122,6 +122,25 @@ func (e *Engine) budgetBlocksClaim(taskID string) bool {
 	return l != nil && !l.State().Dispatch
 }
 
+// fanoutCapFor maps the task's effort zone to the per-round add_intent cap
+// (onda 3.1): margin/exhaustion ⇒ 1 (single-file), thin runway (remaining
+// tokens < 4× one worker's estimated cost) ⇒ 2, otherwise 4 — parity with
+// the prompt advisory, so behavior only tightens as the budget thins.
+// Estimate ≤ 0 (no finished runs yet) or Unlimited remaining ⇒ normal zone.
+func fanoutCapFor(b agent.BudgetState) int {
+	if b.AtMargin || b.HardExhausted {
+		return 1
+	}
+	est := b.Estimate.Tokens
+	if est <= 0 || b.Remaining.Tokens == agent.Unlimited {
+		return 4
+	}
+	if b.Remaining.Tokens < 4*est {
+		return 2
+	}
+	return 4
+}
+
 // budgetBlocksPlan reports whether a normal planner round (or terminal revival)
 // must not start: the remaining task budget cannot cover a planner+worker cycle,
 // or the wrap-up has already started.
