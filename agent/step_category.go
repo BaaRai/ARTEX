@@ -14,6 +14,11 @@ type StepCategory string
 const (
 	StepRoutine   StepCategory = "routine"
 	StepOffensive StepCategory = "offensive"
+	// StepDefensive marks verification/stability-oriented steps. It exists so
+	// the cost re-tier table (tier_table.go) has a non-frontier quality slot;
+	// no step emitter classifies defensive yet (escalation stays
+	// offensive-only), and adding emitters later is purely additive.
+	StepDefensive StepCategory = "defensive"
 )
 
 type stepCategoryKey struct{}
