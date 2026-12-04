@@ -259,7 +259,9 @@ func TestFindingDetectionRuleTree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A kql child of a sigma rule of the same run is accepted.
+	// A kql child of a sigma rule of the same run is accepted. Its format has to be one the routing lists for the
+	// run's assets (issue #96), so the run's frozen assets are web ones.
+	x.withAssets(runA, webAssets)
 	kql := DetectionRuleInput{ParentID: &parentA, Stage: "attempt", Format: "kql", Body: "Table | where x", Title: "child"}
 	child, err := x.d.RecordDetectionRule(x.ctx, runA, kql)
 	if err != nil {

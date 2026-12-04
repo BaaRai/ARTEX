@@ -2,6 +2,7 @@ import {
   activeDetectionFingerprint,
   detectionBadge,
   hitsLabel,
+  isNativeVariant,
   nestRules,
   parseDetectionFilter,
 } from "./finding-detections.ts";
@@ -79,4 +80,12 @@ test("activeDetectionFingerprint is order independent and changes with the statu
 test("hitsLabel shows n/a for a window that was not queried", () => {
   assert.equal(hitsLabel(3, 0), "attack 3 / baseline 0");
   assert.equal(hitsLabel(null, undefined), "attack n/a / baseline n/a");
+});
+
+test("isNativeVariant marks a non-Sigma rule under a parent, and nothing else", () => {
+  assert.equal(isNativeVariant({ parent_id: 1, format: "waf_imperva" }), true);
+  assert.equal(isNativeVariant({ parent_id: 1, format: "kql" }), true);
+  assert.equal(isNativeVariant({ parent_id: null, format: "sigma" }), false);
+  assert.equal(isNativeVariant({ parent_id: null, format: "suricata" }), false); // an orphan is not nested, not a variant of anything
+  assert.equal(isNativeVariant({ parent_id: 1, format: "sigma" }), false);
 });

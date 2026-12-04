@@ -11,6 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/mkilijanek/artex/detect"
 )
 
 // The database layer of detection engineering (docs/detector-plan.md sections 5 and 6.8): runs, rules, steps, the
@@ -57,6 +59,14 @@ var (
 	ErrDetectionRunLimit = fmt.Errorf("this finding already has %d detection runs; delete some of them from its history to start another", MaxDetectionRunsPerFinding)
 	// ErrDetectionRuleLimit is returned when a run would hold more than MaxDetectionRulesPerRun rules.
 	ErrDetectionRuleLimit = fmt.Errorf("a detection run holds at most %d rules", MaxDetectionRulesPerRun)
+	// ErrVariantNoParent is returned for a rule of a native format without a Sigma rule above it.
+	ErrVariantNoParent = errors.New("a native variant needs the Sigma rule of this run it was derived from (parent rule)")
+	// ErrVariantParent is returned when the parent of a variant is not a usable Sigma rule of the same run.
+	ErrVariantParent = errors.New("the parent of a native variant must be a Sigma rule of this run that passed the server check")
+	// ErrVariantRoute is returned for a variant whose format is not one the technology routing lists for the finding's assets.
+	ErrVariantRoute = errors.New("this format is not listed by the technology routing for the finding's assets; use a format from the routes of this run")
+	// ErrVariantTwice is returned for a second variant of one format under one Sigma rule.
+	ErrVariantTwice = errors.New("this Sigma rule already has a variant in this format")
 	// ErrDetectionQueryCap is returned by IncrementDetectionQueries when the run used its queries up.
 	ErrDetectionQueryCap = errors.New("the query limit of this detection run is used up")
 	// ErrDetectionAutoRunExists is returned by a create of an automatic run when the attempt number already
@@ -204,7 +214,11 @@ type DetectionQueryResult struct {
 // DetectionRuleInput is what a rule is recorded with. There is no run and no finding in it: the run is the
 // parameter of the recording function and the finding is taken from the run (rule 4 of the specification).
 type DetectionRuleInput struct {
-	ParentID         *int64 // a child rule (a kql rule compiled from a sigma rule) of the same run
+	ParentID *int64 // a native variant's Sigma rule (issue #96), of the same run
+	// ParentRef is the same link inside FinishFindingDetection's batch, where the parent has no id yet: the
+	// 1-based position of an earlier rule of the same batch. At most one of ParentID and ParentRef is set; the
+	// single-rule recorders refuse a ParentRef.
+	ParentRef        int
 	Stage            string
 	Format           string
 	DataSource       string
@@ -956,8 +970,26 @@ func validateDetectionRule(in *DetectionRuleInput) error {
 	if in.PositiveHits != nil && *in.PositiveHits < 0 || in.BaselineHits != nil && *in.BaselineHits < 0 {
 		return errors.New("detection rule hit counts must not be negative")
 	}
-	if in.Format == "sigma" && in.ParentID != nil {
+	if in.Format == "sigma" && (in.ParentID != nil || in.ParentRef != 0) {
 		return errors.New("a sigma rule has no parent")
+	}
+	if in.ParentID != nil && in.ParentRef != 0 {
+		return errors.New("a rule has one parent")
+	}
+	if in.Format != "sigma" {
+		// A variant (issue #96) is native text no server compiler checks: it hangs under a Sigma rule, it is
+		// stored as unvalidated whatever the caller says, and the format's own checks run here too.
+		if in.ParentID == nil && in.ParentRef == 0 {
+			return ErrVariantNoParent
+		}
+		if in.Validation != "unvalidated" || in.PositiveHits != nil || in.BaselineHits != nil {
+			return errors.New("a native variant is stored as unvalidated, without hit counts")
+		}
+		if detect.IsNativeFormat(in.Format) {
+			if code := detect.CheckVariantBody(in.Format, in.Body); code != "" {
+				return fmt.Errorf("the variant was refused by the server check (%s)", code)
+			}
+		}
 	}
 	if len(in.AttackTechniques) > 16 {
 		return &DetectionLimitError{Field: "attack_techniques", Limit: 16, Unit: "entries"}
@@ -983,6 +1015,11 @@ func validateDetectionRule(in *DetectionRuleInput) error {
 // insertDetectionRuleTx inserts one rule of a running run whose row is locked by the caller. The finding comes
 // from the run row. The detail size is measured by the database in the same statement.
 func insertDetectionRuleTx(ctx context.Context, tx *sql.Tx, id, findingID int64, in DetectionRuleInput) (int64, error) {
+	if in.Format != "sigma" {
+		if err := checkVariantTx(ctx, tx, id, &in); err != nil {
+			return 0, err
+		}
+	}
 	techniques, err := json.Marshal(append([]string{}, in.AttackTechniques...))
 	if err != nil {
 		return 0, err
@@ -1006,6 +1043,54 @@ func insertDetectionRuleTx(ctx context.Context, tx *sql.Tx, id, findingID int64,
 	return ruleID, nil
 }
 
+// checkVariantTx is the database's check of a native variant, in the transaction that inserts it: the parent is a
+// Sigma rule of the same run that is not a rejected one, a Sigma rule has at most one variant per format, and the
+// format is one the routing lists (for the parent's technology and data source) over the assets frozen in the
+// run's snapshot. The variant inherits the parent's stage, data source and technology; nothing the caller passes
+// for them is used.
+func checkVariantTx(ctx context.Context, tx *sql.Tx, id int64, in *DetectionRuleInput) error {
+	if in.ParentID == nil {
+		return ErrVariantNoParent
+	}
+	var pformat, pvalid, pstage, pds, ptech string
+	err := tx.QueryRowContext(ctx, `SELECT format, validation, stage, data_source, technology FROM detection_rules
+		WHERE id=$1 AND detection_id=$2`, *in.ParentID, id).Scan(&pformat, &pvalid, &pstage, &pds, &ptech)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Not a rule of this run (or none at all): the foreign key fk_detection_rules_parent refuses the insert.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if pformat != "sigma" || pvalid == "syntax_error" {
+		return ErrVariantParent
+	}
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, `SELECT snapshot FROM finding_detections WHERE id=$1`, id).Scan(&raw); err != nil {
+		return err
+	}
+	snap, err := detect.DecodeSnapshot(raw)
+	if err != nil {
+		return errors.New("the snapshot of this run cannot be read")
+	}
+	offered := false
+	for _, f := range detect.RouteAssets(snap.Assets).FormatsFor(ptech, pds) {
+		offered = offered || f == in.Format
+	}
+	if !offered {
+		return ErrVariantRoute
+	}
+	var have int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM detection_rules WHERE parent_id=$1 AND format=$2`, *in.ParentID, in.Format).Scan(&have); err != nil {
+		return err
+	}
+	if have > 0 {
+		return ErrVariantTwice
+	}
+	in.Stage, in.DataSource, in.Technology = pstage, pds, ptech
+	return nil
+}
+
 // lockRunningDetection locks the row of a running run and returns its finding. ErrDetectionNotRunning when the
 // run is not running or does not exist.
 func lockRunningDetection(ctx context.Context, tx *sql.Tx, id int64) (int64, error) {
@@ -1027,6 +1112,9 @@ func detectionRuleCount(ctx context.Context, tx *sql.Tx, id int64) (int, error) 
 // finding is taken from the run: no caller, and no model output, can name another finding. The 25th rule of a
 // run is refused.
 func (d *DB) RecordDetectionRule(ctx context.Context, id int64, in DetectionRuleInput) (int64, error) {
+	if in.ParentRef != 0 {
+		return 0, errors.New("a parent reference is only meaningful inside a finished batch")
+	}
 	if err := validateDetectionRule(&in); err != nil {
 		return 0, err
 	}
@@ -1108,10 +1196,21 @@ func (d *DB) FinishFindingDetection(ctx context.Context, id int64, f DetectionFi
 	if have+len(f.Rules) > MaxDetectionRulesPerRun {
 		return ErrDetectionRuleLimit
 	}
+	ids := make([]int64, 0, len(f.Rules))
 	for _, r := range f.Rules {
-		if _, err := insertDetectionRuleTx(ctx, tx, id, findingID, r); err != nil {
+		if r.ParentRef != 0 {
+			// The parent is an earlier rule of this batch, inserted in this transaction.
+			if r.ParentRef < 1 || r.ParentRef > len(ids) {
+				return ErrVariantParent
+			}
+			parent := ids[r.ParentRef-1]
+			r.ParentID, r.ParentRef = &parent, 0
+		}
+		ruleID, err := insertDetectionRuleTx(ctx, tx, id, findingID, r)
+		if err != nil {
 			return err
 		}
+		ids = append(ids, ruleID)
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE finding_detections
 		SET status=$2, outcome=$3, end_code=$4, summary=$5, error=$6, stage_report=$7::jsonb, finished_at=now()

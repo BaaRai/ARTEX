@@ -14,7 +14,7 @@ import (
 type DetectionSummary struct {
 	Status       string    `json:"status"`
 	Outcome      string    `json:"outcome"`
-	RulesTotal   int       `json:"rules_total"`
+	RulesTotal   int       `json:"rules_total"` // Sigma rules; native variants (issue 96) hang under them and are never counted or validated
 	Validated    int       `json:"validated"`
 	TelemetryGap int       `json:"telemetry_gap"`
 	LastRunAt    time.Time `json:"last_run_at"`
@@ -41,7 +41,7 @@ func (d *DB) DetectionSummariesForFindings(ctx context.Context, ids []int64) (ma
 			SELECT count(*) AS total,
 			       count(*) FILTER (WHERE validation = 'validated') AS validated,
 			       count(*) FILTER (WHERE validation = 'telemetry_gap') AS gap
-			FROM detection_rules WHERE detection_id = l.id
+			FROM detection_rules WHERE detection_id = l.id AND parent_id IS NULL
 		) r ON true`, ids)
 	if err != nil {
 		return nil, err
