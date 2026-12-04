@@ -92,6 +92,10 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 			return err
 		}
 	}
+	// A chat's selected task (chat bridge): archiving keeps the tasks row, so the cascade does not fire.
+	if _, err := tx.Exec(`DELETE FROM chat_bridge_chats WHERE task_id=$1`, taskID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM side_question_sessions WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
