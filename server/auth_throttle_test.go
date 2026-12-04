@@ -245,8 +245,9 @@ func TestLoginThrottleLogsNothingFromTheRequest(t *testing.T) {
 	useThrottle(t)
 	g := newLoginRig(t)
 	var buf bytes.Buffer
+	prevLogOut := log.Writer()
 	log.SetOutput(&buf)
-	defer log.SetOutput(log.Writer())
+	defer log.SetOutput(prevLogOut)
 	for i := 0; i < 7; i++ {
 		g.login("192.0.2.5", "secret-user-name", "secret-password-value")
 	}

@@ -268,6 +268,7 @@ type budgetState struct {
 	// Seams for tests; nil means the engine's database and the process environment.
 	getenv     func(string) string
 	warner     *budgetWarner
+	logf       func(format string, args ...any) // crossing lines; nil: the standard logger
 	loadSeed   func(ctx context.Context, taskID string, hooked func() []db.UsageKey) (db.BudgetSeed, error)
 	loadPrices func(ctx context.Context) (map[string]budget.Prices, error)
 	rank       func(*budgetEntry) int // eviction rank of a ledger; nil means the default
@@ -693,6 +694,10 @@ func (e *Engine) budgetOnToolCall(ri agent.RunInfo, _ string) {
 // budgetLogCrossings logs every crossing recorded since the last call, once, numbers only.
 // Observe mode: a crossing changes nothing but the log.
 func (e *Engine) budgetLogCrossings(ent *budgetEntry) {
+	logf := e.budget.logf
+	if logf == nil {
+		logf = log.Printf
+	}
 	fresh, dropped := ent.ledger.TakeCrossings()
 	for _, c := range fresh {
 		who := "task " + ent.taskID
@@ -703,10 +708,10 @@ func (e *Engine) budgetLogCrossings(ent *budgetEntry) {
 		if c.Reserve {
 			verb = "would wrap up"
 		}
-		log.Printf("[budget] %s %s: %s %s/%s (observe)", who, verb, c.Dimension, budgetNum(c.Spent), budgetNum(c.Line))
+		logf("[budget] %s %s: %s %s/%s (observe)", who, verb, c.Dimension, budgetNum(c.Spent), budgetNum(c.Line))
 	}
 	if dropped > 0 {
-		log.Printf("[budget] task %s %d crossing(s) not recorded: the record is full", ent.taskID, dropped)
+		logf("[budget] task %s %d crossing(s) not recorded: the record is full", ent.taskID, dropped)
 	}
 }
 

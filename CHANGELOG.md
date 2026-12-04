@@ -34,6 +34,9 @@ Issue 90, part of the detection engineering epic (issue 87). Design and operator
   stdin/stdout/exit-code contract; no Python or pySigma is added to the image. The required pinned tooling and the
   table mapping are documented as configuration. Not verified against a real Azure workspace: that needs the owner's
   lab (acceptance criterion 13).
+### Fixed
+
+- test(server): `TestBudgetObserveChangesNoOutcome` no longer flakes in the full suite. It read the global logger before the budget seed goroutine logged its crossings, and several tests restored a stale writer (`defer log.SetOutput(log.Writer())`, or `os.Stderr`) instead of the previous one. The test now reads a per-engine log sink after the ledgers settle.
 
 ### Detection engine: bounded model steps, no tools (#94, part of #87)
 
