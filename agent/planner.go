@@ -52,6 +52,12 @@ type Planner struct {
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
 
+	// assessmentBlock is the operator-provided F9 guidance, already rendered by
+	// db.Assessment.Brief(). Empty = off. Plan() appends it framed (outside the
+	// data envelope — operator prose is binding, not observed data) after the
+	// lessons block. See agent/assessment_frame.go.
+	assessmentBlock string
+
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
 	// session, but the shared store lets it record a serial exploit chain once and
@@ -121,6 +127,20 @@ func (p *Planner) SetConstraintInject(fn func() bool) { p.injectConstraints = fn
 // frames it as data. The server renders it from outcome records; it is never
 // editable through the prompt UI.
 func (p *Planner) SetLessonsBlock(block string) { p.lessonsBlock = block }
+
+// SetAssessmentBlock sets the operator-provided F9 guidance (already rendered
+// by db.Assessment.Brief). Empty disables it. Plan() appends it framed as
+// BINDING operator text — deliberately outside the data envelope.
+func (p *Planner) SetAssessmentBlock(block string) { p.assessmentBlock = block }
+
+// AssessmentBlock reports the guidance currently attached (test/ops surface
+// mirroring what SetAssessmentBlock stored; "" = off).
+func (p *Planner) AssessmentBlock() string { return p.assessmentBlock }
+
+// RunDir returns the per-task run directory Plan() uses for this task
+// (<workDir>/tasks/<taskID>/…) so server-side bundle wiring (e.g. TAREFA.md in
+// wireTaskAssessment) lands on the exact same path the planner sees.
+func (p *Planner) RunDir(taskID int64) string { return ensureRunDir(p.workDir, taskID, 0) }
 
 // wantConstraints reports whether constraint injection is enabled (default yes).
 func (p *Planner) wantConstraints() bool { return p.injectConstraints == nil || p.injectConstraints() }
@@ -645,7 +665,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	sysBody := plannerSystem(goal, p.workDir, taskDir) + frameLessonsBlock(p.lessonsBlock)
+	sysBody := plannerSystem(goal, p.workDir, taskDir) + frameLessonsBlock(p.lessonsBlock) + frameAssessmentBlock(p.assessmentBlock)
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)

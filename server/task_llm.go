@@ -918,6 +918,12 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// RSI shadow mode: select evidence-backed lessons for this task. Off by
 	// default; shadow logs what would be shown, inject appends the block.
 	s.wireTaskLessons(t, wk, pl)
+	// F9 assessment guidance (onda 5.3): operator-provided binding context per
+	// task. Inject is the default; ARTEX_ASSESSMENT=off disables it. Like the
+	// lessons wire above it reads the DB per bundle build — flipping the mode
+	// takes effect on the next bundle, never mid-run. Also keeps TAREFA.md in
+	// the planner's run dir when guidance exists.
+	s.wireTaskAssessment(t, pl)
 	// Canary tokens (onda 2.1): best-effort plant per task; idempotent.
 	s.wireTaskCanary(t)
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
