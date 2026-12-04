@@ -86,6 +86,33 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 	return info
 }
 
+// errGlobalProxyRead marks a failed read of the operator's global_proxy
+// setting. Unlike a scope read, an unknown transport cannot be degraded to
+// a direct dial without silently bypassing the corporate proxy, so callers
+// that gate execution fail closed on this sentinel.
+var errGlobalProxyRead = errors.New("global_proxy: read failed")
+
+// settingGetter is the slice of *db.DB that readGlobalProxy needs, kept
+// small so the fail-closed path is unit-testable without PostgreSQL.
+type settingGetter interface {
+	GetSetting(key string) (string, bool, error)
+}
+
+// readGlobalProxy loads the operator's global egress proxy URL. Empty with
+// nil error means "no proxy configured" (direct dial, the historical
+// behavior); an error means the transport is UNKNOWN and must not be
+// treated as "no proxy".
+func readGlobalProxy(g settingGetter) (string, error) {
+	v, ok, err := g.GetSetting(settingGlobalProxy)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", errGlobalProxyRead, err)
+	}
+	if !ok {
+		return "", nil
+	}
+	return strings.TrimSpace(v), nil
+}
+
 // taskSandboxRunInfoChecked is taskSandboxRunInfo plus the read errors it met.
 // The returned scope is the same either way; a caller that persists the scope
 // (the egress-guard export) uses the error to refuse a partial result.
@@ -102,6 +129,19 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		return info, fmt.Errorf("invalid task id %q", taskID)
 	}
 	var errs []error
+	// Operator's global egress proxy (Settings -> global_proxy). Stamped per
+	// exec so a Settings change takes effect on the task's next exec; the
+	// runner compares it with the task's egress container fingerprint and
+	// recreates the proxy when it changed, exactly like a scope change.
+	// Empty (no row or cleared) = direct dial, the historical behavior. A
+	// READ failure is not the same as "cleared": the transport is unknown
+	// and dialing direct would silently bypass the corporate proxy, so the
+	// error is collected (fail closed) instead of swallowed.
+	if up, err := readGlobalProxy(pg); err != nil {
+		errs = append(errs, err)
+	} else {
+		info.EgressUpstream = up
+	}
 	seenDom := map[string]bool{}
 	seenCIDR := map[string]bool{}
 	addDom := func(d string) {

@@ -1,0 +1,395 @@
+package sandbox
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Upstream (corporate) proxy support for the per-task egress proxy.
+//
+// The policy decision never moves: ResolveAndCheck runs first and pins the
+// resolved target IP, and only an ALLOWED flow is handed to the upstream
+// transport. The upstream is pure dial transport; a transport failure is
+// audited as "error" and never widens scope. Credentials in the upstream URL
+// stay inside the egress container and never reach the worker.
+//
+// The parser is a local twin of traffic.ValidateProxyURL (same accepted
+// schemes) so this package, and the artex-egress-proxy binary, do not link
+// the traffic store.
+
+// ParseUpstreamProxy parses the optional upstream proxy URL
+// (http/https/socks5, optional user:pass). Empty input means direct dial.
+func ParseUpstreamProxy(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		// The *url.Error text quotes the offending URL verbatim, password
+		// included, and this error path ends in log.Fatalf inside the
+		// egress container: report the reason against a redacted URL.
+		inner := err
+		if ue, ok := err.(*url.Error); ok && ue.Err != nil {
+			inner = ue.Err
+		}
+		return nil, fmt.Errorf("parse upstream proxy %q: %w", redactProxyURL(raw), inner)
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5":
+	case "":
+		return nil, fmt.Errorf("upstream proxy %q is missing a scheme (use http://, https://, or socks5://)", redactProxyURL(raw))
+	default:
+		return nil, fmt.Errorf("unsupported upstream proxy scheme %q (use http, https, or socks5)", u.Scheme)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("upstream proxy %q is missing a host", redactProxyURL(raw))
+	}
+	if u.Hostname() == "" {
+		return nil, fmt.Errorf("upstream proxy %q has an empty host", redactProxyURL(raw))
+	}
+	// Deliberately no stricter checks here: Settings persists anything
+	// traffic.ValidateProxyURL accepts, and the panel-side validator allows
+	// https IP literals, empty usernames, and overlong credentials. The
+	// sandbox must not crash-loop its egress proxy on input the platform
+	// legally produced, so those shapes fail per-dial (audited "error") in
+	// the handshake code instead.
+	return u, nil
+}
+
+// redactProxyURL masks userinfo credentials best-effort so parse-failure
+// messages can reach the container log without leaking a password. Uses
+// url.URL.Redact when the URL parses; otherwise strips the userinfo span
+// textually (the parse-failure case is exactly where Redact is unavailable).
+func redactProxyURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.User != nil {
+		if _, hasPw := u.User.Password(); hasPw {
+			u.User = url.UserPassword(u.User.Username(), "xxxxx")
+		}
+		return u.String()
+	}
+	i := strings.Index(raw, "://")
+	if i < 0 {
+		return raw
+	}
+	rest := raw[i+3:]
+	auth := rest
+	if p := strings.IndexByte(rest, '/'); p >= 0 {
+		auth = rest[:p]
+	}
+	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+		return raw[:i+3] + "[REDACTED]" + rest[at:]
+	}
+	return raw
+}
+
+// UpstreamLabel renders the upstream for logs and audit lines without
+// credentials: host:port with the scheme default port applied, or "direct".
+func UpstreamLabel(u *url.URL) string {
+	if u == nil {
+		return "direct"
+	}
+	h := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		port = strconv.Itoa(defaultUpstreamPort(u.Scheme))
+	}
+	// Scheme included: audit lines must identify WHICH transport carried the
+	// bytes (http tunnel vs socks5 vs TLS); credentials are never part of it.
+	return u.Scheme + "://" + net.JoinHostPort(h, port)
+}
+
+func defaultUpstreamPort(scheme string) int {
+	switch scheme {
+	case "https":
+		return 443
+	case "socks5":
+		return 1080
+	default:
+		return 80
+	}
+}
+
+// dialUpstream establishes a tunnel to host:port THROUGH policy.Upstream,
+// after the caller already passed the scope policy. The returned conn
+// carries exactly the target stream (upstream protocol framing consumed).
+func dialUpstream(ctx context.Context, p *EgressPolicy, host string, port int) (net.Conn, error) {
+	u := p.Upstream
+	dialFn := p.Dialer
+	if dialFn == nil {
+		d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+		dialFn = d.DialContext
+	}
+	upAddr := net.JoinHostPort(u.Hostname(), upPortStr(u))
+	c, err := dialFn(ctx, "tcp", upAddr)
+	if err != nil {
+		return nil, fmt.Errorf("dial upstream %s: %w", UpstreamLabel(u), err)
+	}
+	if u.Scheme == "https" {
+		// ServerName takes the upstream host verbatim: a hostname is
+		// verified and sent as SNI; an IP literal (which Settings can hold)
+		// makes crypto/tls verify IP SANs and omit SNI, the RFC 6066 rule.
+		c = tls.Client(c, &tls.Config{ServerName: u.Hostname()})
+		_ = c.SetDeadline(deadlineFromCtx(ctx, 15*time.Second))
+		if err := c.(*tls.Conn).HandshakeContext(ctx); err != nil {
+			c.Close()
+			return nil, fmt.Errorf("tls handshake to upstream %s: %w", UpstreamLabel(u), err)
+		}
+	}
+	switch u.Scheme {
+	case "socks5":
+		return dialUpstreamSOCKS5(ctx, c, u, host, port)
+	default:
+		return dialUpstreamCONNECT(ctx, c, u, host, port)
+	}
+}
+
+func upPortStr(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	return strconv.Itoa(defaultUpstreamPort(u.Scheme))
+}
+
+func deadlineFromCtx(ctx context.Context, def time.Duration) time.Time {
+	if dl, ok := ctx.Deadline(); ok {
+		return dl
+	}
+	return time.Now().Add(def)
+}
+
+// maxConnectHeadBytes bounds the CONNECT status line plus response headers.
+const maxConnectHeadBytes = 8192
+
+// dialUpstreamCONNECT performs an HTTP CONNECT through an http/https upstream
+// and returns the raw tunnel.
+func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host string, port int) (net.Conn, error) {
+	_ = c.SetDeadline(deadlineFromCtx(ctx, 15*time.Second))
+	authority := net.JoinHostPort(host, strconv.Itoa(port))
+	var b strings.Builder
+	fmt.Fprintf(&b, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", authority, authority)
+	if u.User != nil {
+		pw, _ := u.User.Password()
+		b.WriteString("Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+pw)) + "\r\n")
+	}
+	b.WriteString("\r\n")
+	if _, err := io.WriteString(c, b.String()); err != nil {
+		c.Close()
+		return nil, fmt.Errorf("connect request to upstream: %w", err)
+	}
+	// Status line and headers are read under a hard byte budget: an
+	// upstream that never sends a line ending cannot make this process
+	// buffer an unbounded stream (the flood case fails the dial inside
+	// the budget instead).
+	lim := io.LimitReader(c, maxConnectHeadBytes)
+	hr := bufio.NewReaderSize(lim, 1024)
+	line, err := hr.ReadString('\n')
+	if err != nil {
+		c.Close()
+		return nil, fmt.Errorf("upstream CONNECT response: %w", err)
+	}
+	// Status line: HTTP/1.x SP 3-digit code SP reason.
+	fields := strings.Fields(strings.TrimRight(line, "\r\n"))
+	if len(fields) < 2 || !strings.HasPrefix(fields[0], "HTTP/") {
+		c.Close()
+		return nil, fmt.Errorf("upstream CONNECT: malformed status line %q", strings.TrimSpace(line))
+	}
+	code, err := strconv.Atoi(fields[1])
+	if err != nil || code < 200 || code > 299 {
+		c.Close()
+		return nil, fmt.Errorf("upstream CONNECT refused: %s", strings.TrimSpace(line))
+	}
+	// Drain headers up to the blank line; the tunnel starts right after.
+	for {
+		h, err := hr.ReadString('\n')
+		if err != nil {
+			c.Close()
+			return nil, fmt.Errorf("upstream CONNECT headers: %w", err)
+		}
+		if h == "\r\n" || h == "\n" {
+			break
+		}
+	}
+	// Hand the tunnel whatever the budget reader already buffered past the
+	// header block: no tunnel byte is lost, and tunnel reads are no longer
+	// capped by the header budget. A plain reader chain (not a fresh
+	// bufio.Reader) so bufferedConn.Read cannot mistake "not yet buffered"
+	// for "nothing carried".
+	var carry io.Reader
+	if n := hr.Buffered(); n > 0 {
+		rest := make([]byte, n)
+		if _, err := io.ReadFull(hr, rest); err != nil {
+			c.Close()
+			return nil, fmt.Errorf("upstream CONNECT head: %w", err)
+		}
+		carry = io.MultiReader(bytes.NewReader(rest), c)
+	}
+	_ = c.SetDeadline(time.Time{})
+	return &bufferedConn{Conn: c, r: carry}, nil
+}
+
+// dialUpstreamSOCKS5 performs a SOCKS5 CONNECT (RFC 1928, with RFC 1929
+// username/password auth when the upstream URL carries credentials) and
+// returns the raw tunnel.
+func dialUpstreamSOCKS5(ctx context.Context, c net.Conn, u *url.URL, host string, port int) (net.Conn, error) {
+	_ = c.SetDeadline(deadlineFromCtx(ctx, 15*time.Second))
+	br := bufio.NewReader(c)
+	wantAuth := u.User != nil
+	method := byte(0x00)
+	if wantAuth {
+		method = 0x02
+	}
+	if _, err := c.Write([]byte{0x05, 0x01, method}); err != nil {
+		c.Close()
+		return nil, fmt.Errorf("socks5 greeting to upstream: %w", err)
+	}
+	resp := make([]byte, 2)
+	if _, err := io.ReadFull(br, resp); err != nil || resp[0] != 0x05 {
+		closeErr(c)
+		return nil, fmt.Errorf("socks5 greeting: bad response %v", resp)
+	}
+	if resp[1] == 0xFF {
+		closeErr(c)
+		return nil, errors.New("socks5 upstream rejected all auth methods")
+	}
+	if wantAuth && resp[1] != 0x02 {
+		// We offered ONLY username/password auth; anything but 0x02 back is a
+		// noncompliant or credential-less selection. Never proceed uncredentialed.
+		closeErr(c)
+		return nil, fmt.Errorf("socks5 upstream selected unexpected auth method 0x%02x (wanted 0x02)", resp[1])
+	}
+	if wantAuth && resp[1] == 0x02 {
+		user := u.User.Username()
+		pw, _ := u.User.Password()
+		// RFC 1929 auth carries 1-255 byte user and password fields; a
+		// Settings-legal URL could violate that shape, so fail the dial
+		// (audited), never panic or frame-shift the stream.
+		if user == "" || len(user) > 255 || len(pw) > 255 {
+			closeErr(c)
+			return nil, fmt.Errorf("socks5 upstream: username must be 1-255 bytes and password at most 255 (got %d/%d)", len(user), len(pw))
+		}
+		req := append([]byte{0x01, byte(len(user))}, user...)
+		req = append(req, byte(len(pw)))
+		req = append(req, pw...)
+		if _, err := c.Write(req); err != nil {
+			closeErr(c)
+			return nil, fmt.Errorf("socks5 auth: %w", err)
+		}
+		st := make([]byte, 2)
+		if _, err := io.ReadFull(br, st); err != nil || st[0] != 0x01 || st[1] != 0x00 {
+			closeErr(c)
+			return nil, fmt.Errorf("socks5 auth refused %v", st)
+		}
+	}
+	// CONNECT request: domain form for names, IP form for literals.
+	req := []byte{0x05, 0x01, 0x00}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Is4() {
+			req = append(req, 0x01)
+			req = append(req, ip.AsSlice()...)
+		} else {
+			req = append(req, 0x04)
+			req = append(req, ip.AsSlice()...)
+		}
+	} else {
+		if len(host) > 255 {
+			closeErr(c)
+			return nil, fmt.Errorf("socks5 upstream: host %q too long", host)
+		}
+		req = append(req, 0x03, byte(len(host)))
+		req = append(req, host...)
+	}
+	pb := make([]byte, 2)
+	binaryPutUint16(pb, uint16(port))
+	req = append(req, pb...)
+	if _, err := c.Write(req); err != nil {
+		closeErr(c)
+		return nil, fmt.Errorf("socks5 connect to upstream: %w", err)
+	}
+	hdr := make([]byte, 4)
+	if _, err := io.ReadFull(br, hdr); err != nil || hdr[0] != 0x05 {
+		closeErr(c)
+		return nil, fmt.Errorf("socks5 connect: bad response header %v", hdr)
+	}
+	if hdr[1] != 0x00 {
+		closeErr(c)
+		return nil, fmt.Errorf("socks5 upstream refused CONNECT (REP=0x%02x)", hdr[1])
+	}
+	switch hdr[3] {
+	case 0x01:
+		if _, err := io.ReadFull(br, make([]byte, 4+2)); err != nil {
+			closeErr(c)
+			return nil, fmt.Errorf("socks5 bound address: %w", err)
+		}
+	case 0x04:
+		if _, err := io.ReadFull(br, make([]byte, 16+2)); err != nil {
+			closeErr(c)
+			return nil, fmt.Errorf("socks5 bound address: %w", err)
+		}
+	case 0x03:
+		l, err := br.ReadByte()
+		if err != nil {
+			closeErr(c)
+			return nil, fmt.Errorf("socks5 bound address: %w", err)
+		}
+		if _, err := io.ReadFull(br, make([]byte, int(l)+2)); err != nil {
+			closeErr(c)
+			return nil, fmt.Errorf("socks5 bound address: %w", err)
+		}
+	default:
+		closeErr(c)
+		return nil, fmt.Errorf("socks5 connect: unknown ATYP 0x%02x", hdr[3])
+	}
+	_ = c.SetDeadline(time.Time{})
+	return &bufferedConn{Conn: c, r: br}, nil
+}
+
+func closeErr(c net.Conn) { _ = c.Close() }
+
+func binaryPutUint16(b []byte, v uint16) { b[0] = byte(v >> 8); b[1] = byte(v) }
+
+// bufferedConn keeps any bytes the handshake reader pulled past the framing.
+// r is the carry-over stream (nil when the handshake buffered nothing):
+// reads drain r until its EOF, then fall through to the raw conn.
+type bufferedConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (b *bufferedConn) Read(p []byte) (int, error) {
+	if b.r != nil {
+		n, err := b.r.Read(p)
+		if n > 0 {
+			return n, nil
+		}
+		if errors.Is(err, io.EOF) {
+			b.r = nil
+		} else {
+			return 0, err
+		}
+	}
+	return b.Conn.Read(p)
+}
+
+// CloseWrite preserves the relay's half-close semantics through the tunnel:
+// it delegates to the underlying conn when that supports it (plain TCP),
+// and falls back to a full Close otherwise (a TLS-tunneled upstream has no
+// mid-stream half-close; the proxy ends the tunnel on its own FIN path).
+func (b *bufferedConn) CloseWrite() error {
+	if cw, ok := b.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return b.Conn.Close()
+}

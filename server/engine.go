@@ -217,7 +217,16 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 	if e.m != nil {
 		pg = e.m.pg
 	}
-	return agent.WithSandboxRunInfo(ctx, taskSandboxRunInfo(pg, e.sandboxDataDir, taskID))
+	info, err := taskSandboxRunInfoChecked(pg, e.sandboxDataDir, taskID)
+	if err != nil && errors.Is(err, errGlobalProxyRead) {
+		// Fail closed: with the transport unknown, attaching the info
+		// anyway would dial direct and bypass a configured corporate proxy
+		// silently. Without run info a required-mode sandbox refuses the
+		// exec instead (missing-context path).
+		log.Printf("[sandbox] task %s: %v; sandboxed exec refused until the transport is known", taskID, err)
+		return ctx
+	}
+	return agent.WithSandboxRunInfo(ctx, info)
 }
 
 // Pause stops a task: marks it paused AND cancels any in-flight planner/worker run
