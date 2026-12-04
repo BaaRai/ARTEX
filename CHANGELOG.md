@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed: planner, worker and other default agents pin their output language (issue 174)
+
+- The planner, main agent, worker, goal decomposer, Auto and solo pentest agents now carry a code-owned output-language
+  rule (all results, summaries, facts, intents and ask_operator text in English unless the operator asks otherwise).
+  Their default prompts only said "plain language", so some models (notably DeepSeek) answered in Chinese.
+- The rule is appended in code after the rendered prompt body, like the untrusted-content tails, so existing installs
+  and operator-edited `agent_prompts` rows get it without a migration. The planner byte ceiling in
+  `TestRenderedAgentPromptByteInventory` rises from 13500 to 13800 for it.
+
 ### Security: remote MCP credentials bound to their configured origin (issue 148, MCP-001)
 
 - The configured headers of a remote MCP server (Authorization and any custom API key header) are only sent to the
