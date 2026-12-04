@@ -3587,6 +3587,12 @@ func (s *Server) settingsPayload() map[string]any {
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
 		"notify_public_base_url":     notifyPublicBaseURL(s.m.pg),
 		"notify_digest_interval_min": notifyDigestIntervalMin(s.m.pg),
+		// Automatic detection (issue 92). Stored always, acts only with ARTEX_DETECTION=on. When both triggers are on,
+		// only the after-retest one applies.
+		"detection_auto":                s.m.pg.GetBool(settingDetectionAuto, false),
+		"detection_auto_after_retest":   s.m.pg.GetBool(settingDetectionAutoAfterRetest, false),
+		"detection_auto_retry":          s.m.pg.GetBool(settingDetectionAutoRetry, false),
+		"detection_auto_max_concurrent": detectionAutoMax(s.m.pg),
 	}
 	for k, v := range userAgentPayload() {
 		payload[k] = v
@@ -3665,6 +3671,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
 		// Detection engine model profile (issue #94): null = keep, 0 = clear (fall back to the task's, then the active profile).
 		DetectionLLMProfileID *int64 `json:"detection_llm_profile_id"`
+		// Automatic detection trigger (issue 92): null = keep. Takes effect on the next scheduler tick.
+		DetectionAuto            *bool `json:"detection_auto"`
+		DetectionAutoAfterRetest *bool `json:"detection_auto_after_retest"`
+		DetectionAutoRetry       *bool `json:"detection_auto_retry"`
+		DetectionAutoMax         *int  `json:"detection_auto_max_concurrent"`
 		userAgentPatch
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -3701,6 +3712,17 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			val = strconv.FormatInt(id, 10)
 		}
 		if err := s.m.pg.SetSetting("detection_llm_profile_id", val); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.DetectionAuto != nil || req.DetectionAutoAfterRetest != nil || req.DetectionAutoRetry != nil || req.DetectionAutoMax != nil {
+		refusal, err := s.patchDetectionAutoSettings(req.DetectionAuto, req.DetectionAutoAfterRetest, req.DetectionAutoRetry, req.DetectionAutoMax)
+		if refusal != "" {
+			writeErr(w, 400, refusal)
+			return
+		}
+		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
