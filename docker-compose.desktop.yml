@@ -1,10 +1,13 @@
+---
 # Docker Desktop overlay for Windows and macOS. Layer it over the base file:
 #
-#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
+#   docker compose -f docker-compose.yml \
+#     -f docker-compose.desktop.yml up -d --build
 #
 # or, with the published image:
 #
-#   docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml up -d
+#   docker compose -f docker-compose.ghcr.yml \
+#     -f docker-compose.desktop.yml up -d
 #
 # Why this exists: on a VM-backed Docker host the agent-isolation self-test
 # (the fail-closed privilege drop, PR #510) refuses to start when /app/data,
@@ -20,21 +23,95 @@
 #     from #549 helps on WSL but does nothing on a Mac.)
 #
 # This overlay swaps those three host bind mounts for Docker-managed named
-# volumes, which live inside the Docker VM's own filesystem where the server's
-# chown/chmod take effect, so isolation stays ENABLED (no -dev-insecure-no-isolation).
-# The default docker-compose.yml is left untouched, so native-Linux installs,
-# where host bind mounts work, keep their ./data, ./keys and ./skills directories.
+# volumes, which live inside the Docker VM's own filesystem where the
+# server's chown/chmod take effect, so isolation stays ENABLED (no
+# -dev-insecure-no-isolation). The default docker-compose.yml is left
+# untouched, so native-Linux installs, where host bind mounts work, keep
+# their ./data, ./keys and ./skills directories.
 #
-# Named volumes persist across rebuilds. /app/skills is seeded from the image's
-# baked skills the first time the volume is created; later image skill updates do
-# not overwrite it. Inspect or refresh the volumes from the host with, e.g.:
-#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data
-#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills
+# Named volumes persist across rebuilds. /app/skills is seeded from the
+# image's baked skills the first time the volume is created; later image
+# skill updates do not overwrite it. Inspect or refresh the volumes from the
+# host with, e.g.:
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml \
+#     cp artex:/app/data ./data
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml \
+#     cp ./skills/. artex:/app/skills
+# The project name is pinned here (top-level `name`) so the volume's canonical
+# in-VM path below is always <name>_data regardless of the checkout directory's
+# name. Do not start this overlay with `docker compose -p <name>`: the CLI flag
+# would override this pin and silently break the panel/worker storage share
+# (unless .env sets COMPOSE_PROJECT_NAME to the same value, which both the
+# project name resolution and the ${COMPOSE_PROJECT_NAME:-artex} interpolation
+# below then pick up consistently).
+name: artex
+
 services:
+  data-init:
+    # Fresh-install bootstrap: a volume subpath mount neither creates the
+    # subdirectory when missing nor copies image content into the volume (the
+    # copy-up rule does not apply to subpath mounts), so on an empty data
+    # volume the runner's subpath mounts of tasks/ and egress-audit/ fail with
+    # "lstat .../tasks: no such file or directory" before the runner starts —
+    # and artex, which waits for a healthy runner, would wait forever. Create
+    # both subdirectories in the volume before anything mounts them; the
+    # ownership matches what the runner and the server establish anyway
+    # (task dirs become root:10001, run dirs root:gid 0775 setgid).
+    # Digest is the multi-arch index of alpine:3.21 (linux/amd64 + arm64).
+    image: "alpine:3.21@sha256:bc21487101ae4717250913\
+            0ee1092cc273a831968d64b617776d1f69c81e42ab"
+    command: ["mkdir", "-p", "/app/data/tasks", "/app/data/egress-audit"]
+    volumes:
+      - data:/app/data
+    restart: "no"
+
+  artex-runner:
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
+    # The base file bind-mounts the HOST ./data/tasks and ./data/egress-audit
+    # into the runner, and the runner passes the host-resolved path of that
+    # mount into every worker container (sandbox/docker.go
+    # resolveHostWorkspaceRoot). With the overlay the panel writes into the
+    # named volume, so host and volume would be two divergent trees: the panel
+    # pre-creates each intent's run dir (tasks/<task>/i<n>) in the volume,
+    # where the worker cannot see it. Mount the same named volume here via
+    # subpaths so panel, runner and workers share one storage. Needs Docker
+    # Engine >= 26 / Compose >= 2.24 (volume subpath mounts).
+    environment:
+      # sandbox/docker.go derives the worker/proxy BIND SOURCES from the Docker
+      # mount source of the runner's own workspace/audit mounts. For a subpath
+      # volume mount the daemon reports the volume ROOT as that source (the
+      # subpath is not reflected in Mounts[].Source), which would bind
+      # /workspace to <volume>/<taskID> instead of <volume>/tasks/<taskID>.
+      # So pin the host paths to the volume's canonical in-VM location;
+      # resolveHostWorkspaceRoot/resolveHostAuditRoot return an absolute value
+      # verbatim when it differs from WorkspaceRoot/AuditRoot. The project
+      # name is pinned by the top-level `name: artex` above, so the volume is
+      # always artex_data and the interpolation default matches it; only a
+      # `docker compose -p <name>` override (without COMPOSE_PROJECT_NAME set
+      # to the same value in .env) would break this — see the header comment.
+      ARTEX_HOST_WORKSPACE_ROOT: |-
+        /var/lib/docker/volumes/${COMPOSE_PROJECT_NAME:-artex}_data/_data/tasks
+      ARTEX_HOST_AUDIT_ROOT: |-
+        /var/lib/docker/volumes/${COMPOSE_PROJECT_NAME:-artex}_data/_data/egress-audit
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: volume
+        source: data
+        target: /app/data/tasks
+        volume:
+          subpath: tasks
+      - type: volume
+        source: data
+        target: /app/data/egress-audit
+        volume:
+          subpath: egress-audit
+
   artex:
-    # Overrides the base artex bind mounts by container path: these three named
-    # volumes replace ./data, ./keys and ./skills. pgdata and everything else are
-    # inherited from the base file unchanged.
+    # Overrides the base artex bind mounts by container path: these three
+    # named volumes replace ./data, ./keys and ./skills. pgdata and everything
+    # else are inherited from the base file unchanged.
     volumes:
       - data:/app/data
       - keys:/app/keys
