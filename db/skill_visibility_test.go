@@ -141,3 +141,48 @@ func TestSkillVisibilityOffIsNotResurrectedBySeed(t *testing.T) {
 		t.Fatalf("a deleted-then-seeded %s should be visible again, got %v", skill, names)
 	}
 }
+
+// TestSsoIdpSeededVisibleForOffensiveRoles pins the onda 2.5 default visibility:
+// after a fresh-boot seed, sso-idp is enabled for exactly the offensive roles
+// (pentest, worker) and for no other agent.
+func TestSsoIdpSeededVisibleForOffensiveRoles(t *testing.T) {
+	const skill = "sso-idp"
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	if err := d.seedBuiltinSkillVisibility(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	for _, key := range []string{"pentest", "worker"} {
+		ag, err := d.GetAgentByKey(key)
+		if err != nil || ag == nil {
+			t.Fatalf("agent %q missing: %v", key, err)
+		}
+		exists, enabled := skillRowState(t, d, ag.ID, skill)
+		if !exists || !enabled {
+			t.Errorf("%s row for %s = (exists=%v, enabled=%v), want (true, true)", skill, key, exists, enabled)
+		}
+	}
+	rows, err := d.Query(`SELECT a.key FROM agent_skill_visibility v JOIN agents a ON a.id = v.agent_id WHERE v.skill_name=$1 AND v.enabled ORDER BY a.key`, skill)
+	if err != nil {
+		t.Fatalf("query enabled %s rows: %v", skill, err)
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"pentest", "worker"}
+	if !slices.Equal(keys, want) {
+		t.Errorf("agents with %s enabled = %v, want exactly %v", skill, keys, want)
+	}
+}
