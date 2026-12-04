@@ -9,7 +9,15 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+
+	"github.com/Autumn-27/artex/llmrec"
 )
+
+// refusalTerminalHeader marks a replayed response whose call ended on the
+// ladder's SECOND refusal (onda 3.2): HTTP-level consumers can spot the
+// terminal condition without parsing bodies. The ctx-carried flag in llmrec
+// is the authoritative channel (the recorder persists it as a status).
+const refusalTerminalHeader = "X-Artex-Refusal-Terminal"
 
 // refusalFallbackTransport handles Anthropic's "cyber" safety classifier at the
 // transport level. The classifier has been observed to reject pentest-flavored
@@ -203,7 +211,15 @@ func (t *refusalFallbackTransport) roundTripLadder(req *http.Request, model stri
 	if sig2.isRefusal() {
 		t.fireFlip()
 		log.Printf("[llm] ladder: second refusal on %s (%s) after retry to %s (request %s); sticky to %s", model, catOrNone(sig.category), next, idOrDash(sig.messageID), t.fallbackModel)
-		return replayResponse(resp, buf), nil
+		// Onda 3.2: announce TERMINAL two ways — the ctx flag the llmrec
+		// recorder stamps into status='refusal_terminal', and the sentinel
+		// header on the replayed response for HTTP-level consumers.
+		if f := llmrec.RefusalTerminalFrom(req.Context()); f != nil {
+			f.Set()
+		}
+		respT := replayResponse(resp, buf)
+		respT.Header.Set(refusalTerminalHeader, "1")
+		return respT, nil
 	}
 	t.pinnedModel.Store(next)
 	log.Printf("[llm] ladder: refusal on %s resolved by %s (%s); pinning client to %s", model, next, catOrNone(sig.category), next)
