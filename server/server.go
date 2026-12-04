@@ -24,6 +24,7 @@ import (
 	"github.com/mkilijanek/Norma/transcript"
 	"github.com/mkilijanek/artex/agent"
 	"github.com/mkilijanek/artex/db"
+	"github.com/mkilijanek/artex/detectvalidate"
 	"github.com/mkilijanek/artex/intercept"
 	"github.com/mkilijanek/artex/llmpool"
 	"github.com/mkilijanek/artex/llmrec"
@@ -53,6 +54,8 @@ type Server struct {
 	// the provider config main read from the environment once, before the secrets were removed
 	envLLM   agent.Config
 	envLLMOK bool
+	// detectValidator is the detection validation backend; nil when switched off (WithDetectionValidator).
+	detectValidator detectvalidate.Validator
 	// ARTEX's own addresses for the WebFetch egress policy (cmd/artex -addr / -proxy).
 	listenAddr, recordingProxyAddr string
 	tpMu                           sync.Mutex         // guards the captured database endpoint below
