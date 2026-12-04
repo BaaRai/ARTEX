@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -144,6 +145,33 @@ func startReporter() {
 	})
 }
 
+// moneyWindowTTL is how long one money-path write keeps its host in the
+// BALANCED conversion window (onda 3.2 anti-lockout). Further hits extend;
+// expiry restores whatever profile the governor runs at the time.
+const moneyWindowTTL = 30 * time.Minute
+
+// moneyRe reuses the canonical intercept pattern (the money-path ask-rule
+// vocabulary) over a synthesized tool-input-style subject METHOD+" "+URL:
+// ALT1 (write verb + money path segment) and ALT2 (money path + value param)
+// fire; read-only money GETs stay silent by design — the window marks the
+// moments where the target is moving money, not browsing it.
+var moneyRe = regexp.MustCompile(intercept.MoneyWritePattern)
+
+// effectiveProfile is the per-host pacing profile: inside an active money
+// window the host runs BALANCED rates even while the global profile stays
+// aggressive ("balanced na hora do saque/conversão"). Pure — the caller owns
+// the lock. The window swaps every pacing lever of the balanced profile; the
+// slot CAPACITY is not resized (slots are created at host registration), a
+// documented limitation: the softening shows up in refill/wait times.
+func effectiveProfile(h *hostState, p Profile, now time.Time) Profile {
+	if h != nil && now.Before(h.moneyWindowUntil) {
+		if bal, ok := ProfileByName("balanced"); ok {
+			return bal
+		}
+	}
+	return p
+}
+
 // Governor holds the per-host state and the per-task response cache.
 type Governor struct {
 	p       Profile
@@ -160,6 +188,12 @@ type hostState struct {
 	notBefore time.Time // end of a 429/503 backoff
 	// noise counter of the current minute, and the peak per minute so far
 	sent, dupes, inflight, peakInflight, peakRPM int
+	// onda 3.2 anti-lockout: CUMULATIVE status counters (never minute-reset)
+	// plus the per-host money-window pacing state.
+	count429      int
+	count503      int
+	moneyHits     int
+	moneyWindowUntil time.Time
 }
 
 type flight struct {
@@ -250,14 +284,16 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 	}, nil
 }
 
-// reserve takes a token from h and returns how long to wait for it.
+// reserve takes a token from h and returns how long to wait for it. Inside a
+// money window the host's BALANCED rates drive the refill (onda 3.2).
 func (g *Governor) reserve(h *hostState) time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	h.tokens = min(float64(g.p.Burst), h.tokens+now.Sub(h.last).Seconds()*g.p.RPS) - 1
+	eff := effectiveProfile(h, g.p, now)
+	h.tokens = min(float64(eff.Burst), h.tokens+now.Sub(h.last).Seconds()*eff.RPS) - 1
 	h.last = now
-	return max(time.Duration(-h.tokens/g.p.RPS*float64(time.Second)), h.notBefore.Sub(now), 0)
+	return max(time.Duration(-h.tokens/eff.RPS*float64(time.Second)), h.notBefore.Sub(now), 0)
 }
 
 // backoff is the wait after a 429/503: Retry-After (seconds or HTTP date), else
@@ -301,12 +337,13 @@ func (g *Governor) report() []string {
 	defer g.mu.Unlock()
 	var out []string
 	for key, h := range g.hosts {
-		if h.sent == 0 && h.dupes == 0 {
+		if h.sent == 0 && h.dupes == 0 && h.count429 == 0 && h.count503 == 0 {
 			continue
 		}
 		h.peakRPM = max(h.peakRPM, h.sent)
-		out = append(out, fmt.Sprintf("[egress] noise profile=%s host=%s rpm=%d peak_rpm=%d peak_inflight=%d duplicates_avoided=%d",
-			g.p.Name, key, h.sent, h.peakRPM, h.peakInflight, h.dupes))
+		out = append(out, fmt.Sprintf("[egress] noise profile=%s host=%s rpm=%d peak_rpm=%d peak_inflight=%d duplicates_avoided=%d http429=%d http503=%d money_window=%v",
+			g.p.Name, key, h.sent, h.peakRPM, h.peakInflight, h.dupes, h.count429, h.count503,
+			time.Now().Before(h.moneyWindowUntil)))
 		h.sent, h.dupes, h.peakInflight = 0, 0, h.inflight
 	}
 	sort.Strings(out)
@@ -323,6 +360,9 @@ type HostNoise struct {
 	PeakInflight      int    `json:"peak_inflight"`
 	Inflight          int    `json:"inflight"`
 	DuplicatesAvoided int    `json:"duplicates_avoided"`
+	Count429          int    `json:"count_429"`    // cumulative since governor start (onda 3.2)
+	Count503          int    `json:"count_503"`    // cumulative; never minute-reset
+	MoneyWindow       bool   `json:"money_window"` // per-host conversion window active (balanced pacing)
 }
 
 // Snapshot returns the counter of every host that has sent or deduplicated a
@@ -332,11 +372,14 @@ func (g *Governor) Snapshot() []HostNoise {
 	defer g.mu.Unlock()
 	out := []HostNoise{}
 	for key, h := range g.hosts {
-		if h.sent == 0 && h.dupes == 0 && h.inflight == 0 && h.peakRPM == 0 {
+		moneyWin := time.Now().Before(h.moneyWindowUntil)
+		if h.sent == 0 && h.dupes == 0 && h.inflight == 0 && h.peakRPM == 0 &&
+			h.count429 == 0 && h.count503 == 0 && !moneyWin {
 			continue
 		}
 		out = append(out, HostNoise{Host: key, RPM: h.sent, PeakRPM: max(h.peakRPM, h.sent),
-			PeakInflight: h.peakInflight, Inflight: h.inflight, DuplicatesAvoided: h.dupes})
+			PeakInflight: h.peakInflight, Inflight: h.inflight, DuplicatesAvoided: h.dupes,
+			Count429: h.count429, Count503: h.count503, MoneyWindow: moneyWin})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })
 	return out
@@ -467,7 +510,25 @@ func (d dynamicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 const maxSharedBody = 2 << 20 // a larger response is neither coalesced nor cached
 
+// noteMoney opens or extends this host's conversion window when the request
+// is a money-path WRITE under the canonical intercept pattern. First hit
+// starts moneyWindowTTL; further hits only extend it (never shorten).
+func (t *transport) noteMoney(req *http.Request) {
+	if !moneyRe.MatchString(req.Method + " " + req.URL.String()) {
+		return
+	}
+	h := t.g.host(HostKey(req.URL))
+	now := time.Now()
+	t.g.mu.Lock()
+	defer t.g.mu.Unlock()
+	h.moneyHits++
+	if until := now.Add(moneyWindowTTL); until.After(h.moneyWindowUntil) {
+		h.moneyWindowUntil = until
+	}
+}
+
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.noteMoney(req) // onda 3.2: money writes open the host's conversion window
 	if ua := t.g.p.UserAgent; ua != "" && req.Header.Get("User-Agent") == "" {
 		req = req.Clone(req.Context())
 		req.Header.Set("User-Agent", ua)
@@ -548,6 +609,13 @@ func (t *transport) send(req *http.Request) (*http.Response, error) {
 		d, ok := t.g.backoff(resp.Header, attempt)
 		t.g.mu.Lock()
 		h := t.g.hosts[host]
+		// Onda 3.2 anti-lockout: cumulative per-host status counters feed the
+		// noise snapshot/report (lockout watch starts with seeing the numbers).
+		if resp.StatusCode == http.StatusTooManyRequests {
+			h.count429++
+		} else {
+			h.count503++
+		}
 		if until := time.Now().Add(min(d, t.g.p.MaxDelay)); until.After(h.notBefore) {
 			h.notBefore = until
 		}

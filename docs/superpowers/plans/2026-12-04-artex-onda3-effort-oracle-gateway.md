@@ -125,10 +125,10 @@
 
 **Interfaces:** consome apenas `egress` interno + `HostNoise` (card "Target noise" continua compilando; colunas novas na UI = candidata futura, fora daqui).
 
-- [ ] **Step 1: RED.**
-- [ ] **Step 2: impl.**
-- [ ] **Step 3: GREEN** — `go test ./egress/ -count=1` + `go test ./agent/ -run Noise -count=1` (mirror do prompt não muda).
-- [ ] **Step 4: commit** — `feat(anti-lockout): contadores 429/503 por host + janela de dinheiro pacing balanced local (onda 3.2)`.
+- [x] **Step 1: RED.**
+- [x] **Step 2: impl.**
+- [x] **Step 3: GREEN** — `go test ./egress/ -count=1` + `go test ./agent/ -run Noise -count=1` (mirror do prompt não muda).
+- [x] **Step 4: commit** — `feat(anti-lockout): contadores 429/503 por host + janela de dinheiro pacing balanced local (onda 3.2)`.
 
 ### Task 7 — Gates + wave commit + deploy + smoke
 
