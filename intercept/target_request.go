@@ -125,9 +125,11 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		return TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}
 	}
 	// An approval pins the addresses the request displays, so a request without
-	// any is never opened: approving it would pin nothing.
+	// any is never opened: approving it would pin nothing. The one exception is
+	// a name nothing approved, which the check does not resolve: it is requested
+	// by name, and Decide resolves it once a human approved it.
 	for _, t := range targets {
-		if len(t.ResolvedIPs) == 0 {
+		if len(t.ResolvedIPs) == 0 && (t.Kind != TargetDomain || t.Pin != nil) {
 			return TargetResult{Code: TargetResolveFailed, Host: t.Host, Port: t.Port,
 				Reason: "no address was resolved for " + targetName(t) + ", and an approval never pins an empty address list"}
 		}
@@ -473,13 +475,18 @@ func targetReason(scope TargetScope, t TargetRequest, ask *Decision, nameOnly bo
 		name += " (port not declared: every port)"
 	}
 	ips := strings.Join(t.ResolvedIPs, ", ")
-	if t.Pin != nil {
+	switch {
+	case t.Pin != nil:
 		fmt.Fprintf(&b, "Target %s is pinned for %s (pin v%d: %s) and now resolves to %s (resolver: %s).",
 			name, bound, t.Pin.Version, strings.Join(t.Pin.PinnedIPs, ", "), ips, t.Resolver)
-	} else {
+		fmt.Fprintf(&b, " Approving pins these addresses for %s until revoked.", bound)
+	case len(t.ResolvedIPs) == 0:
+		fmt.Fprintf(&b, "Target %s is not approved for %s. The platform has not resolved it: a name nothing approved is not looked up.", name, bound)
+		fmt.Fprintf(&b, " Approving resolves the name once and pins the addresses it answers then for %s until revoked.", bound)
+	default:
 		fmt.Fprintf(&b, "Target %s is not approved for %s. It resolves to %s (resolver: %s).", name, bound, ips, t.Resolver)
+		fmt.Fprintf(&b, " Approving pins these addresses for %s until revoked.", bound)
 	}
-	fmt.Fprintf(&b, " Approving pins these addresses for %s until revoked.", bound)
 	if nameOnly {
 		b.WriteString(" This call's traffic goes through a proxy, which chooses the address it connects to." +
 			" The addresses listed are what the platform resolved. For traffic through a proxy this approval is name-only:" +

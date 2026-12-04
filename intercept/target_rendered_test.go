@@ -143,6 +143,7 @@ func TestRenderedTargetUsesTheGateDecision(t *testing.T) {
 		}
 	}
 
+	g.pin("down.example", 443, "203.0.113.20") // a name the gate resolves
 	g.res.errs["down.example"] = context.DeadlineExceeded
 	if res := GateRenderedURL(g.ctx(), "probe", "https://down.example/"); res.Code != TargetResolveFailed || res.Host != "down.example" {
 		t.Fatalf("unresolvable: %+v", res)

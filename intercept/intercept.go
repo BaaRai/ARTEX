@@ -1027,11 +1027,19 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 
 var ErrAlreadyDecided = errors.New("approval already decided or does not exist; please refresh the list")
 
+// ErrTargetAddressBlocked reports an approval of a request raised by name whose
+// name resolved, on approval, to an address an asset block rule refuses. Nothing
+// is pinned and the request is closed as denied by the system; the error wraps
+// ErrAlreadyDecided, as a click the system turned into a denial does.
+var ErrTargetAddressBlocked = errors.New("the approved name resolves to an address an asset block rule refuses")
+
 // Decide resolves a pending request. Called by the HTTP decide endpoint.
 // approver (subject of the session token) and remoteAddr identify the human
 // behind the decision; they are recorded in the row's audit. On a target
-// request "allowed" also pins the addresses the request displayed, and both
-// values go to the pin: a human decision is the only thing that creates a pin.
+// request "allowed" also pins the addresses the request displayed (for a name
+// requested without addresses, the addresses it resolves to on approval), and
+// both values go to the pin: a human decision is the only thing that creates a
+// pin.
 func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr string) error {
 	status := "denied"
 	if allowed {
@@ -1047,7 +1055,13 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 	}
 	var resolved bool
 	if targetKey != "" {
-		_, resolved, err = i.db.ResolveTargetRequest(pendingID, allowed, approver, remoteAddr)
+		var addrs *db.TargetAddresses
+		if allowed {
+			if addrs, err = i.resolveApprovedName(pendingID); err != nil {
+				return err
+			}
+		}
+		_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs)
 	} else {
 		resolved, err = i.db.ResolveInterceptBy(pendingID, status, action, reason, "human", approver, remoteAddr)
 	}
@@ -1065,4 +1079,63 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 	}
 	i.pending.resolve(pendingID, allowed)
 	return nil
+}
+
+// resolveApprovedName resolves the name of a target request the gate raised by
+// name only, now that a human approved it, and returns the addresses to pin.
+// It returns nil for any other request: those pin the addresses they display.
+// A name that does not resolve is refused like a request without addresses,
+// and the request stays open.
+func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses, error) {
+	detail, err := i.db.GetInterceptDetail(pendingID)
+	if err != nil || detail == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 {
+		return nil, err
+	}
+	t := detail.Audit.Targets[0]
+	if t.Kind != TargetDomain || len(t.ResolvedIPs) != 0 {
+		return nil, nil
+	}
+	res, err := i.resolve.lookup(context.Background(), t.Host, true)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s did not resolve after the approval (%v)", db.ErrTargetPinEmpty, t.Host, err)
+	}
+	// The addresses meet the asset block rules before anything is pinned, as
+	// the gate matches every address it resolves. One blocked address refuses
+	// the whole approval: a pin never holds a blocked address, and a partial
+	// pin would cover a name that still answers it. A block is final in the
+	// gate (it opens no request), so the request is closed as denied by the
+	// system instead of left open for an approval that can never pin.
+	ref, err := detailScope(detail)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := i.targets.BlockRules(ref)
+	if err != nil {
+		return nil, fmt.Errorf("the asset rules could not be read: %w", err)
+	}
+	ct := &checkedTarget{Target: Target{Kind: t.Kind, Host: t.Host, Port: t.Port}, ips: res.ips}
+	if rule, hit := blockRule(rules, ct); hit {
+		reason := fmt.Sprintf("%s resolved on approval to %s, and an asset rule blocks it, so nothing was pinned. %s",
+			ct.Target, strings.Join(res.ips, ", "), rule.Reason())
+		if _, err := i.settleTargetRequest(pendingID, "denied", reason); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, ErrTargetAddressBlocked, reason)
+	}
+	return &db.TargetAddresses{IPs: res.ips, Resolver: i.resolve.name(), ResolvedAt: res.at}, nil
+}
+
+// detailScope is the scope of a target request row.
+func detailScope(d *db.InterceptDetail) (db.TargetScopeRef, error) {
+	if d.TaskID != nil {
+		id, err := strconv.ParseInt(*d.TaskID, 10, 64)
+		if err != nil {
+			return db.TargetScopeRef{}, fmt.Errorf("target request %d: task id %q: %w", d.ID, *d.TaskID, err)
+		}
+		return db.TargetScopeRef{TaskID: id}, nil
+	}
+	if d.ConversationID != nil {
+		return db.TargetScopeRef{ConversationID: *d.ConversationID}, nil
+	}
+	return db.TargetScopeRef{}, fmt.Errorf("target request %d names no scope", d.ID)
 }

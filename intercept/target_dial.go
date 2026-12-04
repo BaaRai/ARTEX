@@ -197,7 +197,7 @@ func notCovered(r TargetRequest, scope TargetScope) string {
 		return fmt.Sprintf("%s now resolves to %s, outside pin v%d (%s) of %s",
 			r.Host, strings.Join(r.ResolvedIPs, ", "), r.Pin.Version, strings.Join(r.Pin.PinnedIPs, ", "), scope.scopeName())
 	}
-	if r.Kind != TargetDomain {
+	if r.Kind != TargetDomain || len(r.ResolvedIPs) == 0 {
 		return fmt.Sprintf("%s is not approved for %s", r.Host, scope.scopeName())
 	}
 	return fmt.Sprintf("%s resolves to %s and is not approved for %s", r.Host, strings.Join(r.ResolvedIPs, ", "), scope.scopeName())
