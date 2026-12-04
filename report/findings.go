@@ -7,6 +7,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -44,6 +45,20 @@ func canaryVerdict(matched bool) string {
 		return "matched"
 	}
 	return "absent"
+}
+
+// cvssMarkdownLine renders the optional CVSS v3.1 export line
+// "- **CVSS**: <canonical vector> (<base score>[, confirmed])" — present only
+// when the finding has a scored vector; empty string otherwise.
+func cvssMarkdownLine(f *db.DBFinding) string {
+	if f.CvssVector == "" || f.CvssScore == nil {
+		return ""
+	}
+	line := fmt.Sprintf("- **CVSS**: %s (%s", f.CvssVector, strconv.FormatFloat(*f.CvssScore, 'f', 1, 64))
+	if f.CvssConfirmed {
+		line += ", confirmed"
+	}
+	return line + ")"
 }
 
 // FindingsMarkdown combines a batch of findings into a summary report (summary + grouped by severity,
@@ -89,6 +104,9 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		}
 		fmt.Fprintf(&b, "- **Found at**: %s\n", f.CreatedAt.Format("2006-01-02 15:04:05"))
 		fmt.Fprintf(&b, "- **Canary**: %s\n", canaryVerdict(f.CanaryMatched))
+		if l := cvssMarkdownLine(f); l != "" {
+			b.WriteString(l + "\n")
+		}
 		q := qualityFromDBFinding(f)
 		b.WriteString(qualityBullets(q, false))
 		if s := strings.TrimSpace(f.Summary); s != "" {
@@ -113,6 +131,9 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 		fmt.Fprintf(&b, "- **Class**: %s\n", f.VulnClass)
 	}
 	fmt.Fprintf(&b, "- **Severity**: %s\n", nz(f.Severity, "info"))
+	if l := cvssMarkdownLine(f); l != "" {
+		b.WriteString(l + "\n")
+	}
 	fmt.Fprintf(&b, "- **Status**: %s\n", nz(f.Status, "pending"))
 	fmt.Fprintf(&b, "- **Report stage**: %s\n", nz(f.ReportState, "none"))
 	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {

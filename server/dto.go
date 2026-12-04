@@ -353,6 +353,9 @@ type FindingDTO struct {
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
 	CanaryMatched         bool                       `json:"canary_matched"`                 // captured evidence cites this task's own canary token (explicit false = never echoed)
+	CvssVector            string                     `json:"cvss_vector,omitempty"`          // canonical CVSS v3.1 base vector (prefix stripped); empty until scored
+	CvssScore             *float64                   `json:"cvss_score,omitempty"`           // CVSS v3.1 base score (0.0-10.0), nil until scored
+	CvssConfirmed         bool                       `json:"cvss_confirmed"`                 // operator ratified this score (VDP workflow step)
 
 	ID          string `json:"id"`
 	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
@@ -500,6 +503,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale, CanaryMatched: f.CanaryMatched,
+		CvssVector: f.CvssVector, CvssScore: f.CvssScore, CvssConfirmed: f.CvssConfirmed,
 		VulnClass:   f.VulnClass,
 		Name:        f.Name,
 		Severity:    f.Severity,
