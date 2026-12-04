@@ -1357,7 +1357,7 @@ export interface MCPServer {
   transport: "stdio" | "http" | "sse";
   command?: string;
   args: string[];
-  env: Record<string, string>;
+  env_keys: string[]; // names only: env values (headers, credentials) are write-only and never returned
   url?: string;
   enabled: boolean;
   insecure?: boolean; // http: skip TLS cert verification (self-signed servers)

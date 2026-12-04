@@ -865,10 +865,11 @@ func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if ms == nil {
-		ms = []*db.MCPServer{}
+	views := make([]mcpView, 0, len(ms))
+	for _, m := range ms {
+		views = append(views, newMCPView(m))
 	}
-	writeJSON(w, 200, map[string]any{"servers": ms})
+	writeJSON(w, 200, map[string]any{"servers": views})
 }
 
 func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
@@ -881,6 +882,31 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// Env values are write-only (see resolveMCPEnv): merge the request with the stored row.
+	var stored *db.MCPServer
+	if m.ID != 0 {
+		all, lerr := pg.ListMCP()
+		if lerr != nil {
+			writeErr(w, 500, lerr.Error())
+			return
+		}
+		for _, c := range all {
+			if c.ID == m.ID {
+				stored = c
+				break
+			}
+		}
+		if stored == nil {
+			writeErr(w, 404, "MCP does not exist")
+			return
+		}
+	}
+	env, err := resolveMCPEnv(m.Env, stored)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	m.Env = env
 	// A stdio row's env keys become variables of a process: refuse the names the drop chain
 	// refuses. For http and sse the same column holds headers and is not checked.
 	if err := checkMCPEnvKeys(m.Name, m.Transport, m.Env); err != nil {
