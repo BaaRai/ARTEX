@@ -37,6 +37,7 @@ Issue 90, part of the detection engineering epic (issue 87). Design and operator
 ### Fixed
 
 - test(server): `TestBudgetObserveChangesNoOutcome` no longer flakes in the full suite. It read the global logger before the budget seed goroutine logged its crossings, and several tests restored a stale writer (`defer log.SetOutput(log.Writer())`, or `os.Stderr`) instead of the previous one. The test now reads a per-engine log sink after the ledgers settle.
+- test(server): the detection engine tests (`TestDetectionEngineProviderErrorTimeoutAndPanic`, `TestDetectionEngineCallAndInputBudget`, and the other tests that build more than one harness) no longer flake under load. The harnesses of one test share one database and any worker claims any queued run, so the still-running workers of an earlier phase (80 ms call timeout, blocking model, error model) sometimes claimed a later phase's run and ended it `model_timeout` or `provider_error`. Each harness now has `stop()`, called when its phase is over, which also settles the worker's log writes before the log buffer is read. No production change.
 
 ### Detection engine: bounded model steps, no tools (#94, part of #87)
 
