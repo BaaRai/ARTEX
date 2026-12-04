@@ -208,67 +208,6 @@ RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
     rm -rf /var/lib/apt/lists/*
 # Python packages needed by agent-generated scripts (main Dockerfile pins).
 RUN pip install --no-cache-dir --break-system-packages \
-      requests==2.32.3 \
-      beautifulsoup4==4.12.3 \
-      lxml==5.3.0 \
-      urllib3==2.2.3 \
-      pyyaml==6.0.2 \
-      jinja2==3.1.4 \
-      colorama==0.4.6 \
-      tqdm==4.67.1
-# Pinned, checksum-verified recon binaries, the sqlmap checkout and the baked
-# nuclei template set, from the tools stage (see that stage for why pinned).
-COPY --from=tools /out/ /usr/local/bin/
-COPY --from=tools /opt/sqlmap /opt/sqlmap
-COPY --from=tools /opt/nuclei-templates /opt/nuclei-templates
-ENV NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates \
-    DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true
-# -duc keeps this a check rather than an update (main Dockerfile, verbatim).
-RUN set -eux; \
-    ln -s /opt/sqlmap/sqlmap.py /usr/local/bin/sqlmap; \
-    nuclei -version >/dev/null; httpx -version; subfinder -version; katana -version; \
-    ffuf -V >/dev/null; dalfox --version >/dev/null; sqlmap --version >/dev/null; \
-    templates="$(nuclei -tl -silent -duc | wc -l)"; \
-    echo "nuclei templates visible at build time: $templates"; \
-    test "$templates" -gt 10000
-# bbot recursive recon orchestrator (#117): own venv, fully hashed lock,
-# deps preinstalled so scans never need pip under the egress allowlist
-# (main Dockerfile stage, verbatim).
-ARG BBOT_VERSION=3.0.2
-COPY requirements-bbot.lock /tmp/requirements-bbot.lock
-RUN set -eux; \
-    python -m venv /opt/bbot; \
-    /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot.lock; \
-    /opt/bbot/bin/python -c 'import bbot, sys; assert bbot.__version__ == sys.argv[1], bbot.__version__' "$BBOT_VERSION"; \
-    rm -f /tmp/requirements-bbot.lock; \
-    ln -s /opt/bbot/bin/bbot /usr/local/bin/bbot; \
-    if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
-      apt-get update; \
-      apt-get install -y --no-install-recommends chromium; \
-      rm -rf /var/lib/apt/lists/*; \
-      bbot_dir="$(/opt/bbot/bin/python -c 'import bbot, os; print(os.path.dirname(bbot.__file__))')"; \
-      sed -i 's/linux-x64/linux-arm64/g' "$bbot_dir/modules/retirejs.py"; \
-    fi; \
-    bbot -y --install-all-deps; \
-    if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
-      printf '\nmodules:\n  gowitness:\n    chrome_path: /usr/bin/chromium\n' >> /root/.config/bbot/bbot.yml; \
-    fi; \
-    bbot --version >/dev/null; \
-    bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs >/dev/null 2>&1 || true; \
-    bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs --no-color >/tmp/bbot-dry.log 2>&1 || true; \
-    ! grep -qE "Installing|ERRR|CRITICAL" /tmp/bbot-dry.log || { cat /tmp/bbot-dry.log; exit 1; }
-# Isolation contract (UNCHANGED): one non-root account owns the workspace.
-RUN set -eux; \
-    groupadd -g 10001 exec; \
-    useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
-    mkdir -p /workspace /home/exec; \
-    chown -R 10001:10001 /workspace /home/exec
-COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
-RUN chmod 0755 /usr/local/bin/artex-exec-wrap
-# No setuid or setgid programs (bbot's chrome_sandbox, ...): a worker process
-# runs as the executor and must not regain root through one.
-RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
->>>>>>> f5c6128d (sandbox: worker image ships pinned scanner suite + live e2e (onda 2 T8))
 USER 10001:10001
 WORKDIR /workspace
 # GPG_KEY="" clears the python base image's build-time signing key so no
