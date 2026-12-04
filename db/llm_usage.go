@@ -48,7 +48,7 @@ func (d *DB) TaskLLMSpend(taskID string) (tokens, turns int64, err error) {
 	}
 	err = d.QueryRow(`SELECT COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
 FROM llm_usage
-WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns)
+WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor', 'oracle')`, taskID).Scan(&tokens, &turns)
 	return tokens, turns, err
 }
 
