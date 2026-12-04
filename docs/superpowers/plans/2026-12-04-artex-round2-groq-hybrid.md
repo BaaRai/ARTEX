@@ -247,19 +247,24 @@ Goal: a user-run Claude Code session connects to ARTEX over MCP and drives it wi
 
 Goal: the user's end state. The Groq planner generates worker intents; instead of ARTEX spawning an internal worker LLM for them, Claude Code (Pro) pulls each intent, performs the actual recon/exploit work with its own tools, and pushes findings/assets/facts back into ARTEX's graph. The planner keeps reviewing the graph Claude Code fills. Builds on Part C's MCP transport. This is the largest part and may be executed as a follow-up after A–C are merged.
 
-> **Design note for plan review:** ARTEX workers today do substantial platform-specific work (skills, traffic recording, tool-RAG, graph writes). Part D keeps ARTEX as the brain (planner, graph, dedup, reporting) and moves only the *offensive execution* of an intent to Claude Code. The split point — how much of the worker's tool surface ARTEX keeps vs. hands to Claude Code — is the one open decision; the tasks below assume the MVP split (Claude Code does the checks with Bash/WebFetch/its own tools; ARTEX provides context and receives results). Confirm this split at plan review.
+> **The split is a user-selectable setting, not a fixed decision.** ARTEX workers today do substantial platform-specific work (skills, traffic recording, tool-RAG, graph writes). Rather than hard-code how much of that moves to Claude Code, Part D makes the execution split a per-task (and profile-default) **execution mode** the user picks:
+> - `internal` — today's behavior: ARTEX's own workers execute every intent (any configured LLM, e.g. Groq or Claude via API key).
+> - `external` — Claude Code executes every intent; ARTEX runs only the planner + graph + reporting. This is the user's stated end goal (Groq plans, Pro executes).
+> - `hybrid` — the planner tags each intent (or the user tags by cost/difficulty): cheap/mechanical intents run on internal workers, the hard ones are queued for Claude Code.
+>
+> **Why ARTEX defaults to "the brain" (a recommendation, overridable):** ARTEX's durable value is orchestration — the engagement graph/memory, finding dedup, the breadth-first planner, parallel tasks, report generation. A single Claude Code session has none of that persistent state. Claude Code's strength is hands-on execution (reasoning through an exploit, running tools) on Pro. So the recommended division plays to each: ARTEX remembers and strategizes, Claude Code executes. Flipping it (Claude Code plans, ARTEX workers execute) discards ARTEX's planner and leans on its weaker executors. The modes above let the user move the line anywhere on that spectrum.
 
 ### Task D1: External-executor intent mode
 
 **Files:**
-- Modify: `db/exploration.go` / the intent/node schema — an `executor` attribute on an intent (`internal` default | `external`)
-- Modify: `server/engine.go` / `server/manager.go` — when an intent is `external`, do not spawn an internal worker; mark it `awaiting_external` and leave it in a pullable queue
-- Modify: `agent/planner.go` or the profile — a task-level or profile-level switch "execute intents externally"
+- Modify: `db/exploration.go` / the intent/node schema — an `executor` attribute on an intent (`internal` | `external`), plus a task-level `execution_mode` (`internal` default | `external` | `hybrid`)
+- Modify: `server/engine.go` / `server/manager.go` — resolve each intent's executor from the task mode (hybrid: from the planner's per-intent tag/cost); when `external`, do not spawn an internal worker; mark it `awaiting_external` and leave it in a pullable queue
+- Modify: `agent/planner.go` or the profile — a task-level / profile-level `execution_mode` switch, and (for hybrid) a per-intent `executor` hint the planner may set
 - Test: `server/external_intent_test.go`
 
 **Interfaces:**
-- Consumes: the planner's intent creation.
-- Produces: intents carrying `executor=external` are queued, not run internally; a query `PendingExternalIntents(taskID)` returns them with their goal + context.
+- Consumes: the planner's intent creation; the task's `execution_mode`.
+- Produces: intents resolving to `executor=external` are queued, not run internally; a query `PendingExternalIntents(taskID)` returns them with their goal + context. `internal` mode is unchanged (full backward compatibility).
 
 - [ ] **Step 1: Write the failing test** `TestExternalIntentNotRunInternally`: create a task in external-executor mode, run one planner round that emits an intent; assert no internal worker spawns and the intent is listed as pending-external.
 - [ ] **Step 2: Run to verify fail.**
