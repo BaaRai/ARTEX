@@ -59,3 +59,27 @@ export function canHighlight(content: string): boolean {
   }
   return true;
 }
+
+/** How much of the end of a file over the server's 2 MiB read limit the sheet shows. */
+export const TAIL_PREVIEW_BYTES = 256 * 1024;
+
+/**
+ * Decodes the end of a file for the tail view, dropping the first line
+ * because the cut usually lands inside it. Returns null when the bytes look
+ * binary: a NUL byte or invalid UTF-8, the same test /workspace/read uses. A
+ * multi-byte character cut off at the very end (a log still being written)
+ * is left out rather than counted as invalid.
+ */
+export function decodeTail(bytes: Uint8Array): string | null {
+  if (bytes.includes(0)) return null;
+  let start = bytes.indexOf(0x0a) + 1;
+  if (start === 0) {
+    // One long line: skip only the cut character's continuation bytes.
+    while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(start), { stream: true });
+  } catch {
+    return null;
+  }
+}
