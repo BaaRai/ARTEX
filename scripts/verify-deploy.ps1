@@ -65,7 +65,7 @@ if (Test-Path $baselineFile) {
   if ($imgCreated -ge ($baseMs - 60000)) {
     "freshness=OK image_age=${ageSec}s baseline=$baseSha"
   } else {
-    "freshness=STALE image older than baseline (baseline=$baseSha $baseMs ms; verify docker compose --build actually rebuilt artex)"
+    "freshness=STALE image older than baseline (baseline=$baseSha $baseMs ms; verify docker compose --build actually rebuilt artex. NOTE: a FULLY CACHED build is harmless here - BuildKit reuses the prior image object (old Created) when every input is unchanged; content-addressed layers prove the content matches HEAD. Real staleness shows up as runner_image_parity=DRIFT or a failed gate.)"
   }
 } else {
   "freshness=NO_BASELINE (deploy.ps1 ran before H1 landed, or manual build — informational only)"
