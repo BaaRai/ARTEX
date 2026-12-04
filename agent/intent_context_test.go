@@ -101,3 +101,22 @@ func TestWorkerOverviewBoundsHistoricalDigests(t *testing.T) {
 		t.Fatal("unbounded historical worker input", len([]rune(text)))
 	}
 }
+
+func TestWorkerOverviewTrimsLongIntentQueues(t *testing.T) {
+	long := make([]map[string]any, 25)
+	for i := range long {
+		long[i] = map[string]any{"id": int64(i), "summary": "probe"}
+	}
+	short := long[:3]
+	data := map[string]any{"open_intents": long, "running_intents": short}
+	trimWorkerIntentLists(data)
+	if got := data["open_intents"].([]map[string]any); len(got) != workerIntentListCap || got[0]["id"] != int64(0) {
+		t.Fatalf("open_intents = %d entries, want the first %d", len(got), workerIntentListCap)
+	}
+	if data["open_intents_omitted"] != 15 {
+		t.Fatalf("open_intents_omitted = %v, want 15", data["open_intents_omitted"])
+	}
+	if len(data["running_intents"].([]map[string]any)) != 3 || data["running_intents_omitted"] != nil {
+		t.Fatalf("short list changed: %v", data)
+	}
+}

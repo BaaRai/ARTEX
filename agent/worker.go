@@ -522,6 +522,10 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	// directly referenced by its own intent below, independently of graph windows.
 	delete(data, "planning_continuations")
 	delete(data, "planning_continuations_error")
+	// The intent queues are the planner's working set; a worker only needs a
+	// sample to avoid duplicating work. Long queues are cut to the newest entries
+	// with a count of what was left out, so late workers don't pay for the queue.
+	trimWorkerIntentLists(data)
 	if digests, ok := data["cold_digests"].([]map[string]any); ok {
 		for _, digest := range digests {
 			if body, ok := digest["body"].(string); ok && len([]rune(body)) > 300 {
@@ -540,6 +544,20 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 		"Below is the task's current exploration overview. Two purposes: first, know what others have already found — don't repeat; second, let you relate this intent to the global picture while exploring it.\n" +
 		"**Digressing is good**: while exploring this intent, think deep and associate freely. The only boundary is — don't actually go execute other intents (that's other workers' business, scheduled by the planner). But whenever you associate a valuable clue (cross-asset linkage, the suspected entry of another exploit chain, a global-level suspicious point), **be sure to write it into a fact for the planner** — this is an important output of yours, not optional. Better to report one more for the planner to judge than to swallow it yourself." +
 		sections
+}
+
+// workerIntentListCap bounds each intent queue in a worker's overview.
+const workerIntentListCap = 10
+
+func trimWorkerIntentLists(data map[string]any) {
+	for _, k := range []string{"open_intents", "running_intents", "paused_intents", "recent_done_intents"} {
+		list, ok := data[k].([]map[string]any)
+		if !ok || len(list) <= workerIntentListCap {
+			continue
+		}
+		data[k] = list[:workerIntentListCap]
+		data[k+"_omitted"] = len(list) - workerIntentListCap
+	}
 }
 
 // writeIntentAutoScope records the intent's target assets as auto scope when
