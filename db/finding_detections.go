@@ -71,6 +71,10 @@ var (
 	ErrVariantTwice = errors.New("this Sigma rule already has a variant in this format")
 	// ErrDetectionQueryCap is returned by IncrementDetectionQueries when the run used its queries up.
 	ErrDetectionQueryCap = errors.New("the query limit of this detection run is used up")
+	// ErrDetectionAutoExcluded is returned by a create of an automatic run for a finding whose status is
+	// false_positive, duplicate or ignored. The status is read under the finding's lock, at start time only.
+	ErrDetectionAutoExcluded = errors.New("an automatic detection run is not started for a false positive, duplicate or ignored finding")
+
 	// ErrDetectionAutoRunExists is returned by a create of an automatic run when the attempt number already
 	// exists for the finding (a deleted run keeps it as a tombstone) or an automatic run of the finding is
 	// active or completed.
@@ -237,13 +241,20 @@ type DetectionRuleInput struct {
 
 // CreateDetectionInput starts a run. Trigger "" is manual; an automatic run carries its attempt number (1 to 10).
 type CreateDetectionInput struct {
-	FindingID        int64
-	Path             string // "engine" or "agent"
-	Notes            string
-	TriggerKind      string
-	AutoAttempt      int
+	FindingID   int64
+	Path        string // "engine" or "agent"
+	Notes       string
+	TriggerKind string
+	AutoAttempt int
+	// AutoNext (automatic runs only, AutoAttempt 0) lets the database pick the attempt number under the
+	// finding's lock: 1 for the first automatic run; a later one only when AutoRetry is set and no automatic run of
+	// the finding is active or completed (the attempts so far all failed or were stopped).
+	AutoNext         bool
+	AutoRetry        bool
 	StartedByKind    string // "" means operator
 	StartedBySubject string
+	// NotBefore keeps an engine run from being claimed before this time (the ingestion delay of an automatic run).
+	NotBefore *time.Time
 }
 
 func limitChars(field, s string, max int) error {
@@ -326,7 +337,11 @@ func (d *DB) CreateFindingDetection(ctx context.Context, in CreateDetectionInput
 			return nil, nil, false, errors.New("a manual detection run has no automatic attempt number")
 		}
 	case "auto":
-		if in.AutoAttempt < 1 || in.AutoAttempt > maxDetectionAutoAttempts {
+		if in.AutoNext {
+			if in.AutoAttempt != 0 {
+				return nil, nil, false, errors.New("an automatic run with a derived attempt carries no attempt number")
+			}
+		} else if in.AutoAttempt < 1 || in.AutoAttempt > maxDetectionAutoAttempts {
 			return nil, nil, false, fmt.Errorf("an automatic detection attempt is numbered 1 to %d", maxDetectionAutoAttempts)
 		}
 	default:
@@ -357,6 +372,12 @@ func (d *DB) CreateFindingDetection(ctx context.Context, in CreateDetectionInput
 	if archiving {
 		return nil, nil, false, ErrDetectionArchiveActive
 	}
+	if trigger == "auto" {
+		switch f.Status {
+		case FindingFalsePositive, FindingDuplicate, FindingIgnored:
+			return nil, nil, false, ErrDetectionAutoExcluded
+		}
+	}
 	active, err := scanDetection(tx.QueryRowContext(ctx, `SELECT `+detectionListCols+` FROM finding_detections
 		WHERE finding_id=$1 AND status IN ('pending','running')`, in.FindingID))
 	if err != nil {
@@ -364,6 +385,22 @@ func (d *DB) CreateFindingDetection(ctx context.Context, in CreateDetectionInput
 	}
 	if active != nil {
 		return active, nil, false, nil
+	}
+	if trigger == "auto" && in.AutoNext {
+		var last int
+		var live bool
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(max(auto_attempt),0), COALESCE(bool_or(status IN ('pending','running','completed')),false)
+			FROM finding_detections WHERE finding_id=$1 AND trigger_kind='auto'`, in.FindingID).Scan(&last, &live); err != nil {
+			return nil, nil, false, err
+		}
+		switch {
+		case last == 0:
+			in.AutoAttempt = 1
+		case !in.AutoRetry || live || last >= maxDetectionAutoAttempts:
+			return nil, nil, false, ErrDetectionAutoRunExists
+		default:
+			in.AutoAttempt = last + 1
+		}
 	}
 	var runs int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM finding_detections WHERE finding_id=$1 AND deleted_at IS NULL`, in.FindingID).Scan(&runs); err != nil {
@@ -392,7 +429,7 @@ func (d *DB) CreateFindingDetection(ctx context.Context, in CreateDetectionInput
 
 	run, err := insertDetectionRun(ctx, tx, detectionRunRow{
 		FindingID: in.FindingID, ConversationID: convID, Path: in.Path, Trigger: trigger, AutoAttempt: in.AutoAttempt,
-		StartedByKind: byKind, StartedBySubject: in.StartedBySubject, Notes: notes,
+		StartedByKind: byKind, StartedBySubject: in.StartedBySubject, Notes: notes, NotBefore: in.NotBefore,
 	}, snapshot)
 	if err != nil {
 		return nil, nil, false, err
@@ -430,17 +467,18 @@ type detectionRunRow struct {
 	StartedByKind    string
 	StartedBySubject string
 	Notes            string
+	NotBefore        *time.Time
 }
 
 // insertDetectionRun inserts the row of a new run. The snapshot size is measured by the database in the same
 // statement (the check of the column stays as the backstop); a snapshot over the cap is a DetectionLimitError.
 func insertDetectionRun(ctx context.Context, tx *sql.Tx, r detectionRunRow, snapshot []byte) (*FindingDetection, error) {
 	run, err := scanDetection(tx.QueryRowContext(ctx, `INSERT INTO finding_detections
-		(finding_id, conversation_id, path, trigger_kind, auto_attempt, started_by_kind, started_by_subject, notes, snapshot)
-		SELECT $1::bigint, $2::bigint, $3::text, $4::text, $5::integer, $6::text, $7::text, $8::text, $9::jsonb
+		(finding_id, conversation_id, path, trigger_kind, auto_attempt, started_by_kind, started_by_subject, notes, snapshot, not_before)
+		SELECT $1::bigint, $2::bigint, $3::text, $4::text, $5::integer, $6::text, $7::text, $8::text, $9::jsonb, $10::timestamptz
 		WHERE octet_length($9::jsonb::text) <= `+fmt.Sprint(detectionSnapshotCap)+`
 		RETURNING `+detectionListCols,
-		r.FindingID, r.ConversationID, r.Path, r.Trigger, r.AutoAttempt, r.StartedByKind, r.StartedBySubject, r.Notes, string(snapshot)))
+		r.FindingID, r.ConversationID, r.Path, r.Trigger, r.AutoAttempt, r.StartedByKind, r.StartedBySubject, r.Notes, string(snapshot), r.NotBefore))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
@@ -852,16 +890,53 @@ type ClaimedDetection struct {
 	Notes     string
 }
 
+// detectionAutoClaimLock serializes the claims that count running automatic runs, so the cap holds when several
+// workers claim at once (a count inside the claim alone would race under SKIP LOCKED).
+const detectionAutoClaimLock = 7337741092
+
 // ClaimFindingDetection claims the oldest claimable engine run, or returns nil when there is none. A run with a
 // not_before in the future is not claimable. Concurrent claims never return the same run (FOR UPDATE SKIP LOCKED).
 func (d *DB) ClaimFindingDetection(ctx context.Context) (*ClaimedDetection, error) {
-	c := &ClaimedDetection{}
-	err := d.QueryRowContext(ctx, `UPDATE finding_detections
+	return d.ClaimFindingDetectionCapped(ctx, 0)
+}
+
+// ClaimFindingDetectionCapped is ClaimFindingDetection with a cap on the automatic runs that run at once: with
+// autoCap > 0 an automatic run is not claimable while autoCap automatic engine runs are running, and a manual run
+// behind it is claimed instead. autoCap <= 0 means no cap.
+func (d *DB) ClaimFindingDetectionCapped(ctx context.Context, autoCap int) (*ClaimedDetection, error) {
+	const claim = `UPDATE finding_detections
 		SET status='running', started_at=COALESCE(started_at, now()), claimed_at=now(), attempts=attempts+1
 		WHERE id = (SELECT id FROM finding_detections
 		             WHERE path='engine' AND status='pending' AND (not_before IS NULL OR not_before <= now())
+		               AND ($1::int <= 0 OR trigger_kind <> 'auto' OR
+		                    (SELECT count(*) FROM finding_detections r WHERE r.path='engine' AND r.trigger_kind='auto' AND r.status='running') < $1::int)
 		             ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
-		RETURNING id, finding_id, phase, snapshot, notes`).Scan(&c.ID, &c.FindingID, &c.Phase, &c.Snapshot, &c.Notes)
+		RETURNING id, finding_id, phase, snapshot, notes`
+	// An automatic run can wait a long time (the cap, the ingestion delay): a finding that was triaged as a false
+	// positive, duplicate or ignored in the meantime must not cost a model session. Such a run is stopped here.
+	if _, err := d.ExecContext(ctx, `UPDATE finding_detections SET status='stopped', end_code='finding_excluded', finished_at=now()
+		WHERE status='pending' AND trigger_kind='auto' AND deleted_at IS NULL
+		  AND finding_id IN (SELECT id FROM findings WHERE status IN ('false_positive','duplicate','ignored'))`); err != nil {
+		return nil, err
+	}
+	c := &ClaimedDetection{}
+	var err error
+	if autoCap <= 0 {
+		err = d.QueryRowContext(ctx, claim, autoCap).Scan(&c.ID, &c.FindingID, &c.Phase, &c.Snapshot, &c.Notes)
+	} else {
+		var tx *sql.Tx
+		tx, err = d.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, detectionAutoClaimLock); err != nil {
+			return nil, err
+		}
+		if err = tx.QueryRowContext(ctx, claim, autoCap).Scan(&c.ID, &c.FindingID, &c.Phase, &c.Snapshot, &c.Notes); err == nil {
+			err = tx.Commit()
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -1566,4 +1641,45 @@ func (d *DB) DetectionRunStatus(ctx context.Context, id int64) (status string, o
 		return "", false, nil
 	}
 	return status, err == nil, err
+}
+
+// DetectionAutoCounts is the visible cost of the automatic trigger: how many automatic runs exist (a deleted one
+// keeps its row as a tombstone and still counts, it was still a model session), how many are waiting or running,
+// and the tasks with the most of them.
+type DetectionAutoCounts struct {
+	Total   int                  `json:"total"`
+	Pending int                  `json:"pending"`
+	Running int                  `json:"running"`
+	Tasks   []DetectionTaskCount `json:"per_task"`
+}
+
+// DetectionTaskCount is the number of automatic runs of one task.
+type DetectionTaskCount struct {
+	TaskID int64 `json:"task_id"`
+	Runs   int   `json:"runs"`
+}
+
+// DetectionAutoRunCounts returns the counts for the status route. taskID > 0 restricts the per-task list to that
+// task; otherwise the 20 tasks with the most automatic runs are listed.
+func (d *DB) DetectionAutoRunCounts(ctx context.Context, taskID int64) (*DetectionAutoCounts, error) {
+	out := &DetectionAutoCounts{Tasks: []DetectionTaskCount{}}
+	if err := d.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE status='pending'), count(*) FILTER (WHERE status='running')
+		FROM finding_detections WHERE trigger_kind='auto'`).Scan(&out.Total, &out.Pending, &out.Running); err != nil {
+		return nil, err
+	}
+	rows, err := d.QueryContext(ctx, `SELECT f.task_id, count(*) FROM finding_detections d JOIN findings f ON f.id=d.finding_id
+		WHERE d.trigger_kind='auto' AND f.task_id IS NOT NULL AND ($1::bigint <= 0 OR f.task_id=$1)
+		GROUP BY f.task_id ORDER BY count(*) DESC, f.task_id LIMIT 20`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t DetectionTaskCount
+		if err := rows.Scan(&t.TaskID, &t.Runs); err != nil {
+			return nil, err
+		}
+		out.Tasks = append(out.Tasks, t)
+	}
+	return out, rows.Err()
 }

@@ -851,3 +851,26 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 	}
 	return out, rows.Err()
 }
+
+// FindingIDsByNode maps exploration node ids to the ids of the findings written with them (one transaction in
+// the finding write). A node without a finding row is absent from the result.
+func (d *DB) FindingIDsByNode(ctx context.Context, nodeIDs []int64) (map[int64]int64, error) {
+	out := map[int64]int64{}
+	if len(nodeIDs) == 0 {
+		return out, nil
+	}
+	raw, _ := json.Marshal(nodeIDs)
+	rows, err := d.QueryContext(ctx, `SELECT node_id, id FROM findings WHERE node_id IN (SELECT jsonb_array_elements_text($1::jsonb)::bigint)`, string(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n, id int64
+		if err := rows.Scan(&n, &id); err != nil {
+			return nil, err
+		}
+		out[n] = id
+	}
+	return out, rows.Err()
+}
