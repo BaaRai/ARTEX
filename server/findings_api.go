@@ -207,9 +207,14 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 //
 //	scope   = filtered (keep the page filters) | all (everything) | selected (checked ids)
 //	format  = md-single (one combined .md) | md-zip (one .md per vulnerability, zipped)
-//	          | csv | json
+//	          | csv | json | sarif (SARIF 2.1.0 log, CWE-mapped rules)
 //	ids     = comma-separated finding ids (required when scope=selected)
 //	Filter params severity/status/report_state/vulnclass/task_id/q/sort match the list endpoint (used when scope=filtered).
+//	cweResolver maps finding classes to CWEs for SARIF export. The knowledge
+//	pack loads lazily on first use; if it ever fails to load the resolver
+//	degrades to table + ARTX-<slug> fallbacks (exports never break).
+var cweResolver = report.DefaultCWEResolver().Callback()
+
 func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	scope := q.Get("scope")
@@ -302,6 +307,9 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(out)
+	case "sarif":
+		setDownload("application/sarif+json; charset=utf-8", "findings-"+stamp+".sarif.json")
+		_, _ = w.Write(report.FindingsSARIF(fs, cweResolver, now))
 	default:
 		writeErr(w, 400, "bad format: "+format)
 	}

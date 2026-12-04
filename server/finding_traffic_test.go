@@ -476,10 +476,27 @@ func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {
 	if updated.ReportEvidenceVersion != 1 || updated.EvidenceVersion != 1 {
 		t.Fatal("report did not record the read evidence version")
 	}
-	for _, format := range []string{"md-single", "json", "csv"} {
+	for _, format := range []string{"md-single", "json", "csv", "sarif"} {
 		w := req("GET", fmt.Sprintf("/api/exploration/findings/export?scope=selected&ids=%d&format=%s", f.FindingID, format), "")
 		if w.Code != 200 {
 			t.Fatal(format, w.Code, w.Body)
+		}
+		if format == "sarif" {
+			if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/sarif+json") {
+				t.Fatal("sarif content-type:", ct)
+			}
+			body := w.Body.String()
+			if !json.Valid([]byte(body)) {
+				t.Fatal("sarif body is not valid JSON")
+			}
+			var env struct {
+				Version string `json:"version"`
+			}
+			_ = json.Unmarshal([]byte(body), &env)
+			if env.Version != "2.1.0" {
+				t.Fatal("sarif version:", env.Version)
+			}
+			continue
 		}
 		if !strings.Contains(w.Body.String(), fmt.Sprint(list.Bindings[0].ID)) {
 			t.Fatal("export omitted evidence ID", format)

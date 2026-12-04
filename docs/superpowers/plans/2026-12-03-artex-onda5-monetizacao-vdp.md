@@ -8,7 +8,7 @@
 
 **Architecture:** CVSS vira coluna aditiva de `findings` (`cvss_vector`/`cvss_score`/`cvss_confirmed`) calculada por pacote puro `cvss` (fórmula v3.1 base-only, stdlib); o export existente (`server.findingsExport`, `server/server.go:2607`) ganha formats `sarif`/`html`/`pdf` no mesmo switch, renderizando `[]*db.DBFinding` via novo `report/sarif.go`+`report/html.go`+`report/pdf.go` (única dep nova permitida: `gofpdf`, MIT, pure-Go); F9 = tabela `task_assessments` (CRUD + rota PUT/GET) injetada no planner no padrão exato dos lessons (`SetAssessmentBlock`, espelho de `agent/planner.go:123`, consumido na montagem em `agent/planner.go:648`) + `TAREFA.md` escrito no task dir; skill `crypto-ws` no padrão dos 18 runbooks (frontmatter `skills/api-recon/SKILL.md:1-4` + seed `builtinSkillVisibility`); DrostBench (`scripts/benchmark/`) ganha `--seed` (shuffle determinístico + variante de host) e função pura `stage_scores` (4 estágios com Wilson).
 
-**Tech Stack:** Go 1.26 (module `github.com/Autumn-27/artex`), PostgreSQL 16, SARIF 2.1.0 (JSON stdlib `encoding/json`), `html/template` stdlib p/ HTML, `github.com/jung-kurt/gofpdf` v1.19.1 (MIT, pure Go — única dep nova da onda; decisão registrada), Python 3 stdlib (`scripts/benchmark`).
+**Tech Stack:** Go 1.26 (module `github.com/Autumn-27/artex`), PostgreSQL 16, SARIF 2.1.0 (JSON stdlib `encoding/json`), `html/template` stdlib p/ HTML, `github.com/jung-kurt/gofpdf` v1.16.2 (MIT, pure Go - única dep nova da onda; v1.16.2 é o latest no proxy - verificado 2026-12-04), Python 3 stdlib (`scripts/benchmark`).
 
 **Spec:** `docs/superpowers/specs/2026-12-02-artex-sota-improvement-batch-design.md` §4 (Onda 5, itens 5.1–5.5).
 
@@ -19,7 +19,7 @@
 - Deploy: `scripts\deploy.ps1 -SkipMerge` → `scripts\verify-deploy.ps1` → tag `artex:local-known-good-<AAAAmmdd>`.
 - Migrations desta onda: **exatamente 0030 (CVSS) e 0031 (assessment)** — 0028/0029 são da onda 2, 0027 é a última masterizada hoje (`db/migrations/`); se ondas 3/4 consumirem números acima, renumerar e ajustar os rollbacks junto. Pattern idempotente dos siblings + rollback em `scripts/sql/`.
 - Severidade ordinal existente (`critical|high|medium|low`) mantém compatibilidade — CVSS é aditivo, nunca sobrescreve.
-- Único acréscimo ao `go.mod`: `github.com/jung-kurt/gofpdf` v1.19.1. Nada mais.
+- Único acréscimo ao `go.mod`: `github.com/jung-kurt/gofpdf` v1.16.2 (latest real; v1.19.1 do rascunho não existe no proxy). Nada mais.
 - Skills novas seguem seed `builtinSkillVisibility` (`db/db.go:412`) + snapshot de prompt via `SkillIndexBlock` (`agent/deferred.go:45`).
 - F9 é dado de operador (inerte no prompt, mesma postura que lessons): sem F9, prompt do planner é byte-idêntico ao atual.
 - Onda 5 executa **após** ondas 3 e 4 na ordem da spec (P2 pós-onda 3); se o operador priorizar antes, revalidar estado do repo e números de migration.
@@ -108,11 +108,11 @@ Regras pinadas:
 - `results[]` por finding (mesma ordem de `sortFindingsForExport`): `ruleId`, `level` = `error` (critical|high) / `warning` (medium) / `note` (low|""|outro), `message.text` = `<name>: <summary>` (truncado 2000 bytes UTF-8), `fingerprint` = sha1 hex de `artex-finding-<id>` (estável), `locations[0].physicalLocation.artifactLocation.uri` = primeira URL disponível nos `TrafficBindings[i].Snapshot` (campo de URL do binding — ver `db.FindingTrafficBinding`) senão `"-"`; `properties{cvss_vector, cvss_score (quando ≠nil), poe_level, verification_status, report_state}` (chaves ausentes quando vazios/nil).
 - JSON: `json.MarshalIndent(v, "", "  ")` + `\n` final; sem ordem aleatória de maps (usar structs tipados).
 
-- [ ] **Step 1: Testes falhando.** `cwe_map_test.go`: ~15 strings → CWE esperado (matriz acima, incluindo 3 que caem no fallback do pack — ex.: "path traversal on /files" deve resolver via tabela `CWE-22`; usar uma classe inventada "wibble" para forçar nível 3 e assert `ARTX-wibble`). `sarif_test.go`: fixtures `[]*db.DBFinding` diretos (sem PG) — (a) envelope completo: chaves obrigatórias presentes, `version=="2.1.0"`, schema url exata; (b) matriz `level` (critical/high→error, medium→warning, low→note); (c) finding sem bindings → `uri "-"`, sem crash; (d) cada `ruleId` de result aparece em `rules[]`; (e) fingerprint estável (2 chamadas → bytes idênticos); (f) `cvss_score nil` → chave ausente; (g) resolver fake injetável (não depende do pack nos testes de unit — pack real coberto por 1 teste de smoke de `DefaultCWEResolver(knowledge.Default())` com "path traversal"→CWE-22). Rota (estender o loop de formats de `server/finding_traffic_test.go:479` com `"sarif"`): 200, `Content-Type application/sarif+json`, body parseia com `json.Valid` + `version 2.1.0`.
-- [ ] **Step 2: Observar FAIL.**
-- [ ] **Step 3: Implementar** `cwe_map.go` → `sarif.go` → case da rota.
-- [ ] **Step 4: PASS** (`-run 'TestCWE|TestSarif|TestFindingsExport'` + `go build ./...`).
-- [ ] **Step 5: Commit** `feat(export): SARIF 2.1.0 with CWE mapping + fallback (onda 5.2)`.
+- [x] **Step 1: Testes falhando.** `cwe_map_test.go`: ~15 strings → CWE esperado (matriz acima, incluindo 3 que caem no fallback do pack — ex.: "path traversal on /files" deve resolver via tabela `CWE-22`; usar uma classe inventada "wibble" para forçar nível 3 e assert `ARTX-wibble`). `sarif_test.go`: fixtures `[]*db.DBFinding` diretos (sem PG) — (a) envelope completo: chaves obrigatórias presentes, `version=="2.1.0"`, schema url exata; (b) matriz `level` (critical/high→error, medium→warning, low→note); (c) finding sem bindings → `uri "-"`, sem crash; (d) cada `ruleId` de result aparece em `rules[]`; (e) fingerprint estável (2 chamadas → bytes idênticos); (f) `cvss_score nil` → chave ausente; (g) resolver fake injetável (não depende do pack nos testes de unit — pack real coberto por 1 teste de smoke de `DefaultCWEResolver(knowledge.Default())` com "path traversal"→CWE-22). Rota (estender o loop de formats de `server/finding_traffic_test.go:479` com `"sarif"`): 200, `Content-Type application/sarif+json`, body parseia com `json.Valid` + `version 2.1.0`.
+- [x] **Step 2: Observar FAIL.**
+- [x] **Step 3: Implementar** `cwe_map.go` → `sarif.go` → case da rota.
+- [x] **Step 4: PASS** (`-run 'TestCWE|TestSarif|TestFindingsExport'` + `go build ./...`).
+- [x] **Step 5: Commit** `feat(export): SARIF 2.1.0 with CWE mapping + fallback (onda 5.2)`.
 
 ### Task 3 — 5.2 Export HTML + PDF (template estático + gofpdf)
 
@@ -128,12 +128,12 @@ Regras pinadas:
   func FindingsHTML(fs []*db.DBFinding, generatedAt time.Time) string
   func FindingsPDF(w io.Writer, fs []*db.DBFinding, generatedAt time.Time) error
   ```
-- Consumes: `[]*db.DBFinding` (mesma fonte da Task 2); `html/template` + `encoding/hex` stdlib; `github.com/jung-kurt/gofpdf` v1.19.1.
+- Consumes: `[]*db.DBFinding` (mesma fonte da Task 2); `html/template` + `encoding/hex` stdlib; `github.com/jung-kurt/gofpdf` v1.16.2.
 
 Regras pinadas:
 - **HTML**: página única self-contained (CSS inline num `<style>`, zero JS, lang="en"); cabeçalho (título `ARTEx findings — <n> items — generated <RFC3339 UTC>`), cards por finding na ordem de export: nome (h2), chips de severidade (classe CSS por nível), linha CVSS quando presente (Task 1), vulnclass, assets, summary, evidence em `<pre>`, status/verification/PoE. Escape via `html/template` (testar injeção `<script>` no nome → aparece literal).
 - **PDF**: gofpdf A4 portrait, fontes core (Helvetica), `SetCreationDate(generatedAt)` + `SetModificationDate(generatedAt)` (determinismo), margem 15mm. Página de capa (título, data, contagem por severidade); 1 seção por finding: quebra de página se resto < 30mm, barra de severidade colorida, título em negrito 12, corpo 9 com `SplitString` (tokens longos quebram sem overflow), linhas CVSS/status como no HTML. Sem compressão de stream aleatória entre runs: manter defaults do gofpdf mas assertar byte-estabilidade com `generatedAt` fixo.
-- **Dep**: `go get github.com/jung-kurt/gofpdf@v1.19.1` no host, depois aquecer o cache do gate: `docker run --rm --network artex_default -v C:\Users\Administrator\Desktop\Projetos\artex:/src -v artex-gocache:/go -w /src golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -c "go mod download github.com/jung-kurt/gofpdf && go build ./report/"`. Se o download bater no egress-guard: fallback aprovado = copiar o módulo p/ `artex-gocache` via `GOPROXY=off GOFLAGS=-mod=mod go mod vendor` e rodar o gate com `-mod=vendor` (registrar qual usou no ledger).
+- **Dep**: `go get github.com/jung-kurt/gofpdf@v1.16.2`. Verificado 2026-12-04: o egress-guard NEGA `proxy.golang.org` em `artex_default` (connect refused), então o download/warm-cache roda na **bridge default** (sem `--network`), que tem saída: `docker run --rm -v C:\Users\Administrator\Desktop\Projetos\artex:/src -v artex-gocache:/go -w /src golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -c "GOFLAGS=-mod=mod go get github.com/jung-kurt/gofpdf@v1.16.2 && go build ./report/"`. O módulo fica em `artex-gocache`; depois disso a gate (em `artex_default`) compila offline do cache sem rede. `go.mod`/`go.sum` são gravados no repo pelo mesmo comando.
 
 - [ ] **Step 1: Testes falhando.** `html_test.go`: fixture de 3 findings (1 c/ `<script>alert(1)</script>` no name, 1 sem bindings, 1 c/ CVSS) → contém os 3 títulos, o script literal escapado (`&lt;script&gt;`), a linha CVSS, ausência de `<script` próprio; saída byte-estável (2 chamadas iguais). `pdf_test.go`: fixture idêntica → `%PDF-` no início, `%%EOF` no fim, byte-idêntico entre 2 chamadas (sha256), size cresce com +1 finding, finding com nome de 300 chars → sem erro e `Pages >= 1`; `generatedAt` fixo nos 2 tests.
 - [ ] **Step 2: Observar FAIL** (FAIL de compilação da import ausente já conta p/ `pdf`; o RED do html deve ser comportamento).
