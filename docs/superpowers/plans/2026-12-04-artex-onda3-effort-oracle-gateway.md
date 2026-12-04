@@ -95,9 +95,9 @@
 
 **Interfaces:** consome `Registry.RecordCall/Trip/IsOpen` + `Pool.order`. AC da spec: "teste de reuso do cooldown llmpool p/ 429 Claude".
 
-- [ ] **Step 1: RED/GREEN direto** (task de validação: escrever o teste primeiro; se passar de primeira, gap=zero e o teste É a entrega — registrar isso no commit).
-- [ ] **Step 2: teste** — member A responde 429 com corpo "rate limited" (não-quota): pool faz failover p/ member B; após softTripAfter(3) falhas, `IsOpen(A)=true` e `order` pula A; após `OpenUntil` expirar (clock injetado), A volta.
-- [ ] **Step 3: fix se preciso + commit** — `test(llmpool): 429 genérico do gateway Claude tripa o cooldown e faz failover (onda 3.2)` (+fix quando houver).
+- [x] **Step 1: RED/GREEN direto** (task de validação: escrever o teste primeiro; se passar de primeira, gap=zero e o teste É a entrega — registrar isso no commit).
+- [x] **Step 2: teste** — member A responde 429 com corpo "rate limited" (não-quota): pool faz failover p/ member B; após softTripAfter(3) falhas, `IsOpen(A)=true` e `order` pula A; após `OpenUntil` expirar (clock injetado), A volta.
+- [x] **Step 3: fix se preciso + commit** — `test(llmpool): 429 genérico do gateway Claude tripa o cooldown e faz failover (onda 3.2)` (+fix quando houver). GAP=ZERO: sem fix necessário.
 
 ### Task 5 — Refusais terminais persistidas + corpus por categoria
 
