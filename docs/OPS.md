@@ -5,16 +5,10 @@
 Docker (recommended):
 
 ```bash
-cp .env.example .env          # set POSTGRES_PASSWORD and ARTEX_RUNNER_TOKEN; optionally an LLM key
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
-docker compose up -d
+cp .env.example .env          # set POSTGRES_PASSWORD; optionally an LLM key
+docker compose up -d --build
 docker compose logs artex | grep "Setup token"
 ```
-
-The `--profile build-only` build is required: `artex-worker` and `artex-egress-proxy` are
-build-only services the runner instantiates per task, and a plain `docker compose up -d --build`
-skips them (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
 Open `http://localhost:8787`. The first visit to `/setup` asks for the one-time setup
 token printed at startup (`[auth] no admin password is set. Setup token for the /setup
@@ -59,11 +53,11 @@ scripts/backup.sh                       # database dump only, 14 rotations
 scripts/backup.sh --with-data --keep 30 # also archive the data/ bind mount
 ```
 
-The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore into an empty database:
+The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore:
 
 ```bash
 gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
-  sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+  psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
 ```
 
 Back up the key directory as well: without it, JWTs cannot be verified and sealed
@@ -74,13 +68,6 @@ Schema migrations are forward-only (`db/migrations/`, rules in `db/db.go`): ther
 no down migrations. An older binary refuses to start against a database that has a
 migration it does not ship. To roll back an upgrade, take a dump before upgrading,
 then restore that dump into an empty database and start the previous release.
-
-When rehearsing a restore with v0.7.0, keep the ARTEX server stopped if the restored
-tasks and integrations must stay idle. This release has no read-only console mode.
-During startup the server starts the scheduler, restores eligible tasks,
-and starts tool discovery for enabled MCP servers with an empty tool cache.
-To verify saved records without starting this work, inspect the restored PostgreSQL
-copy in a read-only transaction.
 
 ## 4. Key rotation
 
@@ -100,19 +87,6 @@ Plan a short maintenance window for either rotation.
 - `GET /api/health` — liveness, build version and provider health.
 - `GET /api/logs`, `GET /api/logs/stream` — live backend log sink; the UI shows it under
   **System → Logs**. The startup snapshot line is here too.
-- At startup the log sink allows five seconds to restore the last 100 rows.
-  If stderr reports `[logsink] db restore`, the live stream still works and
-  the writer continues with queued entries. Each database insert has its own
-  five-second deadline. Match `[logsink] db write: timeout seq=…` or
-  `[logsink] db write: failed seq=…` to the live entry's `seq` within the same
-  process. Only `db_id` survives a restart. A timed-out insert may already
-  have committed, so the writer skips retries to avoid duplicate rows.
-  A full queue or shutdown can also leave gaps in persisted history.
-- `GET /api/logs/history` returns persisted entries oldest first. Use the first
-  entry's `db_id` as `before` to read the next older page while `has_more` is true.
-  The database read has a five-second timeout, including time spent waiting for
-  a connection. HTTP 504 indicates a timeout. For HTTP 500, check server stderr
-  for `[logsink] history read`. Disconnecting cancels the read.
 - `scripts/verify.sh` — reproduces the CI checks locally (gofmt, build, vet, tests,
   web type-check and unit tests, shellcheck, python checks). `--full` adds `-race` and
   the web static build; `--go-only` / `--web-only` narrow the run.
@@ -148,3 +122,34 @@ What the script does:
 4. Invalidates all existing JWT sessions (both by replacing `jwt.key` and by
    incrementing `auth.password_version`). Restart ARTEX immediately afterwards so
    the running server loads the new keys.
+
+## 6. RAM watchdog (onda 6)
+
+The Docker Desktop WSL2 VM shares host RAM and cannot page; under parallel test
+load the host has OOM-rebooted. A silent host-side automation runs
+`scripts/ops/ram_watchdog.ps1` every 10 minutes:
+
+- Free RAM < 1.0 GB → logs `LOW`; < 0.5 GB for two consecutive runs → kills every
+  container whose IMAGE name starts with `golang` (anonymous test-leg containers
+  only; compose services are never touched).
+- State: `%TEMP%\opencode\ram_watch.state` (`{"lowSince":"<iso|null>"}`);
+  log: `%TEMP%\opencode\ram_watch.log` (last 200 lines); one status line per run.
+- `-ForceFreeMB <n>` simulates a free-RAM reading for drill runs; `-NoKill` logs
+  the decision instead of killing.
+- Drill: `pwsh -NoProfile -File scripts\ops\ram_watchdog.ps1 -ForceFreeMB 400 -NoKill`
+  then a second identical run to cross the 2-consecutive threshold.
+
+## 7. Host-side services and disk retention (onda 6)
+
+- Panel token lives in `%TEMP%\opencode\artex_token.txt` (re-login with the
+  operator credentials if it 401s). Ops scripts live in `scripts/ops/` and gate
+  legs in `scripts/gates/` — this is now the canonical location for both (the
+  `%TEMP%` copies are historical).
+- **Known-good image retention:** keep only the 3 most recent
+  `artex:local-known-good-*` tags. After each deploy, delete the oldest once the
+  tag count exceeds 3 (`docker rmi artex:local-known-good-<oldest>`).
+- **Periodic prune:** when `docker system df` shows reclaimable > ~5 GB, run
+  `docker builder prune -f` and `docker image prune -f`. The build cache has
+  grown >22 GB before an onda 6 cleanup reclaimed ~7.5 GB.
+- Do not delete the currently deployed tag (see `scripts/verify-deploy.ps1` step 7
+  parity checks) or any image in use by a running container.
