@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Documentation
+
+- docs: threat model for the MCP launcher service (`docs/threat-model-mcp-launcher.md`, #118, epic #117): API surface, socket and image rules, runtime choice, egress, stdio data, STRIDE table, required controls. No code.
+
 ### Detection validation backend (off by default)
 
 Issue 90, part of the detection engineering epic (issue 87). Design and operator notes:
