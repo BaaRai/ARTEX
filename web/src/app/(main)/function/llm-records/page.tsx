@@ -14,6 +14,7 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -519,7 +520,7 @@ export default function LLMRecordsPage() {
                   <span>{showRaw ? t("Request · raw") : t("Request")}</span>
                   <CopyButton text={reqText || ""} />
                 </div>
-                <div className="min-h-0 flex-1 overflow-auto">
+                <ScrollToEndArea contentKey={reqText} className="min-h-0 flex-1">
                   {detailLoading ? (
                     <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
                       <Loader2Icon className="size-3.5 animate-spin" />
@@ -528,14 +529,14 @@ export default function LLMRecordsPage() {
                   ) : (
                     <pre className="p-3 font-mono text-xs break-all whitespace-pre-wrap">{reqText || t("(empty)")}</pre>
                   )}
-                </div>
+                </ScrollToEndArea>
               </div>
               <div className="flex min-h-0 min-w-0 flex-col">
                 <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
                   <span>{showRaw ? t("Response · raw (SSE)") : t("Response")}</span>
                   <CopyButton text={respText || ""} />
                 </div>
-                <div className="min-h-0 flex-1 overflow-auto">
+                <ScrollToEndArea contentKey={respText} className="min-h-0 flex-1">
                   {detailLoading ? (
                     <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
                       <Loader2Icon className="size-3.5 animate-spin" />
@@ -551,7 +552,7 @@ export default function LLMRecordsPage() {
                       {respText || t("(empty)")}
                     </pre>
                   )}
-                </div>
+                </ScrollToEndArea>
               </div>
             </div>
           </Card>
