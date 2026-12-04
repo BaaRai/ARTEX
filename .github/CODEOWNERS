@@ -26,3 +26,4 @@
 # The signing key of releases and the script that uses it.
 /release-signers          @mkilijanek
 /scripts/sign-release.sh  @mkilijanek
+/db/testdata/upgrade/rollback-drop-5005.sql      @mkilijanek

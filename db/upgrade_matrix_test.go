@@ -87,19 +87,19 @@ func withDetections(exempt map[string]string) map[string]string {
 
 var matrixShapes = []matrixShape{
 	{name: "r0509", recorded: "r0509", data: "data-r0509.sql",
-		exempt: withSignalSidecar(withDetections(map[string]string{"finding_comments": noFindingComments, "schema_migrations": noLedger, "tool_rag_observations": noToolRag}))},
+		exempt: withChatBridges(withSignalSidecar(withDetections(map[string]string{"finding_comments": noFindingComments, "schema_migrations": noLedger, "tool_rag_observations": noToolRag})))},
 	{name: "r0512", recorded: "r0512", data: "data-r0512.sql",
-		exempt: withSignalSidecar(withDetections(map[string]string{"schema_migrations": noLedger, "tool_rag_observations": noToolRag}))},
+		exempt: withChatBridges(withSignalSidecar(withDetections(map[string]string{"schema_migrations": noLedger, "tool_rag_observations": noToolRag})))},
 	{name: "r0513", recorded: "r0513", data: "data-r0513.sql",
-		exempt: withSignalSidecar(withDetections(map[string]string{"schema_migrations": noLedger, "tool_rag_observations": noToolRag}))},
+		exempt: withChatBridges(withSignalSidecar(withDetections(map[string]string{"schema_migrations": noLedger, "tool_rag_observations": noToolRag})))},
 	// s2a has a ledger before startup, so its table schema_migrations has rows and no exemption.
 	{name: "s2a", recorded: "s2a", data: "data-r0513.sql",
-		exempt: withSignalSidecar(withDetections(map[string]string{"tool_rag_observations": noToolRag}))},
+		exempt: withChatBridges(withSignalSidecar(withDetections(map[string]string{"tool_rag_observations": noToolRag})))},
 	// s3a has a ledger and the tool RAG table before startup: only the four detection tables are missing.
 	{name: "s3a", recorded: "s3a", data: "data-r0513.sql",
-		exempt: withSignalSidecar(withDetections(map[string]string{"tool_rag_observations": noToolRagRows}))},
+		exempt: withChatBridges(withSignalSidecar(withDetections(map[string]string{"tool_rag_observations": noToolRagRows})))},
 	{name: "legacy", recorded: "r0509", mutations: "legacy-mutations.sql", data: "data-legacy.sql",
-		exempt: withSignalSidecar(withDetections(map[string]string{"finding_comments": noFindingComments, "schema_migrations": noLedger, "tool_rag_observations": noToolRag}))},
+		exempt: withChatBridges(withSignalSidecar(withDetections(map[string]string{"finding_comments": noFindingComments, "schema_migrations": noLedger, "tool_rag_observations": noToolRag})))},
 }
 
 func readUpgradeFile(t *testing.T, name string) string {

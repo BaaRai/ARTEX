@@ -56,6 +56,8 @@ func archiveOldDB(t *testing.T, tmp *dbtest.Temp) *DB {
 	}
 	tmp.Load(t, "migration "+migrationToolRag, string(mustReadEmbedded(t, migrationToolRag)))
 	tmp.Load(t, "migration "+migrationDetections, string(mustReadEmbedded(t, migrationDetections)))
+	// The archive path deletes the chat selections of the task (migration 5005).
+	tmp.Load(t, "migration "+chatBridgeMigration, string(mustReadEmbedded(t, chatBridgeMigration)))
 	return d
 }
 
