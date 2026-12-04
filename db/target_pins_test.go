@@ -1004,6 +1004,13 @@ func TestTargetGateExemptionSeedAndLog(t *testing.T) {
 		t.Fatalf("seeded list = %+v, %v; want the package sources", list, err)
 	}
 
+	// Fresh measurement window for the same saturation reason as intercept's
+	// TestExemptionChangeIsLogged: the append-only log grows across runs and a
+	// fixed LIMIT window stops reflecting new rows once full. Reset it here.
+	if _, err := d.Exec(`DELETE FROM target_gate_exemption_log`); err != nil {
+		t.Fatal(err)
+	}
+
 	// The operator replaces the list; the next start does not seed again.
 	changesBefore, err := d.ListTargetExemptionLog(1000)
 	if err != nil {

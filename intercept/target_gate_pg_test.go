@@ -118,6 +118,12 @@ func TestExemptionChangeIsLogged(t *testing.T) {
 		}
 		return changes
 	}
+	// Fresh measurement window: the log is append-only and shared across runs,
+	// so a long-lived component DB eventually saturates the LIMIT window and
+	// the delta below reads 0 (observed 2026-12-04 past 100 rows). Reset it.
+	if _, err := d.Exec(`DELETE FROM target_gate_exemption_log`); err != nil {
+		t.Fatal(err)
+	}
 	before := logged()
 
 	first := []db.TargetExemption{{Host: "PyPI.org.", Port: 443, Note: " index "}, {Host: "10.0.0.5", Port: 8080}, {Host: "pypi.org", Port: 443, Note: "duplicate"}}
