@@ -387,3 +387,36 @@ func TestTextRulesMatchShellDecodedCommand(t *testing.T) {
 		t.Error("a non-Bash tool input was shell-decoded")
 	}
 }
+
+// A deny or ask argv rule must see the command a `su -c` call runs. Sudo,
+// sh -c, eval and the other launchers are unwrapped already; su was not.
+func TestArgvRulesUnwrapSuCommand(t *testing.T) {
+	hit := []string{
+		"su -c 'nmap -p 80 x'",
+		"su root -c 'nmap -p 80 x'",
+		"su - root -c 'nmap -p 80 x'",
+		"su --command 'nmap -p 80 x'",
+		"su --command='nmap -p 80 x'",
+		"su -s /bin/bash -c 'nmap -p 80 x'",
+		"su -lc 'nmap -p 80 x'",
+		"su --session-command 'nmap -p 80 x'",
+		"su -cnmap -p 80 x",
+	}
+	for _, cmd := range hit {
+		if _, ok := matchSingleArgvRule("deny", `["nmap"]`, "Bash", bashInput(cmd)); !ok {
+			t.Errorf("deny nmap on %q = false, want true", cmd)
+		}
+	}
+
+	miss := []string{
+		"su root",
+		`su -c "$(id)"`,
+		"su -Z root -c 'nmap -p 80 x'",
+		"su --command",
+	}
+	for _, cmd := range miss {
+		if _, ok := matchSingleArgvRule("deny", `["nmap"]`, "Bash", bashInput(cmd)); ok {
+			t.Errorf("deny nmap on %q = true, want false", cmd)
+		}
+	}
+}

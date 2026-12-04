@@ -182,6 +182,16 @@ func callMatchesArgv(rule []string, argv []callWord, depth int) bool {
 	case prog == "env":
 		return envMatchesArgv(rule, rest, depth)
 
+	case prog == "su":
+		if depth >= argvMaxNestedPayloads {
+			return false
+		}
+		payload, ok := suCommandPayload(rest)
+		if !ok {
+			return false
+		}
+		return bashCommandMatchesArgv(rule, payload, depth+1)
+
 	case prog == "find":
 		return findExecMatches(rule, rest, depth)
 
@@ -543,6 +553,76 @@ func shellDashCPayload(args []callWord) (string, bool) {
 		return "", false
 	}
 	return args[i].Value, true
+}
+
+// suNoArgShort are the su short flags that take no value.
+const suNoArgShort = "fHlmpP"
+
+// suValueShort are the su short flags that take a value other than the command.
+const suValueShort = "gsGw"
+
+// suCommandPayload returns the literal command of a `su -c` / `su --command`
+// call. Options may sit before or after the target user. An option it does not
+// know returns false, so an unreadable call is never matched by guess.
+func suCommandPayload(args []callWord) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		if !args[i].Literal {
+			return "", false
+		}
+		tok := args[i].Value
+		switch {
+		case tok == "--":
+			return "", false
+		case tok == "-":
+			continue // login shell
+		case !strings.HasPrefix(tok, "-"):
+			continue // the target user, or an argument after it
+		}
+		if strings.HasPrefix(tok, "--") {
+			name, val, hasVal := strings.Cut(tok[2:], "=")
+			switch name {
+			case "command", "session-command":
+				if hasVal {
+					return val, true
+				}
+				if i+1 < len(args) && args[i+1].Literal {
+					return args[i+1].Value, true
+				}
+				return "", false
+			case "shell", "group", "supp-group", "whitelist-environment":
+				if !hasVal {
+					i++
+				}
+			case "login", "preserve-environment", "pty":
+			default:
+				return "", false
+			}
+			continue
+		}
+		flags := tok[1:]
+		for j := 0; j < len(flags); j++ {
+			ch := flags[j]
+			if ch == 'c' {
+				if j+1 < len(flags) {
+					return flags[j+1:], true
+				}
+				if i+1 < len(args) && args[i+1].Literal {
+					return args[i+1].Value, true
+				}
+				return "", false
+			}
+			if strings.IndexByte(suValueShort, ch) >= 0 {
+				if j+1 == len(flags) {
+					i++ // the value is the next token
+				}
+				break
+			}
+			if strings.IndexByte(suNoArgShort, ch) < 0 {
+				return "", false
+			}
+		}
+	}
+	return "", false
 }
 
 // evalPayload joins eval's arguments with spaces for re-parsing as Bash.
