@@ -1,6 +1,8 @@
 # ARTEx Onda 5 — Monetização/VDP (Implementation Plan)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **Convenção onda 6:** caixas `[ ]` e ledger fecham JUNTOS por task — marcar a caixa só com o commit da task landing, e o hash entra na linha do ledger na mesma ação.
 
 **Goal:** Fazer o finding sair da fila de triage e virar pagamento: scoring padrão (CVSS v3.1), export padrão (SARIF 2.1.0 + HTML + PDF), assessment guidance estruturada por alvo (F9 do XBOW), playbook cripto WS/tx-flow e eval harness v2 com anti-memorização + scoring stage-level sobre o DrostBench existente.
 

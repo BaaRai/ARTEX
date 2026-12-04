@@ -139,3 +139,17 @@ load the host has OOM-rebooted. A silent host-side automation runs
 - Drill: `pwsh -NoProfile -File scripts\ops\ram_watchdog.ps1 -ForceFreeMB 400 -NoKill`
   then a second identical run to cross the 2-consecutive threshold.
 
+## 7. Host-side services and disk retention (onda 6)
+
+- Panel token lives in `%TEMP%\opencode\artex_token.txt` (re-login with the
+  operator credentials if it 401s). Ops scripts live in `scripts/ops/` and gate
+  legs in `scripts/gates/` — this is now the canonical location for both (the
+  `%TEMP%` copies are historical).
+- **Known-good image retention:** keep only the 3 most recent
+  `artex:local-known-good-*` tags. After each deploy, delete the oldest once the
+  tag count exceeds 3 (`docker rmi artex:local-known-good-<oldest>`).
+- **Periodic prune:** when `docker system df` shows reclaimable > ~5 GB, run
+  `docker builder prune -f` and `docker image prune -f`. The build cache has
+  grown >22 GB before an onda 6 cleanup reclaimed ~7.5 GB.
+- Do not delete the currently deployed tag (see `scripts/verify-deploy.ps1` step 7
+  parity checks) or any image in use by a running container.

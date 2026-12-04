@@ -1,0 +1,56 @@
+# ARTEx full gate — build + vet + all packages + live sandbox e2e leg.
+# Usage: pwsh -NoProfile -File scripts\gates\full_gate.ps1   (long; auto-background)
+# Regenerated 2026-12-04 after host reboot wiped %TEMP%; checked into the repo
+# with onda 6 — this is now the canonical location (no more lost-script policy).
+# Lessons baked in:
+#   - multi-word docker args MUST be an array splatted (& docker @a) — a single
+#     interpolated $base string gets passed as ONE arg (exit 125 gotcha).
+#   - GOMAXPROCS=4 caps test containers so the host doesn't OOM-reboot under load.
+#   - pwsh: native exit codes get swallowed when piped through cmdlets (Tee).
+#     Capture the pipeline into a variable FIRST, then read $LASTEXITCODE.
+#   - sandbox e2e: nested worker binds use the TEST CONTAINER's path string as
+#     the daemon-side source. Neither /tmp (private overlay) nor /mnt/c (per-bind
+#     9p share; the distro's own /mnt/c is NOT the same view) resolves identically
+#     on both sides. A NAMED VOLUME is the only source class visible identically:
+#     the local driver keeps its _data dir mounted in the daemon namespace while
+#     the test container holds the volume attached. TMPDIR points there so the
+#     t.TempDir() trees are daemon-visible at worker create time. Verified 2026-12-04.
+$ErrorActionPreference = 'Stop'
+$repo = if ($env:ARTEX_REPO) { $env:ARTEX_REPO } else { Split-Path (Split-Path $PSScriptRoot) -Parent }
+$goimg = 'golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52'
+$dsn = 'postgres://artex:Vt7kQ2mX9pLr4WzN6cB3jH8s@postgres:5432/artex?sslmode=disable'
+$vol = 'artex-e2e-tmp'
+# Daemon-resolvable shared tree for the e2e nested binds (see header lesson):
+# the test container mounts this volume at its daemon-canonical path.
+$volData = "/var/lib/docker/volumes/$vol/_data"
+
+function Invoke-GateLeg {
+    param([string]$Name, [string]$Cmd, [string[]]$ExtraEnv = @(), [string[]]$ExtraMounts = @())
+    Write-Host "== LEG $Name =="
+    $a = @('run', '--rm', '--network', 'artex_default', '-e', 'GOMAXPROCS=4',
+        '-v', "${repo}:/src", '-v', 'artex-gocache:/go', '-w', '/src',
+        '-e', "ARTEX_PG_DSN=$dsn")
+    foreach ($e in $ExtraEnv) { $a += @('-e', $e) }
+    foreach ($m in $ExtraMounts) { $a += @('-v', $m) }
+    $a += @($goimg, 'sh', '-c', $Cmd)
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $out = & docker @a 2>&1
+    $rc = $LASTEXITCODE
+    $out | Tee-Object -FilePath "$env:TEMP\opencode\gate_$Name.log" | Select-Object -Last 20
+    Write-Host ("LEG {0} exit={1} took={2}s" -f $Name, $rc, [int]$sw.Elapsed.TotalSeconds)
+    if ($rc -ne 0) { Write-Host "FULL_GATE_RED $Name"; exit 1 }
+}
+
+Invoke-GateLeg -Name 'buildvet' -Cmd 'go build ./... && echo BUILD_OK && go vet ./... && echo VET_OK'
+
+Invoke-GateLeg -Name 'alltests' -Cmd 'go test ./... -count=1 -timeout 45m > /tmp/at.log 2>&1; rc=$?; grep -E "^(--- FAIL|FAIL|ok  |PASS)" /tmp/at.log | tail -60; echo ALLTESTS_RC=$rc; tail -2 /tmp/at.log; exit $rc'
+
+# Live sandbox e2e leg (real artex-worker:local containers via the Docker socket).
+docker network ls --format '{{.Name}}' | Where-Object { $_ -like 'artex-test*' } | ForEach-Object { [void](docker network rm $_) }
+[void](docker volume rm $vol 2>$null)
+$e2ecmd = 'go test ./sandbox/ -count=1 -timeout 30m -v > LOGPATH/e.log 2>&1; rc=$?; echo RC=$rc; echo PASSES=$(grep -cE "^--- PASS" LOGPATH/e.log); grep -B2 -A8 -- "^--- FAIL" LOGPATH/e.log | head -80; tail -2 LOGPATH/e.log; exit $rc'.Replace('LOGPATH', $volData)
+Invoke-GateLeg -Name 'sandboxe2e' -Cmd $e2ecmd `
+    -ExtraEnv @('ARTEX_SANDBOX_DOCKER_TEST=1', "TMPDIR=$volData") `
+    -ExtraMounts @('//var/run/docker.sock:/var/run/docker.sock', "${vol}:$volData")
+
+Write-Host 'FULL_GATE_GREEN'
