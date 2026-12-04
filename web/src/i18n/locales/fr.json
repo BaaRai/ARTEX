@@ -2827,7 +2827,7 @@
   "Export grouping": "Regroupement de l’export",
   "No grouping": "Sans regroupement",
   "Findings linked to multiple assets appear in each group. Findings without a linked asset go to Unassigned.": "Les vulnérabilités liées à plusieurs actifs apparaissent dans chaque groupe. Celles sans actif sont regroupées dans Non attribué.",
-  "The default JSON body sends groups. Custom templates must use .Groups to output asset groups.": "Le corps JSON par défaut envoie les groupes. Les modèles personnalisés doivent utiliser .Groups pour exporter les groupes d’actifs."
+  "The default JSON body sends groups. Custom templates must use .Groups to output asset groups.": "Le corps JSON par défaut envoie les groupes. Les modèles personnalisés doivent utiliser .Groups pour exporter les groupes d’actifs.",
   "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "Les approbations de cibles sont désactivées pour {count} tâches inachevées ({optOut} désactivations explicites). Les autres contrôles réseau s’appliquent séparément.",
   "Target-gate status is unavailable. Check task settings before proceeding.": "L’état de l’approbation des cibles est indisponible. Vérifiez les paramètres des tâches avant de continuer."
 }

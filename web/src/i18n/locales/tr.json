@@ -2827,7 +2827,7 @@
   "Export grouping": "Dışa aktarma gruplaması",
   "No grouping": "Gruplama yok",
   "Findings linked to multiple assets appear in each group. Findings without a linked asset go to Unassigned.": "Birden çok varlığa bağlı bulgular her grupta görünür. Varlığa bağlı olmayan bulgular Atanmamış grubuna alınır.",
-  "The default JSON body sends groups. Custom templates must use .Groups to output asset groups.": "Varsayılan JSON gövdesi grupları gönderir. Özel şablonlar varlık gruplarını çıkarmak için .Groups kullanmalıdır."
+  "The default JSON body sends groups. Custom templates must use .Groups to output asset groups.": "Varsayılan JSON gövdesi grupları gönderir. Özel şablonlar varlık gruplarını çıkarmak için .Groups kullanmalıdır.",
   "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "Hedef onayları {count} tamamlanmamış görev için kapalı ({optOut} açıkça devre dışı bırakılmış). Diğer ağ denetimleri ayrıca uygulanır.",
   "Target-gate status is unavailable. Check task settings before proceeding.": "Hedef onayı durumu kullanılamıyor. Devam etmeden önce görev ayarlarını kontrol edin."
 }
