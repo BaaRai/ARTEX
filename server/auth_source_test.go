@@ -110,8 +110,9 @@ func TestLocalAddrCacheRefreshesEverySixtySecondsAndLogsFailures(t *testing.T) {
 		return fixedAddrs("10.9.8.7/24")()
 	})
 	var buf bytes.Buffer
+	prevLogOut := log.Writer()
 	log.SetOutput(&buf)
-	defer log.SetOutput(log.Writer())
+	defer log.SetOutput(prevLogOut)
 	for i := 0; i < 5; i++ {
 		if keyOf("10.9.8.7:1") != "local" {
 			t.Fatal("interface address not local")
