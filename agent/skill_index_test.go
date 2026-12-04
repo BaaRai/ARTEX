@@ -2,6 +2,8 @@ package agent
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -69,6 +71,32 @@ func TestDeferredSystem_IncludesSkillIndex(t *testing.T) {
 // The cached-prefix path assembles the same text in two segments; the split must
 // stay byte-identical to the unsplit prompt, index included, or sibling workers
 // lose the shared prefix they are supposed to share.
+// T6 (onda 5): crypto-ws ships with valid frontmatter and shows up in the
+// names-only skill index; SkillIndexBlock(nil) stays empty regardless.
+func TestSkillIndexBlock_CryptoWs(t *testing.T) {
+	block := SkillIndexBlock([]string{"crypto-ws"})
+	if !strings.Contains(block, "crypto-ws") || !strings.Contains(block, "Skill tool") {
+		t.Fatalf("index must list crypto-ws plus the invoke rule:\n%s", block)
+	}
+	if got := SkillIndexBlock(nil); got != "" {
+		t.Fatalf("nil skills must render nothing, got %q", got)
+	}
+
+	raw, err := os.ReadFile(filepath.Join("..", "skills", "crypto-ws", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("skills/crypto-ws/SKILL.md must ship with the repo: %v", err)
+	}
+	md := string(raw)
+	if !strings.HasPrefix(md, "---\n") {
+		t.Fatalf("frontmatter must open the file:\n%.120s", md)
+	}
+	for _, want := range []string{"name: crypto-ws\n", "description: Invoke this skill when"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("frontmatter missing %q:\n%.200s", want, md)
+		}
+	}
+}
+
 func TestAssembleWorkerSystem_SkillIndexKeepsSplitIdentical(t *testing.T) {
 	def := DeferredInfo{
 		FindingGuidance: "\n\nGUIDANCE",

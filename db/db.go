@@ -412,6 +412,7 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 var builtinSkillVisibility = map[string][]string{
 	"api-recon": {"pentest", "worker"},
 	"sso-idp":   {"pentest", "worker"},
+	"crypto-ws": {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
