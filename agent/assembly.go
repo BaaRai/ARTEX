@@ -84,8 +84,11 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	if resolve := ToolResolve(); resolve != nil {
 		out = resolve(ctx, agentKey, out)
 	}
-	// Tool RAG (off by default): lexical projection of the bound list; only removes.
-	out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
+	// Tool RAG (on by default): lexical projection of the bound list. Unpicked tools
+	// are deferred (schema withheld, still callable), never removed.
+	var demoted []string
+	out, demoted = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
+	def = deferDemoted(def, demoted)
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
 	for i, t := range out {
 		out[i] = guardPanic(t)
