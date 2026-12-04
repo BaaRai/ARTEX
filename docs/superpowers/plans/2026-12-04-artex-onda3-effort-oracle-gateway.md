@@ -67,11 +67,11 @@
 - Consumes: BudgetState (T1 não depende); `graphOverviewDataFor(ctx, true)` (`agent/tools_overview.go:24`) como contexto do oracle; **runtime = `bundle.plannerRuntime`** (mesmo tier de raciocínio do planner; o bundle expõe os runtimes em `task_llm.go:938-939` — o engine já tem `b` à mão no resolver); lane `exp<N>-oracle` segue o parse existente (`llmrec/llmrec.go:124-145` ⇒ task_id=N, worker="oracle" automático).
 - Produces: `agent.OracleVerdict` + `RunGoalOracle` (task 7 smoke usa a lane em prod).
 
-- [ ] **Step 1: RED** — harness sintético primeiro (decisão do oracle roteirizada por estado do grafo: todos goals met + finding provado ⇒ Met=true; goal open + frontier pronta ⇒ Met=false; mixed ⇒ segue o gate de evidência de `proveGoal`). Esperado FAIL: `undefined: RunGoalOracle`.
-- [ ] **Step 2: rodar e ver FAIL.**
-- [ ] **Step 3: impl** mínima (oracle.go + wiring do engine + knob + lanes de custo).
-- [ ] **Step 4: GREEN** — `go test ./agent/ -run 'Oracle' -count=1` + `go test ./server/ -run 'Oracle' -count=1` + `go test ./db/ -run 'CellCosts|LLMSpend' -count=1`.
-- [ ] **Step 5: commit** — `feat(oracle): reason-pass goal-met antes do done, lane própria exp<N>-oracle (onda 3.1)`.
+- [x] **Step 1: RED** — harness sintético primeiro (decisão do oracle roteirizada por estado do grafo: todos goals met + finding provado ⇒ Met=true; goal open + frontier pronta ⇒ Met=false; mixed ⇒ segue o gate de evidência de `proveGoal`). Esperado FAIL: `undefined: RunGoalOracle`.
+- [x] **Step 2: rodar e ver FAIL.**
+- [x] **Step 3: impl** mínima (oracle.go + wiring do engine + knob + lanes de custo).
+- [x] **Step 4: GREEN** — `go test ./agent/ -run 'Oracle' -count=1` + `go test ./server/ -run 'Oracle' -count=1` + `go test ./db/ -run 'CellCosts|LLMSpend' -count=1`.
+- [x] **Step 5: commit** — `feat(oracle): reason-pass goal-met antes do done, lane própria exp<N>-oracle (onda 3.1)`.
 
 ### Task 3 — Bootstrap direct-solve default-on (medido)
 

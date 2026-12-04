@@ -37,6 +37,7 @@ var (
 	cellReMain         = regexp.MustCompile(`^exp\d+-main(-s\d+)?$`)
 	cellReGoals        = regexp.MustCompile(`^exp\d+-goals$`)
 	cellReCompactor    = regexp.MustCompile(`^exp\d+-compactor$`)
+	cellReOracle       = regexp.MustCompile(`^exp\d+-oracle$`)
 )
 
 // classifySessionCell maps one llm_records session onto its cell. Unknown
@@ -57,6 +58,8 @@ func classifySessionCell(session, worker string) (cell string, intentID int64) {
 		return "goals", 0
 	case cellReCompactor.MatchString(session):
 		return "compaction", 0
+	case cellReOracle.MatchString(session):
+		return "oracle", 0
 	default:
 		if worker != "" {
 			return worker, 0
