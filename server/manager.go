@@ -351,6 +351,7 @@ const (
 	// when on, the four agent kinds wired into the platform (planner/worker/main
 	// agent/chat) have context compaction taken over by noa, replacing the built-in compaction. Read once per run; toggling affects only runs started afterwards.
 	settingNoaCompaction = "noa_compaction"
+	settingGoalOracle   = "goal_oracle"
 	// Target noise profile (off|quiet|balanced|aggressive). When stored it wins over
 	// ARTEX_NOISE_PROFILE, which stays the fallback; applied at startup and on PUT.
 	settingNoiseProfile = "noise_profile"
@@ -679,6 +680,21 @@ func (m *Manager) NoaCompactionEnabled() bool {
 // the resolver reads it per run, so no rebuild is needed.
 func (m *Manager) SetNoaCompaction(on bool) error {
 	return m.pg.SetBool(settingNoaCompaction, on)
+}
+
+// GoalOracleEnabled reports whether the goal-met Reason-pass oracle confirms
+// completion verdicts (ON by default; settings.goal_oracle). Read per verdict,
+// so a toggle takes effect on the next completion without rebuild.
+func (m *Manager) GoalOracleEnabled() bool {
+	if m.pg == nil {
+		return true // no DB: keep the onda-3.1 default posture
+	}
+	return m.pg.GetBool(settingGoalOracle, true)
+}
+
+// SetGoalOracle persists the oracle toggle (effective on the next verdict).
+func (m *Manager) SetGoalOracle(on bool) error {
+	return m.pg.SetBool(settingGoalOracle, on)
 }
 
 // LLMPoolEnabled reports whether LLM failover ("round-robin") is on (off by default;
