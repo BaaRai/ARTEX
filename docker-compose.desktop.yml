@@ -40,6 +40,32 @@ services:
       - keys:/app/keys
       - skills:/app/skills
 
+  artex-runner:
+    # The base file bind-mounts ./data/tasks and ./data/egress-audit from the HOST.
+    # But on this overlay the panel's /app/data is the named `data` volume, so those
+    # host dirs are EMPTY — the runner then bind-mounts an empty /workspace into every
+    # worker and each command dies with `chdir to /workspace/i<N> failed [exit 127]`.
+    # Fix: point the runner at the SAME named volume (subpath mounts below so its own
+    # /app/data/tasks matches the panel's), and pin the worker bind-mount SOURCE to the
+    # volume's path on the Docker VM so spawned workers see the real per-intent dirs.
+    # NOTE: the VM path encodes the Compose project name — this volume is `artex_data`
+    # (project `artex` + volume `data`). If the project/dir name changes, update both
+    # the env paths below and re-check `docker volume inspect <project>_data`.
+    environment:
+      ARTEX_HOST_WORKSPACE_ROOT: /var/lib/docker/volumes/artex_data/_data/tasks
+      ARTEX_HOST_AUDIT_ROOT: /var/lib/docker/volumes/artex_data/_data/egress-audit
+    volumes:
+      - type: volume
+        source: data
+        target: /app/data/tasks
+        volume:
+          subpath: tasks
+      - type: volume
+        source: data
+        target: /app/data/egress-audit
+        volume:
+          subpath: egress-audit
+
 volumes:
   data:
   keys:
