@@ -23,7 +23,7 @@ monetização VDP por cima (CVSS/SARIF/PDF/HTML/assessment).
 | 3 | **[MED-HIGH] Orquestração effort-aware + terminação por razão** (F5/F7) | 🔜 ONDA 3.1 | escopo pinado na spec do pacote (CAIRN: −76,5% tempo c/ oracle em tasks ≥1M tok; low-effort paga overhead puro) | spec §"Ondas de produto" linha 104 |
 | 4 | **[MED] Refusais no gateway + 429 cooldown + corpus** (F3/F12) | 🟡 PARCIAL | classificador client-side + corpus ✅ Onda 1 (parse estruturado + `db/refusals.go` + higiene "authorized" 7/8 templates); categorização de refusais TERMINAIS no gateway + sinalização bio/frontier/reasoning-extraction = **onda 3.2** (reusa breaker/ladder do llmpool, sem reconstrução) | ledger onda 1 T2/T7/T8 |
 | 5 | **[MED] Coerência de identidade no egresso** (F4: TLS/JA3+JS casados ao proxy, rotating-as-a-unit; Camoufox opcional) | 🔜 ONDA 4.1 (escopo = 1 UA/headers/ordem por sessão-alvo na lane stdlib; hoje só `ARTEX_TARGET_USER_AGENT` sem UA + pacing). JA3/Camoufox = futura onda (non-goal declarado) | spec linha 105; papers 2607.18659/2606.30119 (autenticidade do ambiente domina detecção) |
-| 6 | **[MED-LOW] Assessment guidance estruturado** (F9) | ✅ DONE | Onda 5 T4+T5 (`59cb62b`, `f1b8312`): migration 0031, CRUD selado, Brief() golden-pinned, frame BINDING fora-do-envelope no prompt do planner, TAREFA.md 0600 rewrite-only-on-diff, kill switch `ARTEX_ASSESSMENT` | smoke de prod HOJE: PUT/GET ok nas tasks 9/10/11; lesson aprendida: bundle é cacheado por task → mudança de wiring exige task nova (probe #11 rodando) |
+| 6 | **[MED-LOW] Assessment guidance estruturado** (F9) | ✅ DONE | Onda 5 T4+T5 (`59cb62b`, `f1b8312`): migration 0031, CRUD selado, Brief() golden-pinned, frame BINDING fora-do-envelope no prompt do planner, TAREFA.md 0600 rewrite-only-on-diff, kill switch `ARTEX_ASSESSMENT` | smoke de prod HOJE: PUT/GET ok nas tasks 9/10/11; wiring PROVADO às 18:58 UTC (bundle cacheado em `taskAgents`; profile activate invalida; as 3 tasks ganharam TAREFA.md 0600) |
 | 7 | **[MED-LOW] Validators determinísticos top-N classes** | ✅ DONE | Onda 2 T3+T4 (`c91ebec`, `229a43e`+fix `14e6248`): framework + clean-replay + SQLi + XSS/SSTI/path-traversal/SSRF + gate de confirm + pre-check no retest | XBOW: "deterministic logic decides what's real" — agora literalmente no stack |
 | 8 | **[LOW-MED] Upgrade do harness de eval** (F10/F11) | ✅ DONE (F11 aberta) | Onda 5 T7 (`0c65c0a`): bench-v3 shuffle sha256-keyed estável entre plataformas (anti-memorização, 71 eventos na survey 2607.02605) + host_alias por variante + stage scores + Wilson por estágio; adaptador DrostBench (`scripts/benchmark/drost.py`). F11 (defensor reativo closed-loop) = R&D futura | METHOD_VERSION="bench-v3", --seed 0 = compat v2 byte-a-byte |
 | 9 | **[LOW] OPSEC / colisão de nome** (F13) | ✅ WATCH (decisão) | Approach A: nome "Artex" externo + HexStrike/Cairn em mãos de atacantes = vigiar footprint, sem ação de código | decisão registrada no pacote (b1afa19) |
@@ -119,8 +119,11 @@ dentro do allowlist de escopo — o limite que existe é de escopo/educação, n
   paridade de runner corrigida via force-recreate; rollback tag no lugar).
 - Ladder refusal fired 06:51 UTC na tarefa real (opus→sonnet-4-6, cat `cyber`).
 - SARIF real: 211KB, version 2.1.0, **133 results**, ct `application/sarif+json`.
-- F9 assessment: PUT/GET ao vivo nas tasks 9/10/11; **lesson**: bundle cacheado por
-  task → rewire exige task nova (probe #11 em fila de dispatch; in_flight=0 ainda).
+- F9 assessment: PUT/GET ao vivo nas tasks 9/10/11; **wiring provado em produção às
+  18:58 UTC**: bundle cacheado em `s.taskAgents` (engine captura o par no start;
+  pause/resume/chat não invalidam; profile save/activate sim + wake) → reativação do
+  default id=6 fez as 3 tasks MATERIALIZAR TAREFA.md **0600** (header + Goal + bloco
+  BINDING pinned), incluindo o brief completo do CAIXA-5 no task 9.
 - Task 9: RUNNING goals 1/5, budget ~96%, grafo +45 nós/check-in, findings 8M/28L;
   os 2 emails novos do Mailhog = notificações desses findings (🟡 admin
   money-mutation API, 🔵 deposit-creation gate) — pipeline de notificação provado.
