@@ -37,8 +37,38 @@
 #     cp artex:/app/data ./data
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml \
 #     cp ./skills/. artex:/app/skills
+# The project name is pinned here (top-level `name`) so the volume's canonical
+# in-VM path below is always <name>_data regardless of the checkout directory's
+# name. Do not start this overlay with `docker compose -p <name>`: the CLI flag
+# would override this pin and silently break the panel/worker storage share
+# (unless .env sets COMPOSE_PROJECT_NAME to the same value, which both the
+# project name resolution and the ${COMPOSE_PROJECT_NAME:-artex} interpolation
+# below then pick up consistently).
+name: artex
+
 services:
+  data-init:
+    # Fresh-install bootstrap: a volume subpath mount neither creates the
+    # subdirectory when missing nor copies image content into the volume (the
+    # copy-up rule does not apply to subpath mounts), so on an empty data
+    # volume the runner's subpath mounts of tasks/ and egress-audit/ fail with
+    # "lstat .../tasks: no such file or directory" before the runner starts —
+    # and artex, which waits for a healthy runner, would wait forever. Create
+    # both subdirectories in the volume before anything mounts them; the
+    # ownership matches what the runner and the server establish anyway
+    # (task dirs become root:10001, run dirs root:gid 0775 setgid).
+    # Digest is the multi-arch index of alpine:3.21 (linux/amd64 + arm64).
+    image: "alpine:3.21@sha256:bc21487101ae4717250913\
+            0ee1092cc273a831968d64b617776d1f69c81e42ab"
+    command: ["mkdir", "-p", "/app/data/tasks", "/app/data/egress-audit"]
+    volumes:
+      - data:/app/data
+    restart: "no"
+
   artex-runner:
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
     # The base file bind-mounts the HOST ./data/tasks and ./data/egress-audit
     # into the runner, and the runner passes the host-resolved path of that
     # mount into every worker container (sandbox/docker.go
@@ -56,9 +86,11 @@ services:
       # /workspace to <volume>/<taskID> instead of <volume>/tasks/<taskID>.
       # So pin the host paths to the volume's canonical in-VM location;
       # resolveHostWorkspaceRoot/resolveHostAuditRoot return an absolute value
-      # verbatim when it differs from WorkspaceRoot/AuditRoot. The default
-      # project name is the checkout directory lowercased (artex); if you
-      # rename the project (-p or the directory), set COMPOSE_PROJECT_NAME.
+      # verbatim when it differs from WorkspaceRoot/AuditRoot. The project
+      # name is pinned by the top-level `name: artex` above, so the volume is
+      # always artex_data and the interpolation default matches it; only a
+      # `docker compose -p <name>` override (without COMPOSE_PROJECT_NAME set
+      # to the same value in .env) would break this — see the header comment.
       ARTEX_HOST_WORKSPACE_ROOT: |-
         /var/lib/docker/volumes/${COMPOSE_PROJECT_NAME:-artex}_data/_data/tasks
       ARTEX_HOST_AUDIT_ROOT: |-
