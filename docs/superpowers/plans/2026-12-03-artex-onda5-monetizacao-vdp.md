@@ -69,16 +69,16 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS cvss_confirmed BOOLEAN NOT NULL DE
 Golden vectors (spec oficial CVSS v3.1 + NVD):
 - `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H` → 9.8 `critical`
 - `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N` → 7.5 `high`
-- `AV:P/AC:L/PR:L/UI:N/S:U/C:L/I:N/A:N` → 4.6 `medium` (exemplo da spec)
+- `AV:P/AC:L/PR:L/UI:N/S:U/C:L/I:N/A:N` → 2.1 `low` (NVD: CVE-2026-18591 et al.)
 - `AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N` → 6.1 `medium` (exemplo da spec, scope changed)
 - prefixo `CVSS:3.1/` tolerado; valores minúsculos tolerados (`av:n`)
 - invalidos: `AV:X/...` (valor), vector sem `PR` (faltante), string vazia → `error`
 
-- [ ] **Step 1: Escrita dos testes falhando.** `cvss/cvss_test.go`: tabela golden acima (assert de score com tolerância exata 1e-9 + severidade); casos de erro com substring da métrica. `db/finding_cvss_test.go` (PG, `db.SkipPGUnavailable`): fixture de task+finding → `SetFindingCVSS` grava vector+score+confirmed e `GetFinding` devolve tudo; vector inválido → erro E columnas intactas (read-back anterior); 2ª chamada sobrescreve (última vence). `server/finding_cvss_test.go`: PATCH 200 shape, 400 vector ruim, 404 id inexistente, id não-numérico → 400.
-- [ ] **Step 2: Rodar e observar FAIL** (`-run 'TestCVSS|TestAnalyze|TestSetFindingCVSS|TestPatchCVSS'`).
-- [ ] **Step 3: Implementar.** Fórmula v3.1: exploitability `8 × ISS × (AV/AC/PR/UI fatores)`; impact U/C por `1 − ∏(1−C)(1−I)(1−A)`; C/H=0.56, M=0.22, L=0.22(U)/0.22(C scope); roundup = ceil(x×10)/10. CRUD + rota + DTO + linha md (ordem das linhas do md após a de severidade).
-- [ ] **Step 4: Rodar e observar PASS** (mesmos filtros + `go build ./...`).
-- [ ] **Step 5: Commit** `feat(cvss): v3.1 base calculator, findings columns, PATCH endpoint, exports (onda 5.1)`.
+- [x] **Step 1: Escrita dos testes falhando.** `cvss/cvss_test.go`: tabela golden acima (assert de score com tolerância exata 1e-9 + severidade); casos de erro com substring da métrica. `db/finding_cvss_test.go` (PG, `db.SkipPGUnavailable`): fixture de task+finding → `SetFindingCVSS` grava vector+score+confirmed e `GetFinding` devolve tudo; vector inválido → erro E columnas intactas (read-back anterior); 2ª chamada sobrescreve (última vence). `server/finding_cvss_test.go`: PATCH 200 shape, 400 vector ruim, 404 id inexistente, id não-numérico → 400.
+- [x] **Step 2: Rodar e observar FAIL** (`-run 'TestCVSS|TestAnalyze|TestSetFindingCVSS|TestPatchCVSS'`).
+- [x] **Step 3: Implementar.** Fórmula v3.1: exploitability `8 × ISS × (AV/AC/PR/UI fatores)`; impact U/C por `1 − ∏(1−C)(1−I)(1−A)`; C/H=0.56, M=0.22, L=0.22(U)/0.22(C scope); roundup = ceil(x×10)/10. CRUD + rota + DTO + linha md (ordem das linhas do md após a de severidade). (Constantes corrigidas contra o calculator JS oficial do FIRST; golden `AV:P/.../C:L` = 2.1 low.)
+- [x] **Step 4: Rodar e observar PASS** (mesmos filtros + `go build ./...`).
+- [x] **Step 5: Commit** `feat(cvss): v3.1 base calculator, findings columns, PATCH endpoint, exports (onda 5.1)`.
 
 ### Task 2 — 5.2 Export SARIF 2.1.0 (CWE via tabela determinística + fallback `knowledge/cwe.json`)
 
@@ -290,7 +290,7 @@ Formato pinado de `Brief()` (ordem fixa, seções ausentes quando vazias):
 
 ## Ledger
 
-- [ ] Task 1 · commit ______
+- [x] Task 1 · commit 3d59f60 (onda 6 T1, 2026-12-04; gate ext4 BUILD_OK/VET_OK, server+cvss tests PASS; constantes validadas contra o calculator JS oficial do FIRST — v3.1 usa coef. 8.22 sem ISS no exploitability)
 - [ ] Task 2 · commit ______
 - [ ] Task 3 · commit ______
 - [ ] Task 4 · commit ______

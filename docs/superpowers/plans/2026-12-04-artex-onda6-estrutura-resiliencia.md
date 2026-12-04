@@ -1,6 +1,8 @@
 # Onda 6 — Estrutura & Resiliência Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task (subagent-driven if dispatched). Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **Ops scripts (onda 6 H4/H6):** gates and ops scripts are now committed — `scripts/gates/` (`full_gate.ps1`, `final_buildvet_ext4.ps1`) and `scripts/ops/` (`checkin9.ps1`, `t9watch.ps1`, `mailhog_watch.ps1`, `ram_watchdog.ps1`, `sandbox_e2e_leg.ps1`, `resume_task9.ps1`, `parsecheck.ps1`). The "recreate if %TEMP% was wiped" policy ends here; `%TEMP%\opencode` holds only state and logs.
 
 **Goal:** fechar toda a dívida de engenharia identificada na auditoria de 2026-12-04 (infra RAM/disco, judge frágil, paridade do runner, docs, god-files, scripts voláteis) e deixar o pacote de deploys do encerramento SOTA sob controle.
 
@@ -40,13 +42,13 @@ O T1 da onda 5 (calculator + cols + PATCH + exports) já está escrito e o test 
 **Interfaces:**
 - Produces: rota `PATCH /api/findings/{id}/cvss` e `PATCH /api/exploration/findings/{id}/cvss` (conforme rota registrada), colunas `findings.cvss_vector/cvss_score/cvss_confirmed` — consumidas pela onda 5 T2 (SARIF lê os campos).
 
-- [ ] **Step 1: Test do server verde**
+- [x] **Step 1: Test do server verde**
 Run: ler resultado do shell em background (leg `srv_cvss_ext4.ps1`). Se ainda não concluiu, aguardar a notificação. Se FAIL: corrigir o menor motivo possível (o fix conhecido `declared and not used: s` já foi aplicado) e relançar a leg.
 Expected: `ok github.com/Autumn-27/artex/server` com `--- PASS: TestPatchFindingCVSS`.
-- [ ] **Step 2: Build+vet whole-repo verde na árvore final**
+- [x] **Step 2: Build+vet whole-repo verde na árvore final**
 Run: `pwsh -NoProfile -File %TEMP%\opencode\final_buildvet_ext4.ps1`
 Expected: `BUILD_OK` ... `VET_OK` e `FINAL_BUILDVET_EXT4 exit=0`.
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add cvss/ db/finding_cvss.go db/finding_cvss_test.go db/migrations/0030_findings_cvss.sql \
@@ -55,7 +57,7 @@ git add cvss/ db/finding_cvss.go db/finding_cvss_test.go db/migrations/0030_find
 git commit -m "feat(cvss): v3.1 base calculator, findings columns, PATCH endpoint, exports (onda 5.1)"
 ```
 
-- [ ] **Step 4: Ledger da onda 5**
+- [x] **Step 4: Ledger da onda 5**
 Em `docs/superpowers/plans/2026-12-03-artex-onda5-monetizacao-vdp.md`: preencher hash do commit no ledger T1 + marcar as caixas do T1 (convenção caixas+ledger juntos). Commit docs separado: `docs(plan): fill onda 5 T1 ledger with <hash>`.
 
 ---
@@ -71,7 +73,7 @@ Hoje o pin é silencioso: impossível confirmar disparo em produção. Uma únic
 **Interfaces:**
 - Consumes: `(*Engine).stallEscalatedProfile(*Task) int64` (inalterado — já testado em `server/stall_escalation_test.go`).
 
-- [ ] **Step 1: Linha de log no pin aplicado**
+- [x] **Step 1: Linha de log no pin aplicado**
 Em `server/engine.go`, dentro de `if esc := e.stallEscalatedProfile(t); esc != 0 {`:
 
 ```go
@@ -79,14 +81,14 @@ log.Printf("[stall-escalation] task %s: fact-free streak >= %d, pinning dispatch
 ```
 
 Única mudança desta tarefa no código.
-- [ ] **Step 2: Verificar**
+- [x] **Step 2: Verificar**
 Run (9p pacote-alvo é suficiente): container golang pinned c/ `-run TestStall` e build do pacote:
 `docker run --rm -v C:\...\artex:/src -v artex-gocache:/go -w /src -e GOMAXPROCS=4 <golang-pinned> sh -c "cd /src && go build ./server/ && go vet ./server/ && go test ./server/ -run 'TestStall' -count=1"`
 Expected: PASS (testes existentes cobrem o contrato do pin; a log line não tem assert dedicada — registrado como decisão ops).
-- [ ] **Step 3: Probes no runbook**
+- [x] **Step 3: Probes no runbook**
 Adicionar ao fim de "Operator probes" em `docs/ops-notes-20261202.md`:
 `docker logs artex-artex-1 --since 1h 2>&1 | grep 'stall-escalation'` — e uma linha explicando que o primeiro disparo real pós-deploy vai para o ledger da onda 6 (critério de fechamento V1: armada por probes + linha embarcada; ver spec §builder-check/1).
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add server/engine.go docs/ops-notes-20261202.md
@@ -104,12 +106,12 @@ Ação ops (sem código, sem restart). A conta Anthropic do `judge-fast` (haiku,
 **Interfaces:**
 - Consumes: `GET/PUT /api/intercept/judge` (body: `profile_id`, `enabled`, `mode`, `prompt`, `fail_action`, `timeout_seconds`, `ask_timeout_seconds`, `ask_timeout_action`).
 
-- [ ] **Step 1: Snapshot do estado atual**
+- [x] **Step 1: Snapshot do estado atual**
 Run: token de `%TEMP%\opencode\artex_token.txt` (re-login em `POST /api/auth/login` se 401); `GET http://localhost:8787/api/intercept/judge`
 Expected: registrar saída completa no ledger (baseline p/ reversão).
-- [ ] **Step 2: Trocar para deepseek-flash (id=6)**
+- [x] **Step 2: Trocar para deepseek-flash (id=6)**
 Run: `PUT /api/intercept/judge` com o body do passo 1 alterando APENAS `profile_id: 6` (`fail_action` mantém `allow`).
-- [ ] **Step 3: Conferir + registrar**
+- [x] **Step 3: Conferir + registrar**
 Run: `GET` de novo.
 Expected: `profile_id=6`. Anotar no ledger: "revisitar quando o WIF/CVP resolver a conta Anthropic (≤12/13); primeira dúzia de decisões pós-troca fica auditável via `GET /api/intercept/decisions?limit=12` (Review Focus 5)".
 
@@ -127,19 +129,19 @@ Hoje qualquer erro do provider vira `ask judge_failed` (closed_judge.go:149) e a
 - Produces: `judgeCredentialError(error) bool` — helper exportado? NÃO: maiúscula-minúscula de pacote privado, visível aos testes do próprio pacote (`package intercept`).
 - Consumes: `JudgeConfig.FailAction`, `Decision{Action, Message, ModelFallback}` (existentes).
 
-- [ ] **Step 1: Teste falhando (tabela)**
+- [x] **Step 1: Teste falhando (tabela)**
 Em `intercept/closed_judge_test.go`, caso `completer` retorne erro para cada entrada:
 `"HTTP 401: credit balance too low"` → `allow`; `"403 permission denied on key"` → `allow`; `"insufficient_quota: top up"` → `allow`; `"connection reset by peer"` → caminho antigo (action `ask`, mensagem contém `judge_failed`); `context.DeadlineExceeded` → caminho antigo (`ask`); `nil` → comportamento atual.
 Para os 3 casos de crédito: `dec.Action == cfg.FailAction` (config de teste usa `FailAction:"allow"`) e `strings.Contains(dec.Message, "judge_credential")` e `f.calls == 1`; `ModelFallback` true nos dois mundos.
-- [ ] **Step 2: Confirmar RED**
+- [x] **Step 2: Confirmar RED**
 Run: `go test ./intercept/ -run '<novo teste>' -count=1 -v` (container golang pinned, padrão da sessão).
 Expected: FAIL nos casos de crédito (action `ask` em vez de `allow`).
-- [ ] **Step 3: Implementar**
+- [x] **Step 3: Implementar**
 `judgeCredentialError(err) bool`: case-insensitive match em `401`, `403`, `credit`, `quota`, `auth`, `insufficient`, `unauthorized`, `forbidden`. No caminho de erro de `closed_judge.go` (~:149): se `judgeCredentialError(err)` → retornar `Decision{ProfileID, ModelFallback:true, Action: cfg.FailAction, Message: "judge_credential: " + cfg.FailAction + " " + err.Error()}` SEM esperar timeout extra; senão, caminho atual.
-- [ ] **Step 4: GREEN + regressão do pacote**
+- [x] **Step 4: GREEN + regressão do pacote**
 Run: `go test ./intercept/ -count=1`
 Expected: PASS completo (os testes existentes de `judge_failed` seguem passando — eles usam erros genéricos, caminho intacto).
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add intercept/closed_judge.go intercept/closed_judge_test.go
