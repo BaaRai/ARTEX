@@ -9,6 +9,7 @@ import { mockHandle } from "@/lib/mock/handler";
 import { reportExportFilename, reportExportUrl } from "@/lib/report-export.mjs";
 import { signalRequest } from "@/lib/signal-account";
 import type {
+  ActiveFindingDetection,
   ActiveFindingRetest,
   Activity,
   Agent,
@@ -51,6 +52,10 @@ import type {
   FindingDeepenResponse,
   FindingGroupsPage,
   FindingQuery,
+  DetectionCoverage,
+  DetectionRule,
+  DetectionStatusInfo,
+  FindingDetection,
   FindingRetest,
   FindingStats,
   FindingStatus,
@@ -238,6 +243,7 @@ function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSea
   if (q.task && q.task !== "all") p.set("task_id", q.task);
   if (q.query?.trim()) p.set("q", q.query.trim());
   if (q.sort) p.set("sort", q.sort);
+  if (q.detection && q.detection !== "all") p.set("detection", q.detection);
   if (q.assetScope) p.set("asset_scope", q.assetScope);
   return p;
 }
@@ -764,6 +770,27 @@ export const api = {
     post<{ retest: FindingRetest; created: boolean }>(`/exploration/findings/${encodeURIComponent(id)}/retests`, {
       notes,
     }),
+  // ---- detections (finding-bound; the status route and the run routes are the detection engine's, issue #94) ----
+  detectionStatus: () => get<DetectionStatusInfo>("/detection/status"),
+  findingDetections: (id: string) =>
+    get<{ runs: FindingDetection[] }>(`/exploration/findings/${encodeURIComponent(id)}/detections`).then((r) =>
+      arr(r.runs),
+    ),
+  findingDetectionRules: (id: string) =>
+    get<{ rules: DetectionRule[] }>(`/exploration/findings/${encodeURIComponent(id)}/detection-rules`).then((r) =>
+      arr(r.rules),
+    ),
+  activeFindingDetections: () =>
+    get<{ detections: ActiveFindingDetection[] }>("/exploration/findings/detections/active").then((r) =>
+      arr(r.detections),
+    ),
+  taskDetectionCoverage: (taskId: string) =>
+    get<DetectionCoverage>(`/tasks/${encodeURIComponent(taskId)}/detection-coverage`),
+  // The start answer is the run itself: 202 for a new run, 200 for the run that is already active.
+  startFindingDetection: (id: string, notes: string) =>
+    post<FindingDetection>(`/exploration/findings/${encodeURIComponent(id)}/detections`, { notes }),
+  stopFindingDetection: (runId: number) =>
+    post<{ stopped: boolean }>(`/exploration/detections/${runId}/stop`, {}),
   deepenFinding: (id: string, description: string) =>
     post<FindingDeepenResponse>(`/exploration/findings/${id}/deepen`, { description }),
   intents: (task?: string) => get<TaskNode[]>(`/exploration/intents${tq(task)}`).then(arr),

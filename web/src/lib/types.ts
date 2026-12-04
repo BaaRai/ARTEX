@@ -500,6 +500,7 @@ export interface Finding {
   severity: Severity;
   status: FindingStatus;
   ticket_id: string; // external ticket reference (Jira, ServiceNow, ...); empty string when unset
+  detection_summary?: DetectionSummary; // latest detection run; absent when the finding has none
   summary: string;
   evidence: string;
   report?: string; // detailed report (Markdown); returned only by the detail endpoint, empty in lists
@@ -580,6 +581,7 @@ export interface FindingQuery {
   task?: string; // task id; "all"/empty = no task filter
   query?: string;
   sort?: "severity" | "time";
+  detection?: DetectionFilter; // state of the latest detection run
   // asset tree node key; selecting a node selects its whole subtree. Empty = no asset filter.
   assetScope?: string;
 }
@@ -734,6 +736,96 @@ export interface FindingRetest {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+}
+
+// ---- Detections (finding-bound detection rules, issue #87) ----
+export type DetectionRunStatus = "pending" | "running" | "completed" | "failed" | "stopped";
+export type DetectionOutcome = "" | "validated" | "partial" | "telemetry_gap" | "unvalidated" | "no_rules";
+export type DetectionFilter = "all" | "none" | "running" | "failed" | "gap" | "validated";
+export type DetectionValidation =
+  | "unvalidated"
+  | "validated"
+  | "noisy"
+  | "no_hit"
+  | "telemetry_gap"
+  | "syntax_error"
+  | "inconclusive";
+
+// DetectionSummary is the latest run of a finding as the findings lists carry it. Never sent to agents.
+export interface DetectionSummary {
+  status: DetectionRunStatus;
+  outcome: DetectionOutcome;
+  rules_total: number;
+  validated: number;
+  telemetry_gap: number;
+  last_run_at: string;
+}
+
+export interface DetectionStatusInfo {
+  mode: "on" | "off";
+  concurrency?: number;
+}
+
+export interface ActiveFindingDetection {
+  id: number;
+  finding_id: number;
+  status: "pending" | "running";
+  phase: string;
+  path: "engine" | "agent";
+  conversation_id: number | null;
+  created_at: string;
+  started_at: string | null;
+}
+
+// FindingDetection is one run. Engine runs (path "engine") have no conversation.
+export interface FindingDetection {
+  id: number;
+  finding_id: number;
+  conversation_id: number | null;
+  path: "engine" | "agent";
+  trigger_kind: "manual" | "auto";
+  status: DetectionRunStatus;
+  phase: string;
+  outcome: DetectionOutcome;
+  end_code: string;
+  notes: string;
+  summary: string; // written by a model that read target data: plain text only
+  error: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+// DetectionRule: every text field is untrusted (model output derived from target data); render as plain text.
+export interface DetectionRule {
+  id: number;
+  detection_id: number;
+  finding_id: number;
+  parent_id: number | null;
+  stage: "attempt" | "success" | "post_exploitation" | "agent_behavior";
+  format: "sigma" | "kql" | "suricata" | "waf_imperva" | "waf_f5" | "yara";
+  data_source: string;
+  technology: string;
+  attack_techniques: string[];
+  title: string;
+  body: string;
+  coverage: string;
+  validation: DetectionValidation;
+  positive_hits: number | null;
+  baseline_hits: number | null;
+  created_at: string;
+}
+
+// DetectionCoverage is the header of a task's Detections tab (own findings only).
+export interface DetectionCoverage {
+  findings_total: number;
+  with_detection: number;
+  with_validated: number;
+  telemetry_gaps: number;
+  running: number;
+  rules_total: number;
+  validated_rules: number;
+  telemetry_gap_rules: number;
 }
 
 export interface FindingComment {

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { FindingDetectionDialog } from "@/components/finding-detection-dialog";
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
@@ -39,10 +40,18 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api } from "@/lib/api";
+import {
+  activeDetectionFingerprint,
+  DETECTION_FILTERS,
+  detectionFilterLabels,
+  parseDetectionFilter,
+} from "@/lib/finding-detections";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { statusMeta } from "@/lib/status";
 import type {
+  ActiveFindingDetection,
   ActiveFindingRetest,
+  DetectionFilter,
   Finding,
   FindingAssetNode,
   FindingGroup,
@@ -50,6 +59,7 @@ import type {
   FindingStatus,
   Severity,
 } from "@/lib/types";
+import { useDetectionEnabled } from "@/lib/use-detection-enabled";
 import { cn } from "@/lib/utils";
 
 import { AssetTree, assetPathOf } from "./_components/asset-tree";
@@ -160,9 +170,15 @@ export default function FindingsPage() {
     .map((item) => item.id)
     .join(",");
   const retestRefreshVersion = React.useRef(0);
+  // Detections ship switched off: while they are, the column, the filter, the row action and this poll do not exist.
+  const detectionEnabled = useDetectionEnabled() === true;
+  const [detectionFilter, setDetectionFilter] = React.useState<DetectionFilter>("all");
+  const [detectionFinding, setDetectionFinding] = React.useState<Finding | null>(null);
+  const [activeDetections, setActiveDetections] = React.useState<Record<string, ActiveFindingDetection>>({});
+  const activeDetectionKey = activeDetectionFingerprint(Object.values(activeDetections));
   const [deepenDescription, setDeepenDescription] = React.useState("");
   const [deepening, setDeepening] = React.useState(false);
-  const filterFingerprint = JSON.stringify([severity, status, vulnclass, task, sort, query]);
+  const filterFingerprint = JSON.stringify([severity, status, vulnclass, task, sort, query, detectionFilter]);
   const activeFilterFingerprint = React.useRef(filterFingerprint);
   activeFilterFingerprint.current = filterFingerprint;
 
@@ -191,6 +207,37 @@ export default function FindingsPage() {
       clearTimeout(timer);
     };
   }, []);
+
+  // The same for detections: one request for all rows and views, the next one after the previous finished. A run that
+  // starts or ends changes activeDetectionKey, which reloads the lists below so the badges follow.
+  React.useEffect(() => {
+    if (!detectionEnabled) {
+      setActiveDetections({});
+      setDetectionFilter("all");
+      return;
+    }
+    let disposed = false;
+    let failed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refreshDetections() {
+      try {
+        const rows = await api.activeFindingDetections();
+        if (disposed) return;
+        setActiveDetections(Object.fromEntries(rows.map((item) => [String(item.finding_id), item])));
+        failed = false;
+      } catch (error) {
+        if (!disposed && !failed) toast.error(`Failed to load detection status: ${(error as Error).message}`);
+        failed = true;
+      } finally {
+        if (!disposed) timer = setTimeout(() => void refreshDetections(), 3000);
+      }
+    }
+    void refreshDetections();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [detectionEnabled]);
 
   React.useEffect(() => {
     const raw = getLocalStorageValue(FINDING_LIST_PREFERENCE_KEY);
@@ -286,7 +333,7 @@ export default function FindingsPage() {
       await api.exportFindings({
         format: exportFormat,
         scope: exportScope,
-        filters: { severity, status, vulnclass, task, query, sort },
+        filters: { severity, status, vulnclass, task, query, sort, detection: detectionFilter },
         ids: [...selectedIds],
       });
       setExportOpen(false);
@@ -330,6 +377,7 @@ export default function FindingsPage() {
         task,
         query,
         sort,
+        detection: detectionFilter,
         assetScope: activeAssetScope ?? undefined,
       });
       if (request !== flatRequest.current || activeFilterFingerprint.current !== requestFilter) return;
@@ -339,7 +387,19 @@ export default function FindingsPage() {
       // Polling keeps the last successful snapshot visible.
       setFlat((current) => ({ ...current, loading: false }));
     }
-  }, [activeAssetScope, filterFingerprint, flatPage, flatPageSize, severity, status, vulnclass, task, query, sort]);
+  }, [
+    activeAssetScope,
+    detectionFilter,
+    filterFingerprint,
+    flatPage,
+    flatPageSize,
+    severity,
+    status,
+    vulnclass,
+    task,
+    query,
+    sort,
+  ]);
 
   // loadAssetTree fetches the whole asset tree. The tree doesn't change with the selected node (otherwise
   // picking one would collapse it into a single chain), so no assetScope here.
@@ -349,7 +409,7 @@ export default function FindingsPage() {
     const request = ++assetTreeRequest.current;
     setAssetTree((current) => ({ ...current, loading: true }));
     try {
-      const result = await api.findingAssetTree({ severity, status, vulnclass, task, query, sort });
+      const result = await api.findingAssetTree({ severity, status, vulnclass, task, query, sort, detection: detectionFilter });
       if (request !== assetTreeRequest.current || activeFilterFingerprint.current !== requestFilter) return;
       setAssetTree({
         nodes: result.nodes ?? [],
@@ -364,7 +424,7 @@ export default function FindingsPage() {
       setAssetTree((current) => ({ ...current, loading: false }));
       toast.error(`Failed to load the asset tree: ${(e as Error).message}`);
     }
-  }, [filterFingerprint, severity, status, vulnclass, task, query, sort]);
+  }, [detectionFilter, filterFingerprint, severity, status, vulnclass, task, query, sort]);
 
   const refreshGroups = React.useCallback(async () => {
     const requestFilter = filterFingerprint;
@@ -380,6 +440,7 @@ export default function FindingsPage() {
         task,
         query,
         sort,
+        detection: detectionFilter,
       });
       if (request !== groupsRequest.current || activeFilterFingerprint.current !== requestFilter) return;
       setGroups(result.items);
@@ -388,7 +449,7 @@ export default function FindingsPage() {
     } catch {
       // Polling keeps the last successful snapshot visible.
     }
-  }, [filterFingerprint, page, pageSize, severity, status, vulnclass, task, query, sort]);
+  }, [detectionFilter, filterFingerprint, page, pageSize, severity, status, vulnclass, task, query, sort]);
 
   const loadGroup = React.useCallback(
     async (key: string, groupPage: number, groupPageSize: number) => {
@@ -417,6 +478,7 @@ export default function FindingsPage() {
           task: key,
           query,
           sort,
+          detection: detectionFilter,
         });
         if (groupRequests.current[key] !== request || activeFilterFingerprint.current !== requestFilter) return;
         setGroupFindings((current) => ({
@@ -447,7 +509,7 @@ export default function FindingsPage() {
         }));
       }
     },
-    [filterFingerprint, severity, status, vulnclass, query, sort],
+    [detectionFilter, filterFingerprint, severity, status, vulnclass, query, sort],
   );
 
   React.useEffect(() => {
@@ -524,8 +586,9 @@ export default function FindingsPage() {
   React.useEffect(() => {
     if (!preferencesHydrated || view !== "asset") return;
     void activeRetestFingerprint; // a finished retest may change asset counts under the status filter.
+    void activeDetectionKey; // a finished run may change asset counts under the detection filter.
     void loadAssetTree();
-  }, [activeRetestFingerprint, loadAssetTree, preferencesHydrated, view]);
+  }, [activeDetectionKey, activeRetestFingerprint, loadAssetTree, preferencesHydrated, view]);
 
   // Poll only the current view: the flat view refreshes its page, the grouped view refreshes group headers and every expanded group (their paginations are independent).
   // The asset view queries once (see the return below); its left tree is a navigation structure, no need to recompute it every 5 seconds.
@@ -533,6 +596,7 @@ export default function FindingsPage() {
   React.useEffect(() => {
     if (!preferencesHydrated) return;
     void activeRetestFingerprint; // including the non-polling asset view, refresh triage status after a retest finishes.
+    void activeDetectionKey; // likewise the detection badges when a run starts or ends.
     const refresh = () => {
       if (view === "flat" || view === "asset") {
         if (!flatStateRef.current.loading) void loadFlat();
@@ -549,7 +613,7 @@ export default function FindingsPage() {
     if (view === "asset") return;
     const timer = setInterval(refresh, 5000);
     return () => clearInterval(timer);
-  }, [activeRetestFingerprint, loadFlat, loadGroup, preferencesHydrated, refreshGroups, view]);
+  }, [activeDetectionKey, activeRetestFingerprint, loadFlat, loadGroup, preferencesHydrated, refreshGroups, view]);
 
   React.useEffect(() => {
     const lastPage = Math.max(1, Math.ceil(groupTotal / pageSize));
@@ -782,6 +846,9 @@ export default function FindingsPage() {
     onStatusChange: updateStatus,
     onRetest: setRetestFinding,
     activeRetests,
+    detectionEnabled,
+    onDetect: setDetectionFinding,
+    activeDetections,
     onDeepen: openDeepen,
     onDelete: deleteFinding,
   };
@@ -939,6 +1006,21 @@ export default function FindingsPage() {
             </SelectContent>
           </Select>
 
+          {detectionEnabled ? (
+            <Select value={detectionFilter} onValueChange={(v) => setDetectionFilter(parseDetectionFilter(v))}>
+              <SelectTrigger size="sm" className="w-44" aria-label="Filter by detection state">
+                <SelectValue placeholder="Detection" />
+              </SelectTrigger>
+              <SelectContent>
+                {DETECTION_FILTERS.map((v) => (
+                  <SelectItem key={v} value={v}>
+                    {detectionFilterLabels[v]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
+
           <Select value={sort} onValueChange={(v) => setSort(v as "severity" | "time")}>
             <SelectTrigger size="sm" className="w-36">
               <SelectValue />
@@ -1072,11 +1154,11 @@ export default function FindingsPage() {
                         <span className="text-xs tabular-nums text-muted-foreground">
                           {fmtTime(group.last_found_at)}
                         </span>
-                        {group.task_id !== null && (
+                        {group.task_id !== null && Number.isSafeInteger(Number(group.task_id)) && (
                           <Button size="icon-sm" variant="ghost" asChild>
                             <Link
-                              href={`/function/tasks/detail?id=${encodeURIComponent(String(group.task_id))}`}
-                              aria-label={`View task #${group.task_id}`}
+                              href={`/function/tasks/detail?id=${Number(group.task_id)}`}
+                              aria-label={`View task #${Number(group.task_id)}`}
                             >
                               <ArrowUpRightIcon />
                             </Link>
@@ -1146,6 +1228,33 @@ export default function FindingsPage() {
             setActiveRetests((current) => ({ ...current, [findingId]: active }));
           }}
           onClose={() => setRetestFinding(null)}
+        />
+      ) : null}
+
+      {detectionEnabled && detectionFinding?.finding_id ? (
+        <FindingDetectionDialog
+          key={detectionFinding.finding_id}
+          findingId={detectionFinding.finding_id}
+          findingName={detectionFinding.name || detectionFinding.vulnclass || detectionFinding.summary}
+          onStarted={(run) => {
+            const findingId = detectionFinding.finding_id;
+            if (!findingId || !["pending", "running"].includes(run.status)) return;
+            // Show the run at once; the next poll of the active runs confirms it.
+            setActiveDetections((current) => ({
+              ...current,
+              [findingId]: {
+                id: run.id,
+                finding_id: run.finding_id,
+                status: run.status === "pending" ? "pending" : "running",
+                phase: run.phase,
+                path: run.path,
+                conversation_id: run.conversation_id,
+                created_at: run.created_at,
+                started_at: run.started_at,
+              },
+            }));
+          }}
+          onClose={() => setDetectionFinding(null)}
         />
       ) : null}
 

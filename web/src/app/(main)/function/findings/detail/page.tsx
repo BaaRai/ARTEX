@@ -10,6 +10,7 @@ import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
 import { FindingCommentsPanel } from "@/components/finding-comments-panel";
+import { FindingDetectionPanel } from "@/components/finding-detection-panel";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
@@ -424,9 +425,16 @@ function FindingDetailInner() {
               </Card>
             </div>
 
-            {/* Left column (below Digest): retest, evidence, traffic, report */}
+            {/* Left column (below Digest): retest, detections, evidence, traffic, report */}
             <div className="flex min-w-0 flex-col gap-4 lg:col-span-2 lg:col-start-1 lg:row-start-2">
               <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
+              <FindingDetectionPanel
+                key={`detections-${id}`}
+                findingId={id}
+                readOnly={finding.inherited}
+                linkToFinding={false}
+                onCompleted={load}
+              />
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">Evidence / PoC</CardTitle>

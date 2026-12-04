@@ -36,6 +36,17 @@ import type {
   TrafficEvidenceSnapshot,
 } from "../types";
 import * as D from "./data";
+import {
+  advanceMockDetections,
+  mockActiveDetections,
+  mockDetectionCoverage,
+  mockDetectionMatches,
+  mockDetectionRuns,
+  mockDetectionRules,
+  mockDetectionSummary,
+  mockStartDetection,
+  mockStopDetection,
+} from "./detections";
 
 const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 
@@ -516,12 +527,19 @@ function mockFilterFindings(q: URLSearchParams): (typeof mockFindings)[number][]
   const status = q.get("status");
   const vulnclass = q.get("vulnclass");
   const taskID = q.get("task_id");
+  const detection = q.get("detection");
+  if (detection) list = list.filter((finding) => mockDetectionMatches(mockFindingNumber(finding.id), detection));
   if (severity) list = list.filter((finding) => finding.severity === severity);
   if (status) list = list.filter((finding) => finding.status === status);
   if (vulnclass) list = list.filter((finding) => finding.vulnclass === vulnclass);
   if (taskID === "__unassigned__") list = list.filter((finding) => !finding.task_id);
   else if (taskID) list = list.filter((finding) => finding.task_id === taskID);
   return list;
+}
+
+// The real API's finding ids are numbers; the mock's are strings like "f-1", numbered by position.
+function mockFindingNumber(findingID: string): number {
+  return D.findings.findIndex((item) => item.id === findingID) + 1;
 }
 
 function mockFindingMatchesQuery(finding: (typeof mockFindings)[number], query: string | null): boolean {
@@ -1047,6 +1065,7 @@ function parseBody(body?: BodyInit | null): Record<string, unknown> {
 
 export async function mockHandle<T>(method: string, rawPath: string, body?: BodyInit | null): Promise<T> {
   advanceMockRetests();
+  advanceMockDetections();
   await delay();
   const [path, qs] = rawPath.split("?");
   const q = new URLSearchParams(qs ?? "");
@@ -1058,6 +1077,29 @@ export async function mockHandle<T>(method: string, rawPath: string, body?: Body
 
 function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Record<string, unknown>): unknown {
   const task = q.get("task") ?? undefined;
+
+  // ── detections (issue #91); the mock server always has them switched on ──
+  if (path === "/detection/status" && m === "GET") return { mode: "on", concurrency: 1 };
+  if (path === "/exploration/findings/detections/active" && m === "GET") {
+    return { detections: mockActiveDetections((n) => D.findings[n - 1].id) };
+  }
+  if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "detections" && seg.length === 4) {
+    const finding = mockFindings.find((item) => item.id === seg[2]);
+    if (!finding) throw new Error("finding not found");
+    if (m === "POST") return mockStartDetection(mockFindingNumber(finding.id), String(b.notes ?? ""));
+    return { runs: mockDetectionRuns(mockFindingNumber(finding.id)) };
+  }
+  if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "detection-rules" && seg.length === 4) {
+    const finding = mockFindings.find((item) => item.id === seg[2]);
+    if (!finding) throw new Error("finding not found");
+    return { rules: mockDetectionRules(mockFindingNumber(finding.id)) };
+  }
+  if (seg[0] === "exploration" && seg[1] === "detections" && seg[3] === "stop" && m === "POST") {
+    return { stopped: mockStopDetection(Number(seg[2])) };
+  }
+  if (seg[0] === "tasks" && seg[2] === "detection-coverage" && m === "GET") {
+    return mockDetectionCoverage(mockFindings.filter((f) => f.task_id === seg[1]).map((f) => mockFindingNumber(f.id)));
+  }
 
   if (path === "/chat/mentions" && m === "GET") {
     const kind = q.get("kind") ?? "";
@@ -2175,6 +2217,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       ...f,
       finding_id: f.id,
       traffic_count: mockTrafficCount(f.id),
+      detection_summary: mockDetectionSummary(mockFindingNumber(f.id)),
       ...(inherited ? { inherited: true, source_task_id: f.task_id } : {}),
     };
   }
@@ -2186,6 +2229,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       report: undefined,
       finding_id: f.id,
       traffic_count: mockTrafficCount(f.id),
+      detection_summary: mockDetectionSummary(mockFindingNumber(f.id)),
     });
     if (task) {
       const owner = mockTasks.find((item) => item.id === task);
