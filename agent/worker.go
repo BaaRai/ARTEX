@@ -765,6 +765,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		opts.Hooks = hooks
 	}
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
+	// Stall guard: refuse further action tools after a long run of calls with no
+	// write-back, so a spinning worker records what it learned and ends (stall.go).
+	opts.Hooks = StallHooks(opts.Hooks, workerStallLimit())
 	// The session id is the provider-side identity (session header, usage metering)
 	// with or without persistence; Norma only puts it on ctx when it writes a transcript.
 	opts.SessionID = WorkerSessionID(ts.ID(), intent.ID)
