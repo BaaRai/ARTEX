@@ -336,4 +336,4 @@ Receita (copiar dos pins exatos, sem inventar versão):
 - [x] Task 5 · commit daabf2d
 - [x] Task 6 · commit c707245
 - [x] Task 7 · commit 5c161e1
-- [ ] Task 8 · commit ______ (wave commit + deploy)
+- [x] Task 8 · commit f5c6128 (wave commit + deploy)
