@@ -25,6 +25,7 @@ import (
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	actool "github.com/Autumn-27/norma/tool"
@@ -416,6 +417,8 @@ func (m *Manager) Enrich() *enrich.Engine { return m.enrich }
 // NewManager connects to PostgreSQL and, if proxyAddr is non-empty, starts the
 // traffic-recording proxy. PostgreSQL is required (it is the single data source).
 func NewManager(dir, proxyAddr string) (*Manager, error) {
+	// Before any agent or tool exists (datadir_private.go).
+	disableNormaRipgrepInstall()
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, err
@@ -431,6 +434,13 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
+	}
+	// cmd/artex runs this before the isolation self-test and fails the start on
+	// an error unless the operator opts out (ARTEX_ALLOW_UNISOLATED=1), as for the
+	// key directory. Here it covers every other way a Manager is built, and only
+	// logs: the start decision is made there.
+	if err := LockDownPrivateDataDirs(dir); err != nil {
+		log.Printf("[data] keep transcripts and noa owner-only: %v", err)
 	}
 	dsn, source, err := pgdb.DSN()
 	if err != nil {
@@ -483,6 +493,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
 		taskUserAgents: cfg.TaskUserAgents,
 	}
+	// Load the global egress proxy before starting listeners so a read error
+	// fails closed instead of silently serving direct egress.
+	if err := m.loadGlobalProxy(pg); err != nil {
+		_ = pg.Close()
+		return nil, err
+	}
 	// Behind any proxy in the path (the recording proxy, the global egress proxy,
 	// or a custom tool's own proxy) the proxy chooses the address, so a target
 	// approval is name-only.
@@ -517,6 +533,11 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			m.traffic = tr
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind ARTEX_TAMPER_HOOKS_ENABLED=1
+			if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
+				// Neither the stored value nor err (which quotes it) is logged: both
+				// can carry the proxy credentials.
+				log.Printf("[proxy] global proxy %q invalid, ignored; set it again in Settings (shown without credentials, empty when it cannot be parsed)", proxyWithoutCredentials(m.globalProxy))
+			}
 			if scfg, ok := traffic.SOCKS5ConfigFromEnv(); ok {
 				scfg.DialContext = m.interceptor.DialSOCKS5
 				scfg.ResolveUDP4 = m.interceptor.ResolveUDP4
@@ -568,20 +589,16 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
 		m.webSearchProxy = v
 	}
-	// Global egress proxy (default: direct). When capture is on, feed it to the
-	// MITM as its upstream so recorded traffic exits through it; when capture is
-	// off, ProxyAddr hands it to agents directly (bash env / WebFetch).
-	if v, ok, _ := pg.GetSetting(settingGlobalProxy); ok {
-		m.globalProxy = strings.TrimSpace(v)
-	}
-	if m.traffic != nil {
-		if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
-			// Neither the stored value nor err (which quotes it) is logged: both
-			// can carry the proxy credentials.
-			log.Printf("[proxy] global proxy %q invalid, ignored; set it again in Settings (shown without credentials, empty when it cannot be parsed)", proxyWithoutCredentials(m.globalProxy))
-		}
-	}
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
+	// Panel-side asset probes are agent-triggered: while the sandbox is required,
+	// they leave through the task's sandbox egress policy, as WebFetch and custom
+	// HTTP tools do, instead of the recording proxy that has no destination check.
+	m.enrich.SetSandboxPolicy(func(ctx context.Context) *sandbox.EgressPolicy {
+		if !agent.SandboxRequired() {
+			return nil
+		}
+		return agent.SandboxEgressPolicy(ctx)
+	})
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
 	m.syncBrowserMCPProxy()
@@ -965,6 +982,33 @@ func (m *Manager) ProxyCACert() string {
 		return ""
 	}
 	return m.traffic.CACertPath()
+}
+
+// globalProxyReader is the slice of *db.DB needed to load global_proxy at
+// manager startup, kept small so load failures are unit-testable without Postgres.
+type globalProxyReader interface {
+	GetSetting(key string) (value string, ok bool, err error)
+}
+
+// loadGlobalProxy reads settingGlobalProxy from g and updates m.globalProxy.
+// An absent setting clears m.globalProxy to direct egress; a read error leaves
+// m.globalProxy untouched and fails closed so startup never falls back to direct.
+func (m *Manager) loadGlobalProxy(g globalProxyReader) error {
+	if g == nil {
+		return fmt.Errorf("read %s: nil settings store", settingGlobalProxy)
+	}
+	v, ok, err := g.GetSetting(settingGlobalProxy)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", settingGlobalProxy, err)
+	}
+	m.mu.Lock()
+	if ok {
+		m.globalProxy = strings.TrimSpace(v)
+	} else {
+		m.globalProxy = ""
+	}
+	m.mu.Unlock()
+	return nil
 }
 
 // GlobalProxy returns the configured global egress proxy URL (empty = direct).

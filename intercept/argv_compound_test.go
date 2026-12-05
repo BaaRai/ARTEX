@@ -158,8 +158,6 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		{"taskset pid mode", "taskset -p 1234"},
 		{"chrt pid mode", "chrt -p 1234"},
 		{"xargs -l echo nmap does not match nmap", "xargs -l echo nmap"},
-		{"shell unknown option before -c", "bash --unknown-opt -c 'nmap -p 80 x'"},
-		{"shell opaque option before -c", "bash $OPT -c 'nmap -p 80 x'"},
 		{"shell script mode with -x", "bash -x nmap"},
 		{"shell script file", "bash nmap"},
 		{"shell -- before -c treats -c as script", "bash -- -c 'nmap -p 80 x'"},
@@ -172,9 +170,6 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		{"parallel :::+ separator", "parallel :::+ nmap"},
 		{"chroot without command", "chroot /"},
 		{"busybox list mode", "busybox --list"},
-		{"eval opaque leading arg", "eval $CMD nmap"},
-		{"opaque command token", "$CMD -p 80 x"},
-		{"nested payload depth 4 exceeds limit", `bash -c "sh -c \"bash -c 'eval \\\"nmap -p 80 x\\\"'\""`},
 		{"unparsable single quote", "nmap 'unterminated"},
 		{"unparsable subst", "nmap $("},
 		{"empty command", ""},
@@ -185,6 +180,31 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 			t.Run(action+"/nomatch/"+tc.name, func(t *testing.T) {
 				if dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(tc.cmd)); ok {
 					t.Errorf("%s [\"nmap\"] on %q unexpectedly matched: %+v", action, tc.cmd, dec)
+				}
+			})
+		}
+	}
+
+	// A program word, payload or option built at run time, or a payload nested
+	// past the limit, may run nmap: the rule asks, and a deny rule's ask
+	// times out to deny.
+	nmapMayMatch := []struct {
+		name string
+		cmd  string
+	}{
+		{"shell unknown option before -c", "bash --unknown-opt -c 'nmap -p 80 x'"},
+		{"shell opaque option before -c", "bash $OPT -c 'nmap -p 80 x'"},
+		{"eval opaque leading arg", "eval $CMD nmap"},
+		{"opaque command token", "$CMD -p 80 x"},
+		{"nested payload depth 4 exceeds limit", `bash -c "sh -c \"bash -c 'eval \\\"nmap -p 80 x\\\"'\""`},
+	}
+
+	for _, action := range []string{"deny", "ask"} {
+		for _, tc := range nmapMayMatch {
+			t.Run(action+"/maymatch/"+tc.name, func(t *testing.T) {
+				dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(tc.cmd))
+				if !ok || dec.Action != "ask" || (action == "deny" && dec.TimeoutAction != "deny") {
+					t.Errorf("%s [\"nmap\"] on %q: got (%+v, %v), want an ask", action, tc.cmd, dec, ok)
 				}
 			})
 		}
@@ -206,7 +226,7 @@ func TestArgvDenyMultiTokenAndPathRules(t *testing.T) {
 		{"git config path qualified with flag", `["git","config"]`, "/usr/bin/git config --list", true},
 		{"git config via command", `["git","config"]`, "command git config --list", true},
 		{"git config via sudo", `["git","config"]`, "sudo git config user.name foo", true},
-		{"git config opaque subcommand", `["git","config"]`, "git $SUB --list", false},
+		{"git config opaque subcommand may match", `["git","config"]`, "git $SUB --list", true},
 		{"git status does not match git config", `["git","config"]`, "git status", false},
 		{"exact path rule matches exact path", `["/usr/bin/nmap"]`, "/usr/bin/nmap -p 80 x", true},
 		{"exact path rule does not match bare name", `["/usr/bin/nmap"]`, "nmap -p 80 x", false},
@@ -231,20 +251,20 @@ func TestArgvAllowRemainsStrict(t *testing.T) {
 		cmd  string
 		want bool
 	}{
-		{"nmap -p 80 x", true},
-		{"command nmap x", false},
-		{"nmap x; true", false},
-		{"bash -c 'nmap x'", false},
-		{"/usr/bin/nmap x", false},
-		{"sudo nmap x", false},
-		{"env FOO=1 nmap x", false},
-		{"nmap $(id)", false},
+		{"whois -p 80 x", true},
+		{"command whois x", false},
+		{"whois x; true", false},
+		{"bash -c 'whois x'", false},
+		{"/usr/bin/whois x", false},
+		{"sudo whois x", false},
+		{"env FOO=1 whois x", false},
+		{"whois $(id)", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.cmd, func(t *testing.T) {
-			_, got := matchSingleArgvRule("allow", `["nmap"]`, "Bash", bashInput(tc.cmd))
+			_, got := matchSingleArgvRule("allow", `["whois"]`, "Bash", bashInput(tc.cmd))
 			if got != tc.want {
-				t.Errorf("allow [\"nmap\"] on %q = %v, want %v", tc.cmd, got, tc.want)
+				t.Errorf("allow [\"whois\"] on %q = %v, want %v", tc.cmd, got, tc.want)
 			}
 		})
 	}
@@ -256,15 +276,15 @@ func TestArgvCompoundMalformedInputDoesNotPanic(t *testing.T) {
 		[]byte(``),
 		[]byte(`not json`),
 		[]byte(`{}`),
-		bashInput(`nmap 'unterminated`),
-		bashInput(`nmap $(`),
+		bashInput(`whois 'unterminated`),
+		bashInput(`whois $(`),
 		bashInput(`if then fi; (( (`),
 		bashInput(`bash -c "unterminated`),
 		bashInput(`eval "((("`),
 	}
 	for _, action := range []string{"deny", "ask", "allow"} {
 		for _, in := range inputs {
-			if dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", in); ok {
+			if dec, ok := matchSingleArgvRule(action, `["whois"]`, "Bash", in); ok {
 				t.Errorf("%s matched malformed input %q: %+v", action, string(in), dec)
 			}
 		}
@@ -274,18 +294,116 @@ func TestArgvCompoundMalformedInputDoesNotPanic(t *testing.T) {
 func TestArgvPriorityPreservedWithCompoundDeny(t *testing.T) {
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
-		{ID: 1, Name: "allow simple nmap", Enabled: true, Priority: 100, MatchTarget: "tool_input", MatchType: "argv", Pattern: `["nmap"]`, Action: "allow"},
-		{ID: 2, Name: "deny compound nmap", Enabled: true, Priority: 50, MatchTarget: "tool_input", MatchType: "argv", Pattern: `["nmap"]`, Action: "deny"},
+		{ID: 1, Name: "allow simple whois", Enabled: true, Priority: 100, MatchTarget: "tool_input", MatchType: "argv", Pattern: `["whois"]`, Action: "allow"},
+		{ID: 2, Name: "deny compound whois", Enabled: true, Priority: 50, MatchTarget: "tool_input", MatchType: "argv", Pattern: `["whois"]`, Action: "deny"},
 	})
 
 	// Simple command hits the higher-priority allow rule.
-	dec, ok := ic.Match("Bash", bashInput("nmap -p 80 x"))
+	dec, ok := ic.Match("Bash", bashInput("whois -p 80 x"))
 	if !ok || dec.Action != "allow" || dec.RuleID != 1 {
-		t.Fatalf("simple nmap: got (%+v, %v), want allow rule 1", dec, ok)
+		t.Fatalf("simple whois: got (%+v, %v), want allow rule 1", dec, ok)
 	}
 	// Compound command fails the strict allow rule and falls through to the deny rule.
-	dec, ok = ic.Match("Bash", bashInput("nmap -p 80 x; true"))
+	dec, ok = ic.Match("Bash", bashInput("whois -p 80 x; true"))
 	if !ok || dec.Action != "deny" || dec.RuleID != 2 {
-		t.Fatalf("compound nmap: got (%+v, %v), want deny rule 2", dec, ok)
+		t.Fatalf("compound whois: got (%+v, %v), want deny rule 2", dec, ok)
+	}
+}
+
+// An ANSI-C string is fixed text: $'nmap' and $'\x6emap' run nmap.
+func TestArgvDenyDecodesANSICQuoting(t *testing.T) {
+	for _, cmd := range []string{`$'nmap' -sV x`, `$'\x6emap' -sV x`, `$'\156map' -sV x`, `n$'\u006d'ap x`, `bash -c $'nmap x'`} {
+		if _, ok := matchSingleArgvRule("deny", `["nmap"]`, "Bash", bashInput(cmd)); !ok {
+			t.Errorf("deny nmap missed %q", cmd)
+		}
+	}
+	if _, ok := matchSingleArgvRule("deny", `["nmap"]`, "Bash", bashInput(`$'nmapx' x`)); ok {
+		t.Error(`deny nmap matched $'nmapx'`)
+	}
+}
+
+func TestUnescapeANSIC(t *testing.T) {
+	for in, want := range map[string]string{
+		`rm`:          "rm",
+		`r\x6d`:       "rm",
+		`r\155`:       "rm",
+		`r\u006D`:     "rm",
+		`r\U0000006d`: "rm",
+		`-r\x66`:      "-rf",
+		`a\tb\n`:      "a\tb\n",
+		`\'\"\\\?`:    `'"\?`,
+		`\e\E`:        "\x1b\x1b",
+		`\cA`:         "\x01",
+		`\q\x`:        `\q\x`,
+	} {
+		if got := unescapeANSIC(in); got != want {
+			t.Errorf("unescapeANSIC(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A text deny or ask rule on a Bash command also meets the command as the
+// shell decodes it: quotes, backslashes, ANSI-C strings and line
+// continuations removed, each command on its own line.
+func TestTextRulesMatchShellDecodedCommand(t *testing.T) {
+	const rmrf = `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f|-[a-z]*r[a-z]*\s+-+[a-z]*f)`
+	cmds := []string{
+		`rm -rf ./x`,
+		`r\m -rf ./x`,
+		`\r\m -rf ./x`,
+		`r''m -rf ./x`,
+		`"r"m -rf ./x`,
+		`'rm' -rf ./x`,
+		`/bin/r\m -rf ./x`,
+		`$'rm' -rf ./x`,
+		`$'r\x6d' -rf ./x`,
+		`rm -r''f ./x`,
+		`rm -r"f" ./x`,
+		`rm $'-rf' ./x`,
+		`rm -r$'f' ./x`,
+		`rm -R -$'f' ./x`,
+		`command r\m -rf ./x`,
+		"r\\\nm -rf ./x",
+		"rm -r\\\nf ./x",
+		"rm -r \\\n -f ./x",
+		"cd ./w\nr''m -rf ./x",
+		"true\nrm -rf ./x",
+		"echo $(r\\m -rf ./x)",
+	}
+	stringCmds := []string{`r\m -rf ./x`, `r''m -rf ./x`, `"r"m -rf ./x`, `rm -r''f ./x`, `rm -r$'f' ./x`}
+	for _, action := range []string{"deny", "ask"} {
+		for _, typ := range []string{"regex", "string"} {
+			pattern, hits := rmrf, cmds
+			if typ == "string" {
+				pattern, hits = "rm -rf", stringCmds
+			}
+			ic := New(nil)
+			ic.SetRulesForTest([]db.InterceptRule{{ID: 1, Name: "rm", Enabled: true, Priority: 100,
+				MatchTarget: "tool_input", MatchType: typ, Pattern: pattern, Action: action}})
+			for _, cmd := range hits {
+				if _, ok := ic.Match("Bash", bashInput(cmd)); !ok {
+					t.Errorf("%s %s rule missed %q", action, typ, cmd)
+				}
+			}
+			for _, cmd := range []string{`rm -r ./x`, `echo r\m`, `ls -rf`} {
+				if _, ok := ic.Match("Bash", bashInput(cmd)); ok {
+					t.Errorf("%s %s rule matched %q", action, typ, cmd)
+				}
+			}
+		}
+	}
+
+	// An allow rule is matched on the text as written only.
+	ic := New(nil)
+	ic.SetRulesForTest([]db.InterceptRule{{ID: 1, Name: "allow rm", Enabled: true, Priority: 100,
+		MatchTarget: "tool_input", MatchType: "regex", Pattern: rmrf, Action: "allow"}})
+	if _, ok := ic.Match("Bash", bashInput(`r\m -rf ./x`)); ok {
+		t.Error(`allow rule matched the decoded form of r\m -rf`)
+	}
+	// Other tools are matched as written.
+	ic.SetRulesForTest([]db.InterceptRule{{ID: 1, Name: "deny rm", Enabled: true, Priority: 100,
+		MatchTarget: "tool_input", MatchType: "regex", Pattern: rmrf, Action: "deny"}})
+	if _, ok := ic.Match("Write", []byte(`{"command":"r\\m -rf ./x"}`)); ok {
+		t.Error("a non-Bash tool input was shell-decoded")
 	}
 }

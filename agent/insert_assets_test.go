@@ -496,3 +496,61 @@ func TestInsertAssetsRefusesWhenInterceptRulesUnavailable(t *testing.T) {
 		}
 	}
 }
+
+// TestAssetInterceptCandidatesIPv6URLHost: a URL host that is an IPv6 literal
+// in any spelling, zone-qualified or not, is an IP candidate, so exact_ip,
+// fuzzy_ip and cidr rules see it.
+func TestAssetInterceptCandidatesIPv6URLHost(t *testing.T) {
+	for _, u := range []string{"http://[fe80::1%25eth0]:8080/x", "http://[FE80:0:0:0:0:0:0:1]/"} {
+		_, ips, _ := assetInterceptCandidates(assetInputItem{Type: "service", URL: u})
+		for _, r := range []db.AssetInterceptRule{
+			{Kind: "exact_ip", Pattern: "fe80::1", Enabled: true},
+			{Kind: "fuzzy_ip", Pattern: "fe80::1", Enabled: true},
+			{Kind: "cidr", Pattern: "fe80::/10", Enabled: true},
+		} {
+			if d := db.EvaluateAssetGate([]db.AssetInterceptRule{r}, nil, nil, ips, nil); d.Allowed {
+				t.Fatalf("URL %s: %s rule %s did not block, ips=%v", u, r.Kind, r.Pattern, ips)
+			}
+		}
+	}
+}
+
+// TestInsertAssetsFuzzyIPRuleBlocksIPv6Spellings: a fuzzy_ip block rule holds
+// for every spelling of the address it names, through the insert_assets
+// handler, both for an ip asset and for a URL host.
+func TestInsertAssetsFuzzyIPRuleBlocksIPv6Spellings(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+
+	rule, err := d.CreateAssetInterceptRule("fuzzy_ip", "2001:db8:5e::1", "ipv6 spelling test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteAssetInterceptRule(rule.ID)
+	defer d.Exec(`DELETE FROM assets WHERE ip ILIKE '2001:%db8:%5e:%' OR url ILIKE 'http://[2001:%db8:%5e:%'`)
+
+	ts := NewToolSet(nil, "")
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	items := []any{
+		map[string]any{"type": "ip", "ip": "2001:db8:5e::1"},
+		map[string]any{"type": "ip", "ip": "2001:db8:5e:0:0:0:0:1"},
+		map[string]any{"type": "ip", "ip": "2001:0db8:005e:0000:0000:0000:0000:0001"},
+		map[string]any{"type": "ip", "ip": "2001:DB8:5E::0001"},
+		map[string]any{"type": "service", "url": "http://[2001:db8:5e:0::1]:8080/"},
+		map[string]any{"type": "service", "url": "http://[2001:db8:5e:0:0:0:0:1%25eth0]/"},
+	}
+	out := callInsertAssets(t, ts, map[string]any{"assets": items})
+	if results, _ := out["results"].([]any); len(results) != 0 {
+		t.Fatalf("results=%v, want every spelling blocked", results)
+	}
+	errs, _ := out["errors"].([]any)
+	if len(errs) != len(items) {
+		t.Fatalf("errors=%v, want one per item", errs)
+	}
+	for _, e := range errs {
+		entry, _ := e.(map[string]any)
+		if msg, _ := entry["error"].(string); !strings.Contains(msg, "insertion forbidden") {
+			t.Fatalf("item %v not refused by the block rule: %q", entry["index"], msg)
+		}
+	}
+}

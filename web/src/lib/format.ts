@@ -10,7 +10,8 @@ export function formatBytes(bytes: number | null | undefined, { empty = "0 B" }:
   if (bytes == null || !Number.isFinite(bytes) || bytes <= 0) return empty;
   let value = bytes;
   let unit = 0;
-  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
+  // From 1023.95 the one-decimal value would round up to "1024.0", so move to the next unit there.
+  while (value >= (unit === 0 ? 1024 : 1023.95) && unit < BYTE_UNITS.length - 1) {
     value /= 1024;
     unit++;
   }
