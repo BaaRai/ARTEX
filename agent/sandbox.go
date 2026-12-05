@@ -54,6 +54,10 @@ type SandboxRunInfo struct {
 	TaskDir      string // panel host path for /app/data/tasks/<id>
 	ScopeDomains []string
 	ScopeCIDRs   []string
+	// ResolveScope, when non-nil, refreshes ScopeDomains and ScopeCIDRs on each
+	// sandbox execution or policy check so operator scope approvals and
+	// revocations apply immediately inside an already-running intent or round.
+	ResolveScope func() (domains, cidrs []string)
 }
 
 type sandboxCtxKey struct{}
@@ -70,6 +74,21 @@ func SandboxRunInfoFromContext(ctx context.Context) (SandboxRunInfo, bool) {
 	}
 	v, ok := ctx.Value(sandboxCtxKey{}).(SandboxRunInfo)
 	return v, ok && v.TaskID != ""
+}
+
+// ResolveSandboxRunInfo retrieves per-task sandbox metadata from ctx and, when
+// ResolveScope is set, refreshes ScopeDomains and ScopeCIDRs.
+func ResolveSandboxRunInfo(ctx context.Context) (SandboxRunInfo, bool) {
+	v, ok := SandboxRunInfoFromContext(ctx)
+	if !ok {
+		return SandboxRunInfo{}, false
+	}
+	if v.ResolveScope != nil {
+		domains, cidrs := v.ResolveScope()
+		v.ScopeDomains = domains
+		v.ScopeCIDRs = cidrs
+	}
+	return v, true
 }
 
 // containerWorkdir maps a panel WorkingDir under TaskDir onto /workspace inside the worker.
@@ -95,7 +114,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	if ex == nil || ex.Mode != sandbox.ModeRequired {
 		return sandbox.ExecResponse{}, errors.New("sandbox executor not in required mode")
 	}
-	info, ok := SandboxRunInfoFromContext(ctx)
+	info, ok := ResolveSandboxRunInfo(ctx)
 	if !ok || info.TaskID == "" {
 		return sandbox.ExecResponse{}, fmt.Errorf("%w: no task sandbox run info in context (no local fallback)", sandbox.ErrMissingSandboxContext)
 	}
@@ -200,7 +219,7 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 // of the run, or, when they do not parse or the run carries none, a policy that
 // allows nothing.
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
-	info, _ := SandboxRunInfoFromContext(ctx)
+	info, _ := ResolveSandboxRunInfo(ctx)
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 	if err != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
@@ -220,7 +239,18 @@ func sandboxScopeDialContext(policy *sandbox.EgressPolicy, baseDial func(ctx con
 // SandboxScopeDialContext is the WebFetch sandbox dialer for another panel tool
 // that connects out from the panel process; label names the tool in a refusal.
 func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return sandboxScopeDialContextDynamic(label, func(context.Context) *sandbox.EgressPolicy { return policy }, baseDial)
+}
+
+func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context) *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var policy *sandbox.EgressPolicy
+		if policyFn != nil {
+			policy = policyFn(ctx)
+		}
+		if policy == nil {
+			return nil, fmt.Errorf("sandbox %s blocked: missing task egress policy", label)
+		}
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, fmt.Errorf("sandbox %s blocked invalid target %q: %w", label, addr, err)
@@ -247,7 +277,18 @@ func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDia
 // dialer only sees the proxy, so this is where each hop is checked. A nil
 // policy refuses every hop.
 func sandboxRedirectCheck(policy *sandbox.EgressPolicy, check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	if policy == nil {
+		return sandboxRedirectCheckDynamic(nil, check)
+	}
+	return sandboxRedirectCheckDynamic(func(context.Context) *sandbox.EgressPolicy { return policy }, check)
+}
+
+func sandboxRedirectCheckDynamic(policyFn func(context.Context) *sandbox.EgressPolicy, check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
+		var policy *sandbox.EgressPolicy
+		if policyFn != nil {
+			policy = policyFn(req.Context())
+		}
 		if policy == nil {
 			return errors.New("sandbox WebFetch blocked redirect: missing task egress policy")
 		}
@@ -262,7 +303,8 @@ func sandboxRedirectCheck(policy *sandbox.EgressPolicy, check func(*http.Request
 // sandbox.EgressPolicy before Norma issues any HTTP request.
 type sandboxScopeWebFetchTool struct {
 	actool.CoreTool
-	policy *sandbox.EgressPolicy
+	policy   *sandbox.EgressPolicy
+	policyFn func(context.Context) *sandbox.EgressPolicy
 }
 
 func (t *sandboxScopeWebFetchTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
@@ -273,10 +315,14 @@ func (t *sandboxScopeWebFetchTool) Call(ctx context.Context, input json.RawMessa
 		if err := json.Unmarshal(input, &in); err != nil {
 			return actool.Errorf(fmt.Sprintf("Error: invalid WebFetch arguments: %v", err)), nil
 		}
-		if t.policy == nil {
+		pol := t.policy
+		if t.policyFn != nil {
+			pol = t.policyFn(ctx)
+		}
+		if pol == nil {
 			return actool.Errorf("Error: sandbox WebFetch blocked: missing task egress policy"), nil
 		}
-		if err := t.policy.CheckURL(ctx, in.URL); err != nil {
+		if err := pol.CheckURL(ctx, in.URL); err != nil {
 			return actool.Errorf(fmt.Sprintf("Error: sandbox WebFetch blocked: %v", err)), nil
 		}
 	}

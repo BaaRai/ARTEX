@@ -25,6 +25,9 @@ type fakeStore struct {
 	fail   map[string]error // by method name
 	reads  int
 	logged []db.TargetDecision
+	// resolve is the lookup approve does for a request raised by name, as
+	// Decide does on approval.
+	resolve func(host string) []string
 }
 
 func (s *fakeStore) read(method string) error {
@@ -38,19 +41,18 @@ func (s *fakeStore) BlockRules(db.TargetScopeRef) ([]db.AssetInterceptRule, erro
 	return s.rules, s.read("BlockRules")
 }
 
-func (s *fakeStore) ActivePins(_ db.TargetScopeRef, host string, port int) ([]*db.TargetPin, error) {
-	if err := s.read("ActivePins"); err != nil {
+func (s *fakeStore) ScopePins(db.TargetScopeRef) ([]*db.TargetPin, error) {
+	if err := s.read("ScopePins"); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []*db.TargetPin
 	for _, p := range s.pins {
-		if p.Status == db.TargetPinActive && p.Host == host && (p.Port == port || p.Port == 0) {
+		if p.Status == db.TargetPinActive {
 			out = append(out, p)
 		}
 	}
-	slices.SortFunc(out, func(a, b *db.TargetPin) int { return b.Port - a.Port })
 	return out, nil
 }
 
@@ -72,6 +74,10 @@ func (s *fakeStore) LogDecision(r db.TargetDecision) error {
 // approve pins what the request displays: a new version that holds the
 // addresses of the active pin of the key plus the displayed ones.
 func (s *fakeStore) approve(r TargetRequest) *db.TargetPin {
+	if len(r.ResolvedIPs) == 0 && r.Kind == TargetDomain && s.resolve != nil {
+		// A request raised by name: Decide resolves it on approval.
+		r.ResolvedIPs = s.resolve(r.Host)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	pin := &db.TargetPin{ID: int64(len(s.pins) + 1), Host: r.Host, Port: r.Port, Version: 1, Status: db.TargetPinActive,
@@ -103,7 +109,9 @@ func (s *fakeStore) revoke(host string, port int) {
 }
 
 func (s *fakeStore) active(host string, port int) *db.TargetPin {
-	pins, _ := s.ActivePins(db.TargetScopeRef{}, host, port)
+	s.mu.Lock()
+	pins := pinsFor(s.pins, host, port)
+	s.mu.Unlock()
 	for _, p := range pins {
 		if p.Port == port {
 			return p
@@ -200,6 +208,10 @@ func newGate(t *testing.T) *gateFixture {
 	g.ic.targets = g.store
 	g.ic.SetResolver(g.res)
 	g.ic.resolve.now = func() time.Time { return g.clock }
+	g.store.resolve = func(host string) []string {
+		res, _ := g.ic.resolve.lookup(context.Background(), host, true)
+		return res.ips
+	}
 	g.scope = TargetScope{TaskID: "7", Enabled: func() bool { return true }, WaitBound: time.Minute, Interceptor: g.ic}
 	return g
 }
@@ -285,18 +297,19 @@ func TestGateStateMachine(t *testing.T) {
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 
-	// No pin: a request for the addresses that were resolved.
+	// No pin: a request for the name. Nothing approved it, so it is not
+	// resolved; an approval resolves it (Decide, here the fake store).
 	req := g.requests("no pin", g.fetch(appURL))
 	if req.Host != "app.example.com" || req.Port != 443 || req.Kind != TargetDomain || req.Reason != "no_pin" || req.Pin != nil ||
-		!slices.Equal(req.ResolvedIPs, []string{"203.0.113.7"}) || req.Resolver != "fake" || req.ResolvedAt.IsZero() {
-		t.Fatalf("first request = %+v", req)
+		len(req.ResolvedIPs) != 0 || req.Resolver != "" || !req.ResolvedAt.IsZero() || g.res.total() != 0 {
+		t.Fatalf("first request = %+v after %d lookups, want the name only and no lookup", req, g.res.total())
 	}
 	// A request alone pins nothing: the next call asks again.
 	g.requests("still no pin", g.fetch(appURL))
 
-	// Approved: version 1, and the call passes.
-	if pin := g.store.approve(req); pin.Version != 1 {
-		t.Fatalf("pin = %+v, want version 1", pin)
+	// Approved: version 1 holds what the name resolved to then, and the call passes.
+	if pin := g.store.approve(req); pin.Version != 1 || !slices.Equal(pin.PinnedIPs, []string{"203.0.113.7"}) {
+		t.Fatalf("pin = %+v, want version 1 with 203.0.113.7", pin)
 	}
 	g.passes("pinned", g.fetch(appURL))
 
@@ -368,11 +381,17 @@ func TestSubset(t *testing.T) {
 	}
 }
 
-// A name that does not resolve blocks the call, pinned or not, and opens no
-// request: there is no address to show, and nothing an approval could pin.
+// A name the gate resolves (one a pin, a grant or a stored exemption names)
+// that does not resolve blocks the call and opens no request: there is no
+// address to show, and nothing an approval could pin. A name nothing approved
+// is not resolved at all: it is requested by name.
 func TestResolveFailureBlocksWithoutRequest(t *testing.T) {
 	g := newGate(t)
 	g.res.errs["app.example.com"] = errors.New("no such host")
+	if req := g.requests("unapproved name", g.fetch(appURL)); len(req.ResolvedIPs) != 0 || g.res.total() != 0 {
+		t.Fatalf("request = %+v after %d lookups, want the name only", req, g.res.total())
+	}
+	g.pin("app.example.com", 8443, "203.0.113.7")
 	res := g.blocked("lookup error", TargetResolveFailed, g.fetch(appURL))
 	if res.Host != "app.example.com" || res.Port != 443 || !strings.Contains(res.Reason, "could not resolve app.example.com (no such host)") {
 		t.Fatalf("result = %+v", res)
@@ -385,7 +404,7 @@ func TestResolveFailureBlocksWithoutRequest(t *testing.T) {
 		t.Fatalf("empty answer: reason = %q", res.Reason)
 	}
 
-	// With a pin the failure still blocks, and the text names the pin.
+	// With a pin on the port the failure still blocks, and the text names the pin.
 	g.res.set("app.example.com", "203.0.113.7")
 	g.store.approve(g.requests("resolves again", g.fetch(appURL)))
 	g.passes("pinned", g.fetch(appURL))
@@ -405,12 +424,17 @@ func TestResolveFailureBlocksWithoutRequest(t *testing.T) {
 		row.Audit.ExecutionStatus != "not_executed" || row.ToolName != "WebFetch" || row.Scope.TaskID != 7 {
 		t.Fatalf("logged row = %+v audit=%+v", row, row.Audit)
 	}
-	// A request without an address is refused before any row is written (the
-	// interceptor has no database: a write would panic).
-	out := g.ic.RequestTargets(context.Background(), g.scope, "WebFetch", []byte(`{"url":"`+appURL+`"}`),
-		[]TargetRequest{{Host: "app.example.com", Port: 443, Kind: TargetDomain, Reason: "no_pin"}}, nil)
-	if out.Code != TargetResolveFailed || out.PendingID != 0 {
-		t.Fatalf("request without an address: %+v, want %s and no row", out, TargetResolveFailed)
+	// A request without an address, other than a name requested by name, is
+	// refused before any row is written (the interceptor has no database: a
+	// write would panic).
+	for _, r := range []TargetRequest{
+		{Host: "app.example.com", Port: 443, Kind: TargetDomain, Reason: "new_ip", Pin: g.store.active("app.example.com", 443)},
+		{Host: "198.51.100.9", Port: 443, Kind: TargetIP, Reason: "no_pin"},
+	} {
+		out := g.ic.RequestTargets(context.Background(), g.scope, "WebFetch", []byte(`{"url":"`+appURL+`"}`), []TargetRequest{r}, nil)
+		if out.Code != TargetResolveFailed || out.PendingID != 0 {
+			t.Fatalf("request without an address %+v: %+v, want %s and no row", r, out, TargetResolveFailed)
+		}
 	}
 }
 
@@ -702,7 +726,7 @@ func TestTooManyTargetsBlocked(t *testing.T) {
 
 // What the gate cannot read, it does not allow.
 func TestStoreFailureBlocks(t *testing.T) {
-	for _, method := range []string{"BlockRules", "Exemptions", "ActivePins"} {
+	for _, method := range []string{"BlockRules", "Exemptions", "ScopePins"} {
 		g := newGate(t)
 		g.res.set("app.example.com", "203.0.113.7")
 		g.store.fail[method] = errors.New("connection refused")
@@ -935,7 +959,8 @@ func TestIPPinDoesNotCoverNameOnSameIP(t *testing.T) {
 
 // Behind the upstream egress proxy the proxy chooses the address. Every pin is
 // name-only at call time, whatever its row says: a changed address neither
-// blocks nor asks. A pin approved under the proxy stays name-only without it.
+// blocks nor asks. Without the proxy the addresses are compared again, also
+// for a pin whose row says it was approved name-only.
 func TestUpstreamProxyMakesPinsNameOnlyAtCallTime(t *testing.T) {
 	g := newGate(t)
 	proxied := false
@@ -973,9 +998,12 @@ func TestUpstreamProxyMakesPinsNameOnlyAtCallTime(t *testing.T) {
 	proxied = false
 	g.requests("changed address, proxy off again", g.fetch(appURL))
 
-	// A pin whose row is name-only stays name-only without the proxy.
+	// A pin whose row is name-only is not name-only without the proxy: the row
+	// records how it was approved, not the path of this call.
 	pin.NameOnlyEffective = true
-	g.passes("name-only pin, no proxy", g.fetch(appURL))
+	g.requests("name-only pin, no proxy", g.fetch(appURL))
+	proxied = true
+	g.passes("name-only pin, proxy on again", g.fetch(appURL))
 }
 
 // A custom tool that carries its own proxy cannot enforce an approved IP, so
@@ -1049,6 +1077,7 @@ func TestSystemResolverAndLimits(t *testing.T) {
 	// A resolver that does not answer is cut off after the timeout, whatever the
 	// caller's own deadline, and the failure says so.
 	g := newGate(t)
+	g.pin("app.example.com", 443, "203.0.113.7") // a name the gate resolves
 	g.res.hold = make(chan struct{})
 	defer close(g.res.hold)
 	start := time.Now()

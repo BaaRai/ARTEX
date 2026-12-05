@@ -259,6 +259,12 @@ worker remains confined to the intent it claimed.
   by same-UID agent processes while the run is active; the token is revoked immediately when the run
   ends, Chromium binds no TCP port on Unix, and the server CDP proxy enforces the operator hold and
   active lease on every HTTP request and WebSocket message so operator take-over cannot be bypassed.
+  Known limitation: on Linux the shared browser, like Playwright MCP and `playwright-cli`, runs
+  Chromium with `--no-sandbox`. The image has no setuid sandbox helper (setuid bits are stripped and
+  the panel runs with `no-new-privileges`), and Docker's default seccomp profile gives the executor no
+  user namespaces. A renderer exploit is therefore contained only by the container and the executor
+  uid, which can read every task's transcripts and workspaces: open only pages you are prepared to
+  expose to that, and keep the image current with Chromium security releases.
 - **Verified findings**: findings carry a POE level, a verification status and a note; a finding is
   `verified` only when a bound proof/response and verbatim evidence quotes support it. Gzip/deflate
   bodies are decoded before the quote check. The findings table supports bulk status updates, and
@@ -910,11 +916,11 @@ scripts/backup.sh --keep 7             # db only, keep 7
 > `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` and
 > `docker volume ls`; back up the project's `keys` volume the same way).
 
-Restore into a running stack:
+With the `postgres` service running and the target database empty, restore the dump:
 
 ```bash
 gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres \
-  psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+  sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 Stored secrets (LLM API keys, proxies and gateway custom headers, MCP env, task credentials, notification channel config,

@@ -928,19 +928,22 @@ func TestDecideRecordsApproverAndAddress(t *testing.T) {
 	}
 }
 
-// Behind the upstream proxy the proxy chooses the address: the request says the
-// approval is name-only and the pin carries the mark. The mark stays when the
-// proxy is removed; addresses are enforced again only after a new approval.
+// Behind the upstream proxy the proxy chooses the address: a request raised for
+// proxied traffic says the approval is name-only and the pin carries the mark.
+// The mark is a record only: once the proxy is removed the pin's addresses are
+// compared again at the next check.
 func TestPinUnderGlobalProxyIsNameOnly(t *testing.T) {
 	d := targetTestDB(t)
 	ic := New(d)
 	var proxied atomic.Bool
 	ic.SetUpstreamProxyCheck(proxied.Load)
 	scope := taskScope(t, d, ic, time.Minute)
-	const sentence = "This approval is name-only."
+	const sentence = "this approval is name-only"
 	approve := func(host string) (*db.TargetPin, string) {
 		t.Helper()
-		call := request(context.Background(), ic, scope, nil, target(host, 443, "203.0.113.7"))
+		tr := target(host, 443, "203.0.113.7")
+		tr.NameOnly = proxied.Load() // as the check sets it for proxied traffic
+		call := request(context.Background(), ic, scope, nil, tr)
 		id := oneOpenRow(t, d, scope)
 		row, err := d.GetInterceptDetail(id)
 		if err != nil || row == nil {
@@ -966,14 +969,14 @@ func TestPinUnderGlobalProxyIsNameOnly(t *testing.T) {
 
 	proxied.Store(true)
 	named, reason := approve("proxied.example.com")
-	if !named.NameOnlyEffective || !strings.Contains(reason, sentence) || !strings.Contains(reason, "upstream proxy") {
+	if !named.NameOnlyEffective || !strings.Contains(reason, sentence) || !strings.Contains(reason, "goes through a proxy") {
 		t.Fatalf("behind the proxy: pin=%+v reason=%q, want a name-only pin and a request that says so", named, reason)
 	}
 	if !slices.Equal(named.PinnedIPs, []string{"203.0.113.7"}) {
 		t.Fatalf("name-only pin addresses = %v, want what the platform resolved", named.PinnedIPs)
 	}
 
-	// The proxy is removed: the pin stays name-only, the address pin stays one.
+	// The proxy is removed: the mark stays on the row, the address pin stays one.
 	proxied.Store(false)
 	ref := scope.dbRef(t)
 	if still, err := d.ActiveTargetPins(ref, "proxied.example.com", 443); err != nil || len(still) != 1 || !still[0].NameOnlyEffective {
@@ -982,7 +985,15 @@ func TestPinUnderGlobalProxyIsNameOnly(t *testing.T) {
 	if still, err := d.ActiveTargetPins(ref, "direct.example.com", 443); err != nil || len(still) != 1 || still[0].NameOnlyEffective {
 		t.Fatalf("address pin = %+v, %v", still, err)
 	}
-	// Enforcing addresses again takes a revocation and a new approval.
+	// The next check compares the addresses of the marked pin again: another
+	// answer asks.
+	res := newFakeResolver()
+	ic.SetResolver(res)
+	res.set("proxied.example.com", "198.51.100.9")
+	if reqs, out := ic.CheckTargets(context.Background(), scope, "WebFetch", fetchInput("https://proxied.example.com/")); out.Code != "" || len(reqs) != 1 || reqs[0].Reason != "new_ip" || reqs[0].NameOnly {
+		t.Fatalf("marked pin without the proxy: requests=%+v result=%+v, want a new_ip request", reqs, out)
+	}
+	// A new approval without the proxy records an address pin.
 	if _, err := d.RevokeTargetPin(ref, named.ID); err != nil {
 		t.Fatal(err)
 	}

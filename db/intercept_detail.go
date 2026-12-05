@@ -79,8 +79,9 @@ type InterceptTarget struct {
 	PinnedIPs   []string  `json:"pinned_ips,omitempty"`
 	Reason      string    `json:"reason,omitempty"` // no_pin | new_ip | revoked
 	Outcome     string    `json:"outcome"`          // requested | pinned | denied | pin_match | exempt | rule_blocked | resolve_failed | too_many | gate_unavailable
-	// NameOnlyEffective: requested while the upstream egress proxy was set; a pin
-	// created from this request covers the name only.
+	// NameOnlyEffective: requested, or used, for traffic that went through a
+	// proxy, which chose the address. A pin created from such a request records
+	// it; a connection the platform opens itself still compares the addresses.
 	NameOnlyEffective bool `json:"name_only_effective,omitempty"`
 	// ExemptVoid: a stored exemption names this target, and did not apply because
 	// the name resolved to a private, loopback or otherwise local address.
