@@ -97,7 +97,12 @@ func conflictSpec(taskID string) map[string]any {
 	}
 }
 
-func TestCreateConflictAdoptsMatchingHolder(t *testing.T) {
+// TestCreateConflictReclaimsMatchingHolder: even a holder that matches the
+// spec in labels, image and env is NEVER adopted — the inspect does not
+// compare privileged, capabilities, network mode, mounts, user or DNS, so the
+// only state the runner can vouch for is a fresh create from the current
+// spec. A matching holder is removed by ID and recreated.
+func TestCreateConflictReclaimsMatchingHolder(t *testing.T) {
 	spec := conflictSpec("t1")
 	fake := &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
 		id:     "existing-proxy",
@@ -108,20 +113,26 @@ func TestCreateConflictAdoptsMatchingHolder(t *testing.T) {
 	b := newConflictBackend(t, fake)
 	id, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
 	if err != nil {
-		t.Fatalf("createContainer = %v, want adopt", err)
+		t.Fatalf("createContainer = %v, want reclaim+recreate", err)
 	}
-	if id != "existing-proxy" {
-		t.Fatalf("createContainer = %s, want adopted existing-proxy", id)
+	if id == "existing-proxy" {
+		t.Fatal("createContainer adopted a holder instead of recreating it")
 	}
-	if len(fake.removes) != 0 {
-		t.Fatalf("adopted holder must not be removed, got removes %v", fake.removes)
+	if len(fake.removes) != 1 {
+		t.Fatalf("matching holder must be reclaimed, got removes %v", fake.removes)
+	}
+	// The reclaim must delete by the inspected holder's ID, never by name.
+	if fake.removes[0] != "existing-proxy" {
+		t.Fatalf("reclaim must remove holder by ID %q, got remove of %q", "existing-proxy", fake.removes[0])
 	}
 }
 
 func TestCreateConflictReclaimsOutdatedHolder(t *testing.T) {
 	spec := conflictSpec("t1")
-	// Same task and image, but the holder predates a scope change: its env
-	// lacks the ARTEX_SCOPE_DOMAINS the spec carries.
+	// Same task, but the holder predates a scope change: its env lacks the
+	// ARTEX_SCOPE_DOMAINS the spec carries. Every runner-managed same-task
+	// holder is reclaimed regardless (no holder is ever adopted), so a stale
+	// scope can never survive a 409.
 	fake := &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
 		id:     "stale-proxy",
 		image:  "artex-egress:latest",
@@ -192,6 +203,42 @@ func TestCreateConflictVanishedHolderNeverRemovesByName(t *testing.T) {
 	}
 	if len(fake.removes) != 0 {
 		t.Fatalf("vanished holder must not trigger any remove, got removes %v", fake.removes)
+	}
+}
+
+// TestCreateConflictRefusesSpecWithoutLabels: when the spec's labels are
+// missing or of an unexpected type, same-task ownership cannot be proven from
+// the managed-by label alone — the reclaim must refuse instead of removing a
+// holder that only looks runner-managed.
+func TestCreateConflictRefusesSpecWithoutLabels(t *testing.T) {
+	// Each subtest gets a fresh fake so the 409-on-first-create state is
+	// not consumed by the previous subtest.
+	newFake := func() *fakeDockerConflict {
+		return &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
+			id:     "managed-holder",
+			image:  "artex-egress:latest",
+			env:    []string{"ARTEX_TASK_ID=t1", "ARTEX_SCOPE_DOMAINS=example.com"},
+			labels: labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner},
+		}}
+	}
+	for name, mutate := range map[string]func(map[string]any){
+		"missing labels":   func(spec map[string]any) { delete(spec, "Labels") },
+		"wrong label type": func(spec map[string]any) { spec["Labels"] = []string{"not", "a", "map"} },
+		"nil labels":       func(spec map[string]any) { spec["Labels"] = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := conflictSpec("t1")
+			mutate(spec)
+			fake := newFake()
+			b := newConflictBackend(t, fake)
+			_, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
+			if err == nil {
+				t.Fatal("createContainer reclaimed a holder without provable same-task ownership")
+			}
+			if len(fake.removes) != 0 {
+				t.Fatalf("holder must never be removed on unprovable ownership, got removes %v", fake.removes)
+			}
+		})
 	}
 }
 
