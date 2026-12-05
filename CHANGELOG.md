@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added: parity test for remote MCP result rendering against the Norma stdio client (issue 153, MCP-006)
+
+- `mcphttp/result_parity_test.go` serves the same `tools/call` payloads (text, structured, mixed, `isError`,
+  `resource_link`, image/audio, embedded resources, malformed blocks) through a real stdio MCP server and Norma
+  v0.22.0's public client, and compares the agent-visible text with ARTEX's. Rows pin both renderings; the only
+  intentional difference is the `(not fetched)` wording of the resource link marker. Test only, no production change.
+
 ### Added: MCP 2026-07-28 client profile for Streamable HTTP and a compatibility matrix (issue 154, MCP-007)
 
 - `http` MCP servers are now opened with the side-effect-free `server/discover` probe. A modern (2026-07-28) server is
