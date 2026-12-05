@@ -88,7 +88,9 @@ const defaultPrimary = {
   dark: defaultDarkPrimaryMatch?.[1]?.trim() ?? "",
 };
 
-presets.unshift({ label: "Default", value: "default", primary: defaultPrimary });
+// The base theme in globals.css is Ink; "ink" is its value, and a stored
+// "default" from older builds falls back to the same base styles.
+presets.unshift({ label: "Ink", value: "ink", primary: defaultPrimary });
 
 const generatedBlock = `// --- generated:themePresets:start ---
 
