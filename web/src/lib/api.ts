@@ -141,7 +141,11 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   if (r.status === 401) {
     if (typeof window !== "undefined") {
       localStorage.removeItem("artex_token");
-      document.cookie = "artex_token=; path=/; max-age=0";
+      // The real session cookie is HttpOnly, so JS cannot delete it here
+      // (document.cookie only reaches non-HttpOnly cookies). Ask the server to
+      // clear it, then drop the non-HttpOnly route-guard marker locally.
+      fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+      document.cookie = "artex_authed=; path=/; max-age=0";
       window.location.href = "/login";
     }
     throw new Error("Unauthorized");
@@ -165,20 +169,15 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 
 // sseUrl builds a URL for Server-Sent Events streams.
 //
-// Production (static export / Docker): the Go backend serves the web UI *and* the
-// SSE streams on the same port, so we default to a same-origin (relative) URL.
-// This is what makes reverse-proxy deploys work: a page loaded from
-// https://<domain>/ connects to https://<domain>/api/..., which the proxy forwards
-// to the backend — no need to expose :8787 publicly. Hardcoding :8787 here used to
-// break exactly that (https://<domain>:8787/... is unreachable when only 443 is open).
+// Same-origin (relative) by default: the Go backend serves the web UI *and* the
+// SSE streams on the same port in production, and `next dev` reverse-proxies
+// /api/* to the backend (see next.config.mjs rewrites). In both cases the browser
+// attaches the HttpOnly session cookie automatically, so no token is needed in
+// the URL — which also removes the ?token= leak vector (F-2).
 //
-// Dev (next dev): SSE must NOT go through the Next.js `/api` rewrite — that proxy
-// buffers the streamed response, so event frames never reach the browser (the
-// EventSource opens but receives 0 messages). So in dev only we connect straight
-// to the Go backend on :8787, whose CORS is open.
-//
-// Override either default with NEXT_PUBLIC_SSE_BASE (set it to "" to force same-origin).
-// Token is appended as ?token= because SSE can't carry cookies cross-origin.
+// Override with NEXT_PUBLIC_SSE_BASE (set it to "" to force same-origin) for a
+// split deployment where the UI and API are on different origins; in that mode
+// the deployment must forward the session cookie or provide its own auth path.
 // mockReport returns a canned Markdown report for the demo.
 function mockReport(_task?: string): string {
   return `# ARTEX Penetration Test Report — Acme Corp
@@ -203,14 +202,8 @@ function mockReport(_task?: string): string {
 }
 
 export function sseUrl(path: string): string {
-  const base =
-    process.env.NEXT_PUBLIC_SSE_BASE ??
-    (process.env.NODE_ENV !== "production" && typeof window !== "undefined"
-      ? `${window.location.protocol}//${window.location.hostname}:8787`
-      : "");
-  const token = getToken();
-  const sep = path.includes("?") ? "&" : "?";
-  return token ? `${base}${path}${sep}token=${encodeURIComponent(token)}` : `${base}${path}`;
+  const base = process.env.NEXT_PUBLIC_SSE_BASE ?? "";
+  return `${base}${path}`;
 }
 
 const get = <T>(p: string) => http<T>(p);

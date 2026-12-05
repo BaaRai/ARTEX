@@ -26,6 +26,10 @@ const (
 	authPassKey    = "auth.password_hash"
 	jwtTTL         = 7 * 24 * time.Hour
 	keyChars       = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	// artexTokenCookie is the session cookie name. The token is issued in the
+	// login response body but stored by the SPA as an HttpOnly cookie via
+	// POST /api/auth/cookie so it is never readable by page scripts (F-1).
+	artexTokenCookie = "artex_token"
 
 	// The lower bound matches the setup page's frontend validation — validation that
 	// lives only in the frontend is as good as none: hitting the API directly bypasses
@@ -206,7 +210,7 @@ func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
 	}
-	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
+	if c, err := r.Cookie(artexTokenCookie); err == nil && c.Value != "" {
 		return c.Value
 	}
 	return r.URL.Query().Get("token")
@@ -335,6 +339,10 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "token generation failed")
 		return
 	}
+	// Set the session cookie in the SAME response that returns the token: this
+	// removes the round-trip (and the login race) and stores the token HttpOnly
+	// so it never has to live in localStorage (F-1).
+	s.setSessionCookie(w, r, tok)
 	writeJSON(w, 200, map[string]any{"token": tok})
 }
 
@@ -400,6 +408,74 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	s.login(w, r, pg.GetSetting)
 }
 
+// sessionCookieSecure decides the Secure attribute from the request's scheme.
+// Behind a reverse proxy (the common deployment) TLS terminates upstream, so we
+// honor X-Forwarded-Proto=https; a direct r.TLS connection also counts. On
+// plain HTTP (the default :8787 local/dev deploy) Secure must be FALSE, or the
+// browser silently drops the cookie and login breaks — which was the
+// hardcode-Secure regression.
+func sessionCookieSecure(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if p := r.Header.Get("X-Forwarded-Proto"); p != "" {
+		return strings.EqualFold(p, "https")
+	}
+	return false
+}
+
+// setSessionCookie writes the session cookie with the protective attributes.
+// Shared by login, change-password (both issue a fresh token) and the
+// /api/auth/cookie convenience endpoint.
+func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, tok string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     artexTokenCookie,
+		Value:    tok,
+		Path:     "/",
+		MaxAge:   int(jwtTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   sessionCookieSecure(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// authCookie issues the just-issued JWT as an HttpOnly session cookie so the
+// SPA does not have to keep it in localStorage (F-1). It only accepts a token
+// that verifies under this server's key, so it can never be used as a minting
+// oracle for a token obtained elsewhere. (Login sets the cookie directly, so
+// the SPA normally does not need this endpoint.)
+func (s *Server) authCookie(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := decode(r, &req); err != nil || req.Token == "" {
+		writeErr(w, 400, "Invalid request format")
+		return
+	}
+	if !verifyJWT(req.Token, s.jwtKey) {
+		writeErr(w, 401, "token is invalid or expired")
+		return
+	}
+	s.setSessionCookie(w, r, req.Token)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// authLogout clears the session cookie. Token revocation is not possible with a
+// stateless HS256 JWT (and out of scope here); clearing the HttpOnly cookie ends
+// browser access, which is what logout means for the SPA.
+func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     artexTokenCookie,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   sessionCookieSecure(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
 // login is authLogin past the data-source check; getSetting is pg.GetSetting,
 // a parameter so tests can run it without PostgreSQL. Every attempt counts
 // against the caller's IP (s.loginLimit, keyed by clientIP) and a successful
@@ -443,5 +519,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		writeErr(w, 500, "token generation failed")
 		return
 	}
+	// Set the session cookie in the SAME response that returns the token: this
+	// removes the round-trip (and the login race) and stores the token HttpOnly
+	// so it never has to live in localStorage (F-1).
+	s.setSessionCookie(w, r, tok)
 	writeJSON(w, 200, map[string]any{"token": tok})
 }

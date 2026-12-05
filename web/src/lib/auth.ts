@@ -13,19 +13,28 @@ export interface CurrentUser {
 export const auth = {
   getToken(): string | null {
     if (typeof window === "undefined") return null;
-    // Mock demo: no real login; return a fake token so the route guard allows going straight into the main UI.
-    return localStorage.getItem(TOKEN_KEY) ?? (process.env.NEXT_PUBLIC_MOCK === "1" ? "mock-demo" : null);
+    // SECURITY (F-1): the session token now lives in an HttpOnly cookie set by
+    // the login/change-password responses, so it is NOT readable by page
+    // scripts. We no longer read or write it in localStorage. http() omits the
+    // Authorization header — the browser attaches the HttpOnly cookie, and
+    // requireAuth accepts it. Mock demo still returns a fake token.
+    if (process.env.NEXT_PUBLIC_MOCK === "1") return "mock-demo";
+    return null;
   },
 
-  setToken(token: string): void {
-    localStorage.setItem(TOKEN_KEY, token);
-    // Also write a cookie for the Next.js middleware to read server-side
-    document.cookie = `${TOKEN_KEY}=${encodeURIComponent(token)}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax`;
+  setToken(_token: string): void {
+    // The server sets the HttpOnly session cookie in the login response, so
+    // there is nothing sensitive to persist here. We only record a valueless
+    // marker for the route guard; the token itself is never in JS storage.
+    document.cookie = `artex_authed=1; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax`;
   },
 
   clearToken(): void {
+    // Drop the marker locally and ask the server to clear the HttpOnly session
+    // cookie (JS cannot delete an HttpOnly cookie it cannot see).
     localStorage.removeItem(TOKEN_KEY);
-    document.cookie = `${TOKEN_KEY}=; path=/; max-age=0`;
+    document.cookie = `artex_authed=; path=/; max-age=0`;
+    void fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
   },
 
   // Parse the current user from the JWT payload's sub field; display only, no signature verification.
