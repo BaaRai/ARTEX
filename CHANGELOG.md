@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Docs: Norma SDK scope-4 review refreshed for v0.22.0 (issue 102)
+
+- New `docs/norma-sdk-scope4-review.md` replaces the v0.10.1 review posted on the issue: behaviour of the SDK as ARTEX
+  uses it at v0.22.0, read from the module source (permission modes, deferred tools, output caps, MCP stdio and its new
+  protocol, size and schema checks, WebFetch, env scrubbing, memory guard, resource enforcement, ripgrep install now
+  opt-in, which `NORMA_*` variables reach the panel). Norma#81 (cap overshoot) is confirmed fixed.
+- Two proposals are written up with risk, benefit and the exact files they would touch, and are **not** implemented:
+  exempt `ExecuteExtraTool` from the intercept review (recommended), and forward selected `NORMA_*` variables in
+  compose as opt-in. Both remain owner decisions. No code, compose or CI change.
+
 ### Fixed: a sandbox-triggered task pause now survives a restart (issue 188)
 
 - When the sandbox runner became unavailable (`ARTEX_SANDBOX=required`), the task was paused in memory only; after a
