@@ -4108,6 +4108,10 @@ func (s *Server) settingsPayload() map[string]any {
 		"notify_assets_max_shown":  limits.AssetsShown,
 		// Effective target noise profile (off by default): the stored setting, else ARTEX_NOISE_PROFILE.
 		"noise_profile": egress.CurrentProfile().Name,
+		// Global egress allowlist: domains/CIDRs every task's sandbox may always reach
+		// (dev/doc/tooling sources), merged into each task's egress policy. Unset = the
+		// built-in defaults; an explicitly empty list = no global allowlist.
+		"global_egress_allow": globalEgressAllowList(s.m.pg),
 	}
 }
 
@@ -4195,6 +4199,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NotifyAssetsMaxShown  *int `json:"notify_assets_max_shown"`
 		// Target noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
 		NoiseProfile *string `json:"noise_profile"`
+		// Global egress allowlist: domains/CIDRs every task's sandbox may always reach.
+		// null = unchanged; [] = clear to none; a list replaces the stored value (and
+		// the built-in defaults). Applied on the next sandbox exec, no agent rebuild.
+		GlobalEgressAllow *[]string `json:"global_egress_allow"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -4245,6 +4253,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ConstraintsInjectWorker != nil {
 		if err := s.m.pg.SetBool(settingConstraintsInjectWorker, *req.ConstraintsInjectWorker); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.GlobalEgressAllow != nil {
+		// Normalize + de-dup, then store one entry per line. An empty list stores
+		// an empty value, which globalEgressAllowList reads as "none" (distinct
+		// from unset, which falls back to the built-in defaults).
+		list := parseEgressAllowList(strings.Join(*req.GlobalEgressAllow, "\n"))
+		if err := s.m.pg.SetSetting(settingGlobalEgressAllow, strings.Join(list, "\n")); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

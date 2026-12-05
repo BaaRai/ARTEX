@@ -21,6 +21,7 @@ import {
   type SettingsSwitch,
   systemSettingsPageReducer,
 } from "./_state/system-settings-page.reducer";
+import { GlobalEgressAllowCard } from "./global-egress-allow-card";
 import { NoiseProfileCard } from "./noise-profile-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
@@ -336,6 +337,7 @@ export default function SystemSettingsPage() {
         </Card>
 
         <NoiseProfileCard />
+        <GlobalEgressAllowCard />
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
