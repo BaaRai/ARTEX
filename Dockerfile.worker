@@ -17,6 +17,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 # Seeded norma-fork module cache entry — see Dockerfile (hermetic builds).
 COPY third_party/normodl /go/pkg/mod/cache/download/github.com/!baa!rai/!norma/@v/
+# onda 8: the wrap binary imports github.com/Autumn-27/artex/config (origin-key
+# normalization); the package is stdlib-only, so copying it is the whole fix.
+COPY config/ ./config/
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 ARG TARGETOS=linux
 ARG TARGETARCH
