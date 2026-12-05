@@ -136,15 +136,17 @@ func bashDecodedInput(toolName string, input []byte) (string, bool) {
 	if toolName != "Bash" {
 		return "", false
 	}
+	var cmdIn struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(input, &cmdIn) != nil || strings.TrimSpace(cmdIn.Command) == "" {
+		return "", false
+	}
 	var in map[string]json.RawMessage
 	if json.Unmarshal(input, &in) != nil {
 		return "", false
 	}
-	var command string
-	if json.Unmarshal(in["command"], &command) != nil || strings.TrimSpace(command) == "" {
-		return "", false
-	}
-	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmdIn.Command), "")
 	if err != nil {
 		return "", false
 	}
@@ -179,6 +181,11 @@ func bashDecodedInput(toolName string, input []byte) (string, bool) {
 	enc.SetEscapeHTML(false)
 	if enc.Encode(strings.Join(cmds, "; ")) != nil {
 		return "", false
+	}
+	for k := range in {
+		if strings.EqualFold(k, "command") {
+			delete(in, k)
+		}
 	}
 	in["command"] = bytes.Clone(bytes.TrimSpace(buf.Bytes()))
 	buf.Reset()
