@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/llmrec"
 )
 
 // scriptedRT is a stateful scripted RoundTripper: each RoundTrip consumes the
@@ -367,5 +369,35 @@ func TestLadderNon200Passthrough(t *testing.T) {
 	}
 	if fb.flipped.Load() {
 		t.Error("state changed on a 429")
+	}
+}
+
+
+// Reviewer R1: over-cap answers on the sticky-pin rewrite still record who
+// served — the pre-call swap stamps the flag even when the body degrades to
+// the live sniffer path.
+func TestLadderPinnedOverCapStampsServedModel(t *testing.T) {
+	rt := &scriptedRT{responses: []io.ReadCloser{scriptBody(strings.Repeat("x", (1<<20)+64))}}
+	fb := newRefusalFallbackTransport(rt, "claude-sonnet-4-6")
+	fb.flipped.Store(true)
+	fctx, f := llmrec.WithServedModelFlag(context.Background())
+	_ = drainResp(t, fb.RoundTripMust(ladderReq(t, fctx, ladOpusBody)))
+	if got := f.Get(); got != "claude-sonnet-4-6" {
+		t.Fatalf("served flag on pinned over-cap turn = %q, want claude-sonnet-4-6", got)
+	}
+	if got := bodyModel(t, rt.bodies[0]); got != "claude-sonnet-4-6" {
+		t.Errorf("wire model = %q, want the pin", got)
+	}
+}
+
+// Reviewer R1: the over-cap RETRY stream stamps the resolved ladder step too —
+// otherwise the row defaults to the requested model while the retry answered.
+func TestLadderRetryOverCapStampsServedModel(t *testing.T) {
+	rt := &scriptedRT{responses: []io.ReadCloser{scriptBody(ladRefusalCyber), scriptBody(strings.Repeat("y", (1<<20)+64))}}
+	fb := newRefusalFallbackTransport(rt, "claude-sonnet-4-6")
+	fctx, f := llmrec.WithServedModelFlag(context.Background())
+	_ = drainResp(t, fb.RoundTripMust(ladderReq(t, fctx, ladOpusBody)))
+	if got, want := f.Get(), bodyModel(t, rt.bodies[1]); got == "" || got != want {
+		t.Fatalf("served flag after over-cap retry = %q, want %q (the resolved ladder step)", got, want)
 	}
 }

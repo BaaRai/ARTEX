@@ -166,6 +166,7 @@ func (t *refusalFallbackTransport) roundTripLadder(req *http.Request, model stri
 				return io.NopCloser(bytes.NewReader(nb)), nil
 			}
 			model = target
+			stampServedModel(req.Context(), model) // onda 7 R1: the pin/flip serves this turn even when the body degrades past the cap
 		}
 	}
 	req.Header.Set("anthropic-beta", fallbackCreditBetaValue)
@@ -217,6 +218,7 @@ func (t *refusalFallbackTransport) roundTripLadder(req *http.Request, model stri
 	}
 	buf2, complete2 := readAtMost(resp2.Body, refusalBufferCap)
 	if !complete2 {
+		stampServedModel(req.Context(), next) // onda 7 R1: the over-cap retry answers with the resolved step
 		resp2.Body = newRefusalSniffBody(&multiReadCloser{
 			r: io.MultiReader(bytes.NewReader(buf2), resp2.Body),
 			c: resp2.Body,
