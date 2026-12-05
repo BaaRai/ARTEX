@@ -136,6 +136,16 @@ type EgressPolicy struct {
 	// Never lists prefixes denied even when a scope CIDR covers them (the
 	// Kubernetes backend passes cluster and metadata ranges here).
 	Never []netip.Prefix
+	// Reload is panel-owned. The container proxy receives an immutable policy.
+	Reload func(context.Context) (*EgressPolicy, error)
+}
+
+// HostInScope checks a declaration without DNS. Runtime address checks still apply.
+func (p *EgressPolicy) HostInScope(host string) bool {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return p.ipInScopeCIDR(addr)
+	}
+	return p.domainAllowed(host)
 }
 
 // NewEgressPolicy parses comma-separated domain suffixes and IP/CIDR entries.
@@ -270,6 +280,13 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 // a domain name, checks every resolved IP against default-deny/private/metadata/IPv6
 // rules, and returns the pinned IP address to dial directly (zero rebinding window).
 func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.Addr, error) {
+	if p.Reload != nil {
+		current, err := p.Reload(ctx)
+		if err != nil {
+			return netip.Addr{}, err
+		}
+		return current.ResolveAndCheck(ctx, host)
+	}
 	h := strings.TrimSpace(host)
 	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
 	if h == "" {
@@ -359,6 +376,13 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 // pins nothing, and the connection may be made by someone else (a proxy, the
 // browser) that picks any of the answers.
 func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
+	if p.Reload != nil {
+		current, err := p.Reload(ctx)
+		if err != nil {
+			return err
+		}
+		return current.CheckURL(ctx, rawURL)
+	}
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return errors.New("egress denied: empty URL")
