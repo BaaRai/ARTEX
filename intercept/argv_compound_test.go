@@ -406,4 +406,28 @@ func TestTextRulesMatchShellDecodedCommand(t *testing.T) {
 	if _, ok := ic.Match("Write", []byte(`{"command":"r\\m -rf ./x"}`)); ok {
 		t.Error("a non-Bash tool input was shell-decoded")
 	}
+
+	// JSON keys match case-insensitively and the last duplicate wins, just as
+	// encoding/json decodes the Bash tool input struct.
+	for _, typ := range []string{"regex", "string"} {
+		pattern := rmrf
+		if typ == "string" {
+			pattern = "rm -rf"
+		}
+		ic.SetRulesForTest([]db.InterceptRule{{ID: 1, Name: "deny rm", Enabled: true, Priority: 100,
+			MatchTarget: "tool_input", MatchType: typ, Pattern: pattern, Action: "deny"}})
+		for _, raw := range []string{
+			`{"COMMAND":"r\\m -rf ./x"}`,
+			`{"Command":"r''m -rf ./x"}`,
+			`{"command":"echo ok","Command":"r\\m -rf ./x"}`,
+		} {
+			if _, ok := ic.Match("Bash", []byte(raw)); !ok {
+				t.Errorf("deny %s rule missed %s", typ, raw)
+			}
+		}
+		// When the last duplicate is benign, the shadowed earlier command does not run.
+		if _, ok := ic.Match("Bash", []byte(`{"command":"r\\m -rf ./x","Command":"echo ok"}`)); ok {
+			t.Errorf("deny %s rule matched shadowed earlier command", typ)
+		}
+	}
 }
