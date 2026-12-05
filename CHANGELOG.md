@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed: a sandbox-triggered task pause now survives a restart (issue 188)
+
+- When the sandbox runner became unavailable (`ARTEX_SANDBOX=required`), the task was paused in memory only; after a
+  restart or container recreate it silently resumed. The pause is now persisted like a user pause (`tasks.paused`,
+  `paused_at`) with the cause `paused_runner_unavailable`, and ends only when the operator resumes the task. The
+  in-memory pause stays as the immediate barrier, and if persisting fails the task stays paused (fail-closed).
+
 ### Fixed: a caller-side sandbox exec deadline no longer pauses the whole task (issue 187)
 
 - With `ARTEX_SANDBOX=required`, a sandbox exec that ended because the caller's own context expired (tool or turn
