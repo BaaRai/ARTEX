@@ -544,6 +544,50 @@ func (t *Traffic) StreamMessages(exchangeID string, offset, limit int) ([]Stream
 // direction other than "", "c2s" or "s2c".
 var ErrBadStreamDirection = errors.New(`direction must be "c2s", "s2c" or empty`)
 
+// ErrNoStreamFrames is returned by SelectStreamFrames when the selection is
+// empty: an unknown exchange, a stream with no frames in that direction, or a
+// seq range that matches nothing. A replay says so out loud instead of
+// re-sending zero frames silently.
+var ErrNoStreamFrames = errors.New("exchange has no recorded frames for the selection")
+
+// SelectStreamFrames picks the recorded frames a replay re-sends (onda 9 E5):
+// the direction filter of StreamMessagesByDirection plus an OPTIONAL inclusive
+// seq range (fromSeq/toSeq, <=0 opens that end — seqs are global across both
+// directions) with 'meta' limit markers invisible to replay. Results keep the
+// read-path payload encoding (4 KiB inline preview + blob hash for spills).
+func (t *Traffic) SelectStreamFrames(exchangeID, direction string, fromSeq, toSeq int64) ([]StreamMessage, error) {
+	out := []StreamMessage{}
+	offset := 0
+	for {
+		items, _, err := t.StreamMessagesByDirection(exchangeID, direction, offset, 200)
+		if err != nil {
+			return nil, err
+		}
+		done := false
+		for _, m := range items {
+			if m.Type == "meta" {
+				continue // the limit marker records, it is not a frame
+			}
+			if toSeq > 0 && m.Seq > toSeq {
+				done = true // seqs ascend: everything past here is out of range
+				break
+			}
+			if fromSeq > 0 && m.Seq < fromSeq {
+				continue
+			}
+			out = append(out, m)
+		}
+		if done || len(items) < 200 {
+			break
+		}
+		offset += 200
+	}
+	if len(out) == 0 {
+		return nil, ErrNoStreamFrames
+	}
+	return out, nil
+}
+
 // streamDirectionFilter returns the SQL condition (after exchange_id=?) and its
 // argument for a direction filter. A filtered page keeps the 'meta' limit
 // marker, so a reader never misses that messages were dropped.
