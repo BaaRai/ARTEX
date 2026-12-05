@@ -2814,5 +2814,8 @@
   "Engagements": "Chiến dịch",
   "AI & Tools": "AI và công cụ",
   "Guardrails": "Rào chắn an toàn",
-  "Administration": "Quản trị"
+  "Administration": "Quản trị",
+  "Large file: shown as plain text without line numbers or highlighting.": "Tệp lớn: hiển thị dạng văn bản thuần, không có số dòng hay tô sáng cú pháp.",
+  "This image could not be displayed.": "Không thể hiển thị hình ảnh này.",
+  "Showing the last {shown} of {total}. Download the file to see all of it.": "Đang hiển thị {shown} cuối cùng trong tổng {total}. Tải tệp xuống để xem toàn bộ."
 }

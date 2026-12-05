@@ -2814,5 +2814,8 @@
   "Engagements": "Angajmanlar",
   "AI & Tools": "Yapay zekâ ve araçlar",
   "Guardrails": "Korumalar",
-  "Administration": "Yönetim"
+  "Administration": "Yönetim",
+  "Large file: shown as plain text without line numbers or highlighting.": "Büyük dosya: satır numarası ve vurgulama olmadan düz metin olarak gösteriliyor.",
+  "This image could not be displayed.": "Bu görüntü gösterilemedi.",
+  "Showing the last {shown} of {total}. Download the file to see all of it.": "{total} içinden son {shown} gösteriliyor. Tamamını görmek için dosyayı indirin."
 }

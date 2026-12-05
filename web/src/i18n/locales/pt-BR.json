@@ -2814,5 +2814,8 @@
   "Engagements": "Engajamentos",
   "AI & Tools": "IA e ferramentas",
   "Guardrails": "Salvaguardas",
-  "Administration": "Administração"
+  "Administration": "Administração",
+  "Large file: shown as plain text without line numbers or highlighting.": "Arquivo grande: exibido como texto simples, sem números de linha nem destaque.",
+  "This image could not be displayed.": "Não foi possível exibir esta imagem.",
+  "Showing the last {shown} of {total}. Download the file to see all of it.": "Exibindo os últimos {shown} de {total}. Baixe o arquivo para ver tudo."
 }
