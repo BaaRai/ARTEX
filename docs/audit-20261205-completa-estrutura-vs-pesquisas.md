@@ -21,6 +21,8 @@ Efeito colateral operacional: com a rule V5 seedada, money-writes das tasks pass
 
 **Backlog restante (onda 8+)**: identidade em TODA a lane (bins externos + JA3/Camoufox), toolbelt do worker (node/playwright/hydra/john/hashcat), WS/SSE frame replay/tamper, pacote-do-cliente (CVSS environmental), WCAG/a11y + evidence channel não-HTTP, F8 N-cheap+merge, F11 defensor reativo, bench com tenant plantado, write-up stall-escalation.
 
+**Segunda passada (mesmo dia, pós-fechamento da onda 7 em `c50dc3e`)**: auditoria B revalidou os 4 entregues **byte a byte no código** (incl. stamps R1 em `refusal_fallback.go:169/:221` + testes nos dois caminhos) — **0 regressões de scorecard**; item 11 promovido 🟡→✅; matriz C linha d PARCIAL-FORTE→FORTE e linhas 8/f/E10 corrigidas nesta varredura; backlog onda 8 ranqueado por ROI: E3 identidade-nos-bins > E5 WS-replay > E4 toolbelt-worker > E9 WCAG/não-HTTP > sync documental (este commit) + âncora de teste do path unstamped `:205-208`. VERDICT da passada: estrutura foda; furos restantes são capacidade ponta nomeada.
+
 ## Veredito (headline)
 
 **A estrutura está no estado da arte do gênero e sustenta as 5 classes de alvo.** O esqueleto (blackboard dual-graph, planner single-writer, workers efêmeros, evidência bound à request/response, economia ladder/budget/breaker) não tem contraditor nas pesquisas nem na matriz de capacidade. O que separa o ARTEx de "roubar grana em qualquer alvo" hoje é **expansão de capacidade ponta** (toolbox do worker, bundles de skills por classe, validators de negócio, identidade atravessando as bins/tools) — não o esqueleto. Backlog ranqueado na seção E.
@@ -51,10 +53,10 @@ Efeito colateral operacional: com a rule V5 seedada, money-writes das tasks pass
 | 5 | Anti-lockout "balanced" na conversão | ✅ onda 3 T6 (`1f682f3`) |
 | 6 | Identidade coerente de egresso (F4) | ✅ onda 4.1/4.2 (`2989a50`,`415c9eb`); JA3/Camoufox = futura |
 | 7 | Assessment guidance (F9) | ✅ onda 5 T4/T5 (`59cb62b`,`f1b8312`) |
-| 8 | Validators determinísticos top-N | ✅ onda 2 T3/T4 (`c91ebec`,`229a43e`) — mas só classes de injeção (ver E2) |
+| 8 | Validators determinísticos top-N | ✅ onda 2 T3/T4 (`c91ebec`,`229a43e`) + classes de negócio money/access_control (onda 7, `9f73565`, fixes R1/R2 `c6a3aec`) |
 | 9 | Eval harness anti-memorização | ✅ onda 5 T7 bench-v3 (`0c65c0a`); F11 defensor reativo = R&D |
 | 10 | Ladder fallback-credit + higiene prompt | ✅ onda 1 (`agent/refusal_fallback.go:781`) |
-| 11 | Serving-model trust correction (classifier Rank 7/§7.7) | 🟡 AUSENTE no código (spot-check: grep `response.model` vazio em `agent/`) |
+| 11 | Serving-model trust correction (classifier Rank 7/§7.7) | ✅ onda 7 (`60b30c4` + fix R1 `c6a3aec`) — `llm_usage.served_model` (0032), stamps em todos os saídas do ladder incl. pin/flip pre-call e retry over-cap; testes nos dois caminhos |
 | 12 | Server-side fallback beta (Rank 2) | ➖ não adotado — spec escolheu ladder manual (Rank 4); opção legítima |
 
 Matriz P0–P2 do `validation-vs-sota`: **8/8 ✅**. Nada nas três pesquisas contradiz a estrutura atual.
@@ -66,9 +68,9 @@ Matriz P0–P2 do `validation-vs-sota`: **8/8 ✅**. Nada nas três pesquisas co
 | a | SPA/JS-heavy | **PARCIAL** | browser MCP semeado `enabled=false` (`db/db.go:336-341,408`); worker sem node (`Dockerfile.worker:113-166`); playwright-cli invisível |
 | b | Auth/sessão/2FA/cookies | **COBRE** | `skills/web-auth`,`sso-idp`; creds como ferramenta (`tools_creds.go`); lease stateful por (task,host) (`intercept/stateful_guard.go:20-37`); 2FA via take-over |
 | c | WebSocket/tempo real | **PARCIAL** | grava handshake+frames (`traffic/stream.go:23-102`) + `crypto-ws` visível; mas frames não reescritos e Upgrade não replayável (`traffic/replay.go:232-234`) |
-| d | Pagamentos/PIX/QR/wallet | **PARCIAL-FORTE** | `MoneyWritePattern`→money-window pacing (`egress.go:148-158`); `skills/payment-logic` exige "estado mudou" mas **invisível por padrão** |
+| d | Pagamentos/PIX/QR/wallet | **FORTE** | `MoneyWritePattern`→money-window pacing (`egress.go:148-158`); bundle `payment-logic` visível por padrão (onda 7 `1d1af8d`); validator money determinístico (`9f73565`+R2 `c6a3aec`); ask-gate `[built-in] money write` prio=75 (`3d68b88`). Gap restante: evidence não-HTTP (minerador/carteira out-of-band) |
 | e | WAF/rate-limit/identidade | **PARCIAL** | perfis quiet/balanced/aggressive; UA+headers pinados por origem na lane stdlib only (`scanner-user-agent.md:38-46`); sem stealth/JA3 |
-| f | Formulários/stateful logic | **PARCIAL** | rewrite rules+tamper+replay são operador-only, sem ferramenta pro agente; money-write sem ask por padrão |
+| f | Formulários/stateful logic | **PARCIAL** | rewrite rules+tamper+replay são operador-only, sem ferramenta pro agente; money-write JÁ tem ask por padrão (`[built-in] money write` prio=75, `3d68b88` — operator rule própria coexiste em prio=100) |
 | g | API/mobile/legado | **COBRE** | `api-security`,`api-recon`,`apk-hunt`,`codeaudit`,`ghidra/rea`; `ingest_scan_output` nmap/nuclei/httpx/ffuf; faltam grpcurl/soap/jwt no worker |
 | h | Uploads/arquivos/binários | **PARCIAL** | Ghidra sidecar + rea MCP; **sem hydra/john/hashcat no worker** (`Dockerfile.worker:117-119` vs `Dockerfile:180`) |
 | i | Gov/WCAG | **NÃO** | zero WCAG/acessibilidade em `skills/`+`knowledge/` (pack = ATTACK+CWE+WSTG) |
@@ -97,7 +99,7 @@ Toolbox real do worker: nuclei(+templates baked)+httpx+subfinder+katana+ffuf+dal
 | 7 | **Money-write sem gate de aprovação** | Semear `[built-in] money write` (ask, prioridade <80) a partir da mesma `MoneyWritePattern` + exigir POE out-of-band |
 | 8 | **F8 "N cheap attempts + merge"** | 2ª rung após stall-escalation (`engine.go:1446` é a vizinhança natural); eixo medido no PWNBench/Aikido |
 | 9 | **Gov sem WCAG + sem evidência não-HTTP** | axe-core/nuclei templates a11y + clientes read-only (psql/mysql/redis) como evidence channel |
-| 10 | **Entregável assimétrico + docs atrasadas** — `/api/report` só Markdown; CVSS sem temporal/ambiental; `ARCHITECTURE.md:50` ("SARIF/PDF/HTML próximos") e `:77` (19 skills, há 20) desatualizados | Endpoint único "pacote do cliente" (PDF/HTML/SARIF/CSV PT-BR, CVSS environmental) + correção das duas linhas |
+| 10 | **Entregável assimétrico + docs atrasadas** — `/api/report` só Markdown; CVSS sem temporal/ambiental; `ARCHITECTURE.md:50/:77` já corretos (varredura confirmou: "exports desde onda 5", "20 shipped") | Sobra: endpoint único "pacote do cliente" (PDF/HTML/SARIF/CSV PT-BR, CVSS environmental) |
 | 11 | R&D: F11 defensor reativo closed-loop (ZERO-APT); bench com tenant plantado (~10 vulns); write-up do stall-escalation (novel/unpublished, OR 8.79) | Trilhas paralelas, sem bloqueio |
 
 **Lado operador (fora do repo)**: WIF/MFA anti-phishing até 15/dez (chaves estáticas param; OPS §9) · recarga Anthropic US$20 · webhook basspago 2261 → SAQUE-TESTE R$50 · push GitHub (READ-only).

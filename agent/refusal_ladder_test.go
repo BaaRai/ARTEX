@@ -207,10 +207,10 @@ func TestLadderCreditTokenRoute(t *testing.T) {
 		t.Errorf("credit retry model = %q, want claude-sonnet-5", got)
 	}
 	var rm struct {
-		Model           string            `json:"model"`
-		CreditToken     string            `json:"fallback_credit_token"`
-		MaxTokens       int               `json:"max_tokens"`
-		Messages        []json.RawMessage `json:"messages"`
+		Model       string            `json:"model"`
+		CreditToken string            `json:"fallback_credit_token"`
+		MaxTokens   int               `json:"max_tokens"`
+		Messages    []json.RawMessage `json:"messages"`
 	}
 	if err := json.Unmarshal(retry, &rm); err != nil {
 		t.Fatalf("retry body not JSON: %v", err)
@@ -232,8 +232,8 @@ func TestLadderCreditTokenRoute(t *testing.T) {
 		t.Fatalf("prefill echo malformed: %s", rm.Messages[1])
 	}
 	var tu struct {
-		ID   string          `json:"id"`
-		Name string          `json:"name"`
+		ID    string          `json:"id"`
+		Name  string          `json:"name"`
 		Input json.RawMessage `json:"input"`
 	}
 	if err := json.Unmarshal(echo.Content[1], &tu); err != nil || tu.ID != "toolu_9" || tu.Name != "exec" {
@@ -372,7 +372,6 @@ func TestLadderNon200Passthrough(t *testing.T) {
 	}
 }
 
-
 // Reviewer R1: over-cap answers on the sticky-pin rewrite still record who
 // served — the pre-call swap stamps the flag even when the body degrades to
 // the live sniffer path.
@@ -399,5 +398,43 @@ func TestLadderRetryOverCapStampsServedModel(t *testing.T) {
 	_ = drainResp(t, fb.RoundTripMust(ladderReq(t, fctx, ladOpusBody)))
 	if got, want := f.Get(), bodyModel(t, rt.bodies[1]); got == "" || got != want {
 		t.Fatalf("served flag after over-cap retry = %q, want %q (the resolved ladder step)", got, want)
+	}
+}
+
+// Anchor for the ONE ladder exit that leaves served_model unstamped on
+// purpose: buildLadderRequest resolved next == the wire model (!ok) AND the
+// request body cannot be rewound (no GetBody) — the first refusal replays
+// verbatim, the client flips, and the row falls back to default=requested,
+// which is correct because the wire carried the requested model. (onda 7
+// audit second pass: pin the contract so a future stamp drift is caught.)
+func TestLadderResetFailureReplaysOriginalUnstamped(t *testing.T) {
+	rt := &scriptedRT{responses: []io.ReadCloser{scriptBody(ladRefusalPlain)}}
+	fb := newRefusalFallbackTransport(rt, "claude-sonnet-4-6")
+	fctx, f := llmrec.WithServedModelFlag(context.Background())
+	req, err := http.NewRequestWithContext(fctx, http.MethodPost, "https://api.anthropic.com/v1/messages", io.NopCloser(strings.NewReader(ladS46Body)))
+	if err != nil {
+		t.Fatalf("NewRequestWithContext: %v", err)
+	}
+	req.Header.Set("x-api-key", "sk-test") // deliberate: no GetBody, rewind must fail
+	resp, err := fb.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	out := drainResp(t, resp)
+	preview := string(out)
+	if len(preview) > 120 {
+		preview = preview[:120]
+	}
+	if !strings.Contains(string(out), "refusal") {
+		t.Fatalf("replayed body is not the first refusal verbatim: %q", preview)
+	}
+	if len(rt.bodies) != 1 {
+		t.Errorf("provider calls = %d, want 1 — an unwritable retry must not reach the wire", len(rt.bodies))
+	}
+	if !fb.flipped.Load() {
+		t.Error("flipped=false after the reset-failure flip, want true")
+	}
+	if got := f.Get(); got != "" {
+		t.Errorf("served flag = %q, want empty — this path deliberately rides default=requested", got)
 	}
 }
