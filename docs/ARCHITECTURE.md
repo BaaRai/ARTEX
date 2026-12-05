@@ -47,7 +47,7 @@ numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
 | `mcphttp` | MCP client HTTP/SSE transport for configured MCP servers |
 | `notify` | Outbound notifications (email, webhook, Telegram, Feishu, DingTalk) with masking and SSRF guards |
 | `quota` | Classifies provider errors: hard quota exhaustion vs transient rate limit (drives `llmpool` rotation decisions) |
-| `report` | Deliverables: findings rendered as Markdown, CSV and JSON (CVSS fields since onda 5 T1; SARIF/PDF/HTML are next, onda 5) |
+| `report` | Deliverables: findings rendered as Markdown, CSV and JSON (CVSS fields since onda 5 T1; SARIF 2.1.0/PDF/HTML exports since onda 5 — `findings_api.go`) |
 | `sandbox` | Disposable per-intent worker containers: Docker API client; 256 MiB / 500M CPU contract, read-only rootfs, `cap-drop ALL`, env cleaning, proxy-only egress, detached-child timeout kill |
 | `server` | HTTP API + orchestration: `Manager`, `Engine` (`server/engine.go`), ~300 route registrations, JWT auth, SSE broadcaster, task chat |
 | `sidequestion` | Operator Q&A mid-run: suspends an intent until answered |
@@ -74,7 +74,7 @@ per executed intent, built from `Dockerfile.worker`) complete the runtime pictur
 
 The frontend lives in `web/` (Next.js 16, React 19) and is embedded into the Go
 binary via `server/webui_embed.go` when built with `-tags embedui`. Operator skills
-are plain `skills/<name>/SKILL.md` directories (19 shipped), loaded from `SkillDir()`.
+are plain `skills/<name>/SKILL.md` directories (20 shipped), loaded from `SkillDir()`.
 
 ### God-file register (onda 6 H5)
 
