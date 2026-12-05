@@ -115,12 +115,32 @@ func TestRedactMasksEveryDSNPasswordForm(t *testing.T) {
 		{"postgres://u:pa/ss@localhost/d", "pa/ss"},
 		{"postgresql://u:50%off@localhost/d", "50%off"},
 		{"postgres://u:a?b@localhost/d", "a?b"},
+		// Numeric or empty prefix before # / ? lets url.Parse succeed with u.Host="u:1234" or "u:".
+		{"postgres://u:1234#secret@localhost:5432/d?sslmode=disable", "secret"},
+		{"postgres://u:#secret@localhost:5432/d?sslmode=disable", "secret"},
+		{"postgres://u:1234/secret@localhost/d", "secret"},
+		{"postgres://u:/secret@localhost/d", "secret"},
+		{"postgres://u:1234?secret@localhost/d", "secret"},
+		{"postgres://u:?secret@localhost/d", "secret"},
+		{"postgres://u:1234/a?b@localhost/d", "b@localhost"},
+		// Password containing '@' before '#' or '/' splits authority prematurely.
+		{"postgres://u:p@ss#secret@localhost:5432/d", "secret"},
+		{"postgres://u:p@ss/secret@localhost/d", "secret"},
+		// Raw '%' or ';' in query string makes url.ParseQuery drop the secret parameter.
+		{"postgres://localhost/d?password=50%off&sslmode=require", "50%off"},
+		{"postgres://localhost/d?sslpassword=50%off&sslmode=require", "50%off"},
+		{"postgres://localhost/d?sslmode=require;password=secret", "secret"},
 	}
 	for _, c := range cases {
 		got := Redact(c.in)
 		if strings.Contains(got, c.secret) {
 			t.Errorf("Redact(%q)=%q still contains %q", c.in, got, c.secret)
 		}
+	}
+	// A benign DSN with an '@' inside a non-secret query value must remain intact.
+	const benign = "postgres://localhost:5432/d?application_name=team@ops"
+	if got := Redact(benign); got != benign {
+		t.Errorf("Redact(%q)=%q, want unchanged", benign, got)
 	}
 }
 
