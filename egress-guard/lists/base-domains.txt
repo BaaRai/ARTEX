@@ -2,9 +2,8 @@
 # Resolved IPs are added to the allowlist automatically. Reload: docker compose restart egress-guard
 
 # --- LLM providers (keep only the one you use) ---
-api.deepseek.com
-api.anthropic.com
-api.openai.com
+# Both configured llm_profiles route through OpenRouter, not these direct APIs.
+openrouter.ai
 
 # --- Passive recon sources seen in past runs ---
 crt.sh
