@@ -54,7 +54,11 @@ The origin list also applies with the target gate or noise profile off. Check th
 
 The HTTP custom tool's existing explicit User-Agent setting takes precedence over the assessment label, including an explicitly empty value. With a noise profile active, a configured `ARTEX_TARGET_USER_AGENT` can still fill an empty value. See [configuration precedence](OPS.md#2-configuration-precedence).
 
-WebFetch carries the assessment identity on allowed origins and the Norma client default (`norma/0.4`) elsewhere, decided per URL. Shell and external tools, browser traffic, model and search providers, MCP, and management calls sit outside this phase.
+WebFetch carries the assessment identity on allowed origins and the Norma client default (`norma/0.4`) elsewhere, decided per URL.
+
+## Onda 8 — external tools and the browser
+
+Bins the engine launches through its Bash tool carry the session face via `artex-exec-wrap`: the `ARTEX_IDENTITY_*` env contract adds the assessment UA and the pinned headers as per-bin flags (`docs/bin-identity-flags.md`) whenever the engagement owns every target the argv reveals — inline URLs or a small `-l` list file. Unknown bin, no recognizable URL, any allowlisted-out URL, or an explicit UA/header already on the command line passes argv through byte-identical (the wave-4 precedence rules apply to argv too). The shared browser emits `--user-agent=<assessment UA>` on task-N scopes only, restarting when the face changes; the playwright-MCP row stays global until per-session argument plumbing lands (onda 9 candidate). Model and search providers, other MCP servers, and management calls remain outside this phase.
 
 ### Manual replay
 
