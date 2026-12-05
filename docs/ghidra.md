@@ -8,8 +8,15 @@ This is an optional service. Without it ARTEX runs exactly as before: the `ghidr
 
 The bundled overlay starts the pinned `biniamfd/ghidra-headless-rest` image and points ARTEX at it:
 
+Add it to `COMPOSE_FILE` in `.env`, then start the stack:
+
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
+# .env
+COMPOSE_FILE=docker/compose.yml:docker/overlays/ghidra.yml
+```
+
+```bash
+docker compose up -d
 ```
 
 The sidecar is reachable only on the compose network (`http://ghidra:9090`). It publishes no host port on purpose: the image has no authentication of its own, so a published port would expose an unauthenticated binary-analysis endpoint to every process on the host.
@@ -31,7 +38,7 @@ The overlay defaults `ARTEX_GHIDRA_URL` to the bundled service; a value already 
 | `ARTEX_GHIDRA_URL` | Base URL of the sidecar. Empty disables the integration. |
 | `ARTEX_GHIDRA_API_KEY` | Sent as `Authorization: Bearer …` when non-empty. |
 
-Sidecar-side knobs (`MAX_CONCURRENT_ANALYSES`, `MAX_UPLOAD_SIZE`, `ANALYSIS_TIMEOUT`, `RETENTION_SECONDS`, `SECURITY_SCORER_ENABLED`, …) are set in `docker-compose.ghidra.yml`. The overlay analyzes one binary at a time and accepts uploads up to 512 MiB.
+Sidecar-side knobs (`MAX_CONCURRENT_ANALYSES`, `MAX_UPLOAD_SIZE`, `ANALYSIS_TIMEOUT`, `RETENTION_SECONDS`, `SECURITY_SCORER_ENABLED`, …) are set in `docker/overlays/ghidra.yml`. The overlay analyzes one binary at a time and accepts uploads up to 512 MiB.
 
 The image is published for `linux/amd64` only. On an arm64 host Docker Desktop runs it under emulation: it works, but analysis is several times slower. ARTEX itself is unaffected either way.
 
@@ -71,7 +78,7 @@ A Ghidra analysis is CPU- and memory-heavy and takes minutes on a large binary; 
 
 ## Trust boundary and security notes
 
-- **Opt-in only**: without `docker-compose.ghidra.yml` (or `ARTEX_GHIDRA_URL`), the sidecar is not started and the `ghidra_*` tools return "not configured".
+- **Opt-in only**: without `docker/overlays/ghidra.yml` in `COMPOSE_FILE` (or `ARTEX_GHIDRA_URL`), the sidecar is not started and the `ghidra_*` tools return "not configured".
 - **No egress (`internal: true`)**: the overlay creates a dedicated `ghidra-internal` Docker network marked `internal: true`. The `ghidra` container attaches **only** to `ghidra-internal` (zero outbound internet egress and no published host port), while `artex` attaches to both `default` and `ghidra-internal`.
 - **Container hardening**: the sidecar runs with `read_only: true`, bounded `tmpfs` scratch directories, a writable `ghidra-data` volume for `/data/ghidra_projects`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 256`, `mem_limit: 4g`, and `cpus: 2.0`, pinned to an immutable SHA-256 image digest.
 - **No built-in sidecar auth**: `ghidra-headless-rest` has no native authentication; any process inside the `artex` container on `ghidra-internal` can reach `http://ghidra:9090`. For stronger separation or remote hosting, place it behind an authenticating reverse proxy and set `ARTEX_GHIDRA_API_KEY`.
@@ -83,7 +90,7 @@ A Ghidra analysis is CPU- and memory-heavy and takes minutes on a large binary; 
 | Symptom | Cause |
 |---|---|
 | every tool answers "Ghidra is not configured" | `ARTEX_GHIDRA_URL` is empty in the ARTEX container |
-| `ghidra_status` fails with a connection error | the sidecar is not up yet, or the URL is wrong; `docker compose -f docker-compose.yml -f docker-compose.ghidra.yml ps` |
+| `ghidra_status` fails with a connection error | the sidecar is not up yet, or the URL is wrong; `docker compose ps` |
 | job stays `running` for a long time | normal for a large binary; poll, do not re-upload |
 | job is `interrupted` | the sidecar restarted mid-analysis; upload again |
 | `HTTP 413` on upload | the file exceeds the sidecar's `MAX_UPLOAD_SIZE` |

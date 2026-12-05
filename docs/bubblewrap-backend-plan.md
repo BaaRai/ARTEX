@@ -22,7 +22,7 @@ alternative backend requires a concrete unmet need and separate acceptance.
 
 ## Implemented execution boundary
 
-Main's [Compose configuration](../docker-compose.yml) and
+Main's [Compose configuration](../docker/compose.yml) and
 [sandbox mode contract](../sandbox/types.go) default to `ARTEX_SANDBOX=required`.
 `off` is an explicit degraded mode with warnings, not a fallback when Docker fails.
 The panel authenticates to `artex-runner`; the runner controls Docker via its socket.

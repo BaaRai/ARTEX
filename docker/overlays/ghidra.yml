@@ -1,6 +1,7 @@
 # Optional Ghidra sidecar for static binary analysis (skills/ghidra, ghidra_* tools).
-# Enable by adding this overlay to every compose command:
-#   docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
+# Enable it by adding it to COMPOSE_FILE in .env, then use plain `docker compose`:
+#   COMPOSE_FILE=docker/compose.yml:docker/overlays/ghidra.yml
+# (.env.example sets COMPOSE_PATH_SEPARATOR=:, so : works on Windows too).
 # Without this overlay the main compose file is unchanged and the ghidra_* tools
 # report that the service is not configured.
 services:

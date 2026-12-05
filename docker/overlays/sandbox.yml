@@ -1,10 +1,10 @@
 # ARTEX sandbox compatibility overlay.
 #
 # Since 0.7.1 the runner, worker and egress proxy are part of
-# docker-compose.yml and docker-compose.ghcr.yml, so a plain
-# `docker compose up -d` runs the sandbox. This file is kept so existing
-# `-f docker-compose.yml -f docker-compose.sandbox.yml` commands keep working;
-# it is no longer required.
+# docker/compose.yml and docker/compose.ghcr.yml, so a plain
+# `docker compose up -d` runs the sandbox. This file (formerly
+# docker-compose.sandbox.yml in the repository root) is kept for setups that
+# still list it in COMPOSE_FILE; it is no longer required.
 #
 # Security boundary:
 # - artex (panel): holds DB credentials, keys, LLM keys; never mounts docker.sock;
@@ -28,8 +28,8 @@ services:
 
   artex-runner:
     build:
-      context: .
-      dockerfile: Dockerfile.runner
+      context: ..
+      dockerfile: docker/Dockerfile.runner
     image: artex-runner:local
     networks:
       - runner-net
@@ -38,8 +38,8 @@ services:
       # exposes it under XDG_RUNTIME_DIR, issue #742). The in-container path stays
       # fixed so every deployment dials the same socket from inside the runner.
       - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
-      - ./data/tasks:/app/data/tasks
-      - ./data/egress-audit:/app/data/egress-audit
+      - ../data/tasks:/app/data/tasks
+      - ../data/egress-audit:/app/data/egress-audit
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
@@ -61,15 +61,15 @@ services:
 
   artex-worker:
     build:
-      context: .
-      dockerfile: Dockerfile.worker
+      context: ..
+      dockerfile: docker/Dockerfile.worker
     image: artex-worker:local
     profiles: ["build-only"]
 
   artex-egress-proxy:
     build:
-      context: .
-      dockerfile: Dockerfile.egress-proxy
+      context: ..
+      dockerfile: docker/Dockerfile.egress-proxy
     image: artex-egress-proxy:local
     profiles: ["build-only"]
 

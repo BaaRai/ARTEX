@@ -13,6 +13,12 @@
 set -u
 
 cd "$(dirname "$0")" || exit 1
+# Release archives and the Docker image put this script next to the binary. In a
+# source checkout it lives in scripts/ and the binary is built in the repository
+# root, so run from there (config.json and data/ are relative to it as well).
+if [ ! -x ./artex ] && [ -x ../artex ]; then
+	cd .. || exit 1
+fi
 
 BIN=./artex
 [ -x "$BIN" ] || { echo "[artex] executable $BIN not found" >&2; exit 1; }

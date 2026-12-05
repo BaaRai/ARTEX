@@ -26,7 +26,7 @@ var playwrightMinimumPins = map[string]string{
 
 func dockerfilePlaywrightPins(t *testing.T) map[string]string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
+	raw, err := os.ReadFile(filepath.Join("..", "docker", "Dockerfile"))
 	if err != nil {
 		t.Fatalf("read Dockerfile: %v", err)
 	}

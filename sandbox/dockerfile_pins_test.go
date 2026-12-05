@@ -12,7 +12,7 @@ import (
 // digest (tag@sha256:...), so a rebuild runs the reviewed base and not
 // whatever the tag points to that day. Dependabot keeps the digests current.
 func TestDockerfileBaseImagesArePinnedByDigest(t *testing.T) {
-	files, err := filepath.Glob(filepath.Join("..", "Dockerfile*"))
+	files, err := filepath.Glob(filepath.Join("..", "docker", "Dockerfile*"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -68,6 +68,16 @@ detect_compose() {
   fi
   return 1
 }
+# Compose finds the stack through COMPOSE_FILE and COMPOSE_PROJECT_NAME in .env,
+# which install.sh and update.sh record. Fall back to the same values for an
+# .env that predates the move of the compose files into docker/.
+if [[ -z "${COMPOSE_FILE:-}" ]] && ! grep -q '^COMPOSE_FILE=' .env 2>/dev/null; then
+  export COMPOSE_FILE=docker/compose.yml
+fi
+if [[ -z "${COMPOSE_PROJECT_NAME:-}" ]] && ! grep -q '^COMPOSE_PROJECT_NAME=' .env 2>/dev/null; then
+  COMPOSE_PROJECT_NAME="$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-' | sed 's/^[-_]*//')"
+  export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-artex}"
+fi
 detect_compose || { echo "Compose v2 ('docker compose' or standalone 'docker-compose' v2) not found" >&2; exit 1; }
 
 if ! "${COMPOSE_CMD[@]}" exec -T postgres pg_dump -U "$PGUSER_NAME" "$PGDATABASE_NAME" | gzip > "$DB_OUT"; then
@@ -82,11 +92,11 @@ if [ "$WITH_DATA" -eq 1 ]; then
   DATA_OUT="$OUTPUT_DIR/artex-data-$TS.tar.gz"
   # data/ contains files written by the container (root); unreadable ones make
   # tar exit 2. Fail loudly rather than ship a partial archive.
-  # Note: with docker-compose.desktop.yml, data lives in a named Docker volume
+  # Note: with docker/overlays/desktop.yml, data lives in a named Docker volume
   # rather than host ./data; back it up via:
-  #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data
+  #   docker compose cp artex:/app/data ./data
   # or archive the Compose project's data volume (check names with
-  # `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes`):
+  # `docker compose config --volumes`):
   #   docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .
   if ! tar -czf "$DATA_OUT" data 2>"$OUTPUT_DIR/.tar.err"; then
     rm -f "$DATA_OUT"

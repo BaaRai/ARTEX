@@ -14,6 +14,9 @@ rem   other  crash             -> rerun after backoff (1->2->4... up to 60 secon
 
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
+rem Release archives put this script next to artex.exe. In a source checkout it
+rem lives in scripts\ and the binary is built in the repository root.
+if not exist "artex.exe" if exist "..\artex.exe" cd ..
 
 set "BIN=artex.exe"
 if not exist "%BIN%" (

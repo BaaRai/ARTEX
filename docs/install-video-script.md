@@ -2,7 +2,7 @@
 
 Audience: a first-time self-hoster who has Docker but has never seen ARTEX.
 Length: 75 to 90 seconds. Format: 16:9, 1080p, terminal and browser, captions, optional calm
-voiceover. The commands must match [INSTALL.md](../INSTALL.md); if the guide changes, update this
+voiceover. The commands must match [INSTALL.md](INSTALL.md); if the guide changes, update this
 script in the same pull request.
 
 ## Before recording
@@ -26,7 +26,7 @@ script in the same pull request.
 | 1:05 to 1:20 | Terminal: log grep, then browser at localhost:8787 | `docker compose logs artex \| grep "Setup token"` | The logs print a one-time setup token. Open localhost port 8787 and paste it. |
 | 1:20 to 1:28 | Browser setup screen, fake token, password form | One-time setup, then choose your console password | Choose the console password and you are in. |
 | 1:28 to 1:38 | Three troubleshooting cards | Cannot open: check `docker compose port artex 8787`. Docker Desktop: add the desktop overlay. Version says `dev`: run `./update.sh`. | If localhost does not answer, check the port mapping. On Docker Desktop use the overlay file. |
-| 1:38 to 1:45 | End card | INSTALL.md, Discord | The full guide and troubleshooting are in INSTALL.md. Questions go to Discord. |
+| 1:38 to 1:45 | End card | docs/INSTALL.md, Discord | The full guide and troubleshooting are in docs/INSTALL.md. Questions go to Discord. |
 
 ## Commands to record
 
@@ -47,7 +47,8 @@ Docker Desktop alternative for the troubleshooting card (after the builds above;
 swaps the bind mounts for named volumes):
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
+# .env: COMPOSE_FILE=docker/compose.yml:docker/overlays/desktop.yml
+docker compose up -d
 ```
 
 ## Caption style

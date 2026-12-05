@@ -6,7 +6,7 @@
 #
 #   frontend (web) -> Go binary with embedded UI (build) -> runtime image
 #
-# The Go binary is produced by build.sh with the same flags the release workflow's
+# The Go binary is produced by scripts/build.sh with the same flags the release workflow's
 # binaries job uses, so the image binary and the published release binary come from
 # one source.
 
@@ -33,14 +33,14 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-# Reuse the frontend built above; build.sh skips its own frontend step.
+# Reuse the frontend built above; scripts/build.sh skips its own frontend step.
 COPY --from=web /src/web/out ./server/webui/dist
 ARG ARTEX_VERSION=dev
 ARG ARTEX_REVISION=
 ARG TARGETOS
 ARG TARGETARCH
 # Same flags as the release binaries job (ARTEX_COMPRESS=0, -trimpath,
-# -X main.version), driven through build.sh so there is one build path.
+# -X main.version), driven through scripts/build.sh so there is one build path.
 RUN --mount=type=cache,target=/root/.cache/go-build \
     ARTEX_SKIP_FRONTEND=1 \
     ARTEX_SKIP_NPM_CI=1 \
@@ -48,7 +48,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     ARTEX_OUTPUT=/out/artex \
     ARTEX_BUILD_VERSION="${ARTEX_VERSION}" \
     ARTEX_REVISION="${ARTEX_REVISION}" \
-    bash ./build.sh --target "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
+    bash scripts/build.sh --target "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
 
 # ------------------------------------------------------- third-party tools ---
 # Web-recon toolbox (drost-community take 1, #100): pinned release binaries, staged
@@ -232,12 +232,12 @@ RUN set -eux; \
 # bbot recursive recon orchestrator (#117): blacklanternsecurity/bbot, AGPL-3.0
 # (same license as ARTEX; standalone CLI dependency, not linked code). Own venv to
 # isolate it from the image python, installed from a fully hashed lock
-# (requirements-bbot.lock, 68 packages, generated for CPython 3.12). Module
+# (docker/requirements-bbot.lock, 68 packages, generated for CPython 3.12). Module
 # dependencies are preinstalled (--install-all-deps) so scans never need pip at
 # runtime, which would fail under a program's egress allowlist. The lock pins the
 # base install; bbot's module extras are still resolved by --install-all-deps.
 ARG BBOT_VERSION=3.0.2
-COPY requirements-bbot.lock /tmp/requirements-bbot.lock
+COPY docker/requirements-bbot.lock /tmp/requirements-bbot.lock
 # arm64: bbot's Chrome and retirejs's Node are x86-64; use native builds.
 RUN set -eux; \
     python -m venv /opt/bbot; \
@@ -304,14 +304,14 @@ COPY --from=build /out/artex /app/artex
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.
-COPY start.sh /app/start.sh
+COPY scripts/start.sh /app/start.sh
 RUN chmod 0711 /app \
     && chmod +x /app/artex /app/start.sh \
     && mkdir -p -m 0700 /app/keys \
     && chmod 0711 /root
 # No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an
 # agent process runs as the executor and must not regain root through one, even
-# when the container runs without docker-compose.yml's no-new-privileges.
+# when the container runs without docker/compose.yml's no-new-privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 COPY skills/ /app/skills/
 # Declared last: an ARG is part of the cache key of every RUN after it, and the
