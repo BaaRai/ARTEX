@@ -296,6 +296,11 @@ func (l *targetList) scan(s string) {
 		if start > 0 && (isWord(b[start-1]) || b[start-1] == '.') {
 			return false
 		}
+		// A port or a prefix length makes the quad a target, not a version
+		// token: a name/version component has neither.
+		if bytes.IndexAny(b[start:end], "/:") < 0 && hasVersionPrefix(b, start) {
+			return false
+		}
 		// The address alone, when what follows it is not a port or a prefix length.
 		addrEnd := start + bytes.IndexAny(b[start:end], "/:")
 		if addrEnd < start {
@@ -361,6 +366,57 @@ func endsToken(b []byte, i int) bool {
 
 func isWord(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+// hasVersionPrefix reports whether a dotted-quad at b[start:] is the version
+// component of a name/version or name-version token (such as Chrome/156.0.0.0,
+// Edg/156.0.0.0, or app-1.2.3.4).
+//
+// The name before the separator must start at a plain word boundary. Text that
+// shell syntax or quoting can make the shell read differently is not a version
+// prefix: ${x-192.0.2.10} and $x-192.0.2.10 are expansions whose value is the
+// address, and a quoted /dev/tcp path (a quote between /dev/ and tcp) is still
+// the /dev/tcp path, so the address stays a target there.
+func hasVersionPrefix(b []byte, start int) bool {
+	if start < 2 {
+		return false
+	}
+	sep := b[start-1]
+	if sep != '/' && sep != '-' {
+		return false
+	}
+	i := start - 2
+	hasLetter := false
+	for i >= 0 && (isWord(b[i]) || b[i] == '-' || b[i] == '.') {
+		if b[i] >= 'a' && b[i] <= 'z' || b[i] >= 'A' && b[i] <= 'Z' {
+			hasLetter = true
+		}
+		i--
+	}
+	if !hasLetter {
+		return false
+	}
+	return versionBoundaryOK(b, i)
+}
+
+// versionBoundaryOK reports whether the name/version token starts at a plain
+// text boundary. A quote is accepted only when the token it opens also starts
+// at such a boundary, so a quoted /dev/tcp path still resolves to the /dev/tcp
+// word. Shell punctuation such as !, *, ?, +, @, ~, {, }, $, (, ), [, ], a
+// backtick or a backslash is not a boundary: the text after it can be expanded
+// into a different word, so the quad must stay a target.
+func versionBoundaryOK(b []byte, i int) bool {
+	for i >= 0 && (b[i] == '\'' || b[i] == '"') {
+		i--
+	}
+	if i < 0 {
+		return true
+	}
+	switch b[i] {
+	case ' ', '\t', '\n', '\r', '\v', '\f', '=', ',', ';':
+		return true
+	}
+	return false
 }
 
 // validPort returns the port s names, 0 when it is not one.
