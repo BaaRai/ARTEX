@@ -2810,8 +2810,18 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	case "sarif":
 		setDownload("application/sarif+json; charset=utf-8", "findings-"+stamp+".sarif.json")
 		_, _ = w.Write(report.FindingsSARIF(fs, cweResolver, now))
+	case "html":
+		setDownload("text/html; charset=utf-8", "findings-"+stamp+".html")
+		_, _ = w.Write([]byte(report.FindingsHTML(fs, now)))
+	case "pdf":
+		var buf bytes.Buffer
+		if err := report.FindingsPDF(&buf, fs, now); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		setDownload("application/pdf", "findings-"+stamp+".pdf")
+		http.ServeContent(w, r, "findings.pdf", now, bytes.NewReader(buf.Bytes()))
 	default:
-	case "html": 		setDownload("text/html; charset=utf-8", "findings-"+stamp+".html") 		_, _ = w.Write([]byte(report.FindingsHTML(fs, now))) 	case "pdf": 		var buf bytes.Buffer 		if err := report.FindingsPDF(&buf, fs, now); err != nil { 			writeErr(w, 500, err.Error()) 			return 		} 		setDownload("application/pdf", "findings-"+stamp+".pdf") 		http.ServeContent(w, r, "findings.pdf", now, bytes.NewReader(buf.Bytes()))
 		writeErr(w, 400, "bad format: "+format)
 	}
 }

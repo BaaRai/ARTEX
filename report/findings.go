@@ -37,7 +37,16 @@ func findingTitle(f *db.DBFinding) string {
 	return nz(f.Name, nz(f.VulnClass, "Uncategorized"))
 }
 
-// canaryVerdict renders the canary verdict word for exports: "matched" when // the captured evidence quoted the task's own planted token (strong echo/leak // proof), "absent" otherwise. func canaryVerdict(matched bool) string { 	if matched { 		return "matched" 	} 	return "absent" } 
+// canaryVerdict renders the canary verdict word for exports: "matched" when
+// the captured evidence quoted the task's own planted token (strong echo/leak
+// proof), "absent" otherwise.
+func canaryVerdict(matched bool) string {
+	if matched {
+		return "matched"
+	}
+	return "absent"
+}
+
 // cvssMarkdownLine renders the optional CVSS v3.1 export line
 // ("- **CVSS**: <canonical vector> (<base score>[, confirmed])" - present only
 // when the finding has a scored vector; empty string otherwise.

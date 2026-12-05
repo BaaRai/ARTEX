@@ -1,36 +1,12 @@
 package intercept
 
-// MoneyWritePattern is the canonical pattern for the operator's "money paths"
-// ask-rule (priority 100): escalate to human approval only when a single tool
-// call BOTH touches a money path (wallet / balance / ledger / transaction /
-// bet / cashier / topup / payment / bonus / credit / refund / kyc) AND shows a
-// write indicator in the same request invocation. Read-only sweeps of money
-// endpoints — the continuous monitor's IDOR/BOLA probes, plain GETs with
-// Bearer auth, header dumps (-D), proxy flags (-x) — must pass silently.
-//
-// Matching model (pinned by money_write_pattern_test.go):
-//   - Rules match the raw tool-input JSON (ruleMatches: subject = string(input)),
-//     so command bytes arrive shell/JSON-escaped: quotes as \", backslashes as
-//     \\, real newlines as the two-char sequence \n, and & as \u0026 (Go's
-//     json.Marshal HTML escaping). Ampersand-equality therefore means either
-//     a literal & or the six-char sequence \u0026.
-//   - A money word counts ONLY as a URL path segment: it must be preceded by /
-//     AND followed by a non-alphanumeric char. This keeps the TLD ".bet" in the
-//     primary target host bet065.bet/ from reading as a money path, and the
-//     "bet" in bet065 (digit suffix) from matching anywhere else.
-//   - ALT1: write indicator (HTTP verb POST/PUT/PATCH/DELETE, or a data flag
-//     -d/-F/-J/-T/--data*/--form/--json/--upload-file/--request/--post-data)
-//     followed, within the same logical line, by a money URL. The span may
-//     cross backslash-continued lines (\ + newline -> four chars in input)
-//     but NOT plain newlines, so one curl's -d cannot pair with the next
-//     curl's URL in a multi-command sweep.
-//   - ALT2: money URL carrying a value query param (topup?amount=...) — some
-//     stacks accept writes via GET params. The money word may be followed by a
-//     path tail (/wallet/topup?). Reads with paging params (?limit=, ?page=)
-//     stay silent: the param name list contains values only.
-//   - ALT3: URL-first style (JS fetch(url, {method:"PUT"})).
-//   - Flag letters are deliberately CASE-SENSITIVE (base pattern is not /i;
-//     only the verb and query-param alternations are): -D (dump headers),
-//     -x (proxy), -o (output file) must not read as write indicators.
+import "github.com/Autumn-27/artex/db"
 
-const MoneyWritePattern = `(?:(?i:\b(?:POST|PUT|PATCH|DELETE)\b)|-(?:d|F|J|T)(?:[= ]|$)|--(?:data(?:-binary|-raw|-urlencode)?|form|json|upload-file|request|post-data)(?:[= ]|$))(?:[^\\]|\\[^n]|\\\\\\n){0,400}?\/(?:wallet|balance|ledger|transaction|bet|cashier|topup|payment|bonus|credit|refund|kyc)[^\p{L}\p{N}_]|\/(?:wallet|balance|ledger|transaction|bet|cashier|topup|payment|bonus|credit|refund|kyc)[^\p{L}\p{N}_][^\s"',;()&\\?]*\?(?:[^\\&\s"',;)]*(?:&|\\u0026))*?(?i:amount|value|price|quantity|qty|total|sum|fee|rate|deposit|withdraw|topup|credit|debit)(?:=|&|\\u0026)|\/(?:wallet|balance|ledger|transaction|bet|cashier|topup|payment|bonus|credit|refund|kyc)[^\p{L}\p{N}_](?:[^\\]|\\[^n]|\\\\\\n){0,60}?method[\\\",;\s:=']{0,5}(?i:POST|PUT|PATCH|DELETE)\b`
+// MoneyWritePattern is the canonical pattern for the operator's "money paths"
+// ask-rule and the egress money-window pacing — ONE source of truth shared by
+// both. The const itself lives in package db (onda 7 T4) because the
+// seedDefaultInterceptRulesV5 rule that carries it must be seeded from the db
+// package and intercept already imports db (the reverse edge would cycle);
+// this alias keeps every existing consumer (egress, tests) compiling.
+// Full matching-model contract: see db/money_pattern.go.
+const MoneyWritePattern = db.MoneyWritePattern

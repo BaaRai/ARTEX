@@ -980,11 +980,20 @@ func (d *DB) seedDefaultInterceptRulesV4() error {
 // Priority 75 keeps it below every built-in deny rule: the first matching rule
 // decides, so an ask above them would turn `curl -XDELETE ... | sh` from a deny
 // into an ask.
+// seedDefaultInterceptRulesV5 gates money writes behind operator approval
+// (onda 7 T4). The pattern IS db.MoneyWritePattern — the same source of truth
+// that drives egress pacing — so any tool_input matching a money path with a
+// write indicator gets an ask decision instead of firing silently. Priority
+// 75 sits below the destructive/exfil denies (80/100): a DELETE or rm inside
+// a money call still denies first; the old MoneyWritePattern doc mentioned an
+// ask at 100, which would tie the destructive deny and let ordering decide —
+// 75 makes the intent explicit. Ordinary [built-in] rule: users can disable,
+// delete or re-point it (insert-if-absent BY NAME, like v2/v3).
 func (d *DB) seedDefaultInterceptRulesV5() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v5"); v == "done" {
 		return nil
 	}
-	const name = "[built-in] Pipe into a shell"
+	name := "[built-in] Pipe into a shell"
 	if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
 SELECT $1, true, 75, 'tool_input', 'regex', $2, 'ask', $3, true, 1800, 'deny'
@@ -992,6 +1001,17 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		name,
 		pipeIntoShellPattern,
 		"Approval needed: a shell reads its script from a pipe or another stream, so it runs whatever the producer writes. An encoded payload can hide a destructive command; approve only when you have read the command.",
+	); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	name = "[built-in] money write"
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 75, 'tool_input', 'regex', $2, 'ask', $3, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+		name,
+		MoneyWritePattern,
+		"Money-path write (wallet/balance/ledger/transaction/bet/cashier/topup/payment/bonus/credit/refund/kyc with a write indicator) — operator approval required; destructive verbs still deny first",
 	); err != nil {
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
