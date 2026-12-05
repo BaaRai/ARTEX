@@ -1658,10 +1658,11 @@ func TestFindingDetectionQueryResultsAreKeyedByRunHashAndWindow(t *testing.T) {
 	}
 }
 
-// ---- for the archive refusal (slice S3) ---------------------------------------------------------------------------------
+// ---- for the archive refusal (slice S3, narrowed by issue #93) ------------------------------------------------------
 
-// taskHasDetectionRuns is the question the archive refusal asks: runs count, tombstones do not.
-func TestFindingDetectionTaskHasRunsIgnoresTombstones(t *testing.T) {
+// taskHasActiveDetectionRuns is the question the archive refusal asks: runs in progress count; finished runs and
+// tombstones do not.
+func TestFindingDetectionTaskHasActiveRunsIgnoresFinishedOnes(t *testing.T) {
 	x := newDetLayer(t, "dettask")
 	task, err := x.d.CreateTask("task", "goal", nil, 0, 0)
 	if err != nil {
@@ -1670,28 +1671,35 @@ func TestFindingDetectionTaskHasRunsIgnoresTombstones(t *testing.T) {
 	f := x.finding()
 	x.exec(`UPDATE findings SET task_id=$1 WHERE id=$2`, task.ID, f)
 	has := func() bool {
-		ok, err := taskHasDetectionRuns(x.ctx, x.d, task.ID)
+		ok, err := taskHasActiveDetectionRuns(x.ctx, x.d, task.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return ok
 	}
 	if has() {
-		t.Error("a task without runs has runs")
+		t.Error("a task without runs has an active run")
 	}
 	auto, _, _, err := x.d.CreateFindingDetection(x.ctx, CreateDetectionInput{FindingID: f, Path: "engine", TriggerKind: "auto", AutoAttempt: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !has() {
-		t.Error("a task with a run has none")
+		t.Error("a task with a pending run has none active")
+	}
+	x.exec(`UPDATE finding_detections SET status='running', started_at=now() WHERE id=$1`, auto.ID)
+	if !has() {
+		t.Error("a task with a running run has none active")
 	}
 	x.exec(`UPDATE finding_detections SET status='completed', finished_at=now() WHERE id=$1`, auto.ID)
+	if has() {
+		t.Error("a task whose only run is finished has an active run")
+	}
 	if tomb, err := x.d.DeleteFindingDetection(x.ctx, auto.ID); err != nil || !tomb {
 		t.Fatal(tomb, err)
 	}
 	if has() {
-		t.Error("a task whose only run is a tombstone has runs")
+		t.Error("a task whose only run is a tombstone has an active run")
 	}
 	other := x.finding() // a finding of another task is not counted
 	x.create(other, "engine")

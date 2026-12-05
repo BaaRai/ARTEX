@@ -2376,6 +2376,13 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// Detections are part of the exports only while the feature is on (issue 93); with it off no query is made
+	// and every export is what it was before.
+	detections, err := s.exportDetections(r.Context(), fs)
+	if err != nil {
+		writeErr(w, 500, "detections could not be loaded for the export")
+		return
+	}
 
 	stage, err := os.MkdirTemp("", "artex-finding-export-")
 	if err != nil {
@@ -2397,10 +2404,10 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	switch format {
 	case "md-single":
 		setDownload("text/markdown; charset=utf-8", "findings-"+stamp+".md")
-		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
+		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now, detections.options()...)))
 	case "md-zip":
 		path := filepath.Join(stage, "findings.zip")
-		if err := buildFindingsEvidenceZip(path, fs, stage, now); err != nil {
+		if err := buildFindingsEvidenceZip(path, fs, stage, now, detections.options()...); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -2413,7 +2420,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		setDownload("application/zip", "findings-"+stamp+".zip")
 		http.ServeContent(w, r, "findings.zip", now, file)
 	case "csv":
-		data, err := report.FindingsCSV(fs)
+		data, err := report.FindingsCSV(fs, detections.options()...)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -2428,7 +2435,9 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 				f.TrafficBindings[i].Snapshot.ReqHead = ""
 				f.TrafficBindings[i].Snapshot.RespHead = ""
 			}
-			out = append(out, findingFromDB(f, assets))
+			dto := findingFromDB(f, assets)
+			dto.Detections = detections.byFinding[f.ID]
+			out = append(out, dto)
 		}
 		setDownload("application/json; charset=utf-8", "findings-"+stamp+".json")
 		enc := json.NewEncoder(w)
@@ -3587,6 +3596,12 @@ func (s *Server) settingsPayload() map[string]any {
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
 		"notify_public_base_url":     notifyPublicBaseURL(s.m.pg),
 		"notify_digest_interval_min": notifyDigestIntervalMin(s.m.pg),
+		// Automatic detection (issue 92). Stored always, acts only with ARTEX_DETECTION=on. When both triggers are on,
+		// only the after-retest one applies.
+		"detection_auto":                s.m.pg.GetBool(settingDetectionAuto, false),
+		"detection_auto_after_retest":   s.m.pg.GetBool(settingDetectionAutoAfterRetest, false),
+		"detection_auto_retry":          s.m.pg.GetBool(settingDetectionAutoRetry, false),
+		"detection_auto_max_concurrent": detectionAutoMax(s.m.pg),
 	}
 	for k, v := range userAgentPayload() {
 		payload[k] = v
@@ -3665,6 +3680,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
 		// Detection engine model profile (issue #94): null = keep, 0 = clear (fall back to the task's, then the active profile).
 		DetectionLLMProfileID *int64 `json:"detection_llm_profile_id"`
+		// Automatic detection trigger (issue 92): null = keep. Takes effect on the next scheduler tick.
+		DetectionAuto            *bool `json:"detection_auto"`
+		DetectionAutoAfterRetest *bool `json:"detection_auto_after_retest"`
+		DetectionAutoRetry       *bool `json:"detection_auto_retry"`
+		DetectionAutoMax         *int  `json:"detection_auto_max_concurrent"`
 		userAgentPatch
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -3701,6 +3721,17 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			val = strconv.FormatInt(id, 10)
 		}
 		if err := s.m.pg.SetSetting("detection_llm_profile_id", val); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.DetectionAuto != nil || req.DetectionAutoAfterRetest != nil || req.DetectionAutoRetry != nil || req.DetectionAutoMax != nil {
+		refusal, err := s.patchDetectionAutoSettings(req.DetectionAuto, req.DetectionAutoAfterRetest, req.DetectionAutoRetry, req.DetectionAutoMax)
+		if refusal != "" {
+			writeErr(w, 400, refusal)
+			return
+		}
+		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -4225,6 +4256,12 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[report] coverage ledger of task %s unavailable: %v", t.ID, err)
 			in.CoverageUnavailable = true
 		}
+	}
+	var err error
+	if in.Detections, err = s.taskReportDetections(r.Context(), t, findings); err != nil {
+		log.Printf("[report] detections of task %s unavailable: %v", t.ID, err)
+		writeErr(w, 500, "detections could not be loaded for the report")
+		return
 	}
 	md := report.Markdown(in)
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")

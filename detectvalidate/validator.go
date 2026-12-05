@@ -217,6 +217,9 @@ type Standard struct {
 	Opt      Options
 }
 
+// IngestDelay is the ingestion delay (MinAge): the automatic detection trigger does not start a run before it.
+func (s *Standard) IngestDelay() time.Duration { return s.Opt.MinAge }
+
 // NewStandard fills the defaults.
 func NewStandard(c SigmaCompiler, q QueryClient, o Options) *Standard {
 	if o.Windows.Pad == 0 && o.Windows.MaxSpan == 0 {

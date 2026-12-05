@@ -15,6 +15,67 @@ All notable changes to this project are documented in this file. The format is b
 - Cancellation, `Close` and any terminal stream error (EOF, oversized event) now release every waiting call, the
   reader goroutine and the socket, and later calls fail immediately instead of waiting.
 
+### Fixed: planner, worker and other default agents pin their output language (issue 174)
+
+- The planner, main agent, worker, goal decomposer, Auto and solo pentest agents now carry a code-owned output-language
+  rule (all results, summaries, facts, intents and ask_operator text in English unless the operator asks otherwise).
+  Their default prompts only said "plain language", so some models (notably DeepSeek) answered in Chinese.
+- The rule is appended in code after the rendered prompt body, like the untrusted-content tails, so existing installs
+  and operator-edited `agent_prompts` rows get it without a migration. The planner byte ceiling in
+  `TestRenderedAgentPromptByteInventory` rises from 13500 to 13800 for it.
+
+### Detections in the task report, exports and archives (issue 93, part of the detection engineering epic 87)
+
+With `ARTEX_DETECTION=on`, the task report and the findings exports carry the detections of each finding, and task
+archives carry them with the finding (default off; with it off every report and export is byte-identical to before).
+
+- **Task report:** a "Detection coverage" section under the summary and a "Detections" subsection per finding (the
+  latest run: stage, format, data source, technology, validation with hit counts, ATT&CK techniques, body in a code
+  fence, telemetry gaps). A finding without a run says `No detection generated.`
+- **Exports:** the same subsection in the Markdown exports (single file and zip); five columns appended to the CSV
+  (`Detection Status`, `Detection Rules Total`, `Detection Validated`, `Detection Telemetry Gaps`, `Attack Techniques`);
+  a `detections` object per finding in the JSON, with native variants nested under their Sigma rule.
+- **Native variants are labelled "not validated"** in the report and the Markdown, and are `unvalidated` with no hit
+  counts in the JSON.
+- **Counts and the rule only.** `validation_detail` (which holds telemetry sample rows when an operator enables
+  `ARTEX_DETECT_SAMPLES`) is never read by a report or an export. Rule text is untrusted: bodies sit in a code fence
+  that nothing inside can close, one-line fields are code spans, CSV cells pass the formula guard.
+- **Task archives carry `finding_detections` and `detection_rules`** (lifting the refusal of the detection storage
+  release). A package with detections is format 4; a package without them is unchanged (format 3, same keys), so an
+  older release refuses only packages it would lose data from. Ids and parent links are kept (same-instance restore);
+  `conversation_id` is `NULL` on restore and a run that was active is restored as `stopped`. A task with a run in
+  progress is refused with `409`, and the purge fails, deleting nothing, if the detection rows changed since the
+  package was written. `detection_steps` and `detection_query_results` are not carried.
+- Documentation: new `docs/detections.md` (configuration, windows, limits, log source mapping, data handling,
+  rollback) and a README section; `docs/schema-upgrade.md` describes the archive change.
+### Automatic detection trigger (issue 92, part of the detection engineering epic 87)
+
+Two settings start a detection run for a finding without the operator (both default off, stored always, acting only
+with `ARTEX_DETECTION=on`; with the switch off the scheduler tick is exactly what it was):
+
+- `detection_auto`: a new finding starts one engine run (`trigger_kind='auto'`), taken from the scheduler's own finding
+  watermark (none added). `detection_auto_after_retest`: a run starts when a retest of the finding completes with the
+  verdict `reproduced`, and not on creation; with both on, only this one applies. Settings are read and written through
+  `GET`/`PUT /api/settings` (admin only, like the rest; no web control yet, that belongs to the UI issue).
+- Exactly one run per finding, also across restarts and watermark replays: the storage rule (one automatic run that is
+  active or completed, one per attempt number) is the idempotency, so a crash between the run and the watermark save
+  replays safely. `detection_auto_retry` (default off, block) lets a later trigger (in practice a second reproduced
+  retest) start the next attempt after failed or stopped ones; there is no timed retry sweep. `false_positive`,
+  `duplicate` and `ignored` findings are skipped, checked under the finding's lock at start time; a status change
+  later is not retried, and an automatic run still queued when its finding is triaged that way is stopped
+  (`end_code=finding_excluded`) at claim instead of spending a model session.
+- The after-retest mode polls completed retests from its own persisted watermark (a retest does not create a finding),
+  so a restart between the retest and the hook loses nothing; it never reaches back more than a day.
+- Cost and load: a run is created pending and the cap is enforced at claim time (`detection_auto_max_concurrent`,
+  1 to 4, default 1; claims are serialized by an advisory lock), so a burst of findings is never dropped and a manual run of another finding is not
+  held behind automatic ones (a manual start on a finding whose automatic run is still queued returns that run). `GET /api/detection/status` has an `auto` block (settings in force, pending and running counts,
+  runs in total and per task; `?task_id=` narrows it).
+- With a validation workspace configured, an automatic run is not claimable before the ingestion delay
+  (`ARTEX_DETECT_INGEST_DELAY`, default 10 minutes), so its rules do not record false telemetry gaps.
+- A failure to start a run is logged (fixed text and ids only) and never stops the scheduler, the watermark or the
+  custom triggers. A burst longer than 15 s of starting is handed on to the next tick.
+- The scheduler now also runs `fireFindings` with no custom trigger when the engine is on, so the watermark does not
+  freeze and enabling the setting later does not replay old findings.
 ### Security: remote MCP credentials bound to their configured origin (issue 148, MCP-001)
 
 - The configured headers of a remote MCP server (Authorization and any custom API key header) are only sent to the
@@ -898,7 +959,8 @@ configuration. Runbook: `docs/replay-harness.md`. Design: `docs/adr/0014-replay-
   has detection results, which task archives do not carry yet; delete them from the findings or upgrade to a release
   that archives them`, and the purge refuses with the same text if a run appeared after the job was queued (the job
   then ends as a failed archive and nothing is deleted). Deleted runs do not count; deleting the task is not refused.
-  No release creates detection runs yet, so this affects only a database that already has them.
+  No release creates detection runs yet, so this affects only a database that already has them. (Lifted by issue 93,
+  above: archives carry detections; only a run in progress is refused.)
 
 ### Upgrade notes
 

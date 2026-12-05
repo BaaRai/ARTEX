@@ -341,6 +341,11 @@ var detectionTableReaders = map[string]string{
 	// FindingFilter.where, and FindingFilter has no caller outside the findings list, groups, asset tree and export
 	// handlers. No file under agent/ and no tool file reaches them (TestDetectionNoAgentOrToolFileTouchesTheTables).
 	"db/finding_detection_summary.go": "the HTTP-only read side of the detections UI: summary, coverage, active runs, list filter",
+	// Issue 93: the report and export read side (called only by the HTTP handlers of the task report and the
+	// findings exports, through server/detection_report.go, which imports no tool package) and the task archive
+	// snapshot, check and restore (called only by the archive job). TestReportAndExportsAreNotReadByAgents holds
+	// that no agent or tool file reaches either.
+	"db/finding_detections_export.go": "the HTTP-only read side of reports and exports, and the carry of detections in task archives",
 }
 
 // detectorToolFileAPI is the closed list of detection database names the detector's tool file may use.
@@ -507,18 +512,26 @@ func TestDetectionDiffAgainstMainTouchesNoForbiddenFile(t *testing.T) {
 
 // ---- the archive error mapping (S3) --------------------------------------------------------------------------------
 
-// The archive handlers answer a task with detection results with 409 and the text of section 6.10, also when the
-// error is wrapped, so that the operator sees why (an unmapped error would be a 500).
-func TestArchiveHandlersMapTheDetectionRefusalTo409(t *testing.T) {
-	const message = "this task has detection results, which task archives do not carry yet; delete them from the findings or upgrade to a release that archives them"
-	for name, err := range map[string]error{"plain": db.ErrTaskArchiveDetections, "wrapped": fmt.Errorf("purge: %w", db.ErrTaskArchiveDetections)} {
-		w := httptest.NewRecorder()
-		writeArchiveError(w, err)
-		if w.Code != http.StatusConflict {
-			t.Errorf("%s: status %d, want 409", name, w.Code)
-		}
-		if !strings.Contains(w.Body.String(), message) {
-			t.Errorf("%s: body %q lacks the message", name, w.Body.String())
+// The archive handlers answer a task with a detection run in progress, or whose detection rows changed during the
+// archive, with 409 and the text of the error, also when it is wrapped, so that the operator sees why (an unmapped
+// error would be a 500). Finished runs are carried since issue 93; the old refusal text is gone.
+func TestArchiveHandlersMapTheDetectionRefusalsTo409(t *testing.T) {
+	for _, tc := range []struct {
+		err     error
+		message string
+	}{
+		{db.ErrTaskArchiveDetectionActive, "this task has a detection run in progress; stop it from the finding details, then archive the task"},
+		{db.ErrTaskArchiveDetectionsChanged, "the detection runs of this task changed while the archive was being written; nothing was deleted, queue the archive again"},
+	} {
+		for name, err := range map[string]error{"plain": tc.err, "wrapped": fmt.Errorf("purge: %w", tc.err)} {
+			w := httptest.NewRecorder()
+			writeArchiveError(w, err)
+			if w.Code != http.StatusConflict {
+				t.Errorf("%s: status %d, want 409", name, w.Code)
+			}
+			if !strings.Contains(w.Body.String(), tc.message) {
+				t.Errorf("%s: body %q lacks the message", name, w.Body.String())
+			}
 		}
 	}
 }
