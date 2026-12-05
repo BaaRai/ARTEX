@@ -1,0 +1,30 @@
+# Flags de identidade por bin — pesquisa da onda 8 (T1)
+
+Evidência: `--help`/`-h` reais dentro de `artex-artex-worker-1` (versões pinadas do Dockerfile.worker), grep 2026-12-05. A tabela alimenta o rewrite de argv no `artex-exec-wrap` (T3) e o contrato de env (T2).
+
+## Mecanismo universal
+
+**`-H "Name: Value"` repetível cobre UA E headers em 5 dos 7 bins.** Bins sem flag dedicada de UA recebem o UA via `-H "User-Agent: …"`; injeção = APPEND no fim do argv (exec direto, sem shell → sem quoting risk; fim do argv é aceito por todos os 6).
+
+| Bin (pin) | UA | Headers | Observações (evidência do help) |
+|---|---|---|---|
+| nuclei v3.11.1 | `-H "User-Agent: <ua>"` | `-H, -header string[]` ("header:value format (cli, file)") | sem flag `-ua` dedicada no help v3.11 |
+| httpx v1.12.0 | `-H "User-Agent: <ua>"` | `-H, -header string[]` | **`-random-agent` default TRUE** — smoke T5 confirma que o -H explícito vence; fallback documentado: `-random-agent=false` |
+| subfinder v2.17.0 | — | — | ferramenta DNS/enum, zero flags HTTP no help → **passthrough** |
+| katana v1.8.0 | `-H "User-Agent: <ua>"` | `-H, -headers string[]` ("header:value format (file)") | mesma família PD que nuclei/httpx |
+| ffuf v2.3.0 | `-H "User-Agent: <ua>"` | `-H` ("Multiple -H flags are accepted") | UA default do ffuf é sobrescrito pelo -H ✓ |
+| dalfox v3.2.4 | `--user-agent <UA>` | `-H, --headers <HEADERS>` (multiple) | ÚNICO com flag dedicada de UA; subcomando `dalfox scan TARGET …` — append no fim funciona |
+| sqlmap 1.9.9 | — (só `--random-agent`) | — (`--cookie` não serve) | grep exaustivo do help: nenhum knob de UA/headers custom → **passthrough** (UA fica sqlmap/1.9.9, documentado) |
+
+## Regras do rewrite (D2/D3 da spec, refinadas pela pesquisa)
+
+1. Bin conhecido na tabela → injeta; desconhecido → passthrough total.
+2. UA explícito já no argv (qualquer `-H` com nome canônico User-Agent, ou `--user-agent`) → **não injeta UA**; headers pinados seguem set-if-absent por nome canônico.
+3. Gate por origin: URL/host reconhecível no argv (ou em `-l` file barato) deve bater com `AllowsOrigin`; senão passthrough.
+4. Headers do env = base64url(JSON{name:value}); ordem de inserção determinística (ordem alfabética do nome canônico — face byte-idêntica entre execuções).
+5. sqlmap/subfinder: entrada na tabela com "sem suporte" — o wrap os reconhece (bin conhecido) mas nada injeta; isso mantém o gate de origin observável em log futuro sem mudar o argv.
+
+## Riscos residuais
+
+- httpx `-random-agent=true` default pode brigar com o `-H` (resolução no smoke T5; fallback pronto).
+- `nuclei -l hosts.txt` com origins fora do escopo: gate conservador lê o arquivo só quando cabe numa heurística simples (senão passthrough) — nunca pisar na cara do engajamento.
