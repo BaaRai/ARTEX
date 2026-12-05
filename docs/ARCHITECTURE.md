@@ -75,6 +75,10 @@ per executed intent, built from `Dockerfile.worker`) complete the runtime pictur
 The frontend lives in `web/` (Next.js 16, React 19) and is embedded into the Go
 binary via `server/webui_embed.go` when built with `-tags embedui`. Operator skills
 are plain `skills/<name>/SKILL.md` directories (20 shipped), loaded from `SkillDir()`.
+Since onda 7 the money/business bundle (payment-logic, role-baseline, waf-bypass,
+api-security, web-auth) ships visible by default for the offensive agents, alongside
+api-recon/sso-idp/crypto-ws — together the bundle costs ~30KB (~8k tokens) of prompt
+when they all ride at once; per-agent toggles still win (seeding is insert-if-absent).
 
 ### God-file register (onda 6 H5)
 

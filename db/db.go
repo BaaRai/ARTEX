@@ -409,10 +409,20 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // default — the user turns them on per-agent when needed. scopesentry additionally
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
+//
+// Onda 7 T1: the money/business bundle seeds visible by default so the worker is
+// born knowing business logic (banks, casinos, brokers, wallets are the operator's
+// target classes). Prompt cost when all five ride together is ~30KB (~8k tokens);
+// the manual toggle keeps winning — seeding is insert-if-absent.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"pentest", "worker"},
-	"sso-idp":   {"pentest", "worker"},
-	"crypto-ws": {"pentest", "worker"},
+	"api-recon":     {"pentest", "worker"},
+	"sso-idp":       {"pentest", "worker"},
+	"crypto-ws":     {"pentest", "worker"},
+	"payment-logic": {"pentest", "worker"},
+	"role-baseline": {"pentest", "worker"},
+	"waf-bypass":    {"pentest", "worker"},
+	"api-security":  {"pentest", "worker"},
+	"web-auth":      {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

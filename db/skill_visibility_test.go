@@ -187,6 +187,78 @@ func TestSsoIdpSeededVisibleForOffensiveRoles(t *testing.T) {
 	}
 }
 
+// TestMoneyBundleSeededVisibleForOffensiveRoles pins the onda 7 T1 default
+// visibility: the money/business bundle (payment-logic, role-baseline,
+// waf-bypass, api-security, web-auth) ships visible for exactly the offensive
+// roles (pentest, worker) and for no other agent. Same shape as the sso-idp
+// and crypto-ws pins, plus the insert-if-absent guarantee for the new entries:
+// an explicit toggle-off inside the bundle survives the next seed.
+func TestMoneyBundleSeededVisibleForOffensiveRoles(t *testing.T) {
+	bundle := []string{"payment-logic", "role-baseline", "waf-bypass", "api-security", "web-auth"}
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	worker, err := d.GetAgentByKey("worker")
+	if err != nil || worker == nil {
+		t.Fatalf("worker agent missing: %v", err)
+	}
+	// One cleanup, restores-then-Close (LIFO rule from the first test above).
+	t.Cleanup(func() {
+		if err := d.ToggleSkillVisibility(worker.ID, "payment-logic", true); err != nil {
+			t.Errorf("restore payment-logic visibility: %v", err)
+		}
+		d.Close()
+	})
+
+	if err := d.seedBuiltinSkillVisibility(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	for _, skill := range bundle {
+		for _, key := range []string{"pentest", "worker"} {
+			ag, err := d.GetAgentByKey(key)
+			if err != nil || ag == nil {
+				t.Fatalf("agent %q missing: %v", key, err)
+			}
+			exists, enabled := skillRowState(t, d, ag.ID, skill)
+			if !exists || !enabled {
+				t.Errorf("%s row for %s = (exists=%v, enabled=%v), want (true, true)", skill, key, exists, enabled)
+			}
+		}
+		rows, err := d.Query(`SELECT a.key FROM agent_skill_visibility v JOIN agents a ON a.id = v.agent_id WHERE v.skill_name=$1 AND v.enabled ORDER BY a.key`, skill)
+		if err != nil {
+			t.Fatalf("query enabled %s rows: %v", skill, err)
+		}
+		var keys []string
+		for rows.Next() {
+			var k string
+			if err := rows.Scan(&k); err != nil {
+				t.Fatal(err)
+			}
+			keys = append(keys, k)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		rows.Close()
+		want := []string{"pentest", "worker"}
+		if !slices.Equal(keys, want) {
+			t.Errorf("agents with %s enabled = %v, want exactly %v", skill, keys, want)
+		}
+	}
+
+	// Insert-if-absent inside the NEW bundle: toggle-off survives re-seed.
+	if err := d.ToggleSkillVisibility(worker.ID, "payment-logic", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedBuiltinSkillVisibility(); err != nil {
+		t.Fatalf("re-seed after toggle-off: %v", err)
+	}
+	if names, _ := d.AgentSkillNames(worker.ID); slices.Contains(names, "payment-logic") {
+		t.Errorf("seed resurrected payment-logic after an explicit toggle-off")
+	}
+}
+
 // TestCryptoWsSeededVisibleForOffensiveRoles pins the onda 5 T6 default
 // visibility: after a fresh-boot seed, crypto-ws is enabled for exactly the
 // offensive roles (pentest, worker) and for no other agent (same shape as the
