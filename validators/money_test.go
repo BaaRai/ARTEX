@@ -97,3 +97,35 @@ func TestValidateMoneyInconclusiveOnUnstableBaseline(t *testing.T) {
 		t.Fatalf("hits=%d; want exactly 2 (replay only, probes skipped)", h)
 	}
 }
+
+
+// Reviewer R2: a bare "20" matched by raw Contains confirms against ANY "0"-
+// bearing noise ("120", "20.5"). Boundary-anchored matching must refute.
+func TestValidateMoneyRefutedOnNumericNoise(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"id":120,"version":"20.5","ok":true}`)
+	})
+	defer cs.Close()
+	snap := getSnapshot(cs.URL + "/wallet?amount=10")
+	res := ValidateMoney(context.Background(), testClient(), snap)
+	if res.Outcome != Refuted {
+		t.Fatalf("outcome = %s, want refuted — 120/20.5 are not 20", res.Outcome)
+	}
+}
+
+// Reviewer R2: amount=0 doubles to the same bare "0" probe — the duplicate is
+// skipped, so an inert body costs ONE probe instead of two identical ones.
+func TestValidateMoneySkipsIdenticalZeroProbe(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+	defer cs.Close()
+	snap := getSnapshot(cs.URL + "/wallet?amount=0")
+	res := ValidateMoney(context.Background(), testClient(), snap)
+	if res.Outcome != Refuted {
+		t.Fatalf("outcome = %s, want refuted", res.Outcome)
+	}
+	if n := cs.hits.Load(); n > 3 {
+		t.Errorf("hits = %d, want <= 3 — zero probe must not repeat", n)
+	}
+}

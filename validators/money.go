@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -80,7 +81,7 @@ func ValidateMoney(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 			}
 			return res // inconclusive: transport/hang carries no money signal
 		}
-		if strings.Contains(string(cap.Body), p.want) {
+		if tracksMoneyNumber(string(cap.Body), p.wantF) {
 			res.Outcome = Confirmed
 			res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s: response tracks the perturbed value (%d bytes body)", p.label, len(cap.Body)))
 			return res
@@ -97,6 +98,28 @@ type moneyProbe struct {
 	label string
 	snap  Snapshot
 	want  string
+	wantF float64 // numeric form of want — matching is by VALUE, not substring
+}
+
+// moneyNumberRe pulls every signed number out of a response body.
+var moneyNumberRe = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
+
+// tracksMoneyNumber reports whether the body carries the perturbed value as a
+// NUMBER: extracting numeric candidates beats substring matching, so inert
+// digits ("120", "20.5", dates) cannot fake a reaction while float-rendered
+// echoes ("20.00") still count (onda 7 reviewer R2).
+func tracksMoneyNumber(body string, want float64) bool {
+	tol := 1e-9 * math.Max(1, math.Abs(want))
+	for _, m := range moneyNumberRe.FindAllString(body, -1) {
+		v, err := strconv.ParseFloat(m, 64)
+		if err != nil {
+			continue
+		}
+		if math.Abs(v-want) <= tol {
+			return true
+		}
+	}
+	return false
 }
 
 // buildMoneyProbes doubles then zeroes every numeric amount-like param
@@ -120,16 +143,26 @@ func buildMoneyProbes(snap Snapshot) []moneyProbe {
 		if cerr != nil {
 			return // numeric perturbation only; prose values carry no arithmetic
 		}
-		for _, pert := range []string{strconv.FormatFloat(f*2, 'f', -1, 64), "0"} {
+		// Reviewer R2: amount=0 would double to the SAME bare "0" probe — drop
+		// the duplicate instead of burning cap slots on identical draws.
+		type pert struct {
+			s string
+			f float64
+		}
+		perts := []pert{{strconv.FormatFloat(f*2, 'f', -1, 64), f * 2}}
+		if f != 0 {
+			perts = append(perts, pert{"0", 0})
+		}
+		for _, pr := range perts {
 			q := cloneValues(query_)
 			var fv url.Values
 			if hasForm {
 				fv = cloneValues(form_)
 			}
 			if onForm {
-				fv.Set(name, pert)
+				fv.Set(name, pr.s)
 			} else {
-				q.Set(name, pert)
+				q.Set(name, pr.s)
 			}
 			nu := *u0
 			nu.RawQuery = q.Encode()
@@ -139,7 +172,7 @@ func buildMoneyProbes(snap Snapshot) []moneyProbe {
 			} else {
 				ns.Body = snap.Body
 			}
-			out = append(out, moneyProbe{label: label + "=" + pert, snap: ns, want: pert})
+			out = append(out, moneyProbe{label: label + "=" + pr.s, snap: ns, want: pr.s, wantF: pr.f})
 			if full(len(out)) {
 				return
 			}
