@@ -38,6 +38,15 @@ order and bind every finding to its frame pair (evidence discipline, P43).
   accepted again after reconnect within the same key.
 - Size limits: send an oversized payload (1 MiB+) and watch for silent truncation,
   connection drops without close codes, or buffering blowups.
+- Replay-driven proof (E5 tooling): locate the record with `traffic_search`, read
+  its frames with `traffic_messages` (the `seq` numbers live there), then tamper
+  with `traffic_stream_replay`. c2s frames are the re-send source; SSE records
+  reconnect through `last_event_id`. Double-spend example — send the
+  `client_order_id` frame twice and watch the target count every arrival:
+
+      {"id":"<exchange-id>","edits":[{"seq":<frame-seq>,"action":"duplicate","times":1}]}
+
+  Every reply carries per-frame hash+preview pairs: that is the P43 receipt.
 
 ## 3. Tx signing & replay
 

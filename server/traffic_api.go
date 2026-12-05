@@ -287,6 +287,42 @@ func (s *Server) replayTraffic(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// streamReplayTraffic is the operator face of the agent's traffic_stream_replay
+// tool: same engine, same error mapping, JSON result straight through.
+func (s *Server) streamReplayTraffic(w http.ResponseWriter, r *http.Request) {
+	tr := s.m.Traffic()
+	if tr == nil {
+		writeErr(w, 503, "traffic disabled")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxReplayRequestBytes)
+	var req traffic.StreamReplayRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeErr(w, 413, "stream replay request too large")
+			return
+		}
+		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	res, err := tr.StreamReplay(ctx, req)
+	switch {
+	case errors.Is(err, traffic.ErrReplayInvalid), errors.Is(err, traffic.ErrNoStreamFrames), errors.Is(err, traffic.ErrBadStreamDirection):
+		writeErr(w, 400, err.Error())
+		return
+	case errors.Is(err, context.DeadlineExceeded):
+		writeErr(w, 504, "stream replay timed out")
+		return
+	case err != nil:
+		writeErr(w, 502, err.Error())
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
 // getTrafficBlob streams one oversized body by its sha256. Bodies past the inline
 // threshold are not carried by the exchange endpoint — it returns a preview plus
 // an "@blob sha256:<hash>" pointer — so this is how the UI fetches them whole.
@@ -315,4 +351,3 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[traffic] blob %s download interrupted: %v", hash, err)
 	}
 }
-

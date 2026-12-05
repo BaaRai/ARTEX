@@ -164,11 +164,17 @@ func (t *Traffic) StreamReplay(ctx context.Context, req StreamReplayRequest) (St
 	}
 	res := StreamReplayResult{TargetURL: exURL, Recorded: t.replayRecorded(target.Scheme, target.Host)}
 
+	// The recorded request head feeds both branches: the WS handshake carries
+	// the same declared face the original session had, and SSE re-issues its
+	// headers verbatim (transport-owned ones skipped by the parser).
+	var rawHead string
+	_ = t.DB().QueryRow(`SELECT COALESCE(req_head,'') FROM exchange_bodies WHERE id=?`, req.ExchangeID).Scan(&rawHead)
+
 	// SSE first: its frames are all s2c history, so the c2s selection below
 	// would find nothing — the branch re-issues the recorded GET instead. The
 	// recorder stores the real MIME type (text/event-stream), not "sse".
 	if contentType == "sse" || strings.HasPrefix(contentType, "text/event-stream") {
-		return t.streamSSEReplay(ctx, res, req, target, timeout, start)
+		return t.streamSSEReplay(ctx, res, req, target, timeout, start, rawHead)
 	}
 	if contentType != "websocket" {
 		return StreamReplayResult{}, replayInvalid("exchange %q is a %q, not a stream", req.ExchangeID, contentType)
@@ -242,6 +248,12 @@ func (t *Traffic) StreamReplay(ctx context.Context, req StreamReplayRequest) (St
 		return res, derr
 	}
 	header := http.Header{}
+	for name, value := range parseRecordedHeaders(rawHead) {
+		if streamHandshakeOwned[strings.ToLower(name)] {
+			continue
+		}
+		header.Set(name, value) // handshake fidelity: the recorded face goes back out
+	}
 	if !req.ApplyRules && res.Recorded {
 		nonce, nerr := registerReplayNonce()
 		if nerr != nil {
@@ -351,6 +363,51 @@ collect:
 	return res, nil
 }
 
+// streamReplayRenderRows caps how many per-frame rows the tool text carries;
+// totals always travel, the "+N more" marker keeps the truncation honest.
+const streamReplayRenderRows = 50
+
+// streamHandshakeOwned are the headers gorilla/websocket (or the transport)
+// stamps itself; replaying the recorded copies would collide — gorilla fails
+// hard on a duplicated Sec-Websocket-Key. Everything else the recorder saw
+// (Origin, Cookie, custom face) goes back out verbatim.
+var streamHandshakeOwned = map[string]bool{
+	"sec-websocket-key": true, "sec-websocket-version": true,
+	"sec-websocket-extensions": true, "sec-websocket-accept": true,
+	"upgrade": true, "connection": true, "host": true, "content-length": true,
+}
+
+// renderStreamReplayResult turns an engine result into the tool/operator text
+// face: a totals header, capped per-frame rows with hash+preview (the P43
+// evidence pairs), and the honest flags. Pure — unit-testable without a wire.
+func renderStreamReplayResult(res StreamReplayResult, maxRows int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[stream replay %s] sent=%d dropped=%d duplicated=%d recv=%d truncated=%v recorded=%v duration_ms=%d\n",
+		res.TargetURL, res.SentTotal, res.DroppedTotal, res.DuplicatedTotal, res.RecvTotal,
+		res.Truncated, res.Recorded, res.DurationMS)
+	shown := 0
+	for _, s := range res.Sent {
+		if shown == maxRows {
+			fmt.Fprintf(&b, "... +%d more sent rows\n", len(res.Sent)-shown)
+			break
+		}
+		fmt.Fprintf(&b, "sent seq=%d kind=%s action=%s size=%d hash=%s preview=%q\n",
+			s.Seq, s.Kind, s.Action, s.Size, s.PayloadHash, s.Preview)
+		shown++
+	}
+	shown = 0
+	for _, rc := range res.Received {
+		if shown == maxRows {
+			fmt.Fprintf(&b, "... +%d more received rows\n", len(res.Received)-shown)
+			break
+		}
+		fmt.Fprintf(&b, "recv seq=%d kind=%s event=%s event_id=%s size=%d hash=%s preview=%q\n",
+			rc.Seq, rc.Kind, rc.Event, rc.EventID, rc.Size, rc.PayloadHash, rc.Preview)
+		shown++
+	}
+	return b.String()
+}
+
 type streamRecvMsg struct {
 	mt   int
 	data []byte
@@ -361,7 +418,7 @@ type streamRecvMsg struct {
 // Streams may legitimately pause, so the WS quiet window does not apply here:
 // EOF, the deadline or the caps end collection (partial counts + Truncated,
 // never a silent lie). LastEventID drives the reconnect scenario.
-func (t *Traffic) streamSSEReplay(ctx context.Context, res StreamReplayResult, req StreamReplayRequest, target *url.URL, timeout time.Duration, start time.Time) (StreamReplayResult, error) {
+func (t *Traffic) streamSSEReplay(ctx context.Context, res StreamReplayResult, req StreamReplayRequest, target *url.URL, timeout time.Duration, start time.Time, rawHead string) (StreamReplayResult, error) {
 	client, closeIdle, err := t.replayClient()
 	if err != nil {
 		return res, err
@@ -373,8 +430,6 @@ func (t *Traffic) streamSSEReplay(ctx context.Context, res StreamReplayResult, r
 	if err != nil {
 		return res, replayInvalid("%v", err)
 	}
-	var rawHead string
-	_ = t.DB().QueryRow(`SELECT COALESCE(req_head,'') FROM exchange_bodies WHERE id=?`, req.ExchangeID).Scan(&rawHead)
 	for name, value := range parseRecordedHeaders(rawHead) {
 		httpReq.Header.Set(name, value)
 	}
