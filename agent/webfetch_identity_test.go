@@ -52,7 +52,7 @@ func TestWebFetchCarriesSessionIdentityPerOrigin(t *testing.T) {
 	outSrv := newCaptureSrv(t)
 
 	id := identityFrom(t, `{"9":{"reference":"X9","origins":["`+inSrv.URL+`"],
-		"headers":{"X-Engagement-Ref":"x9"}}}`)
+		"headers":{"X-Engagement-Ref":"x9","User-Agent":"map-says-so"}}}`)
 	ctx := intercept.WithTargetScope(context.Background(),
 		intercept.TargetScope{TaskID: "9", AssessmentIdentity: id})
 	tools := withWebFetch(ctx, nil, "", "")
@@ -69,8 +69,10 @@ func TestWebFetchCarriesSessionIdentityPerOrigin(t *testing.T) {
 	}
 
 	call(inSrv)
+	// The pinned map carries "User-Agent":"map-says-so"; the UA rule owns that
+	// header on BOTH lanes, so the assessment identity must still win here.
 	if got := inSrv.ua; got != "ARTEX-Assessment/1.0 (engagement=X9)" {
-		t.Fatalf("in-scope WebFetch UA = %q, want the assessment identity", got)
+		t.Fatalf("in-scope WebFetch UA = %q, want the assessment identity (map UA is a no-op)", got)
 	}
 	if got := inSrv.ref; got != "x9" {
 		t.Fatalf("in-scope pinned header = %q, want x9", got)

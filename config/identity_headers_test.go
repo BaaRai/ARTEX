@@ -52,6 +52,10 @@ func TestAssessmentIdentityHeadersValidation(t *testing.T) {
 		{"space in header name", `{"task_user_agents":{"51":{"origins":["https://s.test"],"headers":{"Bad Header":"v"}}}}`},
 		{"control char in value", `{"task_user_agents":{"52":{"origins":["https://s.test"],"headers":{"X-C":"a\u0001b"}}}}`},
 		{"empty name", `{"task_user_agents":{"53":{"origins":["https://s.test"],"headers":{"":"v"}}}}`},
+		// Reviewer ruling 2: two names differing only in case canonicalize to
+		// the same wire header; map iteration would pick a winner per request
+		// and break the byte-identical-session AC. Reject the collision.
+		{"case-colliding names", `{"task_user_agents":{"54":{"origins":["https://s.test"],"headers":{"x-ref":"a","X-REF":"b"}}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.json")

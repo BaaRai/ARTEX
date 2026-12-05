@@ -73,6 +73,14 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+      - name: seed the norma fork module cache
+        # BaaRai/* tags can exist only locally (the ops host has READ-only
+        # creds), so a bare `go build ./...` cannot resolve them from GitHub.
+        # The seeded @v entries ship in third_party/normodl — see OPS.md §8.
+        run: |
+          dest="$(go env GOMODCACHE)/cache/download/github.com/!baa!rai/!norma/@v"
+          mkdir -p "$dest"
+          cp third_party/normodl/* "$dest/"
       - name: gofmt
         run: |
           files=$(gofmt -l $(git ls-files '*.go'))

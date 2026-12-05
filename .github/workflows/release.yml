@@ -47,6 +47,13 @@ jobs:
         with:
           go-version: "1.26"
           cache: true
+      - name: seed the norma fork module cache
+        # Third-party tags can be local-only (READ-only ops creds); the seeded
+        # @v entries ship in third_party/normodl. See docs/OPS.md §8.
+        run: |
+          dest="$(go env GOMODCACHE)/cache/download/github.com/!baa!rai/!norma/@v"
+          mkdir -p "$dest"
+          cp third_party/normodl/* "$dest/"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: web-dist

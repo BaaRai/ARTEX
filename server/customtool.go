@@ -765,14 +765,26 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	return actool.Text(actool.Capture(tc, string(b))), nil
 }
 
-// assessmentRedirectCheck sheds the generated identifier on the first redirect
+// assessmentRedirectCheck sheds the generated identity on the first redirect
 // to another origin. net/http copies headers from the initial request for each
 // hop, so check the previous hop to keep the identifier off after that point.
+// The identity is ATOMIC (reviewer fix 1): when the previous hop carried it —
+// its User-Agent equals the assessment UA exactly — the pinned engagement
+// headers come off together with the UA. Explicit UAs and caller-owned headers
+// behave exactly as before this wave.
 func assessmentRedirectCheck(check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		previous := via[len(via)-1]
 		if previous.Header.Get("User-Agent") == "" || !config.SameAssessmentOrigin(previous.URL, req.URL) {
 			req.Header.Del("User-Agent")
+			if scope, ok := intercept.TargetScopeFromContext(previous.Context()); ok {
+				id := scope.AssessmentIdentity
+				if ua := id.UserAgent(); ua != "" && previous.Header.Get("User-Agent") == ua {
+					for k := range id.Headers() {
+						req.Header.Del(k)
+					}
+				}
+			}
 		}
 		return check(req, via)
 	}

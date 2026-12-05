@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/textproto"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -94,6 +95,7 @@ func (a *AssessmentIdentity) UnmarshalJSON(data []byte) error {
 		origins[key] = struct{}{}
 	}
 	headers := make(map[string]string, len(entry.Headers))
+	seenCanonical := make(map[string]string, len(entry.Headers)) // canonical name -> configured spelling
 	for name, value := range entry.Headers {
 		if !headerToken.MatchString(name) {
 			return fmt.Errorf("headers key %q must be an RFC 7230 token", name)
@@ -101,6 +103,14 @@ func (a *AssessmentIdentity) UnmarshalJSON(data []byte) error {
 		if !headerValueValid(value) {
 			return fmt.Errorf("headers value for %q contains a control character", name)
 		}
+		// Two spellings of one wire header would let map iteration pick the
+		// winner per request — reject the collision so the session face stays
+		// byte-identical (reviewer fix 2).
+		canonical := textproto.CanonicalMIMEHeaderKey(name)
+		if prior, dup := seenCanonical[canonical]; dup {
+			return fmt.Errorf("headers %q and %q collide once canonicalized to %q", prior, name, canonical)
+		}
+		seenCanonical[canonical] = name
 		headers[name] = value
 	}
 	if len(headers) == 0 {

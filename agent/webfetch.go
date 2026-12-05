@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -57,7 +58,16 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 			if req == nil || !inScope(req.URL) {
 				return nil
 			}
-			return id.Headers()
+			h := id.Headers()
+			// User-Agent has its own precedence rule on BOTH lanes: a pinned
+			// map entry must never override the identity UA on this lane
+			// (stdlib-lane no-op parity — reviewer fix 3).
+			for k := range h {
+				if strings.EqualFold(k, "User-Agent") {
+					delete(h, k)
+				}
+			}
+			return h
 		}
 	}
 	webFetch := actool.NewWebFetch(fetchCfg)
