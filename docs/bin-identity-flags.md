@@ -20,11 +20,12 @@ Evidência: `--help`/`-h` reais dentro de `artex-artex-worker-1` (versões pinad
 
 1. Bin conhecido na tabela → injeta; desconhecido → passthrough total.
 2. UA explícito já no argv (qualquer `-H` com nome canônico User-Agent, ou `--user-agent`) → **não injeta UA**; headers pinados seguem set-if-absent por nome canônico.
-3. Gate por origin: URL/host reconhecível no argv (ou em `-l` file barato) deve bater com `AllowsOrigin`; senão passthrough.
-4. Headers do env = base64url(JSON{name:value}); ordem de inserção determinística (ordem alfabética do nome canônico — face byte-idêntica entre execuções).
+3. Gate por origin: tokens com `://` no argv (ou linhas de um arquivo `-l` pequeno ≤64KB) precisam bater com `AllowsOrigin`; host pelado sem esquema não conta; zero URLs reconhecíveis → passthrough.
+4. Headers do env = base64url(JSON{name:value}); ordem de inserção determinística (sort.Strings sobre a grafia cravada dos nomes — face byte-idêntica entre execuções; a forma canônica só entra na comparação set-if-absent).
 5. sqlmap/subfinder: entrada na tabela com "sem suporte" — o wrap os reconhece (bin conhecido) mas nada injeta; isso mantém o gate de origin observável em log futuro sem mudar o argv.
 
 ## Riscos residuais
 
 - httpx `-random-agent=true` default pode brigar com o `-H` (resolução no smoke T5; fallback pronto).
 - `nuclei -l hosts.txt` com origins fora do escopo: gate conservador lê o arquivo só quando cabe numa heurística simples (senão passthrough) — nunca pisar na cara do engajamento.
+- Conservacionismo a mais (deliberado, reviewer onda 8 #6): QUALQUER token do argv com `://` fora do escopo — até um valor de `Referer:` — fecha o gate inteiro. Sem shed parcial em argv, o conservador é o passthrough.

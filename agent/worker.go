@@ -229,6 +229,19 @@ func (w *Worker) SetGateTraffic(l GateTrafficLookup) { w.gateTraffic = l }
 // SetWebSearch selects the web_search backend for this worker (off by default).
 func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
 
+// bashToolEnv layers the task's session identity over the proxy env (onda 8):
+// the ARTEX_IDENTITY_* vars ride into every Bash tool child process and
+// artex-exec-wrap turns them into per-bin flags when the argv's origins match
+// the engagement. Conversation-lane contexts yield nothing extra (the
+// IdentityEnvFor gate excludes them).
+func bashToolEnv(ctx context.Context, proxyAddr, caCert string) []string {
+	env := proxyEnv(proxyAddr, caCert)
+	for k, v := range intercept.IdentityEnvFor(ctx) {
+		env = append(env, k+"="+v)
+	}
+	return env
+}
+
 // proxyEnv builds the Bash-subprocess env that routes child-command HTTP through
 // the egress proxy (the recording MITM when capture is on, or the global proxy
 // directly when it is off) and, only when a MITM CA is present, makes the common
@@ -245,19 +258,6 @@ func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
 // requests by the noise profile. Only Bash gets the marker; WebFetch, the http
 // custom tools and enrich keep the plain URL, since egress paces them already.
 // The global proxy (capture off) is left as configured.
-// bashToolEnv layers the task's session identity over the proxy env (onda 8):
-// the ARTEX_IDENTITY_* vars ride into every Bash tool child process and
-// artex-exec-wrap turns them into per-bin flags when the argv's origins match
-// the engagement. Conversation-lane contexts yield nothing extra (the
-// IdentityEnvFor gate excludes them).
-func bashToolEnv(ctx context.Context, proxyAddr, caCert string) []string {
-	env := proxyEnv(proxyAddr, caCert)
-	for k, v := range intercept.IdentityEnvFor(ctx) {
-		env = append(env, k+"="+v)
-	}
-	return env
-}
-
 func proxyEnv(proxyAddr, caCert string) []string {
 	if proxyAddr == "" {
 		return nil

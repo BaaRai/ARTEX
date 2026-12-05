@@ -178,3 +178,25 @@ func TestWrapDeterministicAndDefensive(t *testing.T) {
 		t.Fatalf("malformed headers leaked a pinned value: %v", bad)
 	}
 }
+
+// Reviewer onda 8 minor 7: the explicit-UA recognition FORMS themselves (-ua V,
+// -ua=V, --user-agent V, --user-agent=V) suppress the identity UA injection —
+// pinned headers absent from argv still get appended.
+func TestWrapExplicitUAFlagForms(t *testing.T) {
+	ua, hdrs, origins := idEnv(t, inOrigin)
+	for _, form := range [][]string{
+		{"-ua", "curl/8"},
+		{"-ua=curl/8"},
+		{"--user-agent", "curl/8"},
+		{"--user-agent=curl/8"},
+	} {
+		argv := append([]string{"httpx", "-u", inOriginURL}, form...)
+		got := applyBinIdentity(ua, hdrs, origins, argv)
+		if strings.Contains(strings.Join(got, "\x00"), "User-Agent: "+testUA) {
+			t.Errorf("form %v injected the identity UA anyway: %v", form, got)
+		}
+		if !strings.Contains(strings.Join(got, "\x00"), "X-Engagement-Ref: x9") {
+			t.Errorf("form %v lost the pinned headers: %v", form, got)
+		}
+	}
+}

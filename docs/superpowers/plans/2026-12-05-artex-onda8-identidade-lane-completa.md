@@ -43,6 +43,8 @@ Runner de testes: `%TEMP%\opencode\t7_test.ps1 <targets> <filter>` (docker golan
 
 **Critério**: browser entrega a mesma face da sessão quando a task tem identity; comportamento atual 100% preservado sem identity.
 
+> Nota de fechamento (ruling (d) do ledger T4): a injeção de UA no `syncBrowserMCPProxy` (playwright-MCP) ficou pra onda 9 — a row é global e UA por task exige plumagem de args por sessão; o shared browser é o portador da face enquanto isso.
+
 ## Task 5 — Fechamento da wave
 
 - [x] `docs/scanner-user-agent.md`: mover "Shell and external tools … sit outside this phase" para cobertura (fase externa com gate de origin + precedência), referenciar `docs/bin-identity-flags.md`.
