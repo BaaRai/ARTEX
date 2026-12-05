@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -64,6 +65,9 @@ type sandboxCtxKey struct{}
 
 // WithSandboxRunInfo attaches per-task sandbox metadata to ctx.
 func WithSandboxRunInfo(ctx context.Context, info SandboxRunInfo) context.Context {
+	if SandboxRequired() && info.TaskID != "" {
+		ctx = intercept.WithRuntimeEgress(ctx)
+	}
 	return context.WithValue(ctx, sandboxCtxKey{}, info)
 }
 
