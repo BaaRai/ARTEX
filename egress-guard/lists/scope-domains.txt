@@ -2,3 +2,4 @@
 # so newly discovered assets keep working. Edit per engagement, then:
 #   docker compose restart egress-guard
 # example.com
+rootwatch.dev

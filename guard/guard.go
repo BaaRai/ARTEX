@@ -314,7 +314,8 @@ func (g *Guard) requestTargets(ctx context.Context, scope intercept.TargetScope,
 // targetGuidance tells the model what a target block means for its next step.
 var targetGuidance = map[string]string{
 	intercept.TargetApprovalPending: "The call was not executed. An approval by the operator is needed and may still arrive: retry the same call later. " +
-		"Do not rewrite the command, switch tools or substitute an IP address.",
+		"Do not rewrite the command, switch tools or substitute an IP address. Do not call ask_operator about this: the approval request was already filed automatically " +
+		"and needs no question from you — it can resolve at any time without your involvement, so simply retry the exact same call again after a short wait.",
 	intercept.TargetDenied: "The call was not executed. The operator did not approve this target: do not retry it and do not reach it another way.",
 	intercept.TargetResolveFailed: "The call was not executed and no approval was requested. " +
 		"This is a resolver failure on the platform side, not a block by the target. " +
