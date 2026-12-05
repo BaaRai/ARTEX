@@ -657,6 +657,27 @@ func TestToolRagReportFallback(t *testing.T) {
 }
 
 // The verdict inputs, from the numbers above.
+// The window never starts before migration 5002 was applied: with applied_at of 5002 moved after the fixture
+// rows, the same t0 sees none of them, and the ledger row is put back afterwards.
+func TestToolRagReportClampsT0ToMigration5002(t *testing.T) {
+	f := newReportFixture(t)
+	var orig sql.NullTime
+	if err := f.d.QueryRow(`SELECT applied_at FROM schema_migrations WHERE version = 5002`).Scan(&orig); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := f.d.Exec(`UPDATE schema_migrations SET applied_at = $1 WHERE version = 5002`, orig); err != nil {
+			t.Errorf("restore applied_at of 5002: %v", err)
+		}
+	})
+	// The fixture rows run from 2100-01-01 00:00 to 00:12; the migration is "applied" at 00:30.
+	f.exec(`UPDATE schema_migrations SET applied_at = $1 WHERE version = 5002`, "2100-01-01 00:30:00+00")
+	wantRows(t, f.report(t), "0.2", row("0", "0", "0", "NULL", "NULL"))
+	// Applied before the rows: the clamp changes nothing and the report sees the 13 rows.
+	f.exec(`UPDATE schema_migrations SET applied_at = $1 WHERE version = 5002`, "2100-01-01 00:00:00+00")
+	wantRows(t, f.report(t), "0.2", row("13", "2", "8", "2100-01-01 00:00:00", "2100-01-01 00:12:00"))
+}
+
 func TestToolRagReportVerdictInputs(t *testing.T) {
 	f := newReportFixture(t)
 	got := f.report(t)

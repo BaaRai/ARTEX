@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"path/filepath"
 	"strconv"
@@ -72,54 +73,74 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 			info.ScopeCIDRs = append(info.ScopeCIDRs, c)
 		}
 	}
-	var companyIDs []int64
-	seenComp := map[int64]bool{}
-	if rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false`, tid); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var kind, dom, netStr, val string
-			var compID int64
-			if rows.Scan(&kind, &dom, &netStr, &val, &compID) == nil {
-				switch kind {
-				case "company":
-					if compID > 0 && !seenComp[compID] {
-						seenComp[compID] = true
-						companyIDs = append(companyIDs, compID)
-					}
-				case "domain", "root_domain", "subdomain":
-					if dom != "" {
-						addDom(dom)
-					} else {
-						addDom(val)
-					}
-				case "cidr", "ip", "ip_range":
-					if netStr != "" {
-						addCIDR(netStr)
-					} else {
-						addCIDR(val)
-					}
-				}
+	// Only operator-approved rows grant egress: source 'manual' (operator) and
+	// 'agent' (goal agent from the task text). 'auto' rows are the conservative
+	// scope the worker's own inserted assets imply; granting egress from them
+	// would let the worker widen its own egress. A failure anywhere below leaves
+	// the scope unresolved: it is recorded in ScopeErr, the lists are cleared and
+	// every sandbox exec / panel-side fetch of the task is refused (fail closed).
+	fail := func(what string, err error) agent.SandboxRunInfo {
+		err = fmt.Errorf("resolve egress scope for task %s: %s: %w", taskID, what, err)
+		log.Printf("[sandbox] %v; egress denied until it resolves", err)
+		info.ScopeDomains, info.ScopeCIDRs = nil, nil
+		info.ScopeErr = err
+		return info
+	}
+	rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,'') FROM task_scope WHERE task_id=$1 AND source IN ('agent','manual')`, tid)
+	if err != nil {
+		return fail("task_scope query", err)
+	}
+	for rows.Next() {
+		var kind, dom, netStr, val string
+		if err := rows.Scan(&kind, &dom, &netStr, &val); err != nil {
+			_ = rows.Close()
+			return fail("task_scope scan", err)
+		}
+		switch kind {
+		// Company scope entries grant no egress here: the operator-approval record that
+		// freezes a company's hosts (task_scope_egress upstream) is not part of this
+		// port, and live company assets would let the planner widen egress by itself.
+		case "root_domain", "subdomain":
+			if dom != "" {
+				addDom(dom)
+			} else {
+				addDom(val)
+			}
+		case "cidr", "ip":
+			if netStr != "" {
+				addCIDR(netStr)
+			} else {
+				addCIDR(val)
 			}
 		}
 	}
-	// Company scope entries grant no egress here: the operator-approval record that
-	// freezes a company's hosts (task_scope_egress upstream) is not part of this
-	// port, and live company assets would let the planner widen egress by itself.
-	_ = companyIDs
-	if rows, err := pg.Query(`SELECT kind, pattern FROM task_intercept_rules WHERE task_id=$1 AND enabled=true AND action='allow'`, tid); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var kind, pat string
-			if rows.Scan(&kind, &pat) == nil {
-				switch kind {
-				case "exact_domain", "domain_suffix":
-					addDom(pat)
-				// The single-address kind is exact_ip; NewEgressPolicy reads a bare address as a host prefix.
-				case "cidr", "ip", "exact_ip":
-					addCIDR(pat)
-				}
-			}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fail("task_scope rows", err)
+	}
+	_ = rows.Close()
+	rows, err = pg.Query(`SELECT kind, pattern FROM task_intercept_rules WHERE task_id=$1 AND enabled=true AND action='allow'`, tid)
+	if err != nil {
+		return fail("task_intercept_rules query", err)
+	}
+	for rows.Next() {
+		var kind, pat string
+		if err := rows.Scan(&kind, &pat); err != nil {
+			_ = rows.Close()
+			return fail("task_intercept_rules scan", err)
+		}
+		switch kind {
+		case "exact_domain", "domain_suffix":
+			addDom(pat)
+		// The single-address kind is exact_ip; NewEgressPolicy reads a bare address as a host prefix.
+		case "cidr", "ip", "exact_ip":
+			addCIDR(pat)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fail("task_intercept_rules rows", err)
+	}
+	_ = rows.Close()
 	return info
 }

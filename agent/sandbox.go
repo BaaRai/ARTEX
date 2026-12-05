@@ -53,6 +53,10 @@ type SandboxRunInfo struct {
 	TaskDir      string // panel host path for /app/data/tasks/<id>
 	ScopeDomains []string
 	ScopeCIDRs   []string
+	// ScopeErr is set when the task's egress scope could not be resolved. The
+	// scope lists are then empty and every sandbox exec and panel-side fetch of
+	// the task is refused (fail closed), never run with an empty or open scope.
+	ScopeErr error
 }
 
 type sandboxCtxKey struct{}
@@ -95,6 +99,9 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	if !ok || info.TaskID == "" {
 		return sandbox.ExecResponse{}, fmt.Errorf("%w: missing task sandbox context (no local fallback)", sandbox.ErrRunnerUnavailable)
 	}
+	if info.ScopeErr != nil {
+		return sandbox.ExecResponse{}, fmt.Errorf("sandbox exec refused, egress scope unresolved: %w", info.ScopeErr)
+	}
 	if ex.Runner == nil {
 		err := fmt.Errorf("%w: runner client is not configured", sandbox.ErrRunnerUnavailable)
 		if ex.OnUnavailable != nil {
@@ -111,7 +118,9 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ScopeCIDRs:   info.ScopeCIDRs,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
-	if err != nil && sandbox.IsUnavailable(err) && ex.OnUnavailable != nil {
+	// A dead caller context (tool timeout, cancel, pause) is a per-call failure, not
+	// proof the runner is down; only genuine unavailability pauses the task.
+	if err != nil && ctx.Err() == nil && sandbox.IsUnavailable(err) && ex.OnUnavailable != nil {
 		ex.OnUnavailable(info.TaskID, err)
 	}
 	return resp, err
@@ -194,7 +203,7 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	info, _ := SandboxRunInfoFromContext(ctx)
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
-	if err != nil {
+	if err != nil || info.ScopeErr != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
 	}
 	return pol

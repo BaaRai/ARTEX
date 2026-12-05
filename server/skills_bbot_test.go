@@ -97,3 +97,16 @@ func TestEveryBbotInvocationInTheSkillsPassesNoDeps(t *testing.T) {
 		t.Errorf("only %d bbot invocations found: the finder lost the skill's examples", seen)
 	}
 }
+
+// Issue 175: bbot scratch must land in the task workspace, not the container overlay.
+func TestBbotSkillKeepsScratchInTheTaskWorkspace(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "skills", "bbot-recon", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-o /app/data/tasks/<task_id>/bbot", "TMPDIR=/app/data/tasks/<task_id>/tmp"} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("bbot-recon skill lacks %q", want)
+		}
+	}
+}

@@ -86,6 +86,9 @@ func chatWorkDirSpec(workDir string) string {
 // the editable body.
 func chatSystem(agentKey, dataDir, workDir string) string {
 	body := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
+	if agentKey == "auto" || agentKey == "pentest" {
+		body = withOutputLanguage(body) // built-in agents whose default prompts never named a language
+	}
 	return addStaticTail(body, untrustedContentTail(body)) + chatWorkDirSpec(workDir)
 }
 

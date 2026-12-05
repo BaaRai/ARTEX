@@ -261,3 +261,32 @@ func (d *DB) RecoverFindingRetests() error {
 	_, err := d.Exec(`UPDATE finding_retests SET status='stopped', error='Server restarted; the retest was interrupted, please start it again', finished_at=now() WHERE status IN ('pending','running')`)
 	return err
 }
+
+// ReproducedRetest is a retest that finished completed with the verdict reproduced.
+type ReproducedRetest struct {
+	FindingID  int64
+	FinishedAt time.Time
+}
+
+// ReproducedRetestsSince lists the retests that completed with verdict reproduced after since and at least settle
+// ago (so a transaction that is still committing cannot be passed over by a watermark), oldest first. It is read
+// by the automatic detection trigger, which advances its watermark to the last FinishedAt.
+func (d *DB) ReproducedRetestsSince(ctx context.Context, since time.Time, settle time.Duration, limit int) ([]ReproducedRetest, error) {
+	rows, err := d.QueryContext(ctx, `SELECT finding_id, finished_at FROM finding_retests
+		WHERE status='completed' AND verdict='reproduced' AND finished_at > $1
+		  AND finished_at <= now() - make_interval(secs => $2::float8)
+		ORDER BY finished_at, id LIMIT $3`, since, settle.Seconds(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReproducedRetest
+	for rows.Next() {
+		var r ReproducedRetest
+		if err := rows.Scan(&r.FindingID, &r.FinishedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

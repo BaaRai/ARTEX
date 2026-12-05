@@ -62,6 +62,11 @@ rate control).
 ## Recipes
 
 Common tail for every run: `-om json,txt -o /app/data/tasks/<task_id>/bbot -n <intent-name> -y --no-deps`.
+Prefix every run with `mkdir -p /app/data/tasks/<task_id>/tmp && TMPDIR=/app/data/tasks/<task_id>/tmp`
+(and `rm -rf` that directory when the scan is done). Scratch files then land in the task workspace on
+the data volume, which has the space, instead of the container's `/tmp` (size-capped) or the
+image layer (shared by every container on the host). Never point bbot's `-o`, `TMPDIR` or cache
+at `/home/artex-tool` or the container root filesystem.
 `--no-deps` is mandatory: module dependencies are baked into the image, and a
 scan-time dependency check would run pip, which fails (or hangs) under a
 program's egress allowlist. One scan per intent, named after it

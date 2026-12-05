@@ -16,7 +16,16 @@ import (
 )
 
 const (
-	TaskArchiveFormatVersion       = 3
+	// TaskArchiveFormatVersion is the newest package format this release reads and writes.
+	TaskArchiveFormatVersion = TaskArchiveFormatDetections
+	// TaskArchiveFormatDetections is the format of a package that carries detection runs and rules (issue #93). A
+	// package is written in this format only when its task has detection rows; every other package stays in
+	// TaskArchiveBaseFormatVersion, so a release that does not know detections still reads it and one that does
+	// not carry them refuses only the packages it would lose data from.
+	TaskArchiveFormatDetections = 4
+	// TaskArchiveBaseFormatVersion is the format of a package without detections: comments, traffic bindings and
+	// evidence snapshots.
+	TaskArchiveBaseFormatVersion   = 3
 	TaskArchiveLegacyFormatVersion = 1
 	TaskArchiveLLMRecordsPath      = "database/llm_records.ndjson"
 )
@@ -46,9 +55,12 @@ var (
 	ErrTaskArchiveState          = errors.New("task archive state does not allow this operation")
 	ErrTaskArchiveDeleteBlocked  = errors.New("task archive is required by another archive")
 	ErrTaskArchiveFormatMismatch = errors.New("task archive format is not supported")
-	// ErrTaskArchiveDetections refuses to archive a task whose findings have detection runs: archives do not carry
-	// the detection tables yet (docs/detector-plan.md section 6.10). The text is shown to the operator verbatim.
-	ErrTaskArchiveDetections = errors.New("this task has detection results, which task archives do not carry yet; delete them from the findings or upgrade to a release that archives them")
+	// ErrTaskArchiveDetectionActive refuses to archive a task whose findings have a detection run that is pending or
+	// running: the run would write into findings the purge deletes. The text is shown to the operator verbatim.
+	ErrTaskArchiveDetectionActive = errors.New("this task has a detection run in progress; stop it from the finding details, then archive the task")
+	// ErrTaskArchiveDetectionsChanged fails the purge when the detection rows of the task differ from the snapshot
+	// in the package (a rule was recorded or a run deleted while the package was written). Nothing is deleted.
+	ErrTaskArchiveDetectionsChanged = errors.New("the detection runs of this task changed while the archive was being written; nothing was deleted, queue the archive again")
 )
 
 // TaskArchive is the compact PostgreSQL record retained while a task is cold.
@@ -261,14 +273,14 @@ LIMIT 1`, taskID).Scan(&dependent)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	// Archives do not carry detection runs yet: refuse while the task row is held, before anything is written.
-	// The purge checks again (CompleteTaskArchive), because a run can be started between the two.
-	hasRuns, err := taskHasDetectionRuns(context.Background(), tx, taskID)
+	// Archives carry finished detection runs; a run in progress is refused while the task row is held, before
+	// anything is written. The purge checks again (CompleteTaskArchive) against the snapshot.
+	hasActive, err := taskHasActiveDetectionRuns(context.Background(), tx, taskID)
 	if err != nil {
 		return nil, fmt.Errorf("check the task for detection runs: %w", err)
 	}
-	if hasRuns {
-		return nil, ErrTaskArchiveDetections
+	if hasActive {
+		return nil, ErrTaskArchiveDetectionActive
 	}
 	var sources []int64
 	rows, err := tx.Query(`SELECT source_task_id FROM task_relations WHERE task_id=$1 ORDER BY created_at, source_task_id`, taskID)
@@ -308,7 +320,7 @@ VALUES ($1,$2,'queued',0,'','[]',$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
 	 error=CASE WHEN task_archives.state IN ('archive_failed') THEN '' ELSE task_archives.error END,
 	 format_version=CASE WHEN task_archives.state IN ('archive_failed') THEN EXCLUDED.format_version ELSE task_archives.format_version END,
 	 requested_at=CASE WHEN task_archives.state IN ('archive_failed') THEN now() ELSE task_archives.requested_at END`,
-		taskID, ArchiveQueued, TaskArchiveFormatVersion, name, description, goal, status,
+		taskID, ArchiveQueued, TaskArchiveBaseFormatVersion, name, description, goal, status,
 		categoryID, categoryName, sources, remaining)
 	if err != nil {
 		return nil, err
@@ -632,6 +644,19 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		counts[query.name] = count
 	}
 
+	// Detections are carried only when the task has some: the package of a task without them is unchanged, and
+	// only a package that carries them is written in the format that older releases refuse.
+	formatVersion := TaskArchiveBaseFormatVersion
+	detTables, detCounts, err := archiveDetectionTables(tx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	for name, raw := range detTables {
+		tables[name] = raw
+		counts[name] = detCounts[name]
+		formatVersion = TaskArchiveFormatDetections
+	}
+
 	assetIDs, exclusiveAssetIDs, hosts, exclusiveHosts, err := archiveAssetMetadata(tx, taskID, expID, tables["assets"])
 	if err != nil {
 		return nil, err
@@ -658,7 +683,7 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		return nil, err
 	}
 	snapshot := &TaskArchiveSnapshot{
-		FormatVersion: TaskArchiveFormatVersion, CreatedAt: time.Now().UTC(), TaskID: taskID,
+		FormatVersion: formatVersion, CreatedAt: time.Now().UTC(), TaskID: taskID,
 		ExplorationID: expID, SourceTaskIDs: sources, Hosts: hosts, ExclusiveHosts: exclusiveHosts,
 		ExclusiveAssetIDs: exclusiveAssetIDs, Tables: tables, StreamedTables: streamedTables,
 		DataCounts: counts, AggregateStats: stats,
