@@ -47,21 +47,21 @@
 - Produces: `intercept.ApplyTargetIdentity(req) bool`; `config.AssessmentIdentity.Headers() map[string]string`; norma `WebFetchConfig.{UserAgent,Headers,UAFunc,HeadersFunc}`.
 - Headers pinned aplicados APÓS a regra de UA (nomes canônicos; `User-Agent` no map é ignorado — UA tem regra própria de precedência).
 
-- [ ] **Step 1: RED** — tests de config (headers roundtrip/validação) + matrix de precedência (explícito>identity>env; origin fora; conversa fora; zero-value parity) + teste de consecutividade (2 requests mesma sessão ⇒ headers idênticos) + teste do wiring webfetch. FAIL esperado: undefined ApplyTargetIdentity/Headers/UAFunc.
-- [ ] **Step 2: rodar e ver FAIL.**
-- [ ] **Step 3: impl** mínima — fork Norma v0.4.14 primeiro (campos+funcs+teste próprio+tag+push), bump do replace+tidy, depois schema/intercept/call sites/exemplo.
-- [ ] **Step 4: GREEN** — `go test ./config/ ./intercept/ -count=1` + `go test ./agent/ -run 'WebFetch' -count=1` + `go test ./server/ -run 'Assessment|CustomTool' -count=1`.
-- [ ] **Step 5: commit** — `feat(identity): ApplyTargetIdentity unificado + headers pinned por engagement + lane WebFetch coerente via Norma v0.4.14 (onda 4.1)`.
+- [x] **Step 1: RED** — tests de config (headers roundtrip/validação) + matrix de precedência (explícito>identity>env; origin fora; conversa fora; zero-value parity) + teste de consecutividade (2 requests mesma sessão ⇒ headers idênticos) + teste do wiring webfetch. FAIL esperado: undefined ApplyTargetIdentity/Headers/UAFunc.
+- [x] **Step 2: rodar e ver FAIL.**
+- [x] **Step 3: impl** mínima — fork Norma v0.4.14 primeiro (campos+funcs+teste próprio+tag+push), bump do replace+tidy, depois schema/intercept/call sites/exemplo.
+- [x] **Step 4: GREEN** — `go test ./config/ ./intercept/ -count=1` + `go test ./agent/ -run 'WebFetch' -count=1` + `go test ./server/ -run 'Assessment|CustomTool' -count=1`.
+- [x] **Step 5: commit** — `feat(identity): ApplyTargetIdentity unificado + headers pinned por engagement + lane WebFetch coerente via Norma v0.4.14 (onda 4.1)`.
 
 ### Task 2 — Gates + wave commit + deploy + smoke
 
-- [ ] **Step 1:** `quick_bv.ps1` (build + vet config intercept server agent egress) → **FULL_GATE_GREEN**.
-- [ ] **Step 2:** wave commit (checkboxes + ledger preenchidos).
-- [ ] **Step 3:** deploy `-SkipMerge` → verify §§1-9 + paridade runner → tag known-good do dia.
-- [ ] **Step 4:** smoke: (a) task com identity configurada → requests do alvo carregam o UA pinned (log de tráfego ou node_detail); (b) `/api/refusals/stats` + noise snapshot (onda 3) seguem respondsando pós-restart; (c) task 9 recuperada no boot (engine recovery) sem erro de identidade.
-- [ ] **Step 5:** ledger final + fechamento do pacote (ondas 6→5→3→4 completas).
+- [x] **Step 1:** `quick_bv.ps1` (build + vet config intercept server agent egress) → **FULL_GATE_GREEN**.
+- [x] **Step 2:** wave commit (checkboxes + ledger preenchidos).
+- [x] **Step 3:** deploy `-SkipMerge` → verify §§1-9 + paridade runner → tag known-good do dia.
+- [x] **Step 4:** smoke: (a) task com identity configurada → requests do alvo carregam o UA pinned (log de tráfego ou node_detail); (b) `/api/refusals/stats` + noise snapshot (onda 3) seguem respondsando pós-restart; (c) task 9 recuperada no boot (engine recovery) sem erro de identidade.
+- [x] **Step 5:** ledger final + fechamento do pacote (ondas 6→5→3→4 completas).
 
 ## Ledger
 
-- [ ] Task 1 · commit ______
-- [ ] Task 2 · commit ______ (wave commit + deploy)
+- [x] Task 1 · commit 2989a50
+- [x] Task 2 · commit (wave — preenchido no fix-up)
