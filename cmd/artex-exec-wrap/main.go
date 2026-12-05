@@ -14,17 +14,204 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/config"
 )
+
+// Onda 8 (E3): the identity env contract emitted by intercept.IdentityEnvFor
+// (names duplicated here to keep the wrap binary dependency-lean).
+const (
+	envIdentityUserAgent = "ARTEX_IDENTITY_USER_AGENT"
+	envIdentityHeaders   = "ARTEX_IDENTITY_HEADERS"
+	envIdentityOrigins   = "ARTEX_IDENTITY_ORIGINS"
+)
+
+// listFileCap bounds the `-l hosts.txt` heuristic: bigger files contribute
+// nothing (the gate stays conservative rather than reading the world).
+const listFileCap = 64 * 1024
+
+// binIdentityFlags declares how a known bin takes the engagement face. Flag
+// shapes verified against the pinned versions' --help (docs/bin-identity-flags.md).
+// Bins absent from this table (curl, bash, subfinder, sqlmap, …) pass through.
+type binIdentityFlags struct {
+	uaArgs    func(ua string) []string // nil → the UA rides as a -H pair
+	headerArg string                   // repeatable header flag ("Name: Value")
+}
+
+var binTable = map[string]binIdentityFlags{
+	"nuclei": {nil, "-H"},
+	"httpx":  {nil, "-H"},
+	"katana": {nil, "-H"},
+	"ffuf":   {nil, "-H"},
+	"dalfox": {func(ua string) []string { return []string{"--user-agent", ua} }, "-H"},
+}
+
+// applyBinIdentity rewrites argv so the engine's bins carry the session face
+// when the engagement owns the targets: identity env in, argv out. Every
+// decision is conservative — unknown bin, empty env, no recognizable URL, any
+// out-of-scope URL, oversized/missing list file, or an explicit UA/header the
+// caller already passed all yield a byte-identical argv.
+func applyBinIdentity(uaEnv, headersB64, originsEnv string, argv []string) []string {
+	if len(argv) == 0 || (uaEnv == "" && headersB64 == "" && originsEnv == "") {
+		return argv
+	}
+	flags, ok := binTable[filepath.Base(argv[0])]
+	if !ok {
+		return argv
+	}
+	allowed := make(map[string]bool)
+	for _, o := range strings.Split(originsEnv, ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			allowed[o] = true
+		}
+	}
+	if !gateOpen(argv, allowed) {
+		return argv
+	}
+	explicitUA, present := scanExistingHeaders(argv)
+	pinned := decodePinnedHeaders(headersB64)
+
+	out := append([]string(nil), argv...)
+	add := func(parts ...string) { out = append(out, parts...) }
+	if uaEnv != "" && !explicitUA {
+		if flags.uaArgs != nil {
+			add(flags.uaArgs(uaEnv)...)
+		} else {
+			add(flags.headerArg, "User-Agent: "+uaEnv)
+		}
+	}
+	names := make([]string, 0, len(pinned))
+	for name := range pinned {
+		names = append(names, name)
+	}
+	sort.Strings(names) // deterministic face: one byte-identical argv per identity
+	for _, name := range names {
+		if strings.EqualFold(name, "User-Agent") || present[strings.ToLower(name)] {
+			continue // the UA has its own precedence rule; pinned never overrides
+		}
+		add(flags.headerArg, name+": "+pinned[name])
+	}
+	if len(out) == len(argv) {
+		return argv
+	}
+	return out
+}
+
+// gateOpen reports whether every URL the argv reveals (inline tokens plus a
+// small readable -l list file) belongs to the allowlist. No URL at all, an
+// unreadable/oversized file with nothing else, or any out-of-scope URL keeps
+// the identity off — the atomicity principle of the wave-4 lane, applied to
+// argv where a mid-run shed is impossible.
+func gateOpen(argv []string, allowed map[string]bool) bool {
+	found := 0
+	inScope := 0
+	collect := func(raw string) {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
+			return
+		}
+		key := config.AssessmentOriginKey(u)
+		if key == "" {
+			return
+		}
+		found++
+		if allowed[key] {
+			inScope++
+		}
+	}
+	for i := 0; i < len(argv); i++ {
+		tok := argv[i]
+		if strings.Contains(tok, "://") {
+			collect(tok)
+			continue
+		}
+		if (tok == "-l" || tok == "--list") && i+1 < len(argv) {
+			i++
+			if data, err := os.ReadFile(argv[i]); err == nil && len(data) <= listFileCap {
+				linesSkipped := false
+				for _, line := range strings.Split(string(data), "\n") {
+					line = strings.TrimSpace(line)
+					if line == "" || strings.HasPrefix(line, "#") {
+						continue
+					}
+					if !strings.Contains(line, "://") {
+						linesSkipped = true
+						break
+					}
+					collect(line)
+				}
+				_ = linesSkipped
+			}
+		}
+	}
+	return found > 0 && found == inScope
+}
+
+// scanExistingHeaders finds the UA/header declarations the caller already put
+// on the command line: the explicit UA wins over the injected one, and a
+// pinned header name the caller carries is never duplicated (set-if-absent).
+func scanExistingHeaders(argv []string) (explicitUA bool, present map[string]bool) {
+	present = map[string]bool{}
+	isHeaderFlag := map[string]bool{"-H": true, "-header": true, "-headers": true, "--headers": true}
+	isUAFlag := map[string]bool{"-ua": true, "--user-agent": true}
+	for i := 0; i < len(argv); i++ {
+		name, val, hasEq := strings.Cut(argv[i], "=")
+		_, h := isHeaderFlag[name]
+		_, u := isUAFlag[name]
+		if !h && !u {
+			continue
+		}
+		v := val
+		if !hasEq && i+1 < len(argv) {
+			v = argv[i+1]
+			i++
+		}
+		if u {
+			explicitUA = true
+			continue
+		}
+		hn, _, _ := strings.Cut(v, ":")
+		if hn = strings.TrimSpace(hn); hn != "" {
+			low := strings.ToLower(hn)
+			present[low] = true
+			if low == "user-agent" {
+				explicitUA = true // a caller-carried UA header IS the declaration
+			}
+		}
+	}
+	return explicitUA, present
+}
+
+// decodePinnedHeaders parses the base64url(JSON{name:value}) env payload; a
+// malformed payload degrades to headers-only-off (the UA still injects).
+func decodePinnedHeaders(b64 string) map[string]string {
+	if b64 == "" {
+		return nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(b64)
+	if err != nil {
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil
+	}
+	return m
+}
 
 func main() {
 	os.Exit(run())
@@ -51,6 +238,14 @@ func run() int {
 		timeoutMS = 600000
 	}
 	argv := os.Args[3:]
+	// Onda 8: give the engine's bins the session face when the engagement owns
+	// the targets. Conservative everywhere — see applyBinIdentity.
+	argv = applyBinIdentity(
+		os.Getenv(envIdentityUserAgent),
+		os.Getenv(envIdentityHeaders),
+		os.Getenv(envIdentityOrigins),
+		argv,
+	)
 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = os.Stdin
