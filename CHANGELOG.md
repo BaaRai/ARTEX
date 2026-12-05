@@ -14,6 +14,14 @@ All notable changes to this project are documented in this file. The format is b
   long-running tools stay configurable per server. An established stream still outlives the connect context.
 - Cancellation, `Close` and any terminal stream error (EOF, oversized event) now release every waiting call, the
   reader goroutine and the socket, and later calls fail immediately instead of waiting.
+### Fixed: bounded scratch space for tool processes in the panel container (issue 175)
+
+- `docker-compose.yml` mounts size-capped tmpfs volumes on the panel's `/tmp` (`ARTEX_TMP_SIZE`, default 1g, `exec`
+  kept) and `/run/artex-tmp` (`ARTEX_SERVER_TMP_SIZE`, default 256m). With `ARTEX_SANDBOX=off` a single scan could
+  fill the unbounded container overlay, which is the Docker storage shared by every container on the host.
+- The bbot-recon skill runs with `TMPDIR` in the task workspace on the data volume, next to its `-o` output directory.
+- `docs/SANDBOX.md` documents the storage layout and bounds per mode. Not done here: a free-space guard before heavy
+  tools, a degraded `/api/health` state, and moving the tool home out of the overlay.
 
 ### Fixed: planner, worker and other default agents pin their output language (issue 174)
 
