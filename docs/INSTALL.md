@@ -52,9 +52,15 @@ cd ARTEX
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
 # set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
 # (openssl rand -hex 32)
-docker compose up -d --build
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose up -d
 docker compose logs artex | grep "Setup token"
 ```
+
+The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
+services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
+(the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
 Open <http://localhost:8787>, paste the setup token, then choose the console password.
 
@@ -79,7 +85,8 @@ selecting it in `.env`:
 COMPOSE_FILE=docker/compose.yml:docker/overlays/desktop.yml
 ```
 
-Then run `docker compose up -d --build`. Later commands (`logs`, `up -d artex`, `down`) pick the
+Then run the two build commands from [Option 2](#option-2-docker-compose-manual) and
+`docker compose up -d`. Later commands (`logs`, `up -d artex`, `down`) pick the
 overlay up from `.env` as well. Docker Engine inside WSL2
 with the repository under `/mnt/c` has the same problem: use the overlay or move the checkout to the
 WSL2 native filesystem. See the README section
@@ -204,8 +211,10 @@ until the next tagged release.
 
 ## Update and back up
 
-Update a checkout build with `./update.sh`, or rebuild with `docker compose up -d --build` after a
-`git pull`. Back up PostgreSQL, `./data` and `./keys`: see [Backups](../README.md#backups). A database
+Update a checkout build with `./update.sh`, or after a `git pull` rebuild the images with the two
+`docker compose … build` commands from [Option 2](#option-2-docker-compose-manual) (the
+`--profile build-only` one rebuilds the per-task sandbox images too) and run `docker compose up -d`.
+Back up PostgreSQL, `./data` and `./keys`: see [Backups](../README.md#backups). A database
 dump without `keys/secret.key` cannot restore the encrypted secrets.
 
 ## Getting help

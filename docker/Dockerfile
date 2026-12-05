@@ -112,7 +112,7 @@ RUN set -eux; \
     mkdir -p /out; \
     fetch() { base="$1"; asset="$2"; want="$3"; name="$4"; \
       rm -rf /tmp/t; mkdir -p /tmp/t/x; \
-      curl -fsSL "$base/$asset" -o "/tmp/t/$asset"; \
+      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$base/$asset" -o "/tmp/t/$asset"; \
       if [ -z "$want" ]; then echo "no pinned digest for $asset" >&2; exit 1; fi; \
       got="$(sha256sum "/tmp/t/$asset" | cut -d' ' -f1)"; \
       if [ "$want" != "$got" ]; then echo "checksum mismatch for $asset: want $want got $got" >&2; exit 1; fi; \
@@ -198,7 +198,7 @@ RUN set -eux; \
     esac; \
     base="https://nodejs.org/dist/v${NODE_VERSION}"; \
     asset="node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz"; \
-    curl -fsSL "$base/$asset" -o "/tmp/$asset"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$base/$asset" -o "/tmp/$asset"; \
     [ -n "$want" ] || { echo "no pinned digest for $asset" >&2; exit 1; }; \
     got="$(sha256sum "/tmp/$asset" | cut -d' ' -f1)"; \
     if [ "$want" != "$got" ]; then echo "checksum mismatch for $asset: want $want got $got" >&2; exit 1; fi; \

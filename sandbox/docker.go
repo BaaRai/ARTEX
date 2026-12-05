@@ -332,12 +332,66 @@ func (b *DockerBackend) startContainer(ctx context.Context, id string) error {
 	return nil
 }
 
+// A create that fails with 409 is usually an artifact of daemon contention:
+// a prior create committed its container while the response never reached
+// this process (leaving the name held by a container we no longer track), or
+// the best-effort remove preceding the create did not take effect. Never
+// fail a task over a name this runner itself owns: reclaim the name when the
+// holder is provably ours (remove by ID, recreate from the current spec) and
+// surface anything foreign. A matching holder is NEVER adopted: the inspect
+// does not compare the security-relevant container settings (privileged,
+// capabilities, network mode, mounts, user, DNS), so a holder that merely
+// matches labels, image and env may still differ in ways the runner cannot
+// see — recreating from the current spec is the only state the runner can
+// vouch for.
+var (
+	errReclaimName       = errors.New("container name held by a runner-managed container")
+	errForeignNameHolder = errors.New("container name held by a container not managed by this runner")
+)
+
 func (b *DockerBackend) createContainer(ctx context.Context, name string, spec map[string]any) (string, error) {
 	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		reclaimID, holdErr := b.reclaimNameHolder(ctx, name, spec)
+		if !errors.Is(holdErr, errReclaimName) {
+			return "", fmt.Errorf("create container %s: HTTP 409: %w", name, holdErr)
+		}
+		// Ours (or gone between the create and the inspect): reclaim the
+		// name and retry the create exactly once. A second 409 after a
+		// successful reclaim is reported, not retried further.
+		//
+		// reclaimID is the inspected holder's ID: the removal targets that
+		// container by ID, never the name, so a foreign container that
+		// takes the name between the inspect and the remove cannot be
+		// deleted by mistake (TOCTOU). An empty reclaimID means the holder
+		// vanished (inspect 404): the name is already free, no remove is
+		// needed before the retry.
+		if reclaimID != "" {
+			if rmErr := b.removeContainer(ctx, reclaimID); rmErr != nil {
+				return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, rmErr)
+			}
+		}
+		retryResp, retryErr := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
+		if retryErr != nil {
+			return "", fmt.Errorf("create container %s (retry after 409): %w", name, retryErr)
+		}
+		defer retryResp.Body.Close()
+		if retryResp.StatusCode >= 300 {
+			raw, _ := io.ReadAll(io.LimitReader(retryResp.Body, 4096))
+			return "", fmt.Errorf("create container %s: HTTP %d after reclaim: %s", name, retryResp.StatusCode, strings.TrimSpace(string(raw)))
+		}
+		var out struct {
+			ID string `json:"Id"`
+		}
+		if err := json.NewDecoder(retryResp.Body).Decode(&out); err != nil {
+			return "", err
+		}
+		return out.ID, nil
+	}
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return "", fmt.Errorf("create container %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
@@ -349,6 +403,67 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 		return "", err
 	}
 	return out.ID, nil
+}
+
+// reclaimNameHolder resolves the holder of a conflicting container name for
+// reclaim. It NEVER adopts an existing holder: the inspect does not compare
+// the security-relevant container settings (privileged, capabilities, network
+// mode, mounts, user, DNS), so a holder that merely matches labels, image and
+// env may still differ in ways the runner cannot see. The caller always
+// removes the holder by ID and recreates it from the current spec.
+//
+// It returns (holderID, errReclaimName) when the holder is runner-managed for
+// the same task/component (safe to remove by ID and recreate), ("",
+// errReclaimName) when the holder vanished (inspect 404: nothing holds the
+// name, no remove is needed before the recreate), and errForeignNameHolder
+// when the name belongs to anything this runner cannot prove it created
+// (never removed).
+func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec map[string]any) (string, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(name)+"/json", nil)
+	if err != nil {
+		return "", fmt.Errorf("inspect conflicting container %s: %w", name, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		// The holder vanished between the conflicting create and this
+		// inspect. Nothing holds the name: let the caller recreate it
+		// without any remove (removing by name here could delete a
+		// foreign container that took the name in the meantime).
+		return "", errReclaimName
+	}
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("inspect conflicting container %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
+	}
+	var info struct {
+		ID     string `json:"Id"`
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+		} `json:"Config"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return "", fmt.Errorf("decode conflicting container %s: %w", name, err)
+	}
+	if info.Config.Labels[LabelManagedBy] != ManagedByRunner {
+		return "", fmt.Errorf("%w (labels %v)", errForeignNameHolder, info.Config.Labels)
+	}
+	// A runner-managed holder for a different task or component belongs to
+	// that task: refuse to remove it under this name. A spec without labels,
+	// or with labels of an unexpected type, cannot prove same-task ownership
+	// either — refuse rather than fall back to the managed-by label alone.
+	specLabels, ok := spec["Labels"].(map[string]string)
+	if !ok {
+		return "", fmt.Errorf("%w (spec labels missing or invalid)", errForeignNameHolder)
+	}
+	for k, v := range specLabels {
+		if info.Config.Labels[k] != v {
+			return "", fmt.Errorf("%w (labels %v)", errForeignNameHolder, info.Config.Labels)
+		}
+	}
+	// Ours: remove by ID and let the caller recreate from the current spec,
+	// so the replacement can never carry stale settings this inspect never
+	// compared (privileged, capabilities, network mode, mounts, user, DNS).
+	return info.ID, errReclaimName
 }
 
 func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {

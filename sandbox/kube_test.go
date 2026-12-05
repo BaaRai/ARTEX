@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -184,5 +185,163 @@ func TestKubeCancelledExecKeepsTask(t *testing.T) {
 	_, err := b.Exec(ctx, "t1", execReq("true"))
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrDockerUnavailable) || f.count("pods")+f.count("networkpolicies") != 4 || b.WorkerCount() != 1 {
 		t.Fatalf("cancelled exec = %v; %d pods, %d tasks", err, f.count("pods"), b.WorkerCount())
+	}
+}
+
+// An IPv6 scope covering ::ffff:0:0/96 must not carry it as an except: the API
+// server rejects the policy and every exec of the task fails.
+func TestKubeIPv6ScopeHasNoMappedExcept(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	kt := &kubeTask{taskID: "t1", hash: kubeTaskHash("t1")}
+	for _, scope := range []string{"::/0", "::/1", "::/8", "::/80"} {
+		eg := dig(b.proxyPolicyObj("artex-p-"+kt.hash, kt, []string{scope}), "spec", "egress").([]any)
+		blk := dig(eg[len(eg)-1], "to", 0, "ipBlock").(map[string]any)
+		if blk["cidr"] != scope {
+			t.Fatalf("scope %s: block %v", scope, blk)
+		}
+		for _, x := range blk["except"].([]string) {
+			if strings.HasPrefix(x, "::ffff:") {
+				t.Errorf("scope %s: IPv4-mapped except %s", scope, x)
+			}
+		}
+	}
+}
+
+// policyAdmits reports whether an egress ipBlock of the policy admits addr.
+// NetworkPolicy rules add up, so one admitting block is enough.
+func policyAdmits(pol map[string]any, addr netip.Addr) bool {
+	for _, rule := range dig(pol, "spec", "egress").([]any) {
+		for _, peer := range dig(rule, "to").([]any) {
+			blk, ok := dig(peer, "ipBlock").(map[string]any)
+			if !ok || !netip.MustParsePrefix(blk["cidr"].(string)).Contains(addr) {
+				continue
+			}
+			ex, _ := blk["except"].([]string)
+			if !slices.ContainsFunc(ex, func(e string) bool { return netip.MustParsePrefix(e).Contains(addr) }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// NAT64 (64:ff9b::/96) reaches the IPv4 address in its low 32 bits, so an IPv6
+// scope covering it must not reach the IPv4 ranges the proxy denies.
+func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
+	for _, c := range []struct{ v4, want string }{
+		{"0.0.0.0/0", "64:ff9b::/96"},
+		{"0.0.0.0/8", "64:ff9b::/104"},
+		{"10.1.2.3/8", "64:ff9b::a00:0/104"},
+		{"127.0.0.0/8", "64:ff9b::7f00:0/104"},
+		{"224.0.0.0/4", "64:ff9b::e000:0/100"},
+		{"169.254.0.0/16", "64:ff9b::a9fe:0/112"},
+		{"168.63.129.16/32", "64:ff9b::a83f:8110/128"},
+	} {
+		if got := nat64Prefix(netip.MustParsePrefix(c.v4)).String(); got != c.want {
+			t.Errorf("nat64Prefix(%s) = %s, want %s", c.v4, got, c.want)
+		}
+	}
+
+	f, srv := newFakeKubeAPI(t)
+	t.Setenv("KUBERNETES_SERVICE_HOST", "192.0.2.1")
+	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) {
+		c.ClusterCIDRs = []string{"10.42.0.0/16", "fd00:42::/56"}
+		c.ProxyDeniedCIDRs = []string{"198.51.100.0/24"}
+	})
+	// The proxy gets the same list (ARTEX_NEVER_CIDRS). Every IPv4 range on it or
+	// denied by the proxy's public rule must have its NAT64 form covered.
+	never := mustParsePrefixes(ParseCSV(b.neverList()))
+	v4 := mustParsePrefixes(b.cfg.ProxyDeniedCIDRs)
+	for _, p := range never {
+		if p.Addr().Is4() {
+			v4 = append(v4, p)
+		}
+	}
+	for _, p := range v4 {
+		n := nat64Prefix(p)
+		if !slices.ContainsFunc(never, func(q netip.Prefix) bool { return q.Bits() <= n.Bits() && q.Contains(n.Addr()) }) {
+			t.Errorf("never-list lacks %s, the NAT64 form of %s", n, p)
+		}
+	}
+
+	const pub = "64:ff9b::cb00:710a" // 203.0.113.10
+	nat64Never := []string{"64:ff9b::/104", "64:ff9b::7f00:0/104", "64:ff9b::a00:0/104", "64:ff9b::a9fe:0/112"}
+	kt := &kubeTask{taskID: "t1", hash: kubeTaskHash("t1")}
+	for _, c := range []struct {
+		scope        string
+		block        bool     // the scope block is rendered
+		except       []string // excepts the block must carry
+		open, closed []string
+	}{
+		{"::/0", true, nat64Never, []string{pub, "2001:db8::1"},
+			[]string{"64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::c000:201", "64:ff9b::c633:6401", "64:ff9b::a2a:1", "fd00:42::1", "::1"}},
+		{"::/1", true, nat64Never, []string{pub, "2001:db8::1"}, []string{"64:ff9b::7f00:1", "64:ff9b::a00:1"}},
+		{"::/8", true, nat64Never, []string{pub}, []string{"64:ff9b::7f00:1", "64:ff9b::a00:1"}},
+		{"64:ff9b::/96", true, nat64Never, []string{pub}, []string{"64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::1", "64:ff9b::e000:1"}},
+		// 169.254.0.0/16 is outside 0.0.0.0/1: its NAT64 form is no except here.
+		{"64:ff9b::/97", true, nat64Never[:3], nil, []string{"64:ff9b::7f00:1", "64:ff9b::a00:1"}},
+		{"64:ff9b::cb00:7100/120", true, nil, []string{pub}, []string{"64:ff9b::7f00:1"}},
+		{"64:ff9b::7f00:0/104", false, nil, nil, []string{"64:ff9b::7f00:1"}},
+		{"64:ff9b::a00:1/128", false, nil, nil, []string{"64:ff9b::a00:1"}},
+		{"64:ff9b::a83f:8110/128", false, nil, nil, []string{"64:ff9b::a83f:8110"}},
+		{"203.0.113.0/24", true, nil, []string{"203.0.113.10"}, []string{"64:ff9b::cb00:710a"}},
+		{"127.0.0.0/8", false, nil, nil, []string{"127.0.0.1"}},
+	} {
+		pol := b.proxyPolicyObj("artex-p-"+kt.hash, kt, []string{c.scope})
+		eg := dig(pol, "spec", "egress").([]any)
+		var blk map[string]any
+		if len(eg) == 3 {
+			blk = dig(eg[2], "to", 0, "ipBlock").(map[string]any)
+		}
+		if (blk != nil) != c.block || blk != nil && blk["cidr"] != c.scope {
+			t.Errorf("scope %s: block %v, want rendered %v", c.scope, blk, c.block)
+			continue
+		}
+		ex, _ := blk["except"].([]string)
+		for _, want := range c.except {
+			if !slices.Contains(ex, want) {
+				t.Errorf("scope %s: except %v lacks %s", c.scope, ex, want)
+			}
+		}
+		if c.except == nil && len(ex) > 0 {
+			t.Errorf("scope %s: unexpected except %v", c.scope, ex)
+		}
+		// The API server takes an except only as a strict subset of the block,
+		// and reads an IPv4-mapped one as IPv4.
+		v4 := func(a netip.Addr) bool { return a.Is4() || a.Is4In6() }
+		for _, e := range ex {
+			sp, ep := netip.MustParsePrefix(c.scope), netip.MustParsePrefix(e)
+			if v4(ep.Addr()) != v4(sp.Addr()) || ep.Bits() <= sp.Bits() || !sp.Contains(ep.Addr()) {
+				t.Errorf("scope %s: except %s is not a strict subset", c.scope, e)
+			}
+		}
+		// The proxy refuses and admits the same addresses as the policy.
+		proxy, err := NewEgressPolicy("t1", nil, []string{c.scope}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxy.Never = never
+		for _, a := range append(slices.Clone(c.open), c.closed...) {
+			want := slices.Contains(c.open, a)
+			if got := policyAdmits(pol, netip.MustParseAddr(a)); got != want {
+				t.Errorf("scope %s: policy admits %s = %v, want %v", c.scope, a, got, want)
+			}
+			if _, err := proxy.ResolveAndCheck(context.Background(), a); (err == nil) != want {
+				t.Errorf("scope %s: proxy for %s: %v, want admitted %v", c.scope, a, err, want)
+			}
+		}
+	}
+
+	// Without ClusterCIDRs, 64:ff9b::/96 overlaps no default-denied IPv6 range and
+	// is kept; its block excepts the NAT64 forms too.
+	d := newTestKubeBackend(t, f, srv)
+	if got := d.scopeForCluster([]string{"64:ff9b::/96"}); len(got) != 1 {
+		t.Fatalf("scope without cluster CIDRs = %v", got)
+	}
+	pol := d.proxyPolicyObj("artex-p-"+kt.hash, kt, []string{"64:ff9b::/96"})
+	if !policyAdmits(pol, netip.MustParseAddr(pub)) || policyAdmits(pol, netip.MustParseAddr("64:ff9b::a00:1")) ||
+		policyAdmits(pol, netip.MustParseAddr("64:ff9b::7f00:1")) {
+		t.Fatalf("64:ff9b::/96 without cluster CIDRs: %v", dig(pol, "spec", "egress", 2))
 	}
 }
