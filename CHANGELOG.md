@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Docs: Tool RAG observation results and report window (issue 25)
+
+- `docs/tool-rag-observation.md` now holds the results of the observation window from the owner's report on two
+  instances: 0 of 603 (staging) and 0 of 171 (production) projected rows would have hidden a tool at `k = 12`, so a
+  filter mode would do nothing with the default bindings, and a smaller `k` would miss used tools. The locked versus
+  unlockable comparison has no data. Decision: no filter mode, and the observer stays on by default.
+- `scripts/toolrag/report.sql` clamps the window start to the time migration `5002` was applied, so runs from before
+  the observer existed no longer show as lost rows in the coverage sections (0.5, 0.6, C.4).
+
 ### Fixed: a sandbox-triggered task pause now survives a restart (issue 188)
 
 - When the sandbox runner became unavailable (`ARTEX_SANDBOX=required`), the task was paused in memory only; after a
