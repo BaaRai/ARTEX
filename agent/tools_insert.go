@@ -789,11 +789,19 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 // deduped by name (mainagent order wins). Used by the server to build a registry
 // for injecting domain tools into agents (Auto, custom) that don't own a per-task
 // ToolSet. The caller provides real stores; tools are callable at taskID=0 scope.
+//
+// The coverage-only tools are excluded: every instance here is task-less by
+// construction, so record_coverage/list_untested_assets can only answer
+// "requires a task context". Registering them would re-inject the tool into a
+// run whose own ToolSet deliberately dropped it (coverage_enabled=false).
 func (t *ToolSet) AllDomainTools() []actool.CoreTool {
 	seen := map[string]bool{}
 	var out []actool.CoreTool
 	all := append(append(t.MainAgentTools(), t.PlannerTools()...), t.WorkerTools()...)
 	for _, tool := range all {
+		if coverageOnlyTools[tool.Name()] {
+			continue
+		}
 		if !seen[tool.Name()] {
 			seen[tool.Name()] = true
 			out = append(out, tool)
