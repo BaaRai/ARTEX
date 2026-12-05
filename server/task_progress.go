@@ -50,7 +50,7 @@ func (m *Manager) onTaskActivity(t *Task, r db.Activity) {
 			goal := t.Goal
 			m.pushTaskProgress(notify.NtfyProgressMilestones, func(base string) notify.ProgressEvent {
 				return notify.ProgressEvent{
-					Title:    "▶ " + name + " is running",
+					Title:    name + " is running",
 					Body:     strings.TrimSpace("Goal: " + notify.OneLine(goal, 300)),
 					Click:    taskDetailURL(base, t.ID),
 					Priority: 2,
@@ -98,19 +98,21 @@ func (m *Manager) onTaskTerminal(id, status, endReason string) {
 	if started == 0 && t != nil {
 		started = t.CreatedAt
 	}
+	// Titles carry no emoji: the ntfy tag (rocket, white_check_mark, ...) already
+	// renders one in front of the title, and a second would just repeat it.
 	m.pushTaskProgress(notify.NtfyProgressMilestones, func(base string) notify.ProgressEvent {
 		var title, tag string
 		prio := 3
 		switch status {
 		case "done":
-			title, tag = "✅ "+name+" completed", "white_check_mark"
+			title, tag = name+" completed", "white_check_mark"
 		case "timeout":
-			title, tag, prio = "⏱ "+name+" timed out", "hourglass", 4
+			title, tag, prio = name+" timed out", "hourglass", 4
 			if endReason == db.EndReasonBudget {
-				title = "⏱ " + name + " stopped: run budget exhausted"
+				title = name + " stopped: run budget exhausted"
 			}
 		default:
-			title, tag, prio = "❌ "+name+" "+status, "x", 4
+			title, tag, prio = name+" "+status, "x", 4
 		}
 		var lines []string
 		if started > 0 {
