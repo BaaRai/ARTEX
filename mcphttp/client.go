@@ -6,6 +6,19 @@
 // the server free to answer either as application/json or a text/event-stream (SSE)
 // carrying the response. Custom headers (e.g. Authorization) come from the MCP
 // row's env map, so a bearer token is configured as {"Authorization":"Bearer …"}.
+//
+// Resource bounds (every read from a remote server is bounded):
+//   - a decoded JSON-RPC body, and the data of one whole SSE event, are at most
+//     maxMessageBytes (8 MiB); one SSE line is at most maxLineBytes (8 MiB, so a single
+//     data line can carry a whole event); the legacy endpoint announcement is at most
+//     maxEndpointBytes (8 KiB). Exactly the limit is accepted, one byte more is refused.
+//   - Streamable HTTP requests are bounded by the per-server timeout_seconds (default
+//     120s, 0 = default), which includes reading the body. Legacy SSE setup (GET, endpoint,
+//     initialize handshake) and every later request are bounded by the same timeout; only
+//     the established GET stream itself is long-lived. Servers with minutes-long tools raise
+//     timeout_seconds per server.
+//   - cancelling the connect context, Close, or a terminal stream error stops the reader
+//     goroutine, closes the socket and fails every waiting call.
 package mcphttp
 
 import (
@@ -32,6 +45,24 @@ import (
 
 const protocolVersion = "2025-06-18"
 const legacySSEProtocolVersion = "2024-11-05"
+
+const defaultTimeout = 120 * time.Second
+
+// Byte budgets, variables only so tests can exercise the boundary with small values.
+var (
+	maxMessageBytes  = 8 << 20
+	maxLineBytes     = 8 << 20
+	maxEndpointBytes = 8 << 10
+)
+
+var errStreamClosed = errors.New("stream closed")
+
+func timeoutFor(seconds int) time.Duration {
+	if seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	return defaultTimeout
+}
 
 // ToolName mirrors mcp.ToolName so remote tools share the mcp__server__tool scheme.
 func ToolName(server, name string) string { return "mcp__" + server + "__" + name }
@@ -78,7 +109,10 @@ type Client struct {
 	legacyMu     sync.Mutex
 	pendingMu    sync.Mutex
 	pending      map[int]chan *rpcResponse
-	streamErr    chan error
+	streamEnded  chan struct{} // closed when the legacy reader exits
+	streamErr    error         // terminal reader error, valid once streamEnded is closed
+	closeOnce    sync.Once
+	timeout      time.Duration
 	protocol     string
 }
 
@@ -174,10 +208,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	if err != nil {
 		return nil, err
 	}
-	timeout := 120 * time.Second
-	if timeoutSeconds > 0 {
-		timeout = time.Duration(timeoutSeconds) * time.Second
-	}
+	timeout := timeoutFor(timeoutSeconds)
 	hc, err := newHTTPClient(url, timeout, insecure)
 	if err != nil {
 		return nil, err
@@ -188,27 +219,45 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 		headers:  cleanHeaders,
 		http:     hc,
 		protocol: protocolVersion,
+		timeout:  timeout,
 	}
-	if err := c.initialize(ctx); err != nil {
+	hctx, hcancel := context.WithTimeout(ctx, timeout)
+	defer hcancel()
+	if err := c.initialize(hctx); err != nil {
 		return nil, err
 	}
 	return c, nil
 }
 
-// NewSSE connects to the legacy MCP SSE transport: a long-lived GET /sse
-// announces a per-session POST /message endpoint, while JSON-RPC responses are
-// delivered asynchronously as SSE message events.
+// NewSSE is NewSSETimeout with the default 120s timeout.
 func NewSSE(ctx context.Context, server, sseURL string, headers map[string]string, insecure bool) (*Client, error) {
+	return NewSSETimeout(ctx, server, sseURL, headers, insecure, 0)
+}
+
+// NewSSETimeout connects to the legacy MCP SSE transport: a long-lived GET /sse
+// announces a per-session POST /message endpoint, while JSON-RPC responses are
+// delivered asynchronously as SSE message events. Setup (GET, endpoint receipt and the
+// initialize handshake) is bounded by ctx and the per-server timeout; the established
+// stream outlives ctx and is released by Close or a terminal stream error.
+// timeoutSeconds bounds setup and every later request; 0 falls back to 120s.
+func NewSSETimeout(ctx context.Context, server, sseURL string, headers map[string]string, insecure bool, timeoutSeconds int) (*Client, error) {
 	cleanHeaders, err := normalizeHeaders(headers)
 	if err != nil {
 		return nil, err
 	}
+	timeout := timeoutFor(timeoutSeconds)
 	// the SSE stream is intentionally long-lived, so no client timeout.
 	hc, err := newHTTPClient(sseURL, 0, insecure)
 	if err != nil {
 		return nil, err
 	}
+	// The stream must outlive the connect ctx once established, so it has its own context;
+	// until the handshake completes it is tied to the (deadline-bounded) setup context.
 	streamCtx, cancel := context.WithCancel(context.Background())
+	setupCtx, setupCancel := context.WithTimeout(ctx, timeout)
+	defer setupCancel()
+	stopSetupWatch := context.AfterFunc(setupCtx, cancel)
+	defer stopSetupWatch()
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
 	if err != nil {
 		cancel()
@@ -252,24 +301,95 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		streamCancel: cancel,
 		streamDone:   make(chan struct{}),
 		pending:      make(map[int]chan *rpcResponse),
-		streamErr:    make(chan error, 1),
+		streamEnded:  make(chan struct{}),
+		timeout:      timeout,
 		protocol:     legacySSEProtocolVersion,
 	}
 	go c.readLegacySSE(reader)
-	if err := c.initialize(ctx); err != nil {
+	if err := c.initialize(setupCtx); err != nil {
 		_ = c.Close()
 		return nil, err
 	}
+	// Handshake done: the stream is now independent of the connect context.
+	stopSetupWatch()
 	return c, nil
+}
+
+var errLineTooLong = errors.New("mcp sse: line exceeds the size limit")
+
+// readBoundedLine reads one line (without its terminator) of at most max bytes.
+func readBoundedLine(r *bufio.Reader, max int) (string, error) {
+	var buf []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		buf = append(buf, chunk...)
+		if len(buf) > max+2 { // allow for "\r\n"
+			return "", errLineTooLong
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil {
+			if err == io.EOF && len(buf) > 0 {
+				break
+			}
+			return "", err
+		}
+		break
+	}
+	line := strings.TrimRight(string(buf), "\r\n")
+	if len(line) > max {
+		return "", errLineTooLong
+	}
+	return line, nil
+}
+
+// readSSEEvent returns the data of the next event that has data: data lines are joined with
+// "\n", comments and other fields are ignored. Lines are bounded by maxLine and the whole
+// event data by maxMessageBytes. A trailing event without a blank line before EOF is
+// delivered; the next call then reports the EOF.
+func readSSEEvent(r *bufio.Reader, maxLine int) (string, error) {
+	var data strings.Builder
+	have := false
+	for {
+		line, err := readBoundedLine(r, maxLine)
+		if err != nil {
+			if err == io.EOF && have {
+				return data.String(), nil
+			}
+			return "", err
+		}
+		if line == "" {
+			if have {
+				return data.String(), nil
+			}
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		v := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
+		add := len(v)
+		if have {
+			add++
+		}
+		if data.Len()+add > maxMessageBytes {
+			return "", fmt.Errorf("mcp sse: event exceeds %d bytes", maxMessageBytes)
+		}
+		if have {
+			data.WriteByte('\n')
+		}
+		data.WriteString(v)
+		have = true
+	}
 }
 
 func readSSEEndpoint(r *bufio.Reader, base string) (string, error) {
 	for {
-		line, err := r.ReadString('\n')
+		line, err := readBoundedLine(r, maxEndpointBytes)
 		if err != nil {
 			return "", fmt.Errorf("mcp sse endpoint: %w", err)
 		}
-		line = strings.TrimRight(line, "\r\n")
 		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
@@ -292,25 +412,27 @@ func readSSEEndpoint(r *bufio.Reader, base string) (string, error) {
 	}
 }
 
+// readLegacySSE delivers responses to waiting calls until the stream ends. Whatever ends it
+// (EOF, error, oversized event, Close) records the reason, closes the socket and wakes every
+// waiter.
 func (c *Client) readLegacySSE(r *bufio.Reader) {
 	defer close(c.streamDone)
+	defer func() {
+		c.streamCancel()
+		_ = c.streamBody.Close()
+		close(c.streamEnded)
+	}()
 	for {
-		line, err := r.ReadString('\n')
+		payload, err := readSSEEvent(r, maxLineBytes)
 		if err != nil {
-			if !errors.Is(err, context.Canceled) {
-				select {
-				case c.streamErr <- err:
-				default:
-				}
+			if errors.Is(err, context.Canceled) {
+				err = errStreamClosed
 			}
+			c.streamErr = err
 			return
 		}
-		line = strings.TrimRight(line, "\r\n")
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
 		var response rpcResponse
-		if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &response); err != nil || response.ID == 0 {
+		if err := json.Unmarshal([]byte(payload), &response); err != nil || response.ID == 0 {
 			continue
 		}
 		c.pendingMu.Lock()
@@ -441,12 +563,10 @@ func (c *Client) Call(ctx context.Context, tool string, args any) (string, error
 // Streamable HTTP spec). Servers that don't track sessions simply ignore it.
 func (c *Client) Close() error {
 	if c.legacySSE {
-		if c.streamCancel != nil {
+		c.closeOnce.Do(func() {
 			c.streamCancel()
-		}
-		if c.streamBody != nil {
 			_ = c.streamBody.Close()
-		}
+		})
 		select {
 		case <-c.streamDone:
 		case <-time.After(time.Second):
@@ -556,8 +676,15 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		return parseSSE(resp.Body, body.ID)
 	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxMessageBytes)+1))
+	if err != nil {
+		return nil, fmt.Errorf("mcp: read json response: %w", err)
+	}
+	if len(raw) > maxMessageBytes {
+		return nil, fmt.Errorf("mcp: json response exceeds %d bytes", maxMessageBytes)
+	}
 	var out rpcResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("mcp: decode json response: %w", err)
 	}
 	return &out, nil
@@ -570,6 +697,16 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	// shared SSE reader still handles asynchronous delivery.
 	c.legacyMu.Lock()
 	defer c.legacyMu.Unlock()
+	if c.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+	select {
+	case <-c.streamEnded:
+		return nil, fmt.Errorf("mcp sse stream: %w", c.streamErr)
+	default:
+	}
 
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -611,53 +748,32 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	select {
 	case response := <-responseCh:
 		return response, nil
-	case err := <-c.streamErr:
-		return nil, fmt.Errorf("mcp sse stream: %w", err)
+	case <-c.streamEnded:
+		return nil, fmt.Errorf("mcp sse stream: %w", c.streamErr)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 }
 
-// parseSSE reads an SSE stream and returns the first data frame that is a JSON-RPC
-// response matching wantID (server-to-client requests/notifications are skipped).
+// parseSSE reads an SSE stream and returns the first event whose data is a JSON-RPC
+// response matching wantID (server-to-client requests/notifications are skipped). Lines and
+// events are bounded; the overall read is bounded by the HTTP client timeout.
 func parseSSE(r io.Reader, wantID int) (*rpcResponse, error) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	var dataBuf strings.Builder
-	flush := func() (*rpcResponse, bool) {
-		if dataBuf.Len() == 0 {
-			return nil, false
-		}
-		payload := dataBuf.String()
-		dataBuf.Reset()
-		var out rpcResponse
-		if err := json.Unmarshal([]byte(payload), &out); err != nil {
-			return nil, false
-		}
-		if out.ID != wantID {
-			return nil, false
-		}
-		return &out, true
-	}
-	for sc.Scan() {
-		line := sc.Text()
-		if line == "" { // event boundary
-			if resp, ok := flush(); ok {
-				return resp, nil
+	br := bufio.NewReader(r)
+	for {
+		payload, err := readSSEEvent(br, maxLineBytes)
+		if err != nil {
+			if err == io.EOF {
+				return nil, fmt.Errorf("mcp: no matching response in event stream")
 			}
+			return nil, err
+		}
+		var out rpcResponse
+		if err := json.Unmarshal([]byte(payload), &out); err != nil || out.ID != wantID {
 			continue
 		}
-		if strings.HasPrefix(line, "data:") {
-			dataBuf.WriteString(strings.TrimSpace(line[len("data:"):]))
-		}
+		return &out, nil
 	}
-	if resp, ok := flush(); ok {
-		return resp, nil
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	return nil, fmt.Errorf("mcp: no matching response in event stream")
 }
 
 func readSnippet(r io.Reader) string {
