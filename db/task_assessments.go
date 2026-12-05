@@ -261,14 +261,14 @@ func (a Assessment) Brief() string {
 	}
 	out := briefHeader + strings.Join(secs, "\n") + "\n"
 	if len(out) > 8192 {
-		return cutUTF8(out, 8192-len(briefTruncSuffix)) + briefTruncSuffix
+		return cutUTF8Bytes(out, 8192-len(briefTruncSuffix)) + briefTruncSuffix
 	}
 	return out
 }
 
 // cutUTF8 truncates s to at most maxBytes bytes, backing off whole runes so
 // the result stays valid UTF-8 (Brief's cap test relies on it).
-func cutUTF8(s string, maxBytes int) string {
+func cutUTF8Bytes(s string, maxBytes int) string {
 	if maxBytes <= 0 {
 		return ""
 	}

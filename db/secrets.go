@@ -103,19 +103,7 @@ var (
 	colHookVerMatchers = secretColumn{"traffic_tamper_hook_versions", "matchers", true, ""}
 	colHookVerSource   = secretColumn{"traffic_tamper_hook_versions", "source", false, ""}
 	// Operator assessment guidance (F9): credential rows can carry token notes.
-	colTaskAssessCreds = secretColumn{
-"
-task_assessments
-"
-, 
-"
-known_creds
-"
-, true, 
-"
-
-"
-}
+	colTaskAssessCreds = secretColumn{"task_assessments", "known_creds", true, ""}
 	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress, colTaskAssessCreds}, secretSettingColumns()...)
 )
 
