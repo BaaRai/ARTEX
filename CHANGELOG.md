@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed: sandbox egress proxy always started with an empty scope (issue 179)
+
+With `ARTEX_SANDBOX=required` the per-task egress scope query named two columns no migration creates
+(`approved_by_operator`, `expanded`). It failed on every call, the error was dropped, and every task's egress proxy
+started with `domains=0 cidrs=0`, denying every in-scope target.
+
+- **The query now uses the real `task_scope` columns.** Rows with `source` `manual` (operator) or `agent` (goal agent
+  from the task text) of kind `root_domain`, `subdomain`, `ip` and `cidr` grant egress. `auto` rows (the scope the
+  worker's own inserted assets imply) and company rows grant none, so the worker cannot widen its own egress.
+- **Fails closed and loudly.** If the scope (or the task's allow rules) cannot be read, the failure is logged and the
+  task's sandbox exec and panel-side fetches are refused until it resolves; it never runs with an empty or open scope.
+- Tests run the query against the migrated schema and cover the non-empty scope, the `auto` exclusion and the error path.
+
 ### Detections in the task report, exports and archives (issue 93, part of the detection engineering epic 87)
 
 With `ARTEX_DETECTION=on`, the task report and the findings exports carry the detections of each finding, and task
