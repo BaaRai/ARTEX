@@ -260,8 +260,15 @@ var libpqPassword = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*`)
 
 // isDSNSecretParam reports whether a URL query parameter carries a secret.
 func isDSNSecretParam(key string) bool {
-	k := strings.ToLower(key)
-	return k == "password" || k == "sslpassword"
+	switch strings.ToLower(key) {
+	case "password", "sslpassword",
+		"token", "access_token", "access-token", "auth_token", "auth-token", "refresh_token", "id_token",
+		"api_key", "api-key", "apikey",
+		"secret", "client_secret", "client-secret":
+		return true
+	default:
+		return false
+	}
 }
 
 // redactKeywordPasswords consumes escaped characters as part of the password,
@@ -319,10 +326,10 @@ func hasSplitUserinfoPassword(u *url.URL) bool {
 }
 
 // Redact is a log-safe view of a PostgreSQL DSN. It masks URL userinfo
-// passwords, `?password=` and `?sslpassword=` query values, and libpq
-// `password=` and `sslpassword=` keywords, in any letter case.
-// Unrecognised input still runs the userinfo and keyword masks so a parse
-// failure cannot print the secret.
+// passwords, secret query values (`password`, `sslpassword`, `token`,
+// `api_key`, etc.), and libpq `password=` and `sslpassword=` keywords, in any
+// letter case. Unrecognised input still runs the userinfo and keyword masks so
+// a parse failure cannot print the secret.
 func Redact(dsn string) string {
 	if dsn == "" {
 		return dsn
