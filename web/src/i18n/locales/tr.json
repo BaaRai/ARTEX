@@ -2810,5 +2810,21 @@
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "İzin kuralları bu kapıya uygulanmaz: varlık kapsamını ve sandbox giden trafik listesini belirler. Bir onay sabitleyene kadar kapı her hedef için izin ister.",
   "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Kapı kapalı ve bu görevde engelleme kuralları var: saklanırlar ama ağ hedefleri için hiç değerlendirilmezler.",
   "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "Hedef onayları {count} tamamlanmamış görev için kapalı ({optOut} açıkça devre dışı bırakılmış). Diğer ağ denetimleri ayrıca uygulanır.",
-  "Target-gate status is unavailable. Check task settings before proceeding.": "Hedef onayı durumu kullanılamıyor. Devam etmeden önce görev ayarlarını kontrol edin."
+  "Target-gate status is unavailable. Check task settings before proceeding.": "Hedef onayı durumu kullanılamıyor. Devam etmeden önce görev ayarlarını kontrol edin.",
+  "Server URL": "Sunucu URL'si",
+  "Leave empty for ntfy.sh; fill in your own server when self-hosting": "ntfy.sh için boş bırakın; kendi sunucunuzu barındırıyorsanız adresini girin",
+  "Topic": "Konu",
+  "Subscribe to this topic in the ntfy app. On a public server, anyone who knows the name can read it: pick a hard-to-guess one": "ntfy uygulamasında bu konuya abone olun. Herkese açık bir sunucuda adı bilen herkes okuyabilir: tahmin edilmesi zor bir ad seçin",
+  "Access token": "Erişim belirteci",
+  "Optional; takes precedence over username/password": "İsteğe bağlı; kullanıcı adı/paroladan önceliklidir",
+  "Automatic (by severity)": "Otomatik (önem derecesine göre)",
+  "1 · Min": "1 · En düşük",
+  "2 · Low": "2 · Düşük",
+  "3 · Default": "3 · Varsayılan",
+  "4 · High": "4 · Yüksek",
+  "5 · Urgent": "5 · Acil",
+  "Task progress": "Görev ilerlemesi",
+  "Off (findings only)": "Kapalı (yalnızca bulgular)",
+  "Milestones: task running / finished": "Kilometre taşları: görev çalışıyor / bitti",
+  "Verbose: milestones + every finished intent": "Ayrıntılı: kilometre taşları + biten her niyet"
 }

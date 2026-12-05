@@ -2810,5 +2810,21 @@
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "Regras de permissão não se aplicam a este portão: elas definem o escopo de ativos e a lista de saída do sandbox. O portão pede cada destino até que uma aprovação o fixe.",
   "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "O portão está desligado e esta tarefa tem regras de bloqueio: elas serão armazenadas mas nunca avaliadas para destinos de rede.",
   "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "A aprovação de alvos está desativada em {count} tarefas não concluídas ({optOut} desativações explícitas). Outros controles de rede se aplicam separadamente.",
-  "Target-gate status is unavailable. Check task settings before proceeding.": "O status da aprovação de alvos está indisponível. Verifique as configurações das tarefas antes de continuar."
+  "Target-gate status is unavailable. Check task settings before proceeding.": "O status da aprovação de alvos está indisponível. Verifique as configurações das tarefas antes de continuar.",
+  "Server URL": "URL do servidor",
+  "Leave empty for ntfy.sh; fill in your own server when self-hosting": "Deixe em branco para ntfy.sh; informe seu próprio servidor se for auto-hospedado",
+  "Topic": "Tópico",
+  "Subscribe to this topic in the ntfy app. On a public server, anyone who knows the name can read it: pick a hard-to-guess one": "Inscreva-se neste tópico no app ntfy. Em um servidor público, qualquer pessoa que saiba o nome pode lê-lo: escolha um nome difícil de adivinhar",
+  "Access token": "Token de acesso",
+  "Optional; takes precedence over username/password": "Opcional; tem prioridade sobre usuário/senha",
+  "Automatic (by severity)": "Automática (pela gravidade)",
+  "1 · Min": "1 · Mínima",
+  "2 · Low": "2 · Baixa",
+  "3 · Default": "3 · Padrão",
+  "4 · High": "4 · Alta",
+  "5 · Urgent": "5 · Urgente",
+  "Task progress": "Progresso das tarefas",
+  "Off (findings only)": "Desligado (apenas vulnerabilidades)",
+  "Milestones: task running / finished": "Marcos: tarefa em execução / concluída",
+  "Verbose: milestones + every finished intent": "Detalhado: marcos + cada intenção concluída"
 }

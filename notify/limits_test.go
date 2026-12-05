@@ -47,6 +47,7 @@ func limitsRenderings(t *testing.T, m Message) map[string]string {
 	t.Helper()
 	md, _ := markdownBody(m, 0)
 	tg, _ := telegramHTML(m)
+	nt, _ := ntfyText(m)
 	feishuIdx := 0
 	if m.Batch {
 		feishuIdx = 1
@@ -56,6 +57,7 @@ func limitsRenderings(t *testing.T, m Message) map[string]string {
 		"feishu":   feishuContent(t, m, feishuIdx),
 		"telegram": tg,
 		"email":    htmlBody(m, 0),
+		"ntfy":     nt,
 	}
 }
 

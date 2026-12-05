@@ -862,6 +862,7 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 	}
 	e.bc.Publish(t.ID, r)
 	e.touch(t.ID)
+	e.m.onTaskActivity(t, r)
 	return r
 }
 
