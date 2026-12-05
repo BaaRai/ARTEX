@@ -111,6 +111,16 @@ services:
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
+    # Bounded scratch space (issue 175). Tool processes (ARTEX_SANDBOX=off) and the server write
+    # their temp files here; without a size these land in the container's unbounded overlay layer,
+    # which is the Docker storage shared by every container on the host, and one scan could fill
+    # it. tmpfs is backed by memory and counted against the container, so keep it modest.
+    # `exec` keeps /tmp usable for tools that run what they build there (Docker mounts tmpfs
+    # noexec otherwise); /run/artex-tmp is the server's own TMPDIR (root-only search, 0711).
+    # Larger scratch work belongs in the task workspace under /app/data/tasks/<id>.
+    tmpfs:
+      - /tmp:size=${ARTEX_TMP_SIZE:-1g},mode=1777,exec
+      - /run/artex-tmp:size=${ARTEX_SERVER_TMP_SIZE:-256m},mode=0711,exec
     volumes:
       # Bind the data directory (jwt.key, SQLite, etc.) to data/ in the project root,
       # so it is easy to inspect/back up on the host and survives container rebuilds.

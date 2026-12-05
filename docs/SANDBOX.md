@@ -26,6 +26,27 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    (`:3128`) and SOCKS5 (`:1080`) with DNS pinning (no rebinding window). Logs
    one JSON line per connection to `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
 
+## Scratch space and storage layout
+
+Every location a tool can write must have a bound, so that one scan cannot fill the Docker
+storage shared by all containers on the host (issue 175).
+
+| Mode | Location | Bound |
+|---|---|---|
+| `required` | worker `/tmp`, `/home/exec` | tmpfs 512m / 128m |
+| `required` | worker `/workspace` (`data/tasks/<id>`) | the data volume |
+| `off` | panel `/tmp` | tmpfs `ARTEX_TMP_SIZE` (default 1g) |
+| `off` | panel `/run/artex-tmp` (server TMPDIR) | tmpfs `ARTEX_SERVER_TMP_SIZE` (default 256m) |
+| `off` | task workspace `/app/data/tasks/<id>` | the data volume |
+| `off` | tool home `/home/artex-tool` (HOME, pip/npm caches, bbot config) | container overlay, not bounded |
+
+Large scratch output (bbot scans, downloads) goes to the task workspace on the data volume: the
+bbot-recon skill runs with `TMPDIR` and `-o` under `/app/data/tasks/<id>`. A bbot scan in `required` mode needs
+the same, because the worker's `/home/exec` (128m) is too small for it. The tool home in `off`
+mode is still in the overlay layer (it holds the preinstalled bbot tools), so keep Docker's storage on
+its own filesystem, separate from the database volume. Not covered yet: a free-space check
+before heavy tools and a degraded `/api/health` state when the root filesystem is near full.
+
 ## Running with the sandbox
 
 The runner, worker and proxy are part of `docker-compose.yml` and

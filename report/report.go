@@ -23,9 +23,13 @@ type Input struct {
 	// ledger could not be loaded: the section then states that instead of being omitted.
 	Coverage            *db.CoverageLedger
 	CoverageUnavailable bool
+	// Detections is the detection data of the task's findings (issue #93); nil leaves detections out of the
+	// report, which is the report of a server with the feature off. The findings are matched by Node.FindingID.
+	Detections *TaskDetections
 }
 
 type findingView struct {
+	FindingID int64
 	VulnClass string
 	Name      string
 	Severity  string
@@ -44,7 +48,7 @@ func parseFinding(n *db.Node) findingView {
 		} `json:"evidence"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
-	return findingView{p.VulnClass, p.Name, p.Severity, p.Summary, p.Evidence.PoC}
+	return findingView{n.FindingID, p.VulnClass, p.Name, p.Severity, p.Summary, p.Evidence.PoC}
 }
 
 var sevRank = map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3, "": 4}
@@ -72,6 +76,9 @@ func Markdown(in Input) string {
 		fmt.Fprintf(&b, "%s %d", t, in.AssetCounts[t])
 	}
 	b.WriteString("\n\n")
+	if in.Detections != nil {
+		b.WriteString(detectionCoverageMarkdown(in.Detections.Coverage))
+	}
 
 	// findings
 	fmt.Fprintf(&b, "## Findings\n\n")
@@ -88,6 +95,9 @@ func Markdown(in Input) string {
 			fmt.Fprintf(&b, "%s\n\n", nz(f.Summary, ""))
 			if f.PoC != "" {
 				fmt.Fprintf(&b, "**PoC / Evidence:**\n\n```\n%s\n```\n\n", f.PoC)
+			}
+			if in.Detections != nil {
+				b.WriteString(detectionsMarkdown(in.Detections.ByFinding[f.FindingID], "####"))
 			}
 		}
 	}

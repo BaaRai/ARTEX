@@ -3,7 +3,9 @@
 --
 --   psql -v ON_ERROR_STOP=1 -v t0='2026-11-20 00:00:00+00' -f scripts/toolrag/report.sql
 --
--- t0 is the start of the window (the time the release was deployed). Every table is read from t0 on.
+-- t0 is the start of the window (the time the release was deployed). Every table is read from t0 on, but never
+-- from before migration 5002 was applied (schema_migrations.applied_at): greatest(t0, applied_at of 5002) stands
+-- where t0 is used, so runs from before the observer existed do not count as lost rows in the coverage sections.
 -- Each statement is preceded by a comment line "-- [id] title". Names are printed as stored: a tool name can
 -- start with = + - or @, so quote the output before it goes into a spreadsheet.
 --
@@ -19,7 +21,7 @@ BEGIN READ ONLY;
 -- [0.1] Coverage: rows and distinct tasks per agent and outcome.
 SELECT agent_key, outcome, count(*) AS n_rows, count(DISTINCT task_id) AS tasks
 FROM tool_rag_observations
-WHERE ts >= :'t0'
+WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 GROUP BY agent_key, outcome
 ORDER BY agent_key COLLATE "C", outcome COLLATE "C";
 
@@ -30,7 +32,7 @@ SELECT count(*) AS n_rows,
        to_char(min(ts) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS first_row_utc,
        to_char(max(ts) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS last_row_utc
 FROM tool_rag_observations
-WHERE ts >= :'t0';
+WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002));
 
 -- [0.3] Would-hide share: runs where upstream's projection would have hidden anything (would_hide_count > 0).
 -- Percent of projected rows (the rows where a filter would have acted) and percent of all rows. The row "all"
@@ -46,7 +48,7 @@ SELECT coalesce(agent_key, 'all') AS agent_key,
        max(candidate_count) AS max_candidate_count,
        max(would_hide_count) AS max_would_hide_count
 FROM tool_rag_observations
-WHERE ts >= :'t0'
+WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 GROUP BY ROLLUP (agent_key)
 ORDER BY grouping(agent_key), agent_key;
 
@@ -61,7 +63,7 @@ SELECT count(*) FILTER (WHERE ranking @> ARRAY['_unknown']) AS rows_unknown_in_r
        count(*) FILTER (WHERE outcome IN ('projected', 'small_catalog', 'no_signal')
                           AND cardinality(ranking) < candidate_count) AS rows_ranking_shorter_than_candidates
 FROM tool_rag_observations
-WHERE ts >= :'t0';
+WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002));
 
 -- [0.5] Coverage: worker intents with model calls in llm_usage versus those with an observation row.
 -- Distinct intents on both sides (a resumed intent has several rows of each kind), and the numerator counts the
@@ -74,18 +76,18 @@ WHERE ts >= :'t0';
 WITH calls AS (
   SELECT DISTINCT task_id, intent_id
   FROM llm_usage
-  WHERE worker = 'worker' AND intent_id <> 0 AND ts >= :'t0'
+  WHERE worker = 'worker' AND intent_id <> 0 AND ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 ), obs AS (
   SELECT DISTINCT task_id::text AS task_id, intent_id
   FROM tool_rag_observations
-  WHERE agent_key = 'worker' AND intent_id IS NOT NULL AND ts >= :'t0'
+  WHERE agent_key = 'worker' AND intent_id IS NOT NULL AND ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 ), cov AS (
   SELECT (SELECT count(*) FROM calls) AS with_calls,
          (SELECT count(*) FROM calls c
            WHERE EXISTS (SELECT 1 FROM obs o WHERE o.task_id = c.task_id AND o.intent_id = c.intent_id)) AS observed,
          (SELECT count(*) FROM obs o
            WHERE NOT EXISTS (SELECT 1 FROM calls c WHERE o.task_id = c.task_id AND o.intent_id = c.intent_id)) AS no_calls,
-         (SELECT count(*) FROM tool_rag_observations WHERE agent_key = 'worker' AND ts >= :'t0') AS obs_rows
+         (SELECT count(*) FROM tool_rag_observations WHERE agent_key = 'worker' AND ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))) AS obs_rows
 )
 SELECT with_calls AS worker_intents_with_calls,
        observed AS observed_intents,
@@ -97,9 +99,9 @@ FROM cov;
 -- [0.6] Coverage: the worker intents with model calls and no observation row (first 50, by intent).
 SELECT u.task_id, u.intent_id, count(*) AS llm_rows
 FROM llm_usage u
-WHERE u.worker = 'worker' AND u.intent_id <> 0 AND u.ts >= :'t0'
+WHERE u.worker = 'worker' AND u.intent_id <> 0 AND u.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
   AND NOT EXISTS (SELECT 1 FROM tool_rag_observations o
-                  WHERE o.agent_key = 'worker' AND o.ts >= :'t0'
+                  WHERE o.agent_key = 'worker' AND o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
                     AND o.task_id::text = u.task_id AND o.intent_id = u.intent_id)
 GROUP BY u.task_id, u.intent_id
 ORDER BY u.intent_id, u.task_id
@@ -119,7 +121,7 @@ WITH flat AS (
   SELECT o.id, o.outcome, c.value ->> 'class' AS tool_class, array_position(o.ranking, c.key) AS pos
   FROM tool_rag_observations o
   CROSS JOIN LATERAL jsonb_each(o.called) AS c(key, value)
-  WHERE o.ts >= :'t0'
+  WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 ), called_ranked AS (
   SELECT id, max(pos) AS max_pos
   FROM flat
@@ -129,7 +131,7 @@ WITH flat AS (
   SELECT o.agent_key, o.candidate_count, r.max_pos
   FROM tool_rag_observations o
   LEFT JOIN called_ranked r ON r.id = o.id
-  WHERE o.ts >= :'t0' AND o.outcome = 'projected'
+  WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND o.outcome = 'projected'
 )
 SELECT pop.agent_key, ks.k,
        count(*) AS runs_hiding_at_k,
@@ -147,7 +149,7 @@ WITH flat AS (
   SELECT o.id, c.value ->> 'class' AS tool_class, array_position(o.ranking, c.key) AS pos
   FROM tool_rag_observations o
   CROSS JOIN LATERAL jsonb_each(o.called) AS c(key, value)
-  WHERE o.ts >= :'t0' AND o.agent_key = 'planner' AND o.outcome = 'projected'
+  WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND o.agent_key = 'planner' AND o.outcome = 'projected'
 ), called_ranked AS (
   SELECT id, max(pos) AS max_pos
   FROM flat
@@ -163,7 +165,7 @@ SELECT o.task_id,
              / nullif(count(r.max_pos) FILTER (WHERE o.would_hide_count > 0), 0), 1) AS miss_pct
 FROM tool_rag_observations o
 LEFT JOIN called_ranked r ON r.id = o.id
-WHERE o.ts >= :'t0' AND o.agent_key = 'planner' AND o.outcome = 'projected'
+WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND o.agent_key = 'planner' AND o.outcome = 'projected'
 GROUP BY o.task_id
 ORDER BY o.task_id;
 
@@ -174,7 +176,7 @@ ORDER BY o.task_id;
 WITH hiding AS (
   SELECT id, k, ranking, called
   FROM tool_rag_observations
-  WHERE ts >= :'t0' AND outcome = 'projected' AND would_hide_count > 0
+  WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND outcome = 'projected' AND would_hide_count > 0
 ), pairs AS (
   SELECT c.value ->> 'class' AS tool_class, (c.value ->> 'n')::bigint AS n,
          array_position(h.ranking, c.key) AS pos, h.k
@@ -201,7 +203,7 @@ SELECT c.key AS tool_name, o.agent_key,
        max(array_position(o.ranking, c.key)) AS max_pos
 FROM tool_rag_observations o
 CROSS JOIN LATERAL jsonb_each(o.called) AS c(key, value)
-WHERE o.ts >= :'t0' AND o.outcome = 'projected' AND o.would_hide_count > 0
+WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND o.outcome = 'projected' AND o.would_hide_count > 0
   AND c.value ->> 'class' = 'candidate'
   AND array_position(o.ranking, c.key) > o.k
 GROUP BY c.key, o.agent_key
@@ -216,7 +218,7 @@ WITH pairs AS (
          o.would_hide_count > 0 AS hiding
   FROM tool_rag_observations o
   CROSS JOIN LATERAL jsonb_each(o.called) AS c(key, value)
-  WHERE o.ts >= :'t0' AND o.outcome = 'projected' AND c.value ->> 'class' = 'candidate'
+  WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND o.outcome = 'projected' AND c.value ->> 'class' = 'candidate'
 )
 SELECT b.bucket AS rank_bucket,
        count(p.pos) AS pairs_all_projected,
@@ -234,7 +236,7 @@ WITH pairs AS (
   SELECT array_position(o.ranking, c.key) AS pos, o.nonzero_count AS nz, (c.value ->> 'n')::bigint AS n
   FROM tool_rag_observations o
   CROSS JOIN LATERAL jsonb_each(o.called) AS c(key, value)
-  WHERE o.ts >= :'t0' AND o.outcome = 'projected' AND c.value ->> 'class' = 'candidate'
+  WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND o.outcome = 'projected' AND c.value ->> 'class' = 'candidate'
 )
 SELECT count(pos) AS ranked_pairs,
        count(pos) FILTER (WHERE pos > nz) AS pairs_after_nonzero,
@@ -253,7 +255,7 @@ SELECT coalesce(agent_key, 'all') AS agent_key,
        round(100.0 * count(*) FILTER (WHERE outcome = 'no_signal')
              / nullif(count(*) FILTER (WHERE outcome IN ('projected', 'no_signal')), 0), 1) AS no_signal_pct
 FROM tool_rag_observations
-WHERE ts >= :'t0'
+WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 GROUP BY ROLLUP (agent_key)
 ORDER BY grouping(agent_key), agent_key;
 
@@ -263,7 +265,7 @@ ORDER BY grouping(agent_key), agent_key;
 WITH scored AS (
   SELECT agent_key, ranking[1] AS first_ranked
   FROM tool_rag_observations
-  WHERE ts >= :'t0' AND outcome = 'projected' AND nonzero_count > 0 AND cardinality(ranking) > 0
+  WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND outcome = 'projected' AND nonzero_count > 0 AND cardinality(ranking) > 0
 )
 SELECT agent_key, first_ranked,
        count(*) AS rows_ranked_first,
@@ -291,11 +293,11 @@ WITH checked AS (
          c.key = ANY (o.ranking) AS in_ranking
   FROM tool_rag_observations o
   CROSS JOIN LATERAL jsonb_each(o.called) AS c(key, value)
-  WHERE o.ts >= :'t0' AND o.outcome IN ('projected', 'small_catalog', 'no_signal')
+  WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND o.outcome IN ('projected', 'small_catalog', 'no_signal')
     AND c.value ->> 'class' = 'candidate'
 )
 SELECT (SELECT count(*) FROM tool_rag_observations
-         WHERE ts >= :'t0' AND outcome IN ('projected', 'small_catalog', 'no_signal')) AS rows_checked,
+         WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND outcome IN ('projected', 'small_catalog', 'no_signal')) AS rows_checked,
        count(*) AS called_candidate_pairs,
        count(*) FILTER (WHERE NOT in_ranking) AS pairs_not_in_ranking,
        count(*) FILTER (WHERE NOT in_ranking AND NOT truncated) AS violations_complete_ranking,
@@ -313,7 +315,7 @@ SELECT c.value ->> 'class' AS tool_class, o.agent_key,
        sum((c.value ->> 'n')::bigint) AS calls
 FROM tool_rag_observations o
 CROSS JOIN LATERAL jsonb_each(o.called) AS c(key, value)
-WHERE o.ts >= :'t0' AND c.value ->> 'class' <> 'candidate'
+WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND c.value ->> 'class' <> 'candidate'
 GROUP BY c.value ->> 'class', o.agent_key
 ORDER BY (c.value ->> 'class') COLLATE "C", o.agent_key COLLATE "C";
 
@@ -323,7 +325,7 @@ SELECT c.key AS tool_name, c.value ->> 'class' AS tool_class, o.agent_key,
        sum((c.value ->> 'n')::bigint) AS calls
 FROM tool_rag_observations o
 CROSS JOIN LATERAL jsonb_each(o.called) AS c(key, value)
-WHERE o.ts >= :'t0' AND c.value ->> 'class' <> 'candidate'
+WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND c.value ->> 'class' <> 'candidate'
 GROUP BY c.key, c.value ->> 'class', o.agent_key
 ORDER BY count(*) DESC, sum((c.value ->> 'n')::bigint) DESC, c.key COLLATE "C",
          (c.value ->> 'class') COLLATE "C", o.agent_key COLLATE "C"
@@ -347,7 +349,7 @@ SELECT coalesce(agent_key, 'all') AS agent_key,
        sum(candidate_count) AS sum_candidates,
        round(100.0 * sum(candidate_count) / nullif(sum(candidate_count) + sum(deferred_count), 0), 1) AS rankable_share_pct
 FROM tool_rag_observations
-WHERE ts >= :'t0'
+WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 GROUP BY ROLLUP (agent_key)
 ORDER BY grouping(agent_key), agent_key;
 
@@ -364,7 +366,7 @@ CROSS JOIN LATERAL (
          coalesce(sum((c.value ->> 'n')::bigint) FILTER (WHERE c.value ->> 'class' = 'deferred_locked'), 0) AS locked_calls
   FROM jsonb_each(o.called) AS c(key, value)
 ) d
-WHERE o.ts >= :'t0'
+WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 GROUP BY o.agent_key
 ORDER BY o.agent_key COLLATE "C";
 
@@ -387,14 +389,14 @@ WITH run_calls AS (
               FROM jsonb_each(o.called) AS c(key, value)
               WHERE c.value ->> 'class' IN ('deferred_global', 'deferred_locked'))) AS deferred_calls
   FROM tool_rag_observations o
-  WHERE o.ts >= :'t0'
+  WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
   GROUP BY o.task_id, o.agent_key, coalesce(o.intent_id, 0)
 ), run_llm AS (
   SELECT u.task_id, u.worker AS agent_key, u.intent_id,
          bool_or(u.tool_bytes ? 'ExecuteExtraTool') AS ee_listed,
          bool_or(coalesce((u.tool_bytes #>> '{ExecuteExtraTool,result}')::bigint, 0) > 0) AS ee_result
   FROM llm_usage u
-  WHERE u.ts >= :'t0' AND u.worker IN ('worker', 'planner')
+  WHERE u.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND u.worker IN ('worker', 'planner')
   GROUP BY u.task_id, u.worker, u.intent_id
 )
 SELECT r.agent_key,
@@ -421,18 +423,18 @@ ORDER BY r.agent_key COLLATE "C";
 WITH obs_runs AS (
   SELECT DISTINCT task_id, agent_key, coalesce(intent_id, 0) AS intent_id
   FROM tool_rag_observations
-  WHERE ts >= :'t0'
+  WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 ), obs_calls AS (
   SELECT o.task_id, o.agent_key, coalesce(o.intent_id, 0) AS intent_id, c.key AS tool_key,
          sum((c.value ->> 'n')::bigint) AS n
   FROM tool_rag_observations o
   CROSS JOIN LATERAL jsonb_each(o.called) AS c(key, value)
-  WHERE o.ts >= :'t0'
+  WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
   GROUP BY o.task_id, o.agent_key, coalesce(o.intent_id, 0), c.key
 ), tu AS (
   SELECT task_id, agent_key, coalesce(intent_id, 0) AS intent_id, tool_key, count(*) AS n
   FROM tool_usage
-  WHERE ts >= :'t0' AND task_id IS NOT NULL AND agent_key IN ('planner', 'worker')
+  WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND task_id IS NOT NULL AND agent_key IN ('planner', 'worker')
   GROUP BY task_id, agent_key, coalesce(intent_id, 0), tool_key
 )
 SELECT u.agent_key,
@@ -459,7 +461,7 @@ FROM (
   SELECT agent_key, outcome, count(*) AS n_rows,
          round(100.0 * count(*) / sum(count(*)) OVER (PARTITION BY agent_key), 1) AS pct_of_agent_rows
   FROM tool_rag_observations
-  WHERE ts >= :'t0'
+  WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
   GROUP BY agent_key, outcome
 ) s
 WHERE outcome <> 'projected'
@@ -476,7 +478,7 @@ SELECT agent_key, count(*) AS n_rows,
        percentile_disc(0.5) WITHIN GROUP (ORDER BY candidate_count) AS cand_p50,
        max(candidate_count) AS cand_max
 FROM tool_rag_observations
-WHERE ts >= :'t0'
+WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 GROUP BY agent_key
 ORDER BY agent_key COLLATE "C";
 
@@ -490,12 +492,12 @@ WITH flat AS (
   SELECT o.id, c.value ->> 'class' AS tool_class, array_position(o.ranking, c.key) AS pos
   FROM tool_rag_observations o
   CROSS JOIN LATERAL jsonb_each(o.called) AS c(key, value)
-  WHERE o.ts >= :'t0'
+  WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 ), hiding_runs AS (
   SELECT o.id, o.k, max(f.pos) AS max_pos
   FROM tool_rag_observations o
   LEFT JOIN flat f ON f.id = o.id AND f.tool_class = 'candidate'
-  WHERE o.ts >= :'t0' AND o.outcome = 'projected' AND o.would_hide_count > 0
+  WHERE o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002)) AND o.outcome = 'projected' AND o.would_hide_count > 0
   GROUP BY o.id, o.k
 ), obs AS (
   SELECT count(*) AS n_rows,
@@ -508,18 +510,18 @@ WITH flat AS (
          coalesce(sum(candidate_count), 0) AS sum_candidates,
          coalesce(sum(deferred_count), 0) AS sum_deferred
   FROM tool_rag_observations
-  WHERE ts >= :'t0'
+  WHERE ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 ), miss AS (
   SELECT count(max_pos) AS calling, count(*) FILTER (WHERE max_pos > k) AS missed
   FROM hiding_runs
 ), calls AS (
   SELECT DISTINCT task_id, intent_id
   FROM llm_usage
-  WHERE worker = 'worker' AND intent_id <> 0 AND ts >= :'t0'
+  WHERE worker = 'worker' AND intent_id <> 0 AND ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
 ), cov AS (
   SELECT count(*) AS with_calls,
          count(*) FILTER (WHERE EXISTS (SELECT 1 FROM tool_rag_observations o
-                                         WHERE o.agent_key = 'worker' AND o.ts >= :'t0'
+                                         WHERE o.agent_key = 'worker' AND o.ts >= greatest(:'t0'::timestamptz, (SELECT max(applied_at) FROM schema_migrations WHERE version = 5002))
                                            AND o.task_id::text = c.task_id AND o.intent_id = c.intent_id)) AS observed
   FROM calls c
 ), s AS (

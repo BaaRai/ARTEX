@@ -102,6 +102,7 @@ Do not fabricate findings; answer only from real data returned by tools.`
 
 func mainAgentSystem(goal, dataDir, workDir string) string {
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
+	body = withOutputLanguage(body)
 	return addStaticTail(body, untrustedContentTail(body)) + artifactSpec(workDir)
 }
 

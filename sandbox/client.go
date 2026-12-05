@@ -35,6 +35,18 @@ func NewClient(baseURL, token string) *Client {
 	}
 }
 
+// callerAbort reports a transport error caused by the caller's own context
+// (deadline or cancellation) rather than by the runner. The result wraps the
+// context error and is deliberately not ErrRunnerUnavailable: the runner may be
+// healthy, only this one call ran out of time.
+func callerAbort(ctx context.Context, err error) error {
+	cerr := ctx.Err()
+	if cerr == nil {
+		return nil
+	}
+	return fmt.Errorf("sandbox call aborted by caller context: %w (transport: %v)", cerr, err)
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out any) error {
 	if c == nil || c.baseURL == "" {
 		return fmt.Errorf("%w: runner URL is empty", ErrRunnerUnavailable)
@@ -59,6 +71,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if cerr := callerAbort(ctx, err); cerr != nil {
+			return cerr
+		}
 		return fmt.Errorf("%w: %v", ErrRunnerUnavailable, err)
 	}
 	defer resp.Body.Close()
@@ -66,6 +81,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 	// Cap error/JSON reads to 4 MiB (ExecResponse carries <= 2 MiB of stdout+stderr + JSON overhead).
 	respRaw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
+		if cerr := callerAbort(ctx, err); cerr != nil {
+			return cerr
+		}
 		return fmt.Errorf("%w: read response: %v", ErrRunnerUnavailable, err)
 	}
 	if resp.StatusCode >= 400 {
