@@ -189,12 +189,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
-			Mode:   s.sandboxMode,
-			Runner: s.sandboxClient,
-			OnUnavailable: func(taskID string, err error) {
-				log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, err)
-				s.engine.Pause(taskID, agent.Causef(agent.AbortPausedRunnerUnavailable.Code, agent.AbortPausedRunnerUnavailable.Short, "%s: %v", agent.AbortPausedRunnerUnavailable.Text, err))
-			},
+			Mode:          s.sandboxMode,
+			Runner:        s.sandboxClient,
+			OnUnavailable: s.onSandboxUnavailable,
 		})
 	}
 	// Skills load only from a verified snapshot; when its directory is unusable no skill loads.
@@ -4313,4 +4310,33 @@ func atoiDefault(s string, d int) int {
 		return n
 	}
 	return d
+}
+
+// onSandboxUnavailable fail-closes a task whose sandbox runner is unavailable. Engine.Pause is the immediate in-memory barrier; the
+// pause is then persisted (tasks.paused/paused_at) so it survives a restart exactly like a user pause (issue 188). Persisting takes
+// concMu and waits for the task operation barrier, so it runs off the calling worker goroutine.
+func (s *Server) onSandboxUnavailable(taskID string, err error) {
+	log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, err)
+	cause := agent.Causef(agent.AbortPausedRunnerUnavailable.Code, agent.AbortPausedRunnerUnavailable.Short, "%s: %v", agent.AbortPausedRunnerUnavailable.Text, err)
+	s.engine.Pause(taskID, cause)
+	go func() {
+		if perr := s.persistSandboxPause(taskID, cause); perr != nil {
+			log.Printf("[sandbox] task %s stays paused in memory only; persisting the pause failed: %v", taskID, perr)
+		}
+	}()
+}
+
+// persistSandboxPause records the platform-triggered pause in the DB. On failure the in-memory pause is kept (fail-closed).
+func (s *Server) persistSandboxPause(taskID string, cause error) error {
+	t, ok := s.m.Task(taskID)
+	if !ok || t == nil {
+		return fmt.Errorf("task %s not found", taskID)
+	}
+	if _, err := s.applyTaskControlWithCause(t, "pause", cause); err != nil {
+		if t.lifecycleSnapshot().Paused {
+			return nil // already persistently paused (user or concurrent pause)
+		}
+		return err
+	}
+	return nil
 }
