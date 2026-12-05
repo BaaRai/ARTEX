@@ -102,12 +102,12 @@
 
 ### Task 5: Fechamento da wave
 
-- [ ] **Step 1:** Full gate canônico: `pwsh -NoProfile -File scripts/gates/full_gate.ps1` → FULL_GATE_GREEN.
-- [ ] **Step 2:** Commit de docs da wave (checkboxes deste plano + ledger com hashes reais).
-- [ ] **Step 3:** Deploy `scripts/deploy.ps1 -SkipMerge` → DONE_DEPLOY.
-- [ ] **Step 4:** `scripts/verify-deploy.ps1` → freshness OK; se runner_parity DRIFT → force-recreate runner e reverify.
-- [ ] **Step 5:** Smoke: `/api/refusals/stats` HTTP200; task 9 viva (nós crescendo ou goals avançando); logs de boot sem identity/config warnings.
-- [ ] **Step 6:** `.superpowers/sdd/<plano>/progress.md` (criar dir) + ledger final; REVIEWER final da branch (subagente, range desde o commit pré-onda7) → rulings resolvidos ou aceitos.
+- [x] **Step 1:** Full gate canônico: `pwsh -NoProfile -File scripts/gates/full_gate.ps1` → FULL_GATE_GREEN.
+- [x] **Step 2:** Commit de docs da wave (checkboxes deste plano + ledger com hashes reais).
+- [x] **Step 3:** Deploy `scripts/deploy.ps1 -SkipMerge` → DONE_DEPLOY.
+- [x] **Step 4:** `scripts/verify-deploy.ps1` → freshness OK; se runner_parity DRIFT → force-recreate runner e reverify.
+- [x] **Step 5:** Smoke: `/api/refusals/stats` HTTP200; task 9 viva (nós crescendo ou goals avançando); logs de boot sem identity/config warnings.
+- [x] **Step 6:** `.superpowers/sdd/<plano>/progress.md` (criar dir) + ledger final; REVIEWER final da branch (subagente, range desde o commit pré-onda7) → rulings resolvidos ou aceitos.
 
 ## Self-review (feito pelo autor do plano)
 
