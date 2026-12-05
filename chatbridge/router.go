@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // MaxUpdateAge is how old an update may be and still be acted on.
@@ -256,7 +257,11 @@ func parseCommand(text, botUserName string) (name, args string, forOther bool) {
 	if !strings.HasPrefix(text, "/") {
 		return "", text, false
 	}
-	head, rest, _ := strings.Cut(text[1:], " ")
+	// The arguments may follow on the next line or after a tab, not only a space.
+	head, rest := text[1:], ""
+	if i := strings.IndexFunc(head, unicode.IsSpace); i >= 0 {
+		head, rest = head[:i], head[i:]
+	}
 	head, target, addressed := strings.Cut(head, "@")
 	if head == "" {
 		return "", text, false
