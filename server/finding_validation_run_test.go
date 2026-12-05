@@ -44,7 +44,9 @@ func recording(fn func(validators.ProbeResult) error) (recs *[]validators.ProbeR
 func TestRunDeterministicPrecheckNoVerifierNoRequests(t *testing.T) {
 	c := &countingClient{}
 	recs, record := recording(func(validators.ProbeResult) error { return nil })
-	block, err := RunDeterministicPrecheck(context.Background(), c, &db.DBFinding{ID: 1, VulnClass: "IDOR"}, validators.Snapshot{URL: "https://x/?q=1"}, record)
+	// Onda 7 repoint: "IDOR" used to be the no-verifier exemplar; the wave maps
+	// it to access_control, so the exemplar moves to CSRF (still outside top-N).
+	block, err := RunDeterministicPrecheck(context.Background(), c, &db.DBFinding{ID: 1, VulnClass: "CSRF"}, validators.Snapshot{URL: "https://x/?q=1"}, record)
 	if err != nil {
 		t.Fatal(err)
 	}
