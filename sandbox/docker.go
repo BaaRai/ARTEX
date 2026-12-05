@@ -825,7 +825,10 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
-				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+				"Binds": append(
+					[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+					workerExtraBinds()...,
+				),
 				"NetworkMode": netName,
 			},
 		}
