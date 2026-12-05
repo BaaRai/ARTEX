@@ -16,6 +16,23 @@ started with `domains=0 cidrs=0`, denying every in-scope target.
 - **Fails closed and loudly.** If the scope (or the task's allow rules) cannot be read, the failure is logged and the
   task's sandbox exec and panel-side fetches are refused until it resolves; it never runs with an empty or open scope.
 - Tests run the query against the migrated schema and cover the non-empty scope, the `auto` exclusion and the error path.
+### Fixed: bounded scratch space for tool processes in the panel container (issue 175)
+
+- `docker-compose.yml` mounts size-capped tmpfs volumes on the panel's `/tmp` (`ARTEX_TMP_SIZE`, default 1g, `exec`
+  kept) and `/run/artex-tmp` (`ARTEX_SERVER_TMP_SIZE`, default 256m). With `ARTEX_SANDBOX=off` a single scan could
+  fill the unbounded container overlay, which is the Docker storage shared by every container on the host.
+- The bbot-recon skill runs with `TMPDIR` in the task workspace on the data volume, next to its `-o` output directory.
+- `docs/SANDBOX.md` documents the storage layout and bounds per mode. Not done here: a free-space guard before heavy
+  tools, a degraded `/api/health` state, and moving the tool home out of the overlay.
+
+### Fixed: planner, worker and other default agents pin their output language (issue 174)
+
+- The planner, main agent, worker, goal decomposer, Auto and solo pentest agents now carry a code-owned output-language
+  rule (all results, summaries, facts, intents and ask_operator text in English unless the operator asks otherwise).
+  Their default prompts only said "plain language", so some models (notably DeepSeek) answered in Chinese.
+- The rule is appended in code after the rendered prompt body, like the untrusted-content tails, so existing installs
+  and operator-edited `agent_prompts` rows get it without a migration. The planner byte ceiling in
+  `TestRenderedAgentPromptByteInventory` rises from 13500 to 13800 for it.
 
 ### Detections in the task report, exports and archives (issue 93, part of the detection engineering epic 87)
 
