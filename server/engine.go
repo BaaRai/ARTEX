@@ -217,7 +217,14 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 	if e.m != nil {
 		pg = e.m.pg
 	}
-	return agent.WithSandboxRunInfo(ctx, taskSandboxRunInfo(pg, e.sandboxDataDir, taskID))
+	info := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
+	if pg != nil {
+		info.ResolveScope = func() ([]string, []string) {
+			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
+			return fresh.ScopeDomains, fresh.ScopeCIDRs
+		}
+	}
+	return agent.WithSandboxRunInfo(ctx, info)
 }
 
 // Pause stops a task: marks it paused AND cancels any in-flight planner/worker run
