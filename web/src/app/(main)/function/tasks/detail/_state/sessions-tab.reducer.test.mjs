@@ -126,7 +126,7 @@ test("taskChanged resets per-task state but keeps composer and list layout", () 
     { type: "inputChanged", input: "hi" },
     { type: "firstIntentsLoaded", items: [{ id: "1" }], hasMore: true, displaced: [] },
     { type: "olderIntentsLoaded", items: [{ id: "0" }], hasMore: true, knownIntents: [] },
-    { type: "workersChanged", patch: { assets: [{ intent_id: 1 }] } },
+    { type: "workersChanged", patch: { assets: [{ intent_id: 1 }], dirs: ["main", "i1"] } },
     { type: "taskStatusChanged", patch: { sseLive: true } },
     { type: "mainSegmentsResolved", segs: [{ seq: 2, created_at: "x" }], current: 2, key: "main:2", id: "s-main-2" },
     frame("plan", act(1)),
@@ -139,6 +139,7 @@ test("taskChanged resets per-task state but keeps composer and list layout", () 
   assert.deepEqual(s.workers.intents, []);
   assert.deepEqual(s.workers.olderIntents, []);
   assert.deepEqual(s.workers.assets, []);
+  assert.deepEqual(s.workers.dirs, []);
   assert.equal(s.workers.hasLoadedOlderPage, false);
   assert.equal(s.taskStatus.sseLive, false);
   assert.equal(s.composer.input, "hi");
