@@ -308,6 +308,16 @@ func redactKeywordPasswords(dsn string) string {
 	}
 }
 
+// hasSplitUserinfoPassword reports whether a raw '@' landed outside the
+// userinfo, in Path, RawQuery or Fragment, where url.Parse puts it when a
+// password contains an unencoded '#', '/' or '?'. Any such '@' fails closed: a
+// split password cannot be told apart from a harmless '@' in a query value.
+func hasSplitUserinfoPassword(u *url.URL) bool {
+	return strings.Contains(u.Fragment, "@") ||
+		strings.Contains(u.Path, "@") ||
+		strings.Contains(u.RawQuery, "@")
+}
+
 // Redact is a log-safe view of a PostgreSQL DSN. It masks URL userinfo
 // passwords, `?password=` and `?sslpassword=` query values, and libpq
 // `password=` and `sslpassword=` keywords, in any letter case.
@@ -321,12 +331,18 @@ func Redact(dsn string) string {
 		if u.Opaque != "" {
 			return u.Scheme + ":[redacted]"
 		}
+		if hasSplitUserinfoPassword(u) {
+			return u.Scheme + "://[redacted]"
+		}
 		if u.User != nil {
 			if _, hasPw := u.User.Password(); hasPw {
 				u.User = url.UserPassword(u.User.Username(), "****")
 			}
 		}
-		q := u.Query()
+		q, qerr := url.ParseQuery(u.RawQuery)
+		if qerr != nil {
+			return u.Scheme + "://[redacted]"
+		}
 		masked := false
 		for k := range q {
 			if isDSNSecretParam(k) {
