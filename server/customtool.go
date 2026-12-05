@@ -729,8 +729,15 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// and to every connection (see sandboxHTTPTransport); a refusal is final,
 	// there is no direct fallback.
 	var sbPolicy *sandbox.EgressPolicy
+	var policyFn func(context.Context) *sandbox.EgressPolicy
 	if agent.SandboxRequired() {
-		sbPolicy = agent.SandboxEgressPolicy(ctx)
+		policyFn = func(callCtx context.Context) *sandbox.EgressPolicy {
+			if _, ok := agent.SandboxRunInfoFromContext(callCtx); ok {
+				return agent.SandboxEgressPolicy(callCtx)
+			}
+			return agent.SandboxEgressPolicy(ctx)
+		}
+		sbPolicy = policyFn(ctx)
 		if err := sbPolicy.CheckURL(ctx, rawURL); err != nil {
 			return actool.Errorf("sandbox http tool blocked: " + err.Error()), nil
 		}
@@ -778,7 +785,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		client.CheckRedirect = assessmentRedirectCheck(client.CheckRedirect)
 	}
 	if sbPolicy != nil {
-		client.CheckRedirect = sandboxRedirectCheck(sbPolicy, client.CheckRedirect)
+		client.CheckRedirect = sandboxRedirectCheck(policyFn, client.CheckRedirect)
 	}
 	if secretOrigin != "" {
 		client.CheckRedirect = secretOriginRedirectCheck(secretOrigin, client.CheckRedirect)
@@ -789,7 +796,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	var base http.RoundTripper = http.DefaultTransport
 	tr := s.httpToolTransport(ctx, key, spec)
 	if sbPolicy != nil {
-		tr = sandboxHTTPTransport(tr, sbPolicy)
+		tr = sandboxHTTPTransport(tr, policyFn)
 	}
 	if tr != nil {
 		base = tr
@@ -930,9 +937,15 @@ func assessmentRedirectCheck(check func(*http.Request, []*http.Request) error) f
 
 // sandboxRedirectCheck refuses a redirect hop to a URL the task's egress policy
 // does not allow, before check runs: the call fails instead of following it.
-func sandboxRedirectCheck(policy *sandbox.EgressPolicy, check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+// The policy is resolved on every hop, so an approval or a revocation that lands
+// while the call is in flight applies to the redirect it governs.
+func sandboxRedirectCheck(policy func(context.Context) *sandbox.EgressPolicy, check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
-		if err := policy.CheckURL(req.Context(), req.URL.String()); err != nil {
+		pol := policy(req.Context())
+		if pol == nil {
+			return errors.New("sandbox http tool blocked redirect: missing task egress policy")
+		}
+		if err := pol.CheckURL(req.Context(), req.URL.String()); err != nil {
 			return fmt.Errorf("sandbox http tool blocked redirect: %w", err)
 		}
 		return check(req, via)
@@ -945,8 +958,10 @@ func sandboxRedirectCheck(policy *sandbox.EgressPolicy, check func(*http.Request
 // with a proxy, the proxy is the connection checked; a direct call drops the
 // environment proxy so the dialer sees the target, and keeps the pinned dialer
 // of a gated scope underneath. Keep-alive is off on every one of them, proxy or
-// not: no connection outlives the call it was checked for.
-func sandboxHTTPTransport(tr *http.Transport, policy *sandbox.EgressPolicy) *http.Transport {
+// not: no connection outlives the call it was checked for. The policy is
+// resolved on every dial, like the redirect check, so a scope change while the
+// call is in flight is enforced on the next connection.
+func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sandbox.EgressPolicy) *http.Transport {
 	if tr == nil {
 		base, ok := http.DefaultTransport.(*http.Transport)
 		if !ok {
@@ -956,7 +971,14 @@ func sandboxHTTPTransport(tr *http.Transport, policy *sandbox.EgressPolicy) *htt
 		tr.Proxy = nil
 	}
 	tr.DisableKeepAlives = true
-	tr.DialContext = agent.SandboxScopeDialContext("http tool", policy, tr.DialContext)
+	baseDial := tr.DialContext
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		pol := policy(ctx)
+		if pol == nil {
+			return nil, errors.New("sandbox http tool blocked: missing task egress policy")
+		}
+		return agent.SandboxScopeDialContext("http tool", pol, baseDial)(ctx, network, addr)
+	}
 	return tr
 }
 
