@@ -76,7 +76,7 @@ func TestStreamableSameOriginRedirectFollowed(t *testing.T) {
 		}
 		gotKey.Store(r.Header.Get("X-Api-Key"))
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}`)
 	}))
 	defer srv.Close()
 	if _, err := New(context.Background(), "s", srv.URL+"/old", credHeaders, false, 5); err != nil {
@@ -168,7 +168,7 @@ func TestSSERelativeEndpointAccepted(t *testing.T) {
 			for {
 				select {
 				case <-msgs:
-					fmt.Fprint(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n")
+					fmt.Fprint(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}}}}\n\n")
 					w.(http.Flusher).Flush()
 				case <-r.Context().Done():
 					return

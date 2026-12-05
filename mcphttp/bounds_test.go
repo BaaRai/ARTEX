@@ -69,7 +69,7 @@ func streamableServer(t *testing.T, ctype string, body func(id int) string) *htt
 		switch req.Method {
 		case "initialize":
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}`, req.ID)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}`, req.ID)
 		case "tools/list":
 			w.Header().Set("Content-Type", ctype)
 			fmt.Fprint(w, body(req.ID))
@@ -128,10 +128,11 @@ func TestStreamableSSEEventBudget(t *testing.T) {
 // the payload to push on the stream (or "" for none); stream receives the request context of
 // the GET so tests can observe the socket being released.
 type legacyServer struct {
-	srv      *httptest.Server
-	messages chan string
-	released chan struct{}
-	posts    atomic.Int32
+	srv                 *httptest.Server
+	messages            chan string
+	released            chan struct{}
+	posts               atomic.Int32
+	getAccept, postType atomic.Value
 }
 
 func newLegacyServer(t *testing.T, endpoint bool, reply func(req rpcRequest, w http.ResponseWriter) string) *legacyServer {
@@ -140,6 +141,7 @@ func newLegacyServer(t *testing.T, endpoint bool, reply func(req rpcRequest, w h
 	ls.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/sse":
+			ls.getAccept.Store(r.Header.Get("Accept"))
 			w.Header().Set("Content-Type", "text/event-stream")
 			fl := w.(http.Flusher)
 			if endpoint {
@@ -163,6 +165,7 @@ func newLegacyServer(t *testing.T, endpoint bool, reply func(req rpcRequest, w h
 			}
 		case "/message":
 			ls.posts.Add(1)
+			ls.postType.Store(r.Header.Get("Content-Type"))
 			var req rpcRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			w.WriteHeader(http.StatusAccepted)
@@ -179,7 +182,7 @@ func newLegacyServer(t *testing.T, endpoint bool, reply func(req rpcRequest, w h
 }
 
 func initReply(req rpcRequest, _ http.ResponseWriter) string {
-	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}`, req.ID)
+	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}}}}`, req.ID)
 }
 
 func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
