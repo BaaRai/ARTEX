@@ -139,7 +139,7 @@ func SecurityStartupWarnings(c SecurityPostureCheck) []string {
 			mode = "unset/off"
 		}
 		warnings = append(warnings,
-			fmt.Sprintf("EGRESS ENFORCEMENT IS OFF (EGRESS_MODE=%s): outbound connections from agent commands are not restricted by egress-guard. Enable docker-compose.egress.yml with EGRESS_MODE=enforce and populate egress-guard/lists/scope-domains.txt.", mode),
+			fmt.Sprintf("EGRESS ENFORCEMENT IS OFF (EGRESS_MODE=%s): outbound connections from agent commands are not restricted by egress-guard. Add docker/overlays/egress.yml to COMPOSE_FILE with EGRESS_MODE=enforce and populate egress-guard/lists/scope-domains.txt.", mode),
 		)
 	}
 	if c.TargetGatePostureUnavailable {

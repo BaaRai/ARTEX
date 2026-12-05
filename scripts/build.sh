@@ -2,7 +2,7 @@
 # ARTEX cross-platform release builder.
 #
 # The default mode builds one target and embeds the already-exported frontend.
-# `./build.sh --release` builds and packages all supported desktop/server targets.
+# `scripts/build.sh --release` builds and packages all supported desktop/server targets.
 #
 # Environment variables:
 #   ARTEX_TARGET_OS=linux             One target OS in single-target mode.
@@ -20,7 +20,8 @@
 #   ARTEX_GOSUMDB=sum.golang.org      Go checksum database.
 set -euo pipefail
 
-cd "$(cd "$(dirname "$0")" && pwd)"
+# Lives in scripts/; every path below is relative to the repository root.
+cd "$(cd "$(dirname "$0")/.." && pwd)"
 
 info() { printf '\033[36m[*]\033[0m %s\n' "$*"; }
 ok() { printf '\033[32m[+]\033[0m %s\n' "$*"; }
@@ -30,9 +31,9 @@ die() { printf '\033[31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'EOF'
 Usage:
-  ./build.sh                         Build for the current OS and architecture
-  ./build.sh --target linux/amd64   Build one specific target
-  ./build.sh --release               Build and package all supported targets
+  scripts/build.sh                         Build for the current OS and architecture
+  scripts/build.sh --target linux/amd64   Build one specific target
+  scripts/build.sh --release               Build and package all supported targets
 
 Options:
   --release              Build the amd64/arm64 targets for Linux, macOS, and Windows, and generate zips
@@ -42,7 +43,7 @@ Options:
   --help                 Show this help
 
 The multi-target list can be overridden via ARTEX_TARGETS, e.g.:
-  ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
+  ARTEX_TARGETS=linux/amd64,windows/amd64 scripts/build.sh --release
 EOF
 }
 
@@ -192,9 +193,9 @@ package_binary() {
   # binary directly means it never comes back up after an update. Ship only the one
   # matching the target OS.
   if [ "$goos" = "windows" ]; then
-    cp start.bat "$package_root/"
+    cp scripts/start.bat "$package_root/"
   else
-    cp start.sh "$package_root/"
+    cp scripts/start.sh "$package_root/"
     chmod +x "$package_root/start.sh"
   fi
   cp -R skills "$package_root/"

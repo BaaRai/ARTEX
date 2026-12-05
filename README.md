@@ -16,7 +16,7 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 [![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
-[Quick start](#quick-start) · [Install guide](INSTALL.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Installation](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
+[Quick start](#quick-start) · [Install guide](docs/INSTALL.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Installation](#installation) · [Configuration](#configuration) · [Security](.github/SECURITY.md)
 
 [![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
@@ -43,7 +43,7 @@ justify it, and every autonomous action passes through scope rules, approval gat
 
 ---
 
-> **Installing ARTEX for the first time?** [INSTALL.md](INSTALL.md) has the three-command Docker
+> **Installing ARTEX for the first time?** [docs/INSTALL.md](docs/INSTALL.md) has the three-command Docker
 > setup, the first login with the setup token, and fixes for the most common installation errors.
 
 ## Quick start
@@ -63,7 +63,8 @@ docker compose logs artex | grep "Setup token"
 ```
 
 > **On Docker Desktop for Windows or macOS**, add the Desktop overlay so agent isolation holds:
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build`. Without it the
+> set `COMPOSE_FILE=docker/compose.yml:docker/overlays/desktop.yml` in `.env`, then run
+> `docker compose up -d --build`. Without it the
 > `artex` container crash-loops on the isolation self-test. See
 > [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
 
@@ -386,6 +387,13 @@ docker compose up -d --build
 # → http://localhost:8787
 ```
 
+Run Compose commands from the repository root. The compose files and Dockerfiles live in
+[`docker/`](docker/README.md); `COMPOSE_FILE` in `.env` (already in `.env.example`) selects
+`docker/compose.yml`, so commands stay plain `docker compose ...`. Optional overlays (Docker
+Desktop, SELinux, egress allowlist, Ghidra) are in `docker/overlays/`: append one to
+`COMPOSE_FILE`, for example `COMPOSE_FILE=docker/compose.yml:docker/overlays/ghidra.yml`. Helper
+scripts (`start.sh`, `dev.sh`, `build.sh`, `backup.sh`, `reset-password.sh`) are in `scripts/`.
+
 The checkout build needs the Docker **buildx** plugin (BuildKit). Docker Desktop and
 get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) may not. If
 `docker buildx version` fails, install `docker-buildx-plugin` or `docker-buildx`, or on macOS
@@ -395,7 +403,7 @@ get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) ma
 The release workflow publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to GitHub
 Container Registry on each `v*` tag, with tags `:latest`, `:v<version>`, and `:<version>`.
 v0.7.0 predates that step, so there is no `artex` package yet: until the next tagged release,
-use the checkout build above, and `docker-compose.ghcr.yml` and the `docker pull` below will
+use the checkout build above, and `docker/compose.ghcr.yml` and the `docker pull` below will
 fail with `denied`. GHCR packages start private; after the first publish the package visibility
 must be set to Public, and the release workflow verifies that the image pulls anonymously and
 fails the job otherwise.
@@ -428,7 +436,7 @@ docker run -d --name artex \
 # → http://localhost:8787  (docker logs artex | grep "Setup token")
 ```
 
-In `docker-compose.yml` and `docker-compose.ghcr.yml`, `POSTGRES_PASSWORD` is passed to ARTEX as
+In `docker/compose.yml` and `docker/compose.ghcr.yml`, `POSTGRES_PASSWORD` is passed to ARTEX as
 its own variable. The server percent-encodes it into the connection URL, so a password may contain
 `/`, `?`, `%`, `@`, `:` or spaces. In `.env`, quote a value that contains `#`, and write `$$` for a
 literal `$`. The `ARTEX_PG_*` variables take the password raw; quote it in a shell.
@@ -440,31 +448,33 @@ built-in skills are used.
 
 #### Compose stack from the prebuilt image
 
-`docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
+`docker/compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
 checkout build. The image is not published yet: v0.7.0 predates the GHCR publish step, so use the
 checkout build above until the next tagged release. Once the first image is published, download
-the file and `.env.example` once:
+the file into `docker/` and `.env.example` next to it, once:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker-compose.ghcr.yml
+mkdir -p docker
+curl -fsSL -o docker/compose.ghcr.yml https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker/compose.ghcr.yml
 curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/.env.example
 cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (openssl rand -hex 32)
-docker compose -f docker-compose.ghcr.yml --profile build-only pull
+                                # and COMPOSE_FILE=docker/compose.ghcr.yml
+docker compose --profile build-only pull
 # --profile build-only also pulls artex-worker and artex-egress-proxy. The runner
 # starts them per task; without them the stack looks healthy but the first task fails.
-docker compose -f docker-compose.ghcr.yml up -d
-# → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs artex | grep "Setup token")
+docker compose up -d
+# → http://localhost:8787  (docker compose logs artex | grep "Setup token")
 ```
 
 Update the stack without a git checkout:
 
 ```bash
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
+docker compose pull
+docker compose up -d
 ```
 
 Pin a version with `ARTEX_IMAGE_TAG=v0.7.1` in `.env` (or `0.7.1`); unset uses `latest`. To use
-custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
+custom skills, copy them into a host directory and add `- ../skills:/app/skills` to the `artex`
 volumes, which overrides the built-in `/app/skills`.
 
 #### Docker Desktop on Windows and macOS
@@ -479,9 +489,16 @@ cannot write to them; on Docker Desktop it cannot: Windows/WSL forces the bind m
 `root:root 0755` inside the container but does not enforce it, so uid 10001 can still create files.
 (That is also why the `chmod -R go-w` workaround helps on WSL but does nothing on a Mac.)
 
-Layer `docker-compose.desktop.yml` over the base file to swap those three host bind mounts for
+Layer `docker/overlays/desktop.yml` over the base file to swap those three host bind mounts for
 Docker-managed named volumes, which live inside the VM's own filesystem where the server's
-permission hardening takes effect, so isolation stays **enabled** (no `-dev-insecure-no-isolation`):
+permission hardening takes effect, so isolation stays **enabled** (no `-dev-insecure-no-isolation`).
+Select it in `.env`, before any of the commands below:
+
+```bash
+COMPOSE_FILE=docker/compose.yml:docker/overlays/desktop.yml
+# or, from the prebuilt image:
+# COMPOSE_FILE=docker/compose.ghcr.yml:docker/overlays/desktop.yml
+```
 
 If you are migrating an **existing bind-mount deployment** whose Postgres database already holds
 encrypted secrets, seed the named `keys` and `data` volumes **before the first `up`** (or set
@@ -489,33 +506,29 @@ encrypted secrets, seed the named `keys` and `data` volumes **before the first `
 an empty `keys` volume:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml create artex
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./keys/. artex:/app/keys
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./data/. artex:/app/data
+docker compose create artex
+docker compose cp ./keys/. artex:/app/keys
+docker compose cp ./data/. artex:/app/data
 ```
 
 Then start the stack:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
-# or, from the prebuilt image (use -f docker-compose.ghcr.yml in the migration commands above too):
-docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml up -d
+docker compose up -d --build    # or `docker compose up -d` with the prebuilt image
 ```
 
-Keep the same `-f` pair for every later `docker compose` command (`logs`, `up -d artex`, `down`,
-`cp`): `-f docker-compose.yml -f docker-compose.desktop.yml` for local builds, or
-`-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` when running the prebuilt GHCR image. The
+Because `.env` selects the overlay, every later `docker compose` command (`logs`, `up -d artex`,
+`down`, `cp`) uses it too. The
 named volumes persist across rebuilds, but `data` and `keys` are no longer directly browsable at the
 project path — inspect or back them up with
-`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data` (and
-the same for `/app/keys`, substituting `-f docker-compose.ghcr.yml` for GHCR). `/app/skills` is seeded
+`docker compose cp artex:/app/data ./data` (and the same for `/app/keys`). `/app/skills` is seeded
 from the image's baked skills the first time the volume is created; with a local checkout you can
 refresh it with
-`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills`,
+`docker compose cp ./skills/. artex:/app/skills`,
 while GHCR-only installs without a checkout can either stop the stack (`down`) and remove the
 `skills` volume so the next start re-seeds built-in skills from the new image, or bind-mount a host
 directory of custom skills. **Native-Linux installs on a Linux filesystem do not need this overlay**
-— there host bind mounts enforce POSIX ownership and modes, so the default `docker-compose.yml`
+— there host bind mounts enforce POSIX ownership and modes, so the default `docker/compose.yml`
 already passes the self-test and keeps `./data`, `./keys` and `./skills` on the host. (Note: Docker
 Engine inside WSL2 with the repository under `/mnt/c` hits the same `0777` bind-mount limitation as
 Docker Desktop — either use this overlay or move the repository onto WSL2's native Linux ext4
@@ -532,7 +545,12 @@ An optional sidecar adds Ghidra's `analyzeHeadless` behind the built-in `ghidra_
 list strings and rank the attack surface. Binaries are analyzed, never executed.
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
+# in .env:
+COMPOSE_FILE=docker/compose.yml:docker/overlays/ghidra.yml
+```
+
+```bash
+docker compose up -d
 ```
 
 The opt-in overlay starts the digest-pinned `ghidra-headless-rest` image on an isolated
@@ -569,28 +587,28 @@ gh attestation verify <zip> --repo BaaRai/ARTEX   # built by this repository's r
 
 ### Option 4: build the single binary from source
 
-Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16) and Go. `./build.sh` checks the Node version up front.
+Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16) and Go. `scripts/build.sh` checks the Node version up front.
 
 ```bash
 cd web && npm ci && npm run build:static && cd ..
 cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
-./start.sh
+scripts/start.sh                     # runs ./artex from the repository root
 ```
 
 Only `-tags embedui` embeds the frontend into the binary.
 
 ### Option 5: cross-platform release archives
 
-`build.sh` builds and embeds the frontend, strips debug info, and writes zips for Linux
+`scripts/build.sh` builds and embeds the frontend, strips debug info, and writes zips for Linux
 amd64/arm64, macOS amd64/arm64 and Windows amd64 by default:
 
 ```bash
-./build.sh --release
+scripts/build.sh --release
 # output: dist/artex-<version>-*.zip
 
-ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
-./build.sh --target linux/amd64 --upx
+ARTEX_TARGETS=linux/amd64,windows/amd64 scripts/build.sh --release
+scripts/build.sh --target linux/amd64 --upx
 ```
 
 UPX is disabled by default: self-extracting binaries may be incompatible with some kernels,
@@ -732,7 +750,7 @@ recording proxy).
 ### External PostgreSQL
 
 ARTEX already supports an external PostgreSQL 16+ instance — the `postgres` service in
-`docker-compose.yml` is only the bundled default. Because the database is startup configuration and
+`docker/compose.yml` is only the bundled default. Because the database is startup configuration and
 the system's single source of truth, there is no runtime database switcher in the UI: change the
 environment variables and restart the server to point at another instance.
 
@@ -755,7 +773,7 @@ Configure the connection with either a full connection string or individual part
 #### Compose without the bundled `postgres` service
 
 To run ARTEX against an external PostgreSQL server with Docker Compose, remove the `postgres`
-service, the `depends_on` block, and the `pgdata` volume from `docker-compose.yml`, and point
+service, the `depends_on` block, and the `pgdata` volume from `docker/compose.yml`, and point
 `artex` at your database:
 
 ```yaml
@@ -848,7 +866,7 @@ default) to the address ARTEX sees the proxy connect from:
 
 - **nginx and ARTEX both on the host** (binary, `./start.sh`): the peer is `127.0.0.1`; start ARTEX
   with `ARTEX_TRUSTED_PROXIES=127.0.0.1/32`.
-- **nginx on the host, ARTEX in Docker** (`docker-compose.yml`): the connection reaches the
+- **nginx on the host, ARTEX in Docker** (`docker/compose.yml`): the connection reaches the
   container from the Docker bridge gateway (a `172.x` address), not from `127.0.0.1`. Find it with
   `docker network inspect artex_default --format '{{(index .IPAM.Config 0).Gateway}}'` (the network
   is `<project directory>_default`), put `ARTEX_TRUSTED_PROXIES=<gateway>/32` in `.env`, then
@@ -907,13 +925,12 @@ scripts/backup.sh --with-data          # db dump + host data/ archive, keep 14
 scripts/backup.sh --keep 7             # db only, keep 7
 ```
 
-> **With `docker-compose.desktop.yml` (named volumes):** `--with-data` archives the host `./data`
+> **With `docker/overlays/desktop.yml` (named volumes):** `--with-data` archives the host `./data`
 > directory, not the Docker-managed `data` volume. Back up the named volume directly via
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data`
-> (use `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` for GHCR), or archive it with
+> `docker compose cp artex:/app/data ./data`, or archive it with
 > `docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .`
 > (where `<project>_data` is the Compose project's `data` volume — inspect volume names with
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` and
+> `docker compose config --volumes` and
 > `docker volume ls`; back up the project's `keys` volume the same way).
 
 With the `postgres` service running and the target database empty, restore the dump:
@@ -952,10 +969,9 @@ Daily cron example (03:20, operator crontab):
 > `keys` and `skills` are named volumes rather than host directories. `data` and `keys` carry across
 > upgrades the same way, but the `skills` volume is seeded from the image only when it is first
 > created, so a newer image's updated built-in skills do not reach an existing volume. After
-> upgrading, either refresh it from a local checkout with `docker compose -f docker-compose.yml -f
-> docker-compose.desktop.yml cp ./skills/. artex:/app/skills`, or — for GHCR installs without a
-> checkout — stop the stack first (`docker compose -f docker-compose.ghcr.yml -f
-> docker-compose.desktop.yml down`, or `-f docker-compose.yml` for local builds) before removing the
+> upgrading, either refresh it from a local checkout with `docker compose cp ./skills/.
+> artex:/app/skills`, or — for GHCR installs without a checkout — stop the stack first
+> (`docker compose down`) before removing the
 > volume (`docker volume rm <project>_skills`, checking the project's volume name via `docker compose ... config --volumes` / `docker volume ls`) so the next start re-seeds built-in skills from the new
 > image (alternatively, bind-mount a host directory of custom skills).
 
@@ -979,6 +995,24 @@ git stash pop             # only if you stashed
 ```
 
 Your data is unaffected: `./data`, the `pgdata` volume and `./skills` are not part of git history.
+
+#### Compose files moved into `docker/`
+
+The compose files and Dockerfiles moved from the repository root into `docker/`. `.env` now selects
+them with `COMPOSE_FILE`, and `COMPOSE_PROJECT_NAME` keeps the project name (and so the `pgdata`
+volume) that Compose used to derive from the checkout's directory. `./update.sh` adds both to an
+existing `.env`. The first `./update.sh` after the move may still stop with
+`no configuration file provided`, because the script that pulled the change is the old one; run
+`./update.sh` once more. For a manual update, add the two lines yourself before the first
+`docker compose` command:
+
+```bash
+COMPOSE_FILE=docker/compose.yml            # plus any overlay you used, e.g. :docker/overlays/desktop.yml
+COMPOSE_PROJECT_NAME=artex                 # the checkout directory's name, lower-cased
+```
+
+A prebuilt-image install that downloaded `docker-compose.ghcr.yml` on its own keeps working with
+that file; the new layout only matters when you download `docker/compose.ghcr.yml` again.
 
 #### Option 1: one-click update script
 
@@ -1006,8 +1040,8 @@ ghcr.io/baarai/artex:latest` or a pinned `:v<version>`) and recreate the contain
 `/app/data` and `/app/keys` mounts. If you run the prebuilt Compose stack, the update is:
 
 ```bash
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
+docker compose pull
+docker compose up -d
 ```
 
 #### Option 3: prebuilt binaries
@@ -1027,7 +1061,7 @@ git pull
 cd web && npm ci && npm run build:static && cd ..
 cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
-# restart ./start.sh
+# restart scripts/start.sh
 ```
 
 ---
@@ -1035,7 +1069,7 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ## Development
 
 ```bash
-./dev.sh    # backend(:8787) + traffic proxy(:8788) + frontend next dev(:5173) → http://localhost:5173
+scripts/dev.sh    # backend(:8787) + traffic proxy(:8788) + frontend next dev(:5173) → http://localhost:5173
 ```
 
 - Backend: `go run ./cmd/artex` (without `-tags embedui`, the frontend is not embedded)
@@ -1119,7 +1153,7 @@ backup and key rotation see [docs/OPS.md](docs/OPS.md).
 ## Security
 
 Please report vulnerabilities privately through GitHub Security Advisories; see
-[SECURITY.md](SECURITY.md).
+[SECURITY.md](.github/SECURITY.md).
 
 Operational security properties:
 
@@ -1212,7 +1246,7 @@ using this project means you have read, understood and agreed to all of the abov
 > development, set `ARTEX_SANDBOX=off` (logs a loud startup banner and writes
 > `sandbox=off` into each task's event log).
 
-The runner, worker and proxy services are part of `docker-compose.yml` and the
+The runner, worker and proxy services are part of `docker/compose.yml` and the
 GHCR compose file. `install.sh` and `update.sh` generate `ARTEX_RUNNER_TOKEN` and
 build the three images:
 
@@ -1233,13 +1267,13 @@ docker compose up -d
 From the published images:
 
 ```bash
-# ARTEX_RUNNER_TOKEN must be set in .env.
-docker compose -f docker-compose.ghcr.yml --profile build-only pull
-docker compose -f docker-compose.ghcr.yml up -d
+# ARTEX_RUNNER_TOKEN must be set in .env, and COMPOSE_FILE=docker/compose.ghcr.yml.
+docker compose --profile build-only pull
+docker compose up -d
 ```
 
-`docker-compose.sandbox.yml` remains as a compatibility overlay for existing
-commands; it is no longer required.
+`docker/overlays/sandbox.yml` (formerly `docker-compose.sandbox.yml` in the root) remains as a
+compatibility overlay; it is no longer required.
 
 See [`docs/SANDBOX.md`](docs/SANDBOX.md) for the runner API, per-task internal
 network, HTTP/SOCKS5 egress allowlist proxy, and security boundary.

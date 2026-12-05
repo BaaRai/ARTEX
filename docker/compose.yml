@@ -1,3 +1,18 @@
+# ARTEX stack built from this checkout: PostgreSQL, the panel and the sandbox
+# runner. Run Compose from the repository root; .env there selects this file:
+#
+#   COMPOSE_FILE=docker/compose.yml      # in .env (see .env.example)
+#   docker compose up -d --build
+#
+# Relative paths below resolve from docker/ (this file's directory), so the
+# build context and the bind mounts point one level up, at the repository root.
+#
+# The project name is fixed to artex so the pgdata volume keeps its name
+# (artex_pgdata) now that this file is no longer in the repository root.
+# COMPOSE_PROJECT_NAME in .env overrides it; install.sh and update.sh record the
+# name an existing checkout already used there.
+name: artex
+
 # Log rotation for the long-running services: Docker's default json-file driver
 # keeps container logs without a size limit, so a chatty task can fill the disk
 # (on Docker Desktop, a full VM disk turns the whole VM read-only).
@@ -35,7 +50,8 @@ services:
     # namespace whose repository is gone: whoever controls that name could
     # publish the tag this file would pull.
     build:
-      context: .
+      context: ..
+      dockerfile: docker/Dockerfile
       args:
         ARTEX_VERSION: ${ARTEX_VERSION:-dev}
         ARTEX_REVISION: ${ARTEX_REVISION:-}
@@ -99,20 +115,20 @@ services:
     volumes:
       # Bind the runtime data directory (traffic index, task files, transcripts, etc.) to data/ in the project root,
       # so it is easy to inspect/back up on the host and survives container rebuilds.
-      - ./data:/app/data
+      - ../data:/app/data
       # JWT signing key and secret key (jwt.key, secret.key), kept out of data/, which the file manager browses.
       # Persisting it keeps users signed in across container rebuilds.
-      - ./keys:/app/keys
+      - ../keys:/app/keys
       # Mount skills/ from the project root into the container (overriding the image's built-in /app/skills);
       # skill changes require no image rebuild — the container reads the host copy.
-      - ./skills:/app/skills
+      - ../skills:/app/skills
     logging: *default-logging
     restart: unless-stopped
 
   artex-runner:
     build:
-      context: .
-      dockerfile: Dockerfile.runner
+      context: ..
+      dockerfile: docker/Dockerfile.runner
     image: artex-runner:local
     networks:
       - runner-net
@@ -121,8 +137,8 @@ services:
       # exposes it under XDG_RUNTIME_DIR, issue #742). The in-container path stays
       # fixed so every deployment dials the same socket from inside the runner.
       - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
-      - ./data/tasks:/app/data/tasks
-      - ./data/egress-audit:/app/data/egress-audit
+      - ../data/tasks:/app/data/tasks
+      - ../data/egress-audit:/app/data/egress-audit
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
@@ -145,15 +161,15 @@ services:
 
   artex-worker:
     build:
-      context: .
-      dockerfile: Dockerfile.worker
+      context: ..
+      dockerfile: docker/Dockerfile.worker
     image: artex-worker:local
     profiles: ["build-only"]
 
   artex-egress-proxy:
     build:
-      context: .
-      dockerfile: Dockerfile.egress-proxy
+      context: ..
+      dockerfile: docker/Dockerfile.egress-proxy
     image: artex-egress-proxy:local
     profiles: ["build-only"]
 

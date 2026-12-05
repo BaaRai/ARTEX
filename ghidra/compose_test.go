@@ -12,8 +12,8 @@ import (
 
 func TestComposeOverlayConfigHasInternalNetworkAndHardening(t *testing.T) {
 	root := filepath.Join("..")
-	baseFile := filepath.Join(root, "docker-compose.yml")
-	overlayFile := filepath.Join(root, "docker-compose.ghidra.yml")
+	baseFile := filepath.Join(root, "docker", "compose.yml")
+	overlayFile := filepath.Join(root, "docker", "overlays", "ghidra.yml")
 
 	raw, err := os.ReadFile(overlayFile)
 	if err != nil {
@@ -35,13 +35,13 @@ func TestComposeOverlayConfigHasInternalNetworkAndHardening(t *testing.T) {
 		"uid=10001",
 	} {
 		if !strings.Contains(text, needle) {
-			t.Errorf("docker-compose.ghidra.yml missing %q", needle)
+			t.Errorf("docker/overlays/ghidra.yml missing %q", needle)
 		}
 	}
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "- /home" || strings.HasPrefix(trimmed, "- /home:") {
-			t.Errorf("docker-compose.ghidra.yml must not mount /home tmpfs (masks /home/ghidra): %q", trimmed)
+			t.Errorf("docker/overlays/ghidra.yml must not mount /home tmpfs (masks /home/ghidra): %q", trimmed)
 		}
 	}
 

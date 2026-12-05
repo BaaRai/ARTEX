@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # egress-guard entrypoint.
 #   EGRESS_MODE           monitor (default: log only) | enforce (log + reject) | off (DNS only)
-#   ARTEX_SUBNET          the ARTEX docker network (must match docker-compose.yml)
+#   ARTEX_SUBNET          the ARTEX docker network (must match docker/overlays/egress.yml)
 #   ARTEX_GATEWAY         bridge gateway IP; dnsmasq listens here
 #   ARTEX_SUBNET6         optional IPv6 subnet; when set, enforce also drops its egress
 #   EGRESS_FILTER_GATEWAY 1 = in enforce, also drop non-DNS traffic from the subnet to the

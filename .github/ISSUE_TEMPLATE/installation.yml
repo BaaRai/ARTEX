@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report. Read [INSTALL.md](https://github.com/BaaRai/ARTEX/blob/main/INSTALL.md)
+        Thanks for the report. Read [INSTALL.md](https://github.com/BaaRai/ARTEX/blob/main/docs/INSTALL.md)
         first and try the matching troubleshooting section. Remove the setup token, passwords, API
         keys and target data from every output you paste.
   - type: input
@@ -36,7 +36,7 @@ body:
       options:
         - ./install.sh
         - docker compose up -d --build
-        - docker-compose.ghcr.yml
+        - docker/compose.ghcr.yml
         - Prebuilt release binary
         - Built from source
         - Other, explained below
@@ -81,7 +81,7 @@ body:
     attributes:
       label: Before posting
       options:
-        - label: I read INSTALL.md and tried the matching troubleshooting section.
+        - label: I read docs/INSTALL.md and tried the matching troubleshooting section.
           required: true
         - label: I removed the setup token, passwords, API keys and target data from the logs.
           required: true
