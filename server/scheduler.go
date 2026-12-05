@@ -119,15 +119,26 @@ func (sc *Scheduler) step() {
 	if err != nil {
 		return
 	}
-	if len(triggers) == 0 {
+	// The automatic detection trigger (issue 92) needs the finding watermark to move even with no custom trigger,
+	// or enabling it later would replay every finding since the server started. With the engine off this is false
+	// and the tick is what it always was.
+	autoDetect := sc.s.detectionAutoLive()
+	if len(triggers) == 0 && !autoDetect {
 		return
 	}
-	sc.fireIntervals(triggers)
+	if autoDetect {
+		sc.autoDetectRetests()
+	}
+	if len(triggers) > 0 {
+		sc.fireIntervals(triggers)
+	}
 	sc.fireFindings(triggers)
-	sc.fireGoals(triggers)
-	sc.fireTaskTimeouts(triggers)
-	sc.fireToolCalls(triggers)
-	sc.fireTaskCreates(triggers)
+	if len(triggers) > 0 {
+		sc.fireGoals(triggers)
+		sc.fireTaskTimeouts(triggers)
+		sc.fireToolCalls(triggers)
+		sc.fireTaskCreates(triggers)
+	}
 }
 
 // fireIntervals fires triggers whose interval has elapsed since last_fire.
@@ -165,18 +176,36 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 	// finding fires only for triggers live at the moment it appears. Otherwise a
 	// trigger enabled later would replay the entire historical backlog at once.
 	maxID := last
+	var autoCfg detectionAutoConfig
+	var autoIDs map[int64]int64
+	if sc.s.detectionAutoLive() {
+		autoCfg = sc.s.detectionAutoConfig()
+		if autoCfg.Creation {
+			var ok bool
+			if autoIDs, ok = sc.autoDetectIDs(events); !ok {
+				return // nothing fired and the watermark stays: the next tick takes the same events
+			}
+		}
+	}
+	tickStart := time.Now()
 	for _, e := range events {
+		// A burst of findings is handed on across ticks: the watermark stops at the last finding handled, so the
+		// custom triggers of the rest fire once, on the tick that handles them.
+		if autoCfg.Creation && maxID > last && time.Since(tickStart) > detectionAutoTickBudget {
+			break
+		}
 		if e.NodeID > maxID {
 			maxID = e.NodeID
 		}
-		if len(want) == 0 {
-			continue
+		if len(want) > 0 {
+			msgCtx := fmt.Sprintf("\n\n[This run was triggered by a task finding]\nFinding: [%s/%s] %s",
+				e.VulnClass, e.Severity, e.Summary)
+			for _, tr := range want {
+				sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Finding trigger · task#%d", e.TaskID), tr.FindingMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			}
 		}
-		msgCtx := fmt.Sprintf("\n\n[This run was triggered by a task finding]\nFinding: [%s/%s] %s",
-			e.VulnClass, e.Severity, e.Summary)
-		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Finding trigger · task#%d", e.TaskID), tr.FindingMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
-		}
+		// After the custom triggers: a failure here is logged by the callee and cannot reach them or the watermark.
+		sc.autoDetectFinding(autoCfg, autoIDs, e.NodeID)
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10))
 }

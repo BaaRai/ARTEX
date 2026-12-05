@@ -6,11 +6,13 @@ import (
 	"time"
 )
 
-// Tests of the archive refusal (docs/detector-plan.md section 6.10, criterion 1a-16): a task that has a detection
-// run is not archived, because task archives do not carry the detection tables yet. The refusal is held at three
-// places: when the job is queued, inside the purge transaction, and when a run is started.
+// Tests of what stays refused after task archives carry detections (issue #93, which lifts the refusal of
+// docs/detector-plan.md section 6.10): a task with a detection run in progress is not archived, because the run
+// would write into findings the purge deletes, and a purge whose detection rows differ from the snapshot fails.
+// The refusal is held at three places: when the job is queued, inside the purge transaction, and when a run is
+// started. Finished runs and their rules are carried (finding_detections_archive_test.go).
 
-const detArchiveMessage = "this task has detection results, which task archives do not carry yet; delete them from the findings or upgrade to a release that archives them"
+const detArchiveMessage = "this task has a detection run in progress; stop it from the finding details, then archive the task"
 
 // archiveTask is a paused task with one finding, ready to be archived.
 func (x *detLayer) archiveTask() (taskID, findingID int64) {
@@ -50,19 +52,17 @@ func (x *detLayer) archiveState(id int64) (state, message string) {
 	return x.text(`SELECT state FROM task_archives WHERE id=$1`, id), x.text(`SELECT error FROM task_archives WHERE id=$1`, id)
 }
 
-// Queueing for a task with a run is refused with the message of 6.10 and changes nothing; once the run is deleted
-// the job is queued; a task without runs, and a task whose only run is a tombstone, are queued.
-func TestFindingDetectionArchiveQueueingIsRefused(t *testing.T) {
+// Queueing for a task with a run in progress is refused with the message above and changes nothing; once the run is
+// finished the same call queues, because finished runs are carried. A task without runs, and a task whose only run is
+// a tombstone, are queued.
+func TestFindingDetectionArchiveQueueingRefusesOnlyActiveRuns(t *testing.T) {
 	x := newDetLayer(t, "detarchq")
 	taskID, f := x.archiveTask()
 	run := x.runningRun(f)
-	if err := x.d.FinishFindingDetection(x.ctx, run, DetectionFinish{Status: "completed", Outcome: "unvalidated"}); err != nil {
-		t.Fatal(err)
-	}
 
 	_, err := x.d.QueueTaskArchive(taskID)
-	if !errors.Is(err, ErrTaskArchiveDetections) {
-		t.Fatalf("queue with a run: err = %v, want ErrTaskArchiveDetections", err)
+	if !errors.Is(err, ErrTaskArchiveDetectionActive) {
+		t.Fatalf("queue with a running run: err = %v, want ErrTaskArchiveDetectionActive", err)
 	}
 	if err == nil || err.Error() != detArchiveMessage {
 		t.Errorf("message = %q, want %q", err, detArchiveMessage)
@@ -77,12 +77,15 @@ func TestFindingDetectionArchiveQueueingIsRefused(t *testing.T) {
 		t.Errorf("a refused queueing changed the runs: %d rows", n)
 	}
 
-	// The operator deletes the run: the same call now queues. The run was finished, so it is deleted for good.
-	if tomb, err := x.d.DeleteFindingDetection(x.ctx, run); err != nil || tomb {
-		t.Fatalf("delete the manual run: tombstone=%t err=%v", tomb, err)
+	// The run ends: the same call now queues, with the run still there to be carried.
+	if err := x.d.FinishFindingDetection(x.ctx, run, DetectionFinish{Status: "completed", Outcome: "unvalidated"}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := x.d.QueueTaskArchive(taskID); err != nil {
-		t.Errorf("queue after the run was deleted: %v", err)
+		t.Errorf("queue with a finished run: %v", err)
+	}
+	if n := x.count(`SELECT count(*) FROM finding_detections WHERE finding_id=$1`, f); n != 1 {
+		t.Errorf("queueing changed the runs: %d rows", n)
 	}
 
 	// A task whose only run is a tombstone is queued: tombstones carry no results.
@@ -117,7 +120,8 @@ func TestFindingDetectionArchiveWithoutRunsStillPurges(t *testing.T) {
 }
 
 // A run created after the job was queued and before the purge (the start check cannot see a job that did not yet
-// exist) makes the purge fail with the same message: nothing is deleted and the job is a failed archive.
+// exist) makes the purge fail with the same message: nothing is deleted and the job is a failed archive. A run that
+// finished or was deleted after the snapshot makes it fail with the other one.
 func TestFindingDetectionArchivePurgeRefusesARunMadeAfterQueueing(t *testing.T) {
 	x := newDetLayer(t, "detarchp")
 	taskID, f := x.archiveTask()
@@ -132,8 +136,8 @@ func TestFindingDetectionArchivePurgeRefusesARunMadeAfterQueueing(t *testing.T) 
 	x.exec(`UPDATE task_archives SET state='archiving' WHERE id=$1`, job.ID)
 
 	err := x.d.CompleteTaskArchive(job.ID, snap, "/nonexistent/detection-archive.tar.zst", "0", 1, 1)
-	if !errors.Is(err, ErrTaskArchiveDetections) {
-		t.Fatalf("purge with a run: err = %v, want ErrTaskArchiveDetections", err)
+	if !errors.Is(err, ErrTaskArchiveDetectionActive) {
+		t.Fatalf("purge with a run: err = %v, want ErrTaskArchiveDetectionActive", err)
 	}
 	if err == nil || err.Error() != detArchiveMessage {
 		t.Errorf("message = %q, want %q", err, detArchiveMessage)
@@ -294,8 +298,8 @@ func TestFindingDetectionCreateRacingThePurgeRefusesTheArchive(t *testing.T) {
 	}
 	select {
 	case err := <-purged:
-		if !errors.Is(err, ErrTaskArchiveDetections) {
-			t.Fatalf("purge after the create committed: err = %v, want ErrTaskArchiveDetections", err)
+		if !errors.Is(err, ErrTaskArchiveDetectionActive) {
+			t.Fatalf("purge after the create committed: err = %v, want ErrTaskArchiveDetectionActive", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the purge did not return after the create committed")

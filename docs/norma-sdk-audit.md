@@ -11,6 +11,9 @@
 > record of the earlier vendored v0.4.8 snapshot; `third_party/norma`, `SOURCE.json` and
 > `scripts/verify-norma-source.py` are gone. Upgrading the SDK: change the fork and tag it
 > first, then bump the tag here with `go get github.com/mkilijanek/Norma@<tag>`.
+>
+> The behaviour review of the SDK against ARTEX's call sites (issue #102, scope 4) is kept current in
+> [`norma-sdk-scope4-review.md`](norma-sdk-scope4-review.md) (last read against v0.22.0).
 
 Milestone [#11](https://github.com/mkilijanek/ARTEX/milestone/11), audited
 2026-11-15. Implementation branch: `norma-sdk/upgrade-integration`, targeting

@@ -46,6 +46,39 @@ All notable changes to this project are documented in this file. The format is b
 - `Content-Type`, `Accept`, `MCP-Protocol-Version` and `Mcp-Session-Id` are protocol-owned: a configured header of
   the same name (any case) can no longer replace them.
 - Test fixtures that answered initialize with an empty result now return a version and the tools capability.
+### Docs: Tool RAG observation results and report window (issue 25)
+
+- `docs/tool-rag-observation.md` now holds the results of the observation window from the owner's report on two
+  instances: 0 of 603 (staging) and 0 of 171 (production) projected rows would have hidden a tool at `k = 12`, so a
+  filter mode would do nothing with the default bindings, and a smaller `k` would miss used tools. The locked versus
+  unlockable comparison has no data. Decision: no filter mode, and the observer stays on by default.
+- `scripts/toolrag/report.sql` clamps the window start to the time migration `5002` was applied, so runs from before
+  the observer existed no longer show as lost rows in the coverage sections (0.5, 0.6, C.4).
+### Docs: Norma SDK scope-4 review refreshed for v0.22.0 (issue 102)
+
+- New `docs/norma-sdk-scope4-review.md` replaces the v0.10.1 review posted on the issue: behaviour of the SDK as ARTEX
+  uses it at v0.22.0, read from the module source (permission modes, deferred tools, output caps, MCP stdio and its new
+  protocol, size and schema checks, WebFetch, env scrubbing, memory guard, resource enforcement, ripgrep install now
+  opt-in, which `NORMA_*` variables reach the panel). Norma#81 (cap overshoot) is confirmed fixed.
+- Two proposals are written up with risk, benefit and the exact files they would touch, and are **not** implemented:
+  exempt `ExecuteExtraTool` from the intercept review (recommended), and forward selected `NORMA_*` variables in
+  compose as opt-in. Both remain owner decisions. No code, compose or CI change.
+
+### Fixed: a sandbox-triggered task pause now survives a restart (issue 188)
+
+- When the sandbox runner became unavailable (`ARTEX_SANDBOX=required`), the task was paused in memory only; after a
+  restart or container recreate it silently resumed. The pause is now persisted like a user pause (`tasks.paused`,
+  `paused_at`) with the cause `paused_runner_unavailable`, and ends only when the operator resumes the task. The
+  in-memory pause stays as the immediate barrier, and if persisting fails the task stays paused (fail-closed).
+
+### Fixed: a caller-side sandbox exec deadline no longer pauses the whole task (issue 187)
+
+- With `ARTEX_SANDBOX=required`, a sandbox exec that ended because the caller's own context expired (tool or turn
+  timeout, cancellation) was classified as "runner unavailable" and paused the task. The client now returns the
+  context error for that one call (the agent sees a timeout), and `IsUnavailable` is false for it. Refused
+  connections, DNS failures and runner 5xx still fail closed and pause the task.
+- A platform pause for an unreachable runner now uses its own cause `paused_runner_unavailable` with the
+  underlying error, instead of reporting "paused by the orchestrating agent".
 
 ### Security: bounded MCP transport reads, handshake time and stream shutdown (issue 150, MCP-003)
 
@@ -57,7 +90,88 @@ All notable changes to this project are documented in this file. The format is b
   long-running tools stay configurable per server. An established stream still outlives the connect context.
 - Cancellation, `Close` and any terminal stream error (EOF, oversized event) now release every waiting call, the
   reader goroutine and the socket, and later calls fail immediately instead of waiting.
+### Fixed: sandbox egress proxy always started with an empty scope (issue 179)
 
+With `ARTEX_SANDBOX=required` the per-task egress scope query named two columns no migration creates
+(`approved_by_operator`, `expanded`). It failed on every call, the error was dropped, and every task's egress proxy
+started with `domains=0 cidrs=0`, denying every in-scope target.
+
+- **The query now uses the real `task_scope` columns.** Rows with `source` `manual` (operator) or `agent` (goal agent
+  from the task text) of kind `root_domain`, `subdomain`, `ip` and `cidr` grant egress. `auto` rows (the scope the
+  worker's own inserted assets imply) and company rows grant none, so the worker cannot widen its own egress.
+- **Fails closed and loudly.** If the scope (or the task's allow rules) cannot be read, the failure is logged and the
+  task's sandbox exec and panel-side fetches are refused until it resolves; it never runs with an empty or open scope.
+- Tests run the query against the migrated schema and cover the non-empty scope, the `auto` exclusion and the error path.
+### Fixed: bounded scratch space for tool processes in the panel container (issue 175)
+
+- `docker-compose.yml` mounts size-capped tmpfs volumes on the panel's `/tmp` (`ARTEX_TMP_SIZE`, default 1g, `exec`
+  kept) and `/run/artex-tmp` (`ARTEX_SERVER_TMP_SIZE`, default 256m). With `ARTEX_SANDBOX=off` a single scan could
+  fill the unbounded container overlay, which is the Docker storage shared by every container on the host.
+- The bbot-recon skill runs with `TMPDIR` in the task workspace on the data volume, next to its `-o` output directory.
+- `docs/SANDBOX.md` documents the storage layout and bounds per mode. Not done here: a free-space guard before heavy
+  tools, a degraded `/api/health` state, and moving the tool home out of the overlay.
+
+### Fixed: planner, worker and other default agents pin their output language (issue 174)
+
+- The planner, main agent, worker, goal decomposer, Auto and solo pentest agents now carry a code-owned output-language
+  rule (all results, summaries, facts, intents and ask_operator text in English unless the operator asks otherwise).
+  Their default prompts only said "plain language", so some models (notably DeepSeek) answered in Chinese.
+- The rule is appended in code after the rendered prompt body, like the untrusted-content tails, so existing installs
+  and operator-edited `agent_prompts` rows get it without a migration. The planner byte ceiling in
+  `TestRenderedAgentPromptByteInventory` rises from 13500 to 13800 for it.
+
+### Detections in the task report, exports and archives (issue 93, part of the detection engineering epic 87)
+
+With `ARTEX_DETECTION=on`, the task report and the findings exports carry the detections of each finding, and task
+archives carry them with the finding (default off; with it off every report and export is byte-identical to before).
+
+- **Task report:** a "Detection coverage" section under the summary and a "Detections" subsection per finding (the
+  latest run: stage, format, data source, technology, validation with hit counts, ATT&CK techniques, body in a code
+  fence, telemetry gaps). A finding without a run says `No detection generated.`
+- **Exports:** the same subsection in the Markdown exports (single file and zip); five columns appended to the CSV
+  (`Detection Status`, `Detection Rules Total`, `Detection Validated`, `Detection Telemetry Gaps`, `Attack Techniques`);
+  a `detections` object per finding in the JSON, with native variants nested under their Sigma rule.
+- **Native variants are labelled "not validated"** in the report and the Markdown, and are `unvalidated` with no hit
+  counts in the JSON.
+- **Counts and the rule only.** `validation_detail` (which holds telemetry sample rows when an operator enables
+  `ARTEX_DETECT_SAMPLES`) is never read by a report or an export. Rule text is untrusted: bodies sit in a code fence
+  that nothing inside can close, one-line fields are code spans, CSV cells pass the formula guard.
+- **Task archives carry `finding_detections` and `detection_rules`** (lifting the refusal of the detection storage
+  release). A package with detections is format 4; a package without them is unchanged (format 3, same keys), so an
+  older release refuses only packages it would lose data from. Ids and parent links are kept (same-instance restore);
+  `conversation_id` is `NULL` on restore and a run that was active is restored as `stopped`. A task with a run in
+  progress is refused with `409`, and the purge fails, deleting nothing, if the detection rows changed since the
+  package was written. `detection_steps` and `detection_query_results` are not carried.
+- Documentation: new `docs/detections.md` (configuration, windows, limits, log source mapping, data handling,
+  rollback) and a README section; `docs/schema-upgrade.md` describes the archive change.
+### Automatic detection trigger (issue 92, part of the detection engineering epic 87)
+
+Two settings start a detection run for a finding without the operator (both default off, stored always, acting only
+with `ARTEX_DETECTION=on`; with the switch off the scheduler tick is exactly what it was):
+
+- `detection_auto`: a new finding starts one engine run (`trigger_kind='auto'`), taken from the scheduler's own finding
+  watermark (none added). `detection_auto_after_retest`: a run starts when a retest of the finding completes with the
+  verdict `reproduced`, and not on creation; with both on, only this one applies. Settings are read and written through
+  `GET`/`PUT /api/settings` (admin only, like the rest; no web control yet, that belongs to the UI issue).
+- Exactly one run per finding, also across restarts and watermark replays: the storage rule (one automatic run that is
+  active or completed, one per attempt number) is the idempotency, so a crash between the run and the watermark save
+  replays safely. `detection_auto_retry` (default off, block) lets a later trigger (in practice a second reproduced
+  retest) start the next attempt after failed or stopped ones; there is no timed retry sweep. `false_positive`,
+  `duplicate` and `ignored` findings are skipped, checked under the finding's lock at start time; a status change
+  later is not retried, and an automatic run still queued when its finding is triaged that way is stopped
+  (`end_code=finding_excluded`) at claim instead of spending a model session.
+- The after-retest mode polls completed retests from its own persisted watermark (a retest does not create a finding),
+  so a restart between the retest and the hook loses nothing; it never reaches back more than a day.
+- Cost and load: a run is created pending and the cap is enforced at claim time (`detection_auto_max_concurrent`,
+  1 to 4, default 1; claims are serialized by an advisory lock), so a burst of findings is never dropped and a manual run of another finding is not
+  held behind automatic ones (a manual start on a finding whose automatic run is still queued returns that run). `GET /api/detection/status` has an `auto` block (settings in force, pending and running counts,
+  runs in total and per task; `?task_id=` narrows it).
+- With a validation workspace configured, an automatic run is not claimable before the ingestion delay
+  (`ARTEX_DETECT_INGEST_DELAY`, default 10 minutes), so its rules do not record false telemetry gaps.
+- A failure to start a run is logged (fixed text and ids only) and never stops the scheduler, the watermark or the
+  custom triggers. A burst longer than 15 s of starting is handed on to the next tick.
+- The scheduler now also runs `fireFindings` with no custom trigger when the engine is on, so the watermark does not
+  freeze and enabling the setting later does not replay old findings.
 ### Security: remote MCP credentials bound to their configured origin (issue 148, MCP-001)
 
 - The configured headers of a remote MCP server (Authorization and any custom API key header) are only sent to the
@@ -941,7 +1055,8 @@ configuration. Runbook: `docs/replay-harness.md`. Design: `docs/adr/0014-replay-
   has detection results, which task archives do not carry yet; delete them from the findings or upgrade to a release
   that archives them`, and the purge refuses with the same text if a run appeared after the job was queued (the job
   then ends as a failed archive and nothing is deleted). Deleted runs do not count; deleting the task is not refused.
-  No release creates detection runs yet, so this affects only a database that already has them.
+  No release creates detection runs yet, so this affects only a database that already has them. (Lifted by issue 93,
+  above: archives carry detections; only a run in progress is refused.)
 
 ### Upgrade notes
 

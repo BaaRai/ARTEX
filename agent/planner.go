@@ -399,7 +399,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	// The data rule is code-owned: it follows the rendered body (before its volatile part
 	// with ARTEX_CACHE_PREFIX=1), so a DB override or an operator edit cannot drop it. It
 	// carries no nonce, so the prompt stays stable.
-	return addStaticTail(body, untrustedDataRules) + artifactSpec(workDir)
+	return addStaticTail(withOutputLanguage(body), untrustedDataRules) + artifactSpec(workDir)
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
