@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log"
@@ -109,6 +110,7 @@ func (t *refusalFallbackTransport) roundTripLegacy(req *http.Request) (*http.Res
 			req.GetBody = func() (io.ReadCloser, error) {
 				return io.NopCloser(bytes.NewReader(nb)), nil
 			}
+			stampServedModel(req.Context(), t.fallbackModel) // onda 7: sticky flip serves the fallback
 		}
 	}
 	resp, err := t.base.RoundTrip(req)
@@ -127,6 +129,19 @@ func (t *refusalFallbackTransport) roundTripLegacy(req *http.Request) (*http.Res
 func (t *refusalFallbackTransport) fireFlip() {
 	if t.flipped.CompareAndSwap(false, true) {
 		log.Printf("[llm] provider refused a turn (Anthropic cyber classifier); switching this client to fallback model %q for all subsequent turns", t.fallbackModel)
+	}
+}
+
+// stampServedModel records which model answered on the wire (onda 7 T3): the
+// llmrec recorder persists it next to the requested model in llm_usage.
+// No-op when no pairing is active (bare transports keep passing through);
+// unstamped calls default to the requested model upstream.
+func stampServedModel(ctx context.Context, model string) {
+	if model == "" {
+		return
+	}
+	if f := llmrec.ServedModelFrom(ctx); f != nil {
+		f.Set(model)
 	}
 }
 
@@ -177,6 +192,7 @@ func (t *refusalFallbackTransport) roundTripLadder(req *http.Request, model stri
 	resp.Body.Close()
 	sig := detectRefusalInBuffer(buf)
 	if !sig.isRefusal() {
+		stampServedModel(req.Context(), model) // onda 7: this wire model answered, no refusal
 		return replayResponse(resp, buf), nil
 	}
 	next := ladderTarget(model, StepCategoryFrom(req.Context()), sig, t.fallbackModel)
@@ -195,6 +211,7 @@ func (t *refusalFallbackTransport) roundTripLadder(req *http.Request, model stri
 	if err2 != nil || resp2 == nil || resp2.StatusCode != http.StatusOK {
 		drainRespBody(resp2)
 		t.fireFlip()
+		stampServedModel(req.Context(), model) // onda 7: original replayed — its wire model answered
 		log.Printf("[llm] ladder: retry to %s failed (%v); sticky to %s (request %s)", next, err2, t.fallbackModel, idOrDash(sig.messageID))
 		return replayResponse(resp, buf), nil
 	}
@@ -217,10 +234,12 @@ func (t *refusalFallbackTransport) roundTripLadder(req *http.Request, model stri
 		if f := llmrec.RefusalTerminalFrom(req.Context()); f != nil {
 			f.Set()
 		}
+		stampServedModel(req.Context(), model) // onda 7: terminal replays the ORIGINAL — its wire model answered
 		respT := replayResponse(resp, buf)
 		respT.Header.Set(refusalTerminalHeader, "1")
 		return respT, nil
 	}
+	stampServedModel(req.Context(), next) // onda 7: the retry model answered and gets pinned
 	t.pinnedModel.Store(next)
 	log.Printf("[llm] ladder: refusal on %s resolved by %s (%s); pinning client to %s", model, next, catOrNone(sig.category), next)
 	return replayResponse(resp2, buf2), nil
