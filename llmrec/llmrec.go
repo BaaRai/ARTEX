@@ -188,6 +188,9 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 		reqBody = r.serializeRequest(req)
 		ctx, capt = NewCapture(ctx)
 	}
+	// Onda 7 T3: served-model flag rides the same ctx downward; the transport
+	// stack below stamps it, finish() forwards the raw value to recordUsage.
+	ctx, servedFlag := WithServedModelFlag(ctx)
 
 	return func(yield func(llm.StreamEvent, error) bool) {
 		var (
@@ -209,8 +212,14 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			if err != nil {
 				status = "error"
 			}
-			// Lightweight metering row — always written.
-			r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+			// Lightweight metering row — always written. Onda 7: forward the raw
+			// served-model stamp; recordUsage applies the requested default and
+			// logs the mismatch when they disagree.
+			served := ""
+			if servedFlag != nil {
+				served = servedFlag.Get()
+			}
+			r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status, served)
 			// Context size telemetry (on by default) — independent of recordBodies.
 			if collectContext {
 				r.recordContext(taskID, worker, ctxMetrics, usage, status)
@@ -306,6 +315,8 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 		reqBody = r.serializeRequest(req)
 		ctx, capt = NewCapture(ctx)
 	}
+	// Onda 7 T3: same served-model pairing as Stream.
+	ctx, servedFlag := WithServedModelFlag(ctx)
 
 	msg, stopReason, usage, err := r.inner.Complete(ctx, req)
 	status := "ok"
@@ -314,7 +325,11 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	} else {
 		reportStop(ctx, stopReason)
 	}
-	r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+	served := ""
+	if servedFlag != nil {
+		served = servedFlag.Get()
+	}
+	r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status, served)
 	if collectContext {
 		r.recordContext(taskID, worker, ctxMetrics, usage, status)
 	}
@@ -338,10 +353,19 @@ func thinkingText(msg llm.Message) string {
 // zero-token calls with no model, which carry nothing worth metering. The ctx
 // usage sink (if any) sees these calls even when no PostgreSQL recorder is set
 // (r.pg == nil), so a budget also counts calls that are not persisted.
-func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string) {
+func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status, servedModel string) {
 	if r.model == "" && usage.InputTokens == 0 && usage.OutputTokens == 0 &&
 		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
 		return
+	}
+	// Onda 7 T3: unstamped calls attribute the served model to the requested
+	// one (fresh rows are never NULL); a stamp that disagrees logs one line —
+	// the floor-confidence signal from the research corpus.
+	if servedModel == "" {
+		servedModel = r.model
+	}
+	if r.model != "" && servedModel != r.model {
+		slog.Warn("[llmrec] served-model mismatch", "requested", r.model, "served", servedModel)
 	}
 	if sink, _ := ctx.Value(usageSinkContextKey{}).(func(llm.Usage)); sink != nil {
 		sink(usage)
@@ -354,6 +378,7 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		ExplorationID: expID,
 		Worker:        worker,
 		Model:         r.model,
+		ServedModel:   servedModel,
 		ProfileName:   r.prof,
 		LatencyMs:     latencyMs,
 		InputTokens:   usage.InputTokens,
