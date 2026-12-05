@@ -185,3 +185,12 @@ zip novo (`GOPRIVATE='github.com/BaaRai/*' GOPROXY=off GOSUMDB=off`); o
 tag ficou no commit pai e o seed veio sem os hooks. Quando o operador der
 WRITE em `BaaRai/*`, `git push origin main --tags` passa a funcionar e o
 semeado continua valendo como offline-fallback.
+
+## 9. CVP Defense Access — regras de chave/antrópico (até 15/dez/2026)
+
+Grant individual emitido 13/nov (portal.anthropic.com → Cyber Verification Program). Requisitos que afetam a operação:
+
+- **Chaves API estáticas**: até o cutoff (15/dez) vale no máximo UMA chave, em secret store, sem share/código, **rotacionada ≥ a cada 7 dias**; a partir do cutoff chaves estáticas/long-lived param de acessar o modelo (OAuth p/ superfícies app; WIF p/ workloads onde houver). A ANTHROPIC_API_KEY do engine entra nesse regime — anotar a data da última rotação ao trocar.
+- **MFA anti-phishing** na conta até 15/dez: passkey/chave FIDO2/smartcard (SMS, código de app e magic-link NÃO valem); login via Google/IdP equivalente.
+- Tráfego retento/monitorado (zero-data-retention indisponível p/ individuals) — sem impacto ARTEX.
+- Lembrete armado: automação wif-cvp-1213-reminder (13/dez 09:00 BRT).
