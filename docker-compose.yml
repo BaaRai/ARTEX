@@ -128,6 +128,8 @@ services:
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
       ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-artex-worker:local}
       ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-artex-egress-proxy:local}
+      # Extra operator bind mounts added to every worker (HOST:CONTAINER[:ro|rw]); see .env.example.
+      ARTEX_WORKER_EXTRA_BINDS: ${ARTEX_WORKER_EXTRA_BINDS:-}
       ARTEX_WORKSPACE_ROOT: /app/data/tasks
       ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_HOST_WORKSPACE_ROOT:-./data/tasks}
       ARTEX_AUDIT_ROOT: /app/data/egress-audit
