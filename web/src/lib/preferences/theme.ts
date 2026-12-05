@@ -14,11 +14,11 @@ export type ResolvedThemeMode = "light" | "dark";
 
 export const THEME_PRESET_OPTIONS = [
   {
-    label: t("Default"),
-    value: "default",
+    label: "Ink",
+    value: "ink",
     primary: {
-      light: "oklch(0.205 0 0)",
-      dark: "oklch(0.922 0 0)",
+      light: "#0a0a0b",
+      dark: "#ececef",
     },
   },
   {

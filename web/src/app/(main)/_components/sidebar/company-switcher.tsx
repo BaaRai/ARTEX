@@ -82,8 +82,8 @@ export function CompanySwitcher() {
               {active ? (
                 <Avatar className="size-8 shrink-0 rounded-md">
                   {active.logo ? <AvatarImage src={active.logo} alt={active.name} /> : null}
-                  <AvatarFallback className="rounded-md text-xs">
-                    {(active.name.trim()[0] ?? "?").toUpperCase()}
+                  <AvatarFallback className="rounded-md">
+                    <BuildingIcon className="size-4" />
                   </AvatarFallback>
                 </Avatar>
               ) : (
