@@ -13,6 +13,39 @@ All notable changes to this project are documented in this file. The format is b
 - `docs/SANDBOX.md` documents the storage layout and bounds per mode. Not done here: a free-space guard before heavy
   tools, a degraded `/api/health` state, and moving the tool home out of the overlay.
 
+### Fixed: planner, worker and other default agents pin their output language (issue 174)
+
+- The planner, main agent, worker, goal decomposer, Auto and solo pentest agents now carry a code-owned output-language
+  rule (all results, summaries, facts, intents and ask_operator text in English unless the operator asks otherwise).
+  Their default prompts only said "plain language", so some models (notably DeepSeek) answered in Chinese.
+- The rule is appended in code after the rendered prompt body, like the untrusted-content tails, so existing installs
+  and operator-edited `agent_prompts` rows get it without a migration. The planner byte ceiling in
+  `TestRenderedAgentPromptByteInventory` rises from 13500 to 13800 for it.
+
+### Detections in the task report, exports and archives (issue 93, part of the detection engineering epic 87)
+
+With `ARTEX_DETECTION=on`, the task report and the findings exports carry the detections of each finding, and task
+archives carry them with the finding (default off; with it off every report and export is byte-identical to before).
+
+- **Task report:** a "Detection coverage" section under the summary and a "Detections" subsection per finding (the
+  latest run: stage, format, data source, technology, validation with hit counts, ATT&CK techniques, body in a code
+  fence, telemetry gaps). A finding without a run says `No detection generated.`
+- **Exports:** the same subsection in the Markdown exports (single file and zip); five columns appended to the CSV
+  (`Detection Status`, `Detection Rules Total`, `Detection Validated`, `Detection Telemetry Gaps`, `Attack Techniques`);
+  a `detections` object per finding in the JSON, with native variants nested under their Sigma rule.
+- **Native variants are labelled "not validated"** in the report and the Markdown, and are `unvalidated` with no hit
+  counts in the JSON.
+- **Counts and the rule only.** `validation_detail` (which holds telemetry sample rows when an operator enables
+  `ARTEX_DETECT_SAMPLES`) is never read by a report or an export. Rule text is untrusted: bodies sit in a code fence
+  that nothing inside can close, one-line fields are code spans, CSV cells pass the formula guard.
+- **Task archives carry `finding_detections` and `detection_rules`** (lifting the refusal of the detection storage
+  release). A package with detections is format 4; a package without them is unchanged (format 3, same keys), so an
+  older release refuses only packages it would lose data from. Ids and parent links are kept (same-instance restore);
+  `conversation_id` is `NULL` on restore and a run that was active is restored as `stopped`. A task with a run in
+  progress is refused with `409`, and the purge fails, deleting nothing, if the detection rows changed since the
+  package was written. `detection_steps` and `detection_query_results` are not carried.
+- Documentation: new `docs/detections.md` (configuration, windows, limits, log source mapping, data handling,
+  rollback) and a README section; `docs/schema-upgrade.md` describes the archive change.
 ### Automatic detection trigger (issue 92, part of the detection engineering epic 87)
 
 Two settings start a detection run for a finding without the operator (both default off, stored always, acting only
@@ -924,7 +957,8 @@ configuration. Runbook: `docs/replay-harness.md`. Design: `docs/adr/0014-replay-
   has detection results, which task archives do not carry yet; delete them from the findings or upgrade to a release
   that archives them`, and the purge refuses with the same text if a run appeared after the job was queued (the job
   then ends as a failed archive and nothing is deleted). Deleted runs do not count; deleting the task is not refused.
-  No release creates detection runs yet, so this affects only a database that already has them.
+  No release creates detection runs yet, so this affects only a database that already has them. (Lifted by issue 93,
+  above: archives carry detections; only a run in progress is refused.)
 
 ### Upgrade notes
 

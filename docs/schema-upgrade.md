@@ -404,17 +404,15 @@ start of this release applies the migration; no step is needed from the operator
   need the override anyway for `5002` or `0004`): set it in `.env`, restart, remove it when the right binary runs. Read
   the risk in "The override" above. Detection rows written meanwhile stay, and the older binary has **no archive
   refusal** (next bullet).
-- **Archives (behaviour change of this release).** Task archives do not carry detection runs yet. Queuing an archive
-  job for a task whose findings have at least one detection run is refused, and so is the purge of such a task if a run
-  appeared after the job was queued (the job then ends as a failed archive and nothing is deleted). The API answers
-  `409 Conflict` with the error text
-  `this task has detection results, which task archives do not carry yet; delete them from the findings or upgrade to a release that archives them`.
-  Deleted runs (tombstones, `deleted_at` set) do not count; deleting the task is not refused and removes its runs with
-  it. Because nothing creates detection runs in this release, an operator meets the refusal only on a database that
-  already has runs, for example one that ran a later release and came back with the override. To proceed: delete the
-  detection runs of the task's findings (a later release has the route), or wait for the release that carries
-  detections in archives. An older binary does not know the refusal and archives such a task, which **deletes its
-  detections** (they are not in the archive).
+- **Archives.** The storage release refused to archive a task whose findings had detection runs, because task archives
+  did not carry the tables. A later release (issue 93) carries `finding_detections` and `detection_rules` in the
+  package: a package with detections is format `4`, a package without them stays format `3`. What stays refused with
+  `409 Conflict`: queuing the archive of a task with a run that is pending or running
+  (`this task has a detection run in progress; stop it from the finding details, then archive the task`), and a purge
+  whose detection rows differ from the package (`the detection runs of this task changed while the archive was being
+  written; nothing was deleted, queue the archive again`; nothing is deleted). Details: [detections.md](detections.md).
+  A binary from before the carrying release does not know either: it archives such a task and **deletes its
+  detections** (they are not in its archive), and it refuses to restore a format 4 package.
 - **Start log.** Every start prints `[detect] recovered stopped=<n> queued=<n>` after the migrations: how many
   detection runs the recovery stopped (a run that was running when the server stopped) and how many it left queued. On
   this release both are `0` unless the database has runs. If the recovery fails the start fails with
