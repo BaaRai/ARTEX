@@ -239,7 +239,10 @@ func TestValidateSSRFConfirmsOnProbeTimeout(t *testing.T) {
 
 // MatchClass is the single source of truth shared by the confirmed-gate and
 // the retest pre-check: loose free-text vulnclass labels from the planner must
-// map onto exactly five canonical probes; anything else is out of scope.
+// map onto the canonical probes (five injection classes since onda 2.4 plus
+// money/access_control since onda 7); anything else is out of scope. Pattern
+// order IS priority: injection classes precede the business ones so a label
+// like "SQL injection in payment endpoint" stays sqli.
 func TestMatchClassMatrix(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -259,7 +262,17 @@ func TestMatchClassMatrix(t *testing.T) {
 		{"Directory traversal", "traversal", true},
 		{"LFI", "traversal", true},
 		{"SSRF", "ssrf", true},
-		{"IDOR", "", false},
+		{"SQL injection in payment endpoint", "sqli", true}, // ordering pin: injection wins
+		{"IDOR", "access_control", true},
+		{"BOLA on invoice", "access_control", true},
+		{"Broken object level authorization", "access_control", true},
+		{"IDOR on account 42", "access_control", true},
+		{"Horizontal privilege escalation", "access_control", true},
+		{"Double-spend on coupon", "money", true},
+		{"Balance rounding error", "money", true},
+		{"Money transfer missing authorization", "money", true},
+		{"Payment page refresh bug", "money", true},
+		{"Withdrawal without re-reading balance", "money", true},
 		{"CSRF", "", false},
 	}
 	for _, c := range cases {
@@ -281,6 +294,8 @@ func TestForClassDispatch(t *testing.T) {
 		{"ssti", "ssti"},
 		{"traversal", "traversal"},
 		{"ssrf", "ssrf"},
+		{"money", "money"},
+		{"access_control", "access_control"},
 	}
 	for _, c := range classes {
 		fn := ForClass(c.in)
@@ -292,7 +307,9 @@ func TestForClassDispatch(t *testing.T) {
 			t.Errorf(`ForClass(%q) produced class %q; want %q`, c.in, res.Class, c.want)
 		}
 	}
+	// "idor" is a LABEL (MatchClass maps it to access_control), not a canonical
+	// class: dispatch stays nil for it.
 	if ForClass("idor") != nil {
-		t.Error(`ForClass("idor") must be nil (outside the top-N)`)
+		t.Error(`ForClass("idor") must be nil (labels go through MatchClass first)`)
 	}
 }
