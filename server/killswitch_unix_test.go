@@ -178,8 +178,9 @@ func TestEnginePauseKillSwitchKillsProcessTrees(t *testing.T) {
 	}
 
 	cases := []struct {
-		name     string
-		buildCmd func(t *testing.T, pidFile string) string
+		name       string
+		emptyRules bool
+		buildCmd   func(t *testing.T, pidFile string) string
 	}{
 		{
 			name: "sh_sleep_300",
@@ -189,6 +190,10 @@ func TestEnginePauseKillSwitchKillsProcessTrees(t *testing.T) {
 		},
 		{
 			name: "curl_pipe_bash",
+			// The fixture pipes into a shell, which now meets the built-in ask.
+			// A test has no operator to approve it, and this test exercises the
+			// kill switch rather than the rule engine.
+			emptyRules: true,
 			buildCmd: func(t *testing.T, pidFile string) string {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "text/plain")
@@ -203,6 +208,9 @@ func TestEnginePauseKillSwitchKillsProcessTrees(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, task, e := planningLoopFixture(t)
+			if tc.emptyRules {
+				task.interceptor.SetRulesForTest(nil)
+			}
 			workDir := t.TempDir()
 			pidFile := filepath.Join(workDir, "pids.txt")
 			cmdStr := tc.buildCmd(t, pidFile)
