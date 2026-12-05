@@ -53,6 +53,10 @@ type SandboxRunInfo struct {
 	TaskDir      string // panel host path for /app/data/tasks/<id>
 	ScopeDomains []string
 	ScopeCIDRs   []string
+	// ScopeErr is set when the task's egress scope could not be resolved. The
+	// scope lists are then empty and every sandbox exec and panel-side fetch of
+	// the task is refused (fail closed), never run with an empty or open scope.
+	ScopeErr error
 }
 
 type sandboxCtxKey struct{}
@@ -94,6 +98,9 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	info, ok := SandboxRunInfoFromContext(ctx)
 	if !ok || info.TaskID == "" {
 		return sandbox.ExecResponse{}, fmt.Errorf("%w: missing task sandbox context (no local fallback)", sandbox.ErrRunnerUnavailable)
+	}
+	if info.ScopeErr != nil {
+		return sandbox.ExecResponse{}, fmt.Errorf("sandbox exec refused, egress scope unresolved: %w", info.ScopeErr)
 	}
 	if ex.Runner == nil {
 		err := fmt.Errorf("%w: runner client is not configured", sandbox.ErrRunnerUnavailable)
@@ -194,7 +201,7 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	info, _ := SandboxRunInfoFromContext(ctx)
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
-	if err != nil {
+	if err != nil || info.ScopeErr != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
 	}
 	return pol
