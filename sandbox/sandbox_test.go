@@ -337,6 +337,7 @@ func TestComposeSandboxConfigBoundary(t *testing.T) {
 			Networks    map[string]any    `json:"networks"`
 			Volumes     []map[string]any  `json:"volumes"`
 			Environment map[string]string `json:"environment"`
+			Tmpfs       []string          `json:"tmpfs"`
 		} `json:"services"`
 	}
 	if err := json.Unmarshal(out, &cfg); err != nil {
@@ -364,6 +365,21 @@ func TestComposeSandboxConfigBoundary(t *testing.T) {
 	}
 	if !hasSock {
 		t.Fatalf("artex-runner must mount /var/run/docker.sock, got %+v", runnerSvc.Volumes)
+	}
+	// Issue 175: the panel's scratch space is bounded, not the unbounded overlay layer.
+	sized := map[string]bool{}
+	for _, m := range artexSvc.Tmpfs {
+		target, opts, _ := strings.Cut(m, ":")
+		for _, o := range strings.Split(opts, ",") {
+			if strings.HasPrefix(o, "size=") && len(o) > len("size=") {
+				sized[target] = true
+			}
+		}
+	}
+	for _, target := range []string{"/tmp", "/run/artex-tmp"} {
+		if !sized[target] {
+			t.Fatalf("artex must mount a size-capped tmpfs on %s, got %q", target, artexSvc.Tmpfs)
+		}
 	}
 	if _, hasRunnerNet := runnerSvc.Networks["runner-net"]; len(runnerSvc.Networks) != 1 || !hasRunnerNet {
 		t.Fatalf("artex-runner must attach ONLY to runner-net, got %+v", runnerSvc.Networks)

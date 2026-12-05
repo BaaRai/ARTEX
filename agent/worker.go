@@ -330,6 +330,7 @@ func workerSystem(proxyAddr, caCert, dataDir, runDir string) string {
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
+	body = withOutputLanguage(body)
 	return addStaticTail(body, untrustedContentTail(body)) + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir)
 }
 

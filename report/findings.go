@@ -34,7 +34,8 @@ func findingTitle(f *db.DBFinding) string {
 
 // FindingsMarkdown combines a batch of findings into a summary report (summary + grouped by severity,
 // each entry with class/status/owning task/evidence/detailed report).
-func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
+func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time, opts ...Option) string {
+	o := applyOptions(opts)
 	items := append([]*db.DBFinding(nil), fs...)
 	sortFindingsForExport(items)
 
@@ -88,13 +89,17 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 			b.WriteString("\n\n")
 		}
 		b.WriteString(findingTrafficMarkdown(f, false))
+		if o.enabled {
+			b.WriteString(detectionsMarkdown(o.detections[f.ID], "####"))
+		}
 		b.WriteString("---\n\n")
 	}
 	return b.String()
 }
 
 // SingleFindingMarkdown renders a single vulnerability as a standalone Markdown (used for "one file per vulnerability" packaging).
-func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
+func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time, opts ...Option) string {
+	o := applyOptions(opts)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# [%s] %s\n\n", strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
 	if f.VulnClass != "" {
@@ -122,6 +127,10 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 		b.WriteString("\n")
 	}
 	b.WriteString(findingTrafficMarkdown(f, true))
+	if o.enabled {
+		b.WriteString("\n")
+		b.WriteString(detectionsMarkdown(o.detections[f.ID], "##"))
+	}
 	return b.String()
 }
 
@@ -148,17 +157,29 @@ func FindingFilename(f *db.DBFinding) string {
 
 // FindingsCSV renders a batch of findings as CSV (with a UTF-8 BOM so Excel detects the encoding correctly).
 // It omits the long report/evidence full text and keeps only summary-level fields; use Markdown/JSON export for full text.
-func FindingsCSV(fs []*db.DBFinding) ([]byte, error) {
+//
+// With WithDetections the five detection columns are appended (Detection Status, Detection Rules Total, Detection
+// Validated, Detection Telemetry Gaps, Attack Techniques); without it the file is what it always was. The header
+// style is the file's own (title case); the specification's snake_case names would put the name of a detection
+// table into this file, which the no-flow guard forbids.
+func FindingsCSV(fs []*db.DBFinding, opts ...Option) ([]byte, error) {
+	o := applyOptions(opts)
 	items := append([]*db.DBFinding(nil), fs...)
 	sortFindingsForExport(items)
 
 	var buf bytes.Buffer
 	w := NewWriter(&buf, 0)
-	if err := w.Write(Str("ID"), Str("Name"), Str("Class"), Str("Severity"), Str("Status"), Str("Task"), Str("Found At"), Str("Summary"), Str("Traffic Evidence Count"), Str("Traffic Evidence IDs"), Str("Ticket ID")); err != nil {
+	header := []Cell{Str("ID"), Str("Name"), Str("Class"), Str("Severity"), Str("Status"), Str("Task"), Str("Found At"), Str("Summary"), Str("Traffic Evidence Count"), Str("Traffic Evidence IDs"), Str("Ticket ID")}
+	if o.enabled {
+		for _, h := range detectionCSVColumns {
+			header = append(header, Str(h))
+		}
+	}
+	if err := w.Write(header...); err != nil {
 		return nil, err
 	}
 	for _, f := range items {
-		err := w.Write(
+		row := []Cell{
 			Int(f.ID),
 			Str(findingTitle(f)),
 			Str(f.VulnClass),
@@ -169,8 +190,11 @@ func FindingsCSV(fs []*db.DBFinding) ([]byte, error) {
 			Str(strings.TrimSpace(f.Summary)),
 			Int(int64(len(f.TrafficBindings))), Str(findingTrafficIDs(f)),
 			Str(f.TicketID),
-		)
-		if err != nil {
+		}
+		if o.enabled {
+			row = append(row, detectionCSVCells(o.detections[f.ID])...)
+		}
+		if err := w.Write(row...); err != nil {
 			return nil, err
 		}
 	}

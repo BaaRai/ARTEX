@@ -4,7 +4,7 @@ Phase D.3, pull request 1. Design: [adr/0005-tool-rag-observation.md](adr/0005-t
 
 This page is for the operator. It says what the feature does, what it stores, how to switch it off, how to check
 that it is healthy, and how to roll it back. The report that computes the comparisons of the issue is described in
-"The report" below, and the page ends with the place for the results of the observation window.
+"The report" below, and the page ends with the results of the observation window and the decision.
 
 ## What it is, and what it is not
 
@@ -257,7 +257,9 @@ first. It is read-only: one `BEGIN READ ONLY` transaction that is rolled back, p
 no function. It complements the day-14 SQL above (health of the observer); it does not repeat it. Run it when the
 window is over, or at any time to look.
 
-`t0` is the start of the window, as for the day-14 SQL. With Docker Compose:
+`t0` is the start of the window, as for the day-14 SQL. The report never reads from before migration `5002` was
+applied: wherever it uses `t0` it uses the later of `t0` and `schema_migrations.applied_at` of version `5002`, so
+runs from before the observer existed are not counted as unobserved. With Docker Compose:
 
 ```bash
 PGPASSWORD="$POSTGRES_PASSWORD" docker compose exec -T -e PGPASSWORD postgres \
@@ -406,20 +408,68 @@ What is lost on a rollback is the measurements, nothing else.
 
 ## Results of the observation window
 
-Not written yet. The conclusion is written after the observation window (14 days on the owner's instance with real
-tasks), from the owner's output of the report and of the day-14 SQL. Nothing below is a result; the fields are
-empty on purpose.
+Source: the owner's comment on issue 25 (2026-12-05), from `scripts/toolrag/report.sql` at `main`, read only, on two
+self-hosted instances, staging (S) and production (P). Both ran `ARTEX_TOOL_RAG` at its default (observe), `k = 12` and
+the default tool bindings. Only aggregates are kept here: task and intent ids, MCP server names and anything about the
+tasks' targets are left out on purpose.
 
-- **Window:** start `t0` = `<to be filled>`, end = `<to be filled>`. Release and commit: `<to be filled>`.
-- **Run by / on:** `<to be filled>`. Report output kept at: `<to be filled>`.
-- **Health of the observer (day-14 SQL):** verdict `<HEALTHY | DEGRADED | ROLLBACK | UNKNOWN>`, evidence
-  `<to be filled>`.
-- **Coverage (0.5):** `<to be filled>`.
-- **Would-hide share (0.3):** `<to be filled>`.
-- **Miss rate at k = 12 and its denominator (A.1, V.1):** `<to be filled>`.
-- **Permission behaviour (B.1):** violations `<to be filled>`.
-- **Deferred tools (C.1 to C.4), bypass indicator:** `<to be filled>`.
-- **Fallback outcomes (D.1, D.2):** `<to be filled>`.
-- **Conclusion:** is a filter mode worth building? `<to be filled>`.
-- **Bar for a filter mode, if any, and what a separate plan must prove:** `<to be filled>`.
-- **Open points:** `<to be filled>`.
+- **Window:** start `t0` = 2026-11-20 00:00Z on both. Rows span 2026-11-21 to 2026-12-05 on S (14 days) and
+  2026-11-26 to 2026-12-05 on P (9 days). Release: 0.5.17m (pull request 1, #86); the follow-up #95 (the read-only report) first shipped in 0.5.18m.
+- **Run by / on:** the owner, on S and P. Report output is not stored in the repository.
+- **Rows:** S 651 (130 planner, 521 worker; 8 tasks, 490 worker intents). P 180 (30 planner, 150 worker; 3 tasks, 139
+  worker intents).
+- **Health of the observer (day-14 SQL):** not reported. The report's own data-quality check (0.4) shows `_unknown`,
+  `_overflow` and cut rankings at 0 on both instances.
+- **Coverage (0.5):** P worker coverage 100 %. S 76.6 %, which is an artifact of `t0`: all 150 unobserved worker
+  intents (and the 755 C.4 pairs `run_without_observation`) ran on 2026-11-20 and 2026-11-21, before migration `5002`
+  was applied on S. From the migration on, coverage is 100 %. The report now clamps `t0` to the time `5002` was
+  applied, so this no longer shows up as lost rows.
+- **Would-hide share (0.3):** **0 of 603** projected rows on S and **0 of 171** on P. The largest rankable set is
+  planner 12 and worker 9, never above `k = 12`, so upstream's projection would have hidden nothing. The catalog handed
+  in had a median of 35 tools (planner) and 28 (worker). This matches the estimate above.
+- **Miss rate at k = 12 and its denominator (A.1, V.1):** not defined, there are no hiding runs (denominator 0). At a
+  hypothetical smaller `k` the ranking misses tools the model used:
+
+  | Runs that called a ranked candidate outside the top k | S planner | S worker | P planner | P worker |
+  |---|---|---|---|---|
+  | k = 4 | 89.3 % (25/28) | 81.2 % (333/410) | 66.7 % (12/18) | 79.7 % (94/118) |
+  | k = 8 | 39.3 % (11/28) | 39.3 % (161/410) | 33.3 % (6/18) | 43.2 % (51/118) |
+
+  Calls are spread over the whole ranking (A.4, ranks 1-4 / 5-8 / 9-12: S 1396 / 1036 / 517, P 954 / 621 / 389). Called
+  candidates in the zero-score alphabetical tail (A.5): 6.8 % of calls on S, 25.1 % on P. `no_signal` among planner
+  rows (A.6): 29.2 % on S, 16.7 % on P; worker 1.9 % and 2.7 %. Dominance (A.7): on S the planner ranks
+  `get_finding_traffic` first in 96.7 % of projected rows, on P it splits between `list_untested_assets` (52 %) and
+  `add_task_scope` (44 %). This looks like lexical overlap of generic goal wording with one built-in description, not a
+  crafted description, but it matters before any filter uses this scorer.
+- **Permission behaviour (B.1):** 0 violations of the subset check (S 1128 pairs, P 337 pairs). Most calls go to keep
+  tools, which are never ranked or hidden: worker keep calls S 14 438 and P 3 897, against ranked-candidate calls S
+  2 949 and P 1 964. `Bash` alone is S 11 420 and P 3 126 calls (B.2, B.3).
+- **Deferred tools (C.1 to C.4), bypass indicator:** the locked versus unlockable comparison **cannot be answered from
+  this data**. P had no deferred tools. On S, 56 worker rows had deferred tools (at most 25, all from one
+  browser-automation MCP server), 25 rows called them (258 calls, all `deferred_global`), and `locked_at_start` and
+  `unlocked_during_run` are 0 in every row on both instances. C.3: 25 S runs had an `ExecuteExtraTool` result, 24 also
+  had recorded deferred calls and 1 had none (`ee_result_deferred_calls_zero = 1`); this is an indicator, not proof. C.4
+  against `tool_usage`: P every pair equal (30 planner, 630 worker). S, apart from pre-migration runs: 10 worker pairs
+  `tool_not_in_called`, 6 planner and 1 worker pair `called_lower_than_tool_usage`, 0 `called_higher`.
+- **Fallback outcomes (D.1, D.2):** 7.4 % of rows on S and 5.0 % on P, all `no_signal`. No `no_query`, `scorer_error`,
+  `observer_panic` or `small_catalog` rows; every catalog had 23 to 35 tools, above the threshold of 20.
+- **Reading (V.1):** projected rows / rows that would hide: S 603 / 0, P 171 / 0. Rankable share 81.7 % (S) and 100.0 %
+  (P).
+- **Conclusion:** is a filter mode worth building? **No.** With the default bindings a filter at `k = 12` would do
+  nothing: zero runs would have had a tool hidden on either instance. A smaller `k` would hide tools the model used in
+  a third or more of the runs at k = 8 (33 to 43 %) and in most at k = 4, so the BM25 ranking does not separate the
+  used tools from the unused ones well enough to justify one. The locked versus unlockable comparison has no data.
+  D.3 closes with **no filter mode**.
+- **Decision on the observer:** **keep it on** (the default, `ARTEX_TOOL_RAG` unset or `observe`). Its cost is low and
+  it measures the one case that matters: bindings that grow large catalogs. It can be switched off with
+  `ARTEX_TOOL_RAG=off` (see "The switch"). This follows the recommendation in the owner's comment; the owner's
+  confirmation is still to be recorded on the issue.
+- **Bar for a filter mode, if any, and what a separate plan must prove:** a filter mode is not planned. Revisit only
+  if bindings grow large catalogs (many MCP tools), the only case where the projection would act. A separate plan
+  would then have to show, on real runs, a would-hide share that is not near zero and a miss rate at the chosen `k`
+  that is small, which the ranking above does not offer, and it would have to deal with the planner dominance in A.7.
+- **Open points:**
+  - Small n on P (3 tasks); the two instances agree on every qualitative point.
+  - The one S run with an `ExecuteExtraTool` result and no recorded deferred calls (C.3), and the small C.4
+    differences on S (10 + 6 + 1 pairs), were not explained.
+  - The day-14 health verdict was not reported with these results.
