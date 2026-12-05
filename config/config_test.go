@@ -135,6 +135,16 @@ func TestRedactMasksEveryDSNPasswordForm(t *testing.T) {
 		{"postgres://u:12/x?a=S3CRETMARK@h/d", "S3CRETMARK"},
 		{"postgres://u:12/x?a=b&c=S3CRETMARK@h/d", "S3CRETMARK"},
 		{"postgres://u:12/S3CRETMARK?a=b@h/d", "S3CRETMARK"},
+		// Query credentials beyond libpq password/sslpassword.
+		{"postgres://localhost/d?token=tok-secret&sslmode=require", "tok-secret"},
+		{"postgres://localhost/d?api_key=key-secret&sslmode=require", "key-secret"},
+		{"postgres://localhost/d?API_KEY=upper-secret&sslmode=require", "upper-secret"},
+		{"postgres://localhost/d?apikey=flat-secret", "flat-secret"},
+		{"postgres://localhost/d?access_token=acc-secret", "acc-secret"},
+		{"postgres://localhost/d?auth_token=auth-secret", "auth-secret"},
+		{"postgres://localhost/d?secret=sec-secret", "sec-secret"},
+		{"postgresql://localhost/d?token=pg-tok-secret&sslmode=require", "pg-tok-secret"},
+		{"postgres://localhost/d?api-key=dash-secret&client_secret=cs-secret", "dash-secret"},
 	}
 	for _, c := range cases {
 		got := Redact(c.in)
