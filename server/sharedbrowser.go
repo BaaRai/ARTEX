@@ -51,7 +51,9 @@ import (
 //   - Policy: ARTEX does not apply anti-bot stealth flags
 //     (--disable-blink-features=AutomationControlled or HeadlessChrome UA
 //     rewriting). Human verification challenges are detected and handed off to
-//     the operator via ask_operator.
+//     the operator via ask_operator. The single exception (onda 8 D4): a
+//     --user-agent carrying the task's ASSESSMENT identity on task-N scopes —
+//     engagement face, not stealth rewriting.
 
 const (
 	sharedBrowserWidth  = 1280
@@ -77,6 +79,10 @@ type sharedBrowserConfig struct {
 	// ask_operator hold keeps the browser before expiring automatically.
 	// Zero defaults to DefaultSharedBrowserLockTimeout (15m).
 	OperatorLockTimeout time.Duration
+	// IdentityUA resolves the assessment User-Agent of a task-N scope (onda 8):
+	// the shared browser carries the session face on task scopes; nil or an
+	// unknown id yields "" and the pre-onda-8 launch stays byte-identical.
+	IdentityUA func(taskID string) string
 	// Now overrides the clock in tests; nil uses time.Now.
 	Now func() time.Time
 }
@@ -143,6 +149,7 @@ type sharedBrowser struct {
 	profileScope string // isolated per-task / per-session scope
 	proxy        string
 	caSPKI       string // SHA-256 base64 SPKI pin of ARTEX's recording CA
+	identityUA   string // task assessment UA the current launch carries (onda 8)
 	lastErr      string
 
 	pages    map[string]*sbPage
@@ -301,8 +308,9 @@ func findChromium() (string, error) {
 //   - Never passes --ignore-certificate-errors; trusts only ARTEX's capture CA
 //     SPKI pin (--ignore-certificate-errors-spki-list) when caSPKI is non-empty.
 //   - Never passes anti-bot stealth flags (--disable-blink-features=AutomationControlled
-//     or --user-agent HeadlessChrome rewriting).
-func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string) []string {
+//     or --user-agent HeadlessChrome rewriting). The sole --user-agent it may emit is
+//     the task's assessment identity (onda 8 D4) — engagement face, not stealth.
+func sharedBrowserArgs(profileDir, proxy, caSPKI, goos, identityUA string) []string {
 	args := []string{
 		"--headless=new", // a container has no display; the live view uses screencasts
 	}
@@ -334,13 +342,33 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string) []string {
 		// Pin only ARTEX's recording-proxy CA public key; never disable TLS verification globally.
 		args = append(args, "--ignore-certificate-errors-spki-list="+caSPKI)
 	}
+	if identityUA != "" {
+		// Onda 8 D4: the task scopes ride the session face into Chromium.
+		args = append(args, "--user-agent="+identityUA)
+	}
 	return append(args, "about:blank")
+}
+
+// identityUAForScope resolves the assessment UA of a "task-<id>" scope through
+// the config lookup (wave 8 D4). Session/operator scopes carry no identity;
+// malformed ids fall back to "". Canonicalizing through Atoi/Itoa keeps
+// "task-09" and "task-9" hitting the same identity entry.
+func identityUAForScope(scope string, lookup func(string) string) string {
+	if lookup == nil || !strings.HasPrefix(scope, "task-") {
+		return ""
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(scope, "task-"))
+	if err != nil || n <= 0 {
+		return ""
+	}
+	return lookup(strconv.Itoa(n))
 }
 
 // Ensure starts the browser for the given isolated profile scope (task or
 // session), or restarts it when the scope, proxy, or capture CA pin changed.
 func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, holder string) error {
 	scope = sanitizeProfileScope(scope)
+	identityUA := identityUAForScope(scope, b.cfg.IdentityUA) // onda 8: task scopes ride the session face
 	var caSPKI string
 	if proxy != "" && caCertPath != "" {
 		hash, err := certSPKIHash(caCertPath)
@@ -357,7 +385,7 @@ func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, ho
 	b.mu.Lock()
 	now := b.now()
 	running := b.conn != nil
-	same := b.profileScope == scope && b.proxy == proxy && b.caSPKI == caSPKI
+	same := b.profileScope == scope && b.proxy == proxy && b.caSPKI == caSPKI && b.identityUA == identityUA
 	busyOther := running && !same && (b.operatorActiveLocked(now) || (b.lease.holder != "" && b.lease.holder != holder && b.lease.activeLocked(now)))
 	otherLabel := b.lease.label
 	b.mu.Unlock()
@@ -374,7 +402,7 @@ func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, ho
 		log.Printf("[browser] profile/proxy changed (%s -> %s); restarting shared browser", b.profileScope, scope)
 		b.stopLocked()
 	}
-	err := b.launch(ctx, scope, proxy, caSPKI)
+	err := b.launch(ctx, scope, proxy, caSPKI, identityUA)
 	b.mu.Lock()
 	if err != nil {
 		b.lastErr = err.Error()
@@ -405,7 +433,7 @@ func (b *sharedBrowser) IssueMCPEndpoint(holder string) (endpoint string, revoke
 	return ep, rev, nil
 }
 
-func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string) error {
+func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI, identityUA string) error {
 	exe := b.cfg.Executable
 	if exe == "" {
 		var err error
@@ -418,7 +446,7 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 		return fmt.Errorf("browser profile: %w", err)
 	}
 
-	args := sharedBrowserArgs(profileDir, proxy, caSPKI, runtime.GOOS)
+	args := sharedBrowserArgs(profileDir, proxy, caSPKI, runtime.GOOS, identityUA)
 	cmd := exec.Command(exe, args...)
 	cmd.Env = agentProcessEnv(b.cfg.Priv)
 	applyExecCredential(cmd, b.cfg.Priv) // after Env: runs as the executor, HOME in its home
@@ -434,7 +462,7 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 	}
 
 	b.mu.Lock()
-	b.cmd, b.conn, b.profileScope, b.proxy, b.caSPKI = cmd, conn, scope, proxy, caSPKI
+	b.cmd, b.conn, b.profileScope, b.proxy, b.caSPKI, b.identityUA = cmd, conn, scope, proxy, caSPKI, identityUA
 	b.pages = map[string]*sbPage{}
 	b.sessions = map[string]string{}
 	b.captcha = map[string]sbCaptcha{}

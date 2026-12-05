@@ -200,7 +200,7 @@ func TestSharedBrowserArgsHardening(t *testing.T) {
 		t.Fatal("missing CA file must return an error")
 	}
 
-	args := sharedBrowserArgs("/data/browser-profiles/task-7", "http://127.0.0.1:8788", spki, "linux")
+	args := sharedBrowserArgs("/data/browser-profiles/task-7", "http://127.0.0.1:8788", spki, "linux", "")
 	hasPipe := false
 	hasSPKI := false
 	for _, a := range args {
@@ -542,5 +542,45 @@ func TestPrepareSharedBrowserProfileDirRefusesSymlink(t *testing.T) {
 	}
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "secret-key-material" {
 		t.Fatalf("sensitive target was modified through child symlink: data=%q err=%v", data, err)
+	}
+}
+
+// Onda 8 T4 — the shared browser carries the task's session face when the
+// engagement owns the scope: identityUA feeds --user-agent, and scope→task
+// resolution is a pure lookup (session scopes get nothing). Empty identity
+// keeps the pre-onda-8 args byte-identical (the hardening pin above).
+func TestSharedBrowserArgsCarriesIdentityUA(t *testing.T) {
+	args := sharedBrowserArgs("/data/p/task-9", "", "", "linux", "ARTEX-Assessment/1.0 (engagement=X9)")
+	found := false
+	for _, a := range args {
+		if a == "--user-agent=ARTEX-Assessment/1.0 (engagement=X9)" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("--user-agent missing from args: %v", args)
+	}
+	if args[len(args)-1] != "about:blank" {
+		t.Errorf("about:blank must stay last: %v", args)
+	}
+}
+
+func TestIdentityUAForScope(t *testing.T) {
+	lookup := func(taskID string) string {
+		if taskID == "9" {
+			return "ARTEX-Assessment/1.0 (engagement=X9)"
+		}
+		return ""
+	}
+	if got := identityUAForScope("task-9", lookup); got != "ARTEX-Assessment/1.0 (engagement=X9)" {
+		t.Errorf("task scope = %q", got)
+	}
+	for _, s := range []string{"session-abc", "operator", "task-", "task-x9", "", "Task-9"} {
+		if got := identityUAForScope(s, lookup); got != "" {
+			t.Errorf("scope %q = %q, want empty", s, got)
+		}
+	}
+	if got := identityUAForScope("task-9", nil); got != "" {
+		t.Errorf("nil lookup = %q, want empty", got)
 	}
 }

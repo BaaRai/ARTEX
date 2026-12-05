@@ -319,6 +319,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				ProfileDir:          filepath.Join(m.dir, sharedBrowserProfileDir),
 				Priv:                s.execPriv,
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
+				IdentityUA: func(taskID string) string { // onda 8 D4: live task identities, read per Ensure
+					if id, ok := m.taskUserAgents[taskID]; ok {
+						return id.UserAgent()
+					}
+					return ""
+				},
 			})
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
@@ -537,8 +543,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
 	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
 	mux.HandleFunc("GET /api/tasks/{id}/cost-ledger", s.costLedger) // per-task cost ledger (lane x model) + re-tier advice (onda 2.2)
-	mux.HandleFunc("GET /api/tasks/{id}/cells", s.cells) // per-cell token/cost report (intent/planning/main/...) (onda 2.3)
-	mux.HandleFunc("GET /api/refusals/stats", s.refusalStats) // refusal corpus per category + terminal split (onda 3.2)
+	mux.HandleFunc("GET /api/tasks/{id}/cells", s.cells)            // per-cell token/cost report (intent/planning/main/...) (onda 2.3)
+	mux.HandleFunc("GET /api/refusals/stats", s.refusalStats)       // refusal corpus per category + terminal split (onda 3.2)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/messages", s.sendWorkerMessage)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/rerun", s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
