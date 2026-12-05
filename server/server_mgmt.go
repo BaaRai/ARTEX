@@ -2138,10 +2138,14 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// would get wrong — legacy/partial clients that never send it stay streaming.
 	var body struct {
 		db.LLMProfile
-		APIKey             string `json:"api_key"`
-		CustomHeaders      string `json:"custom_headers"`
-		ClearCustomHeaders bool   `json:"clear_custom_headers"`
-		Streaming          *bool  `json:"streaming"`
+		SessionHeaderKey    *string `json:"session_header_key"`
+		SessionHeaderMode   *string `json:"session_header_mode"`
+		SessionRecoveryMode *string `json:"session_recovery_mode"`
+		PromptCacheKeyMode  *string `json:"prompt_cache_key_mode"`
+		APIKey              string  `json:"api_key"`
+		CustomHeaders       string  `json:"custom_headers"`
+		ClearCustomHeaders  bool    `json:"clear_custom_headers"`
+		Streaming           *bool   `json:"streaming"`
 		// Prices shadow the embedded fields so an omitted one keeps the stored
 		// value instead of resetting it to 0 (every save rewrites all four).
 		PriceInputPerM      *float64 `json:"price_input_per_m"`
@@ -2155,6 +2159,29 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
+	var stored *db.LLMProfile
+	if p.ID != 0 {
+		var err error
+		stored, err = pg.ProfileByID(p.ID)
+		if err != nil {
+			writeErr(w, 500, "load provider settings failed: "+err.Error())
+			return
+		}
+		if stored == nil {
+			writeErr(w, 404, "LLM profile not found")
+			return
+		}
+	}
+	key, opts, affinityErr := resolveAffinityInput(affinityInput{body.SessionHeaderKey, body.SessionHeaderMode, body.SessionRecoveryMode, body.PromptCacheKeyMode}, stored)
+	if affinityErr != nil {
+		writeErr(w, 400, affinityErr.Error())
+		return
+	}
+	p.SessionHeaderKey, p.Options = key, opts
+	if p.PromptCacheKeyMode == "session" && p.Format != "openai" && p.Format != "openai-responses" && p.Format != "ollama" {
+		writeErr(w, 400, "prompt_cache_key requires Chat Completions or Responses")
+		return
+	}
 	p.CustomHeaders = body.CustomHeaders
 	p.ClearCustomHeaders = body.ClearCustomHeaders
 	// The list returns the proxy masked: resolve it before comparing the
@@ -2211,14 +2238,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	if p.MaxTokens < 0 {
 		p.MaxTokens = 0
 	}
-	var stored *db.LLMProfile
-	if p.ID != 0 && (body.PriceInputPerM == nil || body.PriceOutputPerM == nil || body.PriceCacheReadPerM == nil || body.PriceCacheWritePerM == nil) {
-		var err error
-		if stored, err = pg.ProfileByID(p.ID); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
+	// The profile loaded above also preserves omitted prices.
 	var old db.LLMProfile
 	if stored != nil {
 		old = *stored
