@@ -56,6 +56,13 @@ A estrutura do ARTEx está no estado da arte (auditoria: 10/12 recomendações, 
 - T4 nasce como seed permanente (Go/db seed) se o builder confirmar que a convenção `[built-in]` existe; senão, linha nova em `hardening/intercept-rules.sql` com nome `[money]`.
 - Served-model em `llmrec`: coluna nova + backfill null-safe (registros antigos ficam null = "desconhecido"), sem migração bloqueante.
 
+## Respostas do builder-check (decisões do dono, 2026-12-05)
+
+1. **T2/confirmed-gate**: `RunDeterministicPrecheck` relaxa a restrição "non-GET/HEAD → inconclusive" **somente para a classe `money`** (mutation probe com par mutação→leitura é o cerro da classe; double-spend/arredondamento precisam de replay que muta). As 5 classes de onda-2.4 mantêm a semântica pinada. Documentar no AC da T2.
+2. **T3/served-model source**: opção **(b)** — carimbar o served-model no contexto a partir do transport, seguindo o precedente `WithRefusalTerminalFlag` (`llmrec.go:191-194`; a ladder já conhece o served model). Sem patch no Norma/bump de replace nesta wave; `Capture.Attempts()` enriquece quando disponível mas não é fonte obrigatória.
+3. **T2/access_control binding único**: aceito como pinado — `pickProofBinding` passa um Snapshot; o probe sintetiza o segundo objeto (troca de dígito/ID na URL/body da evidência). Heurística erra → `inconclusive` → LLM risk-gate (fail-open preservado). Widening pra bindings pareados fica candidate de onda 8.
+4. **T3 consumption**: **data-only nesta wave** — coluna/served-model em `llmrec`+`llm_usage` (null-safe, backfill null="desconhecido") + log estruturado; group-by no cost-ledger/UI e análise de floor por served-model caem na onda 8.
+
 ## O que fica pro builder/plano
 
 - Forma exata dos probes: `money` (par mutação→leitura de estado nas evidências bound: muda amount/balance e relê?) e `access_control` (replay cross-account/par de requests com objetos trocados?) — decidir espelhando `validators/ssrf.go` e `replay.go`; as fixtures de `fixtures_test.go` mostram o formato de evidência.
