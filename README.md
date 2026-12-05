@@ -916,11 +916,11 @@ scripts/backup.sh --keep 7             # db only, keep 7
 > `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` and
 > `docker volume ls`; back up the project's `keys` volume the same way).
 
-Restore into a running stack:
+With the `postgres` service running and the target database empty, restore the dump:
 
 ```bash
 gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres \
-  psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+  sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 Stored secrets (LLM API keys, proxies and gateway custom headers, MCP env, task credentials, notification channel config,
