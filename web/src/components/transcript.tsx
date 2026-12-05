@@ -92,7 +92,8 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
   const out: Group[] = [];
   const byToolId = new Map<string, Extract<Group, { type: "tool" }>>();
   for (const s of steps) {
-    if (s.kind === "usage") continue; // live token-usage marker — not a rendered step
+    // Usage markers and defender handoff metadata have no transcript body.
+    if (s.kind === "usage" || s.kind === "native_http_response_id") continue;
     if (s.kind === "round") {
       out.push({ type: "round", key: s.seq, label: s.summary || t("New round") }); // planner round boundary
       continue;

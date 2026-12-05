@@ -45,6 +45,7 @@ jobs:
             python:
               - '**/*.py'
               - 'scripts/benchmark/**'
+              - 'docs/examples/assessment-*.json'
               - '.github/**'
             # Added files too: a new top-level directory must appear in the bot summary.
             shell:
@@ -250,4 +251,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: python3 scripts/posture_check_test.py
+      - run: python3 -m unittest discover -s scripts -p 'test_assessment_waf_check.py' -v
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
