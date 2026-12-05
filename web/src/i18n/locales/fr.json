@@ -2814,5 +2814,8 @@
   "Engagements": "Missions",
   "AI & Tools": "IA et outils",
   "Guardrails": "Garde-fous",
-  "Administration": "Administration"
+  "Administration": "Administration",
+  "Large file: shown as plain text without line numbers or highlighting.": "Fichier volumineux : affiché en texte brut, sans numéros de ligne ni coloration.",
+  "This image could not be displayed.": "Impossible d'afficher cette image.",
+  "Showing the last {shown} of {total}. Download the file to see all of it.": "Affichage des derniers {shown} sur {total}. Téléchargez le fichier pour tout voir."
 }
