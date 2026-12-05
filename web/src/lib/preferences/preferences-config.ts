@@ -67,11 +67,11 @@ type PreferencePersistenceConfig = {
  */
 export const PREFERENCE_DEFAULTS: PreferenceValueMap = {
   theme_mode: "light",
-  theme_preset: "default",
-  font: "geist",
+  theme_preset: "ink",
+  font: "inter",
   content_layout: "full-width",
   navbar_style: "sticky",
-  sidebar_variant: "floating",
+  sidebar_variant: "inset",
   sidebar_collapsible: "icon",
 };
 
