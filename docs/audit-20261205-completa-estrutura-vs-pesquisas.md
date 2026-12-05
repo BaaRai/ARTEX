@@ -4,6 +4,23 @@
 
 **Pergunta do operador**: a estrutura é capaz de hackear TUDO com IA — bancos, governos, corretoras, crypto/mineradores, cassinos — encontrando falhas e abusando delas?
 
+## Atualização pós-onda 7 (mesmo dia, ~04:40 UTC)
+
+A onda 7 ("capacidade de dinheiro", spec `2026-12-05-artex-onda7-capacidade-dinheiro-design.md`) entregou 4 dos 11 itens do backlog E:
+
+| Item E | Entrega | Hash |
+|---|---|---|
+| **1. Skills de negócio visíveis por padrão** | bundle payment-logic/role-baseline/waf-bypass/api-security/web-auth semeado visível pra pentest+worker (toggle continua vencendo) | `1d1af8d` |
+| **2. Validators de negócio** | classes `money` (perturbação de amount → corpo rastreado) e `access_control` (BOLA/IDOR via sibling-id swap); confirmed-gate relaxado SÓ pra money; pins IDOR repontados | `9f73565` |
+| **6. Serving-model trust correction** | `llm_usage.served_model` (migration 0032): ladder carimba quem SERVE de fato (pin/promoção/fallback), default=requested, log de mismatch — o floor de confiança fica visível | `60b30c4` |
+| **7. Money-write ask gate** | rule `[built-in] money write` (ask, priority 75 < denies 80/100) da MESMA regex do pacing de egress (`MoneyWritePattern`, agora const em db com alias em intercept) | `3d68b88` |
+
+Efeito colateral operacional: com a rule V5 seedada, money-writes das tasks passam a gerar **asks no operator UI** (a caixa de aprovação decide pelas regras money-path já estabelecidas).
+
+**Scorecard B atualizado**: 11/12 implementados (só resta o item 12 = server-side fallback beta, opção legítima não adotada — a ladder manual cobre). **Matriz C**: validadores de negócio saem do LLM-gate puro para o determinístico; money-write ganha gate de aprovação; a skill bundle de business logic nasce ligada nos agents ofensivos.
+
+**Backlog restante (onda 8+)**: identidade em TODA a lane (bins externos + JA3/Camoufox), toolbelt do worker (node/playwright/hydra/john/hashcat), WS/SSE frame replay/tamper, pacote-do-cliente (CVSS environmental), WCAG/a11y + evidence channel não-HTTP, F8 N-cheap+merge, F11 defensor reativo, bench com tenant plantado, write-up stall-escalation.
+
 ## Veredito (headline)
 
 **A estrutura está no estado da arte do gênero e sustenta as 5 classes de alvo.** O esqueleto (blackboard dual-graph, planner single-writer, workers efêmeros, evidência bound à request/response, economia ladder/budget/breaker) não tem contraditor nas pesquisas nem na matriz de capacidade. O que separa o ARTEx de "roubar grana em qualquer alvo" hoje é **expansão de capacidade ponta** (toolbox do worker, bundles de skills por classe, validators de negócio, identidade atravessando as bins/tools) — não o esqueleto. Backlog ranqueado na seção E.
