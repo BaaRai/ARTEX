@@ -1182,8 +1182,8 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 // --- handlers ---
 
 // health answers without a token (requireAuth exempts it), but only a caller
-// with a valid token gets the service name and version; the web UI's top bar
-// reads the version, and sends its token.
+// with a valid token gets the service name and version; the web UI's
+// preferences panel reads the version, and sends its token.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if !s.sessionOK(extractToken(r)) {
 		writeJSON(w, 200, map[string]any{"ok": true})
