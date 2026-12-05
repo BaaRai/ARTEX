@@ -64,4 +64,4 @@
 ## Ledger
 
 - [x] Task 1 · commit 2989a50
-- [x] Task 2 · commit (wave — preenchido no fix-up)
+- [x] Task 2 · commit 75f0703 (wave) + 351eab7 (mount config.json) + fix rw no mount; deploy DONE_DEPLOY ~00:23 UTC, tag artex:local-known-good-20261204, parity runner/worker OK pós force-recreate; smoke: refusals/stats HTTP200 (cyber 24 / 1,024,815 tok), config carregado 0600 sem warning "ignores entries", tasks 9+11 com planner round ativo pós-recovery
