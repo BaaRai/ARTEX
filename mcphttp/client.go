@@ -97,6 +97,10 @@ type rpcRequest struct {
 	ID      int    `json:"id,omitempty"`
 	Method  string `json:"method"`
 	Params  any    `json:"params,omitempty"`
+
+	// modern marks a 2026-07-28 request; hdrs are its extra mirrored headers (Mcp-Name, Mcp-Param-*).
+	modern bool              `json:"-"`
+	hdrs   map[string]string `json:"-"`
 }
 
 type rpcResponse struct {
@@ -137,6 +141,14 @@ func (e *envelope) numericID() (int, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+// numericIDOrString reports whether the message carries a (non-null) id, i.e. is a request.
+func (e *envelope) numericIDOrString() (string, bool) {
+	if !present(e.ID) {
+		return "", false
+	}
+	return string(e.ID), true
 }
 
 func present(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
@@ -192,8 +204,9 @@ type rpcResult struct {
 }
 
 type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 func (e *rpcError) Error() string { return fmt.Sprintf("mcp rpc error %d: %s", e.Code, e.Message) }
@@ -225,6 +238,13 @@ type Client struct {
 	outputSchemas map[string]map[string]any // tool -> advertised outputSchema, from the last Tools()
 	timeout       time.Duration
 	protocol      string
+
+	// era is ProfileLegacy or ProfileModern once the handshake settled it (Streamable HTTP).
+	era          string
+	headerParams map[string][]headerParam // modern: tool -> x-mcp-header annotations
+	listTTL      time.Duration            // modern: ttlMs of the last tools/list (0 = none given)
+	listAt       time.Time                // modern: when that list was fetched
+	listScope    string                   // modern: cacheScope of the last tools/list ("" if none)
 }
 
 // setUserAgent sets the ARTEX User-Agent for this request when the switch resolves one. It runs
@@ -315,6 +335,13 @@ func normalizeHeaders(headers map[string]string) (map[string]string, error) {
 // falls back to the 120s default. Analysis servers with minutes-long tool calls
 // raise it per server.
 func New(ctx context.Context, server, url string, headers map[string]string, insecure bool, timeoutSeconds int) (*Client, error) {
+	return NewWithProfile(ctx, server, url, headers, insecure, timeoutSeconds, ProfileAuto)
+}
+
+// NewWithProfile is New with an explicit protocol profile: ProfileAuto (probe with the harmless
+// server/discover, fall back to the legacy handshake only for a server that does not answer like
+// a modern one), ProfileLegacy (initialize only) or ProfileModern (2026-07-28 only).
+func NewWithProfile(ctx context.Context, server, url string, headers map[string]string, insecure bool, timeoutSeconds int, profile string) (*Client, error) {
 	cleanHeaders, err := normalizeHeaders(headers)
 	if err != nil {
 		return nil, err
@@ -334,7 +361,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	}
 	hctx, hcancel := context.WithTimeout(ctx, timeout)
 	defer hcancel()
-	if err := c.initialize(hctx); err != nil {
+	if err := c.connect(hctx, profile); err != nil {
 		_ = c.Close() // release a session the server may already have assigned
 		return nil, err
 	}
@@ -631,13 +658,16 @@ func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 	var all []remoteTool
 	names := map[string]bool{}
 	seenCursors := map[string]bool{}
-	cursor := ""
+	cursor, haveCursor := "", false
+	modernList := c.isModern()
+	var ttl time.Duration
+	scope := ""
 	for page := 1; ; page++ {
 		if page > maxToolPages {
 			return nil, fmt.Errorf("mcp: tools/list has more than %d pages", maxToolPages)
 		}
 		params := map[string]any{}
-		if cursor != "" {
+		if haveCursor {
 			params["cursor"] = cursor
 		}
 		raw, err := c.call(ctx, "tools/list", params)
@@ -647,9 +677,19 @@ func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 		var res struct {
 			Tools      []remoteTool    `json:"tools"`
 			NextCursor json.RawMessage `json:"nextCursor"`
+			TTLMs      *int64          `json:"ttlMs"`
+			CacheScope string          `json:"cacheScope"`
 		}
 		if err := json.Unmarshal(raw, &res); err != nil {
 			return nil, fmt.Errorf("mcp: tools/list page %d: invalid result: %w", page, err)
+		}
+		if res.TTLMs != nil && *res.TTLMs >= 0 {
+			if d := time.Duration(*res.TTLMs) * time.Millisecond; ttl == 0 || d < ttl {
+				ttl = d // the shortest freshness of any page governs the whole catalog
+			}
+		}
+		if res.CacheScope == "private" || scope == "" {
+			scope = res.CacheScope
 		}
 		for _, rt := range res.Tools {
 			if rt.Name == "" {
@@ -664,23 +704,30 @@ func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 			names[rt.Name] = true
 			all = append(all, rt)
 		}
-		next := ""
+		next, more := "", false
 		if present(res.NextCursor) {
 			if err := json.Unmarshal(res.NextCursor, &next); err != nil {
 				return nil, fmt.Errorf("mcp: tools/list page %d: nextCursor is not a string", page)
 			}
+			// In 2026-07-28 an empty string is a valid cursor and only an absent/null nextCursor
+			// ends the list; before it, an empty cursor meant the end.
+			more = next != "" || modernList
 		}
-		if next == "" {
+		if !more {
 			break // last page
 		}
 		if len(next) > maxCursorBytes {
 			return nil, fmt.Errorf("mcp: tools/list page %d: nextCursor exceeds %d bytes", page, maxCursorBytes)
 		}
-		if seenCursors[next] || next == cursor {
+		if seenCursors[next] || (haveCursor && next == cursor) {
 			return nil, fmt.Errorf("mcp: tools/list page %d: server repeated a cursor", page)
 		}
 		seenCursors[next] = true
-		cursor = next
+		cursor, haveCursor = next, true
+	}
+	var hparams map[string][]headerParam
+	if c.isModern() {
+		all, hparams = c.filterModernTools(all)
 	}
 	out := make([]actool.CoreTool, 0, len(all))
 	schemas := map[string]map[string]any{}
@@ -692,6 +739,8 @@ func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 	}
 	c.mu.Lock()
 	c.outputSchemas = schemas
+	c.headerParams = hparams
+	c.listTTL, c.listAt, c.listScope = ttl, time.Now(), scope
 	c.mu.Unlock()
 	return out, nil
 }
@@ -731,11 +780,17 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
-			raw, err := c.call(ctx, "tools/call", map[string]any{"name": rt.Name, "arguments": args})
+			raw, err := c.callTool(ctx, rt.Name, args)
 			if err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
-			res, err := decodeResult(raw, rt.OutputSchema)
+			c.mu.Lock()
+			outSchema, known := c.outputSchemas[rt.Name]
+			c.mu.Unlock()
+			if !known {
+				outSchema = rt.OutputSchema
+			}
+			res, err := decodeResult(raw, outSchema)
 			if err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
@@ -789,7 +844,7 @@ func (c *Client) CallResult(ctx context.Context, tool string, args any) (*Result
 	if err != nil {
 		return nil, fmt.Errorf("mcp: %w", err)
 	}
-	raw, err := c.call(ctx, "tools/call", map[string]any{"name": tool, "arguments": arguments})
+	raw, err := c.callTool(ctx, tool, arguments)
 	if err != nil {
 		return nil, err
 	}
@@ -816,7 +871,7 @@ func (c *Client) Close() error {
 	c.mu.Lock()
 	sid := c.sessionID
 	c.mu.Unlock()
-	if sid == "" {
+	if sid == "" || c.isModern() { // sessions and their cleanup are a legacy-era mechanism
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
@@ -840,19 +895,39 @@ func (c *Client) Close() error {
 // --- JSON-RPC over Streamable HTTP ---
 
 func (c *Client) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if c.isModern() {
+		return c.rpc(ctx, method, withMeta(params), true, nil)
+	}
+	return c.rpc(ctx, method, params, false, nil)
+}
+
+// rpc sends one request and returns its validated result. modern selects the 2026-07-28 framing
+// (headers mirrored from the body, no session); params must then already carry _meta.
+func (c *Client) rpc(ctx context.Context, method string, params any, modern bool, hdrs map[string]string) (json.RawMessage, error) {
 	c.mu.Lock()
 	c.nextID++
 	id := c.nextID
 	c.mu.Unlock()
-	resp, err := c.roundTrip(ctx, rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}, true)
+	resp, err := c.roundTrip(ctx, rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params, modern: modern, hdrs: hdrs}, true)
 	if err != nil {
+		if modern {
+			err = decorateModernError(err)
+		}
 		return nil, err
 	}
 	if resp == nil {
 		return nil, fmt.Errorf("mcp: empty response for %s", method)
 	}
 	if resp.Error != nil {
+		if modern {
+			return nil, decorateModernError(resp.Error)
+		}
 		return nil, resp.Error
+	}
+	if modern {
+		if err := checkResultType(resp.Result); err != nil {
+			return nil, err
+		}
 	}
 	return resp.Result, nil
 }
@@ -879,6 +954,9 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	}
 	setUserAgent(req)
 	for k, v := range c.headers {
+		if body.modern && strings.HasPrefix(strings.ToLower(k), "mcp-") {
+			continue // the mirrored protocol headers must match the body, never a configured value
+		}
 		req.Header.Set(k, v)
 	}
 	c.mu.Lock()
@@ -886,7 +964,16 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	c.mu.Unlock()
 	req.Header.Set(hdrContentType, "application/json")
 	req.Header.Set(hdrAccept, "application/json, text/event-stream")
-	req.Header.Set(hdrVersion, c.negotiatedVersion())
+	if body.modern {
+		sid = "" // modern is stateless: no session id is sent or kept
+		req.Header.Set(hdrVersion, modernVersion)
+		req.Header.Set(hdrMethod, body.Method)
+		for k, v := range body.hdrs {
+			req.Header.Set(k, v)
+		}
+	} else {
+		req.Header.Set(hdrVersion, c.negotiatedVersion())
+	}
 	req.Header.Del(hdrSession)
 	if sid != "" {
 		req.Header.Set(hdrSession, sid)
@@ -899,7 +986,7 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	defer resp.Body.Close()
 
 	// Capture the session id the server assigns on initialize.
-	if sid == "" {
+	if sid == "" && !body.modern {
 		if got := resp.Header.Get(hdrSession); got != "" {
 			c.mu.Lock()
 			c.sessionID = got
@@ -908,13 +995,14 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("mcp http %d: %s", resp.StatusCode, readSnippet(resp.Body))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+		return nil, newHTTPStatusError(resp.StatusCode, b)
 	}
 	if !expectResp {
 		return nil, nil // notification — no JSON-RPC body to parse
 	}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		return parseSSE(resp.Body, body.ID)
+		return parseSSE(resp.Body, body.ID, body.modern)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxMessageBytes)+1))
 	if err != nil {
@@ -998,7 +1086,7 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 // parseSSE reads an SSE stream and returns the validated JSON-RPC response to wantID
 // (server-to-client requests/notifications are skipped; a malformed or mismatched response is an error). Lines and
 // events are bounded; the overall read is bounded by the HTTP client timeout.
-func parseSSE(r io.Reader, wantID int) (*rpcResponse, error) {
+func parseSSE(r io.Reader, wantID int, modern bool) (*rpcResponse, error) {
 	br := bufio.NewReader(r)
 	for {
 		payload, err := readSSEEvent(br, maxLineBytes)
@@ -1013,7 +1101,13 @@ func parseSSE(r io.Reader, wantID int) (*rpcResponse, error) {
 			return nil, err
 		}
 		if env.isServerMessage() {
-			continue // server-to-client request or notification
+			if _, isRequest := env.numericIDOrString(); isRequest && modern {
+				// 2026-07-28 servers MUST NOT send requests on a response stream; one that does wants an
+				// answer this client (which advertises no capability) cannot give: fail now. Legacy
+				// servers may send requests such as ping on the stream; those are skipped as before.
+				return nil, fmt.Errorf("mcp: the server sent a request (%s) that this client does not support", truncate(strings.Trim(string(env.Method), `"`), 60))
+			}
+			continue // a notification
 		}
 		return env.response(wantID)
 	}

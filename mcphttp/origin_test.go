@@ -2,6 +2,7 @@ package mcphttp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -75,10 +76,20 @@ func TestStreamableSameOriginRedirectFollowed(t *testing.T) {
 			return
 		}
 		gotKey.Store(r.Header.Get("X-Api-Key"))
+		var req struct {
+			ID     int    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}`)
+		if req.Method == "server/discover" { // a legacy server: the modern probe is answered with a non-modern error
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"error":{"code":-32601,"message":"Method not found"}}`, req.ID)
+			return
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}`, req.ID)
 	}))
 	defer srv.Close()
+	// the default (auto) path: the discover probe and the initialize both travel the redirect
 	if _, err := New(context.Background(), "s", srv.URL+"/old", credHeaders, false, 5); err != nil {
 		t.Fatal(err)
 	}

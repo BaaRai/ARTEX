@@ -77,7 +77,7 @@ func TestStreamableHonorsNegotiatedLegacyVersion(t *testing.T) {
 	srv, seen := negotiationServer(t, "2025-03-26", "sess-1")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := New(ctx, "t", srv.URL, nil, false, 5)
+	c, err := NewWithProfile(ctx, "t", srv.URL, nil, false, 5, ProfileLegacy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestStreamableHonorsNegotiatedLegacyVersion(t *testing.T) {
 
 func TestStreamableRejectsUnsupportedVersionBeforeInitialized(t *testing.T) {
 	srv, seen := negotiationServer(t, "2099-01-01", "sess-2")
-	_, err := New(context.Background(), "t", srv.URL, nil, false, 5)
+	_, err := NewWithProfile(context.Background(), "t", srv.URL, nil, false, 5, ProfileLegacy)
 	if err == nil || !strings.Contains(err.Error(), "2099-01-01") || !strings.Contains(err.Error(), "supported:") {
 		t.Fatalf("err = %v", err)
 	}
@@ -187,7 +187,8 @@ func TestStreamableEnvelopeValidation(t *testing.T) {
 func TestStreamableSSESkipsServerMessagesBeforeResponse(t *testing.T) {
 	srv := streamableServer(t, "text/event-stream", func(id int) string {
 		return `data: {"jsonrpc":"2.0","method":"notifications/message","params":{}}` + "\n\n" +
-			`data: {"jsonrpc":"2.0","id":77,"method":"ping"}` + "\n\n" +
+			`data: {"jsonrpc":"2.0","id":77,"method":"ping"}` + "\n\n" + // legacy servers may ping on the stream
+			`data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}` + "\n\n" +
 			fmt.Sprintf("data: {\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"tools\":[]}}\n\n", id)
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -261,7 +262,7 @@ func TestProtocolOwnedHeadersCannotBeOverridden(t *testing.T) {
 	srv, seen := negotiationServer(t, "2025-06-18", "real-session")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := New(ctx, "t", srv.URL, conflicting, false, 5)
+	c, err := NewWithProfile(ctx, "t", srv.URL, conflicting, false, 5, ProfileLegacy)
 	if err != nil {
 		t.Fatal(err)
 	}
