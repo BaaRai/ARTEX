@@ -122,7 +122,9 @@ services:
       # Active configuration (optional, gitignored): task identities, overrides.
       # ABSENT FILE MEANS ENV-ONLY CONFIG; on a fresh host Docker would turn the
       # missing path into a DIRECTORY — create the file before the first `up`.
-      - ./config.json:/app/config.json:ro
+      # Mounted READ-WRITE on purpose: startup exec-privilege tightening chmods
+      # it to 0600 (it can hold the DSN) and a ro bind makes that fail closed.
+      - ./config.json:/app/config.json
       # Mount skills/ from the project root into the container (overriding the image's built-in /app/skills);
       # skill changes require no image rebuild — the container reads the host copy.
       - ./skills:/app/skills
