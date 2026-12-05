@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed: a caller-side sandbox exec deadline no longer pauses the whole task (issue 187)
+
+- With `ARTEX_SANDBOX=required`, a sandbox exec that ended because the caller's own context expired (tool or turn
+  timeout, cancellation) was classified as "runner unavailable" and paused the task. The client now returns the
+  context error for that one call (the agent sees a timeout), and `IsUnavailable` is false for it. Refused
+  connections, DNS failures and runner 5xx still fail closed and pause the task.
+- A platform pause for an unreachable runner now uses its own cause `paused_runner_unavailable` with the
+  underlying error, instead of reporting "paused by the orchestrating agent".
+
 ### Security: bounded MCP transport reads, handshake time and stream shutdown (issue 150, MCP-003)
 
 - Every read from a remote MCP server is bounded: a decoded JSON-RPC body and the data of one whole SSE event are at

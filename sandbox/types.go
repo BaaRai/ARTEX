@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -144,6 +145,10 @@ func PanelConfigFromEnv() (PanelConfig, error) {
 }
 
 // IsUnavailable reports whether err indicates the sandbox runner or Docker cannot be reached.
+// A caller-side deadline or cancellation is never "unavailable": it fails that one call only.
 func IsUnavailable(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
 	return errors.Is(err, ErrRunnerUnavailable) || errors.Is(err, ErrDockerUnavailable)
 }
