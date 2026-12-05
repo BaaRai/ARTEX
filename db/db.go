@@ -364,6 +364,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV4(); err != nil {
 		return fmt.Errorf("seed intercept rules v4: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV5(); err != nil {
+		return fmt.Errorf("seed intercept rules v5: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -762,4 +765,31 @@ func (d *DB) seedDefaultInterceptRulesV4() error {
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v4", "done")
+}
+
+// seedDefaultInterceptRulesV5 gates money writes behind operator approval
+// (onda 7 T4). The pattern IS db.MoneyWritePattern — the same source of truth
+// that drives egress pacing — so any tool_input matching a money path with a
+// write indicator gets an ask decision instead of firing silently. Priority
+// 75 sits below the destructive/exfil denies (80/100): a DELETE or rm inside
+// a money call still denies first; the old MoneyWritePattern doc mentioned an
+// ask at 100, which would tie the destructive deny and let ordering decide —
+// 75 makes the intent explicit. Ordinary [built-in] rule: users can disable,
+// delete or re-point it (insert-if-absent BY NAME, like v2/v3).
+func (d *DB) seedDefaultInterceptRulesV5() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v5"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] money write"
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 75, 'tool_input', 'regex', $2, 'ask', $3, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+		name,
+		MoneyWritePattern,
+		"Money-path write (wallet/balance/ledger/transaction/bet/cashier/topup/payment/bonus/credit/refund/kyc with a write indicator) — operator approval required; destructive verbs still deny first",
+	); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v5", "done")
 }

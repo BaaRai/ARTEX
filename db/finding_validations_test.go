@@ -130,8 +130,8 @@ func TestGateConfirmedNeedsValidation(t *testing.T) {
 	})
 
 	for name, outcome := range map[string]validators.Outcome{
-		"passes with confirmed row":     validators.Confirmed,
-		"passes with inconclusive row":  validators.Inconclusive,
+		"passes with confirmed row":    validators.Confirmed,
+		"passes with inconclusive row": validators.Inconclusive,
 	} {
 		t.Run(name, func(t *testing.T) {
 			fid := validationTestFixture(t, d, "Path Traversal")
@@ -164,8 +164,10 @@ func TestGateConfirmedNeedsValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("non top-5 class flows through", func(t *testing.T) {
-		fid := validationTestFixture(t, d, "IDOR")
+	t.Run("unmapped class flows through", func(t *testing.T) {
+		// Onda 7 repoint: "IDOR" used to be the unmapped exemplar; the wave maps
+		// it to access_control, so the exemplar moves to CSRF (still no verifier).
+		fid := validationTestFixture(t, d, "CSRF")
 		if n, err := d.SetFindingStatus(fid, FindingConfirmed); err != nil || n != 1 {
 			t.Fatalf("unmapped class must skip the gate: n=%d err=%v", n, err)
 		}
