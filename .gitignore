@@ -61,6 +61,11 @@ Thumbs.db
 # scripts/backup.sh output (database dumps, data archives)
 backups/
 
+# wordlists/fetch-seclists.sh scratch space (upstream downloads + merged sets,
+# reproducible via the script — never committed, can be GBs on --full)
+/wordlists/.cache/
+/wordlists/upstream/
+
 # posture probe raw output
 posture-runs/
 
