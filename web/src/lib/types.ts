@@ -1081,6 +1081,11 @@ export interface Settings {
   notify_assets_max_shown?: number; // asset names listed per finding, 0-50, default 3
   // Target noise profile; the stored setting wins over ARTEX_NOISE_PROFILE. Applies to the next request.
   noise_profile?: NoiseProfileName;
+  // Global egress allowlist: domains/CIDRs every task's sandbox may always reach (dev/doc/tooling
+  // sources), merged into each task's egress policy on top of its own scope. GET returns the effective
+  // list (built-in defaults when unset). On PUT, send the full list to replace it; [] clears it to none.
+  // Does not affect the per-task target scope that governs what may be tested.
+  global_egress_allow?: string[];
 }
 
 export type NoiseProfileName = "off" | "quiet" | "balanced" | "aggressive";
