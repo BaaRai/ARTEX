@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import Link from "next/link";
+
 import {
   ArrowUpIcon,
   BrainIcon,
@@ -10,6 +12,7 @@ import {
   CircleSlashIcon,
   CircleXIcon,
   ClockIcon,
+  FolderOpenIcon,
   HistoryIcon,
   Loader2Icon,
   PaperclipIcon,
@@ -299,6 +302,7 @@ function SessionItem({
   onCancel,
   controlling,
   deleted,
+  filesHref,
 }: {
   s: Session;
   active: boolean;
@@ -309,6 +313,8 @@ function SessionItem({
   onCancel?: () => void;
   controlling?: boolean;
   deleted?: boolean;
+  /** Workspace link to the worker's folder, set once the folder exists. */
+  filesHref?: string;
 }) {
   const icon = deleted ? (
     <Trash2Icon className="size-3.5 text-destructive" />
@@ -370,20 +376,33 @@ function SessionItem({
           </span>
         )}
       </button>
-      {cancellable && (
+      {(filesHref !== undefined || cancellable) && (
         <div className="flex shrink-0 items-center gap-0.5 pr-1 opacity-100 sm:opacity-0 sm:transition-opacity sm:group-hover/session:opacity-100 sm:group-focus-within/session:opacity-100">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={onCancel}
-            disabled={controlling}
-            title={t("Delete this intent (reason required; soft or hard delete)")}
-            aria-label={t("Delete this intent (reason required; soft or hard delete)")}
-            className="text-destructive hover:text-destructive"
-          >
-            <Trash2Icon />
-          </Button>
+          {filesHref !== undefined && (
+            <Button asChild variant="ghost" size="icon-xs">
+              <Link
+                href={filesHref}
+                title={t("Worker #{id} files", { id: s.intent_id ?? "" })}
+                aria-label={t("Worker #{id} files", { id: s.intent_id ?? "" })}
+              >
+                <FolderOpenIcon />
+              </Link>
+            </Button>
+          )}
+          {cancellable && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={onCancel}
+              disabled={controlling}
+              title={t("Delete this intent (reason required; soft or hard delete)")}
+              aria-label={t("Delete this intent (reason required; soft or hard delete)")}
+              className="text-destructive hover:text-destructive"
+            >
+              <Trash2Icon />
+            </Button>
+          )}
         </div>
       )}
     </div>
@@ -453,6 +472,7 @@ export function SessionsTab({
     hasLoadedOlderPage: hasLoadedOlderIntentsPage,
     loadingOlder: loadingOlderIntents,
     assets: intentAssets,
+    dirs: taskDirs,
   } = state.workers;
   const { input, attachments } = state.composer;
   const { message: workerMessage, requestId: workerMessageRequestId } = state.workerChat;
@@ -974,6 +994,37 @@ export function SessionsTab({
   }, [intentAssets]);
 
   const workerSessions = React.useMemo(() => allIntents.map(intentToSession), [allIntents]);
+
+  // A worker works in tasks/<task>/i<intent>, made when it starts. One listing of the
+  // task folder says which workers have one; while a started worker's folder is not
+  // there yet, list again every 10 s.
+  const workerDirs = React.useMemo(() => new Set(taskDirs), [taskDirs]);
+  const waitingForWorkerDir = workerSessions.some(
+    (s) => !s.inherited && (s.status === "running" || s.status === "paused") && !workerDirs.has(`i${s.intent_id}`),
+  );
+  React.useEffect(() => {
+    let alive = true;
+    const load = () =>
+      api
+        .workspaceList(`tasks/${taskId}`)
+        .then((r) => {
+          if (alive)
+            dispatch({ type: "workersChanged", patch: { dirs: r.entries.filter((e) => e.dir).map((e) => e.name) } });
+        })
+        .catch(() => {
+          // No task folder yet (nothing has run): no worker gets a link.
+        });
+    void load();
+    const stopPolling = waitingForWorkerDir ? setVisibleInterval(load, 10_000) : undefined;
+    return () => {
+      alive = false;
+      stopPolling?.();
+    };
+  }, [taskId, waitingForWorkerDir]);
+  const workerFilesHref = (s: Session) =>
+    s.role === "worker" && !s.inherited && workerDirs.has(`i${s.intent_id}`)
+      ? `/function/workspace?path=${encodeURIComponent(`tasks/${taskId}/i${s.intent_id}`)}`
+      : undefined;
   const intentsHasMore = hasLoadedOlderIntentsPage ? olderIntentsHasMore : firstIntentsHasMore;
 
   // For each worker session (intent), derive the display title from the intent
@@ -1526,6 +1577,7 @@ export function SessionsTab({
                           }}
                           controlling={controllingIntent === s.intent_id}
                           deleted={meta?.deleted}
+                          filesHref={workerFilesHref(s)}
                           onCancel={() => {
                             dispatch({ type: "workerControlChanged", patch: { cancelIntent: s } });
                           }}
