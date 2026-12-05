@@ -130,6 +130,11 @@ func TestRedactMasksEveryDSNPasswordForm(t *testing.T) {
 		{"postgres://localhost/d?password=50%off&sslmode=require", "50%off"},
 		{"postgres://localhost/d?sslpassword=50%off&sslmode=require", "50%off"},
 		{"postgres://localhost/d?sslmode=require;password=secret", "secret"},
+		// A raw '@' in a query value or in the path fails closed: a split
+		// password has the same shape and cannot be told apart from it.
+		{"postgres://u:12/x?a=S3CRETMARK@h/d", "S3CRETMARK"},
+		{"postgres://u:12/x?a=b&c=S3CRETMARK@h/d", "S3CRETMARK"},
+		{"postgres://u:12/S3CRETMARK?a=b@h/d", "S3CRETMARK"},
 	}
 	for _, c := range cases {
 		got := Redact(c.in)
@@ -138,7 +143,9 @@ func TestRedactMasksEveryDSNPasswordForm(t *testing.T) {
 		}
 	}
 	// A benign DSN with an '@' inside a non-secret query value must remain intact.
-	const benign = "postgres://localhost:5432/d?application_name=team@ops"
+	// The '@' is percent-encoded: a raw '@' is indistinguishable from a split
+	// password and is redacted on purpose.
+	const benign = "postgres://localhost:5432/d?application_name=team%40ops"
 	if got := Redact(benign); got != benign {
 		t.Errorf("Redact(%q)=%q, want unchanged", benign, got)
 	}
