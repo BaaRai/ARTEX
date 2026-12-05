@@ -414,7 +414,7 @@ the default tool bindings. Only aggregates are kept here: task and intent ids, M
 tasks' targets are left out on purpose.
 
 - **Window:** start `t0` = 2026-11-20 00:00Z on both. Rows span 2026-11-21 to 2026-12-05 on S (14 days) and
-  2026-11-26 to 2026-12-05 on P (9 days). Release: 0.5.17m (pull request 1, #86, with the follow-up #95).
+  2026-11-26 to 2026-12-05 on P (9 days). Release: 0.5.17m (pull request 1, #86); the follow-up #95 (the read-only report) first shipped in 0.5.18m.
 - **Run by / on:** the owner, on S and P. Report output is not stored in the repository.
 - **Rows:** S 651 (130 planner, 521 worker; 8 tasks, 490 worker intents). P 180 (30 planner, 150 worker; 3 tasks, 139
   worker intents).
