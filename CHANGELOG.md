@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed: remote MCP tools/list discovers every page and publishes a complete catalog (issue 152, MCP-005)
+
+- The Streamable HTTP and legacy SSE clients follow the opaque `nextCursor` until the last page instead of reading
+  only the first. Discovery is bounded (100 pages, 5000 tools, 4096-byte cursors, and the server's `timeout_seconds`
+  for the whole walk), and a repeated cursor, a non-string cursor, an unnamed tool or a tool name repeated across
+  pages is an error.
+- The catalog is all-or-nothing: `Tools` returns it only after every page validated, so the cached tool list (replaced
+  transactionally by discovery) is never overwritten by a partial one. A failed refresh keeps the previous complete
+  snapshot and the error is shown as the server's last connect error.
+- stdio servers use the Norma SDK client (v0.22.0), which already pages tools/list with bounds and repeated-cursor detection; on a later-page failure it returns the tools read so far with an error, and ARTEX ignores the tools whenever there is an error, so the cached catalog is still never replaced by a partial one. No SDK change is needed for paging.
+
 ### Security: validated JSON-RPC envelopes and honoured negotiated protocol versions (issue 151, MCP-004)
 
 - The initialize result is no longer discarded. The server-selected protocol version must be one ARTEX implements

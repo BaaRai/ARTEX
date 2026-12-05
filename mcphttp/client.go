@@ -612,23 +612,88 @@ func validateInitializeResult(raw json.RawMessage) (string, error) {
 	return res.ProtocolVersion, nil
 }
 
-// Tools lists the server's tools and adapts them to CoreTools.
+// Discovery bounds for tools/list paging (variables only so tests can use small values).
+var (
+	maxToolPages   = 100
+	maxToolEntries = 5000
+	maxCursorBytes = 4096
+)
+
+// Tools lists every page of the server's tools and adapts them to CoreTools. The catalog is
+// all-or-nothing: it is returned only after every page validated (opaque nextCursor followed
+// to completion, pages, entries and total time bounded, repeated cursors and duplicate tool
+// names rejected). On any failure the error is returned and no partial catalog, so callers keep
+// their previous complete snapshot and can surface the refresh error.
 func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
-	raw, err := c.call(ctx, "tools/list", map[string]any{})
-	if err != nil {
-		return nil, err
+	ctx, cancel := context.WithTimeout(ctx, c.listBudget())
+	defer cancel()
+	var all []remoteTool
+	names := map[string]bool{}
+	seenCursors := map[string]bool{}
+	cursor := ""
+	for page := 1; ; page++ {
+		if page > maxToolPages {
+			return nil, fmt.Errorf("mcp: tools/list has more than %d pages", maxToolPages)
+		}
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		raw, err := c.call(ctx, "tools/list", params)
+		if err != nil {
+			return nil, fmt.Errorf("mcp: tools/list page %d: %w", page, err)
+		}
+		var res struct {
+			Tools      []remoteTool    `json:"tools"`
+			NextCursor json.RawMessage `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil, fmt.Errorf("mcp: tools/list page %d: invalid result: %w", page, err)
+		}
+		for _, rt := range res.Tools {
+			if rt.Name == "" {
+				return nil, fmt.Errorf("mcp: tools/list page %d: tool without a name", page)
+			}
+			if names[rt.Name] {
+				return nil, fmt.Errorf("mcp: tools/list page %d: duplicate tool name %q", page, rt.Name)
+			}
+			if len(all) >= maxToolEntries {
+				return nil, fmt.Errorf("mcp: tools/list has more than %d tools", maxToolEntries)
+			}
+			names[rt.Name] = true
+			all = append(all, rt)
+		}
+		next := ""
+		if present(res.NextCursor) {
+			if err := json.Unmarshal(res.NextCursor, &next); err != nil {
+				return nil, fmt.Errorf("mcp: tools/list page %d: nextCursor is not a string", page)
+			}
+		}
+		if next == "" {
+			break // last page
+		}
+		if len(next) > maxCursorBytes {
+			return nil, fmt.Errorf("mcp: tools/list page %d: nextCursor exceeds %d bytes", page, maxCursorBytes)
+		}
+		if seenCursors[next] || next == cursor {
+			return nil, fmt.Errorf("mcp: tools/list page %d: server repeated a cursor", page)
+		}
+		seenCursors[next] = true
+		cursor = next
 	}
-	var res struct {
-		Tools []remoteTool `json:"tools"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, err
-	}
-	out := make([]actool.CoreTool, 0, len(res.Tools))
-	for _, rt := range res.Tools {
+	out := make([]actool.CoreTool, 0, len(all))
+	for _, rt := range all {
 		out = append(out, c.wrap(rt))
 	}
 	return out, nil
+}
+
+// listBudget is the total time allowed for one full tools/list discovery.
+func (c *Client) listBudget() time.Duration {
+	if c.timeout > 0 {
+		return c.timeout
+	}
+	return defaultTimeout
 }
 
 type remoteTool struct {
