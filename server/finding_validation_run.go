@@ -88,10 +88,13 @@ func pickProofBinding(bs []db.FindingTrafficBinding) *db.FindingTrafficBinding {
 // retester opening message. It returns "" for classes without a deterministic
 // verifier.
 //
-// Pinned semantics (onda 2.4):
+// Pinned semantics (onda 2.4, relaxed for money in onda 7):
 //   - no bound traffic, or a non-idempotent method, records an inconclusive
 //     verdict and sends ZERO probe requests (replaying a POST is not
-//     side-effect free);
+//     side-effect free) — EXCEPT the money class, whose double-spend/rounding
+//     confirmations inherently need a mutating binding to reach the probe
+//     (builder-check decision #1); the money probe itself still requires a
+//     stable CleanReplay baseline;
 //   - GET/HEAD go through c via CleanReplay plus the class probe;
 //   - a record error still returns the rendered block together with the
 //     error, so the conversation can start with the verdict even if the
@@ -112,7 +115,7 @@ func RunDeterministicPrecheck(ctx context.Context, c validators.Client, f *db.DB
 	switch {
 	case snap.URL == "":
 		res = validators.ProbeResult{Class: canonical, Outcome: validators.Inconclusive, Evidence: []string{"no bound traffic"}}
-	case !isIdempotentMethod(snap.Method):
+	case !isIdempotentMethod(snap.Method) && canonical != "money":
 		res = validators.ProbeResult{Class: canonical, Outcome: validators.Inconclusive, Evidence: []string{"non-idempotent replay skipped"}}
 	default:
 		res = probe(ctx, c, snap)

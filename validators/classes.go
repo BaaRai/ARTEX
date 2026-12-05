@@ -7,10 +7,11 @@ import (
 )
 
 // MatchClass maps the free-text vulnclass labels the planner writes onto
-// findings onto the five canonical probe classes (onda 2.4). It is the single
-// source of truth shared by the confirmed-gate (db) and the retest pre-check
-// (server): a label outside the top-N simply has no deterministic verifier,
-// so those findings fall through to the LLM risk-gate as before.
+// findings onto the canonical probe classes (five injection classes from onda
+// 2.4 + money/access_control from onda 7). It is the single source of truth
+// shared by the confirmed-gate (db) and the retest pre-check (server): a
+// label outside the top-N simply has no deterministic verifier, so those
+// findings fall through to the LLM risk-gate as before.
 //
 // Matching is case-insensitive over normalized labels; short acronyms use word
 // boundaries so "CSRF" or "IDOR" never alias into another class.
@@ -23,6 +24,11 @@ var classPatterns = []struct {
 	{"ssti", regexp.MustCompile(`(?i)\bssti\b|template injection`)},
 	{"traversal", regexp.MustCompile(`(?i)\btraversal\b|\blfi\b|local file inclusion`)},
 	{"ssrf", regexp.MustCompile(`(?i)\bssrf\b`)},
+	// Onda 7: business classes LAST — pattern order is priority, so an
+	// injection label that merely mentions money ("SQL injection in payment
+	// endpoint") keeps its injection class.
+	{"money", regexp.MustCompile(`(?i)\b(money|double[- ]spend|balance|rounding|currency|payment|wallet|deposit|withdraw\w*|payout|ledger|top[- ]?up|cashout|jackpot)\b`)},
+	{"access_control", regexp.MustCompile(`(?i)\b(bola|idor|broken object level authorization|horizontal privilege|vertical privilege|privilege escalation|access control|authorization bypass)\b`)},
 }
 
 func MatchClass(vulnclassText string) (canonical string, ok bool) {
@@ -52,6 +58,10 @@ func ForClass(canonical string) func(context.Context, Client, Snapshot) ProbeRes
 		return ValidateTraversal
 	case "ssrf":
 		return ValidateSSRF
+	case "money":
+		return ValidateMoney
+	case "access_control":
+		return ValidateAccessControl
 	default:
 		return nil
 	}
