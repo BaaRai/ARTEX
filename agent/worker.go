@@ -245,6 +245,19 @@ func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
 // requests by the noise profile. Only Bash gets the marker; WebFetch, the http
 // custom tools and enrich keep the plain URL, since egress paces them already.
 // The global proxy (capture off) is left as configured.
+// bashToolEnv layers the task's session identity over the proxy env (onda 8):
+// the ARTEX_IDENTITY_* vars ride into every Bash tool child process and
+// artex-exec-wrap turns them into per-bin flags when the argv's origins match
+// the engagement. Conversation-lane contexts yield nothing extra (the
+// IdentityEnvFor gate excludes them).
+func bashToolEnv(ctx context.Context, proxyAddr, caCert string) []string {
+	env := proxyEnv(proxyAddr, caCert)
+	for k, v := range intercept.IdentityEnvFor(ctx) {
+		env = append(env, k+"="+v)
+	}
+	return env
+}
+
 func proxyEnv(proxyAddr, caCert string) []string {
 	if proxyAddr == "" {
 		return nil
@@ -703,7 +716,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash subcommands' HTTP goes through the recording proxy + trusts its CA by
 		// default (tools need no -x/-k).
-		BashEnv:    proxyEnv(w.proxyAddr, w.proxyCACert),
+		BashEnv:    bashToolEnv(ctx, w.proxyAddr, w.proxyCACert),
 		WorkingDir: runDir,
 		MaxTurns:   w.turnCap(ctx), // 0 = unlimited (configurable in agent management); clamped by the intent budget
 		// Wall-clock budget, judged at turn boundaries without interrupting mid-flight;

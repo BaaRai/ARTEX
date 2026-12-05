@@ -16,6 +16,8 @@ func TestExecutorEnvAllowlist(t *testing.T) {
 		"SSL_CERT_FILE=/ca.pem", "PLAYWRIGHT_BROWSERS_PATH=/pw", envExecHome + "=/data/exec-home",
 		"ARTEX_PG_DSN=postgres://artex:pw@postgres/artex", "OPENAI_API_KEY=sk-x",
 		"MY_COMPANY_TOKEN=t0k3n", "LC_REVIEW_SECRET=leak", "ARTEX_NOISE_PROFILE=quiet", "MCP_TOKEN=abc",
+		"ARTEX_IDENTITY_USER_AGENT=ARTEX-Assessment/1.0", "ARTEX_IDENTITY_HEADERS=eyJhIjoiYiJ9",
+		"ARTEX_IDENTITY_ORIGINS=https://a.test",
 		envExecKeep + "=MCP_TOKEN", "malformed", "=empty-name",
 	}
 	got := strings.Join(executorEnv(env, map[string]bool{"MCP_TOKEN": true}), "|")
@@ -23,6 +25,8 @@ func TestExecutorEnvAllowlist(t *testing.T) {
 		"PATH=/usr/bin", "LANG=C.UTF-8", "LC_ALL=C", "LC_CTYPE=C.UTF-8", "HTTP_PROXY=http://127.0.0.1:8788",
 		"SSL_CERT_FILE=/ca.pem", "PLAYWRIGHT_BROWSERS_PATH=/pw", envExecHome + "=/data/exec-home",
 		"MCP_TOKEN=abc",
+		"ARTEX_IDENTITY_USER_AGENT=ARTEX-Assessment/1.0", "ARTEX_IDENTITY_HEADERS=eyJhIjoiYiJ9",
+		"ARTEX_IDENTITY_ORIGINS=https://a.test",
 	}, "|")
 	if got != want {
 		t.Fatalf("executorEnv =\n%s\nwant\n%s", got, want)

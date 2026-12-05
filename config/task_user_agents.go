@@ -146,6 +146,22 @@ func (a AssessmentIdentity) AllowsOrigin(u *url.URL) bool {
 	return ok
 }
 
+// OriginList returns the allowlisted origin keys as stored (the caller sorts
+// when determinism matters — onda 8 ships them to artex-exec-wrap through
+// ARTEX_IDENTITY_ORIGINS).
+func (a AssessmentIdentity) OriginList() []string {
+	out := make([]string, 0, len(a.origins))
+	for k := range a.origins {
+		out = append(out, k)
+	}
+	return out
+}
+
+// AssessmentOriginKey normalizes a parsed URL to the same key the origin list
+// stores, letting an external consumer (artex-exec-wrap) gate argv URLs
+// without duplicating the normalization rules (onda 8).
+func AssessmentOriginKey(u *url.URL) string { return assessmentOriginKey(u) }
+
 // SameAssessmentOrigin compares URLs using the same rules as the origin list.
 func SameAssessmentOrigin(a, b *url.URL) bool {
 	key := assessmentOriginKey(a)

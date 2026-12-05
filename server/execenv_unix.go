@@ -36,6 +36,9 @@ var executorEnvNames = nameSet(
 	"ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY",
 	"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS",
 	"PLAYWRIGHT_BROWSERS_PATH",
+	// Onda 8: the session identity contract artex-exec-wrap consumes to give
+	// the engine's bins the engagement face (built by intercept.IdentityEnvFor).
+	"ARTEX_IDENTITY_USER_AGENT", "ARTEX_IDENTITY_HEADERS", "ARTEX_IDENTITY_ORIGINS",
 	envExecBash, envExecUID, envExecGID, envExecHome,
 )
 
