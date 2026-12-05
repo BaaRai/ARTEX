@@ -193,7 +193,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			Runner: s.sandboxClient,
 			OnUnavailable: func(taskID string, err error) {
 				log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, err)
-				s.engine.Pause(taskID, agent.AbortPausedByOrchestrator)
+				s.engine.Pause(taskID, agent.Causef(agent.AbortPausedRunnerUnavailable.Code, agent.AbortPausedRunnerUnavailable.Short, "%s: %v", agent.AbortPausedRunnerUnavailable.Text, err))
 			},
 		})
 	}
