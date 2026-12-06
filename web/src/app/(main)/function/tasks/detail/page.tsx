@@ -5,7 +5,16 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
-import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CheckIcon, CircleAlertIcon, PauseIcon, PlayIcon } from "lucide-react";
+import {
+  ArchiveIcon,
+  ArrowLeftIcon,
+  BrainIcon,
+  CheckIcon,
+  CircleAlertIcon,
+  FolderOpenIcon,
+  PauseIcon,
+  PlayIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
@@ -470,6 +479,20 @@ function TaskDetailInner() {
               )}
             </>
           )}
+          {/* The task's working files live under tasks/<id> in the shared workspace. */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button asChild size="icon-sm" variant="ghost">
+                <Link
+                  href={`/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`}
+                  aria-label={t("Task files")}
+                >
+                  <FolderOpenIcon />
+                </Link>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t("Task files")}</TooltipContent>
+          </Tooltip>
           {canArchive ? (
             <AlertDialog>
               <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>

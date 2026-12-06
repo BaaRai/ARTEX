@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -104,5 +105,17 @@ func TestTrafficIngestRequiresAuth(t *testing.T) {
 	s.Handler().ServeHTTP(w, r)
 	if w.Code != 401 {
 		t.Fatalf("unauthenticated ingest status = %d, want 401", w.Code)
+	}
+}
+
+func TestTruncateBodyKeepsValidUTF8(t *testing.T) {
+	// "é" is 2 bytes; an odd cap lands in the middle of a rune.
+	s := "a" + strings.Repeat("é", maxIngestBodySize)
+	got := truncateBody(s)
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncated body is not valid UTF-8")
+	}
+	if !strings.HasSuffix(got, "[truncated by ingest]") {
+		t.Fatalf("missing truncation note")
 	}
 }

@@ -1763,6 +1763,9 @@
   "Proxy {proxy}": "Proxy {proxy}",
   "Proxy address": "Endereço do proxy",
   "Proxy or upstream error": "Erro de proxy ou upstream",
+  "Proxy test failed: {error}": "Falha no teste do proxy: {error}",
+  "Proxy test succeeded · {latency} ms": "Teste do proxy bem-sucedido · {latency} ms",
+  "Proxy test succeeded · {latency} ms · egress IP {ip}": "Teste do proxy bem-sucedido · {latency} ms · IP de saída {ip}",
   "Proxy URL (empty = direct)": "URL do proxy (vazio = direto)",
   "Purge all": "Purgar tudo",
   "Purge all traffic records?": "Purgar todos os registros de tráfego?",
@@ -2810,5 +2813,9 @@
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "Regras de permissão não se aplicam a este portão: elas definem o escopo de ativos e a lista de saída do sandbox. O portão pede cada destino até que uma aprovação o fixe.",
   "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "O portão está desligado e esta tarefa tem regras de bloqueio: elas serão armazenadas mas nunca avaliadas para destinos de rede.",
   "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "A aprovação de alvos está desativada em {count} tarefas não concluídas ({optOut} desativações explícitas). Outros controles de rede se aplicam separadamente.",
-  "Target-gate status is unavailable. Check task settings before proceeding.": "O status da aprovação de alvos está indisponível. Verifique as configurações das tarefas antes de continuar."
+  "Target-gate status is unavailable. Check task settings before proceeding.": "O status da aprovação de alvos está indisponível. Verifique as configurações das tarefas antes de continuar.",
+  "Large file: shown as plain text without line numbers or highlighting.": "Arquivo grande: exibido como texto simples, sem números de linha nem destaque.",
+  "This image could not be displayed.": "Não foi possível exibir esta imagem.",
+  "Showing the last {shown} of {total}. Download the file to see all of it.": "Exibindo os últimos {shown} de {total}. Baixe o arquivo para ver tudo.",
+  "Worker #{id} files": "Arquivos do worker #{id}"
 }

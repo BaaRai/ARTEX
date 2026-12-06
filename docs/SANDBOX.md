@@ -96,6 +96,36 @@ ordinary standalone chats do not gain sandbox execution context (see #805).
 Check the transcript before interpreting **Cannot confirm**: a denied target,
 missing worker dependency or unavailable runner still prevents verification.
 
+## Startup permission migration
+
+With a root server and executor privilege dropping enabled, the first start
+repairs existing task/session workspace permissions recursively. Successful
+directory migrations are recorded in `<data>/.exec-permissions-v1` (root-owned,
+0700, outside task archives). Later starts check task/session/run directory
+metadata without opening the contents of unchanged, migrated workspaces.
+
+Missing records, a changed executor UID/GID, replaced directories, changed root
+permissions or direct additions/removals trigger another migration of that
+directory. Archive restores always repair the extracted tree. Records are
+published only after successful migration of a stable directory snapshot; an
+interrupted pass or additions/removals during the walk are retried. Replacing
+the directory during migration fails startup rather than certifying a different tree.
+Without a cache (including archive restores), concurrent writes do not add a
+new failure condition; ordinary I/O and hard-link errors still fail the repair.
+
+This is a **first-start migration**, not a recurring permission repair. Unlike
+previous releases, a restart does not repair files or directories newly created
+below an already-migrated root: nested 0600/0700 entries stay that way, and may
+be inaccessible to the executor. After an external restore or manual changes **inside** an
+existing workspace, remove `<data>/.exec-permissions-v1` while ARTEX is stopped
+to force a complete repair at the next start. Preserve file permissions when
+copying data. A data directory writable by other users cannot safely hold these
+records, so it retains the full startup walk.
+
+Isolation self-tests, key protection and recursive repair's symlink/hard-link
+checks remain enabled. Traffic blob permission scanning is unchanged. Startup
+logs report reused/migrated directory counts and elapsed permission-setup time.
+
 ## Security Hardening Notes
 
 ### Worker cleanup after execution errors

@@ -115,12 +115,70 @@ func TestRedactMasksEveryDSNPasswordForm(t *testing.T) {
 		{"postgres://u:pa/ss@localhost/d", "pa/ss"},
 		{"postgresql://u:50%off@localhost/d", "50%off"},
 		{"postgres://u:a?b@localhost/d", "a?b"},
+		// Numeric or empty prefix before # / ? lets url.Parse succeed with u.Host="u:1234" or "u:".
+		{"postgres://u:1234#secret@localhost:5432/d?sslmode=disable", "secret"},
+		{"postgres://u:#secret@localhost:5432/d?sslmode=disable", "secret"},
+		{"postgres://u:1234/secret@localhost/d", "secret"},
+		{"postgres://u:/secret@localhost/d", "secret"},
+		{"postgres://u:1234?secret@localhost/d", "secret"},
+		{"postgres://u:?secret@localhost/d", "secret"},
+		{"postgres://u:1234/a?b@localhost/d", "b@localhost"},
+		// Password containing '@' before '#' or '/' splits authority prematurely.
+		{"postgres://u:p@ss#secret@localhost:5432/d", "secret"},
+		{"postgres://u:p@ss/secret@localhost/d", "secret"},
+		// Raw '%' or ';' in query string makes url.ParseQuery drop the secret parameter.
+		{"postgres://localhost/d?password=50%off&sslmode=require", "50%off"},
+		{"postgres://localhost/d?sslpassword=50%off&sslmode=require", "50%off"},
+		{"postgres://localhost/d?sslmode=require;password=secret", "secret"},
+		// A raw '@' in a query value or in the path fails closed: a split
+		// password has the same shape and cannot be told apart from it.
+		{"postgres://u:12/x?a=S3CRETMARK@h/d", "S3CRETMARK"},
+		{"postgres://u:12/x?a=b&c=S3CRETMARK@h/d", "S3CRETMARK"},
+		{"postgres://u:12/S3CRETMARK?a=b@h/d", "S3CRETMARK"},
+		// Query credentials beyond libpq password/sslpassword.
+		{"postgres://localhost/d?token=tok-secret&sslmode=require", "tok-secret"},
+		{"postgres://localhost/d?api_key=key-secret&sslmode=require", "key-secret"},
+		{"postgres://localhost/d?API_KEY=upper-secret&sslmode=require", "upper-secret"},
+		{"postgres://localhost/d?apikey=flat-secret", "flat-secret"},
+		{"postgres://localhost/d?access_token=acc-secret", "acc-secret"},
+		{"postgres://localhost/d?auth_token=auth-secret", "auth-secret"},
+		{"postgres://localhost/d?secret=sec-secret", "sec-secret"},
+		{"postgresql://localhost/d?token=pg-tok-secret&sslmode=require", "pg-tok-secret"},
+		{"postgres://localhost/d?api-key=dash-secret&client_secret=cs-secret", "dash-secret"},
 	}
 	for _, c := range cases {
 		got := Redact(c.in)
 		if strings.Contains(got, c.secret) {
 			t.Errorf("Redact(%q)=%q still contains %q", c.in, got, c.secret)
 		}
+	}
+	// A benign DSN with an '@' inside a non-secret query value must remain intact.
+	// The '@' is percent-encoded: a raw '@' is indistinguishable from a split
+	// password and is redacted on purpose.
+	const benign = "postgres://localhost:5432/d?application_name=team%40ops"
+	if got := Redact(benign); got != benign {
+		t.Errorf("Redact(%q)=%q, want unchanged", benign, got)
+	}
+}
+
+// A non-ASCII letter can case-fold to an ASCII one and change a keyword's byte
+// length: ſ folds to s and the Kelvin sign K to k. The byte scanner cannot read
+// those spellings, so they must keep the regex and lowercase behaviour that
+// masked them before.
+func TestRedactUnicodeCaseFoldedSecrets(t *testing.T) {
+	cases := []struct{ in, secret string }{
+		{"host=db.example paſſword=SECRET_ONE dbname=app", "SECRET_ONE"},
+		{"host=db.example sslpaſſword=SECRET_TWO dbname=app", "SECRET_TWO"},
+		{"postgres://u@db.example/app?to\u212Aen=SECRET_THREE", "SECRET_THREE"},
+	}
+	for _, c := range cases {
+		if got := Redact(c.in); strings.Contains(got, c.secret) {
+			t.Errorf("Redact(%q)=%q still contains %q", c.in, got, c.secret)
+		}
+	}
+	// The non-ASCII keyword keeps its spelling in the mask, as before.
+	if got := Redact("host=db.example paſſword=SECRET_ONE"); got != "host=db.example paſſword=****" {
+		t.Errorf("Redact kept spelling: got %q", got)
 	}
 }
 

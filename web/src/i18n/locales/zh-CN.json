@@ -1763,6 +1763,9 @@
   "Proxy {proxy}": "代理 {proxy}",
   "Proxy address": "代理地址",
   "Proxy or upstream error": "代理或上游错误",
+  "Proxy test failed: {error}": "代理测试失败：{error}",
+  "Proxy test succeeded · {latency} ms": "代理测试成功 · {latency} ms",
+  "Proxy test succeeded · {latency} ms · egress IP {ip}": "代理测试成功 · {latency} ms · 出口 IP {ip}",
   "Proxy URL (empty = direct)": "代理 URL（空=直连）",
   "Purge all": "清空全部",
   "Purge all traffic records?": "清空全部流量记录？",
@@ -2810,5 +2813,9 @@
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "允许规则不作用于该门禁：它们只设定资产范围和沙盒出站清单。在获得审批固定之前，门禁会对每个目标发起请求。",
   "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "门禁已关闭，但该任务带有阻止规则：这些规则会被保存，但不会针对网络目标进行评估。",
   "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "有 {count} 个未完成任务关闭了目标审批（其中 {optOut} 个为明确关闭）。其他网络控制仍单独生效。",
-  "Target-gate status is unavailable. Check task settings before proceeding.": "目标审批状态暂时不可用。继续之前请检查任务设置。"
+  "Target-gate status is unavailable. Check task settings before proceeding.": "目标审批状态暂时不可用。继续之前请检查任务设置。",
+  "Large file: shown as plain text without line numbers or highlighting.": "文件较大：以纯文本显示，不含行号和语法高亮。",
+  "This image could not be displayed.": "无法显示此图片。",
+  "Showing the last {shown} of {total}. Download the file to see all of it.": "仅显示 {total} 中的最后 {shown}。下载文件可查看全部内容。",
+  "Worker #{id} files": "执行器 #{id} 的文件"
 }
