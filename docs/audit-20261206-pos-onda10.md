@@ -152,3 +152,17 @@ números medidos, inferências marcadas como tal no corpo.*
   G5 limitações disclosed (fork carimba só o request inicial; `-race` sem gcc no host;
   wordlists fora do worker; ruído CRLF no Windows).
 - **Gate/deploy/smoke deste lote**: pendente no ledger ao final da sessão.
+---
+
+## Auditoria 2 (2026-12-06 tarde) — pós-onda-11, veredito FIX-FIRST → fechado
+
+Dupla de auditores (código + operação) sobre o tree pós-F1–F4. Achados e desfecho:
+
+- **C1** túnel O6 deadlockava no caminho feliz (drain do body do CONNECT + linha em branco sobrando como primeiro byte do protocolo tunelado) → parse manual do head + dreno só dos headers + `ece4cdd`. Teste agora tuneliza DE VERDADE (I4: pai dialava nome não-resolvível e passava pelo fallback).
+- **I1** fold de duplicatas usava vocabulário de estado fora do schema → `db.IntentTerminalState` (done/blocked/exhausted/stopped/deleted reabrem; open/running/paused foldam) + teste cobre exhausted/paused.
+- **I2** fd do EgressLogger prendia o TempDir no Windows → `defer logger.Close()` no teste.
+- **I3** `ARTEX_MAIN_NET` virara dependência hard → `probeNetwork` degrada a chain com log em vez de 404 no provisioning.
+- **I4/N2/M4/M5/M7** closed no mesmo commit (túnel real nos testes, half-close via interface, fold logado, comentário/custo documentados, 5 Links engolidos + NewEgressLogger viraram warn).
+- **Operação**: I1 backup inaugural OK (`backups/artex-db-20261206T161118Z.sql.gz`, 3.7GB, gzip -t validado) + .env consertado (UA sem aspas quebrava o source do bash); I2 tasks 9/10/11 arquivadas via API (task_archives #1-#3; watcher ArtexWatchCaixa5 é do projeto C2 — não era nosso); I5 prune seletivo (~volumes órfãos, rede rv-restore, postgres:17); C2/C3 deploy em cadeia (worker image re-constrói estágios Ansible após dockerignore novo quebrar cache).
+- **M1/M2/M3/N1/N3** docs/higiene no mesmo `ece4cdd` (CHANGELOG onda 11, recount tools.go 2379, knobs MAIN_NET/CAPTURE_UPSTREAM no OPS, compose bench órfão removido, seed normodl no host documentado).
+- **Backlog declarado (onda 11+ restante)**: M6 testes do scheduler (watermarks/fired-sets); G1–G5 da auditoria 1; deadline idle na conn do pai (N2 parcial — half-close feito, idle deadline não); poller intercept_pending com índice parcial (I3-operacional).
