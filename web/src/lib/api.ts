@@ -294,6 +294,32 @@ async function readBodyCapped(r: Response, maxBytes: number): Promise<Uint8Array
   }
 }
 
+// Task egress view: the allowlist the per-task proxy enforces and the recent decisions read from its
+// audit file. Degraded reads stay 200 (empty entries, scope_error), so every field is optional at runtime.
+export type TaskEgressEntry = {
+  task_id: string;
+  ts: string;
+  host: string;
+  port: number;
+  resolved_ip: string;
+  protocol: string;
+  decision: string;
+  bytes: number;
+};
+
+export type TaskEgressView = {
+  sandbox_mode: string;
+  domains: string[] | null;
+  cidrs: string[] | null;
+  allow_rule_count: number;
+  scope_error: string;
+  audit_written: boolean;
+  audit_size: number;
+  audit_mtime: string;
+  entries: TaskEgressEntry[] | null;
+  entries_truncated: boolean;
+};
+
 export const api = {
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
@@ -543,6 +569,8 @@ export const api = {
 
   // Test scope list of this task (including scopes inherited from source tasks).
   taskScope: (id: string) => get<{ scope: TaskScopeRow[] }>(`/tasks/${id}/scope`),
+  // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
+  taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
   addTaskScope: (id: string, kind: string, value: string, reason?: string) =>
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
