@@ -100,3 +100,43 @@ func TestWsSearchFuzzyMatchesFoldersAndFiles(t *testing.T) {
 		t.Fatalf("expected fuzzy match 'Bilder2017' for query 'bilder17', got %+v", fuzzyHits)
 	}
 }
+
+func TestWsSearchTopKPrefersExactAndPrefixOverWeakFuzzy(t *testing.T) {
+	dir := t.TempDir()
+	// Create 120 shallow weak subsequence matches for "guarda" (g-u-a-r-d-a).
+	for i := 0; i < 120; i++ {
+		name := "g_u_a_r_d_a_" + string(rune('a'+i%26)) + "_" + string(rune('0'+i/26)) + ".txt"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("weak"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Place deep prefix matches that would previously be crowded out.
+	deep := filepath.Join(dir, "exfil", "DATEN-SERVER", "misc", "documents")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, fname := range []string{
+		"guarda-backup-25-06-19-02-29.txt",
+		"guarda-backup-25-06-19-02-30.txt",
+	} {
+		if err := os.WriteFile(filepath.Join(deep, fname), []byte("backup"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s := &Server{m: &Manager{dir: dir}}
+	hits := s.wsSearch(context.Background(), "guarda", 10, 12)
+
+	found := map[string]bool{}
+	for _, h := range hits {
+		found[h.Name] = true
+	}
+	for _, want := range []string{
+		"guarda-backup-25-06-19-02-29.txt",
+		"guarda-backup-25-06-19-02-30.txt",
+	} {
+		if !found[want] {
+			t.Fatalf("expected deep prefix match %q to beat shallow weak fuzzy matches, got %+v", want, hits)
+		}
+	}
+}

@@ -2,24 +2,28 @@ package server
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
 
 const (
-	defaultSearchLimit      = 8
-	defaultDirSearchLimit   = 10
-	defaultFileSearchLimit  = 12
-	maxSearchLimit          = 30
-	maxWorkspaceSearchVisit = 150000
-	workspaceSearchBudget   = 750 * time.Millisecond
+	defaultSearchLimit       = 8
+	defaultDirSearchLimit    = 10
+	defaultFileSearchLimit   = 12
+	maxSearchLimit           = 30
+	maxWorkspaceIndexEntries = 3_000_000
+	wsIndexTTL               = 60 * time.Second
+	wsIndexBuildBudget       = 15 * time.Second
+	maxSubsequenceScore      = 600
 )
 
 type taskSearchHit struct {
@@ -95,7 +99,16 @@ func (s *Server) globalSearch(w http.ResponseWriter, r *http.Request) {
 // "testprivat", "privatmann"; "prv" -> "privat"; "bilder17" -> "Bilder2017").
 func fuzzyScore(query, text string) (int, bool) {
 	q := strings.ToLower(strings.TrimSpace(query))
-	t := strings.ToLower(text)
+	if q == "" || text == "" {
+		return 0, false
+	}
+	return fuzzyScoreLower(q, []rune(q), strings.Fields(q), strings.ToLower(text), 0)
+}
+
+// fuzzyScoreLower scores a pre-lowercased query against a pre-lowercased text.
+// When minScore >= maxSubsequenceScore, the expensive subsequence fallback is
+// skipped because it can never beat already-collected substring/prefix matches.
+func fuzzyScoreLower(q string, qRunes []rune, qParts []string, t string, minScore int) (int, bool) {
 	if q == "" || t == "" {
 		return 0, false
 	}
@@ -115,20 +128,30 @@ func fuzzyScore(query, text string) (int, bool) {
 	}
 
 	// Multi-token: every whitespace-separated term must match.
-	if parts := strings.Fields(q); len(parts) > 1 {
+	if len(qParts) > 1 {
 		total := 0
-		for _, p := range parts {
-			sc, ok := fuzzyScore(p, t)
+		for _, p := range qParts {
+			sc, ok := fuzzyScoreLower(p, []rune(p), nil, t, 0)
 			if !ok {
 				return 0, false
 			}
 			total += sc
 		}
-		return total/len(parts) - 40, true
+		return total/len(qParts) - 40, true
+	}
+
+	if minScore >= maxSubsequenceScore {
+		return 0, false
+	}
+	if len(q) > len(t) {
+		return 0, false
+	}
+	// Fast ASCII first-byte rejection before rune decoding.
+	if q[0] < 0x80 && strings.IndexByte(t, q[0]) < 0 {
+		return 0, false
 	}
 
 	// Ordered-subsequence fuzzy match with consecutive & boundary bonuses.
-	qRunes := []rune(q)
 	tRunes := []rune(t)
 	if len(qRunes) > len(tRunes) {
 		return 0, false
@@ -167,7 +190,7 @@ func fuzzyScore(query, text string) (int, bool) {
 	if len(qRunes) >= 3 && span > len(qRunes)*4+8 {
 		return 0, false
 	}
-	return 300 + score - min(span-len(qRunes), 150), true
+	return min(300+score-min(span-len(qRunes), 150), maxSubsequenceScore), true
 }
 
 func (s *Server) searchTasks(query string, limit int) []taskSearchHit {
@@ -230,52 +253,126 @@ var wsSearchSkipDirs = map[string]bool{
 	".delete-staging":      true,
 }
 
-// wsSearch performs a confined breadth-first fuzzy search of workspace folders
-// and files matching query. Folders and files have separate result caps so
-// child files never crowd out matching directories. Symlinks are never followed
-// and platform-internal subtrees are skipped.
-func (s *Server) wsSearch(ctx context.Context, query string, dirLimit, fileLimit int) []fileSearchHit {
-	needle := strings.ToLower(strings.TrimSpace(query))
-	if needle == "" || (dirLimit <= 0 && fileLimit <= 0) || s.m == nil || s.m.dir == "" {
+// wsIndexEntry is a compact pointer-free record for one workspace folder or
+// file. Storing names in contiguous string arenas avoids per-file heap pointers
+// and keeps memory and GC overhead minimal even on million-file workspaces.
+type wsIndexEntry struct {
+	parentIdx int32
+	nameOff   uint32
+	lowerOff  uint32
+	nameLen   uint16
+	lowerLen  uint16
+	dir       bool
+}
+
+type wsSearchIndex struct {
+	root     string
+	builtAt  time.Time
+	dirs     []string
+	nameBuf  string
+	lowerBuf string
+	entries  []wsIndexEntry
+}
+
+func (idx *wsSearchIndex) rawName(e wsIndexEntry) string {
+	return idx.nameBuf[e.nameOff : e.nameOff+uint32(e.nameLen)]
+}
+
+func (idx *wsSearchIndex) lowerName(e wsIndexEntry) string {
+	return idx.lowerBuf[e.lowerOff : e.lowerOff+uint32(e.lowerLen)]
+}
+
+func (idx *wsSearchIndex) relPath(e wsIndexEntry) string {
+	name := idx.rawName(e)
+	if e.parentIdx < 0 {
+		return name
+	}
+	return idx.dirs[e.parentIdx] + "/" + name
+}
+
+type wsSearchIndexCache struct {
+	mu       sync.Mutex
+	idx      *wsSearchIndex
+	building bool
+	ready    chan struct{}
+}
+
+func (c *wsSearchIndexCache) get(ctx context.Context, realRoot string) *wsSearchIndex {
+	c.mu.Lock()
+	if c.idx != nil && c.idx.root == realRoot {
+		cur := c.idx
+		if time.Since(cur.builtAt) >= wsIndexTTL && !c.building {
+			c.building = true
+			go c.rebuild(realRoot, nil)
+		}
+		c.mu.Unlock()
+		return cur
+	}
+
+	// First build (or root changed): single-flight build detached from the
+	// caller's request context so fast typing aborts do not restart indexing.
+	if !c.building {
+		c.building = true
+		c.ready = make(chan struct{})
+		go c.rebuild(realRoot, c.ready)
+	}
+	ch := c.ready
+	c.mu.Unlock()
+
+	select {
+	case <-ch:
+	case <-ctx.Done():
 		return nil
 	}
-	realRoot, err := resolveRealRoot(s.m.dir)
-	if err != nil {
-		return nil
+
+	c.mu.Lock()
+	idx := c.idx
+	c.mu.Unlock()
+	if idx != nil && idx.root == realRoot {
+		return idx
 	}
+	return nil
+}
+
+func (c *wsSearchIndexCache) rebuild(realRoot string, done chan struct{}) {
+	built := buildWsSearchIndex(realRoot)
+	c.mu.Lock()
+	if built != nil {
+		c.idx = built
+	}
+	c.building = false
+	if done != nil {
+		close(done)
+	}
+	c.mu.Unlock()
+}
+
+func buildWsSearchIndex(realRoot string) *wsSearchIndex {
 	root, err := os.OpenRoot(realRoot)
 	if err != nil {
 		return nil
 	}
 	defer root.Close()
 
-	type scoredFile struct {
-		hit   fileSearchHit
-		score int
+	type queueItem struct {
+		rel    string
+		dirIdx int32
 	}
 
-	matchPath := strings.Contains(needle, "/")
-	deadline := time.Now().Add(workspaceSearchBudget)
-	visited := 0
-	queue := []string{"."}
-	// Collect a wider pool before trimming so higher-scoring deep matches beat
-	// weak fuzzy matches at shallower levels.
-	dirCap := max(dirLimit*4, dirLimit)
-	fileCap := max(fileLimit*4, fileLimit)
-	dirHits := make([]scoredFile, 0, min(dirCap, 64))
-	fileHits := make([]scoredFile, 0, min(fileCap, 64))
+	deadline := time.Now().Add(wsIndexBuildBudget)
+	queue := []queueItem{{rel: ".", dirIdx: -1}}
+	var dirs []string
+	var entries []wsIndexEntry
+	var nameBuf, lowerBuf strings.Builder
 
-	for len(queue) > 0 && visited < maxWorkspaceSearchVisit {
-		if len(dirHits) >= dirCap && len(fileHits) >= fileCap {
-			break
-		}
-		if ctx.Err() != nil || time.Now().After(deadline) {
+	for len(queue) > 0 && len(entries) < maxWorkspaceIndexEntries {
+		if len(entries)&0x3fff == 0 && time.Now().After(deadline) {
 			break
 		}
 		cur := queue[0]
 		queue = queue[1:]
 
-		dir, err := root.Open(cur)
+		dir, err := root.Open(cur.rel)
 		if err != nil {
 			continue
 		}
@@ -286,8 +383,7 @@ func (s *Server) wsSearch(ctx context.Context, query string, dirLimit, fileLimit
 		}
 
 		for _, e := range ents {
-			visited++
-			if visited > maxWorkspaceSearchVisit {
+			if len(entries) >= maxWorkspaceIndexEntries {
 				break
 			}
 			// Never follow symlinks or special files.
@@ -300,77 +396,226 @@ func (s *Server) wsSearch(ctx context.Context, query string, dirLimit, fileLimit
 				continue
 			}
 			rel := name
-			if cur != "." {
-				rel = cur + "/" + name
+			if cur.rel != "." {
+				rel = cur.rel + "/" + name
 			}
 			abs := filepath.Join(realRoot, filepath.FromSlash(rel))
 			if workspacePathDenied(realRoot, abs) {
 				continue
 			}
 
-			if isDir {
-				queue = append(queue, rel)
-			}
-
-			score, ok := fuzzyScore(needle, name)
-			if !ok && matchPath {
-				if ps, pok := fuzzyScore(needle, rel); pok {
-					score = ps - 50
-					ok = true
-				}
-			}
-			if !ok {
+			lower := strings.ToLower(name)
+			if len(name) > math.MaxUint16 || len(lower) > math.MaxUint16 {
 				continue
 			}
+			if uint64(nameBuf.Len())+uint64(len(name)) > math.MaxUint32 ||
+				uint64(lowerBuf.Len())+uint64(len(lower)) > math.MaxUint32 {
+				break
+			}
+
+			nameOff := uint32(nameBuf.Len())
+			nameBuf.WriteString(name)
+			lowerOff := uint32(lowerBuf.Len())
+			lowerBuf.WriteString(lower)
+
+			entries = append(entries, wsIndexEntry{
+				parentIdx: cur.dirIdx,
+				nameOff:   nameOff,
+				lowerOff:  lowerOff,
+				nameLen:   uint16(len(name)),
+				lowerLen:  uint16(len(lower)),
+				dir:       isDir,
+			})
 
 			if isDir {
-				if len(dirHits) < dirCap {
-					dirHits = append(dirHits, scoredFile{
-						hit: fileSearchHit{
-							Name: name,
-							Path: rel,
-							Dir:  true,
-						},
-						score: score,
-					})
-				}
-			} else if len(fileHits) < fileCap {
-				var size int64
-				if info, err := e.Info(); err == nil {
-					size = info.Size()
-				}
-				fileHits = append(fileHits, scoredFile{
-					hit: fileSearchHit{
-						Name: name,
-						Path: rel,
-						Dir:  false,
-						Size: size,
-					},
-					score: score,
-				})
+				nextIdx := int32(len(dirs))
+				dirs = append(dirs, rel)
+				queue = append(queue, queueItem{rel: rel, dirIdx: nextIdx})
 			}
 		}
 	}
 
-	sortScored := func(items []scoredFile, capLimit int) []fileSearchHit {
-		sort.SliceStable(items, func(i, j int) bool {
-			if items[i].score != items[j].score {
-				return items[i].score > items[j].score
+	return &wsSearchIndex{
+		root:     realRoot,
+		builtAt:  time.Now(),
+		dirs:     dirs,
+		nameBuf:  nameBuf.String(),
+		lowerBuf: lowerBuf.String(),
+		entries:  entries,
+	}
+}
+
+type wsScoredEntry struct {
+	entryIdx int
+	score    int
+	nameLen  int
+}
+
+func wsEntryBetter(a, b wsScoredEntry) bool {
+	if a.score != b.score {
+		return a.score > b.score
+	}
+	if a.nameLen != b.nameLen {
+		return a.nameLen < b.nameLen
+	}
+	return a.entryIdx < b.entryIdx
+}
+
+type wsTopK struct {
+	limit    int
+	items    []wsScoredEntry
+	worstIdx int
+}
+
+func newWsTopK(limit int) wsTopK {
+	if limit <= 0 {
+		return wsTopK{}
+	}
+	return wsTopK{
+		limit: limit,
+		items: make([]wsScoredEntry, 0, limit),
+	}
+}
+
+func (k *wsTopK) minScore() int {
+	if k.limit <= 0 {
+		return math.MaxInt
+	}
+	if len(k.items) < k.limit {
+		return 0
+	}
+	return k.items[k.worstIdx].score
+}
+
+func (k *wsTopK) recomputeWorst() {
+	w := 0
+	for i := 1; i < len(k.items); i++ {
+		if wsEntryBetter(k.items[w], k.items[i]) {
+			w = i
+		}
+	}
+	k.worstIdx = w
+}
+
+func (k *wsTopK) push(cand wsScoredEntry) {
+	if k.limit <= 0 {
+		return
+	}
+	if len(k.items) < k.limit {
+		k.items = append(k.items, cand)
+		if len(k.items) == k.limit {
+			k.recomputeWorst()
+		}
+		return
+	}
+	if wsEntryBetter(cand, k.items[k.worstIdx]) {
+		k.items[k.worstIdx] = cand
+		k.recomputeWorst()
+	}
+}
+
+// wsSearch performs a confined fuzzy search of workspace folders and files
+// matching query using a cached in-memory arena index. Folders and files have
+// separate top-K caps so weak fuzzy matches or child files never crowd out
+// exact/prefix matches anywhere in the workspace. Symlinks are never followed
+// and platform-internal subtrees are skipped.
+func (s *Server) wsSearch(ctx context.Context, query string, dirLimit, fileLimit int) []fileSearchHit {
+	needle := strings.ToLower(strings.TrimSpace(query))
+	if needle == "" || (dirLimit <= 0 && fileLimit <= 0) || s.m == nil || s.m.dir == "" {
+		return nil
+	}
+	realRoot, err := resolveRealRoot(s.m.dir)
+	if err != nil {
+		return nil
+	}
+
+	idx := s.wsSearchIdx.get(ctx, realRoot)
+	if idx == nil {
+		return nil
+	}
+
+	qRunes := []rune(needle)
+	qParts := strings.Fields(needle)
+	matchPath := strings.Contains(needle, "/")
+	dirTop := newWsTopK(dirLimit)
+	fileTop := newWsTopK(fileLimit)
+
+	for i, e := range idx.entries {
+		if i&0x7fff == 0 && ctx.Err() != nil {
+			break
+		}
+		var floor int
+		if e.dir {
+			if dirLimit <= 0 {
+				continue
 			}
-			return len(items[i].hit.Path) < len(items[j].hit.Path)
+			floor = dirTop.minScore()
+		} else {
+			if fileLimit <= 0 {
+				continue
+			}
+			floor = fileTop.minScore()
+		}
+
+		score, ok := fuzzyScoreLower(needle, qRunes, qParts, idx.lowerName(e), floor)
+		if !ok && matchPath {
+			lowerRel := strings.ToLower(idx.relPath(e))
+			if ps, pok := fuzzyScoreLower(needle, qRunes, qParts, lowerRel, floor+50); pok {
+				score = ps - 50
+				ok = true
+			}
+		}
+		if !ok {
+			continue
+		}
+
+		cand := wsScoredEntry{entryIdx: i, score: score, nameLen: int(e.nameLen)}
+		if e.dir {
+			dirTop.push(cand)
+		} else {
+			fileTop.push(cand)
+		}
+	}
+
+	sort.Slice(dirTop.items, func(i, j int) bool {
+		return wsEntryBetter(dirTop.items[i], dirTop.items[j])
+	})
+	sort.Slice(fileTop.items, func(i, j int) bool {
+		return wsEntryBetter(fileTop.items[i], fileTop.items[j])
+	})
+
+	out := make([]fileSearchHit, 0, len(dirTop.items)+len(fileTop.items))
+	for _, item := range dirTop.items {
+		e := idx.entries[item.entryIdx]
+		out = append(out, fileSearchHit{
+			Name: idx.rawName(e),
+			Path: idx.relPath(e),
+			Dir:  true,
 		})
-		if len(items) > capLimit {
-			items = items[:capLimit]
-		}
-		out := make([]fileSearchHit, len(items))
-		for i, item := range items {
-			out[i] = item.hit
-		}
-		return out
 	}
 
-	out := make([]fileSearchHit, 0, dirLimit+fileLimit)
-	out = append(out, sortScored(dirHits, dirLimit)...)
-	out = append(out, sortScored(fileHits, fileLimit)...)
+	var root *os.Root
+	if len(fileTop.items) > 0 {
+		root, _ = os.OpenRoot(realRoot)
+		if root != nil {
+			defer root.Close()
+		}
+	}
+	for _, item := range fileTop.items {
+		e := idx.entries[item.entryIdx]
+		rel := idx.relPath(e)
+		var size int64
+		if root != nil {
+			if info, err := root.Stat(rel); err == nil {
+				size = info.Size()
+			}
+		}
+		out = append(out, fileSearchHit{
+			Name: idx.rawName(e),
+			Path: rel,
+			Dir:  false,
+			Size: size,
+		})
+	}
 	return out
 }
