@@ -374,6 +374,8 @@ export interface TaskScopeRow {
   value?: string;
   source: "auto" | "agent" | "manual";
   reason?: string;
+  approved_by_operator: boolean;
+  expanded?: boolean; // omitted when false (json omitempty)
 }
 
 export type CompanyScopeKind = "domain" | "ip" | "cidr" | "icp" | "keyword";

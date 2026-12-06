@@ -26,6 +26,7 @@
     "test:chat-filter": "node --test src/lib/chat-agent-filter.test.mjs",
     "test:openai-compatible": "node --test src/lib/openai-compatible.test.mjs",
     "test:reducers": "node --import ./scripts/register-alias.mjs --test \"src/lib/reducers/*.test.mjs\" \"src/**/_state/*.test.mjs\" src/lib/utils.test.mjs",
+    "test:scope-approval": "node --import ./scripts/register-alias.mjs --test src/lib/scope-approval.test.mjs",
     "test:activity-merge": "node --test src/lib/activity-merge.test.mjs",
     "test:chat-mentions": "node --test src/lib/chat-mentions.test.mjs",
     "test:format": "node --test src/lib/format.test.mjs",
