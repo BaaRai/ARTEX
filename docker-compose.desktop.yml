@@ -25,6 +25,18 @@
 # The default docker-compose.yml is left untouched, so native-Linux installs,
 # where host bind mounts work, keep their ./data, ./keys and ./skills directories.
 #
+# artex-runner keeps the same `data` volume at /app/data: it is the service that
+# creates the worker and per-task egress proxy through the engine socket, and it
+# derives their mounts from the /app/data it sees (data/tasks/<id>, and
+# data/egress-audit/<id> for the proxy), so the panel and the task containers must
+# share one tree. On an Engine API >= 1.45 the task directory is mounted as a
+# subpath of the volume (`Mount.VolumeOptions.Subpath`), which keeps /workspace
+# inside the volume: a symlink planted in the volume cannot redirect it. On older
+# engines the runner falls back to a bind of the volume's mountpoint, which is
+# not symlink-hardened. Setting an absolute ARTEX_HOST_WORKSPACE_ROOT or
+# ARTEX_HOST_AUDIT_ROOT in .env short-circuits this resolution and re-breaks
+# /workspace; the named volumes need neither.
+#
 # Named volumes persist across rebuilds. /app/skills is seeded from the image's
 # baked skills the first time the volume is created; later image skill updates do
 # not overwrite it. Inspect or refresh the volumes from the host with, e.g.:
@@ -39,6 +51,13 @@ services:
       - data:/app/data
       - keys:/app/keys
       - skills:/app/skills
+
+  artex-runner:
+    # !override replaces the base list; a plain merge would keep the
+    # ./data/tasks and ./data/egress-audit binds, which shadow the volume.
+    volumes: !override
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - data:/app/data
 
 volumes:
   data:
