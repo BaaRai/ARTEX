@@ -36,10 +36,18 @@ go test ./cyberdeception/        # vet-clean; 3 tests (bait hit, non-bait ignore
 
 ```sh
 ./decoyd -addr :18080 \
-  -alert-webhook https://your-soar/alerts \
-  -isolate-url   https://your-artex/api/isolate     # optional
-# env equivalents: DECOY_ALERT_WEBHOOK, DECOY_ISOLATE_URL
+  -alert-webhook   https://your-soar/alerts \
+  -isolate-url     https://your-artex/api/isolate   # optional \
+  -trusted-proxies 10.0.0.0/8,127.0.0.1/32          # only these may set X-Forwarded-For
+# env equivalents: DECOY_ALERT_WEBHOOK, DECOY_ISOLATE_URL, DECOY_TRUSTED_PROXIES
 ```
+
+The source IP drives the isolate action, so it must not be spoofable: by default
+`decoyd` uses the socket peer and **ignores `X-Forwarded-For`**. Only set
+`-trusted-proxies` (your real edge/LB CIDRs) if `decoyd` sits behind a proxy; it then
+takes the right-most XFF entry that is not itself a trusted proxy. The `Authorization`
+header is fingerprinted, never logged in the clear, and the isolate de-dupe map is
+TTL-bounded (1h) and capped.
 
 Place it on an address attackers reach (e.g. alongside the scanned service, or as a
 sentinel in the scope). Add more lures by editing `baitPaths` in `decoyd.go`.

@@ -14,6 +14,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"log"
@@ -50,27 +52,72 @@ type detection struct {
 }
 
 type sink struct {
-	mu            sync.Mutex
-	client        *http.Client
-	alertWebhook  string
-	isolateURL    string
-	seen          map[string]time.Time // remoteIP -> first seen, for simple de-dupe of isolate calls
+	mu             sync.Mutex
+	client         *http.Client
+	alertWebhook   string
+	isolateURL     string
+	trustedProxies []*net.IPNet          // only these may set X-Forwarded-For
+	seen           map[string]time.Time  // remoteIP -> last isolate, de-duped + TTL-bounded
+	seenTTL        time.Duration
+	maxSeen        int
 }
 
-func clientIP(r *http.Request) string {
-	// Honor one layer of X-Forwarded-For only if present (deployments behind a proxy);
-	// otherwise the socket peer. We never trust it for auth — only for labeling.
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i >= 0 {
-			return strings.TrimSpace(xff[:i])
+func (s *sink) isTrustedProxy(ip net.IP) bool {
+	for _, n := range s.trustedProxies {
+		if n.Contains(ip) {
+			return true
 		}
-		return strings.TrimSpace(xff)
 	}
+	return false
+}
+
+// clientIP returns the source used for labeling AND for the isolate action, so it must
+// not be attacker-spoofable. Default to the socket peer. Honor X-Forwarded-For ONLY when
+// the socket peer is a configured trusted proxy, and then take the right-most entry that
+// is not itself a trusted proxy (the real client as seen by our edge).
+func (s *sink) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	peer := net.ParseIP(host)
+	if peer == nil || !s.isTrustedProxy(peer) {
+		return host // untrusted peer: ignore any XFF it set
+	}
+	xff := r.Header.Get("X-Forwarded-For")
+	if xff == "" {
+		return host
+	}
+	parts := strings.Split(xff, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		ipStr := strings.TrimSpace(parts[i])
+		ip := net.ParseIP(ipStr)
+		if ip == nil || s.isTrustedProxy(ip) {
+			continue
+		}
+		return ipStr
 	}
 	return host
+}
+
+// shouldIsolate returns true at most once per source within seenTTL, and bounds memory:
+// expired entries are swept each call and the map never grows past maxSeen.
+func (s *sink) shouldIsolate(ip string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for k, t := range s.seen {
+		if now.Sub(t) > s.seenTTL {
+			delete(s.seen, k)
+		}
+	}
+	if t, ok := s.seen[ip]; ok && now.Sub(t) <= s.seenTTL {
+		return false
+	}
+	if len(s.seen) < s.maxSeen {
+		s.seen[ip] = now
+	}
+	return true
 }
 
 func (s *sink) record(d detection) {
@@ -81,18 +128,10 @@ func (s *sink) record(d detection) {
 	if s.alertWebhook != "" {
 		go s.post(s.alertWebhook, d)
 	}
-	if s.isolateURL != "" {
-		s.mu.Lock()
-		_, dup := s.seen[d.RemoteIP]
-		if !dup {
-			s.seen[d.RemoteIP] = time.Now()
-		}
-		s.mu.Unlock()
-		if !dup {
-			// Ask ARTEX (or the operator's SOAR) to quarantine the source. This acts on
-			// OUR infrastructure (revoke scope / block at our perimeter), not the caller's.
-			go s.post(s.isolateURL, map[string]string{"isolate_ip": d.RemoteIP, "reason": "decoy_hit:" + d.Path})
-		}
+	if s.isolateURL != "" && s.shouldIsolate(d.RemoteIP) {
+		// Ask ARTEX (or the operator's SOAR) to quarantine the source. This acts on
+		// OUR infrastructure (revoke scope / block at our perimeter), not the caller's.
+		go s.post(s.isolateURL, map[string]string{"isolate_ip": d.RemoteIP, "reason": "decoy_hit:" + d.Path})
 	}
 }
 
@@ -114,15 +153,57 @@ func (s *sink) post(url string, payload any) {
 	resp.Body.Close()
 }
 
+// redactAuth avoids storing a raw credential: keep the scheme plus a short fingerprint
+// of the value, enough to correlate repeat offenders without logging the secret.
+func redactAuth(v string) string {
+	scheme := v
+	if i := strings.IndexByte(v, ' '); i >= 0 {
+		scheme = v[:i]
+	}
+	sum := sha256.Sum256([]byte(v))
+	return scheme + " <redacted:" + hex.EncodeToString(sum[:4]) + ">"
+}
+
 func interestingHeaders(r *http.Request) map[string]string {
-	keep := []string{"User-Agent", "Accept", "Accept-Encoding", "Authorization", "X-Forwarded-For", "Referer"}
-	h := make(map[string]string, len(keep))
+	keep := []string{"User-Agent", "Accept", "Accept-Encoding", "X-Forwarded-For", "Referer"}
+	h := make(map[string]string, len(keep)+1)
 	for _, k := range keep {
 		if v := r.Header.Get(k); v != "" {
 			h[k] = v
 		}
 	}
+	if v := r.Header.Get("Authorization"); v != "" {
+		h["Authorization"] = redactAuth(v) // never store the raw token
+	}
 	return h
+}
+
+// parseCIDRs parses a comma-separated list of CIDRs (or bare IPs) into networks.
+func parseCIDRs(s string) ([]*net.IPNet, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	var out []*net.IPNet
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if !strings.Contains(part, "/") {
+			if strings.Contains(part, ":") {
+				part += "/128"
+			} else {
+				part += "/32"
+			}
+		}
+		_, n, err := net.ParseCIDR(part)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, nil
 }
 
 // newHandler wires the bait paths and a health endpoint. Extracted so tests can drive
@@ -134,7 +215,7 @@ func newHandler(s *sink) http.Handler {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			s.record(detection{
 				Time:      time.Now().UTC().Format(time.RFC3339),
-				RemoteIP:  clientIP(r),
+				RemoteIP:  s.clientIP(r),
 				Method:    r.Method,
 				Path:      r.URL.Path,
 				UserAgent: r.Header.Get("User-Agent"),
@@ -154,13 +235,22 @@ func main() {
 	addr := flag.String("addr", ":18080", "listen address")
 	alertWebhook := flag.String("alert-webhook", os.Getenv("DECOY_ALERT_WEBHOOK"), "POST each detection here (JSON)")
 	isolateURL := flag.String("isolate-url", os.Getenv("DECOY_ISOLATE_URL"), "POST {isolate_ip,reason} here on first hit per source")
+	trusted := flag.String("trusted-proxies", os.Getenv("DECOY_TRUSTED_PROXIES"), "comma-separated CIDRs allowed to set X-Forwarded-For (empty = trust none, use socket peer)")
 	flag.Parse()
 
+	nets, err := parseCIDRs(*trusted)
+	if err != nil {
+		log.Fatalf("invalid -trusted-proxies: %v", err)
+	}
+
 	s := &sink{
-		client:       &http.Client{Timeout: 5 * time.Second},
-		alertWebhook: *alertWebhook,
-		isolateURL:   *isolateURL,
-		seen:         make(map[string]time.Time),
+		client:         &http.Client{Timeout: 5 * time.Second},
+		alertWebhook:   *alertWebhook,
+		isolateURL:     *isolateURL,
+		trustedProxies: nets,
+		seen:           make(map[string]time.Time),
+		seenTTL:        time.Hour,
+		maxSeen:        100_000,
 	}
 
 	srv := &http.Server{

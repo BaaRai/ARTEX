@@ -17,6 +17,8 @@ func newTestSink(alert, isolate string) *sink {
 		alertWebhook: alert,
 		isolateURL:   isolate,
 		seen:         make(map[string]time.Time),
+		seenTTL:      time.Hour,
+		maxSeen:      1000,
 	}
 }
 
@@ -100,6 +102,44 @@ func TestIsolateCalledOncePerSource(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if n := atomic.LoadInt32(&isolates); n != 1 {
 		t.Fatalf("isolate called %d times, want 1 (deduped per source)", n)
+	}
+}
+
+func TestClientIPIgnoresSpoofedXFFFromUntrustedPeer(t *testing.T) {
+	s := newTestSink("", "")
+	r := httptest.NewRequest(http.MethodGet, "/.git/config", nil)
+	r.RemoteAddr = "203.0.113.9:4444"
+	r.Header.Set("X-Forwarded-For", "8.8.8.8") // attacker tries to frame 8.8.8.8
+	if got := s.clientIP(r); got != "203.0.113.9" {
+		t.Fatalf("clientIP = %q, want socket peer 203.0.113.9 (XFF must be ignored)", got)
+	}
+}
+
+func TestClientIPHonorsXFFOnlyFromTrustedProxy(t *testing.T) {
+	nets, err := parseCIDRs("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSink("", "")
+	s.trustedProxies = nets
+	r := httptest.NewRequest(http.MethodGet, "/.git/config", nil)
+	r.RemoteAddr = "10.0.0.1:5555"                               // trusted proxy
+	r.Header.Set("X-Forwarded-For", "203.0.113.7, 10.0.0.1")     // real client, then proxy
+	if got := s.clientIP(r); got != "203.0.113.7" {
+		t.Fatalf("clientIP = %q, want right-most non-proxy 203.0.113.7", got)
+	}
+}
+
+func TestAuthorizationHeaderIsRedacted(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/.env.bak", nil)
+	r.Header.Set("Authorization", "Bearer super-secret-token-value")
+	h := interestingHeaders(r)
+	got := h["Authorization"]
+	if strings.Contains(got, "super-secret-token-value") {
+		t.Fatalf("raw token leaked in headers: %q", got)
+	}
+	if !strings.HasPrefix(got, "Bearer <redacted:") {
+		t.Fatalf("redaction format = %q, want scheme + fingerprint", got)
 	}
 }
 

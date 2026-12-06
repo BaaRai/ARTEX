@@ -12,24 +12,19 @@
 # (see docker-compose.harden-egress.yml). Rules persist in the shared netns after
 # this script exits, so the artex container itself keeps cap_drop: [ALL].
 #
+# Rules are installed for BOTH IPv4 (iptables) and IPv6 (ip6tables) so a loader
+# cannot bypass the policy over IPv6. In an enforcing mode, if ip6tables is missing
+# we fail closed: disable IPv6 in the netns, or exit non-zero if even that fails.
+#
 # MODES (env MODE, default "detect"):
 #   detect           - BLOCK NOTHING. Log every new non-loopback connection made by
-#                      the tool UID (kernel LOG, prefix "ARTEX-EGRESS-TOOL"). Zero
-#                      breakage. Feed these logs to cyberdeception/ for C2-beacon
-#                      alerting. Start here.
-#   enforce-strict   - Tool UID may reach ONLY loopback (the in-container MITM proxy
-#                      on 127.0.0.1:8788). All other tool-initiated outbound is
-#                      dropped. Collapses the C2 chain to a logged, failed connect.
-#                      REQUIRES that all legitimate target traffic is routed through
-#                      the proxy (HTTP_PROXY/ALL_PROXY, already set). Direct-socket
-#                      tools (e.g. `nmap` straight to a target IP) will NOT reach the
-#                      target in this mode.
-#   enforce-allowlist- Tool UID may reach loopback + any IP in the ipset "artex_scope".
-#                      ARTEX (or an operator hook) must `ipset add artex_scope <ip>`
-#                      when a target is approved/pinned and `ipset del` when the
-#                      session ends. Lets direct-socket scanners reach in-scope hosts
-#                      while still dropping arbitrary C2 egress. Recommended once the
-#                      scope hook is wired.
+#                      the tool UID (prefix "ARTEX-EGRESS-TOOL"). Zero breakage.
+#   enforce-strict   - Tool UID may reach ONLY loopback (the in-container MITM proxy).
+#                      All other tool-initiated outbound is dropped. REQUIRES all
+#                      legitimate target traffic to go through the proxy.
+#   enforce-allowlist- Tool UID may reach loopback + any IP in ipset "artex_scope"
+#                      (IPv4) / "artex_scope6" (IPv6). ARTEX must add/remove scope IPs
+#                      per approved target.
 #
 # ENV:
 #   TOOL_UID   tool/executor UID to govern (default 10001, = ARTEX DefaultExecUID)
@@ -44,46 +39,78 @@ CHAIN="ARTEX_EGRESS"
 have() { command -v "$1" >/dev/null 2>&1; }
 have iptables || { echo "egress-firewall: iptables not found in this image" >&2; exit 1; }
 
-# Idempotent: wipe our chain and its OUTPUT hook, then rebuild.
-iptables -D OUTPUT -j "$CHAIN" 2>/dev/null || true
-iptables -F "$CHAIN" 2>/dev/null || true
-iptables -N "$CHAIN" 2>/dev/null || true
+# apply_family IPTBIN SCOPESET — install the egress chain for one address family.
+apply_family() {
+	IPT="$1"
+	SCOPESET="$2"
 
-# Everyone may use loopback (the proxy, DNS stub, local services).
-iptables -A "$CHAIN" -o lo -j RETURN
-# Let return traffic flow regardless of initiating UID.
-iptables -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+	# Idempotent: wipe our chain and its OUTPUT hook, then rebuild.
+	"$IPT" -D OUTPUT -j "$CHAIN" 2>/dev/null || true
+	"$IPT" -F "$CHAIN" 2>/dev/null || true
+	"$IPT" -N "$CHAIN" 2>/dev/null || true
 
-case "$MODE" in
-  detect)
-    iptables -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -m conntrack --ctstate NEW \
-      -j LOG --log-prefix "ARTEX-EGRESS-TOOL " --log-level 4
-    # detect never drops:
-    iptables -A "$CHAIN" -j RETURN
-    ;;
-  enforce-strict)
-    # Tool UID: only loopback (handled above) — everything else logged + dropped.
-    iptables -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -m conntrack --ctstate NEW \
-      -j LOG --log-prefix "ARTEX-EGRESS-DROP " --log-level 4
-    iptables -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -j DROP
-    iptables -A "$CHAIN" -j RETURN   # server/proxy (other UIDs) unrestricted
-    ;;
-  enforce-allowlist)
-    have ipset || { echo "egress-firewall: ipset required for enforce-allowlist" >&2; exit 1; }
-    ipset create artex_scope hash:ip -exist
-    iptables -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -m set --match-set artex_scope dst -j RETURN
-    iptables -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -p tcp --dport "$PROXY_PORT" -d 127.0.0.1 -j RETURN
-    iptables -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -m conntrack --ctstate NEW \
-      -j LOG --log-prefix "ARTEX-EGRESS-DROP " --log-level 4
-    iptables -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -j DROP
-    iptables -A "$CHAIN" -j RETURN
-    ;;
-  *)
-    echo "egress-firewall: unknown MODE '$MODE'" >&2; exit 2 ;;
-esac
+	# Everyone may use loopback (the proxy, DNS stub, local services).
+	"$IPT" -A "$CHAIN" -o lo -j RETURN
+	# Let return traffic flow regardless of initiating UID.
+	"$IPT" -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
 
-iptables -A OUTPUT -j "$CHAIN"
-echo "egress-firewall: mode=$MODE tool_uid=$TOOL_UID proxy_port=$PROXY_PORT rules installed"
+	case "$MODE" in
+	  detect)
+	    "$IPT" -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -m conntrack --ctstate NEW \
+	      -j LOG --log-prefix "ARTEX-EGRESS-TOOL " --log-level 4
+	    "$IPT" -A "$CHAIN" -j RETURN
+	    ;;
+	  enforce-strict)
+	    "$IPT" -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -m conntrack --ctstate NEW \
+	      -j LOG --log-prefix "ARTEX-EGRESS-DROP " --log-level 4
+	    "$IPT" -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -j DROP
+	    "$IPT" -A "$CHAIN" -j RETURN
+	    ;;
+	  enforce-allowlist)
+	    "$IPT" -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -m set --match-set "$SCOPESET" dst -j RETURN
+	    "$IPT" -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -p tcp --dport "$PROXY_PORT" -j RETURN
+	    "$IPT" -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -m conntrack --ctstate NEW \
+	      -j LOG --log-prefix "ARTEX-EGRESS-DROP " --log-level 4
+	    "$IPT" -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -j DROP
+	    "$IPT" -A "$CHAIN" -j RETURN
+	    ;;
+	  *)
+	    echo "egress-firewall: unknown MODE '$MODE'" >&2; exit 2 ;;
+	esac
+
+	"$IPT" -A OUTPUT -j "$CHAIN"
+}
+
+enforcing() { [ "$MODE" != "detect" ]; }
+
+# Create ipsets up front for the allowlist mode (one per family).
+if [ "$MODE" = "enforce-allowlist" ]; then
+	have ipset || { echo "egress-firewall: ipset required for enforce-allowlist" >&2; exit 1; }
+	ipset create artex_scope  hash:ip family inet  -exist
+	ipset create artex_scope6 hash:ip family inet6 -exist
+fi
+
+# IPv4.
+apply_family iptables artex_scope
+
+# IPv6: mirror the policy. If ip6tables is unavailable we must not leave an open
+# v6 path while v4 is locked down — fail closed.
+if have ip6tables; then
+	apply_family ip6tables artex_scope6
+elif enforcing; then
+	echo "egress-firewall: ip6tables missing — disabling IPv6 in netns (fail closed)" >&2
+	if sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1 \
+	   && sysctl -w net.ipv6.conf.default.disable_ipv6=1 >/dev/null 2>&1; then
+		echo "egress-firewall: IPv6 disabled"
+	else
+		echo "egress-firewall: cannot cover or disable IPv6 — refusing to run in $MODE" >&2
+		exit 3
+	fi
+else
+	echo "egress-firewall: ip6tables missing — IPv6 not logged (detect mode)" >&2
+fi
+
+echo "egress-firewall: mode=$MODE tool_uid=$TOOL_UID proxy_port=$PROXY_PORT rules installed (v4$(have ip6tables && echo +v6))"
 
 # Keep the sidecar alive so `docker compose down` cleanly tears the netns down.
 # (Rules live in artex's netns and vanish with it.)
