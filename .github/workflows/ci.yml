@@ -19,6 +19,7 @@ jobs:
       web: ${{ steps.filter.outputs.web }}
       python: ${{ steps.filter.outputs.python }}
       shell: ${{ steps.filter.outputs.shell }}
+      helm: ${{ steps.filter.outputs.helm }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: github.event_name == 'push'
@@ -46,6 +47,14 @@ jobs:
               - '**/*.py'
               - 'scripts/benchmark/**'
               - 'docs/examples/assessment-*.json'
+              - '.github/**'
+            # The chart, and the backend whose objects its admission policies admit.
+            helm:
+              - 'deploy/helm/**'
+              - 'sandbox/**'
+              - 'cmd/artex-runner/**'
+              - 'go.mod'
+              - 'go.sum'
               - '.github/**'
             # Added files too: a new top-level directory must appear in the bot summary.
             shell:
@@ -194,7 +203,7 @@ jobs:
       # shellcheck is preinstalled on the ubuntu runners. -S warning: the scripts
       # currently have only info-level notes (intentional A && B || C chains in
       # update.sh, an unquoted glob in backup.sh's prune), so fail on warnings.
-      - run: shellcheck -S warning install.sh update.sh start.sh scripts/backup.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-start-sh.sh
+      - run: shellcheck -S warning install.sh update.sh start.sh scripts/backup.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-start-sh.sh deploy/helm/test/check.sh deploy/helm/test/e2e-k3d.sh
       - run: bash scripts/test-extract-changelog-section.sh
       # start.sh is the Docker ENTRYPOINT and runs under dash there, as /bin/sh does here.
       - run: bash scripts/test-start-sh.sh
@@ -202,6 +211,62 @@ jobs:
       # directory; a truncated file list once made it deny that docs/ and
       # scripts/benchmark/ exist.
       - run: bash scripts/test-bot-context.sh
+
+  # The Helm chart without a cluster (deploy/helm/test/check.sh): lint, render
+  # and schema checks for each supported Kubernetes minor, the inputs the chart
+  # refuses, and its admission policies evaluated against every request
+  # sandbox/kube.go makes. The k3d end-to-end test (e2e-k3d.sh) is run by hand.
+  helm:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.helm == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # Checked against digests pinned here, not against a checksums file
+      # downloaded with the archive (see the Dockerfile tools stage).
+      HELM_VERSION: v4.3.2
+      HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            deploy/helm/test/chartcheck/go.sum
+      - name: install helm and kubeconform
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" linux-amd64/helm
+          install -m 0755 "$RUNNER_TEMP/linux-amd64/helm" "$bin/helm"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/kubeconform.tgz" "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  $RUNNER_TEMP/kubeconform.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/kubeconform.tgz" -C "$bin" kubeconform
+          echo "$bin" >> "$GITHUB_PATH"
+      - run: helm version --short && kubeconform -v
+      - name: go vet (chartcheck)
+        working-directory: deploy/helm/test/chartcheck
+        run: go vet ./...
+      - run: bash deploy/helm/test/check.sh
+        env:
+          OUT: ${{ runner.temp }}/helm-check
+      # The renders, logs and recorded requests, without the binary and schemas.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helm-check
+          path: |
+            ${{ runner.temp }}/helm-check
+            !${{ runner.temp }}/helm-check/chartcheck
+            !${{ runner.temp }}/helm-check/kc-cache
+          retention-days: 7
 
   web:
     needs: changes
