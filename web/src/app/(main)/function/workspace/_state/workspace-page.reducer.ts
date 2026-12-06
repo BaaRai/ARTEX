@@ -5,6 +5,9 @@ import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 /** Whether the sheet shows the file's preview or the text editor. */
 export type WorkspaceEditorMode = "preview" | "edit";
 
+/** Whether the directory listing is rendered as a table or as a thumbnail grid. */
+export type WorkspaceViewMode = "list" | "grid";
+
 /** File open in the view / edit sheet. */
 export type WorkspaceEditor = {
   file: WorkspaceFile;
@@ -26,6 +29,8 @@ export type WorkspaceMkdir = {
 export type WorkspacePageState = {
   /** Directory currently listed in the table, as returned by the server. */
   path: string;
+  /** Table list view or thumbnail tile grid view. */
+  viewMode: WorkspaceViewMode;
   /** Its entries. */
   list: ListState<WorkspaceEntry>;
   editor: WorkspaceEditor | null;
@@ -35,6 +40,7 @@ export type WorkspacePageState = {
 export type WorkspacePageAction =
   | ListAction<WorkspaceEntry>
   | { type: "pathChanged"; path: string }
+  | { type: "viewModeChanged"; viewMode: WorkspaceViewMode }
   | { type: "directoryLoaded"; path: string; entries: WorkspaceEntry[] }
   | { type: "fileOpened"; file: WorkspaceFile }
   | { type: "editorClosed" }
@@ -49,6 +55,7 @@ export type WorkspacePageAction =
 
 export const initialWorkspacePageState: WorkspacePageState = {
   path: "",
+  viewMode: "list",
   list: createList(),
   editor: null,
   mkdir: { open: false, name: "" },
@@ -68,6 +75,9 @@ export function workspacePageReducer(state: WorkspacePageState, action: Workspac
     case "pathChanged":
       if (action.path === state.path) return state;
       return { ...state, path: action.path };
+    case "viewModeChanged":
+      if (action.viewMode === state.viewMode) return state;
+      return { ...state, viewMode: action.viewMode };
     case "directoryLoaded":
       return {
         ...state,

@@ -2817,5 +2817,19 @@
   "Large file: shown as plain text without line numbers or highlighting.": "Tệp lớn: hiển thị dạng văn bản thuần, không có số dòng hay tô sáng cú pháp.",
   "This image could not be displayed.": "Không thể hiển thị hình ảnh này.",
   "Showing the last {shown} of {total}. Download the file to see all of it.": "Đang hiển thị {shown} cuối cùng trong tổng {total}. Tải tệp xuống để xem toàn bộ.",
-  "Worker #{id} files": "Tệp của worker #{id}"
+  "Worker #{id} files": "Tệp của worker #{id}",
+  "List view": "Chế độ danh sách",
+  "Grid view": "Chế độ lưới",
+  "Table": "Bảng",
+  "{rows} rows · {cols} columns": "{rows} hàng · {cols} cột",
+  "Showing first {shown} rows. Switch to Raw or download to see all rows.": "Đang hiển thị {shown} hàng đầu tiên. Chuyển sang Dạng thô hoặc tải xuống để xem tất cả.",
+  "Open in new tab": "Mở trong tab mới",
+  "This PDF could not be displayed.": "Không thể hiển thị tệp PDF này.",
+  "This media file could not be played.": "Không thể phát tệp phương tiện này.",
+  "Empty file": "Tệp trống",
+  "Binary file · showing first {shown} of {total} (hex view).": "Tệp nhị phân · hiển thị {shown} đầu tiên trong tổng {total} (xem dạng hex).",
+  "Binary file · {total} (hex view).": "Tệp nhị phân · {total} (xem dạng hex).",
+  "Folder": "Thư mục",
+  "Format JSON": "Định dạng JSON",
+  "Resize panel": "Thay đổi kích thước bảng"
 }

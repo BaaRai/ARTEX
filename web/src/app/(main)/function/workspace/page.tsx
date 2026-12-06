@@ -5,10 +5,13 @@ import * as React from "react";
 import {
   DownloadIcon,
   EyeIcon,
-  FileIcon,
   FolderIcon,
   FolderPlusIcon,
   HardDriveIcon,
+  LayoutGridIcon,
+  ListIcon,
+  Maximize2Icon,
+  Minimize2Icon,
   PencilIcon,
   RefreshCwIcon,
   SaveIcon,
@@ -25,6 +28,7 @@ import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -33,26 +37,45 @@ import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import {
+  WorkspaceHexPreview,
   WorkspaceImagePreview,
-  WorkspaceNoPreview,
+  WorkspaceMediaPreview,
+  WorkspacePdfPreview,
   WorkspaceTailPreview,
   WorkspaceTextPreview,
 } from "./_components/file-preview";
-import { workspaceImageType, workspacePreviewKind } from "./_state/file-preview";
+import { WorkspaceFileIcon, WorkspaceGrid } from "./_components/workspace-grid";
+import {
+  workspaceAudioType,
+  workspaceBinaryPreviewType,
+  workspaceImageType,
+  workspacePdfType,
+  workspacePreviewKind,
+  workspaceVideoType,
+} from "./_state/file-preview";
 import {
   initialWorkspacePageState,
   type WorkspaceEditorMode,
+  type WorkspaceViewMode,
   workspacePageReducer,
 } from "./_state/workspace-page.reducer";
 
+const VIEW_MODE_STORAGE_KEY = "artex.workspace.viewMode";
+const SHEET_WIDTH_STORAGE_KEY = "artex.workspace.sheetWidth";
+const DEFAULT_SHEET_WIDTH = 768;
+const MIN_SHEET_WIDTH = 420;
+
 /**
- * What the file sheet shows: an image, the text preview and editor, the end of
- * a file over the server's read limit, or a download prompt.
+ * What the file sheet shows: an image, PDF, video, audio, text preview/editor,
+ * the tail of a large text file, or a binary hex/ASCII inspector.
  */
-function sheetView(file: WorkspaceFile): "image" | "text" | "tail" | "none" {
+function sheetView(file: WorkspaceFile): "image" | "pdf" | "video" | "audio" | "text" | "tail" | "hex" {
   if (workspaceImageType(file.path)) return "image";
+  if (workspacePdfType(file.path)) return "pdf";
+  if (workspaceVideoType(file.path)) return "video";
+  if (workspaceAudioType(file.path)) return "audio";
   if (file.too_large) return "tail";
-  if (file.binary) return "none";
+  if (file.binary) return "hex";
   return "text";
 }
 
@@ -73,12 +96,68 @@ export default function WorkspacePage() {
     },
     [setUrlPath],
   );
-  const { list } = state;
+  const { list, viewMode } = state;
   const { items: entries } = list;
   // Counts as loading until the first listing settles (the list starts out idle).
   const loading = list.loading || !list.loaded;
   const { editor: edit, mkdir } = state;
+  const [sheetExpanded, setSheetExpanded] = React.useState(false);
+  const [sheetWidth, setSheetWidth] = React.useState(DEFAULT_SHEET_WIDTH);
+  const [resizing, setResizing] = React.useState(false);
   const uploadRef = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+      if (saved === "grid" || saved === "list") {
+        dispatch({ type: "viewModeChanged", viewMode: saved });
+      }
+      const savedWidth = Number(window.localStorage.getItem(SHEET_WIDTH_STORAGE_KEY));
+      if (Number.isFinite(savedWidth) && savedWidth >= MIN_SHEET_WIDTH) {
+        setSheetWidth(Math.min(savedWidth, Math.max(MIN_SHEET_WIDTH, window.innerWidth - 48)));
+      }
+    } catch {
+      // Ignore storage errors (private mode / disabled storage).
+    }
+  }, []);
+
+  const startResize = React.useCallback((ev: React.PointerEvent<HTMLDivElement>) => {
+    ev.preventDefault();
+    setSheetExpanded(false);
+    setResizing(true);
+
+    const clamp = (w: number) => Math.max(MIN_SHEET_WIDTH, Math.min(w, Math.max(MIN_SHEET_WIDTH, window.innerWidth - 48)));
+    let latestWidth = clamp(window.innerWidth - ev.clientX);
+    setSheetWidth(latestWidth);
+
+    const onMove = (moveEv: PointerEvent) => {
+      latestWidth = clamp(window.innerWidth - moveEv.clientX);
+      setSheetWidth(latestWidth);
+    };
+    const onUp = () => {
+      setResizing(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      try {
+        window.localStorage.setItem(SHEET_WIDTH_STORAGE_KEY, String(Math.round(latestWidth)));
+      } catch {
+        // Ignore storage errors.
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }, []);
+
+  const setViewMode = React.useCallback((next: WorkspaceViewMode) => {
+    dispatch({ type: "viewModeChanged", viewMode: next });
+    try {
+      window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
 
   const loadSequence = React.useRef(0);
   const load = React.useCallback((p: string) => {
@@ -116,8 +195,8 @@ export default function WorkspacePage() {
   }, [path]);
 
   const openFile = (e: WorkspaceEntry) => {
-    // An image skips /workspace/read, which would read up to 2 MiB only to report it as binary.
-    if (workspaceImageType(e.path)) {
+    // Images, PDFs, audio, and video skip /workspace/read, which would read up to 2 MiB only to report them as binary.
+    if (workspaceBinaryPreviewType(e.path)) {
       dispatch({ type: "fileOpened", file: { path: e.path, size: e.size, binary: true } });
       return;
     }
@@ -126,6 +205,12 @@ export default function WorkspacePage() {
       .then((f) => dispatch({ type: "fileOpened", file: f }))
       .catch((err) => toast.error(t("Failed to open file: {error}", { error: (err as Error).message })));
   };
+
+  const downloadFile = React.useCallback((filePath: string) => {
+    api
+      .workspaceDownload(filePath)
+      .catch((err) => toast.error(t("Download failed: {error}", { error: (err as Error).message })));
+  }, []);
 
   const saveFile = () => {
     if (!edit) return;
@@ -210,6 +295,40 @@ export default function WorkspacePage() {
           ))}
         </div>
         <div className="flex items-center gap-2">
+          <div className="flex items-center rounded-md border bg-background p-0.5">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant={viewMode === "list" ? "secondary" : "ghost"}
+                  size="icon"
+                  className="size-7"
+                  aria-label={t("List view")}
+                  aria-pressed={viewMode === "list"}
+                  onClick={() => setViewMode("list")}
+                >
+                  <ListIcon className="size-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t("List view")}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant={viewMode === "grid" ? "secondary" : "ghost"}
+                  size="icon"
+                  className="size-7"
+                  aria-label={t("Grid view")}
+                  aria-pressed={viewMode === "grid"}
+                  onClick={() => setViewMode("grid")}
+                >
+                  <LayoutGridIcon className="size-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t("Grid view")}</TooltipContent>
+            </Tooltip>
+          </div>
           <Button variant="outline" size="sm" onClick={() => dispatch({ type: "mkdirOpenChanged", open: true })}>
             <FolderPlusIcon /> {t("New folder")}
           </Button>
@@ -223,96 +342,149 @@ export default function WorkspacePage() {
         </div>
       </div>
 
-      <Card>
-        <CardContent className="p-0">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t("Name")}</TableHead>
-                <TableHead className="w-28 text-right">{t("Size")}</TableHead>
-                <TableHead className="w-40">{t("Modified")}</TableHead>
-                <TableHead className="w-24 text-right">{t("Actions")}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {entries.length === 0 && (
+      {viewMode === "grid" ? (
+        <WorkspaceGrid
+          entries={entries}
+          loading={loading}
+          onNavigate={navigateTo}
+          onOpenFile={openFile}
+          onDownload={downloadFile}
+          onDelete={del}
+        />
+      ) : (
+        <Card>
+          <CardContent className="p-0">
+            <Table>
+              <TableHeader>
                 <TableRow>
-                  <TableCell colSpan={4} className="text-muted-foreground py-10 text-center text-sm">
-                    {loading ? t("Loading…") : t("Empty directory")}
-                  </TableCell>
+                  <TableHead>{t("Name")}</TableHead>
+                  <TableHead className="w-28 text-right">{t("Size")}</TableHead>
+                  <TableHead className="w-40">{t("Modified")}</TableHead>
+                  <TableHead className="w-24 text-right">{t("Actions")}</TableHead>
                 </TableRow>
-              )}
-              {entries.map((e) => (
-                <TableRow key={e.path}>
-                  <TableCell>
-                    <button
-                      type="button"
-                      onClick={() => (e.dir ? navigateTo(e.path) : openFile(e))}
-                      className="flex items-center gap-2 text-left hover:underline"
-                    >
-                      {e.dir ? (
-                        <FolderIcon className="size-4 shrink-0 text-blue-500" />
-                      ) : (
-                        <FileIcon className="text-muted-foreground size-4 shrink-0" />
-                      )}
-                      <span className="truncate font-mono text-sm">{e.name}</span>
-                    </button>
-                  </TableCell>
-                  <TableCell className="text-muted-foreground text-right font-mono text-xs">
-                    {e.dir ? "—" : formatBytes(e.size)}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground text-xs">
-                    {formatShortDateTime(e.mtime, { year: true, seconds: false })}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center justify-end gap-1">
-                      {!e.dir && (
+              </TableHeader>
+              <TableBody>
+                {entries.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={4} className="text-muted-foreground py-10 text-center text-sm">
+                      {loading ? t("Loading…") : t("Empty directory")}
+                    </TableCell>
+                  </TableRow>
+                )}
+                {entries.map((e) => (
+                  <TableRow key={e.path}>
+                    <TableCell>
+                      <button
+                        type="button"
+                        onClick={() => (e.dir ? navigateTo(e.path) : openFile(e))}
+                        className="flex items-center gap-2 text-left hover:underline"
+                      >
+                        {e.dir ? (
+                          <FolderIcon className="size-4 shrink-0 text-blue-500" />
+                        ) : (
+                          <WorkspaceFileIcon path={e.path} className="size-4 shrink-0" />
+                        )}
+                        <span className="truncate font-mono text-sm">{e.name}</span>
+                      </button>
+                    </TableCell>
+                    <TableCell className="text-muted-foreground text-right font-mono text-xs">
+                      {e.dir ? "—" : formatBytes(e.size)}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground text-xs">
+                      {formatShortDateTime(e.mtime, { year: true, seconds: false })}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center justify-end gap-1">
+                        {!e.dir && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="size-7"
+                            title={t("Download")}
+                            onClick={() => downloadFile(e.path)}
+                          >
+                            <DownloadIcon className="size-3.5" />
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="size-7"
-                          title={t("Download")}
-                          onClick={() =>
-                            api
-                              .workspaceDownload(e.path)
-                              .catch((err) =>
-                                toast.error(t("Download failed: {error}", { error: (err as Error).message })),
-                              )
-                          }
+                          className="text-destructive size-7"
+                          title={t("Delete")}
+                          onClick={() => del(e)}
                         >
-                          <DownloadIcon className="size-3.5" />
+                          <Trash2Icon className="size-3.5" />
                         </Button>
-                      )}
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="text-destructive size-7"
-                        title={t("Delete")}
-                        onClick={() => del(e)}
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
 
       {/* File view / edit */}
       <Sheet open={edit !== null} onOpenChange={(o) => !o && dispatch({ type: "editorClosed" })}>
-        <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 data-[side=right]:sm:max-w-2xl">
+        <SheetContent
+          side="right"
+          style={{ width: sheetExpanded ? "92vw" : `${sheetWidth}px`, maxWidth: "100vw" }}
+          className={cn(
+            "flex flex-col gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-none",
+            resizing ? "transition-none select-none" : "transition-[width] duration-150",
+          )}
+        >
+          {/* Left-edge drag handle to resize the preview panel */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("Resize panel")}
+            title={t("Resize panel")}
+            onPointerDown={startResize}
+            className="group absolute inset-y-0 left-0 z-20 -ml-1 hidden w-2.5 cursor-ew-resize items-center justify-center sm:flex"
+          >
+            <div
+              className={cn(
+                "h-full w-0.5 transition-colors group-hover:bg-primary/60",
+                resizing ? "bg-primary" : "bg-transparent",
+              )}
+            />
+            <div
+              className={cn(
+                "absolute h-10 w-1.5 rounded-full bg-border transition-colors group-hover:bg-primary/80",
+                resizing && "bg-primary",
+              )}
+            />
+          </div>
+          {/* Transparent drag overlay so embedded PDF iframes never swallow pointer events while resizing */}
+          {resizing && <div className="fixed inset-0 z-50 cursor-ew-resize" />}
           {edit && (
             <>
-              <SheetHeader className="border-b p-4">
-                <SheetTitle className="flex items-center gap-2 truncate font-mono text-sm">
-                  <FileIcon className="size-4 shrink-0" />
-                  <span className="truncate" title={edit.file.path}>
-                    {edit.file.path}
-                  </span>
-                </SheetTitle>
+              <SheetHeader className="border-b p-4 pr-12">
+                <div className="flex items-center justify-between gap-2">
+                  <SheetTitle className="flex min-w-0 items-center gap-2 truncate font-mono text-sm">
+                    <WorkspaceFileIcon path={edit.file.path} className="size-4 shrink-0" />
+                    <span className="truncate" title={edit.file.path}>
+                      {edit.file.path}
+                    </span>
+                  </SheetTitle>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-7 shrink-0"
+                        aria-label={sheetExpanded ? t("Collapse") : t("Expand")}
+                        onClick={() => setSheetExpanded((v) => !v)}
+                      >
+                        {sheetExpanded ? <Minimize2Icon className="size-4" /> : <Maximize2Icon className="size-4" />}
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">{sheetExpanded ? t("Collapse") : t("Expand")}</TooltipContent>
+                  </Tooltip>
+                </div>
                 <span className="text-muted-foreground text-xs">{formatBytes(edit.file.size)}</span>
               </SheetHeader>
 
@@ -324,14 +496,32 @@ export default function WorkspacePage() {
                   type={workspaceImageType(edit.file.path) ?? ""}
                 />
               )}
+              {view === "pdf" && (
+                <WorkspacePdfPreview key={edit.file.path} path={edit.file.path} size={edit.file.size} />
+              )}
+              {view === "video" && (
+                <WorkspaceMediaPreview
+                  key={edit.file.path}
+                  path={edit.file.path}
+                  size={edit.file.size}
+                  type={workspaceVideoType(edit.file.path) ?? ""}
+                  kind="video"
+                />
+              )}
+              {view === "audio" && (
+                <WorkspaceMediaPreview
+                  key={edit.file.path}
+                  path={edit.file.path}
+                  size={edit.file.size}
+                  type={workspaceAudioType(edit.file.path) ?? ""}
+                  kind="audio"
+                />
+              )}
               {view === "tail" && (
                 <WorkspaceTailPreview key={edit.file.path} path={edit.file.path} size={edit.file.size} />
               )}
-              {view === "none" && (
-                <WorkspaceNoPreview
-                  path={edit.file.path}
-                  message={t("Binary file; online preview/editing is not supported.")}
-                />
+              {view === "hex" && (
+                <WorkspaceHexPreview key={edit.file.path} path={edit.file.path} size={edit.file.size} />
               )}
               {view === "text" && (
                 <>
@@ -351,7 +541,11 @@ export default function WorkspacePage() {
                       </TabsList>
                     </div>
                     <TabsContent value="preview" className="flex min-h-0 flex-col">
-                      <WorkspaceTextPreview content={edit.content} kind={workspacePreviewKind(edit.file.path)} />
+                      <WorkspaceTextPreview
+                        content={edit.content}
+                        kind={workspacePreviewKind(edit.file.path)}
+                        path={edit.file.path}
+                      />
                     </TabsContent>
                     <TabsContent value="edit" className="min-h-0 p-3">
                       <Textarea

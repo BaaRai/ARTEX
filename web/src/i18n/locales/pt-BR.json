@@ -2817,5 +2817,19 @@
   "Large file: shown as plain text without line numbers or highlighting.": "Arquivo grande: exibido como texto simples, sem números de linha nem destaque.",
   "This image could not be displayed.": "Não foi possível exibir esta imagem.",
   "Showing the last {shown} of {total}. Download the file to see all of it.": "Exibindo os últimos {shown} de {total}. Baixe o arquivo para ver tudo.",
-  "Worker #{id} files": "Arquivos do worker #{id}"
+  "Worker #{id} files": "Arquivos do worker #{id}",
+  "List view": "Visualização em lista",
+  "Grid view": "Visualização em grade",
+  "Table": "Tabela",
+  "{rows} rows · {cols} columns": "{rows} linhas · {cols} colunas",
+  "Showing first {shown} rows. Switch to Raw or download to see all rows.": "Exibindo as primeiras {shown} linhas. Alterne para Bruto ou baixe o arquivo para ver todas.",
+  "Open in new tab": "Abrir em nova aba",
+  "This PDF could not be displayed.": "Não foi possível exibir este PDF.",
+  "This media file could not be played.": "Não foi possível reproduzir este arquivo de mídia.",
+  "Empty file": "Arquivo vazio",
+  "Binary file · showing first {shown} of {total} (hex view).": "Arquivo binário · exibindo os primeiros {shown} de {total} (visualização hex).",
+  "Binary file · {total} (hex view).": "Arquivo binário · {total} (visualização hex).",
+  "Folder": "Pasta",
+  "Format JSON": "Formatar JSON",
+  "Resize panel": "Redimensionar painel"
 }

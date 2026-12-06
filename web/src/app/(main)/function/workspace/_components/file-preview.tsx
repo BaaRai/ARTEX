@@ -2,11 +2,11 @@
 
 import * as React from "react";
 
-import { DownloadIcon, WrapTextIcon } from "lucide-react";
+import { BracesIcon, CodeIcon, DownloadIcon, ExternalLinkIcon, TableIcon, WrapTextIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { JsonBody, MarkupBody } from "@/components/http-code-block";
 import { Markdown } from "@/components/markdown";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
@@ -17,10 +17,24 @@ import { cn } from "@/lib/utils";
 import {
   canHighlight,
   decodeTail,
+  formatHexDump,
+  HEX_PREVIEW_BYTES,
   IMAGE_PREVIEW_MAX_BYTES,
+  MEDIA_PREVIEW_MAX_BYTES,
+  PDF_PREVIEW_MAX_BYTES,
+  parseCsv,
   TAIL_PREVIEW_BYTES,
   type WorkspacePreviewKind,
+  workspaceFileExtension,
 } from "../_state/file-preview";
+import {
+  detectSyntaxLanguage,
+  SYNTAX_TOKEN_CLASSES,
+  type SyntaxLanguage,
+  syntaxLanguageLabel,
+  tokenizeLine,
+  tryPrettyJson,
+} from "../_state/syntax-highlight";
 
 function downloadFile(path: string) {
   api
@@ -28,9 +42,10 @@ function downloadFile(path: string) {
     .catch((err) => toast.error(t("Download failed: {error}", { error: (err as Error).message })));
 }
 
-function DownloadBar({ path }: { path: string }) {
+function DownloadBar({ path, extra }: { path: string; extra?: React.ReactNode }) {
   return (
-    <div className="flex justify-end border-t p-3">
+    <div className="flex items-center justify-end gap-2 border-t p-3">
+      {extra}
       <Button variant="outline" onClick={() => downloadFile(path)}>
         <DownloadIcon /> {t("Download")}
       </Button>
@@ -50,10 +65,19 @@ export function WorkspaceNoPreview({ path, message }: { path: string; message: s
   );
 }
 
-function HighlightedLine({ line, kind }: { line: string; kind: WorkspacePreviewKind }) {
-  if (kind === "json") return <JsonBody body={line} />;
-  if (kind === "markup") return <MarkupBody body={line} />;
-  return line;
+function HighlightedLine({ line, lang }: { line: string; lang: SyntaxLanguage }) {
+  if (lang === "plain" || !line) return line;
+  const tokens = tokenizeLine(line, lang);
+  return tokens.map((tok, idx) =>
+    tok.kind === "plain" ? (
+      tok.text
+    ) : (
+      // biome-ignore lint/suspicious/noArrayIndexKey: token order within a static line is fixed.
+      <span key={idx} className={SYNTAX_TOKEN_CLASSES[tok.kind]}>
+        {tok.text}
+      </span>
+    ),
+  );
 }
 
 function splitLines(content: string): string[] {
@@ -73,21 +97,45 @@ function splitLines(content: string): string[] {
 export function WorkspaceTextPreview({
   content,
   kind,
+  path,
   tail,
 }: {
   content: string;
   kind: WorkspacePreviewKind;
+  path?: string;
   tail?: { shown: number; total: number };
 }) {
   const [wrap, setWrap] = React.useState(true);
+  const [prettyJson, setPrettyJson] = React.useState(true);
   const scrollRef = React.useRef<HTMLDivElement>(null);
-  const rich = !tail && canHighlight(content);
+
+  const lang = React.useMemo<SyntaxLanguage>(() => {
+    const detected = detectSyntaxLanguage(path);
+    if (detected !== "plain") return detected;
+    if (kind === "json") return "json";
+    if (kind === "markup") return "html";
+    return "plain";
+  }, [path, kind]);
+
+  const formattedJson = React.useMemo(() => {
+    if (tail || lang !== "json" || !canHighlight(content)) return null;
+    const pretty = tryPrettyJson(content);
+    return pretty && pretty !== content.trim() ? pretty : null;
+  }, [content, lang, tail]);
+
+  const displayContent = prettyJson && formattedJson ? formattedJson : content;
+  const rich = !tail && canHighlight(displayContent);
   const atEnd = tail !== undefined;
+  const langLabel = syntaxLanguageLabel(lang);
 
   React.useEffect(() => {
     const el = scrollRef.current;
     if (atEnd && el) el.scrollTop = el.scrollHeight;
   }, [atEnd]);
+
+  if (kind === "csv" && !tail) {
+    return <WorkspaceCsvPreview content={content} isTsv={path ? workspaceFileExtension(path) === "tsv" : false} />;
+  }
 
   if (kind === "markdown" && rich) {
     return (
@@ -112,7 +160,29 @@ export function WorkspaceTextPreview({
         </p>
       )}
       <div className="relative min-h-0 flex-1">
-        <div className="absolute top-2 right-5 z-10 rounded-md border bg-background/95 p-0.5 shadow-xs">
+        <div className="absolute top-2 right-5 z-10 flex items-center gap-1 rounded-md border bg-background/95 p-0.5 shadow-xs">
+          {langLabel && (
+            <Badge variant="secondary" className="px-1.5 py-0 font-mono text-[10px]">
+              {langLabel}
+            </Badge>
+          )}
+          {formattedJson && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant={prettyJson ? "secondary" : "ghost"}
+                  size="icon-xs"
+                  aria-label={t("Format JSON")}
+                  aria-pressed={prettyJson}
+                  onClick={() => setPrettyJson((current) => !current)}
+                >
+                  <BracesIcon />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t("Format JSON")}</TooltipContent>
+            </Tooltip>
+          )}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -131,7 +201,7 @@ export function WorkspaceTextPreview({
         </div>
         <div ref={scrollRef} className="absolute inset-0 overflow-auto py-2 font-mono text-xs">
           {rich ? (
-            splitLines(content).map((line, index) => (
+            splitLines(displayContent).map((line, index) => (
               <div
                 // biome-ignore lint/suspicious/noArrayIndexKey: a line of a file is identified by its line number.
                 key={index}
@@ -139,12 +209,12 @@ export function WorkspaceTextPreview({
                 className="grid min-w-0 grid-cols-[3rem_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:bg-background before:px-2 before:text-right before:text-muted-foreground/60 before:content-[attr(data-line)]"
               >
                 <code className={cn("min-h-[1lh] min-w-0 pr-12 pl-3 [tab-size:4]", whitespace)}>
-                  <HighlightedLine line={line} kind={kind} />
+                  <HighlightedLine line={line} lang={lang} />
                 </code>
               </div>
             ))
           ) : (
-            <pre className={cn("pr-12 pl-4 leading-relaxed [tab-size:4]", whitespace)}>{content}</pre>
+            <pre className={cn("pr-12 pl-4 leading-relaxed [tab-size:4]", whitespace)}>{displayContent}</pre>
           )}
         </div>
       </div>
@@ -257,6 +327,340 @@ export function WorkspaceTailPreview({ path, size }: { path: string; size: numbe
   return (
     <>
       <WorkspaceTextPreview content={state.text} kind="text" tail={{ shown: state.shown, total: size }} />
+      <DownloadBar path={path} />
+    </>
+  );
+}
+
+/**
+ * Interactive table view for CSV and TSV files with a quick toggle back to raw
+ * source text. Caps rendered rows so huge spreadsheets stay responsive.
+ */
+export function WorkspaceCsvPreview({ content, isTsv = false }: { content: string; isTsv?: boolean }) {
+  const [raw, setRaw] = React.useState(false);
+  const parsed = React.useMemo(
+    () => parseCsv(content, isTsv ? { delimiter: "\t" } : undefined),
+    [content, isTsv],
+  );
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-3 py-1.5 text-xs">
+        <span className="text-muted-foreground">
+          {t("{rows} rows · {cols} columns", { rows: parsed.rows.length, cols: parsed.totalColumns })}
+        </span>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant={raw ? "ghost" : "secondary"}
+            size="xs"
+            onClick={() => setRaw(false)}
+          >
+            <TableIcon className="size-3.5" /> {t("Table")}
+          </Button>
+          <Button
+            type="button"
+            variant={raw ? "secondary" : "ghost"}
+            size="xs"
+            onClick={() => setRaw(true)}
+          >
+            <CodeIcon className="size-3.5" /> {t("Raw")}
+          </Button>
+        </div>
+      </div>
+
+      {raw ? (
+        <WorkspaceTextPreview content={content} kind="text" />
+      ) : (
+        <>
+          {parsed.truncated && (
+            <p className="text-muted-foreground border-b px-3 py-1.5 text-xs">
+              {t("Showing first {shown} rows. Switch to Raw or download to see all rows.", {
+                shown: parsed.rows.length,
+              })}
+            </p>
+          )}
+          {parsed.headers.length === 0 ? (
+            <div className="text-muted-foreground flex flex-1 items-center justify-center p-8 text-sm">
+              {t("Empty file")}
+            </div>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-auto">
+              <table className="w-full border-collapse text-left font-mono text-xs">
+                <thead className="sticky top-0 z-10 bg-muted/95 backdrop-blur-xs">
+                  <tr className="border-b">
+                    <th className="text-muted-foreground w-10 border-r px-2 py-1.5 text-right font-normal">#</th>
+                    {Array.from({ length: parsed.totalColumns }, (_, colIdx) => (
+                      <th
+                        // biome-ignore lint/suspicious/noArrayIndexKey: column index identifies a CSV column.
+                        key={colIdx}
+                        className="max-w-[280px] truncate border-r px-2.5 py-1.5 font-semibold last:border-r-0"
+                        title={parsed.headers[colIdx] ?? ""}
+                      >
+                        {parsed.headers[colIdx] || `Col ${colIdx + 1}`}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {parsed.rows.map((row, rowIdx) => (
+                    <tr
+                      // biome-ignore lint/suspicious/noArrayIndexKey: row index identifies a CSV row.
+                      key={rowIdx}
+                      className="border-b transition-colors hover:bg-muted/40"
+                    >
+                      <td className="text-muted-foreground/70 border-r px-2 py-1 text-right select-none">
+                        {rowIdx + 1}
+                      </td>
+                      {Array.from({ length: parsed.totalColumns }, (_, colIdx) => {
+                        const cell = row[colIdx] ?? "";
+                        return (
+                          <td
+                            // biome-ignore lint/suspicious/noArrayIndexKey: column index identifies a CSV cell.
+                            key={colIdx}
+                            className="max-w-[320px] truncate border-r px-2.5 py-1 last:border-r-0"
+                            title={cell}
+                          >
+                            {cell}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+type BlobState =
+  | { status: "loading" }
+  | { status: "ready"; url: string }
+  | { status: "too_large" }
+  | { status: "failed"; error: string };
+
+/**
+ * Inline PDF preview fetched into a same-origin blob URL with a fixed
+ * `application/pdf` MIME type and displayed via the browser's built-in PDF viewer.
+ */
+export function WorkspacePdfPreview({ path, size }: { path: string; size: number }) {
+  const tooLarge = size > PDF_PREVIEW_MAX_BYTES;
+  const [state, setState] = React.useState<BlobState>(tooLarge ? { status: "too_large" } : { status: "loading" });
+
+  React.useEffect(() => {
+    if (tooLarge) return;
+    const controller = new AbortController();
+    let url = "";
+    api
+      .workspaceBlob(path, "application/pdf", PDF_PREVIEW_MAX_BYTES, controller.signal)
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        if (!blob) {
+          setState({ status: "too_large" });
+          return;
+        }
+        url = URL.createObjectURL(blob);
+        setState({ status: "ready", url });
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setState({ status: "failed", error: (err as Error).message });
+      });
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [path, tooLarge]);
+
+  if (state.status === "loading") {
+    return <div className="text-muted-foreground flex flex-1 items-center justify-center text-sm">{t("Loading…")}</div>;
+  }
+  if (state.status === "too_large") {
+    return <WorkspaceNoPreview path={path} message={t("File too large for online preview/editing.")} />;
+  }
+  if (state.status === "failed") {
+    return <WorkspaceNoPreview path={path} message={t("Preview failed: {error}", { error: state.error })} />;
+  }
+  return (
+    <>
+      <iframe
+        src={state.url}
+        title={path.split("/").pop() ?? path}
+        className="min-h-0 w-full flex-1 border-0 bg-muted/30"
+        onError={() => setState({ status: "failed", error: t("This PDF could not be displayed.") })}
+      />
+      <DownloadBar
+        path={path}
+        extra={
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => window.open(state.url, "_blank", "noopener,noreferrer")}
+          >
+            <ExternalLinkIcon /> {t("Open in new tab")}
+          </Button>
+        }
+      />
+    </>
+  );
+}
+
+/**
+ * Inline audio or video player fetched into a blob URL with an allow-listed MIME type.
+ */
+export function WorkspaceMediaPreview({
+  path,
+  size,
+  type,
+  kind,
+}: {
+  path: string;
+  size: number;
+  type: string;
+  kind: "video" | "audio";
+}) {
+  const tooLarge = size > MEDIA_PREVIEW_MAX_BYTES;
+  const [state, setState] = React.useState<BlobState>(tooLarge ? { status: "too_large" } : { status: "loading" });
+
+  React.useEffect(() => {
+    if (tooLarge) return;
+    const controller = new AbortController();
+    let url = "";
+    api
+      .workspaceBlob(path, type, MEDIA_PREVIEW_MAX_BYTES, controller.signal)
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        if (!blob) {
+          setState({ status: "too_large" });
+          return;
+        }
+        url = URL.createObjectURL(blob);
+        setState({ status: "ready", url });
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setState({ status: "failed", error: (err as Error).message });
+      });
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [path, type, tooLarge]);
+
+  if (state.status === "loading") {
+    return <div className="text-muted-foreground flex flex-1 items-center justify-center text-sm">{t("Loading…")}</div>;
+  }
+  if (state.status === "too_large") {
+    return <WorkspaceNoPreview path={path} message={t("File too large for online preview/editing.")} />;
+  }
+  if (state.status === "failed") {
+    return <WorkspaceNoPreview path={path} message={t("Preview failed: {error}", { error: state.error })} />;
+  }
+  return (
+    <>
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-muted/30 p-4">
+        {kind === "video" ? (
+          // biome-ignore lint/a11y/useMediaCaption: user-uploaded workspace artifacts do not ship caption tracks.
+          <video
+            controls
+            src={state.url}
+            className="max-h-full max-w-full rounded bg-black"
+            onError={() => setState({ status: "failed", error: t("This media file could not be played.") })}
+          />
+        ) : (
+          // biome-ignore lint/a11y/useMediaCaption: user-uploaded workspace artifacts do not ship caption tracks.
+          <audio
+            controls
+            src={state.url}
+            className="w-full max-w-md"
+            onError={() => setState({ status: "failed", error: t("This media file could not be played.") })}
+          />
+        )}
+      </div>
+      <DownloadBar path={path} />
+    </>
+  );
+}
+
+type HexState =
+  | { status: "loading" }
+  | { status: "ready"; bytes: Uint8Array }
+  | { status: "failed"; error: string };
+
+/**
+ * Hex + printable-ASCII inspector for arbitrary binary files (archives,
+ * executables, SQLite DBs, pcaps, etc.), fetching only the first 64 KiB.
+ */
+export function WorkspaceHexPreview({ path, size }: { path: string; size: number }) {
+  const [state, setState] = React.useState<HexState>(
+    size === 0 ? { status: "ready", bytes: new Uint8Array(0) } : { status: "loading" },
+  );
+
+  React.useEffect(() => {
+    if (size === 0) return;
+    const controller = new AbortController();
+    api
+      .workspaceHead(path, HEX_PREVIEW_BYTES, controller.signal)
+      .then((bytes) => {
+        if (controller.signal.aborted) return;
+        if (!bytes) {
+          setState({ status: "failed", error: t("Binary file; online preview/editing is not supported.") });
+          return;
+        }
+        setState({ status: "ready", bytes });
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setState({ status: "failed", error: (err as Error).message });
+      });
+    return () => controller.abort();
+  }, [path, size]);
+
+  const rows = React.useMemo(
+    () => (state.status === "ready" ? formatHexDump(state.bytes) : []),
+    [state],
+  );
+
+  if (state.status === "loading") {
+    return <div className="text-muted-foreground flex flex-1 items-center justify-center text-sm">{t("Loading…")}</div>;
+  }
+  if (state.status === "failed") {
+    return <WorkspaceNoPreview path={path} message={t("Preview failed: {error}", { error: state.error })} />;
+  }
+  if (state.bytes.byteLength === 0) {
+    return (
+      <>
+        <div className="text-muted-foreground flex flex-1 items-center justify-center p-8 text-sm">
+          {t("Empty file")}
+        </div>
+        <DownloadBar path={path} />
+      </>
+    );
+  }
+
+  const partial = size > state.bytes.byteLength;
+  return (
+    <>
+      <div className="flex min-h-0 flex-1 flex-col">
+        <p className="text-muted-foreground border-b bg-muted/20 px-4 py-2 text-xs">
+          {partial
+            ? t("Binary file · showing first {shown} of {total} (hex view).", {
+                shown: formatBytes(state.bytes.byteLength),
+                total: formatBytes(size),
+              })
+            : t("Binary file · {total} (hex view).", { total: formatBytes(size) })}
+        </p>
+        <div className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed">
+          {rows.map((r) => (
+            <div key={r.offset} className="flex gap-4 whitespace-pre hover:bg-muted/40">
+              <span className="text-muted-foreground/70 select-none">{r.offset}</span>
+              <span className="shrink-0">{r.hex.padEnd(48, " ")}</span>
+              <span className="text-muted-foreground border-l pl-3">{r.ascii}</span>
+            </div>
+          ))}
+        </div>
+      </div>
       <DownloadBar path={path} />
     </>
   );
