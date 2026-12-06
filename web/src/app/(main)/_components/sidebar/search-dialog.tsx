@@ -21,6 +21,7 @@ import {
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
+import { NAVIGATION_EVENT } from "@/lib/navigation";
 import type { FileSearchHit, GlobalSearchResponse, TaskSearchHit, WorkerSearchHit } from "@/lib/types";
 import type { NavMainItem } from "@/navigation/sidebar/sidebar-items";
 import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
@@ -166,9 +167,17 @@ export function SearchDialog() {
     handleOpenChange(false);
     if (newTab) {
       window.open(url, "_blank", "noopener,noreferrer");
-    } else {
-      router.push(url);
+      return;
     }
+    const target = new URL(url, window.location.origin);
+    if (target.origin === window.location.origin && target.pathname === window.location.pathname) {
+      if (target.href !== window.location.href) {
+        window.history.pushState(null, "", target);
+        window.dispatchEvent(new Event(NAVIGATION_EVENT));
+      }
+      return;
+    }
+    router.push(url);
   };
 
   const handleSelectNav = (item: SearchItem) => {
