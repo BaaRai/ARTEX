@@ -10,6 +10,8 @@ export type ScopeApproval = {
   inherited: boolean;
 };
 
+// Only kinds the worker's egress allowlist reads (company, domain, ip/cidr) return a
+// target; approving an icp or keyword row would hide the banner without opening egress.
 export function scopeApprovalTarget(row: TaskScopeRow): { kind: TaskScopeRow["kind"]; value: string } | null {
   switch (row.kind) {
     case "company":
@@ -20,10 +22,8 @@ export function scopeApprovalTarget(row: TaskScopeRow): { kind: TaskScopeRow["ki
     case "ip":
     case "cidr":
       return row.net ? { kind: row.kind, value: row.net } : null;
-    case "icp":
-    case "keyword":
-      return row.value ? { kind: row.kind, value: row.value } : null;
     default:
+      // icp and keyword rows never open egress, so approving them would only hide the banner.
       return null;
   }
 }

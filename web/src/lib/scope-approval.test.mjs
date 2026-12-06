@@ -7,7 +7,7 @@ function row(overrides) {
   return {
     id: 1,
     task_id: 7,
-    kind: "keyword",
+    kind: "cidr",
     source: "agent",
     approved_by_operator: false,
     ...overrides,
@@ -17,18 +17,18 @@ function row(overrides) {
 test("approved rows are excluded", () => {
   const pending = pendingScopeApprovals(
     [
-      row({ id: 1, value: "acme", approved_by_operator: true }),
-      row({ id: 2, value: "globex", approved_by_operator: false }),
+      row({ id: 1, kind: "subdomain", domain: "acme.test", approved_by_operator: true }),
+      row({ id: 2, kind: "subdomain", domain: "globex.test", approved_by_operator: false }),
     ],
     "7",
   );
   assert.deepEqual(
     pending.map((p) => p.value),
-    ["globex"],
+    ["globex.test"],
   );
 });
 
-test("every kind maps to its approval target", () => {
+test("only kinds that can open egress map to an approval target", () => {
   const cases = [
     [
       { kind: "company", company_id: 42 },
@@ -50,14 +50,8 @@ test("every kind maps to its approval target", () => {
       { kind: "cidr", net: "10.0.0.0/8" },
       { kind: "cidr", value: "10.0.0.0/8" },
     ],
-    [
-      { kind: "icp", value: "ICP-123" },
-      { kind: "icp", value: "ICP-123" },
-    ],
-    [
-      { kind: "keyword", value: "portal" },
-      { kind: "keyword", value: "portal" },
-    ],
+    [{ kind: "icp", value: "ICP-123" }, null],
+    [{ kind: "keyword", value: "portal" }, null],
   ];
   for (const [overrides, expected] of cases) {
     assert.deepEqual(scopeApprovalTarget(row(overrides)), expected);
@@ -71,9 +65,19 @@ test("a company row without a positive id is skipped", () => {
 });
 
 test("rows with an empty value are skipped", () => {
-  assert.equal(scopeApprovalTarget(row({ domain: "" })), null);
-  assert.equal(scopeApprovalTarget(row({ kind: "ip" })), null);
-  assert.deepEqual(pendingScopeApprovals([row({ value: "" }), row({ kind: "ip" })], "7"), []);
+  assert.equal(scopeApprovalTarget(row({ kind: "root_domain", domain: "" })), null);
+  assert.equal(scopeApprovalTarget(row({ kind: "ip", net: "" })), null);
+  assert.deepEqual(
+    pendingScopeApprovals([row({ kind: "root_domain", domain: "" }), row({ kind: "ip", net: "" })], "7"),
+    [],
+  );
+});
+
+test("icp and keyword rows never become pending approvals", () => {
+  assert.deepEqual(
+    pendingScopeApprovals([row({ kind: "icp", value: "ICP-123" }), row({ kind: "keyword", value: "portal" })], "7"),
+    [],
+  );
 });
 
 test("an inherited duplicate keeps the first row and is marked inherited", () => {
@@ -88,7 +92,7 @@ test("an inherited duplicate keeps the first row and is marked inherited", () =>
   assert.equal(pending[0].key, "cidr:10.0.0.0/8");
   assert.equal(pending[0].inherited, false);
 
-  const inheritedOnly = pendingScopeApprovals([row({ task_id: 3, kind: "keyword", value: "vpn" })], "7");
+  const inheritedOnly = pendingScopeApprovals([row({ task_id: 3, kind: "subdomain", domain: "vpn.test" })], "7");
   assert.equal(inheritedOnly[0].inherited, true);
 });
 
@@ -120,7 +124,7 @@ test("an approved expanded row still grants no egress and stays pending", () => 
   );
 });
 
-test("an approved row clears the same key from an inherited task", () => {
+test("an approved own row clears the same key from an inherited task", () => {
   assert.deepEqual(
     pendingScopeApprovals(
       [
@@ -134,8 +138,8 @@ test("an approved row clears the same key from an inherited task", () => {
 });
 
 test("expanded has no effect on the approval list", () => {
-  const base = pendingScopeApprovals([row({ value: "vpn" })], "7");
-  const expanded = pendingScopeApprovals([row({ value: "vpn", expanded: true })], "7");
+  const base = pendingScopeApprovals([row({ kind: "ip", net: "203.0.113.7" })], "7");
+  const expanded = pendingScopeApprovals([row({ kind: "ip", net: "203.0.113.7", expanded: true })], "7");
   assert.deepEqual(expanded, base);
 });
 
@@ -145,13 +149,13 @@ test("label prefers the kind's own field", () => {
       row({ id: 1, kind: "company", company_id: 9, company_name: "Acme", value: "acme manual" }),
       row({ id: 2, kind: "subdomain", domain: "api.example.com", value: "ignored" }),
       row({ id: 3, kind: "ip", net: "203.0.113.7" }),
-      row({ id: 4, kind: "keyword", value: "portal" }),
+      row({ id: 4, kind: "cidr", net: "10.0.0.0/8" }),
       row({ id: 5, kind: "company", company_id: 10, company_name: "Globex" }),
     ],
     "7",
   );
   assert.deepEqual(
     labels.map((p) => p.label),
-    ["acme manual", "api.example.com", "203.0.113.7", "portal", "Globex"],
+    ["acme manual", "api.example.com", "203.0.113.7", "10.0.0.0/8", "Globex"],
   );
 });
