@@ -282,8 +282,16 @@ func isDefaultDeniedAddr(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	// Only allow public global unicast IPv6 (2000::/3) minus special-use/transition
 	// prefixes in defaultDeniedPrefixes; everything else requires ARTEX_SCOPE_CIDRS.
-	if addr.Is6() && !ipv6GlobalUnicast.Contains(addr) {
-		return true
+	if addr.Is6() {
+		if !ipv6GlobalUnicast.Contains(addr) {
+			return true
+		}
+		for _, pfx := range defaultDeniedPrefixes {
+			if pfx.Contains(addr) {
+				return true
+			}
+		}
+		return false
 	}
 	if !addr.Is4() {
 		return true

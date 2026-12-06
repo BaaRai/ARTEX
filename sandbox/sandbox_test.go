@@ -600,6 +600,11 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
+		case r.Method == http.MethodGet && p == "/networks":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"Name": "egress-net", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},
+				{"Name": "artex-task-tpy", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.31.0.0/24", "Gateway": "172.31.0.1"}}}},
+			})
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/artex-task-"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"Internal": true,
