@@ -57,6 +57,9 @@ func GateRenderedCommand(ctx context.Context, toolName, command string, readings
 	if !on {
 		return TargetResult{}
 	}
+	if owned, res := scope.Interceptor.runtimeEgressMayOwnCall(ctx, scope); owned || res.Code != "" {
+		return res
+	}
 	var l targetList
 	l.scan(command)
 	for _, r := range readings {

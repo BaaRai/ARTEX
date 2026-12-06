@@ -307,6 +307,11 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		rows, err := pg.ListTools()
 		if err != nil {
 			log.Printf("[tools] failed to read tools table, passing through with code defaults: %v", err)
+			// Auto's base list is nil, and Norma reads nil as "use its own
+			// unconfined default tools". Keep it an empty list.
+			if tools == nil {
+				return []actool.CoreTool{}
+			}
 			return tools
 		}
 		byKey := make(map[string]*db.Tool, len(rows))

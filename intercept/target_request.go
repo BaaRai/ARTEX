@@ -44,6 +44,10 @@ type TargetRequest struct {
 	// RedirectFrom is the origin (host:port) of the redirect that leads to the
 	// target; empty when the call names the target itself.
 	RedirectFrom string
+	// NameOnly: the check that raised the request decides traffic a proxy
+	// carries, so the proxy chooses the address. Never set for a connection
+	// the platform opens itself.
+	NameOnly bool
 }
 
 // TargetResult is the outcome of RequestTargets. Code is empty when every
@@ -121,9 +125,11 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		return TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}
 	}
 	// An approval pins the addresses the request displays, so a request without
-	// any is never opened: approving it would pin nothing.
+	// any is never opened: approving it would pin nothing. The one exception is
+	// a name nothing approved, which the check does not resolve: it is requested
+	// by name, and Decide resolves it once a human approved it.
 	for _, t := range targets {
-		if len(t.ResolvedIPs) == 0 {
+		if len(t.ResolvedIPs) == 0 && (t.Kind != TargetDomain || t.Pin != nil) {
 			return TargetResult{Code: TargetResolveFailed, Host: t.Host, Port: t.Port,
 				Reason: "no address was resolved for " + targetName(t) + ", and an approval never pins an empty address list"}
 		}
@@ -291,12 +297,10 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 // call writes the row it emits the approval card; an attaching call writes and
 // emits nothing, and never rewrites the addresses a human may be reading.
 func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeRef, scope TargetScope, toolName string, input []byte, t TargetRequest, ask *Decision) (*targetWaiter, error) {
-	i.mu.RLock()
-	proxied := i.upstreamProxy
-	i.mu.RUnlock()
-	// Behind the upstream proxy the proxy chooses the address: the approval is
-	// for the name, and the pin created from this row says so.
-	nameOnly := proxied != nil && proxied()
+	// Raised for traffic a proxy carries, the approval covers the name for that
+	// traffic, and the row and the pin record it. Raised for a connection the
+	// platform opens itself, it is never name-only.
+	nameOnly := t.NameOnly
 
 	dec := Decision{Action: "ask"}
 	if ask != nil {
@@ -471,17 +475,23 @@ func targetReason(scope TargetScope, t TargetRequest, ask *Decision, nameOnly bo
 		name += " (port not declared: every port)"
 	}
 	ips := strings.Join(t.ResolvedIPs, ", ")
-	if t.Pin != nil {
+	switch {
+	case t.Pin != nil:
 		fmt.Fprintf(&b, "Target %s is pinned for %s (pin v%d: %s) and now resolves to %s (resolver: %s).",
 			name, bound, t.Pin.Version, strings.Join(t.Pin.PinnedIPs, ", "), ips, t.Resolver)
-	} else {
+		fmt.Fprintf(&b, " Approving pins these addresses for %s until revoked.", bound)
+	case len(t.ResolvedIPs) == 0:
+		fmt.Fprintf(&b, "Target %s is not approved for %s. The platform has not resolved it: a name nothing approved is not looked up.", name, bound)
+		fmt.Fprintf(&b, " Approving resolves the name once and pins the addresses it answers then for %s until revoked.", bound)
+	default:
 		fmt.Fprintf(&b, "Target %s is not approved for %s. It resolves to %s (resolver: %s).", name, bound, ips, t.Resolver)
+		fmt.Fprintf(&b, " Approving pins these addresses for %s until revoked.", bound)
 	}
-	fmt.Fprintf(&b, " Approving pins these addresses for %s until revoked.", bound)
 	if nameOnly {
-		b.WriteString(" Egress goes through the upstream proxy, which chooses the address it connects to." +
-			" The addresses listed are what the platform resolved. This approval is name-only." +
-			" The platform does not bind the connection to these addresses.")
+		b.WriteString(" This call's traffic goes through a proxy, which chooses the address it connects to." +
+			" The addresses listed are what the platform resolved. For traffic through a proxy this approval is name-only:" +
+			" the platform does not bind that connection to these addresses." +
+			" A connection the platform opens itself, without a proxy, still goes only to the addresses listed.")
 	}
 	return b.String()
 }

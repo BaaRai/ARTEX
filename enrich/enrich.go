@@ -27,6 +27,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
@@ -66,6 +67,10 @@ type Engine struct {
 	as     *db.AssetStore
 	resolv *dnsx.DNSX
 	client *http.Client
+
+	// sandboxPolicy returns the task's egress policy while the panel runs in
+	// ARTEX_SANDBOX=required mode, nil otherwise. It is set once, before jobs.
+	sandboxPolicy func(context.Context) *sandbox.EgressPolicy
 
 	jobs   chan job
 	cool   sync.Map // dedup/cooldown: "kind:id" -> time.Time (last run)
@@ -256,6 +261,50 @@ func buildClient(proxy func() string) *http.Client {
 	}
 }
 
+// SetSandboxPolicy installs the source of the task egress policy applied to
+// panel-side HTTP probes while ARTEX_SANDBOX=required. It must return nil when
+// the sandbox is off; the probe then keeps the recording-proxy path. Set it once
+// at construction, before any job is enqueued.
+func (e *Engine) SetSandboxPolicy(policy func(context.Context) *sandbox.EgressPolicy) {
+	e.sandboxPolicy = policy
+}
+
+// sandboxClient probes through the task's sandbox egress policy: every connection
+// is resolved, checked and pinned by the policy, with no proxy and no environment
+// proxy, so a proxy cannot route around it. The pinned address then goes through
+// the target gate's pinned dialer, as on the recording-proxy client: a probe
+// without a target scope is refused, and a gated scope still needs a pin. This
+// is the order the WebFetch and http tool sandbox dialers use. Redirects stay
+// off, as on the recording-proxy client.
+func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
+	gate := intercept.PinnedDialer("enrich", true)
+	tr := &http.Transport{
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+		DisableKeepAlives:   true,
+		TLSHandshakeTimeout: httpTimeout,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, portStr, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("sandbox enrich blocked invalid target %q: %w", addr, err)
+			}
+			port, err := strconv.Atoi(portStr)
+			if err != nil || port <= 0 || port > 65535 {
+				return nil, fmt.Errorf("sandbox enrich blocked invalid port %q", portStr)
+			}
+			ip, err := policy.ResolveAndCheck(ctx, host)
+			if err != nil {
+				return nil, fmt.Errorf("sandbox enrich blocked: %w", err)
+			}
+			return gate(ctx, network, net.JoinHostPort(ip.String(), portStr))
+		},
+	}
+	return &http.Client{
+		Transport:     egress.Dynamic("enrich", tr),
+		Timeout:       httpTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 // ResolveDomain enqueues a DNS resolution for a domain asset (ungated). host is the
 // FQDN. No-op for an empty engine.
 func (e *Engine) ResolveDomain(id int64, host string) { e.enqueue(job{jobDNS, id, host, nil}) }
@@ -377,7 +426,17 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 		return
 	}
 	intercept.ApplyAssessmentUserAgent(req)
-	resp, err := e.client.Do(req)
+	client := e.client
+	if e.sandboxPolicy != nil {
+		if policy := e.sandboxPolicy(ctx); policy != nil {
+			if err := policy.CheckURL(ctx, rawURL); err != nil {
+				slog.Warn("[enrich] HTTP probe blocked by sandbox egress policy", "url", rawURL, "err", err)
+				return
+			}
+			client = sandboxClient(policy)
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return
 	}

@@ -1,6 +1,9 @@
 package traffic
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestValidateProxyURL(t *testing.T) {
 	ok := []string{
@@ -23,6 +26,26 @@ func TestValidateProxyURL(t *testing.T) {
 	for _, raw := range bad {
 		if _, err := ValidateProxyURL(raw); err == nil {
 			t.Errorf("ValidateProxyURL(%q) expected error, got nil", raw)
+		}
+	}
+}
+
+// Validation errors reach the PUT /api/settings response and logs: they never
+// quote the address, which may carry a password.
+func TestValidateProxyURLErrorsOmitAddress(t *testing.T) {
+	for _, raw := range []string{
+		"http://user:pw-secret@",                // no host
+		"user:pw-secret@proxy.example:3128",     // no scheme, parsed as scheme "user"
+		"http://user:pw-secret@bad host:3128",   // url.Parse error, which quotes its input
+		"ftp://user:pw-secret@proxy.example:21", // unsupported scheme
+		"//user:pw-secret@proxy.example:3128",   // no scheme
+	} {
+		_, err := ValidateProxyURL(raw)
+		if err == nil {
+			t.Fatalf("ValidateProxyURL(%q) expected error", raw)
+		}
+		if strings.Contains(err.Error(), "pw-secret") || strings.Contains(err.Error(), "user") {
+			t.Fatalf("ValidateProxyURL(%q) error quotes the address: %v", raw, err)
 		}
 	}
 }

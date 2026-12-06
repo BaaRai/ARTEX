@@ -12,7 +12,9 @@ import (
 // descriptions, bindings, enabled/deferred flags and parameter annotations.
 
 // refreshRecordFactContract brings an already-seeded record_fact row to the
-// facts-only contract (one-time, settings flag). SeedTool is first-insert-only
+// current texts (one-time per flag value: the flag was renamed when evidence
+// became output lines only, so a database refreshed for the facts-only
+// contract is refreshed once more). SeedTool is first-insert-only
 // and ToolResolve serves the stored text, so without this an old database keeps
 // describing the earlier contract (fact fields at the top level beside facts[])
 // to the model. Only text equal to the previous code default is replaced:
@@ -27,7 +29,7 @@ import (
 // (also when it changed no row) or the row is not the built-in one. A failed
 // read, decode or UPDATE leaves it unset, so the next start retries.
 func (s *Server) refreshRecordFactContract() {
-	const flag = "tool_schema_refresh_record_fact_facts_only"
+	const flag = "tool_schema_refresh_record_fact_evidence_lines"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -91,7 +93,7 @@ WHERE key='record_fact' AND system AND kind='builtin'
 		return
 	}
 	done()
-	log.Printf("[facts] record_fact now publishes the facts-only contract (one-time)")
+	log.Printf("[facts] record_fact now publishes the current contract texts (one-time)")
 }
 
 func sliceHas(list []string, s string) bool {

@@ -1763,6 +1763,9 @@
   "Proxy {proxy}": "Proxy {proxy}",
   "Proxy address": "Adresse du proxy",
   "Proxy or upstream error": "Erreur du proxy ou de l'amont",
+  "Proxy test failed: {error}": "Échec du test du proxy : {error}",
+  "Proxy test succeeded · {latency} ms": "Test du proxy réussi · {latency} ms",
+  "Proxy test succeeded · {latency} ms · egress IP {ip}": "Test du proxy réussi · {latency} ms · IP de sortie {ip}",
   "Proxy URL (empty = direct)": "URL du proxy (vide = direct)",
   "Purge all": "Tout purger",
   "Purge all traffic records?": "Purger tous les enregistrements de trafic ?",
@@ -2810,5 +2813,9 @@
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "Les règles d'autorisation ne s'appliquent pas à ce contrôle : elles définissent le scope des actifs et la liste de sortie de la sandbox. Le contrôle demande chaque cible jusqu'à ce qu'une approbation l'épingle.",
   "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Le contrôle est désactivé et cette tâche a des règles de blocage : elles seront stockées mais jamais évaluées pour les cibles réseau.",
   "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "Les approbations de cibles sont désactivées pour {count} tâches inachevées ({optOut} désactivations explicites). Les autres contrôles réseau s’appliquent séparément.",
-  "Target-gate status is unavailable. Check task settings before proceeding.": "L’état de l’approbation des cibles est indisponible. Vérifiez les paramètres des tâches avant de continuer."
+  "Target-gate status is unavailable. Check task settings before proceeding.": "L’état de l’approbation des cibles est indisponible. Vérifiez les paramètres des tâches avant de continuer.",
+  "Large file: shown as plain text without line numbers or highlighting.": "Fichier volumineux : affiché en texte brut, sans numéros de ligne ni coloration.",
+  "This image could not be displayed.": "Impossible d'afficher cette image.",
+  "Showing the last {shown} of {total}. Download the file to see all of it.": "Affichage des derniers {shown} sur {total}. Téléchargez le fichier pour tout voir.",
+  "Worker #{id} files": "Fichiers du worker #{id}"
 }

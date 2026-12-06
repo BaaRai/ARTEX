@@ -71,10 +71,30 @@ func TestMatchAssetInterceptRules(t *testing.T) {
 			nil, []string{"fe80::1"}, nil, true, "fe80::1"},
 		{"fuzzy IP prefix hit", []AssetInterceptRule{rule("fuzzy_ip", "203.0.113.", true)},
 			nil, []string{"203.0.113.99"}, nil, true, "203.0.113.99"},
+		// Another spelling of the same address must not slip past a fuzzy rule,
+		// whichever side carries it.
+		{"fuzzy IP fully expanded IPv6 target", []AssetInterceptRule{rule("fuzzy_ip", "::1", true)},
+			nil, []string{"0:0:0:0:0:0:0:1"}, nil, true, "0:0:0:0:0:0:0:1"},
+		{"fuzzy IP zero-padded IPv6 target", []AssetInterceptRule{rule("fuzzy_ip", "::1", true)},
+			nil, []string{"::0001"}, nil, true, "::0001"},
+		{"fuzzy IP padded uppercase IPv6 target", []AssetInterceptRule{rule("fuzzy_ip", "2001:db8::", true)},
+			nil, []string{"2001:0DB8:0000:0000:0000:0000:0000:0005"}, nil, true, "2001:0DB8:0000:0000:0000:0000:0000:0005"},
+		{"fuzzy IP fully expanded IPv6 rule", []AssetInterceptRule{rule("fuzzy_ip", "0:0:0:0:0:0:0:1", true)},
+			nil, []string{"::1"}, nil, true, "::1"},
+		{"fuzzy IP mapped IPv4 target", []AssetInterceptRule{rule("fuzzy_ip", "203.0.113.5", true)},
+			nil, []string{"::ffff:cb00:7105"}, nil, true, "::ffff:cb00:7105"},
+		{"fuzzy IP zone-qualified target", []AssetInterceptRule{rule("fuzzy_ip", "fe80::1", true)},
+			nil, []string{"FE80:0:0:0:0:0:0:1%eth0"}, nil, true, "FE80:0:0:0:0:0:0:1%eth0"},
+		{"fuzzy IP still misses another address", []AssetInterceptRule{rule("fuzzy_ip", "::1", true)},
+			nil, []string{"0:0:0:0:0:0:0:2"}, nil, false, ""},
+		{"fuzzy IP matches a range as written", []AssetInterceptRule{rule("fuzzy_ip", "10.0.", true)},
+			nil, []string{"10.0.0.0/8"}, nil, true, "10.0.0.0/8"},
 		{"CIDR hit", []AssetInterceptRule{rule("cidr", "192.168.0.0/16", true)},
 			nil, []string{"192.168.5.20"}, nil, true, "192.168.5.20"},
 		{"CIDR no hit", []AssetInterceptRule{rule("cidr", "192.168.0.0/16", true)},
 			nil, []string{"10.0.0.1"}, nil, false, ""},
+		{"CIDR zone-qualified target", []AssetInterceptRule{rule("cidr", "fe80::/10", true)},
+			nil, []string{"fe80::1%eth0"}, nil, true, "fe80::1%eth0"},
 		{"exact URL hit", []AssetInterceptRule{rule("exact_url", "https://a.gov.cn/login", true)},
 			nil, nil, []string{"https://a.gov.cn/login"}, true, "https://a.gov.cn/login"},
 		{"fuzzy URL hits path", []AssetInterceptRule{rule("fuzzy_url", "/admin", true)},
@@ -183,5 +203,16 @@ func TestAssetInterceptCandidates(t *testing.T) {
 	_, ips, _ := b.interceptCandidates()
 	if r, _, ok := MatchAssetInterceptRules([]AssetInterceptRule{rule("cidr", "10.0.0.0/8", true)}, nil, ips, nil); !ok {
 		t.Fatalf("an IP in a URL should be hit by CIDR, ips=%v rule=%+v", ips, r)
+	}
+
+	// A zone-qualified or expanded IPv6 URL host is an IP too, not a domain.
+	for _, u := range []string{"http://[fe80::1%25eth0]:8080/x", "http://[FE80:0:0:0:0:0:0:1]/"} {
+		c := &Asset{Type: "service", URL: u}
+		_, ips, _ := c.interceptCandidates()
+		for _, r := range []AssetInterceptRule{rule("exact_ip", "fe80::1", true), rule("fuzzy_ip", "fe80::1", true), rule("cidr", "fe80::/10", true)} {
+			if _, _, ok := MatchAssetInterceptRules([]AssetInterceptRule{r}, nil, ips, nil); !ok {
+				t.Fatalf("URL %s: %s rule %s missed, ips=%v", u, r.Kind, r.Pattern, ips)
+			}
+		}
 	}
 }

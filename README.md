@@ -52,8 +52,15 @@ justify it, and every autonomous action passes through scope rules, approval gat
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
 cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (and optionally an LLM key)
-docker compose up -d --build    # builds from this checkout, starts PostgreSQL
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose up -d            # starts PostgreSQL, the panel and the runner
 ```
+
+The `artex-worker` and `artex-egress-proxy` images are build-only services: the runner
+instantiates them per task from the Docker socket, and a plain `docker compose up -d --build`
+does not build them, so the first task of a fresh install would fail with
+`No such image: artex-egress-proxy:local` (#900).
 
 Open **http://localhost:8787**. On the first visit `/setup` asks for the one-time setup token
 printed at startup:
@@ -63,7 +70,8 @@ docker compose logs artex | grep "Setup token"
 ```
 
 > **On Docker Desktop for Windows or macOS**, add the Desktop overlay so agent isolation holds:
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build`. Without it the
+> run the two build commands above, then start with
+> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d`. Without it the
 > `artex` container crash-loops on the isolation self-test. See
 > [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
 
@@ -259,6 +267,12 @@ worker remains confined to the intent it claimed.
   by same-UID agent processes while the run is active; the token is revoked immediately when the run
   ends, Chromium binds no TCP port on Unix, and the server CDP proxy enforces the operator hold and
   active lease on every HTTP request and WebSocket message so operator take-over cannot be bypassed.
+  Known limitation: on Linux the shared browser, like Playwright MCP and `playwright-cli`, runs
+  Chromium with `--no-sandbox`. The image has no setuid sandbox helper (setuid bits are stripped and
+  the panel runs with `no-new-privileges`), and Docker's default seccomp profile gives the executor no
+  user namespaces. A renderer exploit is therefore contained only by the container and the executor
+  uid, which can read every task's transcripts and workspaces: open only pages you are prepared to
+  expose to that, and keep the image current with Chromium security releases.
 - **Verified findings**: findings carry a POE level, a verification status and a note; a finding is
   `verified` only when a bound proof/response and verbatim evidence quotes support it. Gzip/deflate
   bodies are decoded before the quote check. The findings table supports bulk status updates, and
@@ -357,9 +371,9 @@ cd ARTEX
 ./install.sh
 ```
 
-The script detects or installs Docker, then offers **① all-Docker** (writes `.env`, runs
-`docker compose up -d --build`) or **② local build and run** (generates `config.json`, builds the
-embedded binary, starts it).
+The script detects or installs Docker, then offers **① all-Docker** (writes `.env`, builds the
+panel, runner and sandbox images, starts the stack) or **② local build and run** (generates
+`config.json`, builds the embedded binary, starts it).
 
 Open **http://localhost:8787**; `/setup` asks for the one-time setup token printed at startup
 (`docker compose logs artex | grep "Setup token"`).
@@ -376,9 +390,15 @@ Build from a checkout with Docker Compose:
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
-docker compose up -d --build
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose up -d
 # → http://localhost:8787
 ```
+
+The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
+services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
+(the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
 The checkout build needs the Docker **buildx** plugin (BuildKit). Docker Desktop and
 get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) may not. If
@@ -491,7 +511,10 @@ docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./data/. a
 Then start the stack:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
+# From this checkout — the build-only sandbox images need an explicit build (#900):
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 # or, from the prebuilt image (use -f docker-compose.ghcr.yml in the migration commands above too):
 docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml up -d
 ```
@@ -910,11 +933,11 @@ scripts/backup.sh --keep 7             # db only, keep 7
 > `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` and
 > `docker volume ls`; back up the project's `keys` volume the same way).
 
-Restore into a running stack:
+With the `postgres` service running and the target database empty, restore the dump:
 
 ```bash
 gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres \
-  psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+  sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 Stored secrets (LLM API keys, proxies and gateway custom headers, MCP env, task credentials, notification channel config,
@@ -981,19 +1004,24 @@ cd ARTEX
 ./update.sh
 ```
 
-The script optionally `git pull`s, then offers **① Docker update** (`docker compose build artex` →
-`docker compose up -d artex`) or **② local build update** (rebuild the frontend static assets, then
-recompile `./artex`; restart the process for it to take effect).
+The script optionally `git pull`s, then offers **① Docker update** (rebuilds the panel, runner and
+sandbox images, then recreates `artex` and `artex-runner`) or **② local build update** (rebuild the
+frontend static assets, then recompile `./artex`; restart the process for it to take effect).
 
 #### Option 2: Docker (Compose or GHCR image)
 
 ```bash
 cd ARTEX
 git pull
-docker compose build artex
-docker compose up -d artex
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose up -d artex artex-runner
 docker image prune -f            # optional
 ```
+
+The `--profile build-only` build keeps the per-task sandbox images current with the checkout, the
+same as `./update.sh` does; without it a pull that changed `Dockerfile.worker` or
+`Dockerfile.egress-proxy` would leave the running stack on the old images (#900).
 
 If running the prebuilt `ghcr.io/baarai/artex` container directly, pull the new tag (`docker pull
 ghcr.io/baarai/artex:latest` or a pinned `:v<version>`) and recreate the container with the same
