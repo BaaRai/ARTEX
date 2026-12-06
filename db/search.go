@@ -154,7 +154,7 @@ func (d *DB) SearchWorkers(ctx context.Context, query string, limit int) ([]Work
 				COALESCE(n.owner, '')
 			FROM exploration_nodes n
 			JOIN tasks t ON t.exploration_id = n.exploration_id
-			WHERE n.id = $1 AND n.kind = 'intent'`, id).
+			WHERE n.id = $1 AND n.kind = 'intent' AND n.state <> 'deleted' AND t.deleted_at IS NULL`, id).
 			Scan(&h.ID, &h.TaskID, &h.TaskName, &h.Title, &h.State, &h.Owner)
 		if err == nil {
 			return []WorkerSearchHit{h}, nil
@@ -169,7 +169,7 @@ func (d *DB) SearchWorkers(ctx context.Context, query string, limit int) ([]Work
 		WITH recent AS (
 			SELECT id, exploration_id, payload, state, owner
 			FROM exploration_nodes
-			WHERE kind = 'intent'
+			WHERE kind = 'intent' AND state <> 'deleted'
 			ORDER BY id DESC
 			LIMIT $1
 		)
@@ -183,7 +183,8 @@ func (d *DB) SearchWorkers(ctx context.Context, query string, limit int) ([]Work
 			n.state,
 			COALESCE(n.owner, '')
 		FROM recent n
-		JOIN tasks t ON t.exploration_id = n.exploration_id`, maxWorkerScanRows)
+		JOIN tasks t ON t.exploration_id = n.exploration_id
+		WHERE t.deleted_at IS NULL`, maxWorkerScanRows)
 	if err != nil {
 		return nil, err
 	}

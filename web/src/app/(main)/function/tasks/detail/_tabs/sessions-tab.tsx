@@ -462,6 +462,8 @@ export function SessionsTab({
   initialWorkerId?: string;
 }) {
   const approvalFocus = useApprovalFocus({ taskId });
+  const initialWorkerIdRef = React.useRef(initialWorkerId);
+  initialWorkerIdRef.current = initialWorkerId;
   const [state, dispatch] = React.useReducer(
     sessionsTabReducer,
     initialWorkerId !== "" ? initialWorkerId : MAIN_ID,
@@ -786,7 +788,7 @@ export function SessionsTab({
   // by session_key. EventSource auto-reconnects and (via our `id:` lines → Last-Event-
   // ID) resumes from the DB, so a dropped realtime link self-heals; seq-merge dedups.
   React.useEffect(() => {
-    dispatch({ type: "taskChanged", mainId: MAIN_ID }); // a stale worker id from the previous task must not leak in
+    dispatch({ type: "taskChanged", mainId: initialWorkerIdRef.current || MAIN_ID }); // a stale worker id from the previous task must not leak in
     snapshotRef.current = 0;
     llmToastSeqRef.current = new Set();
     reqTokenRef.current = {};
