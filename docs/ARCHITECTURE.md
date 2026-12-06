@@ -92,7 +92,7 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 | `server/findings_api.go` | 608 | findings HTTP API |
 | `server/chat_api.go` | 300 | chat/sessions HTTP API |
 | `server/settings_api.go` | 467 | app settings + runtime toggles |
-| `server/traffic_api.go` | 339 | traffic capture HTTP API |
+| `server/traffic_api.go` | 353 | traffic capture HTTP API |
 | `server/activity_api.go` | 500 | activity / worker-log HTTP API |
 | `server/llm_config.go` | 710 | LLM config handlers + profile load/save/apply internals + provider cache |
 | `server/agent_admin_api.go` | 858 | agent, tool & MCP admin handlers |
@@ -103,7 +103,7 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 
 **Documented exceptions** (reviewed during H5, intentionally NOT split — not open debt):
 
-- `traffic/traffic.go` (~2790): one cohesive engine — proxy wiring, request
+- `traffic/traffic.go` (~2937): one cohesive engine — proxy wiring, request
   recording, blob spill and search/pagination SQL all interlock through shared
   receiver state; no self-contained domain cluster inside.
 - `db/exploration.go` (~2466): one cohesive store — the `ExplorationStore`

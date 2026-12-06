@@ -2876,36 +2876,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 	streamReplay := actool.Build(actool.Spec{
 		Name:        "traffic_stream_replay",
 		Description: "Replay and tamper with the frames of one captured WebSocket/SSE record through the recording proxy: re-send the client→server frames (replacing payloads, dropping frames, duplicating one frame N extra times, or repeating the whole selection) and collect the FRESH responses. Prove a double-spend by sending the same client_order_id twice and watching the target count every arrival. Edits key off the seq numbers listed by traffic_messages; c2s frames are the re-send source (s2c is observed history). Returns per-frame hashes and previews (the P43 evidence pairs), totals, and honest truncation flags.",
-		Schema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"id":        map[string]any{"type": "string", "description": "the stream record id from traffic_search (WebSocket status-101 or SSE record)"},
-				"direction": map[string]any{"type": "string", "enum": []any{"c2s", "s2c"}, "description": "frame source side; default c2s"},
-				"from_seq":  map[string]any{"type": "integer", "description": "first frame seq, inclusive; omit or 0 = start"},
-				"to_seq":    map[string]any{"type": "integer", "description": "last frame seq, inclusive; omit or 0 = end"},
-				"edits": map[string]any{
-					"type":     "array",
-					"maxItems": 50,
-					"items": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"seq":     map[string]any{"type": "integer", "description": "the recorded frame's seq"},
-							"action":  map[string]any{"type": "string", "enum": []any{"payload", "drop", "duplicate"}, "description": "replace the payload / remove the frame / send it Times extra copies right after"},
-							"payload": map[string]any{"type": "string", "description": "replacement content (UTF-8, or base64 when binary=true)"},
-							"binary":  map[string]any{"type": "boolean", "description": "payload is base64-encoded binary"},
-							"times":   map[string]any{"type": "integer", "description": "duplicate: extra copies (1..5)"},
-						},
-						"required": []any{"seq", "action"},
-					},
-					"description": "per-frame tamper instructions, keyed by seq",
-				},
-				"repeat_all":    map[string]any{"type": "integer", "description": "re-send the whole selection N times (1..10)"},
-				"timeout_ms":    map[string]any{"type": "integer", "description": "overall budget in ms; default 30000, max 120000"},
-				"apply_rules":   map[string]any{"type": "boolean", "description": "run capture rewrite rules on this replay (default false = bypass via one-shot nonce)"},
-				"last_event_id": map[string]any{"type": "string", "description": "SSE only: Last-Event-ID header for the reconnect scenario"},
-			},
-			"required": []any{"id"},
-		},
+		Schema:      streamReplayToolSchema(),
 		ReadOnly:    func(json.RawMessage) bool { return false }, // it puts traffic on the wire
 		Permissions: allow,
 		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {

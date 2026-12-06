@@ -83,6 +83,10 @@ type StreamSentFrame struct {
 	PayloadHash string `json:"payload_hash"`
 	Preview     string `json:"preview"`
 	Size        int    `json:"size"`
+	// SourceTruncated marks a frame the RECORDER had already cut at its own
+	// payload cap: the re-send is honest about what went out, including that
+	// what went out was a clipped memory of the original.
+	SourceTruncated bool `json:"source_truncated,omitempty"`
 }
 
 // StreamReceivedFrame is one response frame collected from the target.
@@ -180,7 +184,7 @@ func (t *Traffic) StreamReplay(ctx context.Context, req StreamReplayRequest) (St
 		return StreamReplayResult{}, replayInvalid("exchange %q is a %q, not a stream", req.ExchangeID, contentType)
 	}
 
-	direction := req.Direction
+	direction := strings.ToLower(strings.TrimSpace(req.Direction)) // sibling parity: traffic_messages normalizes the same way
 	if direction == "" {
 		direction = "c2s" // s2c is observed history, never a re-send source
 	}
@@ -207,7 +211,7 @@ func (t *Traffic) StreamReplay(ctx context.Context, req StreamReplayRequest) (St
 				return res, err
 			}
 			if edited && e.Action == "drop" {
-				res.Sent = append(res.Sent, StreamSentFrame{Seq: f.Seq, Kind: f.Type, Action: "dropped"})
+				res.Sent = append(res.Sent, StreamSentFrame{Seq: f.Seq, Kind: f.Type, Action: "dropped", SourceTruncated: f.Truncated})
 				res.DroppedTotal++
 				continue
 			}
@@ -221,7 +225,7 @@ func (t *Traffic) StreamReplay(ctx context.Context, req StreamReplayRequest) (St
 						action = "duplicated"
 					}
 					h, prev, size := streamHashPreview(data)
-					res.Sent = append(res.Sent, StreamSentFrame{Seq: f.Seq, Kind: f.Type, Action: action, PayloadHash: h, Preview: prev, Size: size})
+					res.Sent = append(res.Sent, StreamSentFrame{Seq: f.Seq, Kind: f.Type, Action: action, PayloadHash: h, Preview: prev, Size: size, SourceTruncated: f.Truncated})
 					res.SentTotal++
 					if action == "duplicated" {
 						res.DuplicatedTotal++
@@ -231,15 +235,19 @@ func (t *Traffic) StreamReplay(ctx context.Context, req StreamReplayRequest) (St
 				continue
 			}
 			h, prev, size := streamHashPreview(data)
-			res.Sent = append(res.Sent, StreamSentFrame{Seq: f.Seq, Kind: f.Type, Action: action, PayloadHash: h, Preview: prev, Size: size})
+			res.Sent = append(res.Sent, StreamSentFrame{Seq: f.Seq, Kind: f.Type, Action: action, PayloadHash: h, Preview: prev, Size: size, SourceTruncated: f.Truncated})
 			res.SentTotal++
 			steps = append(steps, sendStep{data: data, binary: binary})
 		}
 	}
-	for seq := range edits {
-		if !used[seq] {
-			return StreamReplayResult{}, replayInvalid("edit seq=%d matches no selected frame", seq)
+	var orphans []string
+	for _, e := range req.Edits { // input order keeps the message deterministic
+		if !used[e.Seq] {
+			orphans = append(orphans, fmt.Sprintf("%d", e.Seq))
 		}
+	}
+	if len(orphans) > 0 {
+		return res, replayInvalid("edit seq(s)=%s match no selected frame", strings.Join(orphans, ","))
 	}
 
 	// ---- Wire phase: dial through the recording proxy, send, collect. ----
@@ -248,11 +256,11 @@ func (t *Traffic) StreamReplay(ctx context.Context, req StreamReplayRequest) (St
 		return res, derr
 	}
 	header := http.Header{}
-	for name, value := range parseRecordedHeaders(rawHead) {
-		if streamHandshakeOwned[strings.ToLower(name)] {
+	for _, h := range parseRecordedHeaders(rawHead) {
+		if streamHandshakeOwned[strings.ToLower(h.name)] {
 			continue
 		}
-		header.Set(name, value) // handshake fidelity: the recorded face goes back out
+		header.Add(h.name, h.value) // handshake fidelity: the recorded face goes back out, duplicates included
 	}
 	if !req.ApplyRules && res.Recorded {
 		nonce, nerr := registerReplayNonce()
@@ -317,9 +325,14 @@ collect:
 			if !ok {
 				break collect
 			}
-			if len(res.Received) >= streamRecvFrameCap || recvBytes+len(m.data) > streamRecvByteCap {
+			capHit := len(res.Received) >= streamRecvFrameCap || recvBytes+len(m.data) > streamRecvByteCap
+			if capHit {
 				res.Truncated = true
-				break collect
+				if len(res.Received) > 0 {
+					break collect
+				}
+				// The FIRST frame already blows the byte cap: record it anyway —
+				// an answer exists and hiding it would be the silent lie.
 			}
 			recvBytes += len(m.data)
 			kind := "text"
@@ -391,8 +404,12 @@ func renderStreamReplayResult(res StreamReplayResult, maxRows int) string {
 			fmt.Fprintf(&b, "... +%d more sent rows\n", len(res.Sent)-shown)
 			break
 		}
-		fmt.Fprintf(&b, "sent seq=%d kind=%s action=%s size=%d hash=%s preview=%q\n",
-			s.Seq, s.Kind, s.Action, s.Size, s.PayloadHash, s.Preview)
+		srcTag := ""
+		if s.SourceTruncated {
+			srcTag = " source_truncated" // the recorder had already clipped this frame
+		}
+		fmt.Fprintf(&b, "sent seq=%d kind=%s action=%s size=%d hash=%s preview=%q%s\n",
+			s.Seq, s.Kind, s.Action, s.Size, s.PayloadHash, s.Preview, srcTag)
 		shown++
 	}
 	shown = 0
@@ -408,6 +425,42 @@ func renderStreamReplayResult(res StreamReplayResult, maxRows int) string {
 	return b.String()
 }
 
+// streamReplayToolSchema is the agent-facing JSON face of the tool. It lives
+// apart from Build so stream_tool_test.go can pin it against the engine's json
+// tags — a rename must not desync the surface silently.
+func streamReplayToolSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"id":        map[string]any{"type": "string", "description": "the stream record id from traffic_search (WebSocket status-101 or SSE record)"},
+			"direction": map[string]any{"type": "string", "enum": []any{"c2s", "s2c"}, "description": "frame source side; default c2s"},
+			"from_seq":  map[string]any{"type": "integer", "description": "first frame seq, inclusive; omit or 0 = start"},
+			"to_seq":    map[string]any{"type": "integer", "description": "last frame seq, inclusive; omit or 0 = end"},
+			"edits": map[string]any{
+				"type":     "array",
+				"maxItems": 50,
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"seq":     map[string]any{"type": "integer", "description": "the recorded frame's seq"},
+						"action":  map[string]any{"type": "string", "enum": []any{"payload", "drop", "duplicate"}, "description": "replace the payload / remove the frame / send it Times extra copies right after"},
+						"payload": map[string]any{"type": "string", "description": "replacement content (UTF-8, or base64 when binary=true)"},
+						"binary":  map[string]any{"type": "boolean", "description": "payload is base64-encoded binary"},
+						"times":   map[string]any{"type": "integer", "description": "duplicate: extra copies (1..5)"},
+					},
+					"required": []any{"seq", "action"},
+				},
+				"description": "per-frame tamper instructions, keyed by seq",
+			},
+			"repeat_all":    map[string]any{"type": "integer", "description": "re-send the whole selection N times (1..10)"},
+			"timeout_ms":    map[string]any{"type": "integer", "description": "overall budget in ms; default 30000, max 120000"},
+			"apply_rules":   map[string]any{"type": "boolean", "description": "run capture rewrite rules on this replay (default false = bypass via one-shot nonce)"},
+			"last_event_id": map[string]any{"type": "string", "description": "SSE only: Last-Event-ID header for the reconnect scenario"},
+		},
+		"required": []any{"id"},
+	}
+}
+
 type streamRecvMsg struct {
 	mt   int
 	data []byte
@@ -419,6 +472,11 @@ type streamRecvMsg struct {
 // EOF, the deadline or the caps end collection (partial counts + Truncated,
 // never a silent lie). LastEventID drives the reconnect scenario.
 func (t *Traffic) streamSSEReplay(ctx context.Context, res StreamReplayResult, req StreamReplayRequest, target *url.URL, timeout time.Duration, start time.Time, rawHead string) (StreamReplayResult, error) {
+	// The SSE branch re-issues the recorded GET; there is no frame plan to
+	// tamper with. Silence here would be a lie — say so instead.
+	if len(req.Edits) > 0 || req.RepeatAll > 1 || req.FromSeq > 0 || req.ToSeq > 0 {
+		return res, replayInvalid("edits/repeat_all/seq range are WebSocket-only; the SSE branch re-issues the recorded GET")
+	}
 	client, closeIdle, err := t.replayClient()
 	if err != nil {
 		return res, err
@@ -430,8 +488,8 @@ func (t *Traffic) streamSSEReplay(ctx context.Context, res StreamReplayResult, r
 	if err != nil {
 		return res, replayInvalid("%v", err)
 	}
-	for name, value := range parseRecordedHeaders(rawHead) {
-		httpReq.Header.Set(name, value)
+	for _, h := range parseRecordedHeaders(rawHead) {
+		httpReq.Header.Add(h.name, h.value) // duplicates survive (two Cookie lines stay two)
 	}
 	httpReq.Header.Set("Accept", "text/event-stream")
 	if req.LastEventID != "" {
@@ -451,7 +509,11 @@ func (t *Traffic) streamSSEReplay(ctx context.Context, res StreamReplayResult, r
 	}
 	defer resp.Body.Close()
 
-	sc := bufio.NewScanner(io.LimitReader(resp.Body, int64(streamRecvByteCap)*2+4096))
+	// Scan ceiling with an honest counter: hitting it means the stream had
+	// more to give before the reader cut — Truncated must say so.
+	const sseScanCap = int64(streamRecvByteCap)*2 + 4096
+	var pulled int64
+	sc := bufio.NewScanner(countingReader{r: io.LimitReader(resp.Body, sseScanCap), n: &pulled})
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	var (
 		recvBytes int
@@ -485,8 +547,11 @@ func (t *Traffic) streamSSEReplay(ctx context.Context, res StreamReplayResult, r
 		data := strings.Join(dataLines, "\n")
 		if len(res.Received) >= streamRecvFrameCap || recvBytes+len(data) > streamRecvByteCap {
 			res.Truncated = true
-			stopped = true
-			break
+			if len(res.Received) > 0 {
+				stopped = true
+				break
+			}
+			// First event already over the byte cap: record it anyway.
 		}
 		recvBytes += len(data)
 		h, prev, size := streamHashPreview([]byte(data))
@@ -505,21 +570,42 @@ func (t *Traffic) streamSSEReplay(ctx context.Context, res StreamReplayResult, r
 	if !stopped && sc.Err() != nil {
 		res.Truncated = true // deadline/reader error mid-stream: honest partial
 	}
+	if !stopped && sc.Err() == nil && pulled >= sseScanCap {
+		res.Truncated = true // the reader hit its own ceiling: more existed
+	}
 	res.RecvTotal = len(res.Received)
 	res.DurationMS = time.Since(start).Milliseconds()
 	return res, nil
 }
 
+// countingReader tallies the bytes pulled through it — the scanner's view of
+// "did we hit our own ceiling or did the stream end?" cannot come from the
+// EOF alone.
+type countingReader struct {
+	r io.Reader
+	n *int64
+}
+
+func (c countingReader) Read(p []byte) (int, error) {
+	k, err := c.r.Read(p)
+	*c.n += int64(k)
+	return k, err
+}
+
+// recordedHeader preserves duplicates: two Cookie lines stay two lines.
+type recordedHeader struct{ name, value string }
+
 // parseRecordedHeaders pulls the Name: Value lines out of a recorded request
-// head. The request line (when present) and transport-owned Host /
-// Content-Length / stale replay-nonce entries are skipped — the replay client
-// owns those.
-func parseRecordedHeaders(raw string) map[string]string {
-	out := map[string]string{}
-	for i, line := range strings.Split(raw, "\n") {
+// head. Any HTTP request line (GET/POST/HEAD/CONNECT — the plain tunnel records
+// CONNECT host:443 as the request line) is skipped, along with transport-owned
+// Host / Content-Length / stale replay-nonce entries. Duplicate names survive:
+// callers Add them in order.
+func parseRecordedHeaders(raw string) []recordedHeader {
+	var out []recordedHeader
+	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimRight(line, "\r")
-		if i == 0 && (strings.HasPrefix(line, "GET ") || strings.HasPrefix(line, "POST ") || strings.HasPrefix(line, "HEAD ")) {
-			continue
+		if f := strings.Fields(line); len(f) >= 3 && strings.HasPrefix(f[2], "HTTP/") {
+			continue // request line of any method
 		}
 		name, value, ok := strings.Cut(line, ":")
 		if !ok {
@@ -529,7 +615,7 @@ func parseRecordedHeaders(raw string) map[string]string {
 		if name == "" || strings.EqualFold(name, "Host") || strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, replayNonceHeader) {
 			continue
 		}
-		out[name] = strings.TrimSpace(value)
+		out = append(out, recordedHeader{name: name, value: strings.TrimSpace(value)})
 	}
 	return out
 }
