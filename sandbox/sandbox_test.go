@@ -187,6 +187,8 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 		switch host {
 		case "rebind.allowed.example":
 			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+		case "ipv6-imds.allowed.example":
+			return []netip.Addr{netip.MustParseAddr("fd00:ec2::254")}, nil
 		case "ipv6.allowed.example":
 			return []netip.Addr{netip.MustParseAddr("2606:2800:220:1:248:1893:25c8:1946")}, nil
 		case "ok.allowed.example":
@@ -206,8 +208,8 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 		"172.16.0.1",
 		"192.168.1.1",
 		"evil.example",
-		"rebind.allowed.example", // DNS rebinding to IMDS denied!
-		"ipv6.allowed.example",   // IPv6 denied unless in ARTEX_SCOPE_CIDRS!
+		"rebind.allowed.example",    // DNS rebinding to IMDS denied!
+		"ipv6-imds.allowed.example", // IPv6 IMDS denied unless in ARTEX_SCOPE_CIDRS!
 	}
 	for _, h := range deniedHosts {
 		if _, err := polStrict.ResolveAndCheck(context.Background(), h); err == nil {
@@ -216,6 +218,9 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	}
 	if ip, err := polStrict.ResolveAndCheck(context.Background(), "ok.allowed.example"); err != nil || ip.String() != "93.184.216.34" {
 		t.Fatalf("ok.allowed.example = %v %v, want 93.184.216.34", ip, err)
+	}
+	if ip, err := polStrict.ResolveAndCheck(context.Background(), "ipv6.allowed.example"); err != nil || ip.String() != "2606:2800:220:1:248:1893:25c8:1946" {
+		t.Fatalf("ipv6.allowed.example = %v %v, want public global IPv6 allowed", ip, err)
 	}
 
 	// Policy 2: explicit CIDR 127.0.0.1/32 for live HTTP proxy & SOCKS5 proxy tests.
