@@ -30,6 +30,8 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -55,6 +57,9 @@ const maxArchiveBytesCeiling = 1<<32 - 2
 // dirBytesPerEntry is the central-directory budget per record: 46 fixed bytes
 // plus a name. Export names are capped near 130 bytes per path segment.
 const dirBytesPerEntry = 512
+
+// maxJSONDepth matches the nesting limit in encoding/json.
+const maxJSONDepth = 10000
 
 // maxFailures caps the reasons kept, so a hostile archive cannot inflate the output.
 const maxFailures = 100
@@ -249,12 +254,12 @@ func VerifyFile(path, expected string, limits Limits) Result {
 		return refuse("archive has %d entries, over the %d entry limit", len(zr.File), limits.MaxEntries)
 	}
 	res.Entries = len(zr.File)
-	var expanded uint64
+	remaining := uint64(limits.MaxExpandedBytes)
 	for _, e := range zr.File {
-		expanded += e.UncompressedSize64
-		if e.UncompressedSize64 > uint64(limits.MaxExpandedBytes) || expanded > uint64(limits.MaxExpandedBytes) {
+		if e.UncompressedSize64 > remaining {
 			return refuse("entries expand past the %d byte limit", limits.MaxExpandedBytes)
 		}
+		remaining -= e.UncompressedSize64
 	}
 
 	checkEntries(zr.File, limits, &res)
@@ -351,12 +356,19 @@ func checkEntries(files []*zip.File, limits Limits, res *Result) {
 		}
 		seen[name] = true
 
+		isDir := strings.HasSuffix(e.Name, "/")
+		mode := e.Mode().Type()
+		if (isDir && mode != fs.ModeDir) || (!isDir && !mode.IsRegular()) {
+			res.fail(Failure{Entry: quote(e.Name), Check: "entry-type", Reason: "only regular files and directory records are allowed"})
+			continue
+		}
+
 		inEvidence := false
 		for _, s := range segs {
 			inEvidence = inEvidence || s == "evidence"
 		}
 		switch {
-		case strings.HasSuffix(e.Name, "/"):
+		case isDir:
 			// A directory record carries no data. The writer emits none, but
 			// tools that repack an archive do.
 			res.OtherEntries++
@@ -457,10 +469,39 @@ func readReason(err error) string {
 	return "entry cannot be read: " + err.Error()
 }
 
+var errEntrySize = errors.New("entry exceeds its declared uncompressed size")
+
+type entryReader struct {
+	io.Closer
+	limited *io.LimitedReader
+}
+
+func (r *entryReader) Read(p []byte) (int, error) {
+	n, err := r.limited.Read(p)
+	if r.limited.N == 0 {
+		return 0, errEntrySize
+	}
+	return n, err
+}
+
+// openEntry bounds every decompressed read by the entry's share of the
+// expanded budget. Each entry is opened at most once, and a manifest's
+// share is also checked against MaxManifestBytes before it is opened.
+// The extra byte lets archive/zip reach EOF and check the checksum at the
+// exact limit, or reject excess output without draining the entry.
+func openEntry(e *zip.File) (*entryReader, error) {
+	rc, err := e.Open()
+	if err != nil {
+		return nil, err
+	}
+	limit := int64(min(e.UncompressedSize64+1, uint64(math.MaxInt64)))
+	return &entryReader{Closer: rc, limited: &io.LimitedReader{R: rc, N: limit}}, nil
+}
+
 // drain reads an entry to its end, which also checks its CRC-32, and feeds the
 // bytes to h when h is not nil.
 func drain(e *zip.File, h hash.Hash) (int64, error) {
-	rc, err := e.Open()
+	rc, err := openEntry(e)
 	if err != nil {
 		return 0, err
 	}
@@ -491,7 +532,7 @@ func checkGroup(g *group, limits Limits, res *Result) {
 		fail("manifest.json", "manifest-size", "manifest is %d bytes, over the %d byte limit", mf.UncompressedSize64, limits.MaxManifestBytes)
 		return
 	}
-	rc, err := mf.Open()
+	rc, err := openEntry(mf)
 	if err != nil {
 		fail("manifest.json", "zip-entry", "%s", readReason(err))
 		return
@@ -550,7 +591,7 @@ func checkGroup(g *group, limits Limits, res *Result) {
 // line, then the raw body. It is an exported representation of the exchange,
 // not a byte-exact wire capture.
 func checkRendered(e *zip.File, file, head, wantHash string, wantLen int64, fail func(file, check, format string, args ...any)) {
-	rc, err := e.Open()
+	rc, err := openEntry(e)
 	if err != nil {
 		fail(file, "zip-entry", "%s", readReason(err))
 		return
@@ -691,8 +732,8 @@ func classifyKeys(obj map[string]json.RawMessage, known, required []string, what
 // JSON readers disagree on which value wins.
 func rejectDuplicateKeys(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	var walk func() error
-	walk = func() error {
+	var walk func(int) error
+	walk = func(depth int) error {
 		tok, err := dec.Token()
 		if err != nil {
 			return errors.New("manifest is not valid JSON")
@@ -701,7 +742,13 @@ func rejectDuplicateKeys(raw []byte) error {
 		if !ok {
 			return nil
 		}
-		seen := map[string]bool{}
+		if depth > maxJSONDepth {
+			return fmt.Errorf("manifest exceeds the JSON nesting limit of %d", maxJSONDepth)
+		}
+		var seen map[string]bool
+		if d == '{' {
+			seen = make(map[string]bool)
+		}
 		for dec.More() {
 			if d == '{' {
 				kt, err := dec.Token()
@@ -714,7 +761,7 @@ func rejectDuplicateKeys(raw []byte) error {
 				}
 				seen[key] = true
 			}
-			if err := walk(); err != nil {
+			if err := walk(depth + 1); err != nil {
 				return err
 			}
 		}
@@ -723,7 +770,7 @@ func rejectDuplicateKeys(raw []byte) error {
 		}
 		return nil
 	}
-	if err := walk(); err != nil {
+	if err := walk(1); err != nil {
 		return err
 	}
 	if _, err := dec.Token(); err != io.EOF {
