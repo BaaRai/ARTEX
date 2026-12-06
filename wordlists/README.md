@@ -22,10 +22,10 @@ third-party files) and are licensed under **AGPL-3.0** (same as ARTEX):
 | File | Entries | Size (bytes) | License | Source |
 |---|---:|---:|---|---|
 | `common.txt` | 391 | 3,091 | AGPL-3.0 | ARTEX curated |
-| `api.txt` | 964 | 10,479 | AGPL-3.0 | ARTEX curated |
+| `api.txt` | 964 | 10,121 | AGPL-3.0 | ARTEX curated |
 | `subdomains.txt` | 453 | 3,160 | AGPL-3.0 | ARTEX curated |
-| `params.txt` | 949 | 9,919 | AGPL-3.0 | ARTEX curated |
-| **Wordlists subtotal** | **2,757** | **26,649** | | |
+| `params.txt` | 949 | 9,641 | AGPL-3.0 | ARTEX curated |
+| **Wordlists subtotal** | **2,757** | **26,013** | | |
 
 The list files hold entries only, with no comment header: ffuf reads every line,
 including a `#` line, as a word to try.
@@ -33,7 +33,7 @@ including a `#` line, as a word to try.
 `Dockerfile` (`COPY wordlists/ /opt/wordlists/`) also copies `fetch-seclists.sh`
 (~17 KB, AGPL-3.0) and this `README.md` (~7 KB, AGPL-3.0); `.dockerignore`
 excludes `.cache/`, `upstream/`, and `seclists/`. Total added to the Docker
-image is **~51 KB** (26,649 bytes of wordlists).
+image is **~50 KB** (26,013 bytes of wordlists).
 
 ### On-demand upstream licenses (`fetch-seclists.sh`)
 
