@@ -16,6 +16,9 @@ func TestPropertyLibpqScannerEquivalence(t *testing.T) {
 	tokens := []string{
 		"host=db", "user=u", "password=", "PASSWORD = ", "SslPassword\t=\n",
 		"xpassword=1", "my_sslpassword=2", "password", "sslpassword", " ", "\t", "=", "'sec'", `"sec"`, "secret",
+		// A Unicode letter that folds to an ASCII one changes the keyword's byte
+		// length; the scanner must fall back to the regex on such input.
+		"paſſword=", "sslpaſſword = ", "paſſword='sec'",
 	}
 	for range 5000 {
 		var sb strings.Builder

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -258,9 +259,32 @@ func isASCIIWord(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
 }
 
+// hasNonASCII reports whether s holds a byte outside ASCII.
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+// libpqPassword is the regexp keyword matcher. Unicode case folding can change a
+// keyword's byte length (ſ folds to s, the Kelvin sign K to k), which the byte
+// scanner below cannot model, so any input holding a non-ASCII byte uses it.
+var libpqPassword = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*`)
+
 // findLibpqPassword locates the next occurrence of (?i)\b((?:ssl)?password)\s*=\s*
-// in s without regex overhead, returning (start, keyEnd, valStart, ok).
+// in s, returning (start, keyEnd, valStart, ok). ASCII input takes the byte
+// scanner; a non-ASCII byte falls back to the regexp for the reason above.
 func findLibpqPassword(s string) (start, keyEnd, valStart int, ok bool) {
+	if hasNonASCII(s) {
+		loc := libpqPassword.FindStringSubmatchIndex(s)
+		if loc == nil {
+			return 0, 0, 0, false
+		}
+		return loc[0], loc[3], loc[1], true
+	}
 	const pwLen = len("password")
 	for i := 0; i+pwLen < len(s); i++ {
 		if i > 0 && isASCIIWord(s[i-1]) {
@@ -299,6 +323,11 @@ func findLibpqPassword(s string) (start, keyEnd, valStart int, ok bool) {
 
 // isDSNSecretParam reports whether a URL query parameter carries a secret.
 func isDSNSecretParam(key string) bool {
+	if hasNonASCII(key) {
+		// Unicode case folding can change the byte length of a word (the Kelvin
+		// sign K folds to k), so the length switch below cannot decide.
+		key = strings.ToLower(key)
+	}
 	switch len(key) {
 	case 5:
 		return strings.EqualFold(key, "token")
@@ -333,7 +362,12 @@ func redactKeywordPasswords(dsn string) string {
 	out.Grow(len(dsn))
 	for {
 		out.WriteString(dsn[:start])
-		if keyEnd-start == len("sslpassword") {
+		key := dsn[start:keyEnd]
+		if hasNonASCII(key) {
+			// Keep the spelling: a Unicode keyword's byte length does not say
+			// which keyword it is.
+			out.WriteString(strings.ToLower(key) + "=****")
+		} else if keyEnd-start == len("sslpassword") {
 			out.WriteString("sslpassword=****")
 		} else {
 			out.WriteString("password=****")

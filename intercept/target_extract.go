@@ -207,8 +207,11 @@ func (l *targetList) scan(s string) {
 		return
 	}
 	var dotCount, colonCount int
-	var hasLBracket, hasRBracket, hasSlash bool
+	var hasLBracket, hasRBracket, hasSlash, hasNonASCII bool
 	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			hasNonASCII = true
+		}
 		switch s[i] {
 		case '.':
 			dotCount++
@@ -226,7 +229,10 @@ func (l *targetList) scan(s string) {
 	canBracket := hasLBracket && hasRBracket
 	canIPv6 := colonCount >= 2
 	canIPv4 := dotCount >= 3
-	canHostPort := colonCount > 0 && (dotCount > 0 || containsASCIIFold(s, "localhost:"))
+	// The host:port pattern is case-insensitive over Unicode, so a non-ASCII
+	// letter that folds to an ASCII one (ſ for s) matches it. Any non-ASCII byte
+	// keeps that pass enabled instead of deciding from an ASCII-only substring.
+	canHostPort := colonCount > 0 && (dotCount > 0 || hasNonASCII || containsASCIIFold(s, "localhost:"))
 	if !canURL && !canBracket && !canIPv6 && !canIPv4 && !canHostPort {
 		return
 	}
