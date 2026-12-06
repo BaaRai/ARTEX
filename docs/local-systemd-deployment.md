@@ -12,6 +12,7 @@ The example unit uses these defaults; replace them if your host uses different p
 - Configuration: `<install-dir>/config.json`, ignored by Git, owner-only mode `0600`.
 - Web UI: `http://127.0.0.1:8787`; recording proxy: `127.0.0.1:8788`.
 - Example unit file: `docs/examples/artex.service`; installed at `/etc/systemd/system/artex.service`.
+- Python 3.11 or later for custom Python tools: they run with `-P`, which 3.10 and older reject. The shipped Docker images already use 3.11 and 3.12.
 
 ## System user and directory permissions
 
