@@ -1,23 +1,11 @@
-{{- if .Values.networkPolicy.enabled }}
 {{- $full := include "artex.fullname" . }}
-# No traffic for any pod of the release unless a policy below allows it.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ $full }}-default-deny
-  labels:
-    {{- include "artex.labels" (list . "network") | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: {{ .Chart.Name }}
-      app.kubernetes.io/instance: {{ .Release.Name }}
-  policyTypes: ["Ingress", "Egress"]
----
-# The same for every pod the runner creates. The runner adds a policy pair per
-# task (worker to its proxy; proxy to DNS, the internet and the task scope)
-# before the pods and probes it before the first command, so task isolation
-# does not depend on this policy.
+{{- /* The task pods' default-deny and the runner's policy do not depend on
+       networkPolicy.enabled: they hold a compromised runner, which could
+       otherwise start a task pod without its per-task policies. */}}
+# No traffic for any pod the runner creates unless its per-task policies allow
+# it. The runner adds a policy pair per task (worker to its proxy; proxy to
+# DNS, the internet and the task scope) before the pods and probes it before
+# the first command.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -57,13 +45,26 @@ spec:
           port: 443
         - protocol: TCP
           port: 6443
-      {{- with .Values.networkPolicy.apiServerCIDRs }}
       to:
-        {{- range . }}
+        {{- range .Values.networkPolicy.apiServerCIDRs }}
         - ipBlock:
             cidr: {{ . }}
         {{- end }}
-      {{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# No traffic for any other pod of the release unless a policy below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-default-deny
+  labels:
+    {{- include "artex.labels" (list . "network") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: ["Ingress", "Egress"]
 {{- if .Values.postgres.enabled }}
 ---
 # Only the panel reaches the database; the database reaches nothing.
@@ -91,8 +92,8 @@ spec:
 # The panel UI is open to panelIngressFrom (any source when empty), the
 # recording proxy only to recordingProxyFrom. Egress: cluster DNS, the database,
 # the runner, panelEgressTo, and any address except the cloud metadata
-# endpoints and the cluster and API server CIDRs (LLM APIs, notification
-# webhooks, an external database).
+# endpoints and the cluster and API server CIDRs, and their NAT64 forms
+# (LLM APIs, notification webhooks, an external database).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -145,15 +146,16 @@ spec:
     {{- /* No IPv4-mapped except under ::/0: the API server rejects it, and
            mapped addresses leave the pod as IPv4, where the first block applies. */}}
     {{- $v4 := list "169.254.0.0/16" "100.100.100.200/32" "168.63.129.16/32" }}
-    {{- $v6 := list "fe80::/10" "fd00:ec2::254/128" "fd20:ce::254/128" "64:ff9b::a9fe:0/112" }}
-    {{- range splitList "," (include "artex.clusterCIDRs" .) | compact }}
+    {{- $v6 := list "fe80::/10" "fd00:ec2::254/128" "fd00:ec2::23/128" "fd20:ce::254/128" }}
+    {{- range splitList "," (include "artex.clusterCIDRs" .) }}
     {{- if contains ":" . }}{{ $v6 = append $v6 . }}{{ else }}{{ $v4 = append $v4 . }}{{ end }}
     {{- end }}
+    {{- range $v4 }}{{ $v6 = append $v6 (include "artex.nat64" .) }}{{ end }}
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
-            except: {{ toJson $v4 }}
+            except: {{ toJson (uniq $v4) }}
         - ipBlock:
             cidr: ::/0
-            except: {{ toJson $v6 }}
+            except: {{ toJson (uniq $v6) }}
 {{- end }}
