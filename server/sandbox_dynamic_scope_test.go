@@ -183,14 +183,31 @@ func TestEngineTaskSandboxRefreshesApprovedRootDomainMidRun(t *testing.T) {
 	}))
 	t.Cleanup(proxySrv.Close)
 
+	// A direct server WebFetch reaches now that sandbox WebFetch dials the target
+	// directly instead of through the recording proxy.
+	var targetPort string
+	directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redir-ok":
+			http.Redirect(w, r, "http://sub.xxx.com:"+targetPort+"/probe", http.StatusFound)
+		case "/redir-evil":
+			http.Redirect(w, r, "http://evil-xxx.com/probe", http.StatusFound)
+		default:
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("DIRECT_BODY"))
+		}
+	}))
+	t.Cleanup(directSrv.Close)
+	targetPort = strings.Split(strings.TrimPrefix(directSrv.URL, "http://"), ":")[1]
+
 	ctx := sandbox.WithResolver(baseCtx, dnsTable(map[string][]string{
-		"xxx.com":       {"203.0.113.10"},
-		"sub.xxx.com":   {"203.0.113.10"},
+		"xxx.com":       {"127.0.0.1"},
+		"sub.xxx.com":   {"127.0.0.1"},
 		"evil-xxx.com":  {"203.0.113.66"},
 		"other.invalid": {"203.0.113.77"},
 	}))
 
-	wf := agent.NewWebFetchTool(ctx, proxySrv.URL, "")
+	wf := agent.NewWebFetchTool(ctx, "", "")
 	browserCalls := 0
 	browser := &sharedBrowserTool{
 		CoreTool: actool.Build(actool.Spec{
@@ -207,10 +224,11 @@ func TestEngineTaskSandboxRefreshesApprovedRootDomainMidRun(t *testing.T) {
 		"url":    "http://xxx.com/probe",
 		"proxy":  proxySrv.URL,
 	})
-	wfInput, _ := json.Marshal(map[string]any{"url": "http://xxx.com/probe"})
-	wfSubInput, _ := json.Marshal(map[string]any{"url": "http://sub.xxx.com/probe"})
-	wfRedirOKInput, _ := json.Marshal(map[string]any{"url": "http://xxx.com/redir-ok"})
-	wfRedirEvilInput, _ := json.Marshal(map[string]any{"url": "http://xxx.com/redir-evil"})
+	targetBase := "http://xxx.com:" + targetPort
+	wfInput, _ := json.Marshal(map[string]any{"url": targetBase + "/probe"})
+	wfSubInput, _ := json.Marshal(map[string]any{"url": "http://sub.xxx.com:" + targetPort + "/probe"})
+	wfRedirOKInput, _ := json.Marshal(map[string]any{"url": targetBase + "/redir-ok"})
+	wfRedirEvilInput, _ := json.Marshal(map[string]any{"url": targetBase + "/redir-evil"})
 	wfLookalikeInput, _ := json.Marshal(map[string]any{"url": "http://evil-xxx.com/probe"})
 	browserInput, _ := json.Marshal(map[string]any{"url": "https://xxx.com/app"})
 
@@ -250,7 +268,7 @@ func TestEngineTaskSandboxRefreshesApprovedRootDomainMidRun(t *testing.T) {
 		"redirect":  wfRedirOKInput,
 	} {
 		res, err := wf.Call(ctx, payload, &actool.ToolContext{})
-		if err != nil || res.IsError || !strings.Contains(res.Flatten(), "PROXIED_BODY") {
+		if err != nil || res.IsError || !strings.Contains(res.Flatten(), "DIRECT_BODY") {
 			t.Fatalf("WebFetch (%s) after approval failed on same session tool: isErr=%v text=%q err=%v", name, res.IsError, res.Flatten(), err)
 		}
 	}
