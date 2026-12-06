@@ -88,3 +88,43 @@ func mustExec(t *testing.T, ctx context.Context, m *Manager, q string, args ...a
 		t.Fatal(err)
 	}
 }
+
+// Boot semantics: Run prunes once immediately (a host that was down across a
+// window converges without waiting an interval) and a zero interval disables
+// only the ticker, not the boot pass.
+func TestRetentionBootPruneRunsOnceAndStopsOnZeroInterval(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	ctx := context.Background()
+	data := t.TempDir()
+	mustExec(t, ctx, m, `INSERT INTO llm_records(ts) VALUES (NOW() - INTERVAL '30 days')`)
+	mustExec(t, ctx, m, `INSERT INTO llm_records(ts) VALUES (NOW())`)
+
+	t.Setenv("ARTEX_RETENTION_INTERVAL_HOURS", "0") // ticker off; boot prune stays
+	r := newRetention(m.pg, data)
+	done := make(chan struct{})
+	go func() { r.Run(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run with interval 0 must return after the boot prune")
+	}
+	var old int
+	if err := m.pg.QueryRowContext(ctx, `SELECT count(*) FROM llm_records WHERE ts < NOW() - INTERVAL '20 days'`).Scan(&old); err != nil {
+		t.Fatal(err)
+	}
+	if old != 0 {
+		t.Fatalf("boot prune deleted nothing (old rows left: %d)", old)
+	}
+	var fresh int
+	if err := m.pg.QueryRowContext(ctx, `SELECT count(*) FROM llm_records WHERE ts >= NOW() - INTERVAL '20 days'`).Scan(&fresh); err != nil {
+		t.Fatal(err)
+	}
+	if fresh != 1 {
+		t.Fatalf("boot prune ate fresh rows: %d", fresh)
+	}
+}

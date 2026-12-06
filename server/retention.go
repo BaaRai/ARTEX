@@ -28,9 +28,9 @@ import (
 //     resumed conversation never loses its file;
 //   - ANALYZE after the database prunes so the planner sees the new reality.
 //
-// Every knob accepts 0 to disable that source; the ticker interval comes from
-// ARTEX_RETENTION_INTERVAL_HOURS (default 24). Idempotent by construction:
-// pruning the same window twice deletes nothing the second time.
+// Every knob accepts 0 to disable that source. The job runs once at boot and
+// then every ARTEX_RETENTION_INTERVAL_HOURS (default 24); idempotent by
+// construction — pruning the same window twice deletes nothing the second time.
 
 type Retention struct {
 	pg             *db.DB
@@ -62,11 +62,22 @@ func newRetention(pg *db.DB, dataDir string) *Retention {
 	}
 }
 
-// Run loops until ctx is done. Started once from Server init like the
-// scheduler; a zero/invalid interval disables it (all knobs 0 = no-op prune).
+// Run prunes once at boot and then on every tick until ctx is done. Started
+// once from Server init like the scheduler. The boot pass makes a fresh host
+// (or one that was down across several windows) converge immediately instead
+// of waiting a full interval; deletion is idempotent, so a double pass costs
+// nothing. A zero interval keeps the boot prune and disables the ticker.
 func (r *Retention) Run(ctx context.Context) {
 	if r == nil || r.pg == nil {
 		return
+	}
+	counts, err := r.PruneOnce(ctx)
+	switch {
+	case err != nil:
+		log.Printf("[retention] boot prune failed: %v", err)
+	default:
+		log.Printf("[retention] boot prune: llm_records=%d intercept_pending=%d transcripts=%d",
+			counts["llm_records"], counts["intercept_pending"], counts["transcripts"])
 	}
 	if r.interval <= 0 {
 		return

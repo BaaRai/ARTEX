@@ -82,3 +82,11 @@ $log | ForEach-Object { $_.Line }
 $rec = docker exec artex-postgres-1 psql -U artex -d artex -t -A -c "SELECT value FROM public.settings WHERE key='llm_record';"
 $refs = docker exec artex-postgres-1 psql -U artex -d artex -t -A -c "SELECT count(*) FROM llm_records WHERE ts >= now() - interval '24 hours' AND position('""stop_reason""' in COALESCE(response_body,'')) > 0 AND (response_body::jsonb)->>'stop_reason' IN ('refusal','content_filter');"
 "llm_record=$rec (expect true) refusals_last_24h=$refs (informational)"
+
+# 10) Onda-12 perms + retention: payloads/egress-audit group-shared (0770
+#     root:artex-exec), not world-writable; the in-panel retention ticker owns
+#     pruning now (boot prune log, then daily ticks).
+$perm = docker exec artex-artex-1 sh -c 'stat -c "%a %U:%G %n" /app/data/payloads /app/data/egress-audit 2>/dev/null'
+"m1_perms=" + (($perm | Out-String).Trim() -replace "`r`n", " | ") + " (expect 770 root:artex-exec)"
+$ret = docker logs artex-artex-1 --since 40m 2>&1 | Select-String '\[retention\]' | Select-Object -Last 3
+if ($ret) { $ret | ForEach-Object { "retention_log=" + $_.Line } } else { "retention_log=(none in window — check after first boot/tick)" }

@@ -2,8 +2,9 @@
 // Weights and formulas mirror the official FIRST CVSS v3.1 calculator
 // (first.org/_/cvsscalc31.js: exploitability coefficient 8.22, scope 1.08,
 // spec roundup) so ARTEx scores match NVD byte-for-byte on the same vector.
-// Temporal and environmental metrics may appear in the stored vector string but
-// never enter the score (recorded decision, onda 5 plan).
+// Temporal and environmental metrics may appear in the stored vector string
+// but never enter the BASE score; AnalyzeEnvironmental scores them separately
+// per spec 7.3 (recorded decision, onda 5 + wave 12 completion).
 package cvss
 
 import (
@@ -30,6 +31,15 @@ var (
 	wScope       = map[string]float64{"U": 6.42, "C": 7.52}
 	exploitCoeff = 8.22
 	scopeCoeff   = 1.08
+)
+
+// Environmental weights (spec 7.4 Table 16): requirements, temporal codes.
+// X always scores like the highest defined value of its metric.
+var (
+	wReq = map[string]float64{"X": 1, "M": 1, "H": 1.5, "L": 0.5}
+	wE   = map[string]float64{"X": 1, "H": 1, "F": 0.97, "P": 0.94, "U": 0.91}
+	wRL  = map[string]float64{"X": 1, "U": 1, "W": 0.97, "T": 0.96, "O": 0.95}
+	wRC  = map[string]float64{"X": 1, "C": 1, "R": 0.96, "U": 0.92}
 )
 
 // everyMetric lists all v3.1 metric codes with their valid values. The first
@@ -65,11 +75,11 @@ var everyMetric = []struct {
 
 const baseMetricCount = 8 // AV..A: all must be present exactly once
 
-// Analyze scores a CVSS v3.1 vector string. The optional "CVSS:3.1/" prefix is
-// accepted; metric codes must be complete (case-insensitive) and values valid
-// per metric. On error the message names the offending metric code
-// (e.g. "bad metric AV", "missing metric PR").
-func Analyze(vector string) (Analysis, error) {
+// parseVector validates and normalizes a vector string: strips the optional
+// CVSS:3.1 prefix, uppercases codes/values, rejects malformed segments,
+// duplicates, unknown codes and missing BASE metrics. Returns the metric map
+// plus the input token order (the canonical form preserves it).
+func parseVector(vector string) (map[string]string, []string, error) {
 	v := strings.TrimSpace(vector)
 	const prefix = "CVSS:3.1/"
 	if len(v) >= len(prefix) && strings.EqualFold(v[:len(prefix)], prefix) {
@@ -81,23 +91,35 @@ func Analyze(vector string) (Analysis, error) {
 	for _, part := range strings.Split(v, "/") {
 		i := strings.Index(part, ":")
 		if i <= 0 || i == len(part)-1 {
-			return Analysis{}, fmt.Errorf("cvss: malformed vector segment %q", part)
+			return nil, nil, fmt.Errorf("cvss: malformed vector segment %q", part)
 		}
 		code := strings.ToUpper(part[:i])
 		value := strings.ToUpper(part[i+1:])
 		if _, dup := metrics[code]; dup {
-			return Analysis{}, fmt.Errorf("duplicate metric %s", code)
+			return nil, nil, fmt.Errorf("duplicate metric %s", code)
 		}
 		if !metricValues(code).Contains(value) {
-			return Analysis{}, fmt.Errorf("bad metric %s: invalid value %q", code, value)
+			return nil, nil, fmt.Errorf("bad metric %s: invalid value %q", code, value)
 		}
 		metrics[code] = value
 		order = append(order, code)
 	}
 	for k := 0; k < baseMetricCount; k++ {
 		if _, ok := metrics[everyMetric[k].Code]; !ok {
-			return Analysis{}, fmt.Errorf("missing metric %s", everyMetric[k].Code)
+			return nil, nil, fmt.Errorf("missing metric %s", everyMetric[k].Code)
 		}
+	}
+	return metrics, order, nil
+}
+
+// Analyze scores a CVSS v3.1 base vector string. The optional "CVSS:3.1/"
+// prefix is accepted; metric codes must be complete (case-insensitive) and
+// values valid per metric. On error the message names the offending metric
+// code (e.g. "bad metric AV", "missing metric PR").
+func Analyze(vector string) (Analysis, error) {
+	metrics, order, err := parseVector(vector)
+	if err != nil {
+		return Analysis{}, err
 	}
 
 	scope := metrics["S"]
@@ -143,8 +165,7 @@ func metricValues(code string) stringSet {
 }
 
 // roundUp1 implements the spec ROUNDUP exactly as the official FIRST
-// calculator: quantize to 1e-5 (kills float noise), and if the result already
-// sits on a 0.1 boundary keep it, otherwise move up one step.
+// calculator: quantize to 1e-5, keep exact boundaries, otherwise step up one.
 func roundUp1(x float64) float64 {
 	u := int64(math.Round(x * 1e5))
 	if u <= 0 {

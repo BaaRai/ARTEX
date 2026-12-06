@@ -355,6 +355,7 @@ type FindingDTO struct {
 	CanaryMatched         bool                       `json:"canary_matched"`                 // captured evidence cites this task's own canary token (explicit false = never echoed)
 	CvssVector            string                     `json:"cvss_vector,omitempty"`          // canonical CVSS v3.1 base vector (prefix stripped); empty until scored
 	CvssScore             *float64                   `json:"cvss_score,omitempty"`           // CVSS v3.1 base score (0.0-10.0), nil until scored
+	CvssEnvScore          *float64                   `json:"cvss_env_score,omitempty"`       // environmental score of the same vector (spec §7.3); present only when it carries a defined temporal/environmental metric, so it never duplicates cvss_score
 	CvssConfirmed         bool                       `json:"cvss_confirmed"`                 // operator ratified this score (VDP workflow step)
 
 	ID          string `json:"id"`
@@ -504,15 +505,16 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale, CanaryMatched: f.CanaryMatched,
 		CvssVector: f.CvssVector, CvssScore: f.CvssScore, CvssConfirmed: f.CvssConfirmed,
-		VulnClass:   f.VulnClass,
-		Name:        f.Name,
-		Severity:    f.Severity,
-		Status:      status,
-		ReportState: reportState,
-		Summary:     f.Summary,
-		Evidence:    f.Evidence,
-		Report:      f.Report,
-		TS:          rfc3339(f.CreatedAt),
+		CvssEnvScore: envScoreFor(f.CvssVector), // derived from the stored vector; nil when it adds nothing
+		VulnClass:    f.VulnClass,
+		Name:         f.Name,
+		Severity:     f.Severity,
+		Status:       status,
+		ReportState:  reportState,
+		Summary:      f.Summary,
+		Evidence:     f.Evidence,
+		Report:       f.Report,
+		TS:           rfc3339(f.CreatedAt),
 	}
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {
