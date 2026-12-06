@@ -43,6 +43,12 @@ Set-Content -Path (Join-Path $baselineDir 'deploy_head.txt') -Value "$headSha $h
 Write-Output ("deploy_head={0} ({1} ms)" -f $headSha, $headMs)
 
 Write-Output "== build+up (with egress overlay) =="
+# The sidecar image is NOT a compose dependency (the runner creates artex-egress-N
+# containers from this tag), so an explicit build is required or deploys silently
+# ship a stale sidecar binary — the 2026-12-06 O6 gap: capture-chain code sat
+# unbuilt for 4 days while deploys recycled everything else.
+docker build -t artex-egress-proxy:local -f Dockerfile.egress-proxy .
+if ($LASTEXITCODE -ne 0) { Write-Output "EGRESS_PROXY_BUILD_FAILED"; exit 1 }
 # artex-worker carries the scanner suite since onda 2 (Dockerfile.worker); it is
 # not a compose dependency of artex, so it must be named here to be rebuilt.
 # artex-runner is named too: deploys must re-tag/recreate it so the running
