@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strings"
 )
 
 // sandboxIdentity is the real hostname a connect address stands in for. It is
@@ -36,19 +37,25 @@ type sandboxIdentityKey struct{}
 
 // WithSandboxIdentity records that the sandbox egress policy already resolved
 // host to ip and approved that address for this dial. ip must be the exact
-// address the connection this ctx carries is about to be made to.
+// address the connection this ctx carries is about to be made to. host is
+// normalized (lowercased, trailing dot trimmed) and ip is unmapped, so later
+// comparisons never fail solely over case, a trailing FQDN dot, or an
+// IPv4-mapped-IPv6 (::ffff:a.b.c.d) representation of the same address.
 func WithSandboxIdentity(ctx context.Context, host string, ip netip.Addr) context.Context {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if host == "" || !ip.IsValid() {
 		return ctx
 	}
-	return context.WithValue(ctx, sandboxIdentityKey{}, sandboxIdentity{host: host, ip: ip})
+	return context.WithValue(ctx, sandboxIdentityKey{}, sandboxIdentity{host: host, ip: ip.Unmap()})
 }
 
 // sandboxIdentityFor returns the hostname and address recorded by
 // WithSandboxIdentity, when addr's host component is exactly that
 // already-validated address. A mismatch (a redirect to a different IP, a
 // proxy substituting its own address) never matches, and the caller falls
-// back to its ordinary, literal handling of addr.
+// back to its ordinary, literal handling of addr. The comparison unmaps both
+// sides first, so an IPv4-mapped-IPv6 form of the same address still
+// matches.
 func sandboxIdentityFor(ctx context.Context, addr string) (host string, ip netip.Addr, ok bool) {
 	v, has := ctx.Value(sandboxIdentityKey{}).(sandboxIdentity)
 	if !has {
@@ -59,7 +66,7 @@ func sandboxIdentityFor(ctx context.Context, addr string) (host string, ip netip
 		return "", netip.Addr{}, false
 	}
 	a, err := netip.ParseAddr(h)
-	if err != nil || a != v.ip {
+	if err != nil || a.Unmap() != v.ip {
 		return "", netip.Addr{}, false
 	}
 	return v.host, v.ip, true
