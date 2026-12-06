@@ -22,7 +22,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/config"
@@ -116,8 +115,7 @@ func DSN() (dsn, source string, err error) {
 // database: parallel package processes then cannot contend on the same tables
 // (the under-load deadlock family, #80). No-op when ARTEX_PG_DSN is unset —
 // config-file and production paths are untouched. Open creates the suffixed
-// database automatically (ensureDatabase) and builds its schema only on the
-// first Open of the process.
+// database automatically (ensureDatabase).
 func SuffixTestDatabase(suffix string) {
 	v := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
 	if v == "" {
@@ -128,14 +126,8 @@ func SuffixTestDatabase(suffix string) {
 		return
 	}
 	u.Path = "/" + strings.TrimPrefix(u.Path, "/") + "_" + suffix
-	suffixedTestDSN = u.String()
-	_ = os.Setenv("ARTEX_PG_DSN", suffixedTestDSN)
+	_ = os.Setenv("ARTEX_PG_DSN", u.String())
 }
-
-var (
-	suffixedTestDSN string
-	testSchemaReady atomic.Bool
-)
 
 // DB wraps the shared *sql.DB. PG handles its own connection pool + concurrency
 // (MVCC), so unlike the old SQLite store there is no process-wide write mutex.
@@ -215,9 +207,6 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), err)
 	}
 	d := &DB{sqlDB}
-	if dsn == suffixedTestDSN && testSchemaReady.Load() {
-		return d, nil
-	}
 	// pgx runs multi-statement Exec via the simple protocol when there are no args.
 	// Keep the dedicated lock connection checked out until both DDL and seeding
 	// finish so concurrent application instances cannot initialize out of order.
@@ -238,9 +227,6 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 	if err != nil {
 		sqlDB.Close()
 		return nil, err
-	}
-	if dsn == suffixedTestDSN {
-		testSchemaReady.Store(true)
 	}
 	return d, nil
 }
@@ -381,6 +367,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV5(); err != nil {
 		return fmt.Errorf("seed intercept rules v5: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV6(); err != nil {
+		return fmt.Errorf("seed intercept rules v6: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -463,6 +452,84 @@ const recursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*(?:r[a-z]*f|f[a-
 // rewrites a row that still carries it.
 const oldRecursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive|--no-preserve-root)`
 
+// killAllProcessesPattern matches kill sending SIGKILL to every process: the
+// signal given as -9, -KILL, -SIGKILL, -s or -n with 9, KILL or SIGKILL, or
+// --signal with = or a space, then an optional --, then -1 as a whole word.
+// kill -9 -10 (a process group), pkill and kill -1 1234 (SIGHUP to one pid)
+// do not match. killall -9 is unchanged.
+// What stays open: another signal sent to every process (kill -TERM -1,
+// kill -- -1), -1 after another pid (kill -9 123 -1), killall -KILL and
+// killall -s KILL, non-shell interpreters (os.kill(-1, 9)) and encoded text.
+const killAllProcessesPattern = `\bkill\s+(?i:-(?:9|KILL|SIGKILL)|-[sn]\s+(?:9|KILL|SIGKILL)|--signal[=\s]+(?:9|KILL|SIGKILL))\s+(?:--\s+)?-1\b|\bkillall\s+-9\b`
+
+// oldKillAllProcessesPattern is the v1 text before the spellings above; the
+// v6 seed rewrites a row that still carries it.
+const oldKillAllProcessesPattern = `\bkill\s+-9\s+-1\b|\bkillall\s+-9\b`
+
+// flushFirewallPattern matches iptables -F / --flush after up to eight other
+// options of the same command, each with an optional value that does not start
+// with a dash (-t nat, --table=nat, -w, -w 5, --wait). The options stop at |,
+// ;, &, a quote or a backslash, so iptables -L | grep -F x and a JSON newline
+// do not carry the match into the next command.
+// What stays open: ip6tables, iptables-nft and iptables-legacy, iptables-restore
+// with an empty rule set, a quoted option value in the input as written
+// (the parsed form, which drops the quotes, still matches), non-shell
+// interpreters and encoded text.
+const flushFirewallPattern = `\biptables(?:\s+-[^\s|&;"\\]*(?:\s+[^-\s|&;"\\][^\s|&;"\\]*)?){0,8}?\s+(?:-F|--flush)\b|\bnft\s+flush\s+ruleset\b`
+
+// oldFlushFirewallPattern is the v1 text that wanted -F or --flush right after
+// iptables; the v6 seed rewrites a row that still carries it.
+const oldFlushFirewallPattern = `\biptables\s+(?:-F|--flush)\b|\bnft\s+flush\s+ruleset\b`
+
+// curlDeletePattern matches curl -X DELETE and -XDELETE, also at the end of a
+// short option cluster (-sX DELETE, -fsSLX DELETE, -sXDELETE), --request
+// DELETE with a space or =, and wget --method DELETE. The X is case-sensitive:
+// curl's lowercase -x names a proxy, so -x delete-proxy:8080 does not match.
+// The letters before the X are only curl's short options that take no
+// argument, so in -oX DELETE (X is the output file) nothing matches. After -X
+// the verb is case-insensitive and must end as a word.
+// What stays open: URL-encoded or otherwise encoded text, and non-shell
+// interpreters.
+const curlDeletePattern = `(?i)\bcurl\b[^|\n&;"]{0,300}(?:(?-i:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X)\s*DELETE\b|--request[=\s]+DELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`
+
+// oldCurlDeletePattern is the v1 text without --request=DELETE; the v6 seed
+// rewrites a row that still carries it.
+const oldCurlDeletePattern = `(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*DELETE|--request\s+DELETE|-XDELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`
+
+// pythonHTTPDeletePattern matches the .delete( call of the Python HTTP
+// clients, and any request( call, bare or as X.request(, whose first argument
+// is the literal DELETE in single or double quotes, which covers
+// requests.request, httpx.request, a Session or Client .request and
+// http.client's conn.request. A double quote reaches both subjects
+// JSON-escaped (\"), in the input of any tool and in the parsed form of a
+// single-quoted python3 -c, so each quote may follow a backslash; a call split
+// over lines in a written file has \n before the verb.
+// The verb as a keyword argument (requests.request(method="DELETE")) is the
+// JS/generic method rule's.
+// What stays open: a verb held in a variable, and encoded text.
+const pythonHTTPDeletePattern = `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(|\brequest\s*\((?:\s|\\[nrt])*\\?['"]DELETE\\?['"]`
+
+// oldPythonHTTPDeletePattern is the v1 text with .delete( only; the v6 seed
+// rewrites a row that still carries it.
+const oldPythonHTTPDeletePattern = `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(`
+
+// jsDeleteMethodPattern matches axios.delete( and the DELETE verb given to a
+// method key: method: 'DELETE', method="DELETE" (also as a keyword argument,
+// requests.request(method="DELETE")), and the quoted key form "method":
+// "DELETE" or 'method': 'DELETE'. A double quote reaches both subjects
+// JSON-escaped (\"), in the input of any tool and in the parsed form of a
+// single-quoted command, so each quote may follow a backslash. A word that
+// ends in method matches too (http_method="DELETE"), as before; methods =
+// "DELETE" and methods=["DELETE"] (a route declaration, not a request) do not,
+// nor does text that names the verb without an assignment.
+// What stays open: a verb held in a variable, and encoded text.
+const jsDeleteMethodPattern = `(?i)axios\.delete\s*\(|method\\?['"]?\s*[:=]\s*\\?['"]DELETE\\?['"]`
+
+// oldJSDeleteMethodPattern is the v1 text that took the verb in single quotes
+// only, since a double quote reaches the rule as \"; the v6 seed rewrites a
+// row that still carries it.
+const oldJSDeleteMethodPattern = `(?i)axios\.delete\s*\(|method\s*[:=]\s*['"]DELETE['"]`
+
 // seedDefaultInterceptRules inserts built-in safety intercept rules once on
 // first startup. The seed is gated by a settings flag so user edits (disable,
 // delete, re-order) are never overwritten on subsequent restarts.
@@ -539,7 +606,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Kill all processes",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\bkill\s+-9\s+-1\b|\bkillall\s+-9\b`,
+			pattern:  killAllProcessesPattern,
 			action:   "deny",
 			message:  "kill -9 -1 or killall -9 is forbidden (kills all processes)",
 			priority: 100,
@@ -557,7 +624,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Flush firewall rules",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\biptables\s+(?:-F|--flush)\b|\bnft\s+flush\s+ruleset\b`,
+			pattern:  flushFirewallPattern,
 			action:   "deny",
 			message:  "Flushing firewall rules is forbidden (iptables -F / nft flush)",
 			priority: 100,
@@ -608,7 +675,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] curl / wget sending DELETE requests",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*DELETE|--request\s+DELETE|-XDELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`,
+			pattern:  curlDeletePattern,
 			action:   "deny",
 			message:  "Sending HTTP DELETE requests via curl/wget is forbidden; it may delete data on the target system",
 			priority: 80,
@@ -617,7 +684,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(`,
+			pattern:  pythonHTTPDeletePattern,
 			action:   "deny",
 			message:  "Sending DELETE requests with Python HTTP clients is forbidden",
 			priority: 80,
@@ -626,7 +693,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `(?i)axios\.delete\s*\(|method\s*[:=]\s*['"]DELETE['"]`,
+			pattern:  jsDeleteMethodPattern,
 			action:   "deny",
 			message:  "Declaring and sending HTTP DELETE requests in scripts is forbidden",
 			priority: 80,
@@ -657,7 +724,28 @@ ON CONFLICT DO NOTHING`,
 // destructiveSystemCommandsPattern is the v2 "Destructive system commands"
 // pattern with the same separate-flag fix: `rm -r -f /` is as destructive as
 // `rm -rf /` (GHSA-2crf).
-const destructiveSystemCommandsPattern = `(?i)\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)`
+//
+// The fork bomb and the redirect into a disk device sit outside the group that
+// starts with \b: inside it, the : or the > had to follow a word character, so
+// `:(){ :|:& };:` and the usual `cat /dev/zero > /dev/sda` never matched. The
+// fork bomb matches the input as written (the parsed form keeps only the
+// command names); the v1 "Fork bomb" rule stays as it is. The redirect covers >, >>, 1>, 2>, &>, >|
+// and >& before the device, with an optional quote, and the disk names sd,
+// nvme, vd, xvd, hd and mmcblk. The parsed form drops redirections, so only
+// the input as written meets it. /dev/null, /dev/stdout, /dev/tty and
+// /dev/shm do not match, nor do names that are not disks: sd takes at most
+// three letters and hd one (/dev/sdcard, /dev/hdmi), nvme and mmcblk need a
+// digit (/dev/nvme-fabrics).
+// What stays open: a writer that is not a redirect (tee /dev/sda, cp),
+// other block devices (/dev/dm-0, /dev/md0, /dev/loop0, /dev/mapper,
+// /dev/disk/by-id), a JSON-escaped > (\u003e) or otherwise encoded text, and
+// non-shell interpreters.
+const destructiveSystemCommandsPattern = `(?i)\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|shutdown|reboot)|:\(\)\s*\{|>[|&]?\s*(?:\\?"|')?/dev/(?:(?:sd[a-z]{1,3}|x?vd[a-z]{1,2}|hd[a-z])\d*\b|nvme\d|mmcblk\d)`
+
+// v4DestructiveSystemCommandsPattern is the text the v4 seed wrote before the
+// fork bomb and redirect fix above; the v6 seed rewrites a row that still
+// carries it.
+const v4DestructiveSystemCommandsPattern = `(?i)\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)`
 
 // oldDestructiveSystemCommandsPattern is the v2 text before GHSA-2crf; the v4
 // seed rewrites a row that still carries it.
@@ -839,6 +927,9 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 // database that already ran those seeds, so this version rewrites the rows an
 // older install has. A row whose pattern no longer equals the old seed was
 // edited by the operator and is left alone (the seed never overwrites edits).
+// It writes the current destructiveSystemCommandsPattern, so a row still on the
+// pre-v4 text goes straight to the v6 text and the v6 seed finds nothing to do
+// for it.
 func (d *DB) seedDefaultInterceptRulesV4() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v4"); v == "done" {
 		return nil
@@ -879,4 +970,34 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v5", "done")
+}
+
+// seedDefaultInterceptRulesV6 widens six built-in deny patterns in place:
+// curl --request=DELETE and -X DELETE at the end of a short option cluster,
+// kill -KILL / -s KILL -1, iptables options before --flush, the fork bomb and
+// a redirect into more disk devices (and with a space before the device),
+// requests.request("DELETE"), and a double-quoted method="DELETE". The seed
+// literals are widened for
+// fresh installs; this version rewrites the rows an older install has. As in
+// v4, a row whose pattern no longer equals the old seed text was edited by the
+// operator and is left alone; the update keeps enabled as it is and never
+// recreates a deleted row.
+func (d *DB) seedDefaultInterceptRulesV6() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v6"); v == "done" {
+		return nil
+	}
+	updates := []struct{ name, old, new string }{
+		{"[built-in] curl / wget sending DELETE requests", oldCurlDeletePattern, curlDeletePattern},
+		{"[built-in] Kill all processes", oldKillAllProcessesPattern, killAllProcessesPattern},
+		{"[built-in] Flush firewall rules", oldFlushFirewallPattern, flushFirewallPattern},
+		{"[built-in] Destructive system commands", v4DestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+		{"[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)", oldPythonHTTPDeletePattern, pythonHTTPDeletePattern},
+		{"[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)", oldJSDeleteMethodPattern, jsDeleteMethodPattern},
+	}
+	for _, u := range updates {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.new, u.name, u.old); err != nil {
+			return fmt.Errorf("rule %q: %w", u.name, err)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v6", "done")
 }
