@@ -43,6 +43,23 @@ func TestValidateEnvRejectsForbiddenPatternsAndOversizedValues(t *testing.T) {
 	}
 }
 
+func TestFilterPanelEnvKeepsWorkerPythonBytecodeEnv(t *testing.T) {
+	got := FilterPanelEnv([]string{"PYTHONPYCACHEPREFIX=/workspace/c", "PYTHONDONTWRITEBYTECODE=", "PYTHONNOUSERSITE=",
+		"pythonpycacheprefix=/workspace/c", "PythonDontWriteBytecode=", "pythonnousersite=", "FOO=bar"})
+	if len(got) != 1 || got["FOO"] != "bar" {
+		t.Fatalf("panel env = %v, want only FOO", got)
+	}
+}
+
+func TestValidateEnvRefusesWorkerPythonBytecodeEnv(t *testing.T) {
+	for _, k := range []string{"PYTHONPYCACHEPREFIX", "pythonpycacheprefix", "PYTHONDONTWRITEBYTECODE",
+		"PythonDontWriteBytecode", "PYTHONNOUSERSITE", "pythonNoUserSite"} {
+		if err := ValidateEnv(map[string]string{k: ""}); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("ValidateEnv(%s) = %v, want ErrBadRequest", k, err)
+		}
+	}
+}
+
 type fakeBackend struct {
 	mu          sync.Mutex
 	pingErr     error
@@ -561,5 +578,104 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 	}
 	if workerCreates.Load() != 1 {
 		t.Fatalf("expected 1 worker create call, got %d", workerCreates.Load())
+	}
+}
+
+// TestDockerBackendWorkerPythonBytecodeEnv pins the worker env that keeps Python
+// from loading a __pycache__ shipped in /workspace.
+func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "docker.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var workerEnv []string
+	var workerTmpfs map[string]string
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/artex-task-"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Internal": true,
+				"Labels":   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "tpy"},
+			})
+		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
+		case r.Method == http.MethodPost && p == "/containers/create":
+			if strings.HasPrefix(r.URL.Query().Get("name"), "artex-worker-") {
+				var spec struct {
+					Env        []string
+					HostConfig struct{ Tmpfs map[string]string }
+				}
+				_ = json.NewDecoder(r.Body).Decode(&spec)
+				mu.Lock()
+				workerEnv = spec.Env
+				workerTmpfs = spec.HostConfig.Tmpfs
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
+		case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && strings.HasSuffix(p, "/start"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = ln.Close()
+	})
+
+	ws := t.TempDir()
+	au := t.TempDir()
+	b := NewDockerBackend(DockerConfig{
+		SocketPath:        sock,
+		WorkspaceRoot:     ws,
+		HostWorkspaceRoot: ws,
+		AuditRoot:         au,
+		HostAuditRoot:     au,
+	})
+	if _, err := b.ensureTask(context.Background(), "tpy", nil, nil); err != nil {
+		t.Fatalf("ensureTask failed: %v", err)
+	}
+
+	mu.Lock()
+	env := workerEnv
+	tmpfs := workerTmpfs
+	mu.Unlock()
+	for _, want := range []string{
+		"PYTHONPYCACHEPREFIX=/usr/local/lib/artex-pycache",
+		"PYTHONDONTWRITEBYTECODE=1",
+		"PYTHONNOUSERSITE=1",
+	} {
+		found := false
+		for _, kv := range env {
+			if kv == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("worker env missing %q: %v", want, env)
+		}
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PYTHONSAFEPATH=") {
+			t.Fatalf("worker env sets %q; sibling imports from /workspace would break", kv)
+		}
+	}
+	// py_compile on a workspace file writes under the prefix; the stdlib part must stay read-only.
+	for _, dir := range []string{"/workspace", "/tmp", "/home/exec"} {
+		if _, ok := tmpfs[WorkerPycachePrefix+dir]; !ok {
+			t.Fatalf("no writable pycache subtree for %s: %v", dir, tmpfs)
+		}
+	}
+	if _, ok := tmpfs[WorkerPycachePrefix]; ok {
+		t.Fatalf("pycache prefix root is writable, stdlib cache could be replaced: %v", tmpfs)
 	}
 }
