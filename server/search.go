@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,8 @@ const (
 	defaultFileSearchLimit   = 12
 	maxSearchLimit           = 30
 	maxWorkspaceIndexEntries = 3_000_000
+	wsIndexPartialEntries    = 80_000
+	wsIndexPartialDelay      = 120 * time.Millisecond
 	wsIndexTTL               = 60 * time.Second
 	wsIndexBuildBudget       = 15 * time.Second
 	maxSubsequenceScore      = 600
@@ -80,16 +83,17 @@ func (s *Server) globalSearch(w http.ResponseWriter, r *http.Request) {
 		workers = []db.WorkerSearchHit{}
 	}
 
-	files := s.wsSearch(r.Context(), q, dirLimit, fileLimit)
+	files, indexing := s.wsSearch(r.Context(), q, dirLimit, fileLimit)
 	if files == nil {
 		files = []fileSearchHit{}
 	}
 
 	writeJSON(w, 200, map[string]any{
-		"query":   q,
-		"tasks":   tasks,
-		"workers": workers,
-		"files":   files,
+		"query":    q,
+		"tasks":    tasks,
+		"workers":  workers,
+		"files":    files,
+		"indexing": indexing,
 	})
 }
 
@@ -291,63 +295,101 @@ func (idx *wsSearchIndex) relPath(e wsIndexEntry) string {
 }
 
 type wsSearchIndexCache struct {
-	mu       sync.Mutex
-	idx      *wsSearchIndex
-	building bool
-	ready    chan struct{}
+	mu           sync.Mutex
+	idx          *wsSearchIndex
+	partial      *wsSearchIndex
+	building     bool
+	partialReady chan struct{}
+	ready        chan struct{}
 }
 
-func (c *wsSearchIndexCache) get(ctx context.Context, realRoot string) *wsSearchIndex {
+// get returns the best available workspace index and reports whether a full
+// background index build is still in progress (so callers can render instant
+// partial hits and refresh once the full scan completes).
+func (c *wsSearchIndexCache) get(ctx context.Context, realRoot string) (*wsSearchIndex, bool) {
 	c.mu.Lock()
 	if c.idx != nil && c.idx.root == realRoot {
 		cur := c.idx
 		if time.Since(cur.builtAt) >= wsIndexTTL && !c.building {
 			c.building = true
-			go c.rebuild(realRoot, nil)
+			go c.rebuild(realRoot, nil, nil)
 		}
 		c.mu.Unlock()
-		return cur
+		return cur, false
+	}
+
+	if c.partial != nil && c.partial.root == realRoot {
+		snap := c.partial
+		c.mu.Unlock()
+		return snap, true
 	}
 
 	// First build (or root changed): single-flight build detached from the
 	// caller's request context so fast typing aborts do not restart indexing.
+	// A fast partial snapshot is published after ~120ms / 80k entries so results
+	// appear immediately while the full scan continues in the background.
 	if !c.building {
 		c.building = true
+		c.partialReady = make(chan struct{})
 		c.ready = make(chan struct{})
-		go c.rebuild(realRoot, c.ready)
+		go c.rebuild(realRoot, c.partialReady, c.ready)
 	}
-	ch := c.ready
+	partialCh := c.partialReady
+	readyCh := c.ready
 	c.mu.Unlock()
 
 	select {
-	case <-ch:
+	case <-readyCh:
+	case <-partialCh:
 	case <-ctx.Done():
-		return nil
+		return nil, false
 	}
 
 	c.mu.Lock()
-	idx := c.idx
-	c.mu.Unlock()
-	if idx != nil && idx.root == realRoot {
-		return idx
+	defer c.mu.Unlock()
+	if c.idx != nil && c.idx.root == realRoot {
+		return c.idx, false
 	}
-	return nil
+	if c.partial != nil && c.partial.root == realRoot {
+		return c.partial, true
+	}
+	return nil, false
 }
 
-func (c *wsSearchIndexCache) rebuild(realRoot string, done chan struct{}) {
-	built := buildWsSearchIndex(realRoot)
+func (c *wsSearchIndexCache) rebuild(realRoot string, partialDone, done chan struct{}) {
+	partialClosed := false
+	onPartial := func(snap *wsSearchIndex) {
+		if partialDone == nil {
+			return
+		}
+		c.mu.Lock()
+		if c.idx == nil || c.idx.root != realRoot {
+			c.partial = snap
+		}
+		if !partialClosed {
+			close(partialDone)
+			partialClosed = true
+		}
+		c.mu.Unlock()
+	}
+
+	built := buildWsSearchIndex(realRoot, onPartial)
 	c.mu.Lock()
 	if built != nil {
 		c.idx = built
 	}
+	c.partial = nil
 	c.building = false
+	if partialDone != nil && !partialClosed {
+		close(partialDone)
+	}
 	if done != nil {
 		close(done)
 	}
 	c.mu.Unlock()
 }
 
-func buildWsSearchIndex(realRoot string) *wsSearchIndex {
+func buildWsSearchIndex(realRoot string, onPartial func(*wsSearchIndex)) *wsSearchIndex {
 	root, err := os.OpenRoot(realRoot)
 	if err != nil {
 		return nil
@@ -359,15 +401,33 @@ func buildWsSearchIndex(realRoot string) *wsSearchIndex {
 		dirIdx int32
 	}
 
-	deadline := time.Now().Add(wsIndexBuildBudget)
+	started := time.Now()
+	deadline := started.Add(wsIndexBuildBudget)
+	partialPublished := onPartial == nil
 	queue := []queueItem{{rel: ".", dirIdx: -1}}
 	var dirs []string
 	var entries []wsIndexEntry
 	var nameBuf, lowerBuf strings.Builder
 
+	publishPartial := func() {
+		partialPublished = true
+		onPartial(&wsSearchIndex{
+			root:     realRoot,
+			builtAt:  time.Now(),
+			dirs:     slices.Clone(dirs),
+			nameBuf:  nameBuf.String(),
+			lowerBuf: lowerBuf.String(),
+			entries:  slices.Clone(entries),
+		})
+	}
+
 	for len(queue) > 0 && len(entries) < maxWorkspaceIndexEntries {
 		if len(entries)&0x3fff == 0 && time.Now().After(deadline) {
 			break
+		}
+		if !partialPublished && len(entries) > 0 &&
+			(len(entries) >= wsIndexPartialEntries || (len(entries)&0x0fff == 0 && time.Since(started) >= wsIndexPartialDelay)) {
+			publishPartial()
 		}
 		cur := queue[0]
 		queue = queue[1:]
@@ -519,19 +579,19 @@ func (k *wsTopK) push(cand wsScoredEntry) {
 // separate top-K caps so weak fuzzy matches or child files never crowd out
 // exact/prefix matches anywhere in the workspace. Symlinks are never followed
 // and platform-internal subtrees are skipped.
-func (s *Server) wsSearch(ctx context.Context, query string, dirLimit, fileLimit int) []fileSearchHit {
+func (s *Server) wsSearch(ctx context.Context, query string, dirLimit, fileLimit int) ([]fileSearchHit, bool) {
 	needle := strings.ToLower(strings.TrimSpace(query))
 	if needle == "" || (dirLimit <= 0 && fileLimit <= 0) || s.m == nil || s.m.dir == "" {
-		return nil
+		return nil, false
 	}
 	realRoot, err := resolveRealRoot(s.m.dir)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 
-	idx := s.wsSearchIdx.get(ctx, realRoot)
+	idx, indexing := s.wsSearchIdx.get(ctx, realRoot)
 	if idx == nil {
-		return nil
+		return nil, indexing
 	}
 
 	qRunes := []rune(needle)
@@ -617,5 +677,5 @@ func (s *Server) wsSearch(ctx context.Context, query string, dirLimit, fileLimit
 			Size: size,
 		})
 	}
-	return out
+	return out, indexing
 }
