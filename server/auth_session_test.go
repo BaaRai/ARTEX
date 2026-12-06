@@ -496,12 +496,18 @@ func TestSessionReadsAndTouchesLimited(t *testing.T) {
 	if !c.touchDue("a", now) || c.touchDue("a", now.Add(30*time.Second)) || !c.touchDue("a", now.Add(sessionTouchInterval)) {
 		t.Error("touch not limited to once per interval")
 	}
-	c.remember("b", "u", c.generation(), now, now.Add(time.Hour))
-	if !c.fresh("b", "u", now.Add(sessionRecheck-time.Millisecond)) || c.fresh("b", "u", now.Add(sessionRecheck)) {
-		t.Error("an active row is not trusted for exactly sessionRecheck")
+	c.remember("b", "u", 7, c.generation(), now, now.Add(time.Hour))
+	if id, ok := c.fresh("b", "u", now.Add(sessionRecheck-time.Millisecond)); !ok || id != 7 {
+		t.Errorf("an active row is not trusted for sessionRecheck: id=%d ok=%v, want 7", id, ok)
 	}
-	c.remember("c", "u", c.generation(), now, now.Add(time.Millisecond))
-	if c.fresh("c", "u", now.Add(time.Millisecond)) {
+	if _, ok := c.fresh("b", "u", now.Add(sessionRecheck)); ok {
+		t.Error("an active row is trusted past sessionRecheck")
+	}
+	if _, ok := c.fresh("b", "other", now); ok {
+		t.Error("a row found active for one user is trusted for another")
+	}
+	c.remember("c", "u", 7, c.generation(), now, now.Add(time.Millisecond))
+	if _, ok := c.fresh("c", "u", now.Add(time.Millisecond)); ok {
 		t.Error("a row is trusted past its expiry")
 	}
 	for i := range sessionCacheMax + 10 {
@@ -575,7 +581,7 @@ func TestLogoutDuringCheckNotCached(t *testing.T) {
 	if _, touches := store.counts(); touches != 1 {
 		t.Fatalf("touches = %d, want 1: the second check must not touch", touches)
 	}
-	if s.sessCache.fresh(jti, artexUsername, time.Now()) {
+	if _, ok := s.sessCache.fresh(jti, artexUsername, time.Now()); ok {
 		t.Fatal("a session revoked during the check was cached")
 	}
 	if s.sessionOK(tok) {
@@ -606,7 +612,7 @@ func TestSessionRevokedBeforeTouchRejected(t *testing.T) {
 	if _, touches := store.counts(); touches != 1 {
 		t.Fatalf("touches = %d, want 1", touches)
 	}
-	if s.sessCache.fresh(jti, artexUsername, time.Now()) {
+	if _, ok := s.sessCache.fresh(jti, artexUsername, time.Now()); ok {
 		t.Error("a session revoked before the touch was cached")
 	}
 }
@@ -623,14 +629,14 @@ func TestSessionCacheKeepsInUseEntries(t *testing.T) {
 	for i := range 10 {
 		id := fmt.Sprint("live", i)
 		c.touchDue(id, now)
-		c.remember(id, "u", c.generation(), now, now.Add(time.Hour))
+		c.remember(id, "u", 1, c.generation(), now, now.Add(time.Hour))
 	}
 	c.touchDue("new", now) // the cache is full: this prunes it
 	if n := len(c.entries); n != 11 {
 		t.Errorf("cache holds %d entries after pruning, want the 10 in use and the new one", n)
 	}
 	for i := range 10 {
-		if !c.fresh(fmt.Sprint("live", i), "u", now) {
+		if _, ok := c.fresh(fmt.Sprint("live", i), "u", now); !ok {
 			t.Errorf("in-use entry live%d was dropped", i)
 		}
 	}
@@ -785,7 +791,7 @@ func TestStreamLogsStopsAfterLogout(t *testing.T) {
 	}}
 	done := make(chan struct{})
 	go func() {
-		s.streamLogs(w, requestWithToken("GET", fmt.Sprintf("/api/logs/stream?since=%d", cursor), tok))
+		s.requireAuth(http.HandlerFunc(s.streamLogs)).ServeHTTP(w, requestWithToken("GET", fmt.Sprintf("/api/logs/stream?since=%d", cursor), tok))
 		close(done)
 	}()
 	select {
@@ -918,9 +924,9 @@ func TestPasswordSaveErrorNotLeaked(t *testing.T) {
 	}
 }
 
-// Handlers behind requireAuth get the validated claims: approver uses them
-// instead of checking the session a second time.
-func TestRequireAuthPassesClaims(t *testing.T) {
+// Handlers behind requireAuth get the principal: approver uses it instead of
+// checking the session a second time.
+func TestRequireAuthPassesPrincipal(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -928,15 +934,18 @@ func TestRequireAuthPassesClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	var who string
-	var claims *sessionClaims
+	var p Principal
 	h := s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		claims = requestClaims(r)
+		p, _ = requestPrincipal(r)
 		store.err = errors.New("db down") // a second check would fail now
 		who = s.approver(r)
 	}))
 	h.ServeHTTP(httptest.NewRecorder(), requestWithToken("POST", "/api/tasks/1/x", tok))
-	if claims == nil || claims.ID != tokenJTI(t, s, tok) || who != artexUsername {
-		t.Errorf("claims=%+v approver=%q, want the token's claims and %q", claims, who, artexUsername)
+	if p.SessionID != tokenJTI(t, s, tok) || p.UserID != 1 || who != artexUsername {
+		t.Errorf("principal=%+v approver=%q, want the token's session, user 1 and %q", p, who, artexUsername)
+	}
+	if got := s.approver(requestWithToken("POST", "/api/tasks/1/x", tok)); got != "" {
+		t.Errorf("approver without requireAuth = %q, want none", got)
 	}
 }
 
@@ -969,7 +978,7 @@ func TestStreamActivityStopsAfterLogout(t *testing.T) {
 	}}
 	done := make(chan struct{})
 	go func() {
-		s.streamActivity(w, requestWithToken("GET", "/api/activity/stream?task="+task.ID, tok))
+		s.requireAuth(http.HandlerFunc(s.streamActivity)).ServeHTTP(w, requestWithToken("GET", "/api/activity/stream?task="+task.ID, tok))
 		close(done)
 	}()
 	select {
