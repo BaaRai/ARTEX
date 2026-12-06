@@ -681,7 +681,7 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c := exec.CommandContext(runCtx, interp, tmp)
+	c := exec.CommandContext(runCtx, interp, "-P", tmp)
 	c.Dir = workDir
 	// The allowlist as the executor (execenv_unix.go), then the session proxy env.
 	c.Env = append(agentProcessEnv(priv), sessionEnv...)
@@ -1207,6 +1207,6 @@ func execScriptInSandbox(ctx context.Context, key, code string, rawParams []byte
 	defer root.Remove(paramsName)
 
 	wrapper := "import sys; p, s = sys.argv[1], sys.argv[2]; sys.stdin = open(p, 'r', encoding='utf-8'); code = open(s, 'r', encoding='utf-8').read(); exec(compile(code, '<custom-tool>', 'exec'), {'__name__': '__main__'})"
-	argv := []string{"python3", "-c", wrapper, "/workspace/" + paramsName, "/workspace/" + scriptName}
+	argv := []string{"python3", "-P", "-c", wrapper, "/workspace/" + paramsName, "/workspace/" + scriptName}
 	return agent.ExecInSandbox(ctx, argv, workDir, timeoutMS, sessionEnv)
 }
