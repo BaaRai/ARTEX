@@ -18,7 +18,9 @@
 #   never use wsl -e as a proxy for the daemon's view.
 $ErrorActionPreference = 'Stop'
 $repo = 'C:\Users\Administrator\Desktop\Projetos\artex'
-$goimg = 'golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52'
+# Go image pin: single source of truth in scripts/pins/go-image.txt.
+$goimg = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\pins\go-image.txt') -Raw).Trim()
+if (-not $goimg) { throw "go pin vazio em scripts/pins/go-image.txt" }
 $dsn = 'postgres://artex:Vt7kQ2mX9pLr4WzN6cB3jH8s@postgres:5432/artex?sslmode=disable'
 $vol = 'artex-e2e-tmp'
 # The daemon resolves nested-bind sources in ITS OWN namespace, where a local
