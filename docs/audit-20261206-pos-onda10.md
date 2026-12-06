@@ -116,3 +116,39 @@ observável; **RISCO** = pode virar bug; **DRIFT** = docs≠código; **GAP** = f
 
 *Gerado pela dupla de auditores (código + operação) e causa-raiz da sessão;
 números medidos, inferências marcadas como tal no corpo.*
+
+---
+
+## Execução (2026-12-06) — fechamento do plano F1–F4
+
+- **F1** ✅ (pré-sessão): escopo do task 12 aprovado pelo operador → egress destravado.
+- **F2** ✅: `13e39ea` gofmt sweep integral (B2 — 58 fixes reais + normalização EOL);
+  `a6ca9f5` higiene (G6 exe no gitignore; R3 testes fora dos contexts docker; D4 harness
+  promovido pra `scripts/ops/`; node do CI pinna `22.23.4`) + recount medido do registro
+  god-file (D1: server 2185, findings_api 628, settings_api 476, tools_overview 715,
+  traffic ~2908); `a97b2ce` register do tools.go (2322); `0a4d7d5` docs (D2 README GHCR
+  reflete `v0.7.1`+`latest` verificados no registry; D3 dangling `llm-retry-design.md`
+  removido; D6 entradas das ondas 5→10 em Unreleased + seção Changed; D5 OPS.md documenta
+  os 7 env knobs com defaults medidos do código).
+- **F3** ✅: `d1c389b` — B3 reopen propaga erro; B4 watermarks logam (`setSchedState` +
+  `mustState`); B5 `slog.Warn` nos writes de grafo e round-trip falho mantém a hipótese
+  ABERTA em vez de gravar payload vazio; R1 `TestSharedDockerfileArgsStayInSync` guarda
+  TODO default declarado entre as imagens (pegou `TARGETOS` bare-vs-linux no primeiro run;
+  regra refinada: só defaults nos dois lados); R2 egress-guard ganha marker `.ready` pós-
+  setup + healthcheck no overlay + `service_healthy` (verificado healthy no container real).
+  Ghidra: o `service_healthy` é coberto pelo healthcheck PRÓPRIO da imagem
+  (`curl /v1/health`, digest pinado) — nada a mudar. `08430ce` R5 — intents de summary
+  idêntico sobre intent vivo fazem fold (case/whitespace-insensitive); roda DEPOIS das
+  validações para não alterar contratos de rejeição; estado terminal reabre o replanejamento.
+- **O6** ✅ raiz + fix `18ae21d`: o sidecar de egress diaretava direto, então o traffic do
+  worker BYPASSA o proxy MITM desde que os sidecars assumiram (`index.sqlite` parado em
+  02/12 03:14Z — confere com `/api/traffic`). Agora o sidecar entra na rede do painel e
+  tuneliza tudo via `ARTEX_CAPTURE_UPSTREAM=artex:8788` (fallback direto quando o pai cai;
+  fingerprint força recriação). Teste cobre lane encadeada + fallback.
+- **R4** decisão: manter a ladder (opus-main segue `pool_exclude=t`; fallback-credit cyber
+  absorve; recarregar só se congelar de novo).
+- **Backlog declarado (onda 11+)**: G1 exports mortos; G2 deprecated; G3 cobertura
+  cvss 0.42 / validators 0.43 / quota 0.80; G4 itens #2/#6–#10 da auditoria antiga;
+  G5 limitações disclosed (fork carimba só o request inicial; `-race` sem gcc no host;
+  wordlists fora do worker; ruído CRLF no Windows).
+- **Gate/deploy/smoke deste lote**: pendente no ledger ao final da sessão.
