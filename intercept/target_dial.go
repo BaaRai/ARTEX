@@ -109,10 +109,21 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 	// only way one is ever granted today -- can never match it. This adds
 	// no second resolution: dialAddrs below still dials exactly the
 	// address recorded here, nothing else.
+	//
+	// The recorded "host" is only ever promoted to a domain target when it
+	// is not itself a literal IP: an operator can approve or scope a target
+	// by a literal IP/CIDR today, and the sandbox dialer's own host (from
+	// net.SplitHostPort) is exactly that literal IP whenever a tool dials
+	// an address directly rather than through a name. Forcing such a dial
+	// to TargetDomain would stop it from ever matching an IP- or
+	// CIDR-scoped pin, exemption or grant -- a regression this must not
+	// introduce.
 	var preresolved *preresolvedTarget
 	if host, ip, ok := sandboxIdentityFor(ctx, addr); ok {
-		preresolved = &preresolvedTarget{host: host, port: t.Port, ips: []string{ip.String()}}
-		t.Kind, t.Host = TargetDomain, host
+		if _, err := netip.ParseAddr(host); err != nil {
+			preresolved = &preresolvedTarget{host: host, port: t.Port, ips: []string{ip.String()}}
+			t.Kind, t.Host = TargetDomain, host
+		}
 	}
 	blocked := func(res TargetResult) error {
 		return &dialError{code: res.Code, target: t.String(), reason: res.Reason}
