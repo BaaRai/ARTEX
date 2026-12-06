@@ -210,6 +210,10 @@ RUN set -eux; \
 COPY --from=tools /out/ /usr/local/bin/
 COPY --from=tools /opt/sqlmap /opt/sqlmap
 COPY --from=tools /opt/nuclei-templates /opt/nuclei-templates
+# Bundled ffuf wordlists (curated, offline-first): the agent gets a working
+# -w path with no download at runtime, which would fail under an egress
+# allowlist. Same files as ./wordlists/ in the checkout and release zips.
+COPY wordlists/ /opt/wordlists/
 # Read by nuclei in preference to $HOME/nuclei-templates, so root and the executor
 # resolve the same set. The directory stays root-owned and world-readable; scans
 # never need to write to it. The second variable keeps the set frozen: without it a
@@ -217,7 +221,9 @@ COPY --from=tools /opt/nuclei-templates /opt/nuclei-templates
 # repository, which rewrites the baked tree (and, on a slow link, adds tens of MB to
 # the writable layer for a result the bake already provides).
 ENV NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates \
-    DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true
+    DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true \
+    WORDLISTS_DIR=/opt/wordlists \
+    FFUF_WORDLISTS_DIR=/opt/wordlists
 # -duc is what keeps this a check rather than an update: `nuclei -tl` runs the
 # automatic nuclei/templates update check first, so it could replace the pinned set
 # with the latest release inside the layer we are about to inspect.
@@ -227,7 +233,13 @@ RUN set -eux; \
     ffuf -V >/dev/null; dalfox --version >/dev/null; sqlmap --version >/dev/null; \
     templates="$(nuclei -tl -silent -duc | wc -l)"; \
     echo "nuclei templates visible at build time: $templates"; \
-    test "$templates" -gt 10000
+    test "$templates" -gt 10000; \
+    echo "bundled wordlists:"; ls -l /opt/wordlists/; \
+    test -f /opt/wordlists/common.txt; \
+    test -f /opt/wordlists/api.txt; \
+    test -f /opt/wordlists/subdomains.txt; \
+    test -f /opt/wordlists/params.txt; \
+    wc -l /opt/wordlists/*.txt
 
 # bbot recursive recon orchestrator (#117): blacklanternsecurity/bbot, AGPL-3.0
 # (same license as ARTEX; standalone CLI dependency, not linked code). Own venv to
