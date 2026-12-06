@@ -345,3 +345,52 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 		t.Fatalf("64:ff9b::/96 without cluster CIDRs: %v", dig(pol, "spec", "egress", 2))
 	}
 }
+
+func TestKubeWorkerPythonBytecodeEnvAndPycacheMounts(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	if _, err := b.Exec(context.Background(), "t1", execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"PYTHONPYCACHEPREFIX":     "/usr/local/lib/artex-pycache",
+		"PYTHONDONTWRITEBYTECODE": "1",
+		"PYTHONNOUSERSITE":        "1",
+	}
+	pod := f.obj("pods", b.getTask("t1").workerPod)
+	ctr := dig(pod, "spec", "containers", 0)
+	env := envOf(ctr)
+	argv := f.lastExec()
+	for k, v := range want {
+		if env[k] != v {
+			t.Errorf("pod env %s = %q, want %q", k, env[k], v)
+		}
+		if !slices.Contains(argv, k+"="+v) {
+			t.Errorf("exec argv lacks %s=%s: %v", k, v, argv)
+		}
+	}
+	if dig(ctr, "securityContext", "readOnlyRootFilesystem") != true {
+		t.Fatal("worker rootfs is writable, so the prebuilt pycache is too")
+	}
+	vols := map[string]any{}
+	for _, v := range dig(pod, "spec", "volumes").([]any) {
+		vols[v.(map[string]any)["name"].(string)] = v
+	}
+	mounts := map[string]string{}
+	for _, m := range dig(ctr, "volumeMounts").([]any) {
+		mounts[m.(map[string]any)["mountPath"].(string)] = m.(map[string]any)["name"].(string)
+	}
+	for _, sub := range []string{"/workspace", "/tmp", "/home/exec"} {
+		name, ok := mounts["/usr/local/lib/artex-pycache"+sub]
+		if !ok {
+			t.Errorf("no writable mount at the pycache %s subtree", sub)
+			continue
+		}
+		if dig(vols[name], "emptyDir", "medium") != "Memory" || dig(vols[name], "emptyDir", "sizeLimit") != "64Mi" {
+			t.Errorf("pycache %s volume = %v", sub, vols[name])
+		}
+	}
+	if _, ok := mounts["/usr/local/lib/artex-pycache"]; ok {
+		t.Error("the whole pycache prefix is writable")
+	}
+}
