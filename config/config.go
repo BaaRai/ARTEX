@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -254,18 +253,69 @@ func (d Database) buildDSN() string {
 	return u.String()
 }
 
-// libpqPassword matches the libpq secret keywords: password, and sslpassword
-// (the passphrase of an encrypted client key), in any letter case.
-var libpqPassword = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*`)
+// isASCIIWord reports whether c matches regex \w ([A-Za-z0-9_]).
+func isASCIIWord(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+// findLibpqPassword locates the next occurrence of (?i)\b((?:ssl)?password)\s*=\s*
+// in s without regex overhead, returning (start, keyEnd, valStart, ok).
+func findLibpqPassword(s string) (start, keyEnd, valStart int, ok bool) {
+	const pwLen = len("password")
+	for i := 0; i+pwLen < len(s); i++ {
+		if i > 0 && isASCIIWord(s[i-1]) {
+			continue
+		}
+		kStart := i
+		kEnd := i
+		switch s[i] {
+		case 's', 'S':
+			if i+3+pwLen < len(s) && strings.EqualFold(s[i:i+3+pwLen], "sslpassword") {
+				kEnd = i + 3 + pwLen
+			}
+		case 'p', 'P':
+			if strings.EqualFold(s[i:i+pwLen], "password") {
+				kEnd = i + pwLen
+			}
+		}
+		if kEnd == kStart {
+			continue
+		}
+		j := kEnd
+		for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n' || s[j] == '\f') {
+			j++
+		}
+		if j >= len(s) || s[j] != '=' {
+			continue
+		}
+		j++
+		for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n' || s[j] == '\f') {
+			j++
+		}
+		return kStart, kEnd, j, true
+	}
+	return 0, 0, 0, false
+}
 
 // isDSNSecretParam reports whether a URL query parameter carries a secret.
 func isDSNSecretParam(key string) bool {
-	switch strings.ToLower(key) {
-	case "password", "sslpassword",
-		"token", "access_token", "access-token", "auth_token", "auth-token", "refresh_token", "id_token",
-		"api_key", "api-key", "apikey",
-		"secret", "client_secret", "client-secret":
-		return true
+	switch len(key) {
+	case 5:
+		return strings.EqualFold(key, "token")
+	case 6:
+		return strings.EqualFold(key, "apikey") || strings.EqualFold(key, "secret")
+	case 7:
+		return strings.EqualFold(key, "api_key") || strings.EqualFold(key, "api-key")
+	case 8:
+		return strings.EqualFold(key, "password") || strings.EqualFold(key, "id_token")
+	case 10:
+		return strings.EqualFold(key, "auth_token") || strings.EqualFold(key, "auth-token")
+	case 11:
+		return strings.EqualFold(key, "sslpassword")
+	case 12:
+		return strings.EqualFold(key, "access_token") || strings.EqualFold(key, "access-token")
+	case 13:
+		return strings.EqualFold(key, "refresh_token") || strings.EqualFold(key, "client_secret") || strings.EqualFold(key, "client-secret")
 	default:
 		return false
 	}
@@ -275,16 +325,19 @@ func isDSNSecretParam(key string) bool {
 // including escaped whitespace and quotes. An unterminated quoted value consumes
 // the rest of the input: malformed configuration must not reveal its secret.
 func redactKeywordPasswords(dsn string) string {
+	start, keyEnd, i, ok := findLibpqPassword(dsn)
+	if !ok {
+		return dsn
+	}
 	var out strings.Builder
+	out.Grow(len(dsn))
 	for {
-		loc := libpqPassword.FindStringSubmatchIndex(dsn)
-		if loc == nil {
-			out.WriteString(dsn)
-			return out.String()
+		out.WriteString(dsn[:start])
+		if keyEnd-start == len("sslpassword") {
+			out.WriteString("sslpassword=****")
+		} else {
+			out.WriteString("password=****")
 		}
-		out.WriteString(dsn[:loc[0]])
-		out.WriteString(strings.ToLower(dsn[loc[2]:loc[3]]) + "=****")
-		i := loc[1]
 		var quote byte
 		if i < len(dsn) && (dsn[i] == '\'' || dsn[i] == '"') {
 			quote = dsn[i]
@@ -305,13 +358,18 @@ func redactKeywordPasswords(dsn string) string {
 					break
 				}
 			} else {
-				if strings.ContainsRune(" \t\r\n\v\f", rune(c)) {
+				if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f' {
 					break
 				}
 				i++
 			}
 		}
 		dsn = dsn[i:]
+		start, keyEnd, i, ok = findLibpqPassword(dsn)
+		if !ok {
+			out.WriteString(dsn)
+			return out.String()
+		}
 	}
 }
 
@@ -320,9 +378,9 @@ func redactKeywordPasswords(dsn string) string {
 // password contains an unencoded '#', '/' or '?'. Any such '@' fails closed: a
 // split password cannot be told apart from a harmless '@' in a query value.
 func hasSplitUserinfoPassword(u *url.URL) bool {
-	return strings.Contains(u.Fragment, "@") ||
-		strings.Contains(u.Path, "@") ||
-		strings.Contains(u.RawQuery, "@")
+	return strings.IndexByte(u.Fragment, '@') >= 0 ||
+		strings.IndexByte(u.Path, '@') >= 0 ||
+		strings.IndexByte(u.RawQuery, '@') >= 0
 }
 
 // Redact is a log-safe view of a PostgreSQL DSN. It masks URL userinfo
@@ -346,33 +404,36 @@ func Redact(dsn string) string {
 				u.User = url.UserPassword(u.User.Username(), "****")
 			}
 		}
-		q, qerr := url.ParseQuery(u.RawQuery)
-		if qerr != nil {
-			return u.Scheme + "://[redacted]"
-		}
-		masked := false
-		for k := range q {
-			if isDSNSecretParam(k) {
-				q[k] = []string{"****"}
-				masked = true
+		if u.RawQuery != "" {
+			q, qerr := url.ParseQuery(u.RawQuery)
+			if qerr != nil {
+				return u.Scheme + "://[redacted]"
 			}
-		}
-		if masked {
-			u.RawQuery = q.Encode()
+			masked := false
+			for k := range q {
+				if isDSNSecretParam(k) {
+					q[k] = []string{"****"}
+					masked = true
+				}
+			}
+			if masked {
+				u.RawQuery = q.Encode()
+			}
 		}
 		return u.String()
 	}
 	// A URL whose password has an unencoded # / ? or % does not parse; its
 	// password still runs from the first : after the scheme to the last @.
 	if i := strings.Index(dsn, "://"); i >= 0 {
-		if at := strings.LastIndex(dsn, "@"); at > i {
-			if c := strings.Index(dsn[i+3:at], ":"); c >= 0 {
+		if at := strings.LastIndexByte(dsn, '@'); at > i {
+			if c := strings.IndexByte(dsn[i+3:at], ':'); c >= 0 {
 				dsn = dsn[:i+3+c+1] + "****" + dsn[at:]
 			}
 		}
 	}
-	lower := strings.ToLower(strings.TrimSpace(dsn))
-	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
+	trimmed := strings.TrimSpace(dsn)
+	if len(trimmed) >= len("postgres://") && (strings.EqualFold(trimmed[:len("postgres://")], "postgres://") ||
+		(len(trimmed) >= len("postgresql://") && strings.EqualFold(trimmed[:len("postgresql://")], "postgresql://"))) {
 		// Fail closed: a malformed URL (e.g. raw '%' in password or bad port) may
 		// carry user:pass@ that keyword=value redaction will not match.
 		return "postgres://[redacted]"

@@ -87,11 +87,21 @@ func (w *argvWalk) step() bool {
 	return true
 }
 
-// argvCompoundMatches reports whether any command executed within a Bash tool
-// call matches or may match the deny/ask prefix rule tokens. See
-// argvCompoundMatch.
-func argvCompoundMatches(tokens []string, toolName string, input []byte) bool {
-	return argvCompoundMatch(tokens, toolName, input) != argvNoMatch
+// parseBashCommand extracts the "command" field from a Bash tool input and
+// parses it once with the Bash parser. Callers reuse the resulting *syntax.File
+// across both decoded text rules and compound argv rules.
+func parseBashCommand(input []byte) (*syntax.File, string, bool) {
+	var in struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(input, &in) != nil || strings.TrimSpace(in.Command) == "" {
+		return nil, "", false
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(in.Command), "")
+	if err != nil {
+		return nil, "", false
+	}
+	return f, in.Command, true
 }
 
 // argvCompoundMatch matches the deny/ask prefix rule tokens against every
@@ -107,17 +117,19 @@ func argvCompoundMatch(tokens []string, toolName string, input []byte) argvMatch
 	if toolName != "Bash" || len(tokens) == 0 {
 		return argvNoMatch
 	}
-	var in struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal(input, &in) != nil {
+	f, _, ok := parseBashCommand(input)
+	if !ok {
 		return argvNoMatch
 	}
-	if strings.TrimSpace(in.Command) == "" {
+	return argvCompoundMatchFile(tokens, f)
+}
+
+func argvCompoundMatchFile(tokens []string, f *syntax.File) argvMatch {
+	if f == nil || len(tokens) == 0 {
 		return argvNoMatch
 	}
 	w := &argvWalk{rule: tokens}
-	if bashCommandMatchesArgv(w, in.Command, 0) {
+	if bashFileMatchesArgv(w, f, 0) {
 		return argvMatched
 	}
 	if w.possible {
@@ -126,28 +138,17 @@ func argvCompoundMatch(tokens []string, toolName string, input []byte) argvMatch
 	return argvNoMatch
 }
 
-// bashDecodedInput returns the input of a Bash call with its command replaced
-// by the commands the shell runs, joined by "; ", each word decoded as callWordOf
-// decodes it (backslash escapes, line continuations, single and double quotes,
-// $'...'), so a text rule written for "rm -rf" also meets r\m -rf. A word
-// that holds an expansion is kept as written. ok is false for another tool, or
-// when the command is empty or does not parse.
-func bashDecodedInput(toolName string, input []byte) (string, bool) {
-	if toolName != "Bash" {
-		return "", false
-	}
-	var cmdIn struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal(input, &cmdIn) != nil || strings.TrimSpace(cmdIn.Command) == "" {
+// bashDecodedInputFromAST returns the input of a Bash call with its command
+// replaced by the commands the shell runs, joined by "; ", each word decoded as
+// callWordOf decodes it (backslash escapes, line continuations, single and
+// double quotes, $'...'), so a text rule written for "rm -rf" also meets
+// r\m -rf. A word that holds an expansion is kept as written.
+func bashDecodedInputFromAST(input []byte, f *syntax.File) (string, bool) {
+	if f == nil {
 		return "", false
 	}
 	var in map[string]json.RawMessage
 	if json.Unmarshal(input, &in) != nil {
-		return "", false
-	}
-	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmdIn.Command), "")
-	if err != nil {
 		return "", false
 	}
 	printer := syntax.NewPrinter()
@@ -187,7 +188,17 @@ func bashDecodedInput(toolName string, input []byte) (string, bool) {
 			delete(in, k)
 		}
 	}
-	in["command"] = bytes.Clone(bytes.TrimSpace(buf.Bytes()))
+	cmdJSON := bytes.TrimSpace(buf.Bytes())
+	if len(in) == 0 {
+		// Common case: {"command":"..."} with no sibling fields.
+		var out strings.Builder
+		out.Grow(len(cmdJSON) + 13)
+		out.WriteString(`{"command":`)
+		out.Write(cmdJSON)
+		out.WriteByte('}')
+		return out.String(), true
+	}
+	in["command"] = bytes.Clone(cmdJSON)
 	buf.Reset()
 	if enc.Encode(in) != nil {
 		return "", false
@@ -204,6 +215,10 @@ func bashCommandMatchesArgv(w *argvWalk, command string, depth int) bool {
 	if err != nil {
 		return false
 	}
+	return bashFileMatchesArgv(w, f, depth)
+}
+
+func bashFileMatchesArgv(w *argvWalk, f *syntax.File, depth int) bool {
 	outer := w.stdin
 	defer func() { w.stdin = outer }()
 	piped := map[*syntax.Stmt]*argvFeed{}
