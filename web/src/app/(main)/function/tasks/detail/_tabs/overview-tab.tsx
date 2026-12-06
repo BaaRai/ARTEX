@@ -1156,7 +1156,7 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
           )}
           {allowRuleCount > 0 ? (
             <p className="text-muted-foreground text-xs">
-              {t("{count} task allow rules also grant egress.", { count: allowRuleCount })}
+              {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
             </p>
           ) : null}
         </div>

@@ -2821,7 +2821,7 @@
   "Task egress": "Görev çıkışı",
   "Enforced allowlist": "Uygulanan izin listesi",
   "The allowlist is empty: the proxy denies every connection until an operator approves task scope.": "İzin listesi boş: bir operatör görev kapsamını onaylayana kadar proxy her bağlantıyı reddeder.",
-  "{count} task allow rules also grant egress.": "{count} görev izin kuralı da çıkışa izin verir.",
+  "Task allow rules also grant egress: {count}.": "Görev izin kuralları da çıkışa izin verir: {count}.",
   "decisions from egress.jsonl": "egress.jsonl içindeki kararlar",
   "The per-task audit file is not being written yet.": "Görev denetim dosyası henüz yazılmıyor.",
   "No decisions recorded yet.": "Henüz karar kaydedilmedi.",

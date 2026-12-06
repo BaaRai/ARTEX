@@ -2821,7 +2821,7 @@
   "Task egress": "任务出口",
   "Enforced allowlist": "生效的允许列表",
   "The allowlist is empty: the proxy denies every connection until an operator approves task scope.": "允许列表为空：在操作员批准任务范围之前，代理会拒绝所有连接。",
-  "{count} task allow rules also grant egress.": "另有 {count} 条任务允许规则也授予出口权限。",
+  "Task allow rules also grant egress: {count}.": "任务允许规则也授予出口权限：{count} 条。",
   "decisions from egress.jsonl": "egress.jsonl 中的决策",
   "The per-task audit file is not being written yet.": "任务的审计文件尚未写入。",
   "No decisions recorded yet.": "尚未记录任何决策。",
