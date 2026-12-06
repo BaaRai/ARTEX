@@ -1,0 +1,296 @@
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// EnvWorkerExtraBinds lets the operator add read-only bind mounts to every spawned
+// worker on top of the default /workspace mount. The value is a comma-separated
+// list of Docker bind specs, HOST:CONTAINER[:ro]; HOST and CONTAINER must be
+// absolute. Every extra bind is mounted read-only -- the same bind is added to
+// EVERY task worker, so a writable one would break cross-task isolation.
+//
+// EnvWorkerExtraBindRoots is the allowlist that makes the feature safe. Extra
+// binds are operator-supplied (an environment variable on the runner), never
+// agent-supplied, but a careless entry would still punch a hole in a worker that
+// otherwise runs with a read-only rootfs, no-new-privileges and CapDrop ALL. The
+// gate is therefore default-deny:
+//
+//   - the host path must sit under one of the roots named in
+//     ARTEX_WORKER_EXTRA_BIND_ROOTS (empty => every extra bind is refused);
+//   - each such root must also be identity bind-mounted read-only into the runner
+//     (ROOT:ROOT:ro) so the runner can resolve the real source and prove it stays
+//     inside the root; a source the runner cannot see is refused (no fallback);
+//   - the resolved source may not be a socket/device/named pipe, and may not land
+//     in the Docker socket, the device and kernel trees, /etc, /root or ARTEX's own
+//     data, keys, tasks and audit directories (nor an ancestor of any of these);
+//   - the container target may not overlap /workspace or /usr/local/bin (the exec
+//     wrap), may not be /tmp or /home/exec, and may not be /.
+//
+// Because the leaf is fully symlink-resolved before it is emitted, the daemon has
+// no link left to follow at mount time. Invalid entries are dropped with a log line
+// that names the entry and the reason, so an operator mistake is loud and the rest
+// of the list is kept. Only the Docker backend honours these vars; the Kubernetes
+// backend ignores them.
+const (
+	EnvWorkerExtraBinds     = "ARTEX_WORKER_EXTRA_BINDS"
+	EnvWorkerExtraBindRoots = "ARTEX_WORKER_EXTRA_BIND_ROOTS"
+)
+
+// staticRefusedHostRoots are host subtrees a resolved extra-bind source may never
+// land in: the Docker socket (host root through the daemon), device nodes, kernel
+// pseudo-filesystems, and the classic credential trees. ARTEX's own runtime
+// directories (tasks, audit, data, keys) are added on top at policy-build time, as
+// their host paths are only known at runtime. A path overlaps a refused root when
+// it equals it, sits under it, or is one of its parents (mounting /var would expose
+// /var/lib/docker and /var/run/docker.sock).
+var staticRefusedHostRoots = []string{
+	"/proc",
+	"/sys",
+	"/dev",
+	"/run",
+	"/var/run",
+	"/var/lib/docker",
+	"/etc",
+	"/root",
+}
+
+// protectedContainerTrees are mount targets whose whole subtree (and ancestors) an
+// extra bind may never take over: /workspace (the per-task workspace) and
+// /usr/local/bin (holds artex-exec-wrap, the worker's init and exec entrypoint),
+// plus the two tmpfs mounts the worker spec owns.
+var protectedContainerTrees = []string{
+	"/workspace",
+	"/usr/local/bin",
+	"/tmp",
+	"/home/exec",
+}
+
+// extraBindPolicy is the validated-against state for one spawn: the operator
+// allowlist (canonicalized, longest root first), the subset of those roots the
+// runner can actually see (identity-mounted into it, root -> in-runner path), and
+// the host subtrees a resolved source may never land in.
+type extraBindPolicy struct {
+	allowRoots         []string
+	allowRootsInRunner map[string]string
+	refusedHostRoots   []string
+}
+
+// workerExtraBinds parses EnvWorkerExtraBinds on each worker spawn and returns the
+// normalized, read-only bind specs to append to the worker's HostConfig.Binds. An
+// empty or unset value returns nil before any Docker call.
+func (b *DockerBackend) workerExtraBinds(ctx context.Context) []string {
+	raw := strings.TrimSpace(os.Getenv(EnvWorkerExtraBinds))
+	if raw == "" {
+		return nil
+	}
+	return filterExtraBinds(splitBindEntries(raw), b.buildExtraBindPolicy(ctx))
+}
+
+// splitBindEntries splits the comma-separated env value into trimmed, non-empty
+// entries.
+func splitBindEntries(raw string) []string {
+	var out []string
+	for _, e := range strings.Split(raw, ",") {
+		if e = strings.TrimSpace(e); e != "" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// filterExtraBinds normalizes each entry against the policy, dropping and logging
+// the invalid ones and returning the specs to mount.
+func filterExtraBinds(entries []string, p extraBindPolicy) []string {
+	var out []string
+	for _, entry := range entries {
+		spec, reason := normalizeExtraBind(entry, p)
+		if reason != "" {
+			log.Printf("[runner] %s=%q skipped: %s", EnvWorkerExtraBinds, entry, reason)
+			continue
+		}
+		out = append(out, spec)
+	}
+	return out
+}
+
+// parseBindRoots parses EnvWorkerExtraBindRoots into a cleaned, absolute,
+// longest-first list of allowlisted host roots. Non-absolute entries and / are
+// dropped with a log line.
+func parseBindRoots(raw string) []string {
+	var roots []string
+	for _, r := range strings.Split(raw, ",") {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		c := filepath.Clean(r)
+		if !filepath.IsAbs(c) || c == "/" {
+			log.Printf("[runner] %s entry %q skipped: want an absolute path other than /", EnvWorkerExtraBindRoots, r)
+			continue
+		}
+		roots = append(roots, c)
+	}
+	// Longest first, so the most specific allowlisted root matches when they nest.
+	sort.Slice(roots, func(i, j int) bool { return len(roots[i]) > len(roots[j]) })
+	return roots
+}
+
+// normalizeExtraBind validates one HOST:CONTAINER[:ro] spec against the policy. On
+// success it returns the canonical spec to mount -- the symlink-resolved host
+// source, the cleaned container path, and an explicit ro mode -- and an empty
+// reason. Otherwise it returns an empty spec and a short reason.
+func normalizeExtraBind(entry string, p extraBindPolicy) (spec, reason string) {
+	parts := strings.Split(entry, ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return "", "want HOST:CONTAINER[:ro]"
+	}
+	if len(parts) == 3 {
+		switch parts[2] {
+		case "ro":
+		case "rw":
+			return "", "writable (:rw) extra binds are not allowed; they are shared across all task workers -- mount read-only"
+		default:
+			return "", fmt.Sprintf("mode %q must be ro", parts[2])
+		}
+	}
+
+	host := filepath.Clean(parts[0])
+	container := filepath.Clean(parts[1])
+
+	if !filepath.IsAbs(host) || !filepath.IsAbs(container) {
+		return "", "host and container paths must be absolute"
+	}
+	if host == "/" || container == "/" {
+		return "", "mounting / is not allowed"
+	}
+
+	// Container target: never shadow the workspace, the exec-wrap tree, or a tmpfs
+	// the worker spec owns (whole subtree and ancestors).
+	if tree, ok := pathOverlaps(container, protectedContainerTrees); ok {
+		return "", fmt.Sprintf("container path %s overlaps the protected %s tree", container, tree)
+	}
+
+	// Cheap name check before touching the filesystem.
+	if socketByName(host) {
+		return "", fmt.Sprintf("host path %s looks like a socket", host)
+	}
+
+	// Default-deny: the source must sit under an allowlisted root.
+	root, ok := underAllowRoot(host, p.allowRoots)
+	if !ok {
+		return "", fmt.Sprintf("host path %s is outside every allowlisted root (%s)", host, EnvWorkerExtraBindRoots)
+	}
+	// The root must be visible to the runner, or we cannot resolve its symlinks.
+	inRunnerRoot, ok := p.allowRootsInRunner[root]
+	if !ok {
+		return "", fmt.Sprintf("allowlisted root %s is not identity-mounted into the runner; cannot resolve its symlinks (add %s:%s:ro to the runner service)", root, root, root)
+	}
+
+	// Resolve the real source inside the runner and prove it stays in the root.
+	rel, err := filepath.Rel(root, host)
+	if err != nil {
+		return "", fmt.Sprintf("host path %s is not under %s", host, root)
+	}
+	realSource, err := filepath.EvalSymlinks(filepath.Join(inRunnerRoot, rel))
+	if err != nil {
+		return "", fmt.Sprintf("host path %s cannot be resolved inside the runner (does it exist under the mounted root?)", host)
+	}
+	realRoot, err := filepath.EvalSymlinks(inRunnerRoot)
+	if err != nil {
+		return "", fmt.Sprintf("allowlisted root %s cannot be resolved inside the runner", root)
+	}
+	if !bindWithin(realRoot, realSource) {
+		return "", fmt.Sprintf("host path %s resolves to %s which escapes allowlisted root %s", host, realSource, root)
+	}
+
+	// Defence in depth on the resolved path: never a refused subtree (nor an
+	// ancestor of one), never a socket/device/named pipe.
+	if rr, ok := pathOverlaps(realSource, p.refusedHostRoots); ok {
+		return "", fmt.Sprintf("host path %s resolves into the protected area %s", host, rr)
+	}
+	fi, err := os.Lstat(realSource)
+	if err != nil {
+		return "", fmt.Sprintf("host path %s cannot be examined inside the runner", host)
+	}
+	if r := unsafeFileModeReason(fi.Mode()); r != "" {
+		return "", r
+	}
+
+	return realSource + ":" + container + ":ro", ""
+}
+
+// bindWithin reports whether p is equal to or strictly beneath root. Both are
+// cleaned; it mirrors the unexported server.isWithinRoot for bind sources (NUL and
+// volume-prefix handling are not needed for operator-supplied absolute roots).
+func bindWithin(root, p string) bool {
+	root = filepath.Clean(root)
+	p = filepath.Clean(p)
+	if p == root {
+		return true
+	}
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+// underAllowRoot returns the first (longest) allow root that contains host.
+func underAllowRoot(host string, roots []string) (string, bool) {
+	for _, r := range roots {
+		if bindWithin(r, host) {
+			return r, true
+		}
+	}
+	return "", false
+}
+
+// pathOverlaps returns the first root in roots that p overlaps -- equals, sits
+// under, or is a parent of -- and whether any did. The parent case keeps an
+// ancestor of a refused root refused (mounting /var to reach /var/lib/docker) and
+// an ancestor of a protected container tree refused (/usr/local over /usr/local/bin).
+func pathOverlaps(p string, roots []string) (string, bool) {
+	p = filepath.Clean(p)
+	for _, root := range roots {
+		if bindWithin(root, p) || bindWithin(p, root) {
+			return root, true
+		}
+	}
+	return "", false
+}
+
+// socketByName refuses a host path that looks like a socket by name, matched
+// case-insensitively and covering both .sock and .socket.
+func socketByName(host string) bool {
+	base := strings.ToLower(filepath.Base(host))
+	return strings.HasSuffix(base, ".sock") || strings.HasSuffix(base, ".socket")
+}
+
+// unsafeFileModeReason refuses a bind whose resolved host path is a symlink,
+// socket, device or named pipe; only a regular file or a directory may be mounted.
+func unsafeFileModeReason(m os.FileMode) string {
+	switch {
+	case m&os.ModeSymlink != 0:
+		return "host path is a symlink"
+	case m&os.ModeSocket != 0:
+		return "host path is a socket"
+	case m&os.ModeDevice != 0:
+		return "host path is a device"
+	case m&os.ModeNamedPipe != 0:
+		return "host path is a named pipe"
+	}
+	return ""
+}
