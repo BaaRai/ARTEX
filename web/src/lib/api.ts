@@ -580,10 +580,10 @@ export const api = {
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
 
-  // ---- global search (tasks, workers, workspace files/folders) ----
+  // ---- global search (tasks, workers) ----
   globalSearch: async (query: string, signal?: AbortSignal): Promise<GlobalSearchResponse> => {
     const q = query.trim();
-    if (!q || MOCK) return { query: q, tasks: [], workers: [], files: [] };
+    if (!q || MOCK) return { query: q, tasks: [], workers: [] };
     const r = await apiFetch(`/search?q=${encodeURIComponent(q)}`, { signal });
     if (!r.ok) throw new Error(await errorMessage(r, `HTTP ${r.status}`));
     const data = (await r.json()) as Partial<GlobalSearchResponse>;
@@ -591,7 +591,7 @@ export const api = {
       query: data.query ?? q,
       tasks: arr(data.tasks),
       workers: arr(data.workers),
-      files: arr(data.files),
+      workers_error: Boolean(data.workers_error),
     };
   },
 

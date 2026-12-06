@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { useRouter } from "next/navigation";
 
-import { BotIcon, FileIcon, FolderIcon, ListTodoIcon, Loader2Icon, Search } from "lucide-react";
+import { BotIcon, ListTodoIcon, Loader2Icon, Search } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,9 +20,8 @@ import {
 } from "@/components/ui/command";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { formatBytes } from "@/lib/format";
 import { NAVIGATION_EVENT } from "@/lib/navigation";
-import type { FileSearchHit, GlobalSearchResponse, TaskSearchHit, WorkerSearchHit } from "@/lib/types";
+import type { GlobalSearchResponse, TaskSearchHit, WorkerSearchHit } from "@/lib/types";
 import type { NavMainItem } from "@/navigation/sidebar/sidebar-items";
 import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
 
@@ -36,7 +35,7 @@ type SearchItem = {
   newTab?: boolean;
 };
 
-const EMPTY_RESULTS: GlobalSearchResponse = { query: "", tasks: [], workers: [], files: [] };
+const EMPTY_RESULTS: GlobalSearchResponse = { query: "", tasks: [], workers: [] };
 
 const sidebarGroupLabels = new Set(sidebarItems.flatMap((group) => (group.label ? [group.label] : [])));
 
@@ -85,11 +84,6 @@ function groupBy(items: SearchItem[]) {
   }));
 }
 
-function parentDir(path: string): string {
-  const idx = path.lastIndexOf("/");
-  return idx > 0 ? path.slice(0, idx) : "";
-}
-
 function fuzzyMatch(query: string, text: string): boolean {
   const q = query.toLowerCase();
   const t = text.toLowerCase();
@@ -127,38 +121,29 @@ export function SearchDialog() {
       return;
     }
     const controller = new AbortController();
-    let pollTimer: number | undefined;
-    let polls = 0;
     setSearching(true);
-
-    const runSearch = () => {
+    const timer = window.setTimeout(() => {
       api
         .globalSearch(trimmed, controller.signal)
         .then((res) => {
-          if (controller.signal.aborted) return;
-          setResults(res);
-          // While the full workspace index is still warming up in the background,
-          // keep showing instant shallow hits and re-query until indexing finishes.
-          if (res.indexing && polls < 25) {
-            polls++;
-            pollTimer = window.setTimeout(runSearch, 500);
-          } else {
-            setSearching(false);
+          if (!controller.signal.aborted) {
+            setResults(res);
           }
         })
         .catch(() => {
           if (!controller.signal.aborted) {
             setResults(EMPTY_RESULTS);
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
             setSearching(false);
           }
         });
-    };
-
-    const timer = window.setTimeout(runSearch, 180);
+    }, 180);
 
     return () => {
       window.clearTimeout(timer);
-      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
       controller.abort();
     };
   }, [open, query]);
@@ -204,18 +189,6 @@ export function SearchDialog() {
     );
   };
 
-  const handleSelectFile = (file: FileSearchHit) => {
-    if (file.dir) {
-      navigate(`/function/workspace?path=${encodeURIComponent(file.path)}`);
-    } else {
-      const dir = parentDir(file.path);
-      const params = new URLSearchParams();
-      if (dir) params.set("path", dir);
-      params.set("file", file.path);
-      navigate(`/function/workspace?${params.toString()}`);
-    }
-  };
-
   const trimmed = query.trim();
   const needle = trimmed.toLowerCase();
   const navMatches = React.useMemo(() => {
@@ -223,7 +196,7 @@ export function SearchDialog() {
     return searchItems.filter((item) => fuzzyMatch(needle, item.label) || fuzzyMatch(needle, item.group));
   }, [trimmed, needle]);
 
-  const hasDataResults = results.tasks.length > 0 || results.workers.length > 0 || results.files.length > 0;
+  const hasDataResults = results.tasks.length > 0 || results.workers.length > 0;
   const hasAnyResults = navMatches.length > 0 || hasDataResults;
 
   const renderGroups = (items: SearchItem[], leadingSeparator = false) =>
@@ -326,43 +299,6 @@ export function SearchDialog() {
                       <Badge variant="outline" className="shrink-0 text-[10px]">
                         {worker.state}
                       </Badge>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              </>
-            )}
-
-            {trimmed && results.files.length > 0 && (
-              <>
-                {(results.tasks.length > 0 || results.workers.length > 0) && <CommandSeparator />}
-                <CommandGroup heading={t("Workspace")}>
-                  {results.files.map((file) => (
-                    <CommandItem
-                      key={`file-${file.path}`}
-                      value={`file:${file.path}`}
-                      onSelect={() => handleSelectFile(file)}
-                      className="flex items-center justify-between gap-2"
-                    >
-                      <span className="flex min-w-0 flex-col">
-                        <span className="flex min-w-0 items-center gap-2">
-                          {file.dir ? (
-                            <FolderIcon className="size-4 shrink-0 text-blue-500" />
-                          ) : (
-                            <FileIcon className="size-4 shrink-0 text-muted-foreground" />
-                          )}
-                          <span className="truncate font-mono text-xs font-medium">{file.name}</span>
-                        </span>
-                        <span className="truncate pl-6 font-mono text-muted-foreground text-[11px]">{file.path}</span>
-                      </span>
-                      {file.dir ? (
-                        <Badge variant="secondary" className="shrink-0 text-[10px]">
-                          {t("Folder")}
-                        </Badge>
-                      ) : (
-                        <span className="shrink-0 font-mono text-muted-foreground text-[11px]">
-                          {formatBytes(file.size)}
-                        </span>
-                      )}
                     </CommandItem>
                   ))}
                 </CommandGroup>

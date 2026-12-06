@@ -92,10 +92,11 @@ type Server struct {
 	modelDialContext    func(ctx context.Context, network, addr string) (net.Conn, error)
 	modelRootCAs        *x509.CertPool
 
-	loginLimit     *loginLimiter // per-IP attempt limit on POST /api/auth/login
-	pwdLimit       *loginLimiter // attempt limit on POST /api/auth/change-password (IP + session token)
-	wsSearchIdx    wsSearchIndexCache
-	trustedProxies []netip.Prefix // ARTEX_TRUSTED_PROXIES; see clientIP
+	loginLimit      *loginLimiter // per-IP attempt limit on POST /api/auth/login
+	pwdLimit        *loginLimiter // attempt limit on POST /api/auth/change-password (IP + session token)
+	searchLimit     searchLimiter // per-IP rate limit on GET /api/search
+	searchWorkersFn func(ctx context.Context, q string, limit int) ([]db.WorkerSearchHit, error)
+	trustedProxies  []netip.Prefix // ARTEX_TRUSTED_PROXIES; see clientIP
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
