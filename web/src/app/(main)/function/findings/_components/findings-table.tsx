@@ -491,6 +491,35 @@ export function FindingsTable({
                           </span>
                         )}
                       </div>
+                      {/* CVSS v3.1: base score + vector, plus the derived
+                          environmental score when the vector carries a defined
+                          metric (server sends cvss_env_score only then). Labels
+                          stay untranslated on purpose — CVSS/ENV are acronyms, so
+                          the dictionaries need no new keys. */}
+                      {(f.cvss_score !== undefined || f.cvss_vector) && (
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="flex items-center gap-1.5 text-muted-foreground">
+                            <ShieldAlertIcon className="size-3.5" />
+                            CVSS
+                          </span>
+                          {f.cvss_score !== undefined && (
+                            <code className="rounded bg-muted px-1.5 py-0.5 font-mono">{f.cvss_score.toFixed(1)}</code>
+                          )}
+                          {f.cvss_env_score !== undefined && (
+                            <code
+                              className="rounded bg-muted px-1.5 py-0.5 font-mono"
+                              title={t("Environmental score")}
+                            >
+                              ENV {f.cvss_env_score.toFixed(1)}
+                            </code>
+                          )}
+                          {f.cvss_vector && (
+                            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] break-all">
+                              {f.cvss_vector}
+                            </code>
+                          )}
+                        </div>
+                      )}
                       <pre className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs whitespace-pre-wrap">
                         {f.evidence}
                       </pre>
