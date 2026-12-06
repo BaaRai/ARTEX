@@ -191,6 +191,13 @@ var (
 	reURL = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.\-]*://)([^\s/?#"'<>` + "`" + `]*)[^\s"'<>` + "`" + `]*`)
 	// [IPv6] and [IPv6]:port.
 	reBracketed = regexp.MustCompile(`\[([0-9A-Fa-f:.]+(?:%[\w.\-]+)?)\](?::(\d{1,5}))?`)
+	// The bash /dev/tcp and /dev/udp paths connect to the host and port they
+	// name; the host may be any form of an IPv4 address.
+	reDevTCP = regexp.MustCompile(`(?i)/dev/(?:tcp|udp)/([\w.\-]+)/(\d{1,5})`)
+	// The other IPv4 forms inet_aton reads (127.1, 2130706433, 0x7f000001,
+	// 0177.0.0.1), with or without a port: one to four parts, checked by the
+	// parser afterwards.
+	reIPv4Forms = regexp.MustCompile(`(?i)(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}(?::\d{1,5})?`)
 	// IPv4, IPv4:port and IPv4/len.
 	reIPv4 = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2}|:\d{1,5})?`)
 	// IPv6 and IPv6/len: at least two colons, checked by the parser afterwards.
@@ -207,10 +214,13 @@ func (l *targetList) scan(s string) {
 		return
 	}
 	var dotCount, colonCount int
-	var hasLBracket, hasRBracket, hasSlash, hasNonASCII bool
+	var hasLBracket, hasRBracket, hasSlash, hasNonASCII, hasDigit bool
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
 			hasNonASCII = true
+		}
+		if s[i] >= '0' && s[i] <= '9' {
+			hasDigit = true
 		}
 		switch s[i] {
 		case '.':
@@ -233,7 +243,11 @@ func (l *targetList) scan(s string) {
 	// letter that folds to an ASCII one (ſ for s) matches it. Any non-ASCII byte
 	// keeps that pass enabled instead of deciding from an ASCII-only substring.
 	canHostPort := colonCount > 0 && (dotCount > 0 || hasNonASCII || containsASCIIFold(s, "localhost:"))
-	if !canURL && !canBracket && !canIPv6 && !canIPv4 && !canHostPort {
+	// The /dev/tcp and /dev/udp paths and the other IPv4 forms have their own
+	// passes; either can be the only thing a string holds.
+	canDevTCP := hasSlash && containsASCIIFold(s, "/dev/")
+	canIPv4Forms := hasDigit && (dotCount > 0 || colonCount > 0)
+	if !canURL && !canBracket && !canIPv6 && !canIPv4 && !canHostPort && !canDevTCP && !canIPv4Forms {
 		return
 	}
 	b := []byte(s)
@@ -307,6 +321,20 @@ func (l *targetList) scan(s string) {
 			return true
 		})
 	}
+	if canDevTCP {
+		each(reDevTCP, func(m []int) bool {
+			port := validPort(string(b[m[4]:m[5]]))
+			if port == 0 {
+				return false
+			}
+			kind, host, ok := normalizeHost(string(b[m[2]:m[3]]), true)
+			if !ok || kind == TargetIP && strings.HasPrefix(host, "0.") {
+				return false
+			}
+			l.add(Target{Kind: kind, Host: host, Port: port})
+			return true
+		})
+	}
 	if canIPv6 {
 		each(reIPv6, func(m []int) bool {
 			start, end := m[0], m[1]
@@ -357,6 +385,57 @@ func (l *targetList) scan(s string) {
 					}
 				case ':':
 					t.Port = validPort(suffix)
+				}
+			}
+			l.add(t)
+			return true
+		})
+	}
+	// The other forms of an IPv4 address, which a client given no scheme parses
+	// as it parses a URL host. They follow the rule for names: a form that is
+	// not four parts is a host only with a port, as name:port is, so a number,
+	// a version (1.2.3) or a file name (file.0x1) is not read. Four parts are an
+	// address with or without a port, as a dotted quad is. A form in 0.0.0.0/8
+	// is not read: no client connects there, and 8080:80, 12:30 or a slice
+	// bound a[1:3] read that way.
+	if canIPv4Forms {
+		each(reIPv4Forms, func(m []int) bool {
+			start, end := m[0], m[1]
+			if start > 0 {
+				switch prev := b[start-1]; {
+				case isWord(prev), prev == '.', prev == ':', prev == '\\':
+					return false
+				case prev == '-':
+					// A name-version token (app-1.2.3.4) is not an address; a shell
+					// expansion (${x-127.1:8080}) is. A name that starts at shell
+					// punctuation is not a version prefix, which is the same guard
+					// the dotted-quad rule uses.
+					if hasVersionPrefix(b, start) {
+						return false
+					}
+				case prev == '/':
+					// //host is a protocol-relative URL; a single / starts a path.
+					// A /dev/tcp path is read by its own rule above.
+					if start < 2 || b[start-2] != '/' {
+						return false
+					}
+				}
+			}
+			if !endsToken(b, end) || end < len(b) && b[end] == ':' {
+				return false
+			}
+			host, port, hasPort := strings.Cut(string(b[start:end]), ":")
+			if !hasPort && strings.Count(host, ".") != 3 {
+				return false
+			}
+			kind, addr, ok := normalizeHost(host, true)
+			if !ok || kind != TargetIP || strings.HasPrefix(addr, "0.") {
+				return false
+			}
+			t := Target{Kind: TargetIP, Host: addr}
+			if hasPort {
+				if t.Port = validPort(port); t.Port == 0 {
+					return false
 				}
 			}
 			l.add(t)

@@ -270,13 +270,14 @@ func hasNonASCII(s string) bool {
 }
 
 // libpqPassword is the regexp keyword matcher. Unicode case folding can change a
-// keyword's byte length (ſ folds to s, the Kelvin sign K to k), which the byte
-// scanner below cannot model, so any input holding a non-ASCII byte uses it.
-var libpqPassword = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*`)
+// keyword's byte length (U+017F folds to s, the Kelvin sign K to k), which the
+// byte scanner below cannot model, so any input holding a non-ASCII byte uses it.
+var libpqPassword = regexp.MustCompile(`(?i)\b((?:ssl|pg)?password|passwd|auth)\s*=\s*`)
 
-// findLibpqPassword locates the next occurrence of (?i)\b((?:ssl)?password)\s*=\s*
-// in s, returning (start, keyEnd, valStart, ok). ASCII input takes the byte
-// scanner; a non-ASCII byte falls back to the regexp for the reason above.
+// findLibpqPassword locates the next occurrence of
+// (?i)\b((?:ssl|pg)?password|passwd|auth)\s*=\s* in s, returning
+// (start, keyEnd, valStart, ok). ASCII input takes the byte scanner; a
+// non-ASCII byte falls back to the regexp for the reason above.
 func findLibpqPassword(s string) (start, keyEnd, valStart int, ok bool) {
 	if hasNonASCII(s) {
 		loc := libpqPassword.FindStringSubmatchIndex(s)
@@ -285,21 +286,30 @@ func findLibpqPassword(s string) (start, keyEnd, valStart int, ok bool) {
 		}
 		return loc[0], loc[3], loc[1], true
 	}
-	const pwLen = len("password")
-	for i := 0; i+pwLen < len(s); i++ {
+	const minKeyLen = len("auth")
+	for i := 0; i+minKeyLen <= len(s); i++ {
 		if i > 0 && isASCIIWord(s[i-1]) {
 			continue
 		}
 		kStart := i
 		kEnd := i
 		switch s[i] {
-		case 's', 'S':
-			if i+3+pwLen < len(s) && strings.EqualFold(s[i:i+3+pwLen], "sslpassword") {
-				kEnd = i + 3 + pwLen
+		case 'a', 'A':
+			if i+4 <= len(s) && strings.EqualFold(s[i:i+4], "auth") {
+				kEnd = i + 4
 			}
 		case 'p', 'P':
-			if strings.EqualFold(s[i:i+pwLen], "password") {
-				kEnd = i + pwLen
+			switch {
+			case i+10 <= len(s) && strings.EqualFold(s[i:i+10], "pgpassword"):
+				kEnd = i + 10
+			case i+8 <= len(s) && strings.EqualFold(s[i:i+8], "password"):
+				kEnd = i + 8
+			case i+6 <= len(s) && strings.EqualFold(s[i:i+6], "passwd"):
+				kEnd = i + 6
+			}
+		case 's', 'S':
+			if i+11 <= len(s) && strings.EqualFold(s[i:i+11], "sslpassword") {
+				kEnd = i + 11
 			}
 		}
 		if kEnd == kStart {
@@ -321,7 +331,8 @@ func findLibpqPassword(s string) (start, keyEnd, valStart int, ok bool) {
 	return 0, 0, 0, false
 }
 
-// isDSNSecretParam reports whether a URL query parameter carries a secret.
+// isDSNSecretParam reports whether a URL query or fragment parameter carries a
+// secret.
 func isDSNSecretParam(key string) bool {
 	if hasNonASCII(key) {
 		// Unicode case folding can change the byte length of a word (the Kelvin
@@ -329,16 +340,18 @@ func isDSNSecretParam(key string) bool {
 		key = strings.ToLower(key)
 	}
 	switch len(key) {
+	case 4:
+		return strings.EqualFold(key, "auth")
 	case 5:
 		return strings.EqualFold(key, "token")
 	case 6:
-		return strings.EqualFold(key, "apikey") || strings.EqualFold(key, "secret")
+		return strings.EqualFold(key, "apikey") || strings.EqualFold(key, "secret") || strings.EqualFold(key, "passwd")
 	case 7:
 		return strings.EqualFold(key, "api_key") || strings.EqualFold(key, "api-key")
 	case 8:
 		return strings.EqualFold(key, "password") || strings.EqualFold(key, "id_token")
 	case 10:
-		return strings.EqualFold(key, "auth_token") || strings.EqualFold(key, "auth-token")
+		return strings.EqualFold(key, "auth_token") || strings.EqualFold(key, "auth-token") || strings.EqualFold(key, "pgpassword")
 	case 11:
 		return strings.EqualFold(key, "sslpassword")
 	case 12:
@@ -367,10 +380,19 @@ func redactKeywordPasswords(dsn string) string {
 			// Keep the spelling: a Unicode keyword's byte length does not say
 			// which keyword it is.
 			out.WriteString(strings.ToLower(key) + "=****")
-		} else if keyEnd-start == len("sslpassword") {
-			out.WriteString("sslpassword=****")
 		} else {
-			out.WriteString("password=****")
+			switch keyEnd - start {
+			case len("pgpassword"):
+				out.WriteString("pgpassword=****")
+			case len("sslpassword"):
+				out.WriteString("sslpassword=****")
+			case len("passwd"):
+				out.WriteString("passwd=****")
+			case len("auth"):
+				out.WriteString("auth=****")
+			default:
+				out.WriteString("password=****")
+			}
 		}
 		var quote byte
 		if i < len(dsn) && (dsn[i] == '\'' || dsn[i] == '"') {
@@ -417,16 +439,45 @@ func hasSplitUserinfoPassword(u *url.URL) bool {
 		strings.IndexByte(u.RawQuery, '@') >= 0
 }
 
-// Redact is a log-safe view of a PostgreSQL DSN. It masks URL userinfo
-// passwords, secret query values (`password`, `sslpassword`, `token`,
-// `api_key`, etc.), and libpq `password=` and `sslpassword=` keywords, in any
-// letter case. Unrecognised input still runs the userinfo and keyword masks so
-// a parse failure cannot print the secret.
+// redactParams masks the values of the secret parameters of an escaped
+// k=v&k=v list, with & or ; as the separator and the original separators kept.
+// A key that does not decode is taken as a secret.
+func redactParams(raw string) string {
+	var out strings.Builder
+	out.Grow(len(raw))
+	start := 0
+	for i := 0; i <= len(raw); i++ {
+		if i < len(raw) && raw[i] != '&' && raw[i] != ';' {
+			continue
+		}
+		p := raw[start:i]
+		key, _, _ := strings.Cut(p, "=")
+		if k, err := url.QueryUnescape(key); err != nil || isDSNSecretParam(k) {
+			out.WriteString(key + "=****")
+		} else {
+			out.WriteString(p)
+		}
+		if i < len(raw) {
+			out.WriteByte(raw[i])
+		}
+		start = i + 1
+	}
+	return out.String()
+}
+
+// Redact is a log-safe view of a PostgreSQL DSN, or of another URL. It masks
+// URL userinfo passwords, a userinfo without a password (a token in the user
+// part cannot be told apart from a user name), secret query and fragment
+// values (`password`, `sslpassword`, `token`, `api_key`, `access_token`,
+// etc.), and libpq `password=` and `sslpassword=` keywords and their
+// `pgpassword`, `passwd` and `auth` spellings, in any letter case.
+// Unrecognised input still runs the userinfo and keyword masks so a parse
+// failure cannot print the secret.
 func Redact(dsn string) string {
 	if dsn == "" {
 		return dsn
 	}
-	if u, err := url.Parse(dsn); err == nil && (u.Scheme == "postgres" || u.Scheme == "postgresql") {
+	if u, err := url.Parse(dsn); err == nil && u.Scheme != "" {
 		if u.Opaque != "" {
 			return u.Scheme + ":[redacted]"
 		}
@@ -436,8 +487,12 @@ func Redact(dsn string) string {
 		if u.User != nil {
 			if _, hasPw := u.User.Password(); hasPw {
 				u.User = url.UserPassword(u.User.Username(), "****")
+			} else if u.User.Username() != "" {
+				u.User = url.User("****")
 			}
 		}
+		fragment := u.EscapedFragment()
+		u.Fragment, u.RawFragment = "", ""
 		if u.RawQuery != "" {
 			q, qerr := url.ParseQuery(u.RawQuery)
 			if qerr != nil {
@@ -454,14 +509,20 @@ func Redact(dsn string) string {
 				u.RawQuery = q.Encode()
 			}
 		}
+		if fragment != "" {
+			return u.String() + "#" + redactParams(fragment)
+		}
 		return u.String()
 	}
 	// A URL whose password has an unencoded # / ? or % does not parse; its
-	// password still runs from the first : after the scheme to the last @.
+	// password still runs from the first : after the scheme to the last @. A
+	// userinfo without a colon is masked whole.
 	if i := strings.Index(dsn, "://"); i >= 0 {
 		if at := strings.LastIndexByte(dsn, '@'); at > i {
 			if c := strings.IndexByte(dsn[i+3:at], ':'); c >= 0 {
 				dsn = dsn[:i+3+c+1] + "****" + dsn[at:]
+			} else if !strings.ContainsAny(dsn[i+3:at], "/?#") {
+				dsn = dsn[:i+3] + "****" + dsn[at:]
 			}
 		}
 	}
