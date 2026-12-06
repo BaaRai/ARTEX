@@ -130,6 +130,39 @@ export function syntaxLanguageLabel(lang: SyntaxLanguage): string {
   return LANGUAGE_LABELS[lang];
 }
 
+const FENCE_ALIASES: Record<string, SyntaxLanguage> = {
+  ...EXTENSION_TO_LANG,
+  python: "python",
+  javascript: "javascript",
+  typescript: "javascript",
+  shell: "shell",
+  shellsession: "shell",
+  console: "shell",
+  dockerfile: "shell",
+  docker: "shell",
+  powershell: "shell",
+  golang: "go",
+  rust: "rust",
+  csharp: "java",
+  kotlin: "java",
+  ruby: "ruby",
+  markup: "html",
+  plain: "plain",
+  text: "plain",
+  txt: "plain",
+};
+
+/** Maps a Markdown fenced code block info string (e.g. "python", "ts", "bash") to a SyntaxLanguage. */
+export function syntaxLanguageFromFence(fence?: string): SyntaxLanguage {
+  if (!fence) return "plain";
+  const token = fence
+    .trim()
+    .toLowerCase()
+    .replace(/^language-/, "")
+    .split(/\s+/)[0];
+  return FENCE_ALIASES[token] ?? "plain";
+}
+
 const KEYWORDS: Partial<Record<SyntaxLanguage, Set<string>>> = {
   python: new Set([
     "and",

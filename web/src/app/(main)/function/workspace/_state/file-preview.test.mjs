@@ -12,7 +12,7 @@ import {
   workspacePreviewKind,
   workspaceVideoType,
 } from "./file-preview.ts";
-import { detectSyntaxLanguage, tokenizeLine, tryPrettyJson } from "./syntax-highlight.ts";
+import { detectSyntaxLanguage, syntaxLanguageFromFence, tokenizeLine, tryPrettyJson } from "./syntax-highlight.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -157,4 +157,13 @@ test("tokenizeLine highlights JSON, Python, PHP, and HTML tokens", () => {
 test("tryPrettyJson formats minified JSON and ignores invalid text", () => {
   assert.equal(tryPrettyJson('{"a":1,"b":[true]}'), '{\n  "a": 1,\n  "b": [\n    true\n  ]\n}');
   assert.equal(tryPrettyJson("not json"), null);
+});
+
+test("syntaxLanguageFromFence resolves Markdown fenced code languages", () => {
+  assert.equal(syntaxLanguageFromFence("language-python"), "python");
+  assert.equal(syntaxLanguageFromFence("language-typescript"), "javascript");
+  assert.equal(syntaxLanguageFromFence("bash"), "shell");
+  assert.equal(syntaxLanguageFromFence("language-json"), "json");
+  assert.equal(syntaxLanguageFromFence("language-unknown"), "plain");
+  assert.equal(syntaxLanguageFromFence(""), "plain");
 });
