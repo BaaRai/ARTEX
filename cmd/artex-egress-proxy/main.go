@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/netip"
@@ -50,6 +51,15 @@ func main() {
 		}
 		policy.Never = append(policy.Never, pfx.Masked())
 	}
+	var deny []sandbox.DenyRule
+	if raw := strings.TrimSpace(os.Getenv("ARTEX_DENY_RULES")); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &deny); err != nil {
+			log.Fatalf("[egress-proxy] invalid ARTEX_DENY_RULES: %v", err)
+		}
+	}
+	if err := policy.SetDeny(deny); err != nil {
+		log.Fatalf("[egress-proxy] invalid deny policy: %v", err)
+	}
 	proxy := sandbox.NewEgressProxy(policy)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -57,7 +67,7 @@ func main() {
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
-	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never))
+	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny))
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
 		log.Fatalf("[egress-proxy] failed: %v", err)
 	}
