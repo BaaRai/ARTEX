@@ -734,6 +734,14 @@ func rejectDuplicateKeys(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	var walk func(int) error
 	walk = func(depth int) error {
+		if depth > maxJSONDepth {
+			// At the boundary, a scalar is still allowed. Check for another
+			// container before Token can reject it with a generic JSON error.
+			next := bytes.TrimLeft(raw[dec.InputOffset():], " \t\r\n,:")
+			if len(next) > 0 && (next[0] == '[' || next[0] == '{') {
+				return fmt.Errorf("manifest exceeds the JSON nesting limit of %d", maxJSONDepth)
+			}
+		}
 		tok, err := dec.Token()
 		if err != nil {
 			return errors.New("manifest is not valid JSON")
@@ -741,9 +749,6 @@ func rejectDuplicateKeys(raw []byte) error {
 		d, ok := tok.(json.Delim)
 		if !ok {
 			return nil
-		}
-		if depth > maxJSONDepth {
-			return fmt.Errorf("manifest exceeds the JSON nesting limit of %d", maxJSONDepth)
 		}
 		var seen map[string]bool
 		if d == '{' {
