@@ -91,8 +91,9 @@ type Server struct {
 	modelDialContext    func(ctx context.Context, network, addr string) (net.Conn, error)
 	modelRootCAs        *x509.CertPool
 
-	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
-	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
+	loginLimit     *loginLimiter // per-IP attempt limit on POST /api/auth/login
+	pwdLimit       *loginLimiter // attempt limit on POST /api/auth/change-password (IP + session token)
+	wsSearchIdx    wsSearchIndexCache
 	trustedProxies []netip.Prefix // ARTEX_TRUSTED_PROXIES; see clientIP
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
@@ -871,6 +872,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/assets", perm.Authenticated, s.attachTaskAssets)
 	s.handle(mux, "DELETE /api/tasks/{id}/assets/{assetID}", perm.Authenticated, s.detachTaskAsset)
 	s.handle(mux, "GET /api/tasks/{id}/intent-assets", perm.Authenticated, s.taskIntentAssets)
+
+	// global command-palette search (tasks, workers, workspace files/folders)
+	s.handle(mux, "GET /api/search", perm.Authenticated, s.globalSearch)
 
 	// workspace file manager (over workDir)
 	s.handle(mux, "GET /api/workspace/list", perm.Authenticated, s.wsList)
