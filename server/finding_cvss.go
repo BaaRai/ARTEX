@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -16,7 +17,9 @@ import (
 //	      rejects (the error message carries the offending metric code);
 //	404 — no finding with that id;
 //	200 — {"id", "cvss_vector" (canonical, prefix stripped), "cvss_score",
-//	      "cvss_confirmed"}. Re-sending overwrites (last write wins).
+//	      "cvss_confirmed", and "cvss_env_score" when the vector carries a
+//	      defined temporal/environmental metric}. Re-sending overwrites
+//	      (last write wins).
 func (s *Server) patchFindingCVSS(w http.ResponseWriter, r *http.Request) {
 	id := int64(atoiDefault(r.PathValue("id"), 0))
 	if id <= 0 {
@@ -52,10 +55,31 @@ func (s *Server) patchFindingCVSS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"id":             i64s(id),
 		"cvss_vector":    f.CvssVector,
 		"cvss_score":     score,
 		"cvss_confirmed": f.CvssConfirmed,
-	})
+	}
+	if e := envScoreFor(f.CvssVector); e != nil {
+		resp["cvss_env_score"] = *e // absent for a base-only vector: no duplicate number
+	}
+	writeJSON(w, 200, resp)
+}
+
+// envScoreFor derives the environmental score of a stored canonical vector.
+// Nil when there is nothing to add: an unscored finding, a vector with no
+// defined temporal/environmental metric (its environmental score IS the base
+// score), or a hand-edited vector the calculator rejects — a broken row must
+// not break the read path.
+func envScoreFor(vector string) *float64 {
+	if !cvss.HasEnvironmentalMetrics(vector) {
+		return nil
+	}
+	e, err := cvss.AnalyzeEnvironmental(vector)
+	if err != nil {
+		return nil
+	}
+	score := e.Score
+	return &score
 }

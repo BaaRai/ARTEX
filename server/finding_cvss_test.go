@@ -90,3 +90,66 @@ func TestPatchFindingCVSS(t *testing.T) {
 		t.Fatalf("row disturbed by rejected vectors: %+v", detail)
 	}
 }
+
+// An environmental-bearing vector must surface the environmental score next to
+// the base one (PATCH response and finding detail), while a base-only vector
+// keeps publishing a single number.
+func TestPatchFindingCVSSEnvironmental(t *testing.T) {
+	_, f, req := trafficEvidenceServer(t)
+	base := fmt.Sprintf("/api/exploration/findings/%d/cvss", f.FindingID)
+
+	var out struct {
+		CvssVector   string   `json:"cvss_vector"`
+		CvssScore    float64  `json:"cvss_score"`
+		CvssEnvScore *float64 `json:"cvss_env_score"`
+	}
+
+	// Base-only vector: no environmental number is published (it would equal base).
+	w := req("PATCH", base, `{"vector":"AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N","confirmed":false}`)
+	if w.Code != 200 {
+		t.Fatalf("patch base-only: %d %s", w.Code, w.Body)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.CvssScore != 7.5 || out.CvssEnvScore != nil {
+		t.Fatalf("base-only patch = %+v, want cvss_score 7.5 and no cvss_env_score", out)
+	}
+
+	// Temporal codes lower it: E:F/RL:O/RC:C on that base is 7.0.
+	w = req("PATCH", base, `{"vector":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N/E:F/RL:O/RC:C","confirmed":true}`)
+	if w.Code != 200 {
+		t.Fatalf("patch temporal: %d %s", w.Code, w.Body)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.CvssScore != 7.5 || out.CvssEnvScore == nil || *out.CvssEnvScore != 7.0 {
+		t.Fatalf("temporal patch = %+v, want cvss_score 7.5 + cvss_env_score 7.0", out)
+	}
+
+	// The detail endpoint derives the same number from the stored vector.
+	dw := req("GET", fmt.Sprintf("/api/exploration/findings/%d", f.FindingID), "")
+	if dw.Code != 200 {
+		t.Fatalf("get: %d %s", dw.Code, dw.Body)
+	}
+	var detail struct {
+		CvssVector   string   `json:"cvss_vector"`
+		CvssScore    *float64 `json:"cvss_score"`
+		CvssEnvScore *float64 `json:"cvss_env_score"`
+	}
+	if err := json.Unmarshal(dw.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.CvssVector != "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N/E:F/RL:O/RC:C" ||
+		detail.CvssScore == nil || *detail.CvssScore != 7.5 ||
+		detail.CvssEnvScore == nil || *detail.CvssEnvScore != 7.0 {
+		t.Fatalf("detail = %+v", detail)
+	}
+
+	// A hand-corrupted stored vector must not break the read path: the derived
+	// field simply stays absent.
+	if got := envScoreFor("AV:N/AC:L/PR:N/UI:N/S:U/C:Q/I:N/A:N"); got != nil {
+		t.Errorf("envScoreFor(invalid) = %v, want nil", *got)
+	}
+}
