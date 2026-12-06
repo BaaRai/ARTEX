@@ -163,21 +163,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
-  const startEditGoal = (g: TaskGoal) => {
-    dispatch({ type: "goalEditStarted", goal: g });
-  };
-
-  const cancelEditGoal = () => {
-    dispatch({ type: "goalEditCancelled" });
-  };
-
   const saveEditGoal = async (g: TaskGoal) => {
     const text = editText.trim();
     if (!text) return;
     dispatch({ type: "request/started", key: "goals" });
     try {
       await api.updateGoal(taskId, g.id, text, editVuln.trim() || undefined);
-      cancelEditGoal();
+      dispatch({ type: "goalEditCancelled" });
       await loadGoals();
     } catch (e) {
       dispatch({ type: "request/failed", key: "goals", error: e instanceof Error ? e.message : t("Failed to save") });
@@ -223,21 +215,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
-  const startEditConstraint = (c: TaskConstraint) => {
-    dispatch({ type: "constraintEditStarted", constraint: c });
-  };
-
-  const cancelEditConstraint = () => {
-    dispatch({ type: "constraintEditCancelled" });
-  };
-
   const saveEditConstraint = async (c: TaskConstraint) => {
     const text = editConText.trim();
     if (!text) return;
     dispatch({ type: "request/started", key: "constraints" });
     try {
       await api.updateConstraint(taskId, c.id, text, editConKind);
-      cancelEditConstraint();
+      dispatch({ type: "constraintEditCancelled" });
       await loadConstraints();
     } catch (e) {
       dispatch({
@@ -283,31 +267,29 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
-  const markRerun = (key: string, on: boolean) => dispatch({ type: "rerunMarked", key, on });
-
   // Re-run one: set back to open (optimistic local state update, 3s poll as backstop); a worker re-claims it and runs from scratch.
   const rerunOne = async (id: string) => {
-    markRerun(id, true);
+    dispatch({ type: "rerunMarked", key: id, on: true });
     try {
       await api.rerunIntent(taskId, id);
       dispatch({ type: "intentRerun", id });
     } catch {
       // Ignore failures: the next poll still shows blocked and the user can click again
     } finally {
-      markRerun(id, false);
+      dispatch({ type: "rerunMarked", key: id, on: false });
     }
   };
 
   // Re-run all of this task's blocked intents in bulk.
   const rerunAll = async () => {
-    markRerun("__all__", true);
+    dispatch({ type: "rerunMarked", key: "__all__", on: true });
     try {
       await api.rerunBlocked(taskId);
       dispatch({ type: "blockedIntentsRerun" });
     } catch {
       // ignore
     } finally {
-      markRerun("__all__", false);
+      dispatch({ type: "rerunMarked", key: "__all__", on: false });
     }
   };
 
@@ -468,7 +450,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { text: e.target.value } })}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") void saveEditGoal(g);
-                        if (e.key === "Escape") cancelEditGoal();
+                        if (e.key === "Escape") dispatch({ type: "goalEditCancelled" });
                       }}
                       disabled={goalBusy}
                       autoFocus
@@ -480,7 +462,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { vulnclass: e.target.value } })}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") void saveEditGoal(g);
-                        if (e.key === "Escape") cancelEditGoal();
+                        if (e.key === "Escape") dispatch({ type: "goalEditCancelled" });
                       }}
                       disabled={goalBusy}
                     />
@@ -498,7 +480,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={goalBusy}
-                      onClick={cancelEditGoal}
+                      onClick={() => dispatch({ type: "goalEditCancelled" })}
                     >
                       <XIcon className="size-3.5" />
                     </Button>
@@ -517,7 +499,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={goalBusy}
-                      onClick={() => startEditGoal(g)}
+                      onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
                     >
                       <PencilIcon className="size-3.5" />
                     </Button>
@@ -616,7 +598,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       onChange={(e) => dispatch({ type: "constraintEditorChanged", patch: { text: e.target.value } })}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") void saveEditConstraint(c);
-                        if (e.key === "Escape") cancelEditConstraint();
+                        if (e.key === "Escape") dispatch({ type: "constraintEditCancelled" });
                       }}
                       disabled={conBusy}
                       autoFocus
@@ -635,7 +617,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={conBusy}
-                      onClick={cancelEditConstraint}
+                      onClick={() => dispatch({ type: "constraintEditCancelled" })}
                     >
                       <XIcon className="size-3.5" />
                     </Button>
@@ -657,7 +639,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={conBusy}
-                      onClick={() => startEditConstraint(c)}
+                      onClick={() => dispatch({ type: "constraintEditStarted", constraint: c })}
                     >
                       <PencilIcon className="size-3.5" />
                     </Button>
@@ -1192,10 +1174,6 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     }
   }
 
-  function startEdit(r: AssetInterceptRule) {
-    dispatch({ type: "editStarted", rule: r });
-  }
-
   async function saveEdit(r: AssetInterceptRule) {
     if (!editPattern.trim()) return;
     dispatch({ type: "request/started", key: "save" });
@@ -1437,7 +1415,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
                     disabled={busy}
-                    onClick={() => startEdit(r)}
+                    onClick={() => dispatch({ type: "editStarted", rule: r })}
                   >
                     <PencilIcon className="size-3.5" />
                   </Button>
