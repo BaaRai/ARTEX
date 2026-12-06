@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -148,7 +149,8 @@ type nmapHost struct {
 		Proto string `xml:"protocol,attr"`
 		ID    string `xml:"portid,attr"`
 		State struct {
-			State string `xml:"state,attr"`
+			State  string `xml:"state,attr"`
+			Reason string `xml:"reason,attr"`
 		} `xml:"state"`
 		Svc struct {
 			Name    string   `xml:"name,attr"`
@@ -158,6 +160,14 @@ type nmapHost struct {
 			CPE     []string `xml:"cpe"`
 		} `xml:"service"`
 	} `xml:"ports>port"`
+	ExtraPorts []struct {
+		State   string `xml:"state,attr"`
+		Count   int    `xml:"count,attr"`
+		Reasons []struct {
+			Reason string `xml:"reason,attr"`
+			Count  int    `xml:"count,attr"`
+		} `xml:"extrareasons"`
+	} `xml:"ports>extraports"`
 	OS []struct {
 		Name     string `xml:"name,attr"`
 		Accuracy string `xml:"accuracy,attr"`
@@ -214,6 +224,10 @@ func nmapWebScheme(name, tunnel string) string {
 	return ""
 }
 
+func isFilteredNmapState(state string) bool {
+	return state == "filtered" || state == "open|filtered"
+}
+
 func (s *scanIngest) addNmapHost(h nmapHost) {
 	if h.Status.State != "up" || s.full() {
 		return
@@ -241,10 +255,22 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 	var open []db.PortService
 	var list []string
 	var ports []map[string]any
+	filteredCount := 0
+	reasonSet := map[string]struct{}{}
 	for _, p := range h.Ports {
 		port, err := strconv.Atoi(p.ID)
-		if err != nil || port <= 0 || port > 65535 || p.State.State != "open" ||
+		if err != nil || port <= 0 || port > 65535 ||
 			(p.Proto != "tcp" && p.Proto != "udp" && p.Proto != "sctp") {
+			continue
+		}
+		if isFilteredNmapState(p.State.State) {
+			filteredCount++
+			if r := bbotToken(p.State.Reason); r != "" {
+				reasonSet[r] = struct{}{}
+			}
+			continue
+		}
+		if p.State.State != "open" {
 			continue
 		}
 		name := bbotToken(p.Svc.Name)
@@ -267,15 +293,48 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 			s.Assets = append(s.Assets, assetInputItem{Type: "service", IP: ip, Port: port, ServiceName: name})
 		}
 	}
-	s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: ip, BoundDomains: bound, OpenPorts: open})
-	s.note("hosts", fmt.Sprintf("%s (%d open ports)", ip, len(list)))
-	shown := list
-	if len(shown) > 50 {
-		shown = shown[:50]
+	for _, ep := range h.ExtraPorts {
+		if !isFilteredNmapState(ep.State) || ep.Count <= 0 {
+			continue
+		}
+		filteredCount += ep.Count
+		for _, er := range ep.Reasons {
+			if r := bbotToken(er.Reason); r != "" {
+				reasonSet[r] = struct{}{}
+			}
+		}
 	}
-	summary := fmt.Sprintf("nmap: host %s has %d open ports: %s", ip, len(list), strings.Join(shown, ", "))
-	if len(list) > len(shown) {
-		summary += fmt.Sprintf(" and %d more", len(list)-len(shown))
+	var reasons []string
+	for r := range reasonSet {
+		reasons = append(reasons, r)
+	}
+	sort.Strings(reasons)
+	if filteredCount > 0 {
+		detail["filtered_ports"] = filteredCount
+		if len(reasons) > 0 {
+			detail["filtered_reasons"] = reasons
+		}
+	}
+	s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: ip, BoundDomains: bound, OpenPorts: open})
+	var summary string
+	if len(list) == 0 && filteredCount > 0 {
+		detail["inconclusive"] = true
+		reasonSuffix := ""
+		if len(reasons) > 0 {
+			reasonSuffix = ": " + strings.Join(reasons, ", ")
+		}
+		s.note("hosts", fmt.Sprintf("%s (scan inconclusive: 0 open ports, %d filtered%s)", ip, filteredCount, reasonSuffix))
+		summary = fmt.Sprintf("nmap: host %s scan inconclusive (0 open ports; %d filtered%s)", ip, filteredCount, reasonSuffix)
+	} else {
+		s.note("hosts", fmt.Sprintf("%s (%d open ports)", ip, len(list)))
+		shown := list
+		if len(shown) > 50 {
+			shown = shown[:50]
+		}
+		summary = fmt.Sprintf("nmap: host %s has %d open ports: %s", ip, len(list), strings.Join(shown, ", "))
+		if len(list) > len(shown) {
+			summary += fmt.Sprintf(" and %d more", len(list)-len(shown))
+		}
 	}
 	detail["ports"] = ports
 	s.fact(summary, detail)
