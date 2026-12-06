@@ -21,9 +21,12 @@ const (
 )
 
 // moneyParamRe selects amount-like parameters using the SAME vocabulary as
-// intercept.MoneyWritePattern's amount family — one source of truth for what
-// "money" means across egress pacing, the ask-gate rule and this probe.
-var moneyParamRe = regexp.MustCompile(`(?i)^(amount|value|price|quantity|qty|total|sum|fee|rate|deposit|withdraw(al)?|topup|credit|debit)$`)
+// db.moneyAmountParams (the ask-gate's ALT2 family) - one source of truth for
+// what "money" means across egress pacing, the ask-rule and this probe. Onda 13
+// widened both together so broker/miner targets (slippage, payout, spread,
+// shares, units, lots, cost, balance) probe the parameters that actually move
+// their money instead of falling through to "no amount-like parameter".
+var moneyParamRe = regexp.MustCompile(`(?i)^(amount|values?|prices?|quantit(?:y|ies)|qtys?|totals?|sums?|fees?|rates?|deposits?|withdrawals?|topups?|credits?|debits?|slippage|spreads?|payouts?|shares?|units?|lots?|costs?|balances?)$`)
 
 // ValidateMoney confirms or refutes a reported money-class finding on one
 // captured request. Pinned semantics (onda 7, builder-check decision #1 lets

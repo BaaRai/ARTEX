@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/url"
 	"os"
 	"strings"
@@ -366,6 +367,9 @@ ON CONFLICT (name) DO NOTHING`,
 	}
 	if err := d.seedDefaultInterceptRulesV5(); err != nil {
 		return fmt.Errorf("seed intercept rules v5: %w", err)
+	}
+	if err := d.syncBuiltInMoneyRule(); err != nil {
+		return fmt.Errorf("sync intercept money-write rule: %w", err)
 	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
@@ -786,16 +790,68 @@ func (d *DB) seedDefaultInterceptRulesV5() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v5"); v == "done" {
 		return nil
 	}
-	const name = "[built-in] money write"
+	const name = MoneyWriteRuleName
 	if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
 SELECT $1, true, 75, 'tool_input', 'regex', $2, 'ask', $3, false, 60, 'deny'
 WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		name,
 		MoneyWritePattern,
-		"Money-path write (wallet/balance/ledger/transaction/bet/cashier/topup/payment/bonus/credit/refund/kyc with a write indicator) — operator approval required; destructive verbs still deny first",
+		MoneyWriteRuleMessage,
 	); err != nil {
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v5", "done")
+}
+
+// moneyPatternStampKey records which vocabulary the built-in row was last known
+// to carry, so the sync can distinguish a shipped row from an operator's edit.
+const moneyPatternStampKey = "intercept_money_write_pattern"
+
+// syncBuiltInMoneyRule re-points an already-seeded built-in rule at the current
+// MoneyWritePattern (onda 13). The v5 seed inserts BY NAME only and is gated by
+// a setting, so without this a vocabulary change would reach fresh hosts while
+// the live panel kept asking on the old list — and the ask-gate (which reads the
+// ROW) would disagree with egress pacing (which reads the Go const).
+//
+// Ownership stays with the operator: a deleted row is never resurrected (the v5
+// gate owns that), and a row whose pattern matches neither the current
+// vocabulary nor the stamped one was re-pointed by hand and wins. Only the
+// pre-stamp case (a deployment seeded before stamps existed) and the untouched
+// shipped row are refreshed.
+func (d *DB) syncBuiltInMoneyRule() error {
+	var stored string
+	err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, MoneyWriteRuleName).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // never seeded, or deliberately deleted
+	}
+	if err != nil {
+		return fmt.Errorf("read built-in money-write rule: %w", err)
+	}
+	current := MoneyWriteFingerprint()
+	stamp, _, _ := d.GetSetting(moneyPatternStampKey)
+	// Refresh when the row is already current, when it predates stamps, or when
+	// it still carries exactly what the stamp recorded. Anything else is an
+	// operator edit made after the last ship.
+	refresh := stored == MoneyWritePattern || stamp == "" || stamp == patternFingerprint(stored)
+	if stored == MoneyWritePattern {
+		if stamp != current { // keep the stamp meaningful for the next edit
+			if err := d.SetSetting(moneyPatternStampKey, current); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if !refresh {
+		return nil // operator-owned pattern
+	}
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$2, message=$3 WHERE name=$1`,
+		MoneyWriteRuleName, MoneyWritePattern, MoneyWriteRuleMessage); err != nil {
+		return fmt.Errorf("resync built-in money-write rule: %w", err)
+	}
+	if err := d.SetSetting(moneyPatternStampKey, current); err != nil {
+		return err
+	}
+	log.Printf("[intercept] built-in money-write rule re-synced to the current vocabulary (%s)", MoneyWriteRuleName)
+	return nil
 }
