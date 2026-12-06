@@ -37,7 +37,13 @@ var defaultDeniedPrefixes = mustParsePrefixes([]string{
 	"fe80::/10",
 	"fd00:ec2::254/128", // AWS IPv6 IMDS
 	"ff00::/8",
+	"2001::/23",     // IETF Protocol Assignments (Teredo 2001::/32, Benchmarking, ORCHID)
+	"2001:db8::/32", // IPv6 documentation (RFC 3849)
+	"3fff::/20",     // IPv6 documentation (RFC 9637)
+	"2002::/16",     // 6to4 (RFC 3056, embeds arbitrary IPv4)
 })
+
+var ipv6GlobalUnicast = netip.MustParsePrefix("2000::/3")
 
 func mustParsePrefixes(raw []string) []netip.Prefix {
 	out := make([]netip.Prefix, 0, len(raw))
@@ -270,9 +276,13 @@ func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
 }
 
 func isDefaultDeniedAddr(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return true
+	}
 	addr = addr.Unmap()
-	// Deny all IPv6 unless explicitly in ARTEX_SCOPE_CIDRS (CONTRACT.md §5).
-	if addr.Is6() {
+	// Only allow public global unicast IPv6 (2000::/3) minus special-use/transition
+	// prefixes in defaultDeniedPrefixes; everything else requires ARTEX_SCOPE_CIDRS.
+	if addr.Is6() && !ipv6GlobalUnicast.Contains(addr) {
 		return true
 	}
 	if !addr.Is4() {
@@ -326,8 +336,9 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 }
 
 // ResolveAndCheck validates host against the allowlist, resolves DNS once if host is
-// a domain name, checks every resolved IP against default-deny/private/metadata/IPv6
+// a domain name, checks every resolved IP against default-deny/private/metadata/non-public
 // rules, and returns the pinned IP address to dial directly (zero rebinding window).
+// On dual-stack hosts it prefers an allowed IPv4 address over IPv6.
 func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.Addr, error) {
 	h := strings.TrimSpace(host)
 	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
@@ -353,17 +364,26 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	if err != nil || len(addrs) == 0 {
 		return netip.Addr{}, fmt.Errorf("egress denied: dns lookup failed for %q: %v", h, err)
 	}
-	for _, addr := range addrs {
-		addr = addr.Unmap()
-		if p.ipInScopeCIDR(addr) {
-			return addr, nil
-		}
-		if isDefaultDeniedAddr(addr) || p.inNever(addr) {
+	// Prefer an allowed IPv4 address over IPv6 so dual-stack domains work on
+	// IPv4-only Docker/Kubernetes egress networks where DialPinned dials once.
+	var fallbackV6 netip.Addr
+	for _, rawAddr := range addrs {
+		addr := rawAddr.Unmap()
+		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!isDefaultDeniedAddr(rawAddr) && !p.inNever(addr))
+		if !allowed {
 			continue
 		}
-		return addr, nil
+		if addr.Is4() {
+			return addr, nil
+		}
+		if !fallbackV6.IsValid() {
+			fallbackV6 = addr
+		}
 	}
-	return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to disallowed/private/IPv6 address %s", h, addrs[0].Unmap())
+	if fallbackV6.IsValid() {
+		return fallbackV6, nil
+	}
+	return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to disallowed/private/non-public address %s", h, addrs[0].Unmap())
 }
 
 // DialPinned enforces the policy, pins the resolved IP, and dials directly to that IP.
@@ -414,7 +434,7 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 // ScopeCIDRs (blocking IMDS, loopback, RFC1918, and arbitrary non-scope IPs).
 // Domains must match ScopeDomains and must resolve, and every resolved address
 // must be allowed: a lookup error or an empty answer is a denial, and so is a
-// name answering a public address next to a private/IMDS/IPv6 one. CheckURL
+// name answering a public address next to a private/IMDS/non-public one. CheckURL
 // pins nothing, and the connection may be made by someone else (a proxy, the
 // browser) that picks any of the answers.
 func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
@@ -454,10 +474,11 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	if len(addrs) == 0 {
 		return fmt.Errorf("egress denied: dns lookup for %q returned no addresses", host)
 	}
-	for _, addr := range addrs {
-		addr = addr.Unmap()
-		if !p.ipInScopeCIDR(addr) && (isDefaultDeniedAddr(addr) || p.inNever(addr)) {
-			return fmt.Errorf("egress denied: %q resolved to disallowed/private/IPv6 address %s", host, addr)
+	for _, rawAddr := range addrs {
+		addr := rawAddr.Unmap()
+		allowedByScope := rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)
+		if !allowedByScope && (isDefaultDeniedAddr(rawAddr) || p.inNever(addr)) {
+			return fmt.Errorf("egress denied: %q resolved to disallowed/private/non-public address %s", host, addr)
 		}
 	}
 	return nil
