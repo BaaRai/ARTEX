@@ -29,6 +29,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
+import { updateQuery } from "@/lib/navigation";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -58,7 +59,7 @@ function sheetView(file: WorkspaceFile): "image" | "text" | "tail" | "none" {
 
 export default function WorkspacePage() {
   const [urlPath, setUrlPath] = useQueryState("path", "");
-  const [urlFile, setUrlFile] = useQueryState("file", "");
+  const [urlFile] = useQueryState("file", "");
   const [state, dispatch] = React.useReducer(workspacePageReducer, urlPath, (initialPath) => ({
     ...initialWorkspacePageState,
     path: initialPath,
@@ -135,8 +136,8 @@ export default function WorkspacePage() {
   React.useEffect(() => {
     if (!urlFile) return;
     openFilePath(urlFile);
-    setUrlFile("");
-  }, [urlFile, openFilePath, setUrlFile]);
+    updateQuery({ file: null }, "replace");
+  }, [urlFile, openFilePath]);
 
   const saveFile = () => {
     if (!edit) return;
