@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,6 +25,14 @@ const argvMaxWrapperCandidates = 8
 // argvMaxSteps bounds the calls and statements one rule's walk examines. A
 // walk that reaches it counts as a possible match.
 const argvMaxSteps = 10000
+
+// argvMaxAliasValues bounds how many distinct definitions one alias name may
+// accumulate during a walk before falling back to a possible match.
+const argvMaxAliasValues = 4
+
+// argvMaxXargsLines bounds how many literal input lines xargs -I substitutes
+// directly before falling back to an opaque placeholder.
+const argvMaxXargsLines = 64
 
 // callWord is one argument word of a *syntax.CallExpr for deny/ask matching.
 // Literal is true when the word contains no runtime expansion; Value holds the
@@ -58,8 +67,10 @@ type argvWalk struct {
 	// stdin is what the call being matched reads on standard input when a
 	// shell would run it as a script: nil when that is nothing the line shows
 	// (no redirect, or a file).
-	stdin *argvFeed
-	seen  map[argvCallKey]bool
+	stdin            *argvFeed
+	seen             map[argvCallKey]bool
+	aliases          map[string][]string
+	expandingAliases map[string]bool
 }
 
 // argvCallKey identifies a call already walked: the same words at the same
@@ -206,6 +217,7 @@ func bashCommandMatchesArgv(w *argvWalk, command string, depth int) bool {
 	}
 	outer := w.stdin
 	defer func() { w.stdin = outer }()
+	collectFileAliases(w, f)
 	piped := map[*syntax.Stmt]*argvFeed{}
 	inherited := map[*syntax.Stmt]*argvFeed{}
 	matched := false
@@ -340,7 +352,18 @@ func callMatchesArgv(w *argvWalk, argv []callWord, depth int) bool {
 	prog := path.Base(argv[0].Value)
 	rest := argv[1:]
 
+	if prog != "alias" && expandAliasMatches(w, argv, depth) {
+		return true
+	}
+
 	switch {
+	case prog == "alias":
+		recordAlias(w, rest)
+		return false
+
+	case prog == "trap":
+		return trapMatchesArgv(w, rest, depth)
+
 	case prog == "eval":
 		payload, opaque := evalPayload(rest)
 		if opaque {
@@ -368,6 +391,9 @@ func callMatchesArgv(w *argvWalk, argv []callWord, depth int) bool {
 
 	case prog == "parallel":
 		return parallelMatchesArgv(w, rest, depth)
+
+	case prog == "xargs":
+		return xargsMatchesArgv(w, rest, depth)
 	}
 
 	candidates, truncated := stripOneWrapperCandidates(prog, rest)
@@ -712,6 +738,13 @@ func shellMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 	}
 	for i < len(args) {
 		if !args[i].Literal {
+			if feed, ok := shellLongArgProcSubst(args[i].word); ok {
+				if feedMatches(w, feed, depth) {
+					return true
+				}
+				i++
+				continue
+			}
 			// It may be -c, or the payload of an earlier -c. Alone at the
 			// end, it is the script operand.
 			if hasC || i+1 < len(args) {
@@ -735,6 +768,9 @@ func shellMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 					return nestedMatches(w, val, depth)
 				}
 				if shellLongArg[flagName] {
+					if feedMatches(w, scriptFeed(callWord{Value: val, Literal: true}, w.stdin), depth) {
+						return true
+					}
 					i++
 					continue
 				}
@@ -754,6 +790,9 @@ func shellMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 			if shellLongArg[name] {
 				if i+1 >= len(args) {
 					return false
+				}
+				if feedMatches(w, scriptFeed(args[i+1], w.stdin), depth) {
+					return true
 				}
 				i += 2
 				continue
@@ -1585,11 +1624,12 @@ var wrapperSpecs = map[string]wrapperSpec{
 	},
 	"xargs": {
 		shortNoArg:  "0oprtx",
-		shortArg:    "adEILnPsR",
+		shortArg:    "adEIJLnPsR",
 		shortOptAtt: "ei",
 		shortOptAmb: "l",
 		longNoArg:   strSet("null", "open-tty", "interactive", "no-run-if-empty", "verbose", "exit", "show-limits"),
-		longArg:     strSet("arg-file", "delimiter", "eof", "replace", "max-lines", "max-args", "max-procs", "max-chars", "process-slot-var"),
+		longArg:     strSet("arg-file", "delimiter", "eof", "max-lines", "max-args", "max-procs", "max-chars", "process-slot-var"),
+		longOptVal:  strSet("replace"),
 	},
 	"busybox": {
 		stopLong: strSet("list", "list-full", "list-modules", "install"),
@@ -1845,4 +1885,529 @@ func isAllDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+// wordMaySplit reports whether word contains an unquoted expansion that Bash
+// may split into multiple arguments at run time.
+func wordMaySplit(word *syntax.Word) bool {
+	if word == nil {
+		return true
+	}
+	for _, part := range word.Parts {
+		switch part.(type) {
+		case *syntax.Lit, *syntax.SglQuoted, *syntax.DblQuoted:
+			continue
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// trapMatchesArgv handles the Bash trap builtin: "trap [-lp] [[arg] sigspec ...]".
+// -l and -p only list or print traps; empty, "-", or all-digit actions reset or
+// ignore signals; any other action string is evaluated as nested Bash code.
+func trapMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
+	i := 0
+	for i < len(args) {
+		if !args[i].Literal {
+			break
+		}
+		tok := args[i].Value
+		if tok == "--" {
+			i++
+			break
+		}
+		if tok == "-" || !strings.HasPrefix(tok, "-") {
+			break
+		}
+		for j := 1; j < len(tok); j++ {
+			if tok[j] == 'l' || tok[j] == 'p' {
+				return false
+			}
+		}
+		break
+	}
+	operands := args[i:]
+	if len(operands) == 0 {
+		return false
+	}
+	if len(operands) == 1 {
+		if !operands[0].Literal && wordMaySplit(operands[0].word) {
+			w.possible = true
+		}
+		return false
+	}
+	action := operands[0]
+	if action.Literal && (action.Value == "" || action.Value == "-" || isAllDigits(action.Value)) {
+		return false
+	}
+	return nestedWordMatches(w, action, depth)
+}
+
+// shellLongArgProcSubst handles "--rcfile=<(...)" and "--init-file=<(...)"
+// where a literal flag prefix is followed directly by an input process
+// substitution in the same AST word.
+func shellLongArgProcSubst(word *syntax.Word) (*argvFeed, bool) {
+	if word == nil || len(word.Parts) < 2 {
+		return nil, false
+	}
+	ps, ok := word.Parts[len(word.Parts)-1].(*syntax.ProcSubst)
+	if !ok || ps.Op != syntax.CmdIn {
+		return nil, false
+	}
+	prefix := callWordOf(&syntax.Word{Parts: word.Parts[:len(word.Parts)-1]})
+	if !prefix.Literal || !strings.HasPrefix(prefix.Value, "--") {
+		return nil, false
+	}
+	flagName, rest, ok := strings.Cut(prefix.Value[2:], "=")
+	if !ok || rest != "" || !shellLongArg[flagName] {
+		return nil, false
+	}
+	if len(ps.Stmts) != 1 {
+		return &argvFeed{}, true
+	}
+	return producerFeed(ps.Stmts[0]), true
+}
+
+// collectFileAliases pre-records literal alias definitions in f so calls inside
+// loops or functions that appear before an alias statement still expand.
+func collectFileAliases(w *argvWalk, f *syntax.File) {
+	syntax.Walk(f, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || len(call.Args) < 2 {
+			return true
+		}
+		idx := 0
+		for idx < len(call.Args) {
+			cw := callWordOf(call.Args[idx])
+			if !cw.Literal {
+				return true
+			}
+			base := path.Base(cw.Value)
+			if base == "builtin" || base == "command" {
+				idx++
+				for idx < len(call.Args) {
+					opt := callWordOf(call.Args[idx])
+					if !opt.Literal || opt.Value == "--" || !strings.HasPrefix(opt.Value, "-") {
+						if opt.Literal && opt.Value == "--" {
+							idx++
+						}
+						break
+					}
+					if base == "command" && strings.ContainsAny(opt.Value[1:], "vV") {
+						return true
+					}
+					idx++
+				}
+				continue
+			}
+			if base != "alias" {
+				return true
+			}
+			rest := make([]callWord, len(call.Args)-(idx+1))
+			for j, arg := range call.Args[idx+1:] {
+				rest[j] = callWordOf(arg)
+				rest[j].word = arg
+			}
+			recordAlias(w, rest)
+			return true
+		}
+		return true
+	})
+}
+
+// recordAlias records name=value definitions from a Bash alias call.
+// Non-literal operands mark a possible match because the alias name or body is
+// only known at run time.
+func recordAlias(w *argvWalk, args []callWord) {
+	i := 0
+	for i < len(args) && args[i].Literal {
+		tok := args[i].Value
+		if tok == "--" {
+			i++
+			break
+		}
+		if tok == "-" || !strings.HasPrefix(tok, "-") {
+			break
+		}
+		i++
+	}
+	for _, arg := range args[i:] {
+		if !arg.Literal {
+			w.possible = true
+			continue
+		}
+		name, val, hasEq := strings.Cut(arg.Value, "=")
+		if !hasEq || name == "" {
+			continue
+		}
+		if w.aliases == nil {
+			w.aliases = map[string][]string{}
+		}
+		vals := w.aliases[name]
+		if slices.Contains(vals, val) {
+			continue
+		}
+		if len(vals) >= argvMaxAliasValues {
+			w.possible = true
+			continue
+		}
+		w.aliases[name] = append(vals, val)
+	}
+}
+
+// expandAliasMatches checks whether argv[0] names a recorded Bash alias and
+// re-parses the alias body together with the remaining arguments. Self-recursion
+// is prevented by tracking active alias names (matching Bash's own alias rule).
+func expandAliasMatches(w *argvWalk, argv []callWord, depth int) bool {
+	if len(argv) == 0 || !argv[0].Literal || len(w.aliases) == 0 {
+		return false
+	}
+	name := argv[0].Value
+	vals := w.aliases[name]
+	if len(vals) == 0 || w.expandingAliases[name] {
+		return false
+	}
+	if w.expandingAliases == nil {
+		w.expandingAliases = map[string]bool{}
+	}
+	w.expandingAliases[name] = true
+	defer delete(w.expandingAliases, name)
+
+	rest := argv[1:]
+	for _, val := range vals {
+		if len(val) > 0 && (val[len(val)-1] == ' ' || val[len(val)-1] == '\t') && len(rest) > 0 && rest[0].Literal {
+			nextName := rest[0].Value
+			if nextVals := w.aliases[nextName]; len(nextVals) > 0 && !w.expandingAliases[nextName] {
+				w.expandingAliases[nextName] = true
+				matched := false
+				for _, nextVal := range nextVals {
+					if nestedMatches(w, joinAliasExpansion(val+nextVal, rest[1:]), depth) {
+						matched = true
+						break
+					}
+				}
+				delete(w.expandingAliases, nextName)
+				if matched {
+					return true
+				}
+				continue
+			}
+		}
+		if nestedMatches(w, joinAliasExpansion(val, rest), depth) {
+			return true
+		}
+	}
+	return false
+}
+
+func joinAliasExpansion(prefix string, rest []callWord) string {
+	if len(rest) == 0 {
+		return prefix
+	}
+	var sb strings.Builder
+	sb.WriteString(prefix)
+	for _, arg := range rest {
+		sb.WriteByte(' ')
+		sb.WriteString(renderCallWord(arg))
+	}
+	return sb.String()
+}
+
+func renderCallWord(cw callWord) string {
+	if cw.word != nil {
+		var sb strings.Builder
+		if err := syntax.NewPrinter().Print(&sb, cw.word); err == nil {
+			return sb.String()
+		}
+	}
+	if !cw.Literal {
+		return "$__opaque"
+	}
+	return "'" + strings.ReplaceAll(cw.Value, "'", `'\''`) + "'"
+}
+
+type xargsState struct {
+	repl           string
+	hasRepl        bool
+	replOpaque     bool
+	hasArgFile     bool
+	hasCustomDelim bool
+}
+
+// xargsMatchesArgv strips xargs's leading options while tracking replacement
+// placeholders (-I, -J, -i, --replace), input source (-a/--arg-file), and
+// delimiter modes (-0/-d/-e/-E). When the wrapped command uses a replacement
+// placeholder, concrete literal stdin lines are substituted directly; otherwise
+// placeholder-bearing words become opaque so argv[0] or rule-prefix placeholders
+// fail closed as a possible match.
+func xargsMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
+	spec := wrapperSpecs["xargs"]
+	candidates := 0
+	type visitKey struct {
+		idx int
+		st  xargsState
+	}
+	visited := map[visitKey]bool{}
+
+	var walk func(i int, st xargsState) bool
+	walk = func(i int, st xargsState) bool {
+		vk := visitKey{idx: i, st: st}
+		if visited[vk] {
+			return false
+		}
+		visited[vk] = true
+		if candidates >= argvMaxWrapperCandidates {
+			w.possible = true
+			return false
+		}
+		for i < len(args) {
+			if !args[i].Literal {
+				break
+			}
+			tok := args[i].Value
+			if tok == "--" {
+				i++
+				break
+			}
+			if tok == "-" || !strings.HasPrefix(tok, "-") {
+				break
+			}
+			if strings.HasPrefix(tok, "--") {
+				name := tok[2:]
+				if flagName, val, ok := strings.Cut(name, "="); ok {
+					switch flagName {
+					case "replace":
+						st.hasRepl = true
+						if val == "" {
+							st.repl = "{}"
+						} else {
+							st.repl = val
+						}
+					case "arg-file":
+						st.hasArgFile = true
+					case "delimiter", "eof":
+						st.hasCustomDelim = true
+					}
+					i++
+					continue
+				}
+				if name == "help" || name == "version" {
+					return false
+				}
+				if name == "replace" {
+					st.hasRepl = true
+					st.repl = "{}"
+					i++
+					continue
+				}
+				if name == "null" {
+					st.hasCustomDelim = true
+					i++
+					continue
+				}
+				if spec.longNoArg[name] || spec.longOptVal[name] {
+					i++
+					continue
+				}
+				if spec.longArg[name] {
+					if i+1 >= len(args) {
+						return false
+					}
+					if name == "arg-file" {
+						st.hasArgFile = true
+					} else if name == "delimiter" || name == "eof" {
+						st.hasCustomDelim = true
+					}
+					i += 2
+					continue
+				}
+				if walk(i+1, st) {
+					return true
+				}
+				if i+1 < len(args) && walk(i+2, st) {
+					return true
+				}
+				return false
+			}
+
+			flags := tok[1:]
+			consumedNext := false
+			ambiguousNext := false
+			unknownNext := false
+			for j := 0; j < len(flags); j++ {
+				ch := flags[j]
+				switch {
+				case ch == '0':
+					st.hasCustomDelim = true
+				case ch == 'i':
+					st.hasRepl = true
+					if j+1 < len(flags) {
+						st.repl = flags[j+1:]
+					} else {
+						st.repl = "{}"
+					}
+					j = len(flags)
+				case ch == 'e':
+					st.hasCustomDelim = true
+					j = len(flags)
+				case ch == 'I' || ch == 'J':
+					st.hasRepl = true
+					if j+1 < len(flags) {
+						st.repl = flags[j+1:]
+						j = len(flags)
+					} else {
+						if i+1 >= len(args) {
+							return false
+						}
+						if !args[i+1].Literal {
+							st.replOpaque = true
+						} else {
+							st.repl = args[i+1].Value
+						}
+						consumedNext = true
+					}
+				case ch == 'a' || ch == 'd' || ch == 'E':
+					if ch == 'a' {
+						st.hasArgFile = true
+					} else {
+						st.hasCustomDelim = true
+					}
+					if j+1 < len(flags) {
+						j = len(flags)
+					} else {
+						if i+1 >= len(args) {
+							return false
+						}
+						consumedNext = true
+					}
+				case strings.IndexByte(spec.shortNoArg, ch) >= 0:
+					continue
+				case strings.IndexByte(spec.shortOptAmb, ch) >= 0:
+					if j+1 < len(flags) {
+						j = len(flags)
+					} else {
+						ambiguousNext = true
+					}
+				case strings.IndexByte(spec.shortArg, ch) >= 0:
+					if j+1 < len(flags) {
+						j = len(flags)
+					} else {
+						if i+1 >= len(args) {
+							return false
+						}
+						consumedNext = true
+					}
+				default:
+					unknownNext = true
+					j = len(flags)
+				}
+			}
+			if unknownNext {
+				if walk(i+1, st) {
+					return true
+				}
+				if i+1 < len(args) && walk(i+2, st) {
+					return true
+				}
+				return false
+			}
+			if ambiguousNext && !consumedNext {
+				if walk(i+1, st) {
+					return true
+				}
+				if i+1 < len(args) && optAmbMayConsume("xargs", args[i+1]) && walk(i+2, st) {
+					return true
+				}
+				return false
+			}
+			if consumedNext {
+				i += 2
+			} else {
+				i++
+			}
+		}
+
+		cmd := args[i:]
+		if len(cmd) == 0 {
+			return false
+		}
+		candidates++
+		return xargsCmdMatches(w, cmd, st, depth)
+	}
+	return walk(0, xargsState{})
+}
+
+func xargsCmdMatches(w *argvWalk, cmd []callWord, st xargsState, depth int) bool {
+	if st.replOpaque {
+		w.possible = true
+		return callMatchesArgv(w, cmd, depth)
+	}
+	if !st.hasRepl || st.repl == "" {
+		return callMatchesArgv(w, cmd, depth)
+	}
+	hasPlaceholder := false
+	for _, cw := range cmd {
+		if cw.Literal && strings.Contains(cw.Value, st.repl) {
+			hasPlaceholder = true
+			break
+		}
+	}
+	if !hasPlaceholder {
+		return callMatchesArgv(w, cmd, depth)
+	}
+	if lines, ok := xargsLiteralLines(w.stdin, st); ok {
+		if len(lines) == 0 {
+			return callMatchesArgv(w, cmd, depth)
+		}
+		for _, line := range lines {
+			sub := make([]callWord, len(cmd))
+			for j, cw := range cmd {
+				if cw.Literal && strings.Contains(cw.Value, st.repl) {
+					val := strings.ReplaceAll(cw.Value, st.repl, line)
+					sub[j] = callWord{Value: val, Literal: true, AssignLike: hasAssignPrefix(val)}
+				} else {
+					sub[j] = cw
+				}
+			}
+			if callMatchesArgv(w, sub, depth) {
+				return true
+			}
+		}
+		return false
+	}
+	masked := make([]callWord, len(cmd))
+	for j, cw := range cmd {
+		if cw.Literal && strings.Contains(cw.Value, st.repl) {
+			prefix := cw.Value[:strings.Index(cw.Value, st.repl)]
+			masked[j] = callWord{Literal: false, AssignLike: hasAssignPrefix(prefix)}
+		} else {
+			masked[j] = cw
+		}
+	}
+	return callMatchesArgv(w, masked, depth)
+}
+
+func xargsLiteralLines(stdin *argvFeed, st xargsState) ([]string, bool) {
+	if st.hasArgFile || st.hasCustomDelim || stdin == nil || !stdin.literal {
+		return nil, false
+	}
+	raw := strings.Split(stdin.text, "\n")
+	lines := make([]string, 0, len(raw))
+	for _, line := range raw {
+		line = strings.TrimLeft(line, " \t")
+		if line == "" {
+			continue
+		}
+		// Quotes or backslashes change xargs -I tokenization; fail closed instead of guessing.
+		if strings.ContainsAny(line, `'"\`) {
+			return nil, false
+		}
+		lines = append(lines, line)
+		if len(lines) > argvMaxXargsLines {
+			return nil, false
+		}
+	}
+	return lines, true
 }
