@@ -180,3 +180,31 @@ func TestDoHTTPUsesSandboxClient(t *testing.T) {
 		t.Fatalf("doHTTP used the normal client %d time(s) under a sandbox policy", n)
 	}
 }
+
+// A DNS job takes the decisions a probe of the name takes. While the sandbox is
+// required, a name outside the task's sandbox egress scope is not looked up,
+// even when the target gate does not decide (gate off); without a target scope
+// nothing is looked up at all.
+func TestLookupAllowedFollowsSandboxScope(t *testing.T) {
+	policy, err := sandbox.NewEgressPolicy("7", []string{"lab.test"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateOff := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7"})
+	e := &Engine{}
+	if err := e.lookupAllowed(gateOff, "exfil.example"); err != nil {
+		t.Fatalf("gate off, sandbox not required: %v, want the lookup to run", err)
+	}
+	e.SetSandboxPolicy(func(context.Context) *sandbox.EgressPolicy { return policy })
+	if err := e.lookupAllowed(gateOff, "api.lab.test"); err != nil {
+		t.Fatalf("name in the sandbox scope: %v, want the lookup to run", err)
+	}
+	if err := e.lookupAllowed(gateOff, "exfil.example"); err == nil {
+		t.Fatal("name outside the sandbox scope: the lookup would run")
+	}
+	for name, ctx := range map[string]context.Context{"nil context": nil, "no target scope": context.Background()} {
+		if err := e.lookupAllowed(ctx, "api.lab.test"); err == nil {
+			t.Fatalf("%s: the lookup would run", name)
+		}
+	}
+}

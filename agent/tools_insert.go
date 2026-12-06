@@ -139,8 +139,10 @@ func insertAssetsRuleLoadFailure(err error) (actool.Result, bool) {
 // service has nothing to resolve or probe on its own.
 //
 // The trigger is best-effort by design: the engine dedups by cooldown, drops the
-// job when its queue is full, resolves DNS ungated and gates the HTTP probe on
-// the target scope carried by ctx (a probe without a scope dials nothing). A nil
+// job when its queue is full, and gates both jobs on the target scope carried by
+// ctx: a lookup without a scope resolves nothing, and under a gated scope only a
+// name the scope approves when the job runs is resolved; a probe without a scope
+// dials nothing. A nil
 // engine — no manager, or a tool set built outside a worker run — is a no-op.
 func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, item assetInputItem) {
 	if t.enrich == nil || id <= 0 {
@@ -149,7 +151,7 @@ func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, i
 	switch typ {
 	case "root_domain", "subdomain":
 		if host := strings.TrimSpace(item.Domain); host != "" {
-			t.enrich.ResolveDomain(id, host)
+			t.enrich.ResolveDomain(ctx, id, host)
 		}
 	case "service":
 		// Only the HTTP branch (url set) has something to probe; a non-HTTP
