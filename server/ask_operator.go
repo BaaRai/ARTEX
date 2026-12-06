@@ -66,6 +66,18 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			if t == nil {
 				return actool.Errorf("Error: task not found"), nil
 			}
+			// A worker that hit TARGET_APPROVAL_PENDING sometimes asks here
+			// instead of just retrying (the targetGuidance text now tells it not
+			// to, but older in-context examples or its own judgment can still
+			// lead here). Before paying for a human reply, check whether the
+			// targets it is asking about already cleared: the approval can land
+			// between the blocked call and this question. If so, answer at once
+			// and skip the pause.
+			if looksLikeApprovalPending(q) {
+				if targets := commandTargets(q); len(targets) > 0 && allTargetsPinned(s.m.pg, ri.TaskID, targets) {
+					return actool.Text("The target(s) you asked about are already approved (the operator granted it through the Interception Approval queue, most likely after your call was blocked). Do not wait for a reply here: retry your original tool call now."), nil
+				}
+			}
 			att, err := stageAskOperatorImage(s.m.dir, ri.TaskID, ri.IntentID, req.ImagePath)
 			if err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
@@ -91,6 +103,37 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			}
 			return actool.Text("Question delivered to the operator. This intent is pausing now: finish your current step, record everything you already know as facts, and stop. The operator's reply will resume this run and arrive as your next input."), nil
 		})
+}
+
+// looksLikeApprovalPending reports whether q reads as a question about whether
+// a target's network approval has landed yet — the one ask_operator shape this
+// file answers itself instead of pausing for the operator (see
+// allTargetsPinned). Matched narrowly (the literal block code, or "approv"
+// paired with "pending"/"not approved"/"requires approval") so an unrelated
+// question that merely happens to mention a URL — a CAPTCHA or OTP ask, say —
+// is never short-circuited.
+func looksLikeApprovalPending(q string) bool {
+	l := strings.ToLower(q)
+	if strings.Contains(l, strings.ToLower(intercept.TargetApprovalPending)) {
+		return true
+	}
+	return strings.Contains(l, "approv") &&
+		(strings.Contains(l, "pending") || strings.Contains(l, "not approved") || strings.Contains(l, "requires approval"))
+}
+
+// allTargetsPinned reports whether every target has an active approval pin for
+// taskID already. targets come from commandTargets on the question text, so a
+// true result means the operator already approved everything the worker is
+// asking about through the Interception Approval queue.
+func allTargetsPinned(pg *db.DB, taskID int64, targets []intercept.Target) bool {
+	scope := db.TargetScopeRef{TaskID: taskID}
+	for _, t := range targets {
+		pins, err := pg.ActiveTargetPins(scope, t.Host, t.Port)
+		if err != nil || len(pins) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // commandTargets reads the network targets of a free text with the gate's

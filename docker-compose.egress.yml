@@ -8,10 +8,16 @@ services:
     # Route DNS through egress-guard's dnsmasq (on the network gateway), which
     # feeds the allowlist. depends_on merges with the base file's postgres entry.
     dns:
-      - 172.31.250.1
+      - 192.168.200.1
     depends_on:
       egress-guard:
         condition: service_started
+    environment:
+      # egress-guard decides its own enforce/monitor/off default from the
+      # scope lists, but artex's own startup banner (server/isolation.go)
+      # only trusts its OWN EGRESS_MODE env var -- it has no way to see what
+      # the sidecar decided. Set explicitly so both sides agree.
+      EGRESS_MODE: ${EGRESS_MODE:-}
 
   egress-guard:
     build:
@@ -25,8 +31,11 @@ services:
       # enforce (default when scope-domains.txt or scope-cidrs.txt has entries) |
       # monitor (log only, default when scope lists are empty) | off (DNS only).
       EGRESS_MODE: ${EGRESS_MODE:-}
-      ARTEX_SUBNET: 172.31.250.0/24
-      ARTEX_GATEWAY: 172.31.250.1
+      # Not the file's documented default (172.31.250.0/24) -- that range
+      # collides with livegraph-pr978-review_default on this host's other
+      # (snap) Docker engine. Picked a /24 that's clear on both engines.
+      ARTEX_SUBNET: 192.168.200.0/24
+      ARTEX_GATEWAY: 192.168.200.1
       UPSTREAM_DNS: ${EGRESS_UPSTREAM_DNS:-}
     volumes:
       - ./egress-guard/lists:/etc/egress-guard:ro
@@ -39,5 +48,5 @@ networks:
   default:
     ipam:
       config:
-        - subnet: 172.31.250.0/24
-          gateway: 172.31.250.1
+        - subnet: 192.168.200.0/24
+          gateway: 192.168.200.1
