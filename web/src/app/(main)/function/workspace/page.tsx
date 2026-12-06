@@ -74,6 +74,124 @@ const WORKSPACE_SORT_FIELDS: readonly WorkspaceSortField[] = ["name", "size", "m
 const SHEET_WIDTH_STORAGE_KEY = "artex.workspace.sheetWidth";
 const DEFAULT_SHEET_WIDTH = 768;
 const MIN_SHEET_WIDTH = 420;
+const VISIBLE_BATCH_SIZE = 150;
+
+const WorkspaceTable = React.memo(function WorkspaceTable({
+  entries,
+  loading,
+  sortField,
+  sortDirection,
+  onSort,
+  onNavigate,
+  onOpenFile,
+  onDownload,
+  onDelete,
+}: {
+  entries: WorkspaceEntry[];
+  loading: boolean;
+  sortField: WorkspaceSortField;
+  sortDirection: "asc" | "desc";
+  onSort: (field: WorkspaceSortField) => void;
+  onNavigate: (path: string) => void;
+  onOpenFile: (entry: WorkspaceEntry) => void;
+  onDownload: (path: string) => void;
+  onDelete: (entry: WorkspaceEntry) => void;
+}) {
+  return (
+    <Card>
+      <CardContent className="p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <SortableHead
+                field="name"
+                label={t("Name")}
+                activeField={sortField}
+                direction={sortDirection}
+                onSort={onSort}
+              />
+              <SortableHead
+                field="size"
+                label={t("Size")}
+                activeField={sortField}
+                direction={sortDirection}
+                align="right"
+                className="w-28 text-right"
+                onSort={onSort}
+              />
+              <SortableHead
+                field="mtime"
+                label={t("Modified")}
+                activeField={sortField}
+                direction={sortDirection}
+                className="w-40"
+                onSort={onSort}
+              />
+              <TableHead className="w-24 text-right">{t("Actions")}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {entries.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={4} className="text-muted-foreground py-10 text-center text-sm">
+                  {loading ? t("Loading…") : t("Empty directory")}
+                </TableCell>
+              </TableRow>
+            )}
+            {entries.map((e) => (
+              <TableRow key={e.path}>
+                <TableCell>
+                  <button
+                    type="button"
+                    onClick={() => (e.dir ? onNavigate(e.path) : onOpenFile(e))}
+                    className="flex items-center gap-2 text-left hover:underline"
+                  >
+                    {e.dir ? (
+                      <FolderIcon className="size-4 shrink-0 text-blue-500" />
+                    ) : (
+                      <WorkspaceFileIcon path={e.path} className="size-4 shrink-0" />
+                    )}
+                    <span className="truncate font-mono text-sm">{e.name}</span>
+                  </button>
+                </TableCell>
+                <TableCell className="text-muted-foreground text-right font-mono text-xs">
+                  {e.dir ? "—" : formatBytes(e.size)}
+                </TableCell>
+                <TableCell className="text-muted-foreground text-xs">
+                  {formatShortDateTime(e.mtime, { year: true, seconds: false })}
+                </TableCell>
+                <TableCell>
+                  <div className="flex items-center justify-end gap-1">
+                    {!e.dir && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-7"
+                        title={t("Download")}
+                        onClick={() => onDownload(e.path)}
+                      >
+                        <DownloadIcon className="size-3.5" />
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="text-destructive size-7"
+                      title={t("Delete")}
+                      onClick={() => onDelete(e)}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+});
 
 /**
  * What the file sheet shows: an image, PDF, video, audio, text preview/editor,
@@ -101,11 +219,15 @@ export default function WorkspacePage() {
   const path = urlPath;
   const currentPathRef = React.useRef(path);
   const scrollPositionsRef = React.useRef<Map<string, number>>(new Map());
+  const visibleCountsRef = React.useRef<Map<string, number>>(new Map());
   const pendingScrollRestoreRef = React.useRef<string | null>(null);
+  const [visibleCount, setVisibleCount] = React.useState(VISIBLE_BATCH_SIZE);
+  const loadMoreRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
     currentPathRef.current = path;
     pendingScrollRestoreRef.current = path;
+    setVisibleCount(visibleCountsRef.current.get(path) ?? VISIBLE_BATCH_SIZE);
   }, [path]);
 
   // Continuously remember the scroll position for the active folder so both
@@ -149,6 +271,28 @@ export default function WorkspacePage() {
     () => sortWorkspaceEntries(list.items, sortPref.field, sortPref.direction),
     [list.items, sortPref.field, sortPref.direction],
   );
+  const visibleEntries = React.useMemo(() => entries.slice(0, visibleCount), [entries, visibleCount]);
+  const hasMoreEntries = visibleCount < entries.length;
+
+  React.useEffect(() => {
+    if (!hasMoreEntries) return;
+    const el = loadMoreRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (obsEntries) => {
+        if (obsEntries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((cur) => {
+            const next = Math.min(cur + VISIBLE_BATCH_SIZE, entries.length);
+            visibleCountsRef.current.set(currentPathRef.current, next);
+            return next;
+          });
+        }
+      },
+      { rootMargin: "400px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMoreEntries, entries.length]);
   // Counts as loading until the first listing settles (the list starts out idle).
   const loading = list.loading || !list.loaded;
   const { editor: edit, mkdir } = state;
@@ -257,7 +401,7 @@ export default function WorkspacePage() {
     return acc;
   }, [path]);
 
-  const openFile = (e: WorkspaceEntry) => {
+  const openFile = React.useCallback((e: WorkspaceEntry) => {
     // Images, PDFs, audio, and video skip /workspace/read, which would read up to 2 MiB only to report them as binary.
     if (workspaceBinaryPreviewType(e.path)) {
       dispatch({ type: "fileOpened", file: { path: e.path, size: e.size, binary: true } });
@@ -267,7 +411,7 @@ export default function WorkspacePage() {
       .workspaceRead(e.path)
       .then((f) => dispatch({ type: "fileOpened", file: f }))
       .catch((err) => toast.error(t("Failed to open file: {error}", { error: (err as Error).message })));
-  };
+  }, []);
 
   const downloadFile = React.useCallback((filePath: string) => {
     api
@@ -291,19 +435,22 @@ export default function WorkspacePage() {
       });
   };
 
-  const del = (e: WorkspaceEntry) => {
-    const question = e.dir
-      ? t('Confirm deleting directory "{name}"? (including everything inside)', { name: e.name })
-      : t('Confirm deleting file "{name}"?', { name: e.name });
-    if (!window.confirm(question)) return;
-    api
-      .workspaceDelete(e.path)
-      .then(() => {
-        toast.success(t("Deleted"));
-        load(path);
-      })
-      .catch((err) => toast.error(t("Delete failed: {error}", { error: (err as Error).message })));
-  };
+  const del = React.useCallback(
+    (e: WorkspaceEntry) => {
+      const question = e.dir
+        ? t('Confirm deleting directory "{name}"? (including everything inside)', { name: e.name })
+        : t('Confirm deleting file "{name}"?', { name: e.name });
+      if (!window.confirm(question)) return;
+      api
+        .workspaceDelete(e.path)
+        .then(() => {
+          toast.success(t("Deleted"));
+          load(currentPathRef.current);
+        })
+        .catch((err) => toast.error(t("Delete failed: {error}", { error: (err as Error).message })));
+    },
+    [load],
+  );
 
   const doUpload = (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -437,7 +584,7 @@ export default function WorkspacePage() {
             })}
           </div>
           <WorkspaceGrid
-            entries={entries}
+            entries={visibleEntries}
             loading={loading}
             onNavigate={navigateTo}
             onOpenFile={openFile}
@@ -446,98 +593,37 @@ export default function WorkspacePage() {
           />
         </div>
       ) : (
-        <Card>
-          <CardContent className="p-0">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableHead
-                    field="name"
-                    label={t("Name")}
-                    activeField={sortPref.field}
-                    direction={sortPref.direction}
-                    onSort={handleSort}
-                  />
-                  <SortableHead
-                    field="size"
-                    label={t("Size")}
-                    activeField={sortPref.field}
-                    direction={sortPref.direction}
-                    align="right"
-                    className="w-28 text-right"
-                    onSort={handleSort}
-                  />
-                  <SortableHead
-                    field="mtime"
-                    label={t("Modified")}
-                    activeField={sortPref.field}
-                    direction={sortPref.direction}
-                    className="w-40"
-                    onSort={handleSort}
-                  />
-                  <TableHead className="w-24 text-right">{t("Actions")}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {entries.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={4} className="text-muted-foreground py-10 text-center text-sm">
-                      {loading ? t("Loading…") : t("Empty directory")}
-                    </TableCell>
-                  </TableRow>
-                )}
-                {entries.map((e) => (
-                  <TableRow key={e.path}>
-                    <TableCell>
-                      <button
-                        type="button"
-                        onClick={() => (e.dir ? navigateTo(e.path) : openFile(e))}
-                        className="flex items-center gap-2 text-left hover:underline"
-                      >
-                        {e.dir ? (
-                          <FolderIcon className="size-4 shrink-0 text-blue-500" />
-                        ) : (
-                          <WorkspaceFileIcon path={e.path} className="size-4 shrink-0" />
-                        )}
-                        <span className="truncate font-mono text-sm">{e.name}</span>
-                      </button>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground text-right font-mono text-xs">
-                      {e.dir ? "—" : formatBytes(e.size)}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground text-xs">
-                      {formatShortDateTime(e.mtime, { year: true, seconds: false })}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-end gap-1">
-                        {!e.dir && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-7"
-                            title={t("Download")}
-                            onClick={() => downloadFile(e.path)}
-                          >
-                            <DownloadIcon className="size-3.5" />
-                          </Button>
-                        )}
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="text-destructive size-7"
-                          title={t("Delete")}
-                          onClick={() => del(e)}
-                        >
-                          <Trash2Icon className="size-3.5" />
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
+        <WorkspaceTable
+          entries={visibleEntries}
+          loading={loading}
+          sortField={sortPref.field}
+          sortDirection={sortPref.direction}
+          onSort={handleSort}
+          onNavigate={navigateTo}
+          onOpenFile={openFile}
+          onDownload={downloadFile}
+          onDelete={del}
+        />
+      )}
+
+      {hasMoreEntries && (
+        <div ref={loadMoreRef} className="flex justify-center py-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground font-mono text-xs"
+            onClick={() =>
+              setVisibleCount((cur) => {
+                const next = Math.min(cur + VISIBLE_BATCH_SIZE, entries.length);
+                visibleCountsRef.current.set(currentPathRef.current, next);
+                return next;
+              })
+            }
+          >
+            {visibleEntries.length} / {entries.length}
+          </Button>
+        </div>
       )}
 
       {/* File view / edit */}

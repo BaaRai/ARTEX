@@ -338,7 +338,7 @@ function WorkspaceVideoThumbnail({ path, size, type }: { path: string; size: num
   );
 }
 
-export function WorkspaceGrid({
+export const WorkspaceGrid = React.memo(function WorkspaceGrid({
   entries,
   loading,
   onNavigate,
@@ -451,4 +451,4 @@ export function WorkspaceGrid({
       })}
     </div>
   );
-}
+});
