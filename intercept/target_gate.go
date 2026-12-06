@@ -200,7 +200,9 @@ func (c *targetCheck) namePinned(host string) (bool, error) {
 // nameApproved reports whether something already approved the name of ct, so
 // that it may be resolved: a stored exemption on the target, an
 // operator-approved egress grant that covers it, or an active pin of the scope
-// on any port of the name. The error is a failed read of the pins.
+// on any port of the name. The stored exemption must be on the exact host and
+// port of ct; LookupAllowed, whose target has no port, also takes one on any
+// port of the name. The error is a failed read of the pins.
 func (c *targetCheck) nameApproved(ct *checkedTarget, ex exemptions, grants []db.ScopeEgress) (bool, error) {
 	pinned, err := c.namePinned(ct.Host)
 	if err != nil {

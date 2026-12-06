@@ -48,3 +48,23 @@ func (d *DialGate) GrantDomain(domains ...string) {
 
 // Revoke revokes the active pin of host on port, as the revoke route does.
 func (d *DialGate) Revoke(host string, port int) { d.g.store.revoke(host, port) }
+
+// StoreExemptions replaces the stored exemption list of the fixture, as
+// SetExemptions stores it: exact host, normalised, and a port from 1 to 65535.
+func (d *DialGate) StoreExemptions(list ...db.TargetExemption) {
+	d.g.store.mu.Lock()
+	d.g.store.exempt = list
+	d.g.store.mu.Unlock()
+}
+
+// BlockDomain sets the asset block rules of the fixture to one exact_domain
+// rule per name.
+func (d *DialGate) BlockDomain(names ...string) {
+	var rules []db.AssetInterceptRule
+	for _, n := range names {
+		rules = append(rules, db.AssetInterceptRule{Enabled: true, Kind: "exact_domain", Pattern: n})
+	}
+	d.g.store.mu.Lock()
+	d.g.store.rules = rules
+	d.g.store.mu.Unlock()
+}

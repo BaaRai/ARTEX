@@ -2,6 +2,7 @@ package intercept_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/intercept"
 
@@ -194,5 +196,118 @@ func TestEnrichDNSRevokedBeforeRunQueriesNoResolver(t *testing.T) {
 	drain(t, s, e, 3)
 	if n := s.queries("late.example.com"); n != 0 {
 		t.Fatalf("%d resolver queries for late.example.com after its pin was revoked; want none", n)
+	}
+}
+
+// An operator exemption on host:port lets the gate resolve and dial the name
+// for a call to that port in any task, so it approves the lookup of the name,
+// on any of its ports, as a pin on any port does. Stored exemptions always
+// carry a real port (SetExemptions refuses port 0), and the lookup has none.
+func TestEnrichDNSStoredExemptionOnAnyPortResolves(t *testing.T) {
+	s := startDNSServer(t)
+	g := intercept.NewDialGate(t)
+	g.StoreExemptions(db.TargetExemption{Host: "pkg.example.com", Port: 443}, db.TargetExemption{Host: "alt.example.com", Port: 8443})
+	e := newEngine(t)
+
+	resolve(e, g.Ctx(), 1, "pkg.example.com")
+	resolve(e, g.Ctx(), 2, "alt.example.com")
+	drain(t, s, e, 3)
+	for _, name := range []string{"pkg.example.com", "alt.example.com"} {
+		if s.queries(name) == 0 {
+			t.Fatalf("no resolver query for %s, which a stored exemption on one of its ports approves", name)
+		}
+	}
+}
+
+// LookupAllowed matches a stored exemption on the exact normalised name, on
+// any port: not a subdomain, a parent or a longer name, and a block rule on the
+// name still wins. A derived exemption does not approve a lookup.
+func TestLookupAllowedStoredExemptionOnAnyPort(t *testing.T) {
+	cases := []struct {
+		name    string
+		exempt  []db.TargetExemption
+		derived []string
+		blocked []string
+		host    string
+		want    string // error code; empty when the lookup may run
+	}{
+		{name: "exemption on the name, port 443", exempt: []db.TargetExemption{{Host: "example.com", Port: 443}}, host: "example.com"},
+		{name: "exemption on the name, port 8443, name written in capitals with a dot", exempt: []db.TargetExemption{{Host: "example.com", Port: 8443}}, host: "Example.COM."},
+		{name: "exemption on another name", exempt: []db.TargetExemption{{Host: "other.example", Port: 443}}, host: "example.com", want: "TARGET_NOT_APPROVED"},
+		{name: "exemption on the parent only", exempt: []db.TargetExemption{{Host: "example.com", Port: 443}}, host: "sub.example.com", want: "TARGET_NOT_APPROVED"},
+		{name: "exemption on a subdomain only", exempt: []db.TargetExemption{{Host: "sub.example.com", Port: 443}}, host: "example.com", want: "TARGET_NOT_APPROVED"},
+		{name: "exemption on a prefix of the name", exempt: []db.TargetExemption{{Host: "example.com", Port: 443}}, host: "example.com.evil", want: "TARGET_NOT_APPROVED"},
+		{name: "exemption on a name it ends with inside a label", exempt: []db.TargetExemption{{Host: "example.com", Port: 443}}, host: "evilexample.com", want: "TARGET_NOT_APPROVED"},
+		{name: "exemption and a block rule on the name", exempt: []db.TargetExemption{{Host: "example.com", Port: 443}}, blocked: []string{"example.com"}, host: "example.com", want: intercept.TargetRuleBlocked},
+		{name: "derived exemption on the name", derived: []string{"https://example.com"}, host: "example.com", want: "TARGET_NOT_APPROVED"},
+	}
+	for _, c := range cases {
+		g := intercept.NewDialGate(t)
+		g.StoreExemptions(c.exempt...)
+		if c.derived != nil {
+			g.Exempt(c.derived...)
+		}
+		g.BlockDomain(c.blocked...)
+		err := intercept.LookupAllowed(g.Ctx(), c.host)
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: LookupAllowed(%q) = %v, want the lookup to run", c.name, c.host, err)
+		case c.want != "" && (err == nil || !strings.HasPrefix(err.Error(), c.want+":")):
+			t.Errorf("%s: LookupAllowed(%q) = %v, want %s", c.name, c.host, err, c.want)
+		}
+	}
+}
+
+// The same rows through the enrich engine: a stored exemption on another name,
+// on the parent domain only, or on the name with a block rule on it resolves
+// nothing.
+func TestEnrichDNSStoredExemptionOvermatchQueriesNoResolver(t *testing.T) {
+	s := startDNSServer(t)
+	g := intercept.NewDialGate(t)
+	g.StoreExemptions(db.TargetExemption{Host: "other.example", Port: 443}, db.TargetExemption{Host: "pkg.example.com", Port: 443},
+		db.TargetExemption{Host: "blocked.example.com", Port: 443})
+	g.BlockDomain("blocked.example.com")
+	e := newEngine(t)
+
+	names := []string{"unexempt.example", "sub.pkg.example.com", "pkg.example.com.evil", "blocked.example.com"}
+	for n, name := range names {
+		resolve(e, g.Ctx(), int64(n+1), name)
+	}
+	drain(t, s, e, int64(len(names)+1))
+	for _, name := range names {
+		if n := s.queries(name); n != 0 {
+			t.Fatalf("%d resolver queries for %s, which no stored exemption approves; want none", n, name)
+		}
+	}
+}
+
+// The exemption list refuses port 0, so no stored exemption carries the port of
+// a lookup: that is why the lookup takes an exemption on any port of the name.
+func TestSetExemptionsRefusesPortZero(t *testing.T) {
+	ic := intercept.New(nil) // refused before anything is stored
+	if _, _, err := ic.SetExemptions([]db.TargetExemption{{Host: "pkg.example.com", Port: 0}}, "test"); !errors.Is(err, intercept.ErrInvalidExemption) {
+		t.Fatalf("SetExemptions(pkg.example.com:0) = %v, want it refused", err)
+	}
+}
+
+// The exemption is read when the lookup runs: one removed after the lookup was
+// queued and before the worker runs it resolves nothing.
+func TestEnrichDNSExemptionRemovedBeforeRunQueriesNoResolver(t *testing.T) {
+	s := startDNSServer(t)
+	g := intercept.NewDialGate(t)
+	g.Pin("busy.example.com", 443, "203.0.113.8")
+	g.StoreExemptions(db.TargetExemption{Host: "late.example.com", Port: 443})
+	e := newEngine(t)
+
+	release := s.holdName(t, "busy.example.com")
+	resolve(e, g.Ctx(), 1, "busy.example.com")
+	s.waitFor(t, "busy.example.com")
+	resolve(e, g.Ctx(), 2, "late.example.com")
+	g.StoreExemptions()
+	release()
+
+	drain(t, s, e, 3)
+	if n := s.queries("late.example.com"); n != 0 {
+		t.Fatalf("%d resolver queries for late.example.com after its exemption was removed; want none", n)
 	}
 }
