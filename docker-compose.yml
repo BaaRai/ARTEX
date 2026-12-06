@@ -80,6 +80,8 @@ services:
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
       # Agent execution runs in disposable per-task worker containers. The
       # runner is part of this compose file; its token must be set in .env.
+      # Opt-in shared browser with live view/take-over in Function -> Browser (default off).
+      ARTEX_SHARED_BROWSER: ${ARTEX_SHARED_BROWSER:-}
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
