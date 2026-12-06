@@ -9,8 +9,10 @@ allowed-tools: Bash(playwright-cli:*) Bash(npx:*) Bash(npm:*)
 ## Quick start
 
 ```bash
-# open new browser
-playwright-cli open
+# open new browser — on the ARTEx worker image chromium is the ONLY installed
+# channel ('chrome'/'firefox'/'webkit'/'msedge' are not there): ALWAYS pass
+# --browser=chromium or open fails with "Chromium distribution 'chrome' is not found"
+playwright-cli open --browser=chromium
 # navigate to a page
 playwright-cli goto https://playwright.dev
 # interact with the page using refs from the snapshot
@@ -31,6 +33,8 @@ playwright-cli close
 playwright-cli open
 # open and navigate right away
 playwright-cli open https://example.com/
+# on the worker sandbox image (chromium-only): add --browser=chromium
+playwright-cli open --browser=chromium https://example.com/
 playwright-cli goto https://playwright.dev
 playwright-cli type "search query"
 playwright-cli click e3
@@ -210,6 +214,11 @@ playwright-cli list --json
 ## Open parameters
 ```bash
 # Use specific browser when creating session
+# NOTE: the ARTEx worker/main images ship CHROMIUM only — the 'chrome' channel
+# below needs /opt/google/chrome, which neither image has (npx playwright install
+# chrome also dies under read-only rootfs + egress allowlist). Inside an ARTEX
+# sandbox, use --browser=chromium; the others list for completeness.
+playwright-cli open --browser=chromium
 playwright-cli open --browser=chrome
 playwright-cli open --browser=firefox
 playwright-cli open --browser=webkit

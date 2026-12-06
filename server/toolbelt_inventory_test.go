@@ -59,3 +59,51 @@ func TestToolbeltSeedDescriptionsUnique(t *testing.T) {
 		byDesc[b.Description] = b.Key
 	}
 }
+
+// argDefault pulls an ARG default out of a Dockerfile ("ARG NAME=value").
+func argDefault(t *testing.T, file, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if v, ok := strings.CutPrefix(line, "ARG "+name+"="); ok {
+			return strings.TrimRight(strings.TrimSuffix(v, "\\"), " ")
+		}
+	}
+	return ""
+}
+
+// Reviewer fix-pass minor: the descriptions quote pinned versions — derive the
+// expectation from the Dockerfiles themselves so a bump without the inventory
+// (and vice-versa) fails here instead of drifting into the prompt.
+func TestToolbeltDescriptionsPinImageVersions(t *testing.T) {
+	nv := argDefault(t, "../Dockerfile.worker", "NODE_VERSION")
+	pwc := argDefault(t, "../Dockerfile.worker", "PLAYWRIGHT_CLI_VERSION")
+	if nv == "" || pwc == "" {
+		t.Fatal("NODE_VERSION / PLAYWRIGHT_CLI_VERSION ARGs missing from Dockerfile.worker")
+	}
+	descOf := func(key string) string {
+		for _, b := range toolbeltSeeds() {
+			if b.Key == key {
+				return b.Description
+			}
+		}
+		return ""
+	}
+	if d := descOf("node"); !strings.Contains(d, "v"+nv) {
+		t.Errorf("node description %q does not carry the image pin v%s", d, nv)
+	}
+	if d := descOf("playwright-cli"); !strings.Contains(d, pwc) {
+		t.Errorf("playwright-cli description %q does not carry the image pin %s", d, pwc)
+	}
+	// Node shas must match the main image byte-for-byte (same tarball policy).
+	for _, arg := range []string{"NODE_SHA256_AMD64", "NODE_SHA256_ARM64"} {
+		w, m := argDefault(t, "../Dockerfile.worker", arg), argDefault(t, "../Dockerfile", arg)
+		if w == "" || w != m {
+			t.Errorf("%s drift: worker=%q main=%q", arg, w, m)
+		}
+	}
+}
