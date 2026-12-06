@@ -3,6 +3,8 @@ package intercept
 import (
 	"context"
 	"testing"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 // DialGate exposes the pinned-dial fixture of target_dial_test.go to the tests
@@ -31,3 +33,18 @@ func (d *DialGate) Exempt(urls ...string) {
 
 // Calls returns every address the base dialer was asked to connect to.
 func (d *DialGate) Calls() []string { return d.rec.calls() }
+
+// GrantDomain sets the operator-approved egress grants of the fixture's task to
+// the given domains. Call it before any job reads them.
+func (d *DialGate) GrantDomain(domains ...string) {
+	var grants []db.ScopeEgress
+	for _, v := range domains {
+		grants = append(grants, db.ScopeEgress{Kind: "domain", Value: v})
+	}
+	d.g.store.mu.Lock()
+	d.g.store.grants = grants
+	d.g.store.mu.Unlock()
+}
+
+// Revoke revokes the active pin of host on port, as the revoke route does.
+func (d *DialGate) Revoke(host string, port int) { d.g.store.revoke(host, port) }
