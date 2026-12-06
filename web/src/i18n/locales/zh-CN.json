@@ -93,7 +93,7 @@
   "{count} recognized": "已识别 {count} 项",
   "{count} records": "{count} 条记录",
   "{count} requests": "{count} 个请求",
-  "{count} scope entries are unapproved. Worker egress is deny-by-default: the task stays blocked until an operator approves them.": "{count} 条范围记录尚未审批。Worker 出网默认拒绝：在操作员审批之前，任务将保持阻塞。",
+  "Unapproved scope entries: {count}. Worker egress is deny-by-default, and an unapproved entry grants nothing until an operator approves it.": "未审批的范围记录：{count} 条。Worker 出网默认拒绝，未审批的记录在操作员审批之前不授予任何权限。",
   "{count} selected": "已选择 {count} 项",
   "{count} selected request(s) were not decided and stay pending:": "选中的 {count} 个请求未能完成决策，仍处于待处理状态：",
   "{count} tasks": "{count} 个任务",

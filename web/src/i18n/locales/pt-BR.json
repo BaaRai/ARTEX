@@ -93,7 +93,7 @@
   "{count} recognized": "{count} reconhecidas",
   "{count} records": "{count} registros",
   "{count} requests": "{count} solicitações",
-  "{count} scope entries are unapproved. Worker egress is deny-by-default: the task stays blocked until an operator approves them.": "{count} entradas de escopo não estão aprovadas. A saída do worker é negada por padrão: a tarefa permanece bloqueada até que um operador as aprove.",
+  "Unapproved scope entries: {count}. Worker egress is deny-by-default, and an unapproved entry grants nothing until an operator approves it.": "Entradas de escopo não aprovadas: {count}. A saída do worker é negada por padrão, e uma entrada não aprovada não concede nada até que um operador a aprove.",
   "{count} selected": "{count} selecionados",
   "{count} selected request(s) were not decided and stay pending:": "{count} solicitação(ões) selecionada(s) não foi(ram) decidida(s) e permanece(m) pendente(s):",
   "{count} tasks": "{count} tarefas",
