@@ -42,6 +42,22 @@ ON CONFLICT (key) DO NOTHING`, key, desc, schema, agents)
 	return err
 }
 
+// SeedShellTool inserts an environment-declaration row (kind="shell") ONCE —
+// same ON CONFLICT DO NOTHING discipline as SeedTool. Shell rows are never
+// callable: wireTools collects the ones bound to an agent and appends them to
+// Bash's description (the shell-hints channel). Onda 10 / E4 uses this to
+// surface the worker image's pinned toolbelt without a new prompt section.
+func (d *DB) SeedShellTool(key, desc string, agents json.RawMessage) error {
+	if len(agents) == 0 {
+		agents = json.RawMessage("[]")
+	}
+	_, err := d.Exec(`
+INSERT INTO tools(key, system, description, schema, agents, enabled, kind)
+VALUES ($1, true, $2, '{}', $3, true, 'shell')
+ON CONFLICT (key) DO NOTHING`, key, desc, agents)
+	return err
+}
+
 // AddAgentToToolBinding adds an agent key to the given tools' `agents` arrays if
 // not already present (idempotent). Used to give the built-in Auto agent its
 // default toolset on existing DBs.
