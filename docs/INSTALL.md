@@ -78,19 +78,19 @@ curl -sS http://127.0.0.1:8787/api/health
 ### Docker Desktop on Windows and macOS
 
 Docker Desktop serves host bind mounts in a way that defeats the agent isolation self-test, so the
-`artex` container can restart in a loop with `self-test failed`. Layer the named-volume file:
+`artex` container can restart in a loop with `self-test failed`. Layer the named-volume overlay by
+selecting it in `.env`:
 
 ```bash
-# From this checkout — the build-only sandbox images need an explicit build (#900):
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
+COMPOSE_FILE=docker/compose.yml:docker/overlays/desktop.yml
 ```
 
-Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). Docker Engine inside WSL2
+Then run the two build commands from [Option 2](#option-2-docker-compose-manual) and
+`docker compose up -d`. Later commands (`logs`, `up -d artex`, `down`) pick the
+overlay up from `.env` as well. Docker Engine inside WSL2
 with the repository under `/mnt/c` has the same problem: use the overlay or move the checkout to the
 WSL2 native filesystem. See the README section
-[Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) for the
+[Docker Desktop on Windows and macOS](../README.md#docker-desktop-on-windows-and-macos) for the
 migration of an existing `keys` and `data` directory.
 
 ### Access from another machine
@@ -118,10 +118,10 @@ not the console afterwards.
 
 ## Other installation paths
 
-- Prebuilt binaries and release archives: see [Installation](README.md#installation) options 3 and 5.
+- Prebuilt binaries and release archives: see [Installation](../README.md#installation) options 3 and 5.
 - Build the binary from source: see option 4 in the same section.
 - Prebuilt GHCR images: the image is published from the next tagged release. Until then,
-  `docker-compose.ghcr.yml` and `docker pull ghcr.io/baarai/artex` return `denied`; use the checkout
+  `docker/compose.ghcr.yml` and `docker pull ghcr.io/baarai/artex` return `denied`; use the checkout
   build above.
 
 ## Troubleshooting
@@ -146,11 +146,13 @@ Windows or 9p mount.
 ### SELinux denies access to `./data`, `./keys` or `./skills`
 
 On Fedora, RHEL, Rocky or Alma with SELinux enforcing, a bind mount needs a label. Layer the opt-in
-overlay, which applies private `:Z` labels so only the ARTEX container can read the keys:
+overlay, which applies private `:Z` labels so only the ARTEX container can read the keys. In `.env`:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
+COMPOSE_FILE=docker/compose.yml:docker/overlays/selinux.yml
 ```
+
+Then run `docker compose up -d`.
 
 Do not add `:z` to the base file: a shared label lets other containers on the host read the
 encryption keys.
@@ -189,7 +191,7 @@ gone, the image ID and build date are the only remaining identifiers.
 ### Port 8787 or 8788 is already allocated
 
 Stop the process using the port (`ss -ltnp | grep 8787`) or change the host side of the mapping in
-`docker-compose.yml`. The container side stays 8787.
+`docker/compose.yml`. The container side stays 8787.
 
 ### I lost the setup token
 
@@ -212,7 +214,7 @@ until the next tagged release.
 Update a checkout build with `./update.sh`, or after a `git pull` rebuild the images with the two
 `docker compose … build` commands from [Option 2](#option-2-docker-compose-manual) (the
 `--profile build-only` one rebuilds the per-task sandbox images too) and run `docker compose up -d`.
-Back up PostgreSQL, `./data` and `./keys`: see [Backups](README.md#backups). A database
+Back up PostgreSQL, `./data` and `./keys`: see [Backups](../README.md#backups). A database
 dump without `keys/secret.key` cannot restore the encrypted secrets.
 
 ## Getting help

@@ -20,7 +20,7 @@
 
 ## Updating Docker image pins
 
-The Dockerfile and the PostgreSQL service in `docker-compose.yml` use a readable tag followed
+`docker/Dockerfile` and the PostgreSQL service in `docker/compose.yml` use a readable tag followed
 by a digest. Review these pins regularly for upstream security updates. When refreshing a pin,
 run `docker buildx imagetools inspect <image>:<tag>` and use the top-level index digest. Check
 that the index includes `linux/amd64` and `linux/arm64` before proposing the update. Record the

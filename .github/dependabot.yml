@@ -8,7 +8,7 @@ updates:
   # go.mod and the CI (minor and major). Patch updates and digest refreshes keep
   # coming through.
   - package-ecosystem: "docker"
-    directory: "/"
+    directory: "/docker"
     schedule:
       interval: "weekly"
     commit-message:

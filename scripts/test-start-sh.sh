@@ -4,7 +4,7 @@
 # SH picks the shell that runs start.sh (default sh; the Docker image runs it under dash).
 set -euo pipefail
 
-start="$(cd "$(dirname "$0")/.." && pwd)/start.sh"
+start="$(cd "$(dirname "$0")" && pwd)/start.sh"
 sh=${SH:-sh}
 tmp=$(mktemp -d)
 sup=0

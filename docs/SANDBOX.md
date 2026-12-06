@@ -1,4 +1,4 @@
-# ARTEX Sandbox MVP (`docker-compose.sandbox.yml`)
+# ARTEX Sandbox MVP (`docker/overlays/sandbox.yml`)
 
 The sandbox overlay separates the privileged **panel** (`artex`, holding
 PostgreSQL credentials, `jwt.key`, `secret.key`, `config.json`, and LLM keys)
@@ -32,8 +32,8 @@ from disposable per-task **worker** containers (`artex-worker:local`).
 
 ## Running with the sandbox
 
-The runner, worker and proxy are part of `docker-compose.yml` and
-`docker-compose.ghcr.yml`. `install.sh` and `update.sh` generate
+The runner, worker and proxy are part of `docker/compose.yml` and
+`docker/compose.ghcr.yml`. `install.sh` and `update.sh` generate
 `ARTEX_RUNNER_TOKEN` and build the three images:
 
 ```bash
@@ -52,12 +52,12 @@ docker compose up -d
 From the published images:
 
 ```bash
-docker compose -f docker-compose.ghcr.yml --profile build-only pull
-docker compose -f docker-compose.ghcr.yml up -d
+docker compose --profile build-only pull
+docker compose up -d
 ```
 
-`docker-compose.sandbox.yml` is kept as a compatibility overlay; it is no longer
-required.
+`docker/overlays/sandbox.yml` (formerly `docker-compose.sandbox.yml` in the root) is kept as a
+compatibility overlay; it is no longer required.
 
 ## Breaking change: `ARTEX_SANDBOX=required` by default
 
@@ -76,8 +76,8 @@ ARTEX_SANDBOX=off
 
 Task commands use the tools installed in the worker image. The stock worker
 includes Bash, curl, DNS utilities, Git, jq, Nmap, and Python. The panel and
-worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
-[the worker Dockerfile](../Dockerfile.worker). The task egress policy also
+worker have separate package lists in [the panel Dockerfile](../docker/Dockerfile) and
+[the worker Dockerfile](../docker/Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
 
 In required mode, a finding retest gets its own worker, egress proxy and

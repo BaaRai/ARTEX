@@ -119,4 +119,4 @@ if ! mv -f "$NEW_CIDRS" "$LISTS/scope-cidrs.txt"; then
 fi
 
 echo "[export-scope] wrote $domains domain suffix(es) and $cidrs CIDR(s) to $LISTS"
-echo "[export-scope] restart egress-guard to apply: docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress-guard"
+echo "[export-scope] restart egress-guard to apply: docker compose restart egress-guard"

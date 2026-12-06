@@ -28,7 +28,7 @@ set_env(){
 }
 
 # stamp_version records the commit the image or binary is built from. Without it
-# docker-compose.yml passes ARTEX_VERSION=dev and every local install reports the
+# docker/compose.yml passes ARTEX_VERSION=dev and every local install reports the
 # same meaningless version in the UI and the startup banner.
 stamp_version(){
   if ! command -v git >/dev/null 2>&1 || ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -52,6 +52,35 @@ normalize_env(){
   grep -q $'\r' .env 2>/dev/null || return 0
   sed -i.bak 's/\r$//' .env && rm -f .env.bak
   ok ".env converted from CRLF to LF"
+}
+
+# ensure_compose_env makes a plain `docker compose` from the repository root find
+# the stack. The compose files live in docker/, so .env selects them through
+# COMPOSE_FILE (an older value naming the files in the repository root is
+# rewritten to the new paths). Compose used to name the project after this
+# directory; COMPOSE_PROJECT_NAME keeps that name, so an existing install keeps
+# its pgdata volume instead of starting on an empty one.
+ensure_compose_env(){
+  [ -f .env ] || return 0
+  local files name
+  files="$(sed -n 's/^COMPOSE_FILE=//p' .env | tail -n 1)"
+  if [ -z "$files" ]; then
+    set_env COMPOSE_FILE docker/compose.yml
+    ok "COMPOSE_FILE=docker/compose.yml recorded in .env"
+  elif printf '%s' "$files" | grep -Eq '(^|[:;])(\./)?(docker-compose[.a-z]*\.yml|compose/[a-z]+\.yml)'; then
+    files="$(printf '%s' "$files" | sed -E \
+      -e 's#(^|[:;])(\./)?docker-compose\.yml#\1docker/compose.yml#g' \
+      -e 's#(^|[:;])(\./)?docker-compose\.(ghcr|bench)\.yml#\1docker/compose.\3.yml#g' \
+      -e 's#(^|[:;])(\./)?docker-compose\.([a-z]+)\.yml#\1docker/overlays/\3.yml#g' \
+      -e 's#(^|[:;])(\./)?compose/([a-z]+)\.yml#\1docker/overlays/\3.yml#g')"
+    set_env COMPOSE_FILE "$files"
+    ok "COMPOSE_FILE in .env updated to the docker/ paths: $files"
+  fi
+  grep -q '^COMPOSE_PROJECT_NAME=' .env && return 0
+  name="$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-' | sed 's/^[-_]*//')"
+  [ -n "$name" ] || name=artex
+  set_env COMPOSE_PROJECT_NAME "$name"
+  ok "COMPOSE_PROJECT_NAME=$name recorded in .env"
 }
 
 # ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once. The panel and the
@@ -288,6 +317,7 @@ install_docker(){
   else
     info "reusing existing .env"
   fi
+  ensure_compose_env
   stamp_version
   ensure_runner_token
   persist_docker_sock

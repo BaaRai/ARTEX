@@ -5,8 +5,11 @@ to arbitrary hosts (e.g. a malicious PoC sending the keys to an attacker) withou
 breaking asset discovery: any subdomain of an in-scope domain is allowed
 automatically the moment it resolves.
 
-Opt-in and Linux-only. It is a separate compose file and needs `NET_ADMIN`; it
-edits the host firewall, so read this before enabling it.
+Opt-in and Linux-only. It is a separate compose overlay,
+`docker/overlays/egress.yml`, and needs `NET_ADMIN`; it edits the host firewall,
+so read this before enabling it. Enable it by adding the overlay to
+`COMPOSE_FILE` in `.env` (`COMPOSE_FILE=docker/compose.yml:docker/overlays/egress.yml`);
+the `docker compose` commands below assume that.
 
 ## How it works
 1. ARTEX uses `172.31.250.1` (this service's dnsmasq) as its DNS. DNS queries to
@@ -37,7 +40,7 @@ DNS) until the guard restarts cleanly.
 ## Operation
 - New engagement: edit `lists/scope-domains.txt` and `lists/scope-cidrs.txt` (or
   generate them, see "Deriving the scope lists from ARTEX"), then
-  `docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress-guard`.
+  `docker compose restart egress-guard`.
 - Calibrate: `sudo egress-guard/report.sh` (or pass `"48 hours ago"`). Lists flagged
   connections and resolved names outside the allowlist.
 - Turn blocking on: set `EGRESS_MODE=enforce` in `.env` and bring the service up again.
@@ -52,7 +55,7 @@ the operator approved:
 ```bash
 egress-guard/export-scope.sh            # every task that is not finished
 egress-guard/export-scope.sh --tasks 12,15
-docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress-guard
+docker compose restart egress-guard
 ```
 
 - **Same source as the sandbox egress proxy.** The export runs the derivation the

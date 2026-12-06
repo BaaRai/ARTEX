@@ -14,13 +14,16 @@
 #   docker          — runs psql inside the postgres container via `docker compose
 #                    exec` (or `docker exec`) (compose does not expose 5432 by default).
 #
+# Run it from the deployment directory (the repository root for a checkout):
+# config.json, .env and docker/compose.yml are read from the current directory.
+#
 # Usage examples:
-#   ./reset-password.sh                          # local, auto-reads config.json/env, prompts for the new password
-#   ./reset-password.sh -p 'New-Passphrase!'     # local, new password given directly (at least 12 characters)
-#   ./reset-password.sh --dsn postgres://u:p@h:5432/artex
-#   ./reset-password.sh -H 127.0.0.1 -P 5433 -U autopentest -W pass -d artex
-#   ./reset-password.sh -m docker                # docker deployment (reads POSTGRES_* from .env)
-#   ./reset-password.sh -m docker -c pg-container-name --exec docker
+#   scripts/reset-password.sh                          # local, auto-reads config.json/env, prompts for the new password
+#   scripts/reset-password.sh -p 'New-Passphrase!'     # local, new password given directly (at least 12 characters)
+#   scripts/reset-password.sh --dsn postgres://u:p@h:5432/artex
+#   scripts/reset-password.sh -H 127.0.0.1 -P 5433 -U autopentest -W pass -d artex
+#   scripts/reset-password.sh -m docker                # docker deployment (reads POSTGRES_* from .env)
+#   scripts/reset-password.sh -m docker -c pg-container-name --exec docker
 #
 # Security: new password via env var + psql \getenv (never in argv), auto-escaped
 # with :'var' (anti-SQL-injection); DB password via PGPASSWORD, also not in argv.
@@ -117,7 +120,7 @@ apply_config_fields() {
 if [[ -z "$MODE" ]]; then
   if [[ -n "$DSN$HOST$USER$DBNAME" || -n "${ARTEX_PG_DSN:-}" || -f "${CONFIG:-config.json}" ]]; then
     MODE="local"
-  elif command -v docker >/dev/null 2>&1 && [[ -f docker-compose.yml ]]; then
+  elif command -v docker >/dev/null 2>&1 && [[ -f docker/compose.yml ]]; then
     MODE="docker"
   else
     MODE="local"
@@ -223,9 +226,19 @@ else
     return 1
   }
 
+  # Compose finds the stack through COMPOSE_FILE and COMPOSE_PROJECT_NAME in .env,
+  # which install.sh and update.sh record. Fall back to the same values for an
+  # .env that predates the move of the compose files into docker/.
+  if [[ -z "${COMPOSE_FILE:-}" ]] && ! grep -q '^COMPOSE_FILE=' .env 2>/dev/null; then
+    export COMPOSE_FILE=docker/compose.yml
+  fi
+  if [[ -z "${COMPOSE_PROJECT_NAME:-}" ]] && ! grep -q '^COMPOSE_PROJECT_NAME=' .env 2>/dev/null; then
+    COMPOSE_PROJECT_NAME="$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-' | sed 's/^[-_]*//')"
+    export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-artex}"
+  fi
   # Choose the exec method: prefer compose exec (service name), otherwise docker exec (container name)
   if [[ -z "$EXEC_KIND" ]]; then
-    if detect_compose && [[ -f docker-compose.yml ]]; then
+    if detect_compose && [[ -f docker/compose.yml ]]; then
       EXEC_KIND="compose"
     else
       EXEC_KIND="docker"
