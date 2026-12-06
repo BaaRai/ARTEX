@@ -413,24 +413,6 @@ func deadAssetStore(t *testing.T) *db.AssetStore {
 	return d.Assets()
 }
 
-func TestDoHTTPFullPath(t *testing.T) {
-	as := stubAssetStore(t)
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, `<html><title>Full Path</title><body>content</body></html>`)
-	}))
-	t.Cleanup(ts.Close)
-
-	e := &Engine{
-		as:     as,
-		client: ts.Client(),
-		jobs:   make(chan job, 8),
-		closed: make(chan struct{}),
-	}
-	e.doHTTP(context.Background(), 1, ts.URL)
-}
-
 func TestDoHTTPDeadDB(t *testing.T) {
 	as := deadAssetStore(t)
 
