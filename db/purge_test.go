@@ -33,7 +33,7 @@ func TestPurgeAllTables(t *testing.T) {
 	counts := func(table string) int {
 		t.Helper()
 		var n int
-		if err := d.QueryRow(`SELECT count(*) FROM `+table).Scan(&n); err != nil {
+		if err := d.QueryRow(`SELECT count(*) FROM ` + table).Scan(&n); err != nil {
 			t.Fatalf("count %s: %v", table, err)
 		}
 		return n

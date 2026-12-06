@@ -8,7 +8,6 @@ import (
 	"iter"
 	"log"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/quota"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
@@ -85,7 +85,7 @@ func isTaskLLMChainExhausted(err error) bool {
 // network failure, or 5xx does not rotate providers; the response must explicitly
 // identify quota, credits, billing balance, or payment exhaustion.
 func isQuotaExhaustedError(err error) bool {
-	return err != nil && agent.IsQuotaExhaustedMessage(err.Error())
+	return err != nil && quota.IsQuotaExhaustedMessage(err.Error())
 }
 
 // Consecutive-failure escalation (ouroboros cost-tier take, #99): quota
@@ -139,6 +139,12 @@ func resetLLMFailStreak(taskID string, profileID int64) {
 type taskLLMSelection struct {
 	task      *Task
 	profileID int64
+	// bindingID is non-zero only when the provider came from an Agent binding.
+	// A quota exhaustion on that source excludes the binding for this task+role
+	// and replays the call on the chain/global level below it; profileID stays 0
+	// there, which is exactly what lets streamTaskLLM distinguish "binding exposed
+	// a quota error" from plain provider failures.
+	bindingID int64
 	// healthProfileID is the llm_profiles row whose breaker state the calls on
 	// this selection update. It equals profileID on the task-chain path; a bound
 	// agent or the global provider carries its own id here while profileID stays
@@ -179,6 +185,11 @@ type taskLLMStreamHooks struct {
 	// is not already the failover Pool (the chain, a bound agent, the global
 	// profile). Optional: test literals leave it nil and the call sites skip it.
 	recordHealth func(ctx context.Context, profileID int64, stream, committed bool, err error)
+	// excludeBinding drops a binding source whose provider failed on account
+	// quota exhaustion (before anything committed), so the same role replays on
+	// the chain/global level below the binding until the task ends. Optional:
+	// pure-hook tests may leave it nil.
+	excludeBinding func(profileID int64)
 }
 
 // healthIDFor returns the profile whose breaker state a call on this provider
@@ -221,8 +232,9 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	r.s.syncTaskLLMState(pt)
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
-	if prov, cfg, id, ok := r.s.agentBindingProvider(r.agentKey); ok {
+	if prov, cfg, id, ok := r.s.agentBindingProvider(r.agentKey); ok && !r.s.bindSourceExcluded(r.taskID, r.agentKey, id) {
 		sel.provider, sel.retry = prov, cfg.Retry
+		sel.bindingID = id
 		sel.healthProfileID = healthIDFor(prov, id)
 		return sel, nil
 	}
@@ -232,8 +244,11 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 		}
 		sel.profileID = *pt.ActiveLLMProfileID
 		if pin, ok := llmProfilePinFrom(ctx); ok && pin != sel.profileID {
-			if slices.Contains(pt.ReadyLLMProfileIDs, pin) {
-				sel.profileID = pin
+			for _, id := range pt.ReadyLLMProfileIDs {
+				if id == pin {
+					sel.profileID = pin
+					break
+				}
 			}
 		}
 		prov, cfg, ok := r.s.providerForProfile(sel.profileID)
@@ -251,6 +266,44 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	sel.provider, sel.retry = prov, cfg.Retry
 	sel.healthProfileID = healthIDFor(prov, id)
 	return sel, nil
+}
+
+// bindExclusionKey scopes a quota-excluded agent binding to one task+role pair.
+type bindExclusionKey struct {
+	taskID   string
+	agentKey string
+}
+
+// bindSourceExcluded reports whether the role's agent binding (profile id) was
+// quota-excluded on this task by an earlier logical call in the process lifetime.
+func (s *Server) bindSourceExcluded(taskID, agentKey string, bindingID int64) bool {
+	s.bindExcludedMu.Lock()
+	defer s.bindExcludedMu.Unlock()
+	return s.bindExcluded[bindExclusionKey{taskID: taskID, agentKey: agentKey}][bindingID]
+}
+
+// excludeBindSource records that a role's agent binding exhausted its account
+// quota mid-task. currentFor skips the binding while it is armed, so the role
+// continues on the task chain or the global configuration; it comes back when
+// the exclusion is cleared (task end or provider rebuild).
+func (s *Server) excludeBindSource(taskID, agentKey string, bindingID int64) {
+	s.bindExcludedMu.Lock()
+	defer s.bindExcludedMu.Unlock()
+	k := bindExclusionKey{taskID: taskID, agentKey: agentKey}
+	if s.bindExcluded[k] == nil {
+		s.bindExcluded[k] = map[int64]bool{}
+	}
+	s.bindExcluded[k][bindingID] = true
+}
+
+// clearBindExclusions drops every quota exclusion recorded for this task+role.
+// Called at the start of each logical request (Stream/Complete) so a reset quota
+// window restores the declared model priority, and per-role so one agent's outage
+// never shadows another's binding.
+func (s *Server) clearBindExclusions(taskID, agentKey string) {
+	s.bindExcludedMu.Lock()
+	defer s.bindExcludedMu.Unlock()
+	delete(s.bindExcluded, bindExclusionKey{taskID: taskID, agentKey: agentKey})
 }
 
 // activeCfg resolves the task's currently-active LLM config, mirroring current()'s
@@ -309,7 +362,8 @@ func parseTaskID(id string) (int64, error) {
 // health for providers that are not the failover Pool.
 func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 	return taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) { return r.currentFor(ctx) },
+		current:        func(ctx context.Context) (taskLLMSelection, error) { return r.currentFor(ctx) },
+		excludeBinding: func(profileID int64) { r.s.excludeBindSource(r.taskID, r.agentKey, profileID) },
 		recordHealth: func(ctx context.Context, profileID int64, stream, committed bool, err error) {
 			if profileID == 0 || r.s == nil || r.s.llmHealth == nil {
 				return
@@ -337,6 +391,11 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 
 func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	ctx = llmrec.WithTaskID(ctx, r.taskID)
+	// Exclusions are per-logical-request: a provider reported out-of-quota on the
+	// previous request, but a quota window may have reset since — re-arm from the
+	// declared configuration (agent binding first), then let this request's own
+	// failures exclude sources again.
+	r.s.clearBindExclusions(r.taskID, r.agentKey)
 	return streamTaskLLM(ctx, r.taskID, req, r.streamHooks())
 }
 
@@ -347,6 +406,8 @@ func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) 
 // streaming path needs is unnecessary here).
 func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	ctx = llmrec.WithTaskID(ctx, r.taskID)
+	// Per-logical-request exclusion re-arm, same rationale as Stream.
+	r.s.clearBindExclusions(r.taskID, r.agentKey)
 	return completeTaskLLM(ctx, r.taskID, req, r.streamHooks())
 }
 
@@ -355,6 +416,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 	// (same-provider retries and profile failover). Each attempt is already billed
 	// once by the recorder below; this sum only feeds the caller's accounting.
 	var total llm.Usage
+	bindingReplayed := false
 	for {
 		selection, err := hooks.current(ctx)
 		if err != nil {
@@ -390,6 +452,17 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		if callErr == nil {
 			resetLLMFailStreak(taskID, selection.profileID)
 			return msg, sr, total, nil
+		}
+		// An Agent binding shadows this role's task chain (selection.profileID stays 0),
+		// so a quota error there used to surface verbatim instead of rotating. Rotate
+		// the SOURCE instead: exclude the binding for this task+role and replay the
+		// atomic call on the chain/global level below it. One replay per logical call
+		// bounds the loop if the resolution somehow still returns the binding.
+		if selection.bindingID != 0 && !bindingReplayed && isQuotaExhaustedError(callErr) && ctx.Err() == nil && hooks.excludeBinding != nil {
+			hooks.excludeBinding(selection.bindingID)
+			bindingReplayed = true
+			log.Printf("[task-llm] task %s agent-bound profile #%d reported quota exhaustion; continuing on the fallback level", taskID, selection.bindingID)
+			continue
 		}
 		// Non-quota failures on a chain profile escalate after a consecutive
 		// streak (#99): same advance path as quota exhaust, truthful reason.
@@ -430,6 +503,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 
 func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
+		bindingReplayed := false
 		for {
 			selection, err := hooks.current(ctx)
 			if err != nil {
@@ -532,6 +606,19 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 					}
 				}
 				return
+			}
+			// An Agent binding shadows this role's task chain (selection.profileID stays 0),
+			// so a pre-commit quota error there used to surface verbatim instead of
+			// rotating. Rotate the SOURCE: exclude the binding for this task+role and
+			// replay the logical call on the chain/global level below it. Pre-commit
+			// only: once output is delivered, replaying could duplicate it. One replay
+			// per logical call bounds the loop.
+			if selection.bindingID != 0 && !committed && !bindingReplayed &&
+				isQuotaExhaustedError(streamErr) && ctx.Err() == nil && hooks.excludeBinding != nil {
+				hooks.excludeBinding(selection.bindingID)
+				bindingReplayed = true
+				log.Printf("[task-llm] task %s agent-bound profile #%d reported quota exhaustion pre-commit; continuing on the fallback level", taskID, selection.bindingID)
+				continue
 			}
 			// Non-quota failures on a chain profile escalate after a consecutive
 			// streak (#99), mirroring completeTaskLLM. Escalation only applies to
@@ -820,7 +907,6 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetMaxTokens(plannerRuntime.maxTokens)
 	pl.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (platform-level switch, read every run)
 	pl.SetKillWork(s.engine.KillWork)
-	pl.SetEgressDenials(s.taskEgressDenials) // hosts the sandbox proxy refused, and which are approved since
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	pl.SetWebSearch(s.webSearchFor("planner"))
@@ -832,6 +918,14 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// RSI shadow mode: select evidence-backed lessons for this task. Off by
 	// default; shadow logs what would be shown, inject appends the block.
 	s.wireTaskLessons(t, wk, pl)
+	// F9 assessment guidance (onda 5.3): operator-provided binding context per
+	// task. Inject is the default; ARTEX_ASSESSMENT=off disables it. Like the
+	// lessons wire above it reads the DB per bundle build — flipping the mode
+	// takes effect on the next bundle, never mid-run. Also keeps TAREFA.md in
+	// the planner's run dir when guidance exists.
+	s.wireTaskAssessment(t, pl)
+	// Canary tokens (onda 2.1): best-effort plant per task; idempotent.
+	s.wireTaskCanary(t)
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
 	main.SetFindingRecorder(s.evidenceStore())
 	main.SetCompactionWindowResolver(mainRuntime.CompactionWindow)

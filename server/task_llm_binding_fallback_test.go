@@ -160,13 +160,13 @@ func TestCurrentForSkipsExcludedAgentBinding(t *testing.T) {
 
 	prefix := fmt.Sprintf("b2-%d", time.Now().UnixNano())
 	bindID, err := m.pg.SaveProfile(&db.LLMProfile{
-		Name:   prefix + "-bind", Format: "openai", Model: "bind-model", APIKey: "k-bind",
+		Name: prefix + "-bind", Format: "openai", Model: "bind-model", APIKey: "k-bind",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	chainID, err := m.pg.SaveProfile(&db.LLMProfile{
-		Name:   prefix + "-chain", Format: "openai", Model: "chain-model", APIKey: "k-chain",
+		Name: prefix + "-chain", Format: "openai", Model: "chain-model", APIKey: "k-chain",
 	})
 	if err != nil {
 		t.Fatal(err)
