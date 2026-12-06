@@ -68,8 +68,9 @@ docker compose logs artex | grep "Setup token"
 > [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
 
 > Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
-> Registry at `ghcr.io/baarai/artex` from the next tagged release; v0.7.0 predates the publish
-> step. For pulling the prebuilt image and all other installation paths (script, binaries,
+> Registry at `ghcr.io/baarai/artex` — v0.7.1 was the first tagged release with the publish step,
+> and `latest` plus `v0.7.1` are live for the panel, runner, worker and egress-proxy images. For
+> pulling the prebuilt image and all other installation paths (script, binaries,
 > source, release archives), see [Installation](#installation).
 
 ---
@@ -385,11 +386,11 @@ get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) ma
 
 The release workflow publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to GitHub
 Container Registry on each `v*` tag, with tags `:latest`, `:v<version>`, and `:<version>`.
-v0.7.0 predates that step, so there is no `artex` package yet: until the next tagged release,
-use the checkout build above, and `docker-compose.ghcr.yml` and the `docker pull` below will
-fail with `denied`. GHCR packages start private; after the first publish the package visibility
-must be set to Public, and the release workflow verifies that the image pulls anonymously and
-fails the job otherwise.
+v0.7.1 is the first tagged release that includes the publish step: GHCR now carries `0.7.1`,
+`v0.7.1` and `latest` for the panel, runner, worker and egress-proxy images, so the
+`docker-compose.ghcr.yml` preset and the `docker pull` below work out of the box. GHCR packages
+start private; visibility has been Public since that first publish, and the release workflow
+verifies that the image pulls anonymously and fails the job otherwise.
 
 Once the image is published, the standalone container requires an existing PostgreSQL database
 reachable from the container.

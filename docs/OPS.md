@@ -41,7 +41,14 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Trusted proxies for login rate limit | `ARTEX_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; empty trusts none) | `server.ParseTrustedProxies` |
 | Target user agent | `ARTEX_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
 | Budgets | `ARTEX_TASK_BUDGET_TOKENS` / `_TURNS`, `ARTEX_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
-| Live model judge test | `ARTEX_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_live_test.go` |
+| Live model judge test | `ARTEX_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_review_test.go` |
+| Gate-constant threshold | `ARTEX_GATE_CONSTANT_N` (2–100, default 5): N identical probe responses confirm a "constant endpoint" fact | `agent/gate_constant.go` |
+| Sweep-loop threshold | `ARTEX_SWEEP_LOOP_N` (≥ gate threshold, ≤200, default threshold+3): consecutive repeats that mark a sweep loop | `agent/gate_constant.go` |
+| Fingerprint extra probes | `ARTEX_FINGERPRINT_PROBES` (`on`/`off` override; default auto-enables only for CTF/console-style goals) | `server/target_fingerprint.go` |
+| Capability strict mode | `ARTEX_CAPABILITY_STRICT=1` turns proof-of-capability enforcement strict for findings | `agent/capability.go` |
+| LLM streaming | `ARTEX_LLM_STREAM` (`false`/`0`/`off` switches providers to non-streaming; streaming is the default) | `agent/provider.go` |
+| Egress audit log path | `ARTEX_EGRESS_LOG_PATH` (JSONL audit log for `artex-egress-proxy`; task sidecars set `/audit/egress.jsonl` inside the sandbox) | `cmd/artex-egress-proxy/main.go` |
+| Shared-browser binary | `ARTEX_BROWSER_EXECUTABLE` (explicit Chromium executable for the shared browser lane; unset = newest found on the system) | `server/sharedbrowser.go` |
 
 Agent profiles, providers, notifications and other runtime settings live in the database
 and are edited in **System → LLM / Settings / Notify**, not in `config.json`.
