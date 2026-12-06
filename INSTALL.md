@@ -78,7 +78,10 @@ curl -sS http://127.0.0.1:8787/api/health
 ### Docker Desktop on Windows and macOS
 
 Docker Desktop serves host bind mounts in a way that defeats the agent isolation self-test, so the
-`artex` container can restart in a loop with `self-test failed`. Layer the named-volume file:
+`artex` container can restart in a loop with `self-test failed`. Layer the named-volume file (it
+also mounts the same `data` volume into `artex-runner`; drop any manual
+`ARTEX_HOST_WORKSPACE_ROOT`/`ARTEX_HOST_AUDIT_ROOT` override from `.env`, which short-circuits the
+runner's resolution and breaks `/workspace`):
 
 ```bash
 # From this checkout — the build-only sandbox images need an explicit build (#900):

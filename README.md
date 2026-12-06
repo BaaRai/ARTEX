@@ -497,7 +497,19 @@ cannot write to them; on Docker Desktop it cannot: Windows/WSL forces the bind m
 
 Layer `docker-compose.desktop.yml` over the base file to swap those three host bind mounts for
 Docker-managed named volumes, which live inside the VM's own filesystem where the server's
-permission hardening takes effect, so isolation stays **enabled** (no `-dev-insecure-no-isolation`):
+permission hardening takes effect, so isolation stays **enabled** (no `-dev-insecure-no-isolation`).
+The overlay also mounts that same `data` volume into `artex-runner` in place of the
+`./data/tasks` and `./data/egress-audit` binds: the runner creates each worker and its egress proxy
+through the engine socket and derives their mounts from the `/app/data` it sees, so the panel and
+the task containers must share one tree.
+
+If you followed an earlier version of this section, remove the manual workaround from `.env`:
+`ARTEX_HOST_WORKSPACE_ROOT=/var/lib/docker/volumes/...` and `ARTEX_HOST_AUDIT_ROOT=...` are no
+longer needed and an absolute override short-circuits the runner's resolution, breaking
+`/workspace` again. On Docker Engine 26 or newer (Engine API 1.45+) the runner mounts a task's
+directory as a subpath of the volume, so a symlink planted inside the volume cannot redirect
+`/workspace`; older engines fall back to a bind of the volume's mountpoint, which is not
+symlink-hardened.
 
 If you are migrating an **existing bind-mount deployment** whose Postgres database already holds
 encrypted secrets, seed the named `keys` and `data` volumes **before the first `up`** (or set
@@ -966,9 +978,12 @@ Daily cron example (03:20, operator crontab):
 > the database before upgrading.
 
 > **On the [Docker Desktop overlay](#docker-desktop-on-windows-and-macos) (Windows/macOS)**, `data`,
-> `keys` and `skills` are named volumes rather than host directories. `data` and `keys` carry across
-> upgrades the same way, but the `skills` volume is seeded from the image only when it is first
-> created, so a newer image's updated built-in skills do not reach an existing volume. After
+> `keys` and `skills` are named volumes rather than host directories. The `data` volume also holds
+> the runner's task directories (`tasks/<id>`, which workers mount as `/workspace`, and
+> `egress-audit/<id>` for the per-task proxy), so it carries the running tasks as well as the
+> panel's files. `data` and `keys` carry across upgrades the same way, but the `skills` volume is
+> seeded from the image only when it is first created, so a newer image's updated built-in skills
+> do not reach an existing volume. After
 > upgrading, either refresh it from a local checkout with `docker compose -f docker-compose.yml -f
 > docker-compose.desktop.yml cp ./skills/. artex:/app/skills`, or — for GHCR installs without a
 > checkout — stop the stack first (`docker compose -f docker-compose.ghcr.yml -f
