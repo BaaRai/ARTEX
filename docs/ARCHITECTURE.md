@@ -33,7 +33,7 @@ numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
 | `canary` | Per-task canary tokens proving finding text came from the target itself |
 | `chatbridge` | Inbound chat-app integration (Telegram first); outbound stays in `notify` |
 | `config` | Config file + env resolution (`Path`, `Load`, `PostgresDSN`, `SkillDir`, `KeyDir`, `Redact`); env wins over file |
-| `cvss` | Pure-Go CVSS v3.1 base-score calculator (constants transcribed from the FIRST calculator JS); feeds the findings API and reports |
+| `cvss` | Pure-Go CVSS v3.1 calculator: base score (`Analyze`) plus the environmental dimension of spec §7.3 (`env.go`: `AnalyzeEnvironmental`, MISS cap 0.915, changed-scope impact with the revision-1 linear `MISS × 0.9731` factor and double Roundup, `HasEnvironmentalMetrics`); constants transcribed from the FIRST calculator JS; feeds the findings API (base + derived `cvss_env_score`) and reports |
 | `db` | All persistence: idempotent `schema.sql` on boot + numbered migrations (`db/migrations/`); asset + exploration graphs; AES-256-GCM sealed secrets (`secrets.go`); cost ledger; intercept rules/pending/decisions; skills visibility seeding |
 | `egress` | Noise governor for platform-owned HTTP to targets: per-host token buckets, jitter, concurrency caps, 429/503 backoff, bot-checkpoint detection; default profile is strict passthrough |
 | `enrich` | Engine-side asset auto-completion: resolution (dnsx) and web-probing pools |
@@ -87,28 +87,28 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 
 | File | Lines | Domain |
 |------|-------|--------|
-| `server/server.go` | 2185 | routing, task lifecycle, orchestration core |
+| `server/server.go` | 2189 | routing, task lifecycle, orchestration core |
 | `server/server_mgmt.go` | 436 | task-delete flow + prompt template helpers (shared by all agent sections) |
 | `server/findings_api.go` | 628 | findings HTTP API |
-| `server/chat_api.go` | 300 | chat/sessions HTTP API |
+| `server/chat_api.go` | 299 | chat/sessions HTTP API |
 | `server/settings_api.go` | 476 | app settings + runtime toggles |
 | `server/traffic_api.go` | 353 | traffic capture HTTP API |
-| `server/activity_api.go` | 500 | activity / worker-log HTTP API |
+| `server/activity_api.go` | 499 | activity / worker-log HTTP API |
 | `server/llm_config.go` | 710 | LLM config handlers + profile load/save/apply internals + provider cache |
-| `server/agent_admin_api.go` | 858 | agent, tool & MCP admin handlers |
-| `server/skills_api.go` | 982 | skills filesystem API + visibility endpoints |
-| `server/profile_model_api.go` | 894 | LLM profile admin + SSRF-safe model URL guard |
+| `server/agent_admin_api.go` | 857 | agent, tool & MCP admin handlers |
+| `server/skills_api.go` | 981 | skills filesystem API + visibility endpoints |
+| `server/profile_model_api.go` | 893 | LLM profile admin + SSRF-safe model URL guard |
 | `agent/tools_overview.go` | 715 | graph & related-task overview data builders |
-| `agent/tools.go` | 2379 | ToolSet + per-tool builder closures |
+| `agent/tools.go` | 2371 | ToolSet + per-tool builder closures |
 
 **Documented exceptions** (reviewed during H5, intentionally NOT split — not open debt):
 
 - `traffic/traffic.go` (~2908): one cohesive engine — proxy wiring, request
   recording, blob spill and search/pagination SQL all interlock through shared
   receiver state; no self-contained domain cluster inside.
-- `db/exploration.go` (~2466): one cohesive store — the `ExplorationStore`
+- `db/exploration.go` (~2465): one cohesive store - the `ExplorationStore`
   method set is a single CRUD interface over one table family.
-- `agent/tools.go` (~2379 post-split): each tool is a self-contained builder
+- `agent/tools.go` (~2371 post-split): each tool is a self-contained builder
   closure over shared `needExploration`/`jsonResult` plumbing; tool "families"
   are 3–6 tiny tools each, so per-family files would fragment rather than
   clarify. Revisit only if one family grows past ~500 lines.

@@ -1,5 +1,7 @@
-# checkin9.ps1 — CAIXA-5 task 9: 9 checagens, uma linha por checagem.
+# checkin9.ps1 - CAIXA-5: 9 checagens, uma linha por checagem.
 # Formato estavel (nao mudar): "n) OK/ALERTA/FALHA - dado curto"
+# A caixa viva é a task 12 (CAIXA-6/kingss.bet) desde a onda de limpeza — o nome
+# do script ("9") é histórico, como t9watch; o alvo vem das constantes abaixo.
 $ErrorActionPreference = 'Continue'
 $start = Get-Date
 $tokFile = Join-Path $env:TEMP 'opencode\artex_token.txt'
@@ -71,8 +73,11 @@ try {
 }
 
 # (2) intercept pendentes
+# O banco vivo é `artex`: medido em 2026-12-06 a tabela intercept_pending tem
+# 13.248 linhas lá e ZERO no database homônimo `artex_intercept` (resíduo do
+# boot-strapping). Consultar o banco errado devolvia "0 pendentes" para sempre.
 try {
-    $a = @('exec', 'artex-postgres-1', 'psql', '-U', 'artex', '-d', 'artex_intercept', '-tAc', "select id from intercept_pending where status='pending'")
+    $a = @('exec', 'artex-postgres-1', 'psql', '-U', 'artex', '-d', 'artex', '-tAc', "select id from intercept_pending where status='pending'")
     $out = & docker @a 2>&1 | Where-Object { $_.ToString().Trim() }
     $n = if ($out.Count) { $out.Count } else { 0 }
     if ($n -gt 0) { "2) ALERTA - $n pendentes: $($out -join ',')" } else { "2) OK - 0 pendentes" }

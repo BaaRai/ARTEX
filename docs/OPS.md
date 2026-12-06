@@ -220,3 +220,15 @@ Grant individual emitido 13/nov (portal.anthropic.com → Cyber Verification Pro
 - **MFA anti-phishing** na conta até 15/dez: passkey/chave FIDO2/smartcard (SMS, código de app e magic-link NÃO valem); login via Google/IdP equivalente.
 - Tráfego retento/monitorado (zero-data-retention indisponível p/ individuals) — sem impacto ARTEX.
 - Lembrete armado: automação wif-cvp-1213-reminder (13/dez 09:00 BRT).
+
+## 10. Notas operacionais medidas (onda 13)
+
+Fatos que a auditoria de operação mediu no host e que mudam runbook — cada linha tem o número dela.
+
+- **`intercept_pending` mora no banco `artex`**, não em `artex_intercept` (homônimo de schema legado, 0 linhas). Toda query de operação/ledger precisa apontar para o banco certo — as automações que liam o homônimo reportavam "0 pendentes" com 13.248 linhas na frente (11.943 allowed / 893 timeout / 412 denied).
+- **Pin da imagem Go**: `scripts/pins/go-image.txt` é a fonte única. Bump = editar esse arquivo; os harnesses leem, e `server/repo_hygiene_test.go` falha se um Dockerfile/compose/ps1 divergir do pin (o digest estava copiado à mão em 8 lugares).
+- **`EGRESS_MODE` precisa chegar ao container do painel.** O `.env` diz `enforce` e o guard recebe, mas sem a variável no ambiente do artex o boot imprimia "EGRESS ENFORCEMENT IS OFF" — warning falso. Já corrigido no compose; lembrar ao recriar override local.
+- **Backup semanal**: automação `artex-db-backup-semanal` (cron `0 4 * * 0` America/Sao_Paulo) chama `scripts/backup.sh`, que já tem rotação `--keep 14`. Antes dela ninguém chamava o script: existia um único backup inaugural, `backups/artex-db-20261206T161118Z.sql.gz` (~3,75 GB, `gzip -t` validado).
+- **`t9-watch-v6` expira ~10/dez** (check-in da task 9/Caixa-5): renovar antes disso ou o cron para de rodar em silêncio.
+- **Distro WSL quebrada**: `Ubuntu` falha com `ERROR_PATH_NOT_FOUND` no `ext4.vhdx`; só `docker-desktop` roda. Por isso os legs de gate usam o binário do Docker, e o buildvet tem leg ext4 próprio (bind mount 9p é o gargalo).
+- **Espaço**: `docker system df` mostrava 36,27 GB de imagens (5,53 reclaimable), 36,01 GB de build cache (10,15) e 2 dangling de 8,51 GB — ~15,7 GB recuperáveis. Rodar o prune **depois** do gate final: a cache acelera o próximo gate.

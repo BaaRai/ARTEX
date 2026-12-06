@@ -12,6 +12,13 @@ services:
     depends_on:
       egress-guard:
         condition: service_healthy
+    environment:
+      # The panel's own startup posture check reads ITS EGRESS_MODE, not the
+      # sidecar's: without this line the boot log cried "EGRESS ENFORCEMENT IS
+      # OFF" while egress-guard next door ran enforce (measured 2026-12-06:
+      # `docker exec artex-artex-1 printenv EGRESS_MODE` empty). Same
+      # interpolation as the guard below, so the two cannot disagree.
+      EGRESS_MODE: ${EGRESS_MODE:-}
 
   egress-guard:
     build:
