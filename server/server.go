@@ -30,6 +30,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
@@ -476,6 +477,7 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
+	cfg.Options = p.Options
 	s.applyProfileRetry(&cfg, p)
 	// Ollama profiles run keyless (local server); the other formats need a key.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
@@ -487,8 +489,8 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	return cfg, true
 }
 
-// saveLLMConfig persists the LLM config as the active "default" profile in PG.
-func (s *Server) saveLLMConfig(cfg agent.Config) error {
+// prepareLegacyLLMProfile merges settings omitted by the legacy API without persisting them.
+func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, error) {
 	// cfg.Provider() already returns one of the three valid format strings
 	// (anthropic / openai / openai-responses), matching the DB CHECK constraint.
 	format := cfg.Provider()
@@ -503,38 +505,38 @@ func (s *Server) saveLLMConfig(cfg agent.Config) error {
 	var maxTokensField string
 	var sessionHeaderKey string
 	var userAgent string
+	var affinityOptions llmpolicy.Options
 	var retry db.RetryOverride
 	clearCustomHeaders := format != "bedrock-gateway"
-	if profs, _ := s.m.pg.ListProfiles(); profs != nil {
-		for _, p := range profs {
-			if p.Name == "default" {
-				// A header saved for one gateway must not follow the legacy
-				// endpoint's default profile to another destination or egress
-				// proxy.
-				if !sameLLMRoute(format, cfg.BaseURL, cfg.Proxy, p.Format, p.BaseURL, p.Proxy) {
-					clearCustomHeaders = true
-				}
-				id, priority, poolExclude, streaming = p.ID, p.Priority, p.PoolExclude, p.Streaming
-				maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
-				sessionHeaderKey = p.SessionHeaderKey
-				userAgent = p.UserAgent
-				retry = p.Retry
-				break
+	profs, err := s.m.pg.ListProfiles()
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range profs {
+		if p.Name == "default" {
+			// A header saved for one gateway must not follow the legacy
+			// endpoint's default profile to another destination or egress
+			// proxy.
+			if !sameLLMRoute(format, cfg.BaseURL, cfg.Proxy, p.Format, p.BaseURL, p.Proxy) {
+				clearCustomHeaders = true
 			}
+			id, priority, poolExclude, streaming = p.ID, p.Priority, p.PoolExclude, p.Streaming
+			maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
+			sessionHeaderKey = p.SessionHeaderKey
+			userAgent = p.UserAgent
+			affinityOptions = p.Options
+			retry = p.Retry
+			break
 		}
 	}
-	newID, err := s.m.pg.SaveProfile(&db.LLMProfile{
+	return &db.LLMProfile{
 		ID: id, Name: "default", Format: format, Model: cfg.Model, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy,
 		APIKey: cfg.APIKey, RatePerSecond: cfg.RatePerSecond, RatePerMinute: cfg.RatePerMinute,
 		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
 		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
-		MaxTokens: maxTokens, MaxTokensField: maxTokensField, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent,
+		MaxTokens: maxTokens, MaxTokensField: maxTokensField, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
 		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
-	})
-	if err != nil {
-		return err
-	}
-	return s.m.pg.SetActiveProfile(newID)
+	}, nil
 }
 
 // reapplyActiveProfile hot-reloads the engine from the active DB profile so that
@@ -663,6 +665,7 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
+	cfg.Options = p.Options
 	s.applyProfileRetry(&cfg, p)
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false
@@ -1633,17 +1636,31 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	// Validate provider construction before persisting it as the active profile.
+	// Validate the settings that will actually be saved, including affinity
+	// overrides that this legacy request cannot express.
+	profile, err := s.prepareLegacyLLMProfile(cfg)
+	if err != nil {
+		writeErr(w, 500, "load provider settings failed: "+err.Error())
+		return
+	}
+	cfg.Options, cfg.SessionHeaderKey = profile.Options, profile.SessionHeaderKey
 	if _, err := cfg.NewProvider(); err != nil {
 		writeErr(w, 400, "provider init failed: "+err.Error())
 		return
 	}
-	if err := s.saveLLMConfig(cfg); err != nil {
+	id, err := s.m.pg.SaveProfile(profile)
+	if err == nil {
+		err = s.m.pg.SetActiveProfile(id)
+	}
+	if err != nil {
 		writeErr(w, 500, "persist provider failed: "+err.Error())
 		return
 	}
 	s.invalidateProfileAgents()
-	if _, ok := s.loadLLMConfig(); !ok {
+	// Build the runtime provider from the complete persisted configuration.
+	// This also keeps global and profile-bound calls on the same settings.
+	var ok bool
+	if cfg, ok = s.loadLLMConfig(); !ok {
 		writeErr(w, 500, "saved provider is unavailable")
 		return
 	}
@@ -1658,21 +1675,24 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 // testLLM makes a real minimal completion to verify the config works.
 func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Provider         string `json:"provider"`
-		Model            string `json:"model"`
-		BaseURL          string `json:"base_url"`
-		Proxy            string `json:"proxy"`
-		APIKey           string `json:"api_key"`
-		ThinkingType     string `json:"thinking_type"`
-		ReasoningEffort  string `json:"reasoning_effort"`
-		ProfileID        *int64 `json:"profile_id"`         // passed when testing a stored profile: if api_key is empty, its stored key is used
-		Streaming        *bool  `json:"streaming"`          // omitted = streaming, the same defaults as when saving a profile
-		SessionHeaderKey string `json:"session_header_key"` // non-empty = the test also sends this custom session header, with a one-off random session id as the value
-		UserAgent        string `json:"user_agent"`         // non-empty = the test overrides the User-Agent header with this value (mirrors production)
-		CustomHeaders    string `json:"custom_headers"`
+		Provider         string  `json:"provider"`
+		Model            string  `json:"model"`
+		BaseURL          string  `json:"base_url"`
+		Proxy            string  `json:"proxy"`
+		APIKey           string  `json:"api_key"`
+		ThinkingType     string  `json:"thinking_type"`
+		ReasoningEffort  string  `json:"reasoning_effort"`
+		ProfileID        *int64  `json:"profile_id"`         // passed when testing a stored profile: if api_key is empty, its stored key is used
+		Streaming        *bool   `json:"streaming"`          // omitted = streaming, the same defaults as when saving a profile
+		SessionHeaderKey *string `json:"session_header_key"` // non-empty = the test also sends this custom session header, with a one-off random session id as the value
+		UserAgent        string  `json:"user_agent"`         // non-empty = the test overrides the User-Agent header with this value (mirrors production)
+		CustomHeaders    string  `json:"custom_headers"`
 		// Which request key carries the output cap (openai format only): "" = max_tokens,
 		// "max_completion_tokens" = the newer key. Omitted (nil) = the stored profile's choice.
-		MaxTokensField *string `json:"max_tokens_field"`
+		MaxTokensField      *string `json:"max_tokens_field"`
+		SessionHeaderMode   *string `json:"session_header_mode"`
+		SessionRecoveryMode *string `json:"session_recovery_mode"`
+		PromptCacheKeyMode  *string `json:"prompt_cache_key_mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -1746,12 +1766,13 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// The custom session header name follows that profile too: when non-empty, the test request also sends it (value is a one-off random session id,
 	// see TestConnection). Endpoints like opencode zen that mandate x-opencode-session return
 	// 400 without it, so the test path must send it too — otherwise "chat works, test 400s".
-	cfg.SessionHeaderKey = req.SessionHeaderKey
-	// The custom session header name follows that profile regardless of format:
-	// when the form omits it, the stored profile's value is the fallback.
-	if stored != nil && cfg.SessionHeaderKey == "" {
-		cfg.SessionHeaderKey = strings.TrimSpace(stored.SessionHeaderKey)
+	key, opts, affinityErr := resolveAffinityInput(affinityInput{req.SessionHeaderKey, req.SessionHeaderMode, req.SessionRecoveryMode, req.PromptCacheKeyMode}, stored)
+	if affinityErr != nil {
+		writeErr(w, 400, affinityErr.Error())
+		return
 	}
+	cfg.SessionHeaderKey, cfg.Options = key, opts
+
 	// The custom User-Agent follows the profile too, so the test request uses the
 	// exact UA a real conversation would; the form value wins, else the stored one.
 	cfg.UserAgent = strings.TrimSpace(req.UserAgent)
@@ -1852,6 +1873,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// Return the model's actual reply so a "passed" test has evidence: you can see it really spoke, not just an HTTP 200.
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(reply),
+		"policy": func() llmpolicy.Policy { p, _ := cfg.CachePolicy(); return p }(),
 	})
 }
 
