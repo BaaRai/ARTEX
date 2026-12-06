@@ -12,6 +12,7 @@ import {
   FolderIcon,
   ImageIcon,
   MusicIcon,
+  PlayIcon,
   Trash2Icon,
 } from "lucide-react";
 
@@ -29,7 +30,21 @@ import {
   workspaceFileExtension,
   workspaceImageType,
   workspacePreviewKind,
+  workspaceVideoType,
 } from "../_state/file-preview";
+
+const VIDEO_THUMBNAIL_MAX_BYTES = 50 * 1024 * 1024;
+const VIDEO_THUMBNAIL_MAX_WIDTH = 360;
+
+function formatVideoDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  const total = Math.round(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
 
 /** Returns a color-coded icon for a workspace file based on its preview kind. */
 export function WorkspaceFileIcon({ path, className }: { path: string; className?: string }) {
@@ -149,6 +164,180 @@ function WorkspaceThumbnail({ path, size, type }: { path: string; size: number; 
   );
 }
 
+type VideoThumbState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "ready"; poster: string; duration: string }
+  | { status: "fallback" };
+
+/**
+ * Lazy-loaded video thumbnail for the grid view. Fetches the video only when
+ * scrolled near the viewport, extracts a single resized JPEG frame via an
+ * offscreen <video> + <canvas>, and immediately revokes the video blob URL so
+ * large videos do not stay pinned in memory.
+ */
+function WorkspaceVideoThumbnail({ path, size, type }: { path: string; size: number; type: string }) {
+  const tooLarge = size > VIDEO_THUMBNAIL_MAX_BYTES;
+  const containerRef = React.useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = React.useState(false);
+  const [state, setState] = React.useState<VideoThumbState>(tooLarge ? { status: "fallback" } : { status: "idle" });
+
+  React.useEffect(() => {
+    if (tooLarge || visible) return;
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "200px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [tooLarge, visible]);
+
+  React.useEffect(() => {
+    if (!visible || tooLarge) return;
+    const controller = new AbortController();
+    let blobUrl = "";
+    let videoEl: HTMLVideoElement | null = null;
+    setState({ status: "loading" });
+
+    const cleanupVideo = () => {
+      if (videoEl) {
+        videoEl.pause();
+        videoEl.removeAttribute("src");
+        videoEl.load();
+        videoEl = null;
+      }
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+        blobUrl = "";
+      }
+    };
+
+    api
+      .workspaceBlob(path, type, VIDEO_THUMBNAIL_MAX_BYTES, controller.signal)
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        if (!blob) {
+          setState({ status: "fallback" });
+          return;
+        }
+        blobUrl = URL.createObjectURL(blob);
+        const video = document.createElement("video");
+        videoEl = video;
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = "metadata";
+
+        const fail = () => {
+          cleanupVideo();
+          if (!controller.signal.aborted) setState({ status: "fallback" });
+        };
+
+        const captureFrame = () => {
+          try {
+            const vw = video.videoWidth;
+            const vh = video.videoHeight;
+            if (!vw || !vh) {
+              fail();
+              return;
+            }
+            const scale = Math.min(1, VIDEO_THUMBNAIL_MAX_WIDTH / vw);
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(vw * scale));
+            canvas.height = Math.max(1, Math.round(vh * scale));
+            const ctx = canvas.getContext("2d");
+            if (!ctx) {
+              fail();
+              return;
+            }
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const poster = canvas.toDataURL("image/jpeg", 0.78);
+            const duration = formatVideoDuration(video.duration);
+            cleanupVideo();
+            if (!controller.signal.aborted) {
+              setState({ status: "ready", poster, duration });
+            }
+          } catch {
+            fail();
+          }
+        };
+
+        video.addEventListener("error", fail, { once: true });
+        video.addEventListener(
+          "loadedmetadata",
+          () => {
+            if (controller.signal.aborted) return;
+            const seekTarget =
+              Number.isFinite(video.duration) && video.duration > 0 ? Math.min(1, video.duration * 0.1) : 0;
+            if (seekTarget > 0) {
+              video.addEventListener("seeked", captureFrame, { once: true });
+              video.currentTime = seekTarget;
+            } else {
+              video.addEventListener("loadeddata", captureFrame, { once: true });
+            }
+          },
+          { once: true },
+        );
+        video.src = blobUrl;
+      })
+      .catch(() => {
+        cleanupVideo();
+        if (!controller.signal.aborted) setState({ status: "fallback" });
+      });
+
+    return () => {
+      controller.abort();
+      cleanupVideo();
+    };
+  }, [path, type, tooLarge, visible]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-muted/30"
+    >
+      {state.status === "ready" ? (
+        <>
+          {/* biome-ignore lint/performance/noImgElement: a canvas-extracted data URL frame of a workspace video. */}
+          <img
+            src={state.poster}
+            alt={path.split("/").pop() ?? path}
+            className="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
+          />
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <div className="flex size-9 items-center justify-center rounded-full bg-black/60 text-white shadow-sm backdrop-blur-xs">
+              <PlayIcon className="ml-0.5 size-4 fill-current" />
+            </div>
+          </div>
+          {state.duration && (
+            <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-white">
+              {state.duration}
+            </span>
+          )}
+        </>
+      ) : state.status === "loading" ? (
+        <div className="h-full w-full animate-pulse bg-muted/60" />
+      ) : (
+        <div className="flex flex-col items-center gap-1.5">
+          <FilmIcon className="size-9 text-amber-500/85" />
+          <Badge variant="secondary" className="px-1.5 py-0 font-mono text-[10px] uppercase">
+            {workspaceFileExtension(path) || "VIDEO"}
+          </Badge>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function WorkspaceGrid({
   entries,
   loading,
@@ -178,6 +367,7 @@ export function WorkspaceGrid({
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
       {entries.map((entry) => {
         const imageType = entry.dir ? null : workspaceImageType(entry.path);
+        const videoType = entry.dir ? null : workspaceVideoType(entry.path);
         const ext = entry.dir ? "" : workspaceFileExtension(entry.path);
 
         return (
@@ -228,6 +418,8 @@ export function WorkspaceGrid({
                 </div>
               ) : imageType ? (
                 <WorkspaceThumbnail path={entry.path} size={entry.size} type={imageType} />
+              ) : videoType ? (
+                <WorkspaceVideoThumbnail path={entry.path} size={entry.size} type={videoType} />
               ) : (
                 <div className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-1.5 bg-muted/25">
                   <WorkspaceFileIcon
