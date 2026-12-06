@@ -41,8 +41,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("[egress-proxy] invalid scope policy: %v", err)
 	}
-	// Ranges no scope may open (set by the Kubernetes backend: cluster networks,
-	// API server, metadata).
+	// Ranges no scope may open (set by both backends: loopback, link-local,
+	// metadata, the backend's own networks).
 	for _, c := range sandbox.ParseCSV(os.Getenv("ARTEX_NEVER_CIDRS")) {
 		pfx, err := netip.ParsePrefix(c)
 		if err != nil {
