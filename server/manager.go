@@ -302,6 +302,7 @@ type Manager struct {
 	tavilyKey        string
 	keenableKey      string
 	webSearchProxy   string
+	searxngURL       string // base URL of the self-hosted SearXNG instance (backend "searxng"; no key)
 	// globalProxy is the egress proxy all target traffic routes through
 	// (http/https/socks5, optional user:pass). Empty = direct. When traffic
 	// capture is on it becomes the MITM's upstream; when capture is off it is
@@ -319,6 +320,7 @@ const (
 	settingTavilyKey           = "tavily_search_api_key"
 	settingKeenableKey         = "keenable_search_api_key"
 	settingWebSearchProxy      = "web_search_proxy"
+	settingSearXNGURL          = "searxng_base_url"
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
@@ -589,6 +591,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
 		m.webSearchProxy = v
 	}
+	if v, ok, _ := pg.GetSetting(settingSearXNGURL); ok {
+		m.searxngURL = v
+	}
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Panel-side asset probes are agent-triggered: while the sandbox is required,
 	// they leave through the task's sandbox egress policy, as WebFetch and custom
@@ -695,7 +700,7 @@ func (m *Manager) SetLLMPoolBindFallback(on bool) error {
 }
 
 // WebSearch returns the current web-search config: whether it is enabled, the
-// backend ("ddgs" | "brave-free" | "tavily" | "keenable" | "deepseek"), the
+// backend ("ddgs" | "brave-free" | "tavily" | "keenable" | "searxng" | "deepseek"), the
 // Brave, Tavily and Keenable API keys (each empty unless set), and the
 // dedicated egress proxy (empty = direct). The Keenable key is optional: empty
 // selects the keyless public endpoint.
@@ -720,11 +725,39 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 	if on && backend == "tavily" && strings.TrimSpace(tavilyKey) == "" {
 		on = false
 	}
-	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, KeenableKey: keenableKey, Proxy: proxy}
+	searxngURL := m.SearXNGURL()
+	if on && backend == agent.BackendSearXNG && searxngURL == "" {
+		on = false
+	}
+	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, KeenableKey: keenableKey, Proxy: proxy, SearXNGURL: searxngURL}
 	if backend == deepSeekWebSearchBackend {
 		o.DeepSeekBaseURL, o.DeepSeekAPIKey, o.DeepSeekModel = m.deepSeekSearchCreds()
 	}
 	return o
+}
+
+// SearXNGURL returns the base URL of the SearXNG instance used by the "searxng"
+// search backend (empty = not configured).
+func (m *Manager) SearXNGURL() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.searxngURL
+}
+
+// SetSearXNGURL validates, persists and applies the SearXNG base URL; "" clears
+// it. Callers must rebuild agents (applyLLM) afterwards, like SetWebSearch.
+func (m *Manager) SetSearXNGURL(raw string) error {
+	u, err := agent.NormalizeSearXNGURL(raw)
+	if err != nil {
+		return err
+	}
+	if err := m.pg.SetSetting(settingSearXNGURL, u); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.searxngURL = u
+	m.mu.Unlock()
+	return nil
 }
 
 // deepSeekSearchCreds resolves the credentials the "deepseek" search backend
@@ -1139,6 +1172,9 @@ func (m *Manager) targetGateEndpoints() []string {
 	on, backend, _, _, _, searchProxy := m.WebSearch()
 	if on {
 		out = append(out, searchBackendEndpoints[backend])
+		if backend == agent.BackendSearXNG {
+			out = append(out, m.SearXNGURL())
+		}
 	}
 	return append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy())
 }

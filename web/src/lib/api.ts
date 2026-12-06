@@ -1081,6 +1081,7 @@ export const api = {
     brave_search_api_key?: string;
     tavily_search_api_key?: string;
     keenable_search_api_key?: string;
+    searxng_base_url?: string;
   }) => post<{ ok: boolean; error?: string; count?: number; backend?: string }>(`/settings/web-search/test`, patch),
   // Fetch a public endpoint through the given (or, when masked, the saved) global proxy. Saves nothing.
   testGlobalProxy: (global_proxy: string) =>
