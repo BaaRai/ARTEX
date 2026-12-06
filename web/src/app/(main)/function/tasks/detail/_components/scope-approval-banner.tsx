@@ -74,7 +74,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
       <span className="font-semibold">{t("Scope approval needed")}</span>
       <span>
         {t(
-          "{count} scope entries are unapproved. Worker egress is deny-by-default: the task stays blocked until an operator approves them.",
+          "Unapproved scope entries: {count}. Worker egress is deny-by-default, and an unapproved entry grants nothing until an operator approves it.",
           { count: pending.length },
         )}
       </span>

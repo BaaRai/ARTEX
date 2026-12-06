@@ -93,7 +93,7 @@
   "{count} recognized": "{count} tanındı",
   "{count} records": "{count} kayıt",
   "{count} requests": "{count} istek",
-  "{count} scope entries are unapproved. Worker egress is deny-by-default: the task stays blocked until an operator approves them.": "{count} kapsam kaydı onaylanmadı. Worker çıkışı varsayılan olarak reddedilir: bir operatör onaylayana kadar görev engellenir.",
+  "Unapproved scope entries: {count}. Worker egress is deny-by-default, and an unapproved entry grants nothing until an operator approves it.": "Onaylanmamış kapsam kaydı: {count}. Worker çıkışı varsayılan olarak reddedilir ve onaylanmamış bir kayıt, bir operatör onaylayana kadar hiçbir şey tanımaz.",
   "{count} selected": "{count} seçili",
   "{count} selected request(s) were not decided and stay pending:": "Seçili {count} istek karara bağlanmadı ve beklemede kalıyor:",
   "{count} tasks": "{count} görev",
