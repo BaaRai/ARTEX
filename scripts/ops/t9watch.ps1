@@ -41,13 +41,16 @@ try {
 } catch { $corpus = '?' }
 Write-Output ("CORPUS refusals(2h)=" + $corpus)
 
-# task12 — paused é estado DESEJADO enquanto o operador troca de alvo: só o
-# marcador %TEMP%\opencode\t9watch_expect_paused silencia o ALERTA. Sem marcador,
-# qualquer status fora de running continua gritando (timeout/erro não passam branco).
+# task12 — parado é estado DESEJADO enquanto o operador troca de alvo: o marcador
+# %TEMP%\opencode\t9watch_expect_paused silencia o ALERTA para 'created'/'paused'.
+# failed/timeout seguem gritando mesmo com marcador (não passam branco) — a caixa
+# viva é a task 12 e um travamento ali não é ruído, é evento. Sem marcador, qualquer
+# status fora de running grita.
 $expectPaused = Test-Path (Join-Path $env:TEMP 'opencode\t9watch_expect_paused')
 if ($task.status -ne 'running') {
-    if ($task.status -eq 'paused' -and $expectPaused) {
-        Write-Output ("INFO - task12 pausada como esperado (paused=" + $task.paused + ")")
+    $parkedOnPurpose = $expectPaused -and (@('created', 'paused') -contains [string]$task.status)
+    if ($parkedOnPurpose) {
+        Write-Output ("INFO - task12 parada como esperado (status=" + $task.status + " paused=" + $task.paused + ")")
     } else {
         Write-Output ("ALERTA - task12 status=" + $task.status + " paused=" + $task.paused)
     }

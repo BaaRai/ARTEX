@@ -90,3 +90,14 @@ $perm = docker exec artex-artex-1 sh -c 'stat -c "%a %U:%G %n" /app/data/payload
 "m1_perms=" + (($perm | Out-String).Trim() -replace "`r`n", " | ") + " (expect 770 root:artex-exec)"
 $ret = docker logs artex-artex-1 --since 40m 2>&1 | Select-String '\[retention\]' | Select-Object -Last 3
 if ($ret) { $ret | ForEach-Object { "retention_log=" + $_.Line } } else { "retention_log=(none in window — check after first boot/tick)" }
+
+# 11) Onda-13 parity: egress mode reaches the panel container, and the built-in
+#     money rule is the row the boot sync owns (not a divergent stale copy).
+$em = docker inspect artex-artex-1 --format '{{range .Config.Env}}{{println .}}{{end}}' | Select-String '^EGRESS_MODE='
+if ($em) { "egress_mode_env=" + ($em | Out-String).Trim() + " (expect enforce)" } else { "egress_mode_env=MISSING — panel boots printing 'EGRESS ENFORCEMENT IS OFF'" }
+$off = @(docker logs artex-artex-1 --since 40m 2>&1 | Select-String 'ENFORCEMENT IS OFF').Count
+"boot_off_warning=$off (expect 0)"
+$money = docker exec artex-postgres-1 psql -U artex -d artex -t -A -c "SELECT count(*) FROM intercept_rules WHERE name='[built-in] money write';"
+$stamp = docker exec artex-postgres-1 psql -U artex -d artex -t -A -c "SELECT coalesce((SELECT value FROM settings WHERE key='intercept_money_write_pattern'),'<unset>');"
+$patLen = docker exec artex-postgres-1 psql -U artex -d artex -t -A -c "SELECT length(pattern) FROM intercept_rules WHERE name='[built-in] money write';"
+"money_rule_rows=$money (expect 1) pattern_len=$patLen stamp=$stamp (stale stamp => operator edit wins; <unset> => refreshed on next boot)"
