@@ -1449,6 +1449,15 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
+	// Audit R5: under a stalled egress the planner re-proposed the identical
+	// probe every round (~20 copies per goal). Fold an exact duplicate —
+	// case/whitespace-insensitive — into the still-live intent instead of
+	// stacking; once that intent is terminal the summary may be planned again.
+	// Runs AFTER every validation so rejection contracts (strict gains, closed
+	// hypothesis, asset intercept) keep their meaning for each submission.
+	if dupID, ok := t.liveDuplicateIntent(it.Summary); ok {
+		return dupID, nil
+	}
 	if it.NotBefore != "" {
 		payload["not_before"] = it.NotBefore
 	}
@@ -1488,6 +1497,44 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 	}
 	return id, nil
+}
+
+// terminalIntentStates are the intent states a finished direction lives in; a
+// duplicate over any of them no longer folds (the plan may run again).
+var terminalIntentStates = map[string]bool{
+	"done": true, "closed": true, "completed": true,
+	"failed": true, "cancelled": true, "canceled": true,
+}
+
+// liveDuplicateIntent returns the oldest non-terminal intent whose summary
+// matches exactly (case/whitespace-insensitive), or false when none exists.
+func (t *ToolSet) liveDuplicateIntent(summary string) (int64, bool) {
+	if t.ts == nil {
+		return 0, false
+	}
+	key := strings.ToLower(strings.TrimSpace(summary))
+	if key == "" {
+		return 0, false
+	}
+	nodes, err := t.ts.ListByKind(db.KindIntent, 500)
+	if err != nil {
+		return 0, false
+	}
+	for _, n := range nodes {
+		if terminalIntentStates[n.State] {
+			continue
+		}
+		var p struct {
+			Summary string `json:"summary"`
+		}
+		if json.Unmarshal(n.Payload, &p) != nil {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(p.Summary)) == key {
+			return n.ID, true
+		}
+	}
+	return 0, false
 }
 
 func (t *ToolSet) addIntent() actool.CoreTool {
