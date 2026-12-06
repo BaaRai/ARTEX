@@ -231,13 +231,6 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
     }
   };
 
-  const openDryRunForHook = (hook: TamperHook) => {
-    dispatch({
-      type: "dryRunOpened",
-      target: { label: `${hook.name} (v${hook.version}, ${hook.phase})`, hookId: hook.id },
-    });
-  };
-
   const openDryRunForDraft = () => {
     if (!editor) return;
     dispatch({
@@ -453,7 +446,12 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                         size="icon-xs"
                         title={t("Dry-run")}
                         aria-label={t("Dry-run")}
-                        onClick={() => openDryRunForHook(hook)}
+                        onClick={() =>
+                          dispatch({
+                            type: "dryRunOpened",
+                            target: { label: `${hook.name} (v${hook.version}, ${hook.phase})`, hookId: hook.id },
+                          })
+                        }
                       >
                         <PlayIcon className="size-3.5" />
                       </Button>

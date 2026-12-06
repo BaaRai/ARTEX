@@ -74,9 +74,6 @@ export function TrafficPickerDialog({
   }, [page, host, method, query]);
 
   const selectable = rows.filter((e) => !alreadyBound.has(e.id));
-  function toggle(id: string, checked: boolean) {
-    dispatch({ type: "selectionChanged", ids: [id], checked });
-  }
   async function save() {
     dispatch({ type: "saveStarted" });
     try {
@@ -187,7 +184,9 @@ export function TrafficPickerDialog({
                         aria-label={t("Select traffic {id}", { id: e.id })}
                         checked={selected.has(e.id) || alreadyBound.has(e.id)}
                         disabled={busy || loading || alreadyBound.has(e.id)}
-                        onCheckedChange={(checked) => toggle(e.id, checked === true)}
+                        onCheckedChange={(checked) =>
+                          dispatch({ type: "selectionChanged", ids: [e.id], checked: checked === true })
+                        }
                       />
                     </TableCell>
                     <TableCell>

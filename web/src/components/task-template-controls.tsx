@@ -11,7 +11,6 @@ import {
 } from "@/components/_state/task-template-controls.reducer";
 import {
   initialTaskTemplateManagerState,
-  type TemplateDraft,
   type TemplateSeed,
   taskTemplateManagerReducer,
 } from "@/components/_state/task-template-manager.reducer";
@@ -86,22 +85,6 @@ function TaskTemplateManager({
     wasOpen.current = open;
   }, [open, seed, templates]);
 
-  const selectTemplate = (template: TaskTemplate) => {
-    dispatch({ type: "templateSelected", template });
-  };
-
-  const startNew = () => {
-    dispatch({ type: "newStarted" });
-  };
-
-  const updateDraft = (field: "name" | "description" | "goal", value: string) => {
-    dispatch({ type: "draftChanged", patch: { [field]: value } });
-  };
-
-  const patchDraft = (patch: Partial<TemplateDraft>) => {
-    dispatch({ type: "draftChanged", patch });
-  };
-
   async function save() {
     const input = {
       name: draft.name.trim(),
@@ -169,7 +152,12 @@ function TaskTemplateManager({
           </SheetHeader>
           <div className="grid min-h-0 overflow-y-auto lg:grid-cols-[15rem_minmax(0,1fr)] lg:overflow-hidden">
             <div className="flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0">
-              <Button type="button" variant="outline" className="w-full" onClick={startNew}>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                onClick={() => dispatch({ type: "newStarted" })}
+              >
                 <PlusIcon data-icon="inline-start" />
                 {t("Create template")}
               </Button>
@@ -186,7 +174,7 @@ function TaskTemplateManager({
                         "min-w-0 rounded-md px-2.5 py-2 text-left transition-colors",
                         selectedID === template.id ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
                       )}
-                      onClick={() => selectTemplate(template)}
+                      onClick={() => dispatch({ type: "templateSelected", template })}
                     >
                       <span className="block truncate font-medium text-sm">{template.name}</span>
                       <span className="block truncate text-muted-foreground text-xs">{template.description}</span>
@@ -204,7 +192,7 @@ function TaskTemplateManager({
                     value={draft.name}
                     maxLength={120}
                     placeholder={t("e.g. External web penetration testing")}
-                    onChange={(event) => updateDraft("name", event.target.value)}
+                    onChange={(event) => dispatch({ type: "draftChanged", patch: { name: event.target.value } })}
                   />
                 </Field>
                 <Field>
@@ -214,7 +202,7 @@ function TaskTemplateManager({
                     className="min-h-28"
                     value={draft.description}
                     placeholder={t("Test target and background")}
-                    onChange={(event) => updateDraft("description", event.target.value)}
+                    onChange={(event) => dispatch({ type: "draftChanged", patch: { description: event.target.value } })}
                   />
                 </Field>
                 <Field>
@@ -224,7 +212,7 @@ function TaskTemplateManager({
                     className="min-h-28"
                     value={draft.goal}
                     placeholder={t("Goals the task needs to achieve")}
-                    onChange={(event) => updateDraft("goal", event.target.value)}
+                    onChange={(event) => dispatch({ type: "draftChanged", patch: { goal: event.target.value } })}
                   />
                 </Field>
                 <Field>
@@ -234,7 +222,10 @@ function TaskTemplateManager({
                     className="w-full"
                     value={draft.categoryID == null ? "" : String(draft.categoryID)}
                     onChange={(event) =>
-                      patchDraft({ categoryID: event.target.value === "" ? null : Number(event.target.value) })
+                      dispatch({
+                        type: "draftChanged",
+                        patch: { categoryID: event.target.value === "" ? null : Number(event.target.value) },
+                      })
                     }
                   >
                     <NativeSelectOption value="">{t("Uncategorized")}</NativeSelectOption>
@@ -252,7 +243,7 @@ function TaskTemplateManager({
                   <FieldLabel>{t("Task-level intercept / allow rules")}</FieldLabel>
                   <AssetInterceptRulesEditor
                     value={draft.interceptRules}
-                    onChange={(rules) => patchDraft({ interceptRules: rules })}
+                    onChange={(rules) => dispatch({ type: "draftChanged", patch: { interceptRules: rules } })}
                   />
                   <FieldDescription>
                     {t(
@@ -391,14 +382,6 @@ export function TaskTemplateControls({
     applyTemplate(template);
   };
 
-  const openManager = (seed: TemplateSeed | null) => {
-    dispatch({ type: "managerOpened", seed });
-  };
-
-  const upsertTemplate = (template: TaskTemplate) => {
-    dispatch({ type: "templateUpserted", template });
-  };
-
   const deleteTemplate = (id: number) => {
     dispatch({ type: "templateRemoved", id });
     if (selectedTemplateID === id) onSelectedTemplateIDChange(null);
@@ -413,7 +396,12 @@ export function TaskTemplateControls({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <FieldLabel htmlFor="task-template-picker">{t("Task template")}</FieldLabel>
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="ghost" size="sm" onClick={() => openManager(null)}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => dispatch({ type: "managerOpened", seed: null })}
+            >
               <Settings2Icon data-icon="inline-start" />
               {t("Manage templates")}
             </Button>
@@ -423,11 +411,14 @@ export function TaskTemplateControls({
               size="sm"
               disabled={!description.trim() || !goal.trim()}
               onClick={() =>
-                openManager({
-                  description,
-                  goal,
-                  categoryID: categoryID ?? null,
-                  interceptRules: interceptRules ?? [],
+                dispatch({
+                  type: "managerOpened",
+                  seed: {
+                    description,
+                    goal,
+                    categoryID: categoryID ?? null,
+                    interceptRules: interceptRules ?? [],
+                  },
                 })
               }
             >
@@ -504,8 +495,8 @@ export function TaskTemplateControls({
         onOpenChange={(open) => dispatch({ type: "managerOpenChanged", open })}
         templates={templates}
         seed={managerSeed}
-        onCreated={upsertTemplate}
-        onUpdated={upsertTemplate}
+        onCreated={(template) => dispatch({ type: "templateUpserted", template })}
+        onUpdated={(template) => dispatch({ type: "templateUpserted", template })}
         onDeleted={deleteTemplate}
       />
     </>
