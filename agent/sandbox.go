@@ -63,6 +63,12 @@ type SandboxRunInfo struct {
 	RefreshScope func(context.Context) ([]string, []string, error)
 	// NetworkAccessRules only checks declarations. Existing target gates still enforce block rules.
 	NetworkAccessRules NetworkAccessRuleReader
+	// ResolveDeny, when non-nil, refreshes DenyRules on each sandbox execution
+	// or policy check, so a block rule saved mid-task applies to calls already
+	// in flight instead of waiting for a new run.
+	ResolveDeny func() []sandbox.DenyRule
+	// DenyRules are the block rules layered over the allowlists.
+	DenyRules []sandbox.DenyRule
 }
 
 type sandboxCtxKey struct{}
@@ -89,6 +95,11 @@ func CurrentSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
 		}
 	} else if info.ResolveScope != nil {
 		info.ScopeDomains, info.ScopeCIDRs = info.ResolveScope()
+	}
+	// Block rules refresh on the same path as scope, so a rule saved while a
+	// task is running applies to the next policy check instead of the next run.
+	if info.ResolveDeny != nil {
+		info.DenyRules = info.ResolveDeny()
 	}
 	return info, nil
 }
@@ -156,6 +167,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		Env:          sandbox.FilterPanelEnv(env),
 		ScopeDomains: info.ScopeDomains,
 		ScopeCIDRs:   info.ScopeCIDRs,
+		DenyRules:    info.DenyRules,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	// A run deadline or task cancellation says nothing about runner health.
@@ -247,8 +259,13 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 	if err != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
+	} else if err := pol.SetDeny(info.DenyRules); err != nil {
+		// A block rule that cannot be parsed must not widen egress: an empty
+		// policy allows nothing. Reload stays wired, so a corrected scope or
+		// rule set is picked up without a new run.
+		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
 	}
-	if info.RefreshScope != nil || info.ResolveScope != nil {
+	if info.RefreshScope != nil || info.ResolveScope != nil || info.ResolveDeny != nil {
 		pol.Reload = func(ctx context.Context) (*sandbox.EgressPolicy, error) {
 			fresh, err := CurrentSandboxRunInfo(context.WithValue(ctx, sandboxCtxKey{}, info))
 			if err != nil {
@@ -257,6 +274,11 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 			current, err := sandbox.NewEgressPolicy(fresh.TaskID, fresh.ScopeDomains, fresh.ScopeCIDRs, nil)
 			if err != nil {
 				return nil, err
+			}
+			// A refresh must carry the block rules too: without this a policy
+			// rebuilt mid-task would silently drop every block rule it had.
+			if err := current.SetDeny(fresh.DenyRules); err != nil {
+				return nil, fmt.Errorf("refresh deny rules: %w", err)
 			}
 			return current, nil
 		}
