@@ -1,10 +1,76 @@
 package agent
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/norma/llm"
 )
+
+func TestOpenAIResponsesExtraBodyOnWire(t *testing.T) {
+	extra, err := ParseExtraBody(`{"access_programs":{"cyber":"daybreak_blue"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := make(chan []byte, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/responses" {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			wire <- body
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	client, err := quotaAwareHTTPClient("", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := client.Transport.(quotaAwareTransport)
+	transport.extraBody = extra
+	client.Transport = transport
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{"model":"gpt-5.6-sol","input":"ping"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	var got struct {
+		Model          string            `json:"model"`
+		Input          string            `json:"input"`
+		AccessPrograms map[string]string `json:"access_programs"`
+	}
+	if err := json.Unmarshal(<-wire, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Model != "gpt-5.6-sol" || got.Input != "ping" || got.AccessPrograms["cyber"] != "daybreak_blue" {
+		t.Fatalf("Responses request fields changed or extra arguments missing: %+v", got)
+	}
+	// Other provider calls can share the HTTP client; extras apply only to Responses.
+	resp, err = client.Get(srv.URL + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+}
+
+func TestOpenAIResponsesExtraBodyRejectsCoreFields(t *testing.T) {
+	for _, raw := range []string{`{"model":"other"}`, `{"input":"other"}`, `[]`} {
+		if _, err := ParseExtraBody(raw); err == nil {
+			t.Errorf("ParseExtraBody(%q) accepted a replacement or non-object", raw)
+		}
+	}
+}
 
 // TestConfigFromOpenAIResponses locks the openai-responses format wiring:
 // ConfigFrom resolves the Responses format, strips a full /responses endpoint
