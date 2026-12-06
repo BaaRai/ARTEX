@@ -37,10 +37,13 @@ import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import {
+  WorkspaceDocumentPreview,
   WorkspaceHexPreview,
   WorkspaceImagePreview,
   WorkspaceMediaPreview,
   WorkspacePdfPreview,
+  WorkspacePresentationPreview,
+  WorkspaceSpreadsheetPreview,
   WorkspaceTailPreview,
   WorkspaceTextPreview,
 } from "./_components/file-preview";
@@ -49,7 +52,6 @@ import {
   workspaceAudioType,
   workspaceBinaryPreviewType,
   workspaceImageType,
-  workspacePdfType,
   workspacePreviewKind,
   workspaceVideoType,
 } from "./_state/file-preview";
@@ -69,11 +71,11 @@ const MIN_SHEET_WIDTH = 420;
  * What the file sheet shows: an image, PDF, video, audio, text preview/editor,
  * the tail of a large text file, or a binary hex/ASCII inspector.
  */
-function sheetView(file: WorkspaceFile): "image" | "pdf" | "video" | "audio" | "text" | "tail" | "hex" {
-  if (workspaceImageType(file.path)) return "image";
-  if (workspacePdfType(file.path)) return "pdf";
-  if (workspaceVideoType(file.path)) return "video";
-  if (workspaceAudioType(file.path)) return "audio";
+function sheetView(
+  file: WorkspaceFile,
+): "image" | "pdf" | "video" | "audio" | "spreadsheet" | "document" | "presentation" | "text" | "tail" | "hex" {
+  const bin = workspaceBinaryPreviewType(file.path);
+  if (bin) return bin.kind;
   if (file.too_large) return "tail";
   if (file.binary) return "hex";
   return "text";
@@ -89,8 +91,29 @@ export default function WorkspacePage() {
     dispatch({ type: "pathChanged", path: urlPath });
   }, [urlPath]);
   const path = urlPath;
+  const currentPathRef = React.useRef(path);
+  const scrollPositionsRef = React.useRef<Map<string, number>>(new Map());
+  const pendingScrollRestoreRef = React.useRef<string | null>(null);
+
+  React.useEffect(() => {
+    currentPathRef.current = path;
+    pendingScrollRestoreRef.current = path;
+  }, [path]);
+
+  // Continuously remember the scroll position for the active folder so both
+  // breadcrumb clicks and browser Back/Forward restore the exact scroll offset.
+  React.useEffect(() => {
+    const onScroll = () => {
+      scrollPositionsRef.current.set(currentPathRef.current, window.scrollY);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
   const navigateTo = React.useCallback(
     (nextPath: string) => {
+      scrollPositionsRef.current.set(currentPathRef.current, window.scrollY);
+      pendingScrollRestoreRef.current = nextPath;
       setUrlPath(nextPath);
       dispatch({ type: "pathChanged", path: nextPath });
     },
@@ -183,6 +206,17 @@ export default function WorkspacePage() {
       loadSequence.current++;
     };
   }, [load, path]);
+
+  React.useEffect(() => {
+    if (loading || state.path !== path) return;
+    if (pendingScrollRestoreRef.current !== path) return;
+    pendingScrollRestoreRef.current = null;
+    const saved = scrollPositionsRef.current.get(path) ?? 0;
+    const frame = window.requestAnimationFrame(() => {
+      window.scrollTo({ top: saved, behavior: "instant" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [loading, path, state.path]);
 
   const crumbs = React.useMemo(() => {
     const parts = path ? path.split("/") : [];
@@ -531,6 +565,30 @@ export default function WorkspacePage() {
                   size={edit.file.size}
                   type={workspaceAudioType(edit.file.path) ?? ""}
                   kind="audio"
+                />
+              )}
+              {view === "spreadsheet" && (
+                <WorkspaceSpreadsheetPreview
+                  key={edit.file.path}
+                  path={edit.file.path}
+                  size={edit.file.size}
+                  type={workspaceBinaryPreviewType(edit.file.path)?.type ?? ""}
+                />
+              )}
+              {view === "document" && (
+                <WorkspaceDocumentPreview
+                  key={edit.file.path}
+                  path={edit.file.path}
+                  size={edit.file.size}
+                  type={workspaceBinaryPreviewType(edit.file.path)?.type ?? ""}
+                />
+              )}
+              {view === "presentation" && (
+                <WorkspacePresentationPreview
+                  key={edit.file.path}
+                  path={edit.file.path}
+                  size={edit.file.size}
+                  type={workspaceBinaryPreviewType(edit.file.path)?.type ?? ""}
                 />
               )}
               {view === "tail" && (

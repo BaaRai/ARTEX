@@ -2831,5 +2831,9 @@
   "Binary file · {total} (hex view).": "二进制文件 · {total}（十六进制视图）。",
   "Folder": "文件夹",
   "Format JSON": "格式化 JSON",
-  "Resize panel": "调整面板宽度"
+  "Resize panel": "调整面板宽度",
+  "Slide {num}": "幻灯片 {num}",
+  "Legacy Office file · extracted readable text. Download for full formatting.": "旧版 Office 文件 · 已提取可读文本。下载以查看完整格式。",
+  "This document could not be displayed.": "无法显示此文档。",
+  "No readable text found in this document.": "在此文档中未找到可读文本。"
 }

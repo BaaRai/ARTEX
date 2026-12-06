@@ -7,6 +7,10 @@ export type WorkspacePreviewKind =
   | "pdf"
   | "video"
   | "audio"
+  | "spreadsheet"
+  | "document"
+  | "presentation"
+  | "rtf"
   | "csv"
   | "markdown"
   | "json"
@@ -43,6 +47,22 @@ const AUDIO_TYPES = new Map([
   ["opus", "audio/opus"],
   ["weba", "audio/webm"],
 ]);
+const SPREADSHEET_TYPES = new Map([
+  ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  ["ods", "application/vnd.oasis.opendocument.spreadsheet"],
+]);
+const DOCUMENT_TYPES = new Map([
+  ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ["odt", "application/vnd.oasis.opendocument.text"],
+  ["doc", "application/msword"],
+  ["xls", "application/vnd.ms-excel"],
+  ["ppt", "application/vnd.ms-powerpoint"],
+]);
+const PRESENTATION_TYPES = new Map([
+  ["pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+]);
+const RTF_EXTENSIONS = new Set(["rtf"]);
+const HTML_EXTENSIONS = new Set(["html", "htm", "xhtml"]);
 const CSV_EXTENSIONS = new Set(["csv", "tsv"]);
 const MARKDOWN_EXTENSIONS = new Set(["md", "markdown"]);
 const JSON_EXTENSIONS = new Set(["json", "jsonl", "ndjson", "har"]);
@@ -53,6 +73,9 @@ export const IMAGE_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
 
 /** Largest PDF loaded inline in the browser viewer. */
 export const PDF_PREVIEW_MAX_BYTES = 50 * 1024 * 1024;
+
+/** Largest Office document (.xlsx, .docx, .pptx, .ods, .odt, .doc, .xls, .ppt) loaded inline. */
+export const OFFICE_PREVIEW_MAX_BYTES = 25 * 1024 * 1024;
 
 /** Largest audio/video file loaded inline in the browser player. */
 export const MEDIA_PREVIEW_MAX_BYTES = 100 * 1024 * 1024;
@@ -95,10 +118,15 @@ export function workspaceAudioType(path: string): string | null {
   return AUDIO_TYPES.get(workspaceFileExtension(path)) ?? null;
 }
 
+/** Whether path is an HTML document eligible for sandboxed rendered preview. */
+export function isWorkspaceHtml(path?: string): boolean {
+  return path ? HTML_EXTENSIONS.has(workspaceFileExtension(path)) : false;
+}
+
 /** Returns the binary preview kind & MIME type for files that skip /workspace/read. */
 export function workspaceBinaryPreviewType(
   path: string,
-): { kind: "image" | "pdf" | "video" | "audio"; type: string } | null {
+): { kind: "image" | "pdf" | "video" | "audio" | "spreadsheet" | "document" | "presentation"; type: string } | null {
   const ext = workspaceFileExtension(path);
   const img = IMAGE_TYPES.get(ext);
   if (img) return { kind: "image", type: img };
@@ -108,6 +136,12 @@ export function workspaceBinaryPreviewType(
   if (video) return { kind: "video", type: video };
   const audio = AUDIO_TYPES.get(ext);
   if (audio) return { kind: "audio", type: audio };
+  const sheet = SPREADSHEET_TYPES.get(ext);
+  if (sheet) return { kind: "spreadsheet", type: sheet };
+  const doc = DOCUMENT_TYPES.get(ext);
+  if (doc) return { kind: "document", type: doc };
+  const pres = PRESENTATION_TYPES.get(ext);
+  if (pres) return { kind: "presentation", type: pres };
   return null;
 }
 
@@ -117,6 +151,10 @@ export function workspacePreviewKind(path: string): WorkspacePreviewKind {
   if (PDF_TYPES.has(ext)) return "pdf";
   if (VIDEO_TYPES.has(ext)) return "video";
   if (AUDIO_TYPES.has(ext)) return "audio";
+  if (SPREADSHEET_TYPES.has(ext)) return "spreadsheet";
+  if (DOCUMENT_TYPES.has(ext)) return "document";
+  if (PRESENTATION_TYPES.has(ext)) return "presentation";
+  if (RTF_EXTENSIONS.has(ext)) return "rtf";
   if (CSV_EXTENSIONS.has(ext)) return "csv";
   if (MARKDOWN_EXTENSIONS.has(ext)) return "markdown";
   if (JSON_EXTENSIONS.has(ext)) return "json";

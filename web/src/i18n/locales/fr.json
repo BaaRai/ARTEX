@@ -2831,5 +2831,9 @@
   "Binary file · {total} (hex view).": "Fichier binaire · {total} (vue hexadécimale).",
   "Folder": "Dossier",
   "Format JSON": "Formater le JSON",
-  "Resize panel": "Redimensionner le panneau"
+  "Resize panel": "Redimensionner le panneau",
+  "Slide {num}": "Diapositive {num}",
+  "Legacy Office file · extracted readable text. Download for full formatting.": "Fichier Office hérité · texte lisible extrait. Téléchargez pour le formatage complet.",
+  "This document could not be displayed.": "Impossible d'afficher ce document.",
+  "No readable text found in this document.": "Aucun texte lisible trouvé dans ce document."
 }

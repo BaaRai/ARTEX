@@ -2831,5 +2831,9 @@
   "Binary file · {total} (hex view).": "Tệp nhị phân · {total} (xem dạng hex).",
   "Folder": "Thư mục",
   "Format JSON": "Định dạng JSON",
-  "Resize panel": "Thay đổi kích thước bảng"
+  "Resize panel": "Thay đổi kích thước bảng",
+  "Slide {num}": "Trang chiếu {num}",
+  "Legacy Office file · extracted readable text. Download for full formatting.": "Tệp Office cũ · đã trích xuất văn bản đọc được. Tải xuống để xem đầy đủ định dạng.",
+  "This document could not be displayed.": "Không thể hiển thị tài liệu này.",
+  "No readable text found in this document.": "Không tìm thấy văn bản đọc được trong tài liệu này."
 }

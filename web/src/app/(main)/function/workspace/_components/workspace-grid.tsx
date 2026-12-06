@@ -39,8 +39,14 @@ export function WorkspaceFileIcon({ path, className }: { path: string; className
       return <ImageIcon className={cn("text-sky-500", className)} />;
     case "pdf":
       return <FileTextIcon className={cn("text-rose-500", className)} />;
+    case "spreadsheet":
     case "csv":
       return <FileSpreadsheetIcon className={cn("text-emerald-500", className)} />;
+    case "document":
+    case "rtf":
+      return <FileTextIcon className={cn("text-blue-500", className)} />;
+    case "presentation":
+      return <FileTextIcon className={cn("text-orange-500", className)} />;
     case "video":
       return <FilmIcon className={cn("text-amber-500", className)} />;
     case "audio":

@@ -2831,5 +2831,9 @@
   "Binary file · {total} (hex view).": "Arquivo binário · {total} (visualização hex).",
   "Folder": "Pasta",
   "Format JSON": "Formatar JSON",
-  "Resize panel": "Redimensionar painel"
+  "Resize panel": "Redimensionar painel",
+  "Slide {num}": "Slide {num}",
+  "Legacy Office file · extracted readable text. Download for full formatting.": "Arquivo Office legado · texto legível extraído. Baixe para ver a formatação completa.",
+  "This document could not be displayed.": "Não foi possível exibir este documento.",
+  "No readable text found in this document.": "Nenhum texto legível encontrado neste documento."
 }

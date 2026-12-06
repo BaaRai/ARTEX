@@ -2831,5 +2831,9 @@
   "Binary file · {total} (hex view).": "İkili dosya · {total} (hex görünümü).",
   "Folder": "Klasör",
   "Format JSON": "JSON biçimlendir",
-  "Resize panel": "Paneli yeniden boyutlandır"
+  "Resize panel": "Paneli yeniden boyutlandır",
+  "Slide {num}": "Slayt {num}",
+  "Legacy Office file · extracted readable text. Download for full formatting.": "Eski Office dosyası · okunabilir metin çıkarıldı. Tam biçimlendirme için indirin.",
+  "This document could not be displayed.": "Bu belge görüntülenemedi.",
+  "No readable text found in this document.": "Bu belgede okunabilir metin bulunamadı."
 }
