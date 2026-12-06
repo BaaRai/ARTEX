@@ -2142,6 +2142,13 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 			confidence = "inferred"
 		}
 	}
+	// The server itself tied this tool_output fact to a recorded tool_result,
+	// so a fact sent without confidence is stored as observed (#1053): the
+	// stored fact describes what was verified and prove_goal can accept it. A
+	// confidence the caller set is kept as given, and no other fact is labelled.
+	if confidence == "" && source == factSourceToolOutput && prov == factProvenanceRecorded && provActivity > 0 {
+		confidence = "observed"
+	}
 	payload := map[string]any{"summary": it.Summary, "source": source, "provenance": prov}
 	if it.Outcome != "" && it.Outcome != "verified" && it.Outcome != "negative" && it.Outcome != "blocked" && it.Outcome != "incomplete" {
 		return 0, fmt.Errorf("invalid fact outcome")
