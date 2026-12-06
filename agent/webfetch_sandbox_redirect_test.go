@@ -66,16 +66,18 @@ func sandboxRedirectCtx() context.Context {
 	}))
 }
 
-// In ARTEX_SANDBOX=required mode, WebFetch through a proxy checks every
-// redirect hop against the task's egress policy: the sandbox dialer only sees
-// the proxy, so a hop to IMDS, a private address or an out-of-scope domain
-// must be refused before the proxy is asked for it.
-func TestSandboxWebFetchProxyRedirectChecksEgressPolicy(t *testing.T) {
+// In ARTEX_SANDBOX=required mode, WebFetch checks every redirect hop against
+// the task's egress policy before dialing it. A hop to IMDS, a private address,
+// a loopback address or an out-of-scope domain is refused, and an in-scope hop
+// is followed. WebFetch dials the target directly (the recording proxy is
+// dropped in sandbox mode), so each hop is also validated by the sandbox dialer.
+func TestSandboxWebFetchRedirectChecksEgressPolicy(t *testing.T) {
 	pinNoiseOff(t)
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
 	t.Cleanup(func() { SetSandboxExecutor(nil) })
 
-	const first = "http://allowed.example/start"
+	ctx := sandboxRedirectCtx()
+
 	for name, location := range map[string]string{
 		"imds":             "http://169.254.169.254/latest/meta-data/iam/security-credentials/",
 		"out-of-scope":     "http://evil.example/collect",
@@ -83,17 +85,11 @@ func TestSandboxWebFetchProxyRedirectChecksEgressPolicy(t *testing.T) {
 		"loopback-address": "http://127.0.0.2:8080/",
 	} {
 		t.Run(name, func(t *testing.T) {
-			proxy, seen := redirectProxy(t, first, location)
-			text, isErr := callWebFetch(t, sandboxRedirectCtx(), proxy.URL, first)
-			got := seen()
-			for _, u := range got {
-				if u == location {
-					t.Fatalf("the proxy was asked for the denied redirect target %s (proxy log %q)", location, got)
-				}
-			}
-			if len(got) != 1 || got[0] != first {
-				t.Fatalf("proxy log = %q, want only %s", got, first)
-			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, location, http.StatusFound)
+			}))
+			t.Cleanup(srv.Close)
+			text, isErr := callWebFetch(t, ctx, "", srv.URL+"/start")
 			if !isErr || !strings.Contains(text, "sandbox WebFetch blocked redirect") {
 				t.Fatalf("want a sandbox redirect refusal, got isError=%v text=%q", isErr, text)
 			}
@@ -101,13 +97,17 @@ func TestSandboxWebFetchProxyRedirectChecksEgressPolicy(t *testing.T) {
 	}
 
 	t.Run("in-scope hop is followed", func(t *testing.T) {
-		const location = "http://www.allowed.example/next"
-		proxy, seen := redirectProxy(t, first, location)
-		text, isErr := callWebFetch(t, sandboxRedirectCtx(), proxy.URL, first)
-		if got := seen(); len(got) != 2 || got[0] != first || got[1] != location {
-			t.Fatalf("proxy log = %q, want %s then %s", got, first, location)
-		}
-		if isErr || !strings.Contains(text, "PROXIED_BODY") {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/next" {
+				w.Header().Set("Content-Type", "text/plain")
+				_, _ = w.Write([]byte("OK_BODY"))
+				return
+			}
+			http.Redirect(w, r, "/next", http.StatusFound)
+		}))
+		t.Cleanup(srv.Close)
+		text, isErr := callWebFetch(t, ctx, "", srv.URL+"/start")
+		if isErr || !strings.Contains(text, "OK_BODY") {
 			t.Fatalf("want the in-scope hop fetched, got isError=%v text=%q", isErr, text)
 		}
 	})
