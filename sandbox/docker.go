@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -256,6 +257,44 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 		return fmt.Errorf("create network %s: HTTP %d: %s", name, cresp.StatusCode, string(raw))
 	}
 	return nil
+}
+
+// proxyNeverList is the ARTEX_NEVER_CIDRS of a task's proxy: neverCIDRs, the
+// subnets of the egress network, and the NAT64 forms of the denied IPv4 ranges.
+// Every task's proxy and the Docker host's gateway are on the egress network,
+// and a proxy accepts any client that reaches it, so no scope may open it.
+func (b *DockerBackend) proxyNeverList(ctx context.Context) (string, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks/"+url.PathEscape(b.cfg.EgressNet), nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var n struct {
+		IPAM struct {
+			Config []struct {
+				Subnet string `json:"Subnet"`
+			} `json:"Config"`
+		} `json:"IPAM"`
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("inspect network %s: HTTP %d", b.cfg.EgressNet, resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&n); err != nil {
+		return "", fmt.Errorf("inspect network %s: %w", b.cfg.EgressNet, err)
+	}
+	never := mustParsePrefixes(neverCIDRs)
+	for _, c := range n.IPAM.Config {
+		if c.Subnet == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(c.Subnet)
+		if err != nil {
+			return "", fmt.Errorf("network %s: subnet %q: %w", b.cfg.EgressNet, c.Subnet, err)
+		}
+		never = append(never, p.Masked())
+	}
+	never, _ = withNAT64Never(never, nil)
+	return joinPrefixes(never), nil
 }
 
 func (b *DockerBackend) connectNetwork(ctx context.Context, netName, containerID string) error {
@@ -625,6 +664,10 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 
 	// Recreate proxy if missing or scope changed.
 	if tc.proxyID == "" || tc.scopeHash != sh {
+		never, err := b.proxyNeverList(ctx)
+		if err != nil {
+			return nil, err
+		}
 		b.removeContainer(ctx, proxyName)
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
@@ -636,6 +679,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
 				fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
 				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
+				"ARTEX_NEVER_CIDRS=" + never,
 			},
 			"Labels": map[string]string{
 				LabelTask:      taskID,
