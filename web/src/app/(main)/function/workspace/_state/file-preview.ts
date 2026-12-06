@@ -439,3 +439,39 @@ export function parseJsonl(content: string, maxRecords = JSONL_PREVIEW_MAX_RECOR
 
   return { records, totalLines, truncated };
 }
+
+export type WorkspaceSortField = "name" | "size" | "mtime";
+export type WorkspaceSortDirection = "asc" | "desc";
+
+export interface SortableWorkspaceEntry {
+  name: string;
+  dir: boolean;
+  size: number;
+  mtime: number;
+}
+
+/**
+ * Sorts workspace entries while keeping folders grouped before files.
+ * Uses numeric-aware case-insensitive name comparison as both primary (for
+ * "name") and tie-breaker ordering.
+ */
+export function sortWorkspaceEntries<T extends SortableWorkspaceEntry>(
+  entries: readonly T[],
+  field: WorkspaceSortField,
+  direction: WorkspaceSortDirection,
+): T[] {
+  const dirSign = direction === "asc" ? 1 : -1;
+  return [...entries].sort((a, b) => {
+    if (a.dir !== b.dir) return a.dir ? -1 : 1;
+    let cmp = 0;
+    if (field === "size") {
+      cmp = a.size - b.size;
+    } else if (field === "mtime") {
+      cmp = a.mtime - b.mtime;
+    } else {
+      cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    }
+    if (cmp !== 0) return cmp * dirSign;
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  });
+}

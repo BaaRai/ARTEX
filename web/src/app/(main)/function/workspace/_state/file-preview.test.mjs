@@ -8,6 +8,7 @@ import {
   isWorkspaceJsonl,
   parseCsv,
   parseJsonl,
+  sortWorkspaceEntries,
   workspaceAudioType,
   workspaceBinaryPreviewType,
   workspaceImageType,
@@ -318,4 +319,34 @@ test("parseJsonl pretty-prints each line, extracts summaries, and handles invali
   assert.ok(parsed.records[0].pretty.includes('\n  "type": "http"'));
   assert.equal(parsed.records[1].valid, false);
   assert.equal(parsed.records[2].line, 3);
+});
+
+test("sortWorkspaceEntries keeps folders first and sorts by name, size, and mtime", () => {
+  const entries = [
+    { name: "b.txt", dir: false, size: 100, mtime: 2000 },
+    { name: "folderB", dir: true, size: 0, mtime: 1000 },
+    { name: "a.txt", dir: false, size: 500, mtime: 3000 },
+    { name: "folderA", dir: true, size: 0, mtime: 4000 },
+  ];
+
+  assert.deepEqual(
+    sortWorkspaceEntries(entries, "name", "asc").map((e) => e.name),
+    ["folderA", "folderB", "a.txt", "b.txt"],
+  );
+  assert.deepEqual(
+    sortWorkspaceEntries(entries, "size", "desc").map((e) => e.name),
+    ["folderA", "folderB", "a.txt", "b.txt"],
+  );
+  assert.deepEqual(
+    sortWorkspaceEntries(entries, "size", "asc").map((e) => e.name),
+    ["folderA", "folderB", "b.txt", "a.txt"],
+  );
+  assert.deepEqual(
+    sortWorkspaceEntries(entries, "mtime", "desc").map((e) => e.name),
+    ["folderA", "folderB", "a.txt", "b.txt"],
+  );
+  assert.deepEqual(
+    sortWorkspaceEntries(entries, "mtime", "asc").map((e) => e.name),
+    ["folderB", "folderA", "b.txt", "a.txt"],
+  );
 });

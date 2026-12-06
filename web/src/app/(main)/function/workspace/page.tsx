@@ -3,6 +3,8 @@
 import * as React from "react";
 
 import {
+  ArrowDownIcon,
+  ArrowUpIcon,
   DownloadIcon,
   EyeIcon,
   FolderIcon,
@@ -25,6 +27,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { SortableHead } from "@/components/ui/sortable-head";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -33,6 +36,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
+import { useStoredSortPreference } from "@/lib/sort-preference";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -49,6 +53,8 @@ import {
 } from "./_components/file-preview";
 import { WorkspaceFileIcon, WorkspaceGrid } from "./_components/workspace-grid";
 import {
+  sortWorkspaceEntries,
+  type WorkspaceSortField,
   workspaceAudioType,
   workspaceBinaryPreviewType,
   workspaceImageType,
@@ -63,6 +69,8 @@ import {
 } from "./_state/workspace-page.reducer";
 
 const VIEW_MODE_STORAGE_KEY = "artex.workspace.viewMode";
+const SORT_STORAGE_KEY = "artex.workspace.sort";
+const WORKSPACE_SORT_FIELDS: readonly WorkspaceSortField[] = ["name", "size", "mtime"];
 const SHEET_WIDTH_STORAGE_KEY = "artex.workspace.sheetWidth";
 const DEFAULT_SHEET_WIDTH = 768;
 const MIN_SHEET_WIDTH = 420;
@@ -120,7 +128,27 @@ export default function WorkspacePage() {
     [setUrlPath],
   );
   const { list, viewMode } = state;
-  const { items: entries } = list;
+  const [sortPref, setSortPref] = useStoredSortPreference<WorkspaceSortField>(
+    SORT_STORAGE_KEY,
+    WORKSPACE_SORT_FIELDS,
+    "name",
+    "asc",
+  );
+  const handleSort = React.useCallback(
+    (field: WorkspaceSortField) => {
+      setSortPref((cur) => {
+        if (cur.field === field) {
+          return { field, direction: cur.direction === "asc" ? "desc" : "asc" };
+        }
+        return { field, direction: field === "name" ? "asc" : "desc" };
+      });
+    },
+    [setSortPref],
+  );
+  const entries = React.useMemo(
+    () => sortWorkspaceEntries(list.items, sortPref.field, sortPref.direction),
+    [list.items, sortPref.field, sortPref.direction],
+  );
   // Counts as loading until the first listing settles (the list starts out idle).
   const loading = list.loading || !list.loaded;
   const { editor: edit, mkdir } = state;
@@ -378,23 +406,75 @@ export default function WorkspacePage() {
       </div>
 
       {viewMode === "grid" ? (
-        <WorkspaceGrid
-          entries={entries}
-          loading={loading}
-          onNavigate={navigateTo}
-          onOpenFile={openFile}
-          onDownload={downloadFile}
-          onDelete={del}
-        />
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-end gap-1">
+            {(
+              [
+                ["name", t("Name")],
+                ["size", t("Size")],
+                ["mtime", t("Modified")],
+              ] as const
+            ).map(([field, label]) => {
+              const active = sortPref.field === field;
+              return (
+                <Button
+                  key={field}
+                  type="button"
+                  variant={active ? "secondary" : "ghost"}
+                  size="xs"
+                  onClick={() => handleSort(field)}
+                  className="gap-1"
+                >
+                  <span>{label}</span>
+                  {active &&
+                    (sortPref.direction === "asc" ? (
+                      <ArrowUpIcon className="size-3" />
+                    ) : (
+                      <ArrowDownIcon className="size-3" />
+                    ))}
+                </Button>
+              );
+            })}
+          </div>
+          <WorkspaceGrid
+            entries={entries}
+            loading={loading}
+            onNavigate={navigateTo}
+            onOpenFile={openFile}
+            onDownload={downloadFile}
+            onDelete={del}
+          />
+        </div>
       ) : (
         <Card>
           <CardContent className="p-0">
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>{t("Name")}</TableHead>
-                  <TableHead className="w-28 text-right">{t("Size")}</TableHead>
-                  <TableHead className="w-40">{t("Modified")}</TableHead>
+                  <SortableHead
+                    field="name"
+                    label={t("Name")}
+                    activeField={sortPref.field}
+                    direction={sortPref.direction}
+                    onSort={handleSort}
+                  />
+                  <SortableHead
+                    field="size"
+                    label={t("Size")}
+                    activeField={sortPref.field}
+                    direction={sortPref.direction}
+                    align="right"
+                    className="w-28 text-right"
+                    onSort={handleSort}
+                  />
+                  <SortableHead
+                    field="mtime"
+                    label={t("Modified")}
+                    activeField={sortPref.field}
+                    direction={sortPref.direction}
+                    className="w-40"
+                    onSort={handleSort}
+                  />
                   <TableHead className="w-24 text-right">{t("Actions")}</TableHead>
                 </TableRow>
               </TableHeader>
