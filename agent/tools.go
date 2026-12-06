@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	acperm "github.com/Autumn-27/norma/permission"
@@ -1183,11 +1184,13 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
+		"cvss_vector":          str("optional: canonical CVSS v3.1 base vector for this finding, e.g. AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N (the CVSS:3.1/ prefix and any case are accepted). Fill it whenever you know the attack requirements — it drives the report ordering, the exports and the panel. Omit rather than guess: a wrong vector outranks no vector."),
 	}, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
 			Counterevidence                              string            `json:"counterevidence"`
 			ConfidenceRationale                          string            `json:"confidence_rationale"`
+			CvssVector                                   string            `json:"cvss_vector"`
 			ForceRegister                                bool              `json:"force_register"`
 			IntentID                                     json.RawMessage   `json:"intent_id"`
 			AssetIDs                                     []json.RawMessage `json:"asset_ids"`
@@ -1290,6 +1293,29 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 			t.notifyFinding(iid, a.Summary)
 		}
+		// Onda 13: score what was just recorded. The CVSS pipeline (columns, API,
+		// exports, panel) had no producer — measured on the live DB: 102 findings,
+		// zero vectors. report_finding is the surface every agent already calls when
+		// it confirms a defect, so scoring rides on it instead of adding a second
+		// tool the model has to remember. A rejected vector never costs the finding:
+		// it degrades to a note the caller can act on.
+		var cvssScore *float64
+		var cvssStored, cvssNote string
+		if vec := strings.TrimSpace(a.CvssVector); vec != "" {
+			ana, cerr := cvss.Analyze(vec)
+			switch {
+			case cerr != nil:
+				cvssNote = "CVSS vector rejected (" + cerr.Error() + "); the finding stays unscored. Fix the metric and score it later via the findings API."
+			default:
+				sc, serr := t.ts.ScoreFindingCVSS(ctx, recorded.FindingID, ana.Vector, false)
+				if serr != nil {
+					cvssNote = "CVSS vector validated but not stored: " + serr.Error()
+				} else {
+					cvssScore = &sc
+					cvssStored = ana.Vector
+				}
+			}
+		}
 		if t.notify != nil {
 			t.notify()
 		}
@@ -1301,9 +1327,13 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		result := struct {
 			*db.RecordedFinding
-			EvidenceStatus string `json:"evidence_status"`
-			EvidenceNote   string `json:"evidence_note,omitempty"`
+			EvidenceStatus string   `json:"evidence_status"`
+			EvidenceNote   string   `json:"evidence_note,omitempty"`
+			CvssScore      *float64 `json:"cvss_score,omitempty"`
+			CvssVector     string   `json:"cvss_vector,omitempty"`
+			CvssNote       string   `json:"cvss_note,omitempty"`
 		}{RecordedFinding: recorded, EvidenceStatus: "bound"}
+		result.CvssScore, result.CvssVector, result.CvssNote = cvssScore, cvssStored, cvssNote
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "Finding saved without bound traffic (recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset is bound). Bind verified HTTP traffic via bind_finding_traffic or the findings page; for non-HTTP goals, prove the goal with a fact backed by a recorded operator message. Do not create the finding again."

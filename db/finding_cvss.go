@@ -35,3 +35,11 @@ func (d *DB) SetFindingCVSS(ctx context.Context, findingID int64, vector string,
 	}
 	return a.Base, nil
 }
+
+// ScoreFindingCVSS is the store-level entry point for the agent lane: report_finding
+// scores the finding it just recorded (onda 13 — the CVSS pipeline had no producer,
+// measured 102 findings with zero vectors). findingID is the findings-table id, not
+// the exploration node id.
+func (s *ExplorationStore) ScoreFindingCVSS(ctx context.Context, findingID int64, vector string, confirmed bool) (float64, error) {
+	return s.db.SetFindingCVSS(ctx, findingID, vector, confirmed)
+}
