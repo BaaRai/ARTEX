@@ -100,7 +100,7 @@ func TestSideActualChatCheckpointToolResultAndTranscriptIsolation(t *testing.T) 
 			if tools != 1 {
 				t.Fatalf("main fixture tool executions: %d", tools)
 			}
-			req, err := sidequestion.BuildRequest(last, nil, "side-only-question")
+			req, err := sidequestion.CloneRequest(last.Request)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -48,6 +48,7 @@ export type SettingsRequest =
   | "keenableKey"
   | "proxy"
   | "globalProxy"
+  | "globalProxyTest"
   | "workers"
   | "test";
 
@@ -97,6 +98,7 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     "keenableKey",
     "proxy",
     "globalProxy",
+    "globalProxyTest",
     "workers",
     "test",
   ]),

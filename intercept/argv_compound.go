@@ -87,37 +87,54 @@ func (w *argvWalk) step() bool {
 	return true
 }
 
-// argvCompoundMatches reports whether any command executed within a Bash tool
-// call matches or may match the deny/ask prefix rule tokens. See
-// argvCompoundMatch.
-func argvCompoundMatches(tokens []string, toolName string, input []byte) bool {
-	return argvCompoundMatch(tokens, toolName, input) != argvNoMatch
+// parseBashCommand extracts the "command" field from a Bash tool input and
+// parses it once with the Bash parser. Callers reuse the resulting *syntax.File
+// across both decoded text rules and compound argv rules.
+func parseBashCommand(input []byte) (*syntax.File, string, bool) {
+	var in struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(input, &in) != nil || strings.TrimSpace(in.Command) == "" {
+		return nil, "", false
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(in.Command), "")
+	if err != nil {
+		return nil, "", false
+	}
+	return f, in.Command, true
 }
 
 // argvCompoundMatch matches the deny/ask prefix rule tokens against every
 // command executed within a Bash tool call. It parses the entire Bash line,
 // walks every *syntax.CallExpr in the AST, strips known wrapper programs, and
 // recurses into eval, shell -c, su -c, env -S, flock -c, and parallel
-// command-string payloads and into the literal text a shell reads from a
-// here-string, here-document, process substitution or pipe, up to
-// argvMaxNestedPayloads deep.
+// command-string payloads, trap actions, alias values, and into the literal
+// text a shell reads from a here-string, here-document, process substitution,
+// pipe or --rcfile, up to argvMaxNestedPayloads deep.
+//
+// Documented limits, not matched: a script file (bash script.sh, sh < file)
+// is not read, and neither is code a program other than a shell runs, such as
+// awk 'BEGIN{system("...")}', python3 -c 'os.system("...")', perl -e or
+// node -e.
 //
 // Parse errors never panic and always return argvNoMatch.
 func argvCompoundMatch(tokens []string, toolName string, input []byte) argvMatch {
 	if toolName != "Bash" || len(tokens) == 0 {
 		return argvNoMatch
 	}
-	var in struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal(input, &in) != nil {
+	f, _, ok := parseBashCommand(input)
+	if !ok {
 		return argvNoMatch
 	}
-	if strings.TrimSpace(in.Command) == "" {
+	return argvCompoundMatchFile(tokens, f)
+}
+
+func argvCompoundMatchFile(tokens []string, f *syntax.File) argvMatch {
+	if f == nil || len(tokens) == 0 {
 		return argvNoMatch
 	}
 	w := &argvWalk{rule: tokens}
-	if bashCommandMatchesArgv(w, in.Command, 0) {
+	if bashFileMatchesArgv(w, f, 0) {
 		return argvMatched
 	}
 	if w.possible {
@@ -126,26 +143,17 @@ func argvCompoundMatch(tokens []string, toolName string, input []byte) argvMatch
 	return argvNoMatch
 }
 
-// bashDecodedInput returns the input of a Bash call with its command replaced
-// by the commands the shell runs, joined by "; ", each word decoded as callWordOf
-// decodes it (backslash escapes, line continuations, single and double quotes,
-// $'...'), so a text rule written for "rm -rf" also meets r\m -rf. A word
-// that holds an expansion is kept as written. ok is false for another tool, or
-// when the command is empty or does not parse.
-func bashDecodedInput(toolName string, input []byte) (string, bool) {
-	if toolName != "Bash" {
+// bashDecodedInputFromAST returns the input of a Bash call with its command
+// replaced by the commands the shell runs, joined by "; ", each word decoded as
+// callWordOf decodes it (backslash escapes, line continuations, single and
+// double quotes, $'...'), so a text rule written for "rm -rf" also meets
+// r\m -rf. A word that holds an expansion is kept as written.
+func bashDecodedInputFromAST(input []byte, f *syntax.File) (string, bool) {
+	if f == nil {
 		return "", false
 	}
 	var in map[string]json.RawMessage
 	if json.Unmarshal(input, &in) != nil {
-		return "", false
-	}
-	var command string
-	if json.Unmarshal(in["command"], &command) != nil || strings.TrimSpace(command) == "" {
-		return "", false
-	}
-	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
-	if err != nil {
 		return "", false
 	}
 	printer := syntax.NewPrinter()
@@ -180,7 +188,22 @@ func bashDecodedInput(toolName string, input []byte) (string, bool) {
 	if enc.Encode(strings.Join(cmds, "; ")) != nil {
 		return "", false
 	}
-	in["command"] = bytes.Clone(bytes.TrimSpace(buf.Bytes()))
+	for k := range in {
+		if strings.EqualFold(k, "command") {
+			delete(in, k)
+		}
+	}
+	cmdJSON := bytes.TrimSpace(buf.Bytes())
+	if len(in) == 0 {
+		// Common case: {"command":"..."} with no sibling fields.
+		var out strings.Builder
+		out.Grow(len(cmdJSON) + 13)
+		out.WriteString(`{"command":`)
+		out.Write(cmdJSON)
+		out.WriteByte('}')
+		return out.String(), true
+	}
+	in["command"] = bytes.Clone(cmdJSON)
 	buf.Reset()
 	if enc.Encode(in) != nil {
 		return "", false
@@ -197,6 +220,10 @@ func bashCommandMatchesArgv(w *argvWalk, command string, depth int) bool {
 	if err != nil {
 		return false
 	}
+	return bashFileMatchesArgv(w, f, depth)
+}
+
+func bashFileMatchesArgv(w *argvWalk, f *syntax.File, depth int) bool {
 	outer := w.stdin
 	defer func() { w.stdin = outer }()
 	piped := map[*syntax.Stmt]*argvFeed{}
@@ -361,6 +388,12 @@ func callMatchesArgv(w *argvWalk, argv []callWord, depth int) bool {
 
 	case prog == "parallel":
 		return parallelMatchesArgv(w, rest, depth)
+
+	case prog == "trap":
+		return trapMatchesArgv(w, rest, depth)
+
+	case prog == "alias":
+		return aliasMatchesArgv(w, rest, depth)
 	}
 
 	candidates, truncated := stripOneWrapperCandidates(prog, rest)
@@ -368,6 +401,9 @@ func callMatchesArgv(w *argvWalk, argv []callWord, depth int) bool {
 		w.possible = true
 	}
 	for _, next := range candidates {
+		if prog == "xargs" {
+			next = xargsReplaced(w, rest[:len(rest)-len(next)], next)
+		}
 		if len(next) > 0 && len(next) < len(argv) {
 			if callMatchesArgv(w, next, depth) {
 				return true
@@ -690,8 +726,9 @@ var (
 // shellMatchesArgv parses a shell's leading options (combined short clusters
 // containing c or s, -o/+o and -O/+O with a value, known long options, and --)
 // and matches what the shell runs: the -c (or --command) payload; with -s or
-// without an operand, the script it reads on stdin; or a script operand that
-// is a process substitution or stdin. A payload or option word built at run
+// without an operand, the script it reads on stdin; a script operand that
+// is a process substitution or stdin; and the --rcfile or --init-file script
+// (see rcFileMatches). A payload or option word built at run
 // time, -c without its payload, or an unknown option followed by more words
 // counts as a possible match. A script file operand is not read.
 func shellMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
@@ -706,8 +743,8 @@ func shellMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 	for i < len(args) {
 		if !args[i].Literal {
 			// It may be -c, or the payload of an earlier -c. Alone at the
-			// end, it is the script operand.
-			if hasC || i+1 < len(args) {
+			// end, it is the script operand, unless it is --rcfile=<(...).
+			if hasC || i+1 < len(args) || isRCFileAssign(args[i].word) {
 				w.possible = true
 				return false
 			}
@@ -728,6 +765,9 @@ func shellMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 					return nestedMatches(w, val, depth)
 				}
 				if shellLongArg[flagName] {
+					if rcFileMatches(w, callWord{Value: val, Literal: true}, depth) {
+						return true
+					}
 					i++
 					continue
 				}
@@ -747,6 +787,9 @@ func shellMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 			if shellLongArg[name] {
 				if i+1 >= len(args) {
 					return false
+				}
+				if rcFileMatches(w, args[i+1], depth) {
+					return true
 				}
 				i += 2
 				continue
@@ -801,6 +844,30 @@ func shellMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 		return feedMatches(w, w.stdin, depth)
 	}
 	return feedMatches(w, scriptFeed(args[i], w.stdin), depth)
+}
+
+// rcFileMatches matches the file a shell runs before its commands (--rcfile
+// FILE, --init-file FILE): the text of a process substitution is read as a
+// script; /dev/null runs nothing; any other file is code the matcher does not
+// read, and counts as a possible match.
+func rcFileMatches(w *argvWalk, file callWord, depth int) bool {
+	if feed := scriptFeed(file, w.stdin); feed != nil {
+		return feedMatches(w, feed, depth)
+	}
+	if !file.Literal || file.Value != "/dev/null" {
+		w.possible = true
+	}
+	return false
+}
+
+// isRCFileAssign reports whether word is --rcfile=... or --init-file=...
+// with a value built at run time, such as a process substitution.
+func isRCFileAssign(word *syntax.Word) bool {
+	if word == nil || len(word.Parts) == 0 {
+		return false
+	}
+	lit, ok := word.Parts[0].(*syntax.Lit)
+	return ok && (strings.HasPrefix(lit.Value, "--rcfile=") || strings.HasPrefix(lit.Value, "--init-file="))
 }
 
 // runnerMatchesArgv handles su, runuser and script, which run a shell command
@@ -1067,6 +1134,131 @@ func evalPayload(args []callWord) (payload string, opaque bool) {
 		}
 	}
 	return strings.Join(parts, " "), opaque
+}
+
+// codeMatches matches a word a builtin runs later as shell code (a trap
+// action, an alias value). A word built at run time, or text the parser
+// refuses, counts as a possible match.
+func codeMatches(w *argvWalk, code callWord, depth int) bool {
+	if code.Literal {
+		if _, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(code.Value), ""); err != nil {
+			w.possible = true
+			return false
+		}
+	}
+	return nestedWordMatches(w, code, depth)
+}
+
+// trapMatchesArgv matches the action of trap ACTION SIGNAL..., which the shell
+// runs as a command line when the signal (or EXIT) arrives. trap -l and trap
+// -p only list; an action that is - or empty runs nothing, and a single operand is a
+// signal to reset. Any other option counts as a possible match.
+func trapMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
+	i := 0
+	if len(args) > 0 && args[0].Literal && len(args[0].Value) > 1 && args[0].Value[0] == '-' {
+		if args[0].Value != "--" {
+			if strings.Trim(args[0].Value[1:], "lpP") != "" {
+				w.possible = true
+			}
+			return false
+		}
+		i = 1
+	}
+	if len(args)-i < 2 || args[i].Literal && args[i].Value == "-" {
+		return false
+	}
+	return codeMatches(w, args[i], depth)
+}
+
+// aliasMatchesArgv matches each alias NAME=VALUE definition as the command
+// line VALUE followed by the words written after NAME where it is used, which
+// are only known there ($__opaque). With expand_aliases a later NAME runs
+// VALUE, so alias x=rm matches a rule on rm. A definition built at run time
+// counts as a possible match; alias with no definition only prints.
+func aliasMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
+	for _, a := range args {
+		if !a.Literal {
+			w.possible = true
+			continue
+		}
+		if _, value, ok := strings.Cut(a.Value, "="); ok && codeMatches(w, callWord{Value: value + " $__opaque", Literal: true}, depth) {
+			return true
+		}
+	}
+	return false
+}
+
+// xargsReplaced applies xargs -I REPL, -IREPL, --replace[=REPL] or -i[REPL]
+// (REPL {} by default), read from opts, the options before the command cmd.
+// xargs puts an input line in place of REPL in every word: a program word
+// that holds REPL is only known at run time and counts as a possible match,
+// and REPL in another word becomes $__opaque and stops being literal, so a
+// shell -c payload made of it and a wrapper around it are read as built at run
+// time. Without a replace string cmd is returned unchanged.
+func xargsReplaced(w *argvWalk, opts, cmd []callWord) []callWord {
+	spec := wrapperSpecs["xargs"]
+	repl, known := "", true
+	for i := 0; i < len(opts); i++ {
+		tok := opts[i].Value
+		switch {
+		case tok == "--replace" || tok == "-i":
+			repl = "{}"
+		case strings.HasPrefix(tok, "--replace="):
+			repl = tok[len("--replace="):]
+		case strings.HasPrefix(tok, "--"):
+			if name := tok[2:]; spec.longArg[name] {
+				i++
+			}
+		case strings.HasPrefix(tok, "-"):
+			for j := 1; j < len(tok); j++ {
+				ch := tok[j]
+				if ch == 'I' && j+1 == len(tok) && i+1 < len(opts) {
+					i++
+					repl, known = opts[i].Value, opts[i].Literal
+					break
+				}
+				if ch == 'I' || ch == 'i' {
+					repl = tok[j+1:]
+					if repl == "" {
+						repl = "{}"
+					}
+					break
+				}
+				if strings.IndexByte(spec.shortArg, ch) >= 0 {
+					if j+1 == len(tok) {
+						i++
+					}
+					break
+				}
+				if strings.IndexByte(spec.shortOptAtt+spec.shortOptAmb, ch) >= 0 {
+					break
+				}
+			}
+		}
+	}
+	if !known {
+		w.possible = true
+		return cmd
+	}
+	if repl == "" || len(cmd) == 0 {
+		return cmd
+	}
+	prog := cmd[0].Value
+	if !cmd[0].Literal {
+		prog, _ = programBase(cmd[0].word) // a word with no fixed name is a possible match already
+	}
+	if strings.Contains(prog, repl) {
+		w.possible = true
+	}
+	out := make([]callWord, len(cmd))
+	copy(out, cmd)
+	for k := 1; k < len(out); k++ {
+		if out[k].Literal && strings.Contains(out[k].Value, repl) {
+			out[k].Value = strings.ReplaceAll(out[k].Value, repl, "$__opaque")
+			out[k].Literal = false
+		}
+	}
+	return out
 }
 
 // envMatchesArgv handles env's options (including -S/--split-string, whose
@@ -1582,7 +1774,8 @@ var wrapperSpecs = map[string]wrapperSpec{
 		shortOptAtt: "ei",
 		shortOptAmb: "l",
 		longNoArg:   strSet("null", "open-tty", "interactive", "no-run-if-empty", "verbose", "exit", "show-limits"),
-		longArg:     strSet("arg-file", "delimiter", "eof", "replace", "max-lines", "max-args", "max-procs", "max-chars", "process-slot-var"),
+		longArg:     strSet("arg-file", "delimiter", "eof", "max-lines", "max-args", "max-procs", "max-chars", "process-slot-var"),
+		longOptVal:  strSet("replace"), // --replace[=R]: the next word is the command
 	},
 	"busybox": {
 		stopLong: strSet("list", "list-full", "list-modules", "install"),

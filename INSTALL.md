@@ -52,9 +52,15 @@ cd ARTEX
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
 # set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
 # (openssl rand -hex 32)
-docker compose up -d --build
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose up -d
 docker compose logs artex | grep "Setup token"
 ```
+
+The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
+services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
+(the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
 Open <http://localhost:8787>, paste the setup token, then choose the console password.
 
@@ -75,7 +81,10 @@ Docker Desktop serves host bind mounts in a way that defeats the agent isolation
 `artex` container can restart in a loop with `self-test failed`. Layer the named-volume file:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
+# From this checkout — the build-only sandbox images need an explicit build (#900):
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
 Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). Docker Engine inside WSL2
@@ -111,9 +120,8 @@ not the console afterwards.
 
 - Prebuilt binaries and release archives: see [Installation](README.md#installation) options 3 and 5.
 - Build the binary from source: see option 4 in the same section.
-- Prebuilt GHCR images: the image is published from the next tagged release. Until then,
-  `docker-compose.ghcr.yml` and `docker pull ghcr.io/baarai/artex` return `denied`; use the checkout
-  build above.
+- Prebuilt GHCR images: `0.7.1` and later are published and pull anonymously; see
+  [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
 
 ## Troubleshooting
 
@@ -195,13 +203,16 @@ does not reset an existing password.
 
 ### The GHCR image cannot be pulled
 
-The release image is not published yet. Use the checkout build in [Option 2](#option-2-docker-compose-manual)
-until the next tagged release.
+`ghcr.io/baarai/artex:0.7.1` pulls without GHCR credentials. A `denied` error means the tag is
+misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.1` or
+`latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
 
 ## Update and back up
 
-Update a checkout build with `./update.sh`, or rebuild with `docker compose up -d --build` after a
-`git pull`. Back up PostgreSQL, `./data` and `./keys`: see [Backups](README.md#backups). A database
+Update a checkout build with `./update.sh`, or after a `git pull` rebuild the images with the two
+`docker compose … build` commands from [Option 2](#option-2-docker-compose-manual) (the
+`--profile build-only` one rebuilds the per-task sandbox images too) and run `docker compose up -d`.
+Back up PostgreSQL, `./data` and `./keys`: see [Backups](README.md#backups). A database
 dump without `keys/secret.key` cannot restore the encrypted secrets.
 
 ## Getting help

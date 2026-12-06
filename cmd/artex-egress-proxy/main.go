@@ -41,8 +41,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("[egress-proxy] invalid scope policy: %v", err)
 	}
-	// Ranges no scope may open (set by the Kubernetes backend: cluster networks,
-	// API server, metadata).
+	// Ranges no scope may open, set by both backends (loopback, link-local,
+	// metadata; cluster ranges, or the Docker networks and bridge gateways).
 	for _, c := range sandbox.ParseCSV(os.Getenv("ARTEX_NEVER_CIDRS")) {
 		pfx, err := netip.ParsePrefix(c)
 		if err != nil {
@@ -57,7 +57,7 @@ func main() {
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
-	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d", taskID, httpAddr, socksAddr, len(domains), len(cidrs))
+	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never))
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
 		log.Fatalf("[egress-proxy] failed: %v", err)
 	}

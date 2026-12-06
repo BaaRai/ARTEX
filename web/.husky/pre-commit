@@ -1,3 +1,5 @@
+# Git runs hooks from the repository root; the commands below expect web/.
+cd web || exit 1
 npm run generate:presets
 git add src/lib/preferences/theme.ts
 npm exec -- lint-staged

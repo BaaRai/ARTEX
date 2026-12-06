@@ -19,6 +19,7 @@ import (
 type fakeStore struct {
 	mu     sync.Mutex
 	rules  []db.AssetInterceptRule
+	allows []db.AssetInterceptRule
 	pins   []*db.TargetPin
 	exempt []db.TargetExemption
 	grants []db.ScopeEgress
@@ -39,6 +40,10 @@ func (s *fakeStore) read(method string) error {
 
 func (s *fakeStore) BlockRules(db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
 	return s.rules, s.read("BlockRules")
+}
+
+func (s *fakeStore) TaskAllowRules(db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	return s.allows, s.read("TaskAllowRules")
 }
 
 func (s *fakeStore) ScopePins(db.TargetScopeRef) ([]*db.TargetPin, error) {
@@ -874,6 +879,18 @@ func TestStoredExemptionOnIPLiteral(t *testing.T) {
 	} {
 		if _, _, err := g.ic.SetExemptions([]db.TargetExemption{{Host: "pypi.org", Port: 443}, bad}, "ARTEX"); !errors.Is(err, ErrInvalidExemption) {
 			t.Errorf("SetExemptions(%+v) = %v, want it refused", bad, err)
+		}
+	}
+}
+
+// The scheme-less octal form of a loopback address raises the gate as the
+// dotted quad does: a request for 127.0.0.1:8080, not a call without a target.
+func TestGateRequestsSchemelessIPv4Form(t *testing.T) {
+	g := newGate(t)
+	for _, cmd := range []string{"curl 0177.0.0.1:8080", "curl 127.0.0.1:8080"} {
+		req := g.requests(cmd, g.check("Bash", `{"command":"`+cmd+`"}`))
+		if req.Kind != TargetIP || req.Host != "127.0.0.1" || req.Port != 8080 || g.res.total() != 0 {
+			t.Fatalf("%s: request = %+v after %d lookups, want 127.0.0.1:8080 and no lookup", cmd, req, g.res.total())
 		}
 	}
 }

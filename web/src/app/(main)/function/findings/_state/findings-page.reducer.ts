@@ -159,6 +159,8 @@ export type FindingsPageState = {
   /** False until saved list preferences have been read from localStorage. */
   preferencesHydrated: boolean;
   filters: FindingsFilters;
+  /** The active company the views were last reset for; undefined = all companies. */
+  company: string | undefined;
   flat: ListState<Finding>;
   /** The flat (and asset) view's pager; one-based pages. */
   pagination: Pagination;
@@ -191,7 +193,7 @@ export type FindingsPageAction =
   | { type: "preferencesRestored"; view?: FindingView; filters: Partial<FindingListPreferences> }
   | { type: "filterChanged"; patch: Partial<FindingsFilters> }
   | { type: "searchDebounced" }
-  | { type: "filterFingerprintChanged" }
+  | { type: "companyChanged"; company: string | undefined }
   | { type: "assetScopeSelected"; scope: string | null }
   | { type: "assetTreeLoadStarted" }
   | {
@@ -232,6 +234,7 @@ export function createInitialFindingsPageState(): FindingsPageState {
   return {
     view: "flat",
     preferencesHydrated: false,
+    company: undefined,
     filters: {
       severity: "all",
       status: "all",
@@ -265,10 +268,41 @@ export function createInitialFindingsPageState(): FindingsPageState {
   };
 }
 
+/** Filters that change the result set; the raw search box is not one of them until it is debounced into `query`. */
+const RESULT_FILTERS: (keyof FindingsFilters)[] = [
+  "severity",
+  "status",
+  "reportState",
+  "verificationStatus",
+  "vulnclass",
+  "task",
+  "sort",
+  "query",
+];
+
+/**
+ * A different result set: every view goes back to its first page and drops its expansion and snapshots, in the
+ * same update as the change, so no request for the old page goes out with the new filters. The selected asset
+ * node may not exist in the new tree, so it falls back to "All assets".
+ */
+function resetViews(state: FindingsPageState): FindingsPageState {
+  return {
+    ...state,
+    flat: EMPTY_FLAT_STATE,
+    pagination: toFirstPage(state.pagination),
+    asset: { tree: EMPTY_ASSET_TREE, scope: null },
+    grouped: { ...state.grouped, expanded: new Set(), findings: {} },
+    groupPagination: toFirstPage(state.groupPagination),
+    expandedRow: { ...state.expandedRow, key: null },
+  };
+}
+
 function withFilters(state: FindingsPageState, patch: Partial<FindingsFilters>): FindingsPageState {
   const keys = Object.keys(patch) as (keyof FindingsFilters)[];
   if (keys.every((key) => patch[key] === undefined || patch[key] === state.filters[key])) return state;
-  return { ...state, filters: { ...state.filters, ...patch } };
+  const filters = { ...state.filters, ...patch };
+  const next = { ...state, filters };
+  return RESULT_FILTERS.some((key) => filters[key] !== state.filters[key]) ? resetViews(next) : next;
 }
 
 function withGroupFindings(state: FindingsPageState, findings: Record<string, GroupFindingsState>): FindingsPageState {
@@ -300,21 +334,13 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
       return withFilters(state, action.patch);
     case "searchDebounced":
       return withFilters(state, { query: state.filters.search.trim() });
-    // Reset every view's pagination and expansion when a shared finding filter changes. The
-    // previously selected asset node may no longer be in the tree, so fall back to "All assets".
-    case "filterFingerprintChanged":
-      return {
-        ...state,
-        flat: EMPTY_FLAT_STATE,
-        pagination: toFirstPage(state.pagination),
-        asset: { tree: EMPTY_ASSET_TREE, scope: null },
-        grouped: { ...state.grouped, expanded: new Set(), findings: {} },
-        groupPagination: toFirstPage(state.groupPagination),
-        expandedRow: { ...state.expandedRow, key: null },
-      };
+    case "companyChanged":
+      if (action.company === state.company) return state;
+      return resetViews({ ...state, company: action.company });
     case "assetScopeSelected":
+      // A different asset node is a different result set: back to page one in the same update.
       if (action.scope === state.asset.scope) return state;
-      return { ...state, asset: { ...state.asset, scope: action.scope } };
+      return { ...state, asset: { ...state.asset, scope: action.scope }, pagination: toFirstPage(state.pagination) };
     case "assetTreeLoadStarted":
       return { ...state, asset: { ...state.asset, tree: { ...state.asset.tree, loading: true } } };
     case "assetTreeLoaded":

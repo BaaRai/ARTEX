@@ -703,24 +703,6 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"uploaded": saved})
 }
 
-// refuseUploadSymlink rejects a destination that is already a symlink. os.Create
-// follows one, including a dangling link that Stat reports as missing, so an
-// agent that can write the uploads directory could aim the server's write at
-// another path. Lstat sees the link itself.
-func refuseUploadSymlink(dest string) error {
-	fi, err := os.Lstat(dest)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to write through a symlink")
-	}
-	return nil
-}
-
 // sanitizeFilename strips characters unsafe for a Content-Disposition filename token.
 func sanitizeFilename(name string) string {
 	name = strings.ReplaceAll(name, "\"", "")

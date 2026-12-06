@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
+	shsyntax "mvdan.cc/sh/v3/syntax"
 )
 
 // ctxKey is the unexported context key type to avoid collisions.
@@ -120,15 +122,166 @@ func TargetScopeFromContext(ctx context.Context) (s TargetScope, ok bool) {
 // ask rule whose pattern does not compile: it matches every call, as a deny.
 type compiledRule struct {
 	db.InterceptRule
-	re   *regexp.Regexp
-	argv []string
-	bad  bool
+	re           *regexp.Regexp
+	reNeedles    []string // sound necessary lowercase-ASCII disjunction: if non-empty, a match must contain at least one needle
+	argv         []string
+	bad          bool
+	allowOK      bool
+	configDigest string
+}
+
+// extractRegexNeedles derives a sound necessary condition from a Perl regex:
+// if it returns a non-empty slice of lowercase ASCII strings, then any string
+// matched by the regex is guaranteed to contain at least one of those needles
+// when ASCII-lowercased. Returning nil means "unconstrained" (always run re).
+//
+// Soundness proof by structural induction on syntax.Regexp:
+//   - OpLiteral (pure ASCII, no non-ASCII fold targets like 'k'/'s' under FoldCase):
+//     every match must contain strings.ToLower(lit) (for FoldCase, only literals
+//     whose runes cannot fold from non-ASCII are used, or we check ASCII-only
+//     needles after full strings.ToLower). Since Go's strings.ToLower maps
+//     Kelvin 'K'→'k' and long-s 'ſ'→'ſ' (wait: 'ſ' does NOT map to 's' under
+//     strings.ToLower!), under FoldCase we skip literals containing 's' or 'k'
+//     only if non-ASCII exists; even simpler, matchState only applies the
+//     prefilter when the subject is pure ASCII (<0x80), where Unicode folding
+//     cannot match any non-ASCII rune!
+//   - OpCapture / OpPlus / OpRepeat(Min>=1): necessary condition of child holds.
+//   - OpConcat: every child must match, so the most selective child's necessary
+//     condition (fewest needles, breaking ties by longest min-needle) holds.
+//   - OpAlternate: one branch must match, so the union of all branches' needle
+//     sets holds (if every branch is constrained and total <= maxNeedles).
+//   - All other ops return nil (unconstrained).
+func extractRegexNeedles(pattern string) []string {
+	ast, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return nil
+	}
+	return regexASTNeedles(ast.Simplify())
+}
+
+const maxPrefilterNeedles = 12
+
+func regexASTNeedles(re *syntax.Regexp) []string {
+	if re == nil {
+		return nil
+	}
+	switch re.Op {
+	case syntax.OpLiteral:
+		if len(re.Rune) == 0 {
+			return nil
+		}
+		buf := make([]byte, 0, len(re.Rune))
+		for _, r := range re.Rune {
+			if r >= 0x80 {
+				return nil
+			}
+			c := byte(r)
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf = append(buf, c)
+		}
+		return []string{string(buf)}
+	case syntax.OpCapture, syntax.OpPlus:
+		if len(re.Sub) == 1 {
+			return regexASTNeedles(re.Sub[0])
+		}
+	case syntax.OpRepeat:
+		if re.Min >= 1 && len(re.Sub) == 1 {
+			return regexASTNeedles(re.Sub[0])
+		}
+	case syntax.OpConcat:
+		var best []string
+		bestScore := -1
+		for _, sub := range re.Sub {
+			ns := regexASTNeedles(sub)
+			if len(ns) == 0 {
+				continue
+			}
+			minLen := len(ns[0])
+			for _, n := range ns[1:] {
+				if len(n) < minLen {
+					minLen = len(n)
+				}
+			}
+			// Prefer single-needle filters first, then longer minimum needle length.
+			score := minLen*100 - len(ns)*20
+			if best == nil || score > bestScore {
+				best = ns
+				bestScore = score
+			}
+		}
+		return best
+	case syntax.OpAlternate:
+		if len(re.Sub) == 0 {
+			return nil
+		}
+		var union []string
+		for _, sub := range re.Sub {
+			ns := regexASTNeedles(sub)
+			if len(ns) == 0 {
+				return nil
+			}
+			for _, n := range ns {
+				if !slices.Contains(union, n) {
+					union = append(union, n)
+					if len(union) > maxPrefilterNeedles {
+						return nil
+					}
+				}
+			}
+		}
+		return union
+	}
+	return nil
+}
+
+func asciiLower(s string) (lower string, isASCII bool) {
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return "", false
+		}
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if !hasUpper {
+		return s, true
+	}
+	b := make([]byte, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b[i] = c
+	}
+	return string(b), true
+}
+
+func needlesMayMatch(lower string, needles []string) bool {
+	for _, n := range needles {
+		if strings.Contains(lower, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func ruleConfigDigest(r db.InterceptRule) string {
+	configJSON, _ := json.Marshal(r)
+	return digestInput(configJSON)
 }
 
 // compileRule prepares a rule for matching. ok is false for a rule whose
 // pattern does not compile; see loadLocked for what happens to it.
 func compileRule(r db.InterceptRule) (compiledRule, bool) {
-	cr := compiledRule{InterceptRule: r}
+	cr := compiledRule{
+		InterceptRule: r,
+		configDigest:  ruleConfigDigest(r),
+	}
 	switch r.MatchType {
 	case "regex":
 		re, err := regexp.Compile(r.Pattern)
@@ -136,12 +289,14 @@ func compileRule(r db.InterceptRule) (compiledRule, bool) {
 			return cr, false
 		}
 		cr.re = re
+		cr.reNeedles = extractRegexNeedles(r.Pattern)
 	case "argv":
 		tokens, err := ParseArgvPattern(r.Pattern)
 		if err != nil {
 			return cr, false
 		}
 		cr.argv = tokens
+		cr.allowOK = r.Action == "allow" && CheckArgvAllow(tokens) == nil
 	}
 	return cr, true
 }
@@ -330,6 +485,7 @@ func (i *Interceptor) loadLocked() error {
 			// A deny or ask rule that cannot be evaluated must not fail open.
 			cr.bad, cr.Action = true, "deny"
 			cr.Message = "intercept rule [" + r.Name + "] has a pattern that does not compile; calls are blocked until the rule is fixed or disabled"
+			cr.configDigest = ruleConfigDigest(cr.InterceptRule)
 		}
 		out = append(out, cr)
 	}
@@ -708,6 +864,85 @@ func judgeActionLabel(action string) string {
 	}
 }
 
+// matchState caches per-call derived views of a tool invocation (raw string
+// subject, parsed Bash AST, decoded Bash JSON input, and argv allow prefix) so
+// evaluating N rules parses and decodes the call at most once.
+type matchState struct {
+	toolName    string
+	input       []byte
+	rawReady    bool
+	rawInput    string
+	rawLowerOK  bool
+	rawLower    string
+	toolLowerOK bool
+	toolLower   string
+	toolReady   bool
+	bashReady   bool
+	bashFile    *shsyntax.File
+	bashCmd     string
+	bashOK      bool
+	decReady    bool
+	decInput    string
+	decLowerOK  bool
+	decLower    string
+	decOK       bool
+	prefixReady bool
+	prefix      []string
+	prefixOK    bool
+}
+
+func (m *matchState) rawSubject() (string, string, bool) {
+	if !m.rawReady {
+		m.rawInput = string(m.input)
+		m.rawLower, m.rawLowerOK = asciiLower(m.rawInput)
+		m.rawReady = true
+	}
+	return m.rawInput, m.rawLower, m.rawLowerOK
+}
+
+func (m *matchState) toolSubject() (string, string, bool) {
+	if !m.toolReady {
+		m.toolLower, m.toolLowerOK = asciiLower(m.toolName)
+		m.toolReady = true
+	}
+	return m.toolName, m.toolLower, m.toolLowerOK
+}
+
+func (m *matchState) bashAST() (*shsyntax.File, bool) {
+	if !m.bashReady {
+		m.bashReady = true
+		if m.toolName == "Bash" {
+			m.bashFile, m.bashCmd, m.bashOK = parseBashCommand(m.input)
+		}
+	}
+	return m.bashFile, m.bashOK
+}
+
+func (m *matchState) decodedInput() (string, string, bool, bool) {
+	if !m.decReady {
+		m.decReady = true
+		if f, ok := m.bashAST(); ok {
+			m.decInput, m.decOK = bashDecodedInputFromAST(m.input, f)
+			if m.decOK {
+				m.decLower, m.decLowerOK = asciiLower(m.decInput)
+			}
+		}
+	}
+	return m.decInput, m.decLower, m.decLowerOK, m.decOK
+}
+
+func (m *matchState) argvAllowPrefix() ([]string, bool) {
+	if !m.prefixReady {
+		m.prefixReady = true
+		if _, ok := m.bashAST(); ok {
+			if p, err := ArgvPrefix(m.bashCmd); err == nil {
+				m.prefix, m.prefixOK = p, true
+			}
+		}
+	}
+	return m.prefix, m.prefixOK
+}
+
 // Match evaluates the rule list (priority DESC) against a tool call.
 // Returns (Decision, true) for the first matching enabled rule, or
 // (Decision{}, false) if no rule matches. When the rules cannot be loaded it
@@ -721,28 +956,17 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 	if err != nil {
 		return storeUnreadableDecision(), true
 	}
+	ms := matchState{toolName: toolName, input: input}
 	var possible *Decision
-	for _, r := range rules {
-		m := ruleMatch(r, toolName, input)
+	for idx := range rules {
+		r := rules[idx]
+		m := ruleMatchState(r, &ms)
 		if m == argvPossible && possible == nil {
 			d := possibleArgvDecision(r)
 			possible = &d
 		}
 		if m == argvMatched && (possible == nil || r.Action == "deny") {
-			msg := r.Message
-			if msg == "" {
-				msg = defaultMessage(r.Action, r.Name)
-			}
-			configJSON, _ := json.Marshal(r.InterceptRule)
-			return Decision{
-				RuleName: r.Name, ConfigDigest: digestInput(configJSON),
-				Action:         r.Action,
-				Message:        msg,
-				RuleID:         r.ID,
-				TimeoutEnabled: r.TimeoutEnabled,
-				TimeoutSeconds: r.TimeoutSeconds,
-				TimeoutAction:  r.TimeoutAction,
-			}, true
+			return persistenceDecision(r), true
 		}
 	}
 	if possible != nil {
@@ -768,16 +992,20 @@ func possibleArgvDecision(r compiledRule) Decision {
 	return d
 }
 
-// ruleMatch is ruleMatches, keeping apart a deny or ask argv rule that may
-// match from one that matches.
-func ruleMatch(r compiledRule, toolName string, input []byte) argvMatch {
+// ruleMatchState is ruleMatchesState, keeping apart a deny or ask argv rule
+// that may match from one that matches.
+func ruleMatchState(r compiledRule, ms *matchState) argvMatch {
 	if !r.bad && r.MatchType == "argv" && (r.Action == "deny" || r.Action == "ask") {
 		if r.MatchTarget != "tool_input" {
 			return argvNoMatch
 		}
-		return argvCompoundMatch(r.argv, toolName, input)
+		f, ok := ms.bashAST()
+		if !ok {
+			return argvNoMatch
+		}
+		return argvCompoundMatchFile(r.argv, f)
 	}
-	if ruleMatches(r, toolName, input) {
+	if ruleMatchesState(r, ms) {
 		return argvMatched
 	}
 	return argvNoMatch
@@ -807,21 +1035,15 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 	if err != nil {
 		return storeUnreadableDecision(), true
 	}
-	for _, r := range rules {
-		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatches(r, toolName, input) {
+	ms := matchState{toolName: toolName, input: input}
+	for idx := range rules {
+		r := rules[idx]
+		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatchesState(r, &ms) {
 			continue
 		}
-		msg := r.Message
-		if msg == "" {
-			msg = defaultMessage(r.Action, r.Name)
-		}
-		configJSON, _ := json.Marshal(r.InterceptRule)
-		return Decision{
-			RuleName: r.Name, ConfigDigest: digestInput(configJSON),
-			Action:  r.Action,
-			Message: msg,
-			RuleID:  r.ID,
-		}, true
+		d := persistenceDecision(r)
+		d.TimeoutEnabled, d.TimeoutSeconds, d.TimeoutAction = false, 0, ""
+		return d, true
 	}
 	return Decision{}, false
 }
@@ -851,7 +1073,7 @@ func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule) {
 	i.mu.Unlock()
 }
 
-func ruleMatches(r compiledRule, toolName string, input []byte) bool {
+func ruleMatchesState(r compiledRule, ms *matchState) bool {
 	if r.bad {
 		return true
 	}
@@ -861,28 +1083,34 @@ func ruleMatches(r compiledRule, toolName string, input []byte) bool {
 		// exact derived prefix and denylist enforcement. Deny and ask rules
 		// walk every call in a compound Bash command, stripping known wrappers
 		// and recursing into eval / shell -c payloads. One that may match
-		// counts as a match here; Match asks for it instead (ruleMatch).
+		// counts as a match here; Match asks for it instead (ruleMatchState).
 		if r.Action == "allow" {
-			if CheckArgvAllow(r.argv) != nil {
+			if !r.allowOK || r.MatchTarget != "tool_input" {
 				return false
 			}
-			return r.MatchTarget == "tool_input" && argvRuleMatches(r.argv, toolName, input)
+			prefix, ok := ms.argvAllowPrefix()
+			return ok && slices.Equal(prefix, r.argv)
 		}
 		if r.Action == "deny" || r.Action == "ask" {
-			return r.MatchTarget == "tool_input" && argvCompoundMatches(r.argv, toolName, input)
+			if r.MatchTarget != "tool_input" {
+				return false
+			}
+			f, ok := ms.bashAST()
+			return ok && argvCompoundMatchFile(r.argv, f) != argvNoMatch
 		}
 		return false
 	}
-	var subject string
+	var subject, lower string
+	var lowerOK bool
 	switch r.MatchTarget {
 	case "tool_name":
-		subject = toolName
+		subject, lower, lowerOK = ms.toolSubject()
 	case "tool_input":
-		subject = string(input)
+		subject, lower, lowerOK = ms.rawSubject()
 	default:
 		return false
 	}
-	if textRuleMatches(r, subject) {
+	if textRuleMatchesFast(r, subject, lower, lowerOK) {
 		return true
 	}
 	// Bash runs a command only after it removes quotes and backslashes and
@@ -892,14 +1120,20 @@ func ruleMatches(r compiledRule, toolName string, input []byte) bool {
 	if r.MatchTarget != "tool_input" || (r.Action != "deny" && r.Action != "ask") {
 		return false
 	}
-	decoded, ok := bashDecodedInput(toolName, input)
-	return ok && textRuleMatches(r, decoded)
+	decoded, decLower, decLowerOK, ok := ms.decodedInput()
+	return ok && textRuleMatchesFast(r, decoded, decLower, decLowerOK)
 }
 
-// textRuleMatches matches a regex or string rule against subject.
-func textRuleMatches(r compiledRule, subject string) bool {
+// textRuleMatchesFast checks the sound ASCII needle prefilter before running RE2.
+func textRuleMatchesFast(r compiledRule, subject, lower string, lowerOK bool) bool {
 	if r.MatchType == "regex" {
-		return r.re != nil && r.re.MatchString(subject)
+		if r.re == nil {
+			return false
+		}
+		if lowerOK && len(r.reNeedles) > 0 && !needlesMayMatch(lower, r.reNeedles) {
+			return false
+		}
+		return r.re.MatchString(subject)
 	}
 	return strings.Contains(subject, r.Pattern)
 }

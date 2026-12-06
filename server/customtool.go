@@ -681,7 +681,7 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c := exec.CommandContext(runCtx, interp, tmp)
+	c := exec.CommandContext(runCtx, interp, "-P", tmp)
 	c.Dir = workDir
 	// The allowlist as the executor (execenv_unix.go), then the session proxy env.
 	c.Env = append(agentProcessEnv(priv), sessionEnv...)
@@ -741,6 +741,17 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		if err := sbPolicy.CheckURL(ctx, rawURL); err != nil {
 			return actool.Errorf("sandbox http tool blocked: " + err.Error()), nil
 		}
+		// With the gate on, the tool's own proxy is a target too (below). It
+		// must be in the egress scope first, so a proxy the sandbox would refuse
+		// at the dial opens no approval request. CheckURL reads the host and
+		// accepts web schemes only, so a socks5 proxy is checked as http.
+		if proxy := s.toolOwnProxy(spec); proxy != "" && intercept.GateOn(ctx) {
+			if u, err := url.Parse(gateProxyURL(proxy)); err == nil && u.Host != "" {
+				if err := sbPolicy.CheckURL(ctx, "http://"+u.Host+"/"); err != nil {
+					return actool.Errorf("sandbox http tool blocked: tool proxy: " + err.Error()), nil
+				}
+			}
+		}
 	}
 	// The hook saw the parameters, not the URL they render (nor a URL written in
 	// the template): the target gate reads the rendered URL here, before the
@@ -752,14 +763,13 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// on it is a target, as a proxy named on a Bash command line is, and the
 	// dial is checked again (httpToolTransport). Gate off, it is not checked,
 	// like the tool URL itself, which may name a loopback or private address
-	// in that mode. In required mode the sandbox policy checks the proxy dial.
-	if sbPolicy == nil {
-		if proxy := s.toolOwnProxy(spec); proxy != "" {
-			// The proxy is a direct hop: ARTEX dials it itself, so its pin binds
-			// the addresses the approval resolved, not the name alone.
-			if res := intercept.GateRenderedURL(intercept.WithDirectHop(ctx), key, gateProxyURL(proxy)); res.Code != "" {
-				return actool.Errorf(guard.TargetBlockMessage(res)), nil
-			}
+	// in that mode. In required mode too: the sandbox scope says where the
+	// panel may connect, not which targets the operator approved.
+	if proxy := s.toolOwnProxy(spec); proxy != "" {
+		// The proxy is a direct hop: ARTEX dials it itself, so its pin binds
+		// the addresses the approval resolved, not the name alone.
+		if res := intercept.GateRenderedURL(intercept.WithDirectHop(ctx), key, gateProxyURL(proxy)); res.Code != "" {
+			return actool.Errorf(guard.TargetBlockMessage(res)), nil
 		}
 	}
 	if err := intercept.CheckStatefulTool(ctx, key, nil, rawURL, method); err != nil {
@@ -986,7 +996,9 @@ func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sand
 // (http.DefaultTransport). A call through a proxy keeps httpProxyTransport: it
 // dials the proxy, which makes the connection to the target. A direct call in
 // a gated scope connects through the pinned dialer, to addresses a pin covers;
-// so does the tool's own proxy outside required mode.
+// so does the tool's own proxy outside required mode. In required mode the
+// proxy was gated in runHTTPTool and the sandbox dialer connects only to the
+// in-scope address it resolved (sandboxHTTPTransport).
 func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExec) *http.Transport {
 	if tr := s.httpProxyTransport(spec); tr != nil {
 		if intercept.GateOn(ctx) && !agent.SandboxRequired() && s.toolOwnProxy(spec) != "" {
@@ -1207,6 +1219,6 @@ func execScriptInSandbox(ctx context.Context, key, code string, rawParams []byte
 	defer root.Remove(paramsName)
 
 	wrapper := "import sys; p, s = sys.argv[1], sys.argv[2]; sys.stdin = open(p, 'r', encoding='utf-8'); code = open(s, 'r', encoding='utf-8').read(); exec(compile(code, '<custom-tool>', 'exec'), {'__name__': '__main__'})"
-	argv := []string{"python3", "-c", wrapper, "/workspace/" + paramsName, "/workspace/" + scriptName}
+	argv := []string{"python3", "-P", "-c", wrapper, "/workspace/" + paramsName, "/workspace/" + scriptName}
 	return agent.ExecInSandbox(ctx, argv, workDir, timeoutMS, sessionEnv)
 }
