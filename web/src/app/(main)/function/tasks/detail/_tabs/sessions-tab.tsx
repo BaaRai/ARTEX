@@ -454,13 +454,25 @@ export function SessionsTab({
   taskId,
   taskPaused = false,
   pendingIntercepts,
+  initialWorkerId = "",
 }: {
   taskId: string;
   taskPaused?: boolean;
   pendingIntercepts: InterceptPendingSummary["agents"];
+  initialWorkerId?: string;
 }) {
   const approvalFocus = useApprovalFocus({ taskId });
-  const [state, dispatch] = React.useReducer(sessionsTabReducer, MAIN_ID, initSessionsTabState);
+  const [state, dispatch] = React.useReducer(
+    sessionsTabReducer,
+    initialWorkerId !== "" ? initialWorkerId : MAIN_ID,
+    initSessionsTabState,
+  );
+
+  React.useEffect(() => {
+    if (initialWorkerId) {
+      dispatch({ type: "navChanged", patch: { selectedSessionId: initialWorkerId } });
+    }
+  }, [initialWorkerId]);
   const { store } = state;
   const { selectedSessionId, locatedSession, listOpen } = state.nav;
   const { segs: mainSegs, currentSeg, confirmNew: confirmNewMain, chatRunning: mainChatRunning } = state.main;

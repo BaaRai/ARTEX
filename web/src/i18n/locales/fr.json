@@ -2817,5 +2817,7 @@
   "Large file: shown as plain text without line numbers or highlighting.": "Fichier volumineux : affiché en texte brut, sans numéros de ligne ni coloration.",
   "This image could not be displayed.": "Impossible d'afficher cette image.",
   "Showing the last {shown} of {total}. Download the file to see all of it.": "Affichage des derniers {shown} sur {total}. Téléchargez le fichier pour tout voir.",
-  "Worker #{id} files": "Fichiers du worker #{id}"
+  "Worker #{id} files": "Fichiers du worker #{id}",
+  "Folder": "Dossier",
+  "Search pages, tasks, workers, files…": "Rechercher pages, tâches, workers, fichiers…"
 }

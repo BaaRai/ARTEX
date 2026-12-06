@@ -2817,5 +2817,7 @@
   "Large file: shown as plain text without line numbers or highlighting.": "Arquivo grande: exibido como texto simples, sem números de linha nem destaque.",
   "This image could not be displayed.": "Não foi possível exibir esta imagem.",
   "Showing the last {shown} of {total}. Download the file to see all of it.": "Exibindo os últimos {shown} de {total}. Baixe o arquivo para ver tudo.",
-  "Worker #{id} files": "Arquivos do worker #{id}"
+  "Worker #{id} files": "Arquivos do worker #{id}",
+  "Folder": "Pasta",
+  "Search pages, tasks, workers, files…": "Pesquisar páginas, tarefas, workers, arquivos…"
 }
