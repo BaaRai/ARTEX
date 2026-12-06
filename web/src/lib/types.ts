@@ -388,6 +388,7 @@ export interface GlobalSearchResponse {
   tasks: TaskSearchHit[];
   workers: WorkerSearchHit[];
   files: FileSearchHit[];
+  indexing?: boolean;
 }
 
 // One row of a task's test scope (coverage denominator; coverage scope, not enforced).

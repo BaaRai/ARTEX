@@ -34,7 +34,7 @@ func TestWsSearchFindsFoldersAndFilesAndSkipsDenied(t *testing.T) {
 	mustWrite("archives/report-archive.tar.gz", "archive")
 
 	s := &Server{m: &Manager{dir: dir}}
-	hits := s.wsSearch(context.Background(), "report", 10, 10)
+	hits, _ := s.wsSearch(context.Background(), "report", 10, 10)
 
 	got := make(map[string]bool, len(hits))
 	for _, h := range hits {
@@ -74,7 +74,7 @@ func TestWsSearchFuzzyMatchesFoldersAndFiles(t *testing.T) {
 
 	s := &Server{m: &Manager{dir: dir}}
 
-	hits := s.wsSearch(context.Background(), "privat", 10, 10)
+	hits, _ := s.wsSearch(context.Background(), "privat", 10, 10)
 	got := make(map[string]bool, len(hits))
 	for _, h := range hits {
 		got[h.Path] = h.Dir
@@ -89,7 +89,7 @@ func TestWsSearchFuzzyMatchesFoldersAndFiles(t *testing.T) {
 	}
 
 	// Fuzzy subsequence match: "bilder17" -> "Bilder2017"
-	fuzzyHits := s.wsSearch(context.Background(), "bilder17", 10, 10)
+	fuzzyHits, _ := s.wsSearch(context.Background(), "bilder17", 10, 10)
 	found := false
 	for _, h := range fuzzyHits {
 		if h.Name == "Bilder2017" && h.Dir {
@@ -125,7 +125,7 @@ func TestWsSearchTopKPrefersExactAndPrefixOverWeakFuzzy(t *testing.T) {
 	}
 
 	s := &Server{m: &Manager{dir: dir}}
-	hits := s.wsSearch(context.Background(), "guarda", 10, 12)
+	hits, _ := s.wsSearch(context.Background(), "guarda", 10, 12)
 
 	found := map[string]bool{}
 	for _, h := range hits {

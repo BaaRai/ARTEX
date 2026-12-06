@@ -127,29 +127,38 @@ export function SearchDialog() {
       return;
     }
     const controller = new AbortController();
+    let pollTimer: number | undefined;
+    let polls = 0;
     setSearching(true);
-    const timer = window.setTimeout(() => {
+
+    const runSearch = () => {
       api
         .globalSearch(trimmed, controller.signal)
         .then((res) => {
-          if (!controller.signal.aborted) {
-            setResults(res);
+          if (controller.signal.aborted) return;
+          setResults(res);
+          // While the full workspace index is still warming up in the background,
+          // keep showing instant shallow hits and re-query until indexing finishes.
+          if (res.indexing && polls < 25) {
+            polls++;
+            pollTimer = window.setTimeout(runSearch, 500);
+          } else {
+            setSearching(false);
           }
         })
         .catch(() => {
           if (!controller.signal.aborted) {
             setResults(EMPTY_RESULTS);
-          }
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) {
             setSearching(false);
           }
         });
-    }, 180);
+    };
+
+    const timer = window.setTimeout(runSearch, 180);
 
     return () => {
       window.clearTimeout(timer);
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
       controller.abort();
     };
   }, [open, query]);
