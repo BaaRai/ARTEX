@@ -644,10 +644,8 @@ runtime supports it.
 needed. Create a profile with format **OpenAI**, set **Base URL** to the gateway's `/v1`
 root, paste the key, then click the **↻** button next to *Model* to load the provider's
 catalog (`GET /v1/models`) and pick a model; models the provider adds later appear on the
-next refresh. For example, [NotHoly](https://notholy.com) (offensive-security models) uses
-base URL `https://api.notholy.com/v1` with an API key from its console.
-Likewise, [Morse](https://trymorse.ai/inference) (private, uncensored open-weight models) uses
-base URL `https://inference.trymorse.ai/v1` with an API key from `https://console.trymorse.ai`.
+next refresh. For example, a gateway at `https://api.example.com/v1` uses an API key from its
+console.
 
 **Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
 exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts
