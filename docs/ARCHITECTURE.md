@@ -99,7 +99,7 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 | `server/skills_api.go` | 982 | skills filesystem API + visibility endpoints |
 | `server/profile_model_api.go` | 894 | LLM profile admin + SSRF-safe model URL guard |
 | `agent/tools_overview.go` | 715 | graph & related-task overview data builders |
-| `agent/tools.go` | 2284 | ToolSet + per-tool builder closures |
+| `agent/tools.go` | 2322 | ToolSet + per-tool builder closures |
 
 **Documented exceptions** (reviewed during H5, intentionally NOT split — not open debt):
 
@@ -108,7 +108,7 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
   receiver state; no self-contained domain cluster inside.
 - `db/exploration.go` (~2466): one cohesive store — the `ExplorationStore`
   method set is a single CRUD interface over one table family.
-- `agent/tools.go` (~2284 post-split): each tool is a self-contained builder
+- `agent/tools.go` (~2322 post-split): each tool is a self-contained builder
   closure over shared `needExploration`/`jsonResult` plumbing; tool "families"
   are 3–6 tiny tools each, so per-family files would fragment rather than
   clarify. Revisit only if one family grows past ~500 lines.
