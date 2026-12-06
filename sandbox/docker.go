@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -544,6 +545,38 @@ func (b *DockerBackend) localTaskDir(taskID string) string {
 	return filepath.Join(b.cfg.WorkspaceRoot, taskID)
 }
 
+// ensureWorkdir makes sure an exec's working directory exists before docker exec
+// chdirs into it. The task dir is bind-mounted at /workspace, so a subdirectory
+// of /workspace (the panel names a per-run subdir such as "main" for the planner
+// or "iNN" for a worker) maps to the same-named subdirectory of localTaskDir.
+// The runner only pre-creates the task root, so a run whose subdir was never
+// staged into the mount would otherwise fail every exec with
+// `chdir to cwd ("/workspace/main") ... no such file or directory` (exit 127).
+// /workspace itself is the mount root and always exists, so only a subpath needs
+// creating. workdir is already cleaned and confined to /workspace by
+// ValidateExecRequest; this re-checks defensively and never creates outside the
+// task tree.
+func (b *DockerBackend) ensureWorkdir(taskID, workdir string) error {
+	const mount = "/workspace"
+	clean := path.Clean("/" + strings.TrimPrefix(workdir, "/"))
+	if clean == mount {
+		return nil
+	}
+	rel := strings.TrimPrefix(clean, mount+"/")
+	if rel == clean || rel == "" || rel == ".." || strings.HasPrefix(rel, "../") {
+		// Not a subpath of /workspace: ValidateExecRequest should have rejected
+		// this, so leave the mount root (which exists) rather than create
+		// anything outside the task tree.
+		return nil
+	}
+	dir := filepath.Join(b.localTaskDir(taskID), filepath.FromSlash(rel))
+	if err := os.MkdirAll(dir, 0o775); err != nil {
+		return fmt.Errorf("ensure workdir %q: %w", clean, err)
+	}
+	_ = os.Chown(dir, WorkerUID, WorkerGID)
+	return nil
+}
+
 func (b *DockerBackend) hostAuditDir(ctx context.Context, taskID string) string {
 	return filepath.Join(b.resolveHostAuditRoot(ctx), taskID)
 }
@@ -767,6 +800,13 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	tc.cleanupMu.Unlock()
 	if workerID == "" {
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
+	}
+
+	// The exec's working directory (e.g. /workspace/main, /workspace/iNN) must
+	// exist inside the bind-mounted task dir before docker exec chdirs into it,
+	// or the exec fails with "chdir to cwd ... no such file or directory".
+	if err := b.ensureWorkdir(taskID, req.Workdir); err != nil {
+		return ExecResponse{}, err
 	}
 
 	// Wrap argv with artex-exec-wrap so every exec gets its own process group,
