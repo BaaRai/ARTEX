@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 type fakeDocker struct {
 	mu                   sync.Mutex
 	calls                []string
+	creates              []string       // POST /containers/create request bodies
 	execStatus           int            // POST /containers/{id}/exec, 0 means 200
 	deleteCode           map[string]int // container name -> status, 0 means 204
 	networkCode          int            // 0 means 204
@@ -36,9 +38,21 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	f.mu.Lock()
 	f.calls = append(f.calls, r.Method+" "+p)
+	if r.Method == http.MethodPost && strings.HasSuffix(p, "/create") {
+		b, _ := io.ReadAll(r.Body)
+		f.creates = append(f.creates, string(b))
+	}
 	f.mu.Unlock()
 
 	switch {
+	case r.Method == http.MethodPost && strings.HasPrefix(p, "/networks/") && strings.HasSuffix(p, "/create"):
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "net-fake"})
+	case r.Method == http.MethodPost && strings.HasPrefix(p, "/networks/") && strings.HasSuffix(p, "/connect"):
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodPost && strings.HasSuffix(p, "/create"):
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"Id": "ctr-fake", "Warnings": []string{}})
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/start"):
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/exec"):

@@ -528,6 +528,15 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 	// Recreate proxy if missing or scope changed.
 	if tc.proxyID == "" || tc.scopeHash != sh {
 		b.removeContainer(ctx, proxyName)
+		// CAIXA-6/O6 topology: with the capture chain on, the sidecar's default
+		// route MUST exit through the PANEL network — egress-net alone was pinned
+		// to a WAN exit that could not reach every customer CDN, and attaching
+		// MainNet later would not move the default route. The worker keeps
+		// reaching the sidecar over the task network (secondary attach below).
+		proxyNet := netName
+		if strings.TrimSpace(b.cfg.MainNet) != "" && strings.TrimSpace(b.cfg.CaptureUpstream) != "" {
+			proxyNet = b.cfg.MainNet
+		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
@@ -552,7 +561,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"PidsLimit":      int64(128),
 				"Memory":         int64(256 << 20),
 				"NanoCpus":       int64(500_000_000),
-				"NetworkMode":    netName,
+				"NetworkMode":    proxyNet,
 				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
 			},
 		}
@@ -564,10 +573,20 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 			b.removeContainer(ctx, pid)
 			return nil, err
 		}
+		// Created on the panel network (capture chain)? The task network then
+		// joins as a secondary attach — it is where the worker resolves the
+		// sidecar by name.
+		if proxyNet != netName {
+			if err := b.connectNetwork(ctx, netName, pid); err != nil {
+				b.removeContainer(ctx, pid)
+				return nil, err
+			}
+		}
 		// O6 capture chain: join the panel network so the sidecar resolves the
 		// parent MITM proxy by DNS. Best-effort — a failure only turns capture
-		// chaining off for this sidecar (it keeps dialing direct).
-		if strings.TrimSpace(b.cfg.MainNet) != "" && strings.TrimSpace(b.cfg.CaptureUpstream) != "" {
+		// chaining off for this sidecar (it keeps dialing direct). Skipped when
+		// MainNet is already the creation network above.
+		if proxyNet != b.cfg.MainNet && strings.TrimSpace(b.cfg.MainNet) != "" && strings.TrimSpace(b.cfg.CaptureUpstream) != "" {
 			if err := b.connectNetwork(ctx, b.cfg.MainNet, pid); err != nil {
 				log.Printf("[runner] sidecar %s could not join %s; capture chain stays off: %v", proxyName, b.cfg.MainNet, err)
 			}
