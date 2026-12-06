@@ -477,6 +477,28 @@ func captureUpstreamEnv(upstream string) string {
 	return "ARTEX_CAPTURE_UPSTREAM=" + strings.TrimSpace(upstream)
 }
 
+// captureCADirHost derives the HOST path of the panel's mitmproxy CA directory
+// from the workspace root (compose layout puts <host>/data/traffic/_ca right
+// next to <host>/data/tasks). Returns "" when the chain is off or the bundle
+// is not there yet — the worker then keeps plain system-CAS behaviour.
+func (b *DockerBackend) captureCADirHost() string {
+	if strings.TrimSpace(b.cfg.MainNet) == "" || strings.TrimSpace(b.cfg.CaptureUpstream) == "" {
+		return ""
+	}
+	root := strings.TrimSpace(b.cfg.HostWorkspaceRoot)
+	if root == "" {
+		root = b.cfg.WorkspaceRoot
+	}
+	if root == "" {
+		return ""
+	}
+	dir := filepath.Join(filepath.Dir(strings.TrimRight(root, `/\`)), "traffic", "_ca")
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return ""
+	}
+	return dir
+}
+
 func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*taskContainers, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
@@ -625,25 +647,41 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		b.removeContainer(ctx, workerName)
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
+		workerEnv := []string{
+			"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+			"HOME=/home/exec",
+			"LANG=C.UTF-8",
+			"TERM=xterm",
+			"HTTP_PROXY=" + proxyURL,
+			"HTTPS_PROXY=" + proxyURL,
+			"ALL_PROXY=" + socksURL,
+			"NO_PROXY=localhost,127.0.0.1",
+			"http_proxy=" + proxyURL,
+			"https_proxy=" + proxyURL,
+			"all_proxy=" + socksURL,
+			"no_proxy=localhost,127.0.0.1",
+		}
+		workerBinds := []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"}
+		// O6 capture chain: the parent MITM proxy RE-SIGNS every TLS session,
+		// so the toolchain inside the worker must trust the panel CA bundle or
+		// every HTTPS call dies on verification (measured: curl 60 without it).
+		if caDir := b.captureCADirHost(); caDir != "" {
+			workerBinds = append(workerBinds, caDir+":/artex-ca:ro")
+			workerEnv = append(workerEnv,
+				"SSL_CERT_FILE=/artex-ca/full-ca-bundle.pem",
+				"CURL_CA_BUNDLE=/artex-ca/full-ca-bundle.pem",
+				"REQUESTS_CA_BUNDLE=/artex-ca/full-ca-bundle.pem",
+				"NODE_EXTRA_CA_CERTS=/artex-ca/mitmproxy-ca-cert.pem",
+			)
+		} else if strings.TrimSpace(b.cfg.CaptureUpstream) != "" {
+			log.Printf("[runner] capture chain on but %s not found; worker keeps system CAs (re-signed TLS may fail verification)", b.cfg.HostWorkspaceRoot)
+		}
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
 			"User":       fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
 			"WorkingDir": "/workspace",
-			"Env": []string{
-				"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-				"HOME=/home/exec",
-				"LANG=C.UTF-8",
-				"TERM=xterm",
-				"HTTP_PROXY=" + proxyURL,
-				"HTTPS_PROXY=" + proxyURL,
-				"ALL_PROXY=" + socksURL,
-				"NO_PROXY=localhost,127.0.0.1",
-				"http_proxy=" + proxyURL,
-				"https_proxy=" + proxyURL,
-				"all_proxy=" + socksURL,
-				"no_proxy=localhost,127.0.0.1",
-			},
+			"Env":        workerEnv,
 			"Labels": map[string]string{
 				LabelTask:      taskID,
 				LabelComponent: ComponentWorker,
@@ -660,7 +698,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 					"/tmp":       "rw,noexec,nosuid,size=512m",
 					"/home/exec": fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
-				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+				"Binds":       workerBinds,
 				"NetworkMode": netName,
 			},
 		}
