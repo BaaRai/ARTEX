@@ -13,9 +13,9 @@ function Login {
     ($r.token) | Set-Content $tokenFile -NoNewline
     return $r.token
 }
-function Get-Task9([string]$Tok) {
+function Get-task12([string]$Tok) {
     try {
-        return Invoke-RestMethod -Uri "$base/api/tasks/9" -Headers @{ Authorization = "Bearer $Tok" }
+        return Invoke-RestMethod -Uri "$base/api/tasks/12" -Headers @{ Authorization = "Bearer $Tok" }
     } catch {
         if ($_.Exception.Response -and $_.Exception.Response.StatusCode.value__ -eq 401) { return $null }
         throw
@@ -23,9 +23,9 @@ function Get-Task9([string]$Tok) {
 }
 
 $token = Get-Token
-$task = Get-Task9 $token
-if ($null -eq $task) { $token = Login; $task = Get-Task9 $token }
-if ($null -eq $task) { Write-Output 'FALHA - task9 unreachable'; exit 1 }
+$task = Get-task12 $token
+if ($null -eq $task) { $token = Login; $task = Get-task12 $token }
+if ($null -eq $task) { Write-Output 'FALHA - task12 unreachable'; exit 1 }
 
 # LADDER lines(3h)
 $ladder = @()
@@ -41,11 +41,11 @@ try {
 } catch { $corpus = '?' }
 Write-Output ("CORPUS refusals(2h)=" + $corpus)
 
-# TASK9
-if ($task.status -ne 'running') { Write-Output ("ALERTA - task9 status=" + $task.status + " paused=" + $task.paused) }
+# task12
+if ($task.status -ne 'running') { Write-Output ("ALERTA - task12 status=" + $task.status + " paused=" + $task.paused) }
 $maxNode = ''
-try { $maxNode = (& docker exec artex-postgres-1 psql -U artex -d artex -tAc "select max(id) from exploration_nodes where exploration_id=9").Trim() } catch { $maxNode = '?' }
+try { $maxNode = (& docker exec artex-postgres-1 psql -U artex -d artex -tAc "select max(id) from exploration_nodes where exploration_id=12").Trim() } catch { $maxNode = '?' }
 $inflight = 0
 if ($null -ne $task.in_flight) { $inflight = [int]$task.in_flight }
-Write-Output ("TASK9 status=" + $task.status + " paused=" + $task.paused + " in_flight=" + $inflight + " goals=" + $task.goals_met + "/" + $task.goals_total + " max_node=" + $maxNode)
+Write-Output ("task12 status=" + $task.status + " paused=" + $task.paused + " in_flight=" + $inflight + " goals=" + $task.goals_met + "/" + $task.goals_total + " max_node=" + $maxNode)
 Write-Output 'T9WATCH_DONE'

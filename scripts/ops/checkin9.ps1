@@ -20,13 +20,13 @@ function Get-Task {
     param([switch]$allowRelogin)
     $tok = Get-Token
     try {
-        return Invoke-RestMethod -Uri 'http://127.0.0.1:8787/api/tasks/9' -Headers @{ Authorization = "Bearer $tok" } -UseBasicParsing
+        return Invoke-RestMethod -Uri 'http://127.0.0.1:8787/api/tasks/12' -Headers @{ Authorization = "Bearer $tok" } -UseBasicParsing
     } catch {
         $code = 0
         if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
         if ($allowRelogin -and ($code -eq 401 -or $code -eq 403)) {
             Set-Token (Re-Login)
-            return Invoke-RestMethod -Uri 'http://127.0.0.1:8787/api/tasks/9' -Headers @{ Authorization = 'Bearer ' + (Get-Token) } -UseBasicParsing
+            return Invoke-RestMethod -Uri 'http://127.0.0.1:8787/api/tasks/12' -Headers @{ Authorization = 'Bearer ' + (Get-Token) } -UseBasicParsing
         }
         throw
     }
@@ -96,7 +96,7 @@ try {
 
 # (4) liveness do grafo
 try {
-    $a = @('exec', 'artex-postgres-1', 'psql', '-U', 'artex', '-d', 'artex', '-tAc', 'select max(id) from exploration_nodes where exploration_id=9')
+    $a = @('exec', 'artex-postgres-1', 'psql', '-U', 'artex', '-d', 'artex', '-tAc', 'select max(id) from exploration_nodes where exploration_id=12')
     $maxId = & docker @a 2>&1 | Where-Object { $_.ToString().Trim() -match '^\d+' } | ForEach-Object { [int64]$_.Trim() } | Select-Object -First 1
     if (-not $maxId) {
         "4) FALHA - max(id) nao retornado"

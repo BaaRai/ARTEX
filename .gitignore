@@ -74,3 +74,6 @@ build_log_w3.txt
 unit_refusal.log
 LOGIN.txt
 .worktrees/
+
+# artefato de build local do exec-wrap (onda 8+)
+artex-exec-wrap.exe
