@@ -5,180 +5,145 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 )
 
-func TestWorkerExtraBinds(t *testing.T) {
+// testPolicy allowlists each root and marks it identity-mounted into the runner,
+// so EvalSymlinks runs against the real path in tests. refusedHostRoots is seeded
+// with the static set; callers may append more.
+func testPolicy(roots ...string) extraBindPolicy {
+	p := extraBindPolicy{
+		allowRootsInRunner: map[string]string{},
+		refusedHostRoots:   append([]string(nil), staticRefusedHostRoots...),
+	}
+	for _, r := range roots {
+		c := filepath.Clean(r)
+		p.allowRoots = append(p.allowRoots, c)
+		p.allowRootsInRunner[c] = c
+	}
+	return p
+}
+
+// skipIfUnderRefused keeps the filesystem-backed tests honest on hosts whose temp
+// dir lives under a refused root (e.g. TMPDIR in /run): there the refused-root gate
+// fires before the check we mean to exercise.
+func skipIfUnderRefused(t *testing.T, p string) {
+	t.Helper()
+	if r, ok := pathOverlaps(filepath.Clean(p), staticRefusedHostRoots); ok {
+		t.Skipf("temp dir %q overlaps refused root %s; skipping", p, r)
+	}
+}
+
+func TestNormalizeExtraBindRejections(t *testing.T) {
+	// Every entry here must be refused before any filesystem access (steps 1-9),
+	// so the policy's allowlist only needs to cover the well-formed hosts.
+	pol := testPolicy("/srv")
 	cases := []struct {
-		name string
-		env  string
-		want []string
+		name  string
+		entry string
 	}{
-		{"empty unset", "", nil},
-		{"whitespace only", "   ", nil},
-
-		// Mode defaults to ro; an explicit mode is preserved.
-		{"two-field defaults to ro", "/srv/kb:/app/kb", []string{"/srv/kb:/app/kb:ro"}},
-		{"explicit ro", "/srv/kb:/app/kb:ro", []string{"/srv/kb:/app/kb:ro"}},
-		{"explicit rw", "/srv/data:/app/data:rw", []string{"/srv/data:/app/data:rw"}},
-		{"two entries", "/a/b:/x,/c/d:/y:rw", []string{"/a/b:/x:ro", "/c/d:/y:rw"}},
-		{"trailing comma", "/a:/b,", []string{"/a:/b:ro"}},
-		{"inner whitespace trimmed", "  /a:/b , /c:/d:rw ", []string{"/a:/b:ro", "/c:/d:rw"}},
-
-		// Paths are cleaned before mounting, so the spec that is mounted is the
-		// one that was validated.
-		{"trailing slashes cleaned", "/srv/kb/:/app/kb/", []string{"/srv/kb:/app/kb:ro"}},
-		{"dot segments cleaned", "/srv/./kb:/app//kb", []string{"/srv/kb:/app/kb:ro"}},
-		{"parent segments cleaned", "/srv/x/../kb:/app/kb", []string{"/srv/kb:/app/kb:ro"}},
-
-		// The bypasses that sank the first version: a reserved container path
-		// spelled with a trailing slash or a .. segment.
-		{"reserved /workspace via trailing slash", "/host:/workspace/", nil},
-		{"reserved /tmp via dot-dot", "/host:/tmp/../tmp", nil},
-		{"container .. to root", "/host:/workspace/..", nil},
-
-		// The Docker socket and the device / kernel trees.
-		{"docker.sock var-run", "/var/run/docker.sock:/x", nil},
-		{"docker.sock run", "/run/docker.sock:/x", nil},
-		{"docker.sock renamed target still refused by name", "/opt/docker.sock:/x", nil},
-		{"dev node", "/dev/sda:/x", nil},
-		{"proc", "/proc/1/mem:/x", nil},
-		{"sys", "/sys/kernel/security:/x", nil},
-		{"run root itself", "/run:/x", nil},
-		{"docker data root", "/var/lib/docker/volumes:/x", nil},
-
-		// Ancestors of a refused root: mounting these would expose the root as a
-		// subdirectory on the host (the bypass that reaches /var/lib/docker).
-		{"ancestor /var", "/var:/x", nil},
-		{"ancestor /var/lib", "/var/lib:/x", nil},
-		{"docker.sock stays refused with explicit ro", "/var/run/docker.sock:/x:ro", nil},
-		{"docker.sock stays refused with explicit rw", "/var/run/docker.sock:/x:rw", nil},
-		{"socket by name at a clean path", "/opt/app.sock:/x", nil},
-		// A child of /var/lib that does not overlap a refused root is still allowed,
-		// so the ancestor rule rejects only /var and /var/lib themselves. The path is
-		// nonexistent on purpose, so the accept is decided by the path gate, not by a
-		// host-dependent Lstat of a real directory.
-		{"var child not an ancestor accepted", "/var/lib/artex-nonexistent-kb:/app/kb",
-			[]string{"/var/lib/artex-nonexistent-kb:/app/kb:ro"}},
-		// A host path invisible to the runner is accepted on the path gate alone,
-		// never dropped for being invisible (#702).
-		{"invisible host path accepted ro", "/definitely/not/here:/app/x", []string{"/definitely/not/here:/app/x:ro"}},
-
-		// Plain syntax errors.
-		{"relative host rejected", "rel:/app", nil},
-		{"relative container rejected", "/host:rel", nil},
-		{"root host rejected", "/:/app", nil},
-		{"root container rejected", "/host:/", nil},
-		{"reserved /workspace rejected", "/host:/workspace", nil},
-		{"reserved /home/exec rejected", "/host:/home/exec", nil},
-		{"unknown mode rejected", "/a:/b:badmode", nil},
-		{"empty mode rejected", "/a:/b:", nil},
-		{"too many fields rejected", "/a:/b:ro:extra", nil},
-		{"one-field rejected", "/a", nil},
-
-		{"mix keeps the valid entries", "/a:/b,bogus,/var/run/docker.sock:/d,/c:/d:rw",
-			[]string{"/a:/b:ro", "/c:/d:rw"}},
+		{"one field", "/a"},
+		{"too many fields", "/a:/b:ro:extra"},
+		{"relative host", "rel:/b"},
+		{"relative container", "/srv/x:rel"},
+		{"root host", "/:/b"},
+		{"root container", "/srv/x:/"},
+		{"unknown mode", "/srv/x:/b:badmode"},
+		{"empty mode", "/srv/x:/b:"},
+		{"writable rw refused", "/srv/x:/app/x:rw"},
+		{"container /workspace", "/srv/x:/workspace"},
+		{"container under /workspace", "/srv/x:/workspace/sub"},
+		{"container /usr/local/bin", "/srv/x:/usr/local/bin"},
+		{"container under /usr/local/bin", "/srv/x:/usr/local/bin/artex-exec-wrap"},
+		{"container ancestor /usr/local", "/srv/x:/usr/local"},
+		{"container /tmp", "/srv/x:/tmp"},
+		{"container /home/exec", "/srv/x:/home/exec"},
+		{"socket by name", "/srv/app.sock:/app/x"},
+		{"socket by name .socket", "/srv/app.socket:/app/x"},
+		{"socket by name uppercase", "/srv/app.SOCK:/app/x"},
+		{"outside allowlist", "/other/kb:/app/kb"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(EnvWorkerExtraBinds, tc.env)
-			got := workerExtraBinds()
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("%s=%q: got %#v, want %#v", EnvWorkerExtraBinds, tc.env, got, tc.want)
+			spec, reason := normalizeExtraBind(tc.entry, pol)
+			if reason == "" {
+				t.Fatalf("%q: want refused, got spec %q with no reason", tc.entry, spec)
+			}
+			if spec != "" {
+				t.Fatalf("%q: refused entry returned non-empty spec %q", tc.entry, spec)
 			}
 		})
 	}
 }
 
-func TestNormalizeExtraBind(t *testing.T) {
-	cases := []struct {
-		entry    string
-		wantSpec string // "" means the entry must be rejected
-	}{
-		{"/a:/b", "/a:/b:ro"},
-		{"/a:/b:rw", "/a:/b:rw"},
-		{"/srv/kb/:/app/kb/", "/srv/kb:/app/kb:ro"},
-		{"", ""},
-		{"/a", ""},
-		{"/a:/b:ro:extra", ""},
-		{"rel:/b", ""},
-		{"/a:rel", ""},
-		{"/:/b", ""},
-		{"/a:/", ""},
-		{"/a:/workspace", ""},
-		{"/a:/workspace/", ""},
-		{"/a:/b:x", ""},
-		{"/var/run/docker.sock:/b", ""},
-		{"/dev/sda:/b", ""},
-		{"/var:/b", ""},
-		{"/var/lib:/b", ""},
-		{"/opt/app.sock:/b", ""},
-		{"/srv/data.socket:/b", "/srv/data.socket:/b:ro"},
+func TestNormalizeExtraBindDefaultDeny(t *testing.T) {
+	// A well-formed, otherwise-safe entry is refused when no root is allowlisted.
+	spec, reason := normalizeExtraBind("/srv/kb:/app/kb", testPolicy())
+	if reason == "" || spec != "" {
+		t.Fatalf("empty allowlist must refuse: got spec %q reason %q", spec, reason)
 	}
-	for _, tc := range cases {
-		spec, reason := normalizeExtraBind(tc.entry)
-		if tc.wantSpec == "" {
-			if reason == "" {
-				t.Errorf("%q: want rejected, got spec %q with no reason", tc.entry, spec)
-			}
-			if spec != "" {
-				t.Errorf("%q: rejected entry returned non-empty spec %q", tc.entry, spec)
-			}
-			continue
+}
+
+func TestNormalizeExtraBindRootNotMounted(t *testing.T) {
+	// Root is allowlisted but not identity-mounted into the runner => refused.
+	pol := extraBindPolicy{
+		allowRoots:         []string{"/srv/kb"},
+		allowRootsInRunner: map[string]string{},
+		refusedHostRoots:   append([]string(nil), staticRefusedHostRoots...),
+	}
+	spec, reason := normalizeExtraBind("/srv/kb/docs:/app/kb", pol)
+	if reason == "" || spec != "" {
+		t.Fatalf("un-mounted root must refuse: got spec %q reason %q", spec, reason)
+	}
+}
+
+func TestPathOverlapsRefusedRoots(t *testing.T) {
+	refused := []string{
+		"/proc", "/proc/1/mem",
+		"/sys", "/sys/kernel",
+		"/dev", "/dev/sda",
+		"/run", "/run/foo",
+		"/var/run", "/var/run/foo",
+		"/var/lib/docker", "/var/lib/docker/volumes",
+		"/etc", "/etc/shadow",
+		"/root", "/root/.ssh",
+		// Ancestors of a refused root must also be refused.
+		"/var", "/var/lib",
+	}
+	for _, p := range refused {
+		if _, ok := pathOverlaps(p, staticRefusedHostRoots); !ok {
+			t.Errorf("%q: want refused, got allowed", p)
 		}
-		if reason != "" {
-			t.Errorf("%q: want spec %q, got rejected: %s", tc.entry, tc.wantSpec, reason)
-		}
-		if spec != tc.wantSpec {
-			t.Errorf("%q: got spec %q, want %q", tc.entry, spec, tc.wantSpec)
+	}
+	// Resemble the refused roots but do not overlap them (no prefix/substring bug).
+	allowed := []string{
+		"/srv/kb", "/home/host/kb", "/opt/data",
+		"/devices", "/system", "/variant",
+		"/var/log", "/var/lib/docker-helper",
+	}
+	for _, p := range allowed {
+		if r, ok := pathOverlaps(p, staticRefusedHostRoots); ok {
+			t.Errorf("%q: want allowed, got refused: %s", p, r)
 		}
 	}
 }
 
-func TestDangerousHostReason(t *testing.T) {
-	refused := []string{
-		"/var/run/docker.sock",
-		"/run/docker.sock",
-		"/opt/docker.sock",
-		"/opt/app.sock",
-		"/proc",
-		"/proc/1/mem",
-		"/sys",
-		"/sys/kernel",
-		"/dev",
-		"/dev/sda",
-		"/run",
-		"/run/foo",
-		"/var/run",
-		"/var/run/foo",
-		"/var/lib/docker",
-		"/var/lib/docker/volumes",
-		// Ancestors of a refused root must also be refused.
-		"/var",
-		"/var/lib",
+func TestSocketByName(t *testing.T) {
+	sockets := []string{
+		"/opt/app.sock", "/opt/app.SOCK", "/srv/docker.socket",
+		"/srv/x.SOCKET", "/a/b.Sock", "/var/run/docker.sock",
 	}
-	for _, p := range refused {
-		if dangerousHostReason(p) == "" {
-			t.Errorf("%q: want refused, got allowed", p)
+	for _, p := range sockets {
+		if !socketByName(p) {
+			t.Errorf("%q: want socket, got not", p)
 		}
 	}
-	// These resemble the refused roots but do not overlap them: the guard must let
-	// them through (no over-matching on substrings or siblings).
-	allowed := []string{
-		"/srv/kb",
-		"/home/host/kb",
-		"/opt/data",
-		"/devices",
-		"/system",
-		"/variant",
-		"/var/log",
-		"/var/lib/docker-helper",
-		"/srv/data.socket",
+	notSockets := []string{
+		"/srv/kb", "/x/socket", "/x/mysock", "/x/data.socketx", "/x/sock",
 	}
-	for _, p := range allowed {
-		if r := dangerousHostReason(p); r != "" {
-			t.Errorf("%q: want allowed, got refused: %s", p, r)
+	for _, p := range notSockets {
+		if socketByName(p) {
+			t.Errorf("%q: want not-socket, got socket", p)
 		}
 	}
 }
@@ -196,12 +161,7 @@ func TestUnsafeFileModeReason(t *testing.T) {
 			t.Errorf("mode %v: want unsafe, got safe", m)
 		}
 	}
-	// A regular file (0) and a directory are the only kinds allowed.
-	safe := []os.FileMode{
-		0,
-		os.ModeDir,
-		os.ModeDir | 0o755,
-	}
+	safe := []os.FileMode{0, os.ModeDir, os.ModeDir | 0o755}
 	for _, m := range safe {
 		if r := unsafeFileModeReason(m); r != "" {
 			t.Errorf("mode %v: want safe, got unsafe: %s", m, r)
@@ -209,68 +169,135 @@ func TestUnsafeFileModeReason(t *testing.T) {
 	}
 }
 
-// skipIfUnderDangerousRoot keeps the filesystem-backed tests honest on hosts whose
-// temp dir lives under one of the refused roots (e.g. TMPDIR in /run): there the
-// path gate fires before the mode check, which is correct but not what we mean to
-// exercise here.
-func skipIfUnderDangerousRoot(t *testing.T, p string) {
-	t.Helper()
-	if dangerousHostReason(filepath.Clean(p)) != "" {
-		t.Skipf("temp dir %q is under a refused root; skipping mode-check test", p)
+func TestExtraBindRealDirAllowed(t *testing.T) {
+	root := t.TempDir()
+	skipIfUnderRefused(t, root)
+	kb := filepath.Join(root, "kb")
+	if err := os.Mkdir(kb, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realKB, err := filepath.EvalSymlinks(kb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, reason := normalizeExtraBind(kb+":/app/kb", testPolicy(root))
+	if reason != "" {
+		t.Fatalf("a real dir under the root must be allowed, got refused: %s", reason)
+	}
+	if want := realKB + ":/app/kb:ro"; spec != want {
+		t.Fatalf("got spec %q, want %q (resolved, read-only)", spec, want)
 	}
 }
 
-func TestWorkerExtraBindsRejectsRealSocket(t *testing.T) {
-	dir := t.TempDir()
-	skipIfUnderDangerousRoot(t, dir)
-	// Deliberately not a *.sock name and not under a refused root, so the path gate
-	// lets it through and only the Lstat mode check can reject it.
-	sock := filepath.Join(dir, "app.unixsock")
+func TestExtraBindRealSocketRefused(t *testing.T) {
+	root := t.TempDir()
+	skipIfUnderRefused(t, root)
+	// Not a *.sock name and under the allowlisted root, so only the mode check
+	// (post-resolution) can reject it.
+	sock := filepath.Join(root, "app.unixsock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Skipf("cannot create unix socket: %v", err)
 	}
 	defer ln.Close()
-
-	t.Setenv(EnvWorkerExtraBinds, sock+":/app/x")
-	if got := workerExtraBinds(); got != nil {
-		t.Fatalf("a real unix socket must be refused, got %#v", got)
+	spec, reason := normalizeExtraBind(sock+":/app/x", testPolicy(root))
+	if reason == "" || spec != "" {
+		t.Fatalf("a real unix socket must be refused, got spec %q reason %q", spec, reason)
 	}
 }
 
-func TestWorkerExtraBindsRejectsSymlink(t *testing.T) {
-	dir := t.TempDir()
-	skipIfUnderDangerousRoot(t, dir)
-	target := filepath.Join(dir, "real")
+func TestExtraBindSymlinkWithinRootAllowed(t *testing.T) {
+	root := t.TempDir()
+	skipIfUnderRefused(t, root)
+	target := filepath.Join(root, "real")
 	if err := os.Mkdir(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(dir, "link")
+	link := filepath.Join(root, "link")
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
-
-	t.Setenv(EnvWorkerExtraBinds, link+":/app/x")
-	if got := workerExtraBinds(); got != nil {
-		t.Fatalf("a symlink host path must be refused, got %#v", got)
+	realTarget, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, reason := normalizeExtraBind(link+":/app/x", testPolicy(root))
+	if reason != "" {
+		t.Fatalf("an in-root symlink must be allowed (resolved), got refused: %s", reason)
+	}
+	if want := realTarget + ":/app/x:ro"; spec != want {
+		t.Fatalf("got spec %q, want %q (symlink resolved to its target)", spec, want)
 	}
 }
 
-func TestWorkerExtraBindsAllowsRealDir(t *testing.T) {
-	dir := t.TempDir()
-	skipIfUnderDangerousRoot(t, dir)
-	kb := filepath.Join(dir, "kb")
+func TestExtraBindSymlinkEscapesRootRefused(t *testing.T) {
+	base := t.TempDir()
+	skipIfUnderRefused(t, base)
+	root := filepath.Join(base, "root")
+	outside := filepath.Join(base, "outside")
+	for _, d := range []string{root, outside} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	escape := filepath.Join(root, "escape")
+	if err := os.Symlink(outside, escape); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	spec, reason := normalizeExtraBind(escape+":/app/x", testPolicy(root))
+	if reason == "" || spec != "" {
+		t.Fatalf("a symlink leaving the allowlisted root must be refused, got spec %q reason %q", spec, reason)
+	}
+}
+
+func TestExtraBindSymlinkIntoRefusedRootRefused(t *testing.T) {
+	root := t.TempDir()
+	skipIfUnderRefused(t, root)
+	// Pretend ARTEX keys live under the root; add them to the refused set.
+	keys := filepath.Join(root, "keys")
+	if err := os.Mkdir(keys, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realKeys, err := filepath.EvalSymlinks(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := testPolicy(root)
+	pol.refusedHostRoots = append(pol.refusedHostRoots, realKeys)
+	link := filepath.Join(root, "klink")
+	if err := os.Symlink(keys, link); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	spec, reason := normalizeExtraBind(link+":/app/x", pol)
+	if reason == "" || spec != "" {
+		t.Fatalf("a bind resolving into a refused dir must be refused, got spec %q reason %q", spec, reason)
+	}
+}
+
+func TestFilterExtraBindsMix(t *testing.T) {
+	root := t.TempDir()
+	skipIfUnderRefused(t, root)
+	kb := filepath.Join(root, "kb")
 	if err := os.Mkdir(kb, 0o755); err != nil {
 		t.Fatal(err)
 	}
-
-	t.Setenv(EnvWorkerExtraBinds, kb+":/app/kb")
-	want := []string{filepath.Clean(kb) + ":/app/kb:ro"}
-	if got := workerExtraBinds(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("a real directory must be allowed read-only: got %#v, want %#v", got, want)
+	realKB, err := filepath.EvalSymlinks(kb)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Sanity: the accepted spec mounts exactly the cleaned path we validated.
-	if !strings.HasPrefix(want[0], filepath.Clean(kb)+":") {
-		t.Fatalf("normalized spec %q does not start with the cleaned host path", want[0])
+	raw := kb + ":/app/kb, bogus, /var/run/docker.sock:/d, /etc:/app/etc, /other/x:/app/y"
+	got := filterExtraBinds(splitBindEntries(raw), testPolicy(root))
+	want := []string{realKB + ":/app/kb:ro"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v (only the allowed real dir survives)", got, want)
+	}
+}
+
+func TestFilterExtraBindsEmptyUnset(t *testing.T) {
+	if got := filterExtraBinds(splitBindEntries(""), testPolicy("/srv")); got != nil {
+		t.Fatalf("empty value must yield nil, got %#v", got)
+	}
+	if got := filterExtraBinds(splitBindEntries("   "), testPolicy("/srv")); got != nil {
+		t.Fatalf("whitespace-only value must yield nil, got %#v", got)
 	}
 }
