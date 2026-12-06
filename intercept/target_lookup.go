@@ -10,10 +10,14 @@ import (
 // target scope ctx carries. A lookup leaves the panel through its resolver,
 // past the sandbox egress boundary, so it follows the gate's rule for
 // resolving a name (targetCheck.run): no asset block rule matches the name,
-// and a stored exemption on it, an operator-approved egress grant of the task
-// or an active pin of the scope on any port of it approves it. A name nothing
-// approved is refused; no approval request is opened and nothing is logged as
-// a gate decision.
+// and a stored exemption on the name on any of its ports, an operator-approved
+// egress grant of the task or an active pin of the scope on any port of it
+// approves it. A lookup has no port: an exemption on host:port already lets
+// the gate resolve the name for a call to that port, so it approves the
+// lookup on any port, as a pin does; a connection still needs the exemption
+// on its exact host and port. A derived exemption does not approve a lookup.
+// A name nothing approved is refused; no approval request is opened and
+// nothing is logged as a gate decision.
 //
 // Everything is read when it is called, so a caller that queues the lookup
 // decides when the lookup runs: a pin or grant revoked in between stops it.
@@ -69,7 +73,7 @@ func (i *Interceptor) lookupAllowed(ctx context.Context, scope TargetScope, host
 	if err != nil {
 		return lookupRefused(TargetGateUnavailable, h, "the pins could not be read: "+err.Error())
 	}
-	if !approved {
+	if !approved && !ex.storedName[h] {
 		return lookupRefused(targetNotApproved, h, "it is not approved for "+scope.scopeName())
 	}
 	return nil
