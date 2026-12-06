@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -185,8 +186,8 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 		return 0, err
 	}
+	var proxies []string
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	for _, c := range list {
 		if c.Labels[LabelManagedBy] != ManagedByRunner {
 			continue
@@ -204,10 +205,21 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		case ComponentWorker:
 			tc.workerID = c.ID
 		case ComponentProxy:
+			// Its scope and never-list are not known here, and a runner update
+			// may have changed them: remove it. ensureTask starts a new one at
+			// the task's next command. It stays tracked in case removal fails.
 			tc.proxyID = c.ID
+			proxies = append(proxies, c.ID)
 		}
 	}
-	return len(b.tasks), nil
+	n := len(b.tasks)
+	b.mu.Unlock()
+	for _, id := range proxies {
+		if err := b.removeContainer(ctx, id); err != nil {
+			log.Printf("[runner] recover: %v", err)
+		}
+	}
+	return n, nil
 }
 
 func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal bool, taskID string) error {
@@ -260,38 +272,58 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 }
 
 // proxyNeverList is the ARTEX_NEVER_CIDRS of a task's proxy: neverCIDRs, the
-// subnets of the egress network, and the NAT64 forms of the denied IPv4 ranges.
-// Every task's proxy and the Docker host's gateway are on the egress network,
-// and a proxy accepts any client that reaches it, so no scope may open it.
-func (b *DockerBackend) proxyNeverList(ctx context.Context) (string, error) {
-	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks/"+url.PathEscape(b.cfg.EgressNet), nil)
+// subnets of the egress network and of the task network, the gateway of every
+// bridge network (an address of the Docker host), and the NAT64 forms of the
+// denied IPv4 ranges. Every task's proxy is on the egress network and accepts
+// any client that reaches it, so no scope may open it. Networks created later
+// are not on the list, nor are the host's other addresses.
+func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (string, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks", nil)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	var n struct {
-		IPAM struct {
-			Config []struct {
-				Subnet string `json:"Subnet"`
-			} `json:"Config"`
-		} `json:"IPAM"`
-	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("inspect network %s: HTTP %d", b.cfg.EgressNet, resp.StatusCode)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("list networks: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&n); err != nil {
-		return "", fmt.Errorf("inspect network %s: %w", b.cfg.EgressNet, err)
+	var nets []struct {
+		Name, Driver string
+		IPAM         struct {
+			Config []struct{ Subnet, Gateway string }
+		}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&nets); err != nil {
+		return "", fmt.Errorf("list networks: %w", err)
 	}
 	never := mustParsePrefixes(neverCIDRs)
-	for _, c := range n.IPAM.Config {
-		if c.Subnet == "" {
-			continue
+	add := func(p netip.Prefix) {
+		if !slices.ContainsFunc(never, func(q netip.Prefix) bool { return q.Bits() <= p.Bits() && q.Contains(p.Addr()) }) {
+			never = append(never, p)
 		}
-		p, err := netip.ParsePrefix(c.Subnet)
-		if err != nil {
-			return "", fmt.Errorf("network %s: subnet %q: %w", b.cfg.EgressNet, c.Subnet, err)
+	}
+	egress := false
+	for _, n := range nets {
+		for _, c := range n.IPAM.Config {
+			if (n.Name == b.cfg.EgressNet || n.Name == taskNet) && c.Subnet != "" {
+				p, err := netip.ParsePrefix(c.Subnet)
+				if err != nil {
+					return "", fmt.Errorf("network %s: subnet %q: %w", n.Name, c.Subnet, err)
+				}
+				add(p.Masked())
+				egress = egress || n.Name == b.cfg.EgressNet
+			}
+			if n.Driver == "bridge" && c.Gateway != "" {
+				a, err := netip.ParseAddr(c.Gateway)
+				if err != nil {
+					return "", fmt.Errorf("network %s: gateway %q: %w", n.Name, c.Gateway, err)
+				}
+				add(netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+			}
 		}
-		never = append(never, p.Masked())
+	}
+	if !egress {
+		return "", fmt.Errorf("network %s: no subnet found", b.cfg.EgressNet)
 	}
 	never, _ = withNAT64Never(never, nil)
 	return joinPrefixes(never), nil
@@ -664,11 +696,13 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 
 	// Recreate proxy if missing or scope changed.
 	if tc.proxyID == "" || tc.scopeHash != sh {
-		never, err := b.proxyNeverList(ctx)
+		// The old proxy goes first: it must not outlive a failed replacement.
+		b.removeContainer(ctx, proxyName)
+		tc.proxyID = ""
+		never, err := b.proxyNeverList(ctx, netName)
 		if err != nil {
 			return nil, err
 		}
-		b.removeContainer(ctx, proxyName)
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
