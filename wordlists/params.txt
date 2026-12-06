@@ -1,7 +1,3 @@
-# ARTEX bundled ffuf wordlist — parameter names (curated, small)
-# Location in image: /opt/wordlists/params.txt | in checkout/release: ./wordlists/params.txt
-# Usage:
-#   ffuf -u "https://target/page?FUZZ=test" -w /opt/wordlists/params.txt -mc 200 -of json -o ffuf-param.json
 id
 ids
 uuid

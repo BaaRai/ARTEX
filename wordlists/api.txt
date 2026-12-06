@@ -1,8 +1,3 @@
-# ARTEX bundled ffuf wordlist — API endpoints (curated, small)
-# Location in image: /opt/wordlists/api.txt | in checkout/release: ./wordlists/api.txt
-# Usage:
-#   ffuf -u https://target/api/FUZZ -w /opt/wordlists/api.txt -mc 200,201,301,302,401,403 -of json -o ffuf-api.json
-# Entries are single path segments; combine with -e .json,.php,.xml when needed.
 v1
 v2
 v3
