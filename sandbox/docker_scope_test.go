@@ -32,6 +32,8 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": labels})
 		case "GET /networks/egress-net":
 			_, _ = w.Write([]byte("{}"))
+		case "GET /networks":
+			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
 		case "DELETE /containers/artex-egress-6":
 			mu.Lock()
 			proxyDeletes++

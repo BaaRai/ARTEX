@@ -11,9 +11,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,8 +186,8 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 		return 0, err
 	}
+	var proxies []string
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	for _, c := range list {
 		if c.Labels[LabelManagedBy] != ManagedByRunner {
 			continue
@@ -203,10 +205,21 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		case ComponentWorker:
 			tc.workerID = c.ID
 		case ComponentProxy:
+			// Its scope and never-list are not known here, and a runner update
+			// may have changed them: remove it. ensureTask starts a new one at
+			// the task's next command. It stays tracked in case removal fails.
 			tc.proxyID = c.ID
+			proxies = append(proxies, c.ID)
 		}
 	}
-	return len(b.tasks), nil
+	n := len(b.tasks)
+	b.mu.Unlock()
+	for _, id := range proxies {
+		if err := b.removeContainer(ctx, id); err != nil {
+			log.Printf("[runner] recover: %v", err)
+		}
+	}
+	return n, nil
 }
 
 func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal bool, taskID string) error {
@@ -256,6 +269,64 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 		return fmt.Errorf("create network %s: HTTP %d: %s", name, cresp.StatusCode, string(raw))
 	}
 	return nil
+}
+
+// proxyNeverList is the ARTEX_NEVER_CIDRS of a task's proxy: neverCIDRs, the
+// subnets of the egress network and of the task network, the gateway of every
+// bridge network (an address of the Docker host), and the NAT64 forms of the
+// denied IPv4 ranges. Every task's proxy is on the egress network and accepts
+// any client that reaches it, so no scope may open it. Networks created later
+// are not on the list, nor are the host's other addresses.
+func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (string, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks", nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("list networks: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var nets []struct {
+		Name, Driver string
+		IPAM         struct {
+			Config []struct{ Subnet, Gateway string }
+		}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&nets); err != nil {
+		return "", fmt.Errorf("list networks: %w", err)
+	}
+	never := mustParsePrefixes(neverCIDRs)
+	add := func(p netip.Prefix) {
+		if !slices.ContainsFunc(never, func(q netip.Prefix) bool { return q.Bits() <= p.Bits() && q.Contains(p.Addr()) }) {
+			never = append(never, p)
+		}
+	}
+	egress := false
+	for _, n := range nets {
+		for _, c := range n.IPAM.Config {
+			if (n.Name == b.cfg.EgressNet || n.Name == taskNet) && c.Subnet != "" {
+				p, err := netip.ParsePrefix(c.Subnet)
+				if err != nil {
+					return "", fmt.Errorf("network %s: subnet %q: %w", n.Name, c.Subnet, err)
+				}
+				add(p.Masked())
+				egress = egress || n.Name == b.cfg.EgressNet
+			}
+			if n.Driver == "bridge" && c.Gateway != "" {
+				a, err := netip.ParseAddr(c.Gateway)
+				if err != nil {
+					return "", fmt.Errorf("network %s: gateway %q: %w", n.Name, c.Gateway, err)
+				}
+				add(netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+			}
+		}
+	}
+	if !egress {
+		return "", fmt.Errorf("network %s: no subnet found", b.cfg.EgressNet)
+	}
+	never, _ = withNAT64Never(never, nil)
+	return joinPrefixes(never), nil
 }
 
 func (b *DockerBackend) connectNetwork(ctx context.Context, netName, containerID string) error {
@@ -332,12 +403,66 @@ func (b *DockerBackend) startContainer(ctx context.Context, id string) error {
 	return nil
 }
 
+// A create that fails with 409 is usually an artifact of daemon contention:
+// a prior create committed its container while the response never reached
+// this process (leaving the name held by a container we no longer track), or
+// the best-effort remove preceding the create did not take effect. Never
+// fail a task over a name this runner itself owns: reclaim the name when the
+// holder is provably ours (remove by ID, recreate from the current spec) and
+// surface anything foreign. A matching holder is NEVER adopted: the inspect
+// does not compare the security-relevant container settings (privileged,
+// capabilities, network mode, mounts, user, DNS), so a holder that merely
+// matches labels, image and env may still differ in ways the runner cannot
+// see — recreating from the current spec is the only state the runner can
+// vouch for.
+var (
+	errReclaimName       = errors.New("container name held by a runner-managed container")
+	errForeignNameHolder = errors.New("container name held by a container not managed by this runner")
+)
+
 func (b *DockerBackend) createContainer(ctx context.Context, name string, spec map[string]any) (string, error) {
 	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		reclaimID, holdErr := b.reclaimNameHolder(ctx, name, spec)
+		if !errors.Is(holdErr, errReclaimName) {
+			return "", fmt.Errorf("create container %s: HTTP 409: %w", name, holdErr)
+		}
+		// Ours (or gone between the create and the inspect): reclaim the
+		// name and retry the create exactly once. A second 409 after a
+		// successful reclaim is reported, not retried further.
+		//
+		// reclaimID is the inspected holder's ID: the removal targets that
+		// container by ID, never the name, so a foreign container that
+		// takes the name between the inspect and the remove cannot be
+		// deleted by mistake (TOCTOU). An empty reclaimID means the holder
+		// vanished (inspect 404): the name is already free, no remove is
+		// needed before the retry.
+		if reclaimID != "" {
+			if rmErr := b.removeContainer(ctx, reclaimID); rmErr != nil {
+				return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, rmErr)
+			}
+		}
+		retryResp, retryErr := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
+		if retryErr != nil {
+			return "", fmt.Errorf("create container %s (retry after 409): %w", name, retryErr)
+		}
+		defer retryResp.Body.Close()
+		if retryResp.StatusCode >= 300 {
+			raw, _ := io.ReadAll(io.LimitReader(retryResp.Body, 4096))
+			return "", fmt.Errorf("create container %s: HTTP %d after reclaim: %s", name, retryResp.StatusCode, strings.TrimSpace(string(raw)))
+		}
+		var out struct {
+			ID string `json:"Id"`
+		}
+		if err := json.NewDecoder(retryResp.Body).Decode(&out); err != nil {
+			return "", err
+		}
+		return out.ID, nil
+	}
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return "", fmt.Errorf("create container %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
@@ -349,6 +474,67 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 		return "", err
 	}
 	return out.ID, nil
+}
+
+// reclaimNameHolder resolves the holder of a conflicting container name for
+// reclaim. It NEVER adopts an existing holder: the inspect does not compare
+// the security-relevant container settings (privileged, capabilities, network
+// mode, mounts, user, DNS), so a holder that merely matches labels, image and
+// env may still differ in ways the runner cannot see. The caller always
+// removes the holder by ID and recreates it from the current spec.
+//
+// It returns (holderID, errReclaimName) when the holder is runner-managed for
+// the same task/component (safe to remove by ID and recreate), ("",
+// errReclaimName) when the holder vanished (inspect 404: nothing holds the
+// name, no remove is needed before the recreate), and errForeignNameHolder
+// when the name belongs to anything this runner cannot prove it created
+// (never removed).
+func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec map[string]any) (string, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(name)+"/json", nil)
+	if err != nil {
+		return "", fmt.Errorf("inspect conflicting container %s: %w", name, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		// The holder vanished between the conflicting create and this
+		// inspect. Nothing holds the name: let the caller recreate it
+		// without any remove (removing by name here could delete a
+		// foreign container that took the name in the meantime).
+		return "", errReclaimName
+	}
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("inspect conflicting container %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
+	}
+	var info struct {
+		ID     string `json:"Id"`
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+		} `json:"Config"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return "", fmt.Errorf("decode conflicting container %s: %w", name, err)
+	}
+	if info.Config.Labels[LabelManagedBy] != ManagedByRunner {
+		return "", fmt.Errorf("%w (labels %v)", errForeignNameHolder, info.Config.Labels)
+	}
+	// A runner-managed holder for a different task or component belongs to
+	// that task: refuse to remove it under this name. A spec without labels,
+	// or with labels of an unexpected type, cannot prove same-task ownership
+	// either — refuse rather than fall back to the managed-by label alone.
+	specLabels, ok := spec["Labels"].(map[string]string)
+	if !ok {
+		return "", fmt.Errorf("%w (spec labels missing or invalid)", errForeignNameHolder)
+	}
+	for k, v := range specLabels {
+		if info.Config.Labels[k] != v {
+			return "", fmt.Errorf("%w (labels %v)", errForeignNameHolder, info.Config.Labels)
+		}
+	}
+	// Ours: remove by ID and let the caller recreate from the current spec,
+	// so the replacement can never carry stale settings this inspect never
+	// compared (privileged, capabilities, network mode, mounts, user, DNS).
+	return info.ID, errReclaimName
 }
 
 func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
@@ -510,7 +696,13 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 
 	// Recreate proxy if missing or scope changed.
 	if tc.proxyID == "" || tc.scopeHash != sh {
+		// The old proxy goes first: it must not outlive a failed replacement.
 		b.removeContainer(ctx, proxyName)
+		tc.proxyID = ""
+		never, err := b.proxyNeverList(ctx, netName)
+		if err != nil {
+			return nil, err
+		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
@@ -521,6 +713,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
 				fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
 				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
+				"ARTEX_NEVER_CIDRS=" + never,
 			},
 			"Labels": map[string]string{
 				LabelTask:      taskID,
@@ -581,6 +774,9 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"HOME=/home/exec",
 				"LANG=C.UTF-8",
 				"TERM=xterm",
+				"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix,
+				"PYTHONDONTWRITEBYTECODE=1",
+				"PYTHONNOUSERSITE=1",
 				"HTTP_PROXY=" + proxyURL,
 				"HTTPS_PROXY=" + proxyURL,
 				"ALL_PROXY=" + socksURL,
@@ -602,9 +798,15 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"PidsLimit":      int64(512),
 				"Memory":         int64(2 << 30),
 				"NanoCpus":       int64(2_000_000_000),
+				// The pycache prefix mirrors absolute source paths. Only the subtrees for
+				// writable source directories are writable, so py_compile still works and
+				// the prebuilt stdlib entries stay on the read-only rootfs.
 				"Tmpfs": map[string]string{
-					"/tmp":       "rw,noexec,nosuid,size=512m",
-					"/home/exec": fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					"/tmp":                             "rw,noexec,nosuid,size=512m",
+					"/home/exec":                       fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/workspace": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
 				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
 				"NetworkMode": netName,
