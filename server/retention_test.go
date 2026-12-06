@@ -102,7 +102,7 @@ func TestRetentionBootPruneRunsOnceAndStopsOnZeroInterval(t *testing.T) {
 	ctx := context.Background()
 	data := t.TempDir()
 	mustExec(t, ctx, m, `INSERT INTO llm_records(ts) VALUES (NOW() - INTERVAL '30 days')`)
-	mustExec(t, ctx, m, `INSERT INTO llm_records(ts) VALUES (NOW())`)
+	mustExec(t, ctx, m, `INSERT INTO llm_records(ts, raw_request) VALUES (NOW(), 'boot-fresh-marker')`)
 
 	t.Setenv("ARTEX_RETENTION_INTERVAL_HOURS", "0") // ticker off; boot prune stays
 	r := newRetention(m.pg, data)
@@ -114,17 +114,20 @@ func TestRetentionBootPruneRunsOnceAndStopsOnZeroInterval(t *testing.T) {
 		t.Fatal("Run with interval 0 must return after the boot prune")
 	}
 	var old int
-	if err := m.pg.QueryRowContext(ctx, `SELECT count(*) FROM llm_records WHERE ts < NOW() - INTERVAL '20 days'`).Scan(&old); err != nil {
+	// Metadata-only scope: the sibling prune test deliberately leaves an
+	// old-row-WITH-payload behind (it must survive pruning), and shared-DB
+	// residue must not leak into this assertion.
+	if err := m.pg.QueryRowContext(ctx, `SELECT count(*) FROM llm_records WHERE ts < NOW() - INTERVAL '20 days' AND raw_request IS NULL`).Scan(&old); err != nil {
 		t.Fatal(err)
 	}
 	if old != 0 {
 		t.Fatalf("boot prune deleted nothing (old rows left: %d)", old)
 	}
 	var fresh int
-	if err := m.pg.QueryRowContext(ctx, `SELECT count(*) FROM llm_records WHERE ts >= NOW() - INTERVAL '20 days'`).Scan(&fresh); err != nil {
+	if err := m.pg.QueryRowContext(ctx, `SELECT count(*) FROM llm_records WHERE raw_request = 'boot-fresh-marker'`).Scan(&fresh); err != nil {
 		t.Fatal(err)
 	}
 	if fresh != 1 {
-		t.Fatalf("boot prune ate fresh rows: %d", fresh)
+		t.Fatalf("boot prune ate the fresh row: %d", fresh)
 	}
 }

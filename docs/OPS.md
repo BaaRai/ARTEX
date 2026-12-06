@@ -54,7 +54,7 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Retention: llm_records | `ARTEX_RETENTION_LLM_DAYS` (default 14): age after which metadata-only rows (every payload column NULL) are pruned by the panel's own ticker; 0 disables | `server/retention.go` |
 | Retention: intercept_pending | `ARTEX_RETENTION_INTERCEPT_DAYS` (default 30): age after which decided rows are pruned; pending rows never are; 0 disables | `server/retention.go` |
 | Retention: transcripts | `ARTEX_RETENTION_TRANSCRIPT_DAYS` (default 90): age of the last write after which `conv-*.jsonl` files are removed; an appended transcript refreshes mtime; 0 disables | `server/retention.go` |
-| Retention: cadence | `ARTEX_RETENTION_INTERVAL_HOURS` (default 24): ticker period of the prune job; 0 disables the job | `server/retention.go` |
+| Retention: cadence | `ARTEX_RETENTION_INTERVAL_HOURS` (default 24): ticker period of the prune job; 0 keeps the one-shot boot prune and disables ticking | `server/retention.go` |
 
 Agent profiles, providers, notifications and other runtime settings live in the database
 and are edited in **System → LLM / Settings / Notify**, not in `config.json`.

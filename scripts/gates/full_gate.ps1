@@ -15,6 +15,12 @@
 #     the local driver keeps its _data dir mounted in the daemon namespace while
 #     the test container holds the volume attached. TMPDIR points there so the
 #     t.TempDir() trees are daemon-visible at worker create time. Verified 2026-12-04.
+#   - a compile error can be a stale mount read, not a broken tree: on 2026-12-06
+#     buildvet reported "undefined: cvss.HasEnvironmentalMetrics" for a symbol that
+#     was in HEAD and in the working copy (a fresh container built ./cvss and
+#     ./server clean on the identical tree). When a RED contradicts the tree, spend
+#     30s proving the symbol/mount (grep in-container + `go build` on that one
+#     package) BEFORE burning another 8-minute leg on it.
 $ErrorActionPreference = 'Stop'
 $repo = if ($env:ARTEX_REPO) { $env:ARTEX_REPO } else { Split-Path (Split-Path $PSScriptRoot) -Parent }
 $goimg = 'golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52'
