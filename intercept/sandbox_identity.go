@@ -1,0 +1,66 @@
+package intercept
+
+import (
+	"context"
+	"net"
+	"net/netip"
+)
+
+// sandboxIdentity is the real hostname a connect address stands in for. It is
+// set only by a trusted upstream resolver -- the sandbox egress policy, in
+// ARTEX_SANDBOX=required mode -- that has already resolved host to exactly ip
+// and checked that address against the task's own egress policy (the scope
+// domains and CIDRs of the run, and the deny list of loopback, link-local,
+// RFC1918 and the cloud metadata endpoint). It is never derived from anything
+// a tool call can influence.
+//
+// Carrying it lets the target gate (PinnedDialer) check and pin a sandboxed
+// connection on the hostname an operator actually approves, instead of the
+// literal address the connection is made to. Without it, every sandboxed
+// WebFetch or http-tool connection is identified only by its resolved IP: a
+// pin or an approval granted for a hostname never matches it, a pending
+// approval request is raised on the IP instead of the name an operator
+// recognizes, and a domain-scoped pin recorded at approval time silently
+// stops covering the host it was meant to cover the moment sandbox mode is
+// on. See intercept/target_dial.go (dialTarget) for where this is consumed.
+//
+// This carries no second, separate resolution of its own: sandboxIdentityFor
+// only ever returns the hostname when the address asked about is exactly the
+// one already validated, so nothing here changes what address is dialed.
+type sandboxIdentity struct {
+	host string
+	ip   netip.Addr
+}
+
+type sandboxIdentityKey struct{}
+
+// WithSandboxIdentity records that the sandbox egress policy already resolved
+// host to ip and approved that address for this dial. ip must be the exact
+// address the connection this ctx carries is about to be made to.
+func WithSandboxIdentity(ctx context.Context, host string, ip netip.Addr) context.Context {
+	if host == "" || !ip.IsValid() {
+		return ctx
+	}
+	return context.WithValue(ctx, sandboxIdentityKey{}, sandboxIdentity{host: host, ip: ip})
+}
+
+// sandboxIdentityFor returns the hostname and address recorded by
+// WithSandboxIdentity, when addr's host component is exactly that
+// already-validated address. A mismatch (a redirect to a different IP, a
+// proxy substituting its own address) never matches, and the caller falls
+// back to its ordinary, literal handling of addr.
+func sandboxIdentityFor(ctx context.Context, addr string) (host string, ip netip.Addr, ok bool) {
+	v, has := ctx.Value(sandboxIdentityKey{}).(sandboxIdentity)
+	if !has {
+		return "", netip.Addr{}, false
+	}
+	h, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", netip.Addr{}, false
+	}
+	a, err := netip.ParseAddr(h)
+	if err != nil || a != v.ip {
+		return "", netip.Addr{}, false
+	}
+	return v.host, v.ip, true
+}

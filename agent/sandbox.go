@@ -268,6 +268,13 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 			return nil, fmt.Errorf("sandbox %s blocked: %w", label, err)
 		}
 		pinnedAddr := net.JoinHostPort(pinnedIP.String(), strconv.Itoa(port))
+		// Record the real hostname this already-validated address stands for,
+		// so a target-identity gate further down the dial (intercept.PinnedDialer)
+		// checks and pins the connection on the hostname an operator actually
+		// approves, instead of only ever seeing the resolved address. This adds
+		// no second resolution and does not change what address is dialed: the
+		// policy-checked pinnedAddr below is unchanged from before.
+		ctx = intercept.WithSandboxIdentity(ctx, host, pinnedIP)
 		if baseDial != nil {
 			return baseDial(ctx, network, pinnedAddr)
 		}
