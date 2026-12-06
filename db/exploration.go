@@ -1390,6 +1390,19 @@ WHERE exploration_id=$1 AND kind='goal' AND state='open' ORDER BY id`, s.expID)
 	return strings.Join(ids, ","), rows.Err()
 }
 
+// GraphFingerprint summarizes the exploration graph's planning-relevant state:
+// every node's id, state and content version (digests excluded). It changes
+// when a node is added, changes state or has its content rewritten, and stays
+// the same across heartbeats and lease renewals. The engine compares it to the
+// value saved after the last planning round to skip edge rounds that would see
+// exactly the graph the planner already judged.
+func (s *ExplorationStore) GraphFingerprint() (string, error) {
+	var fp string
+	err := s.db.QueryRow(`SELECT COALESCE(md5(string_agg(id::text || ':' || state || ':' || content_version::text, ',' ORDER BY id)), '')
+FROM exploration_nodes WHERE exploration_id=$1 AND kind <> 'digest'`, s.expID).Scan(&fp)
+	return fp, err
+}
+
 // ClaimIntent atomically moves an open intent to running. Returns true if claimed.
 func (s *ExplorationStore) ClaimIntent(id int64, owner string) (bool, error) {
 	token, err := s.ClaimIntentToken(id, owner)

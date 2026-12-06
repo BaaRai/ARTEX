@@ -2206,6 +2206,14 @@ func (t *Task) Notify() {
 	}
 }
 
+// hasPendingTriggers reports whether a concrete change (worker done, finding,
+// goal, hint, ...) is waiting for the next planning round, without draining it.
+func (t *Task) hasPendingTriggers() bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	return len(t.pendingTriggers) > 0
+}
+
 // NotifyDone is Notify plus a hint: a worker just finished intentID and that is
 // what triggered this wake-up. The planner reads the accumulated triggers next
 // round so it can spell out which intent finished (+ its output). Events pile up
