@@ -71,15 +71,16 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
-// countTaskAllowRules reports the task's enabled allow rules, which the scope
-// read folds into the allowlist (server/sandbox.go). A read error counts as 0:
-// the same error already lands in scope_error.
+// countTaskAllowRules reports the task's enabled allow rules that actually grant
+// egress. Only these kinds are folded into the allowlist (server/sandbox.go);
+// exact_url and the fuzzy kinds match tool-call interception, not connections.
+// A read error counts as 0: the same error already lands in scope_error.
 func countTaskAllowRules(pg *db.DB, tid int64) int {
 	if pg == nil {
 		return 0
 	}
 	var n int
-	if err := pg.QueryRow(`SELECT count(*) FROM task_intercept_rules WHERE task_id=$1 AND enabled=true AND action='allow'`, tid).Scan(&n); err != nil {
+	if err := pg.QueryRow(`SELECT count(*) FROM task_intercept_rules WHERE task_id=$1 AND enabled=true AND action='allow' AND kind IN ('exact_domain','domain_suffix','cidr','exact_ip')`, tid).Scan(&n); err != nil {
 		return 0
 	}
 	return n
