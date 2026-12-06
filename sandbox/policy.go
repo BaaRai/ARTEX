@@ -245,10 +245,21 @@ func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	return false
 }
 
+// ipInScopeCIDR reports whether a scope CIDR opens addr. A NAT64 gateway
+// connects 64:ff9b::a.b.c.d (nat64WKP) to a.b.c.d, so no scope opens such an
+// address when a.b.c.d is in Never or default-denied. RFC 6052 does not allow
+// that prefix for non-global IPv4, and the Kubernetes backend's never-list
+// holds the same forms.
 func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	if p.inNever(addr) {
 		return false
+	}
+	if nat64WKP.Contains(addr) {
+		b := addr.As16()
+		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) || isDefaultDeniedAddr(v4) {
+			return false
+		}
 	}
 	for _, pfx := range p.CIDRs {
 		if pfx.Contains(addr) {
