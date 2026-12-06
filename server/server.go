@@ -91,8 +91,9 @@ type Server struct {
 	modelDialContext    func(ctx context.Context, network, addr string) (net.Conn, error)
 	modelRootCAs        *x509.CertPool
 
-	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
-	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
+	loginLimit     *loginLimiter // per-IP attempt limit on POST /api/auth/login
+	pwdLimit       *loginLimiter // attempt limit on POST /api/auth/change-password (IP + session token)
+	wsSearchIdx    wsSearchIndexCache
 	trustedProxies []netip.Prefix // ARTEX_TRUSTED_PROXIES; see clientIP
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
