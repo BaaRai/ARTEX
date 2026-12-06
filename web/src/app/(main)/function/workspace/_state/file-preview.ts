@@ -63,6 +63,7 @@ const PRESENTATION_TYPES = new Map([
 ]);
 const RTF_EXTENSIONS = new Set(["rtf"]);
 const HTML_EXTENSIONS = new Set(["html", "htm", "xhtml"]);
+const JSONL_EXTENSIONS = new Set(["jsonl", "ndjson"]);
 const CSV_EXTENSIONS = new Set(["csv", "tsv"]);
 const MARKDOWN_EXTENSIONS = new Set(["md", "markdown"]);
 const JSON_EXTENSIONS = new Set(["json", "jsonl", "ndjson", "har"]);
@@ -121,6 +122,11 @@ export function workspaceAudioType(path: string): string | null {
 /** Whether path is an HTML document eligible for sandboxed rendered preview. */
 export function isWorkspaceHtml(path?: string): boolean {
   return path ? HTML_EXTENSIONS.has(workspaceFileExtension(path)) : false;
+}
+
+/** Whether path is a newline-delimited JSON file (.jsonl / .ndjson). */
+export function isWorkspaceJsonl(path?: string): boolean {
+  return path ? JSONL_EXTENSIONS.has(workspaceFileExtension(path)) : false;
 }
 
 /** Returns the binary preview kind & MIME type for files that skip /workspace/read. */
@@ -342,4 +348,94 @@ export function formatHexDump(bytes: Uint8Array, bytesPerRow = 16): HexDumpRow[]
     rows.push({ offset, hex: hex.trimEnd(), ascii });
   }
   return rows;
+}
+
+export const JSONL_PREVIEW_MAX_RECORDS = 500;
+
+export interface JsonlRecord {
+  line: number;
+  raw: string;
+  pretty: string;
+  valid: boolean;
+  summary: string;
+}
+
+export interface ParsedJsonl {
+  records: JsonlRecord[];
+  totalLines: number;
+  truncated: boolean;
+}
+
+const JSONL_SUMMARY_KEYS = [
+  "type",
+  "kind",
+  "role",
+  "event",
+  "level",
+  "template-id",
+  "template_id",
+  "method",
+  "status_code",
+  "status",
+  "url",
+  "host",
+  "name",
+  "title",
+  "id",
+];
+
+function summarizeJsonObject(value: unknown): string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "";
+  const obj = value as Record<string, unknown>;
+  const parts: string[] = [];
+  for (const key of JSONL_SUMMARY_KEYS) {
+    const v = obj[key];
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+      const str = String(v).trim();
+      if (str) parts.push(str.length > 60 ? `${str.slice(0, 57)}…` : str);
+      if (parts.length >= 3) break;
+    }
+  }
+  return parts.join(" · ");
+}
+
+/**
+ * Parses newline-delimited JSON (.jsonl / .ndjson) into pretty-printed records
+ * with extracted 1-line summaries, capped at maxRecords for responsiveness.
+ */
+export function parseJsonl(content: string, maxRecords = JSONL_PREVIEW_MAX_RECORDS): ParsedJsonl {
+  const lines = content.replaceAll("\r\n", "\n").split("\n");
+  const records: JsonlRecord[] = [];
+  let totalLines = 0;
+  let truncated = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw) continue;
+    totalLines++;
+    if (records.length >= maxRecords) {
+      truncated = true;
+      continue;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      records.push({
+        line: i + 1,
+        raw,
+        pretty: JSON.stringify(parsed, null, 2),
+        valid: true,
+        summary: summarizeJsonObject(parsed),
+      });
+    } catch {
+      records.push({
+        line: i + 1,
+        raw,
+        pretty: raw,
+        valid: false,
+        summary: "",
+      });
+    }
+  }
+
+  return { records, totalLines, truncated };
 }

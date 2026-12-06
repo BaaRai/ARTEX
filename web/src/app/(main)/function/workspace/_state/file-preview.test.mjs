@@ -5,7 +5,9 @@ import {
   HIGHLIGHT_MAX_CHARS,
   HIGHLIGHT_MAX_LINES,
   isWorkspaceHtml,
+  isWorkspaceJsonl,
   parseCsv,
+  parseJsonl,
   workspaceAudioType,
   workspaceBinaryPreviewType,
   workspaceImageType,
@@ -301,4 +303,19 @@ test("extractLegacyOfficeText extracts readable UTF-16LE runs from binary .doc b
   assert.equal(doc.legacyNote, true);
   assert.equal(doc.blocks[0].type, "paragraph");
   assert.equal(doc.blocks[0].runs[0].text, text);
+});
+
+test("parseJsonl pretty-prints each line, extracts summaries, and handles invalid lines", () => {
+  assert.equal(isWorkspaceJsonl("logs/events.jsonl"), true);
+  assert.equal(isWorkspaceJsonl("logs/events.ndjson"), true);
+  assert.equal(isWorkspaceJsonl("logs/events.json"), false);
+
+  const parsed = parseJsonl('{"type":"http","status":200,"url":"https://example.com"}\nnot-json\n{"id":2}\n');
+  assert.equal(parsed.totalLines, 3);
+  assert.equal(parsed.truncated, false);
+  assert.equal(parsed.records[0].valid, true);
+  assert.equal(parsed.records[0].summary, "http · 200 · https://example.com");
+  assert.ok(parsed.records[0].pretty.includes('\n  "type": "http"'));
+  assert.equal(parsed.records[1].valid, false);
+  assert.equal(parsed.records[2].line, 3);
 });
