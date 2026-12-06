@@ -158,8 +158,22 @@ func TestKubeExecCreatesIsolatedTaskAndRunsCommand(t *testing.T) {
 	if dig(spec, "volumes", 0, "persistentVolumeClaim", "claimName") != "artex-data" {
 		t.Errorf("worker data volume = %v", dig(spec, "volumes", 0))
 	}
-	if len(dig(c, "volumeMounts").([]any)) != 3 {
-		t.Errorf("worker has unexpected mounts: %v", dig(c, "volumeMounts"))
+	mounts := dig(c, "volumeMounts").([]any)
+	if len(mounts) != 6 {
+		t.Errorf("worker has unexpected mounts: %v", mounts)
+	}
+	for i, want := range []struct{ name, path string }{
+		{"tmp", "/tmp"},
+		{"home", "/home/exec"},
+		{"pycache-workspace", WorkerPycachePrefix + "/workspace"},
+		{"pycache-tmp", WorkerPycachePrefix + "/tmp"},
+		{"pycache-home", WorkerPycachePrefix + "/home/exec"},
+	} {
+		name, _ := dig(c, "volumeMounts", i+1, "name").(string)
+		path, _ := dig(c, "volumeMounts", i+1, "mountPath").(string)
+		if name != want.name || path != want.path {
+			t.Errorf("worker mount %d = %s:%s, want %s:%s", i+1, name, path, want.name, want.path)
+		}
 	}
 	env := envOf(c)
 	if env["HTTP_PROXY"] != "http://"+clusterIP+":3128" || env["ALL_PROXY"] != "socks5h://"+clusterIP+":1080" {
