@@ -666,6 +666,7 @@ type LLMProfileDTO struct {
 	// request field name it uses (''=max_tokens | 'max_completion_tokens', only meaningful for the openai format).
 	MaxTokens      int    `json:"max_tokens"`
 	MaxTokensField string `json:"max_tokens_field"`
+	ExtraBody      string `json:"extra_body"`
 	// Custom session header name: when non-empty, every request carries this HTTP header,
 	// its value = the current session/intent's session id. '' = do not send. For gateways that key prompt caching/sticky routing off a session-id header.
 	SessionHeaderKey string `json:"session_header_key"`
@@ -705,6 +706,7 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		Streaming:        p.Streaming,
 		MaxTokens:        p.MaxTokens,
 		MaxTokensField:   p.MaxTokensField,
+		ExtraBody:        p.ExtraBody,
 		SessionHeaderKey: p.SessionHeaderKey,
 		UserAgent:        p.UserAgent,
 		CustomHeadersSet: p.CustomHeaders != "",

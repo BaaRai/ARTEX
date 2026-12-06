@@ -474,6 +474,7 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	cfg.ReasoningEffort = p.ReasoningEffort
 	cfg.Stream = p.Streaming
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
+	cfg.ExtraBody = p.ExtraBody
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
@@ -503,6 +504,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 	streaming := true // legacy DBs / new saves default to streaming
 	var maxTokens int
 	var maxTokensField string
+	var extraBody string
 	var sessionHeaderKey string
 	var userAgent string
 	var affinityOptions llmpolicy.Options
@@ -519,6 +521,8 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 			// proxy.
 			if !sameLLMRoute(format, cfg.BaseURL, cfg.Proxy, p.Format, p.BaseURL, p.Proxy) {
 				clearCustomHeaders = true
+			} else {
+				extraBody = p.ExtraBody
 			}
 			id, priority, poolExclude, streaming = p.ID, p.Priority, p.PoolExclude, p.Streaming
 			maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
@@ -534,7 +538,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 		APIKey: cfg.APIKey, RatePerSecond: cfg.RatePerSecond, RatePerMinute: cfg.RatePerMinute,
 		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
 		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
-		MaxTokens: maxTokens, MaxTokensField: maxTokensField, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
+		MaxTokens: maxTokens, MaxTokensField: maxTokensField, ExtraBody: extraBody, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
 		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
 	}, nil
 }
@@ -662,6 +666,7 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	cfg.ReasoningEffort = p.ReasoningEffort
 	cfg.Stream = p.Streaming
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
+	cfg.ExtraBody = p.ExtraBody
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
@@ -1692,6 +1697,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		// Which request key carries the output cap (openai format only): "" = max_tokens,
 		// "max_completion_tokens" = the newer key. Omitted (nil) = the stored profile's choice.
 		MaxTokensField      *string `json:"max_tokens_field"`
+		ExtraBody           *string `json:"extra_body"`
 		SessionHeaderMode   *string `json:"session_header_mode"`
 		SessionRecoveryMode *string `json:"session_recovery_mode"`
 		PromptCacheKeyMode  *string `json:"prompt_cache_key_mode"`
@@ -1764,6 +1770,20 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg.Format != llm.FormatOpenAI || cfg.MaxTokensField != llm.MaxTokensFieldCompletion {
 		cfg.MaxTokensField = ""
+	}
+	if req.ExtraBody != nil {
+		cfg.ExtraBody = strings.TrimSpace(*req.ExtraBody)
+	} else if stored != nil {
+		cfg.ExtraBody = stored.ExtraBody
+	}
+	extra, err := agent.ParseExtraBody(cfg.ExtraBody)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if len(extra) > 0 && cfg.Format != llm.FormatOpenAIResponses {
+		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
+		return
 	}
 	// The custom session header name follows that profile too: when non-empty, the test request also sends it (value is a one-off random session id,
 	// see TestConnection). Endpoints like opencode zen that mandate x-opencode-session return

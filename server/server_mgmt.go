@@ -2184,6 +2184,29 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p.CustomHeaders = body.CustomHeaders
 	p.ClearCustomHeaders = body.ClearCustomHeaders
+	p.ExtraBody = strings.TrimSpace(p.ExtraBody)
+	if p.ExtraBody == "" && p.ID != 0 {
+		stored, err := pg.ProfileByID(p.ID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if stored != nil {
+			p.ExtraBody = stored.ExtraBody
+		}
+	}
+	extra, err := agent.ParseExtraBody(p.ExtraBody)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if len(extra) > 0 && p.Format != "openai-responses" {
+		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
+		return
+	}
+	if p.ExtraBody == "" {
+		p.ExtraBody = "{}"
+	}
 	// The list returns the proxy masked: resolve it before comparing the
 	// credential route so an unchanged masked proxy keeps stored secrets while
 	// a newly supplied proxy triggers re-entry.
