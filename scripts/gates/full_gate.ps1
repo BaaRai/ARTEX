@@ -23,7 +23,10 @@
 #     package) BEFORE burning another 8-minute leg on it.
 $ErrorActionPreference = 'Stop'
 $repo = if ($env:ARTEX_REPO) { $env:ARTEX_REPO } else { Split-Path (Split-Path $PSScriptRoot) -Parent }
-$goimg = 'golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52'
+# Go image pin: single source of truth in scripts/pins/go-image.txt (guarded by
+# server/repo_hygiene_test.go — a hand-copied digest in 8 files always drifts).
+$goimg = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\pins\go-image.txt') -Raw).Trim()
+if (-not $goimg) { throw "go pin vazio em scripts/pins/go-image.txt" }
 $dsn = 'postgres://artex:Vt7kQ2mX9pLr4WzN6cB3jH8s@postgres:5432/artex?sslmode=disable'
 $vol = 'artex-e2e-tmp'
 # Daemon-resolvable shared tree for the e2e nested binds (see header lesson):

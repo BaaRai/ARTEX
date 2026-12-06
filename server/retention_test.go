@@ -131,3 +131,26 @@ func TestRetentionBootPruneRunsOnceAndStopsOnZeroInterval(t *testing.T) {
 		t.Fatalf("boot prune ate the fresh row: %d", fresh)
 	}
 }
+
+// Onda 13 — the knob parser is the only thing between a typo in the compose
+// environment and a silently disabled retention source (or a ticker that never
+// fires). Pinned: valid numbers pass through, 0 stays 0 (boot prune, no tick),
+// and garbage/negative/blank fall back to the documented default.
+func TestEnvRetentionIntKnob(t *testing.T) {
+	const key = "ARTEX_RETENTION_INTERVAL_HOURS_TESTKNOB"
+	if got := envRetentionInt(key, 24); got != 24 {
+		t.Errorf("unset knob = %d, want the default 24", got)
+	}
+	for _, c := range []struct {
+		val  string
+		want int
+	}{
+		{"0", 0}, {"24", 24}, {"720", 720},
+		{"-5", 24}, {"abc", 24}, {"", 24}, {" 12 ", 24}, {"12.5", 24},
+	} {
+		t.Setenv(key, c.val)
+		if got := envRetentionInt(key, 24); got != c.want {
+			t.Errorf("envRetentionInt(%q) = %d, want %d", c.val, got, c.want)
+		}
+	}
+}

@@ -33,6 +33,12 @@ var environmentalGoldens = []struct {
 	{"AV:N/AC:H/PR:L/UI:R/S:U/C:L/I:L/A:L/CR:X/IR:M/AR:X", 4.6, "medium", "mixed requirements; CR/AR X fall back (v3.1 has no U on CR/IR/AR)"},
 	{"AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/MAV:P/MAC:L/MPR:N/MUI:N/CR:H/IR:X/AR:L", 6.8, "medium", "Physical MAV dominates; IR=X falls back"},
 	{"AV:N/AC:L/PR:H/UI:N/S:C/C:H/I:H/A:H", 9.1, "critical", "base scope drives the PR table (PR:H -> 0.5)"},
+	// Changed-scope, UNCLAMPED discriminators: these exercise the revision-1
+	// linear factor below the 10.0 clamp, where the naive MISS^0.9731 reading is
+	// 0.2-0.3 low (7.1 / 8.7 instead of 7.4 / 8.9).
+	{"AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H/MAV:A/MAC:H/MPR:H/MUI:R", 7.4, "high", "changed scope unclamped, weak exploitability"},
+	{"AV:N/AC:L/PR:H/UI:N/S:C/C:H/I:H/A:H/E:F", 8.9, "high", "changed scope + temporal weight, PR table from modified scope"},
+	{"AV:N/AC:L/PR:N/UI:N/S:C/C:L/I:L/A:H/MAV:P/MAC:H/MPR:H/MUI:R", 6.0, "medium", "changed scope, low CIA: exponent term vanishes (control case)"},
 	{"AV:N/AC:L/PR:H/UI:N/S:C/C:H/I:H/A:H/MPR:X", 9.1, "critical", "MPR=X keeps the base privilege weight"},
 	{"cvss:3.1/av:n/ac:l/pr:n/ui:n/s:u/c:h/i:h/a:h/ms:c/mc:h/mi:h/ma:h", 10.0, "critical", "prefix + lowercase tolerated; MS=C forces changed scope"},
 	{"AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N", 0.0, "none", "zero impact short-circuits"},

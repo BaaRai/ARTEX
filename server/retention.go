@@ -101,6 +101,11 @@ func (r *Retention) Run(ctx context.Context) {
 // next tick retries; deletion is idempotent).
 func (r *Retention) PruneOnce(ctx context.Context) (map[string]int, error) {
 	out := map[string]int{}
+	// deletedSource tracks that a DELETE actually ran, independent of the count:
+	// pgx can report RowsAffected = -1 ("unknown") on a large prune, and the
+	// planner must not keep stale statistics just because the driver stayed
+	// quiet about how many rows went.
+	deletedSource := false
 	if r.llmDays > 0 {
 		res, err := r.pg.ExecContext(ctx, `
 DELETE FROM llm_records
@@ -111,6 +116,7 @@ WHERE ts < NOW() - ($1 || ' days')::interval
 			return out, fmt.Errorf("llm_records: %w", err)
 		}
 		out["llm_records"] = affected(res)
+		deletedSource = true
 	}
 	if r.interceptDays > 0 {
 		res, err := r.pg.ExecContext(ctx, `
@@ -121,6 +127,7 @@ WHERE status <> 'pending'
 			return out, fmt.Errorf("intercept_pending: %w", err)
 		}
 		out["intercept_pending"] = affected(res)
+		deletedSource = true
 	}
 	if r.transcriptDays > 0 {
 		n, err := r.pruneTranscripts(time.Now().AddDate(0, 0, -r.transcriptDays))
@@ -129,7 +136,7 @@ WHERE status <> 'pending'
 		}
 		out["transcripts"] = n
 	}
-	if out["llm_records"]+out["intercept_pending"] > 0 {
+	if deletedSource || out["llm_records"]+out["intercept_pending"] > 0 {
 		if _, err := r.pg.ExecContext(ctx, `ANALYZE llm_records`); err != nil {
 			log.Printf("[retention] ANALYZE llm_records failed: %v", err)
 		}
@@ -154,7 +161,13 @@ func (r *Retention) pruneTranscripts(cutoff time.Time) (int, error) {
 			continue
 		}
 		info, err := e.Info()
-		if err != nil || info.ModTime().After(cutoff) {
+		if err != nil {
+			// A file we cannot stat is skipped, but not silently: "fresh" and
+			// "unknown age" must not look the same in the log.
+			log.Printf("[retention] transcript %s not statable, kept: %v", e.Name(), err)
+			continue
+		}
+		if info.ModTime().After(cutoff) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(r.transcriptsDir, e.Name())); err != nil {
