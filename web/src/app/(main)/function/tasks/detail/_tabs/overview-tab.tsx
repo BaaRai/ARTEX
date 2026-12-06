@@ -813,13 +813,15 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           )}
         </CardContent>
       </Card>
-      {/* Test scope: coverage denominator (coverage scope, not enforced); can be edited manually. */}
+      {/* Test scope: coverage denominator (only approved entries grant egress); can be edited manually. */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Test scope")}
             <span className="text-muted-foreground text-xs font-normal">
-              {t("(coverage scope, not enforced, {count} in total)", { count: scope.length })}
+              {t("(coverage scope; only approved entries grant worker egress, {count} in total)", {
+                count: scope.length,
+              })}
             </span>
           </CardTitle>
         </CardHeader>
