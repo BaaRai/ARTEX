@@ -876,6 +876,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/tasks/{id}/assets/{assetID}", perm.Authenticated, s.detachTaskAsset)
 	s.handle(mux, "GET /api/tasks/{id}/intent-assets", perm.Authenticated, s.taskIntentAssets)
 
+	// global command-palette search (tasks, workers, workspace files/folders)
+	s.handle(mux, "GET /api/search", perm.Authenticated, s.globalSearch)
+
 	// workspace file manager (over workDir)
 	s.handle(mux, "GET /api/workspace/list", perm.Authenticated, s.wsList)
 	s.handle(mux, "GET /api/workspace/read", perm.Authenticated, s.wsRead)

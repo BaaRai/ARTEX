@@ -2861,5 +2861,7 @@
   "decisions from egress.jsonl": "egress.jsonl 中的决策",
   "The per-task audit file is not being written yet.": "任务的审计文件尚未写入。",
   "No decisions recorded yet.": "尚未记录任何决策。",
-  "Older entries are not shown.": "更早的条目未显示。"
+  "Older entries are not shown.": "更早的条目未显示。",
+  "Folder": "文件夹",
+  "Search pages, tasks, workers, files…": "搜索页面、任务、执行器、文件…"
 }
