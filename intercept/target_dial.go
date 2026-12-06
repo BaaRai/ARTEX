@@ -100,10 +100,24 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 		res := undeterminedTarget(ctx, scope, toolName, input, "the address of the connection could not be read ("+err.Error()+")")
 		return nil, &dialError{code: res.Code, target: addr, reason: res.Reason}
 	}
+	// If the sandbox egress policy already resolved and validated this exact
+	// address for a real hostname (ARTEX_SANDBOX=required mode: see
+	// agent/sandbox.go and WithSandboxIdentity), check and pin this
+	// connection on that hostname instead of the literal address it is
+	// made to. Without this, a sandboxed connection is identified only by
+	// its resolved IP, and a pin or approval granted for a hostname -- the
+	// only way one is ever granted today -- can never match it. This adds
+	// no second resolution: dialAddrs below still dials exactly the
+	// address recorded here, nothing else.
+	var preresolved *preresolvedTarget
+	if host, ip, ok := sandboxIdentityFor(ctx, addr); ok {
+		preresolved = &preresolvedTarget{host: host, port: t.Port, ips: []string{ip.String()}}
+		t.Kind, t.Host = TargetDomain, host
+	}
 	blocked := func(res TargetResult) error {
 		return &dialError{code: res.Code, target: t.String(), reason: res.Reason}
 	}
-	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, fresh: true, direct: true}
+	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, fresh: true, direct: true, preresolved: preresolved}
 	unpinned, res := c.run([]Target{t})
 	if res.Code != "" {
 		return nil, blocked(res)
