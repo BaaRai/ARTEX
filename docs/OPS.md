@@ -98,6 +98,12 @@ Plan a short maintenance window for either rotation.
 ## 5. Diagnostics and local verification
 
 - `GET /api/health` — liveness, build version and provider health.
+- `GET /api/diagnostics` — the readiness of the pieces a task needs (database, sandbox
+  mode and runner, LLM provider, at-rest key, data directory, the egress audit
+  directory, build), each with `ok` / `warn` / `error` / `skip` and a factual detail.
+  The same list is the **System diagnostics** card under **System → Settings**, which
+  loads on open and refreshes on demand; a warning or error names the variable to set or
+  the service to restart.
 - `GET /api/logs`, `GET /api/logs/stream` — live backend log sink; the UI shows it under
   **System → Logs**. The startup snapshot line is here too.
 - `scripts/verify.sh` — reproduces the CI checks locally (gofmt, build, vet, tests,
