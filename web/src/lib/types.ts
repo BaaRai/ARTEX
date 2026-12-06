@@ -534,6 +534,14 @@ export interface Finding {
   inherited?: boolean;
   assets?: FindingAsset[];
   ts: string;
+  // CVSS v3.1, from the server DTO (server/dto.go). All three are omitted until
+  // the finding is scored: cvss_score is the base score, cvss_vector its vector,
+  // and cvss_env_score the environmental score of the same vector — present only
+  // when the vector carries a defined temporal/environmental metric, so it never
+  // duplicates the base score.
+  cvss_vector?: string;
+  cvss_score?: number;
+  cvss_env_score?: number;
 }
 
 // FindingsPage is the server-side paginated response of the findings list.
