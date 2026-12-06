@@ -41,8 +41,17 @@ try {
 } catch { $corpus = '?' }
 Write-Output ("CORPUS refusals(2h)=" + $corpus)
 
-# task12
-if ($task.status -ne 'running') { Write-Output ("ALERTA - task12 status=" + $task.status + " paused=" + $task.paused) }
+# task12 — paused é estado DESEJADO enquanto o operador troca de alvo: só o
+# marcador %TEMP%\opencode\t9watch_expect_paused silencia o ALERTA. Sem marcador,
+# qualquer status fora de running continua gritando (timeout/erro não passam branco).
+$expectPaused = Test-Path (Join-Path $env:TEMP 'opencode\t9watch_expect_paused')
+if ($task.status -ne 'running') {
+    if ($task.status -eq 'paused' -and $expectPaused) {
+        Write-Output ("INFO - task12 pausada como esperado (paused=" + $task.paused + ")")
+    } else {
+        Write-Output ("ALERTA - task12 status=" + $task.status + " paused=" + $task.paused)
+    }
+}
 $maxNode = ''
 try { $maxNode = (& docker exec artex-postgres-1 psql -U artex -d artex -tAc "select max(id) from exploration_nodes where exploration_id=12").Trim() } catch { $maxNode = '?' }
 $inflight = 0
