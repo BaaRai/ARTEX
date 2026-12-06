@@ -1,5 +1,5 @@
 {
-  "$schema": "https://json-schema.org/draft-07/schema#",
+  "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
   "definitions": {
@@ -21,7 +21,7 @@
     "ipv6Cidr": {
       "type": "string",
       "pattern": "^[0-9a-fA-F]{0,4}(:[0-9a-fA-F]{0,4}){2,7}/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$",
-      "not": { "pattern": "(?i)^[0:]*:ffff:" }
+      "not": { "pattern": "^[0:]*:[fF]{4}:" }
     },
     "cidr": { "anyOf": [{ "$ref": "#/definitions/ipv4Cidr" }, { "$ref": "#/definitions/ipv6Cidr" }] },
     "dnsLabel": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" },
@@ -67,7 +67,7 @@
             "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
             "not": {
               "anyOf": [
-                { "pattern": "(?i)(_KEY|_TOKEN|_PASSWORD|_SECRET)$" },
+                { "pattern": "_([kK][eE][yY]|[tT][oO][kK][eE][nN]|[pP][aA][sS][sS][wW][oO][rR][dD]|[sS][eE][cC][rR][eE][tT])$" },
                 { "pattern": "^(ARTEX_PG_|ARTEX_RUNNER_|ARTEX_KUBE_|PG)" },
                 { "enum": ["ARTEX_SANDBOX", "ARTEX_ALLOW_UNISOLATED", "ARTEX_JWT_KEY_DIR"] }
               ]
@@ -122,8 +122,8 @@
             "memoryLimit": { "$ref": "#/definitions/quantity" }
           }
         },
-        "clusterCIDRs": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/cidr" } },
-        "proxyDeniedCIDRs": { "type": "array", "items": { "$ref": "#/definitions/ipv4Cidr" } },
+        "clusterCIDRs": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/definitions/cidr" } },
+        "proxyDeniedCIDRs": { "type": "array", "maxItems": 8, "items": { "$ref": "#/definitions/ipv4Cidr" } },
         "dns": {
           "type": "object",
           "additionalProperties": false,
@@ -195,7 +195,7 @@
         "panelIngressFrom": { "$ref": "#/definitions/peers" },
         "recordingProxyFrom": { "$ref": "#/definitions/peers" },
         "panelEgressTo": { "$ref": "#/definitions/peers" },
-        "apiServerCIDRs": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/cidr" } }
+        "apiServerCIDRs": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/definitions/cidr" } }
       }
     },
     "ingress": {

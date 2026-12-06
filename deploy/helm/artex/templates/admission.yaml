@@ -18,13 +18,36 @@ IPv4-mapped prefixes: mapped addresses leave the pod as IPv4, where the
 {{- $ranges := include "artex.sandboxRanges" . | fromJson }}
 {{- $never := without $ranges.never "::ffff:0.0.0.0/96" }}
 {{- $podName := "^artex-[wp]-[0-9a-f]{32}-[0-9a-f]{6}$" }}
-{{- /* The two commands waitNetworkReady (sandbox/kube.go) runs in a proxy pod:
-     the DNS probe and deny("") of the API server. Exec into a proxy runs
-     nothing else. */}}
+{{- /* deny("") of waitNetworkReady (sandbox/kube.go): the proxy's probe of
+     the API server. */}}
 {{- $proxyDeny := `[ -n "$KUBERNETES_SERVICE_HOST" ] || { echo artex-probe:noenv; exit; }
 for t in "$KUBERNETES_SERVICE_HOST/$KUBERNETES_SERVICE_PORT" ; do e=$(timeout 2 bash -c "exec 3<>/dev/tcp/$t" 2>&1); case $?:$e in
 124:*|1:*"Connection refused"*|1:*"No route to host"*|1:*"Network is unreachable"*) ;; 0:*) echo artex-probe:open; exit;; *) echo artex-probe:error; exit;;
 esac; done; echo artex-probe:blocked` }}
+{{- /* The worker's memory emptyDirs (mount path, size) and its environment in
+     order (name, RE2 pattern of the value), as workerPodObj and workerBaseEnv
+     (sandbox/kube.go) set them, and the egress proxy's environment names
+     (proxyPodObj). Only the proxy address varies: the task proxy Service's
+     ClusterIP. TestKubeChartPolicy (sandbox/kube_chart_test.go) compares them,
+     and the proxy probes, with what the backend sends. */}}
+{{- $pycache := "/usr/local/lib/artex-pycache" }}
+{{- $workerVolumes := dict
+      "tmp" (dict "mountPath" "/tmp" "sizeLimit" "512Mi")
+      "home" (dict "mountPath" "/home/exec" "sizeLimit" "128Mi")
+      "pycache-workspace" (dict "mountPath" (print $pycache "/workspace") "sizeLimit" "64Mi")
+      "pycache-tmp" (dict "mountPath" (print $pycache "/tmp") "sizeLimit" "64Mi")
+      "pycache-home" (dict "mountPath" (print $pycache "/home/exec") "sizeLimit" "64Mi") }}
+{{- $ip := "([0-9]{1,3}[.]){3}[0-9]{1,3}|[[][0-9a-f:]+[]]" }}
+{{- $http := printf "^http://(%s):3128$" $ip }}
+{{- $socks := printf "^socks5h://(%s):1080$" $ip }}
+{{- $noProxy := "^localhost,127[.]0[.]0[.]1$" }}
+{{- $workerEnv := list
+      (list "PATH" "^/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin$") (list "HOME" "^/home/exec$")
+      (list "LANG" "^C[.]UTF-8$") (list "TERM" "^xterm$") (list "PYTHONPYCACHEPREFIX" (printf "^%s$" $pycache))
+      (list "PYTHONDONTWRITEBYTECODE" "^1$") (list "PYTHONNOUSERSITE" "^1$")
+      (list "HTTP_PROXY" $http) (list "HTTPS_PROXY" $http) (list "ALL_PROXY" $socks) (list "NO_PROXY" $noProxy)
+      (list "http_proxy" $http) (list "https_proxy" $http) (list "all_proxy" $socks) (list "no_proxy" $noProxy) }}
+{{- $proxyEnv := list "ARTEX_TASK_ID" "ARTEX_SCOPE_DOMAINS" "ARTEX_SCOPE_CIDRS" "ARTEX_PROXY_PORT" "ARTEX_SOCKS_PORT" "ARTEX_EGRESS_LOG_PATH" "ARTEX_NEVER_CIDRS" }}
 {{- $defaultToleration := "has(t.key) && t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] && has(t.effect) && t.effect == 'NoExecute'" }}
 {{- $taskLabels := "{'artex.managed_by': 'artex-runner', 'artex.task_hash': %s.substring(8, 40), 'artex.component': %s.startsWith('artex-w-') ? 'worker' : 'egress-proxy'}" }}
 apiVersion: admissionregistration.k8s.io/v1
@@ -49,9 +72,17 @@ spec:
       expression: "object.metadata.name.startsWith('artex-w-')"
     - name: c
       expression: "object.spec.containers[0]"
+    - name: workerVolumes
+      expression: {{ $workerVolumes | toRawJson | quote }}
+    - name: workerEnv
+      expression: {{ $workerEnv | toRawJson | quote }}
+    - name: proxyEnv
+      expression: {{ $proxyEnv | toRawJson | quote }}
+    - name: neverCIDRs
+      expression: {{ $ranges.never | toRawJson | quote }}
     # ARTEX_NEVER_CIDRS as the backend writes it (netip.Prefix.String).
     - name: never
-      expression: {{ printf "%s.map(x, x.startsWith('::ffff:') ? x : string(cidr(x).masked())).join(',')" (include "artex.celList" $ranges.never) | quote }}
+      expression: "variables.neverCIDRs.map(x, x.startsWith('::ffff:') ? x : string(cidr(x).masked())).join(',')"
   validations:
     - expression: {{ printf "object.metadata.name.matches('%s')" $podName | quote }}
       message: task pods are named artex-<w|p>-<task hash>-<generation>
@@ -76,21 +107,28 @@ spec:
       message: the container drops ALL capabilities, adds none, has a read-only root filesystem, no privilege escalation and runs as 10001
     - expression: "!has(variables.c.envFrom) && (!has(variables.c.env) || variables.c.env.all(e, !has(e.valueFrom))) && (!has(variables.c.ports) || variables.c.ports.all(p, !has(p.hostPort) && !has(p.hostIP))) && !has(variables.c.volumeDevices)"
       message: no environment from Secrets or other objects, host ports or block devices
+    # The worker's environment is exactly workerBaseEnv's, in its order, with
+    # these values: nothing can preload code or move the Python caches.
+    - expression: "!variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.workerEnv.map(p, p[0]) && variables.c.env.all(e, has(e.value) && variables.workerEnv.exists(p, p[0] == e.name && e.value.matches(p[1]))))"
+      message: the worker has exactly the environment the runner sets (PATH, HOME, LANG, TERM, the Python settings and the task proxy address)
     # The egress proxy's environment is exactly proxyPodObj's, in its order:
     # nothing can switch off its checks or preload code. The task ID must be
     # the pod's; the scope (the task's allowlist) is per task, so only its
     # characters are checked.
-    - expression: "variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == ['ARTEX_TASK_ID', 'ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS', 'ARTEX_PROXY_PORT', 'ARTEX_SOCKS_PORT', 'ARTEX_EGRESS_LOG_PATH', 'ARTEX_NEVER_CIDRS'] && variables.c.env.all(e, has(e.value) || e.name in ['ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS']) && variables.c.env[0].value == object.metadata.annotations['artex.task'] && (!has(variables.c.env[1].value) || variables.c.env[1].value.matches(r'^[\\p{L}\\p{N}_.*,-]*$')) && (!has(variables.c.env[2].value) || variables.c.env[2].value.matches('^[0-9a-f.:/,]*$')) && variables.c.env[3].value == '3128' && variables.c.env[4].value == '1080' && variables.c.env[5].value == '/audit/egress.jsonl')"
+    - expression: "variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.proxyEnv &&variables.c.env.all(e, has(e.value) || e.name in ['ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS']) && variables.c.env[0].value == object.metadata.annotations['artex.task'] && (!has(variables.c.env[1].value) || variables.c.env[1].value.matches(r'^[\\p{L}\\p{N}_.*,-]*$')) && (!has(variables.c.env[2].value) || variables.c.env[2].value.matches('^[0-9a-f.:/,]*$')) && variables.c.env[3].value == '3128' && variables.c.env[4].value == '1080' && variables.c.env[5].value == '/audit/egress.jsonl')"
       message: the egress proxy has exactly the environment the runner sets (task ID, scope, ports 3128/1080, /audit/egress.jsonl, ARTEX_NEVER_CIDRS)
     - expression: "variables.isWorker || variables.c.env.exists(e, e.name == 'ARTEX_NEVER_CIDRS' && has(e.value) && e.value == variables.never)"
       message: the egress proxy's ARTEX_NEVER_CIDRS is the list the chart computes from the same values (the kubernetes Service IP must lie in networkPolicy.apiServerCIDRs or sandbox.clusterCIDRs)
     # The kubelet runs probes and hooks from the node: a host there would bypass
     # every NetworkPolicy. The backend sets only the proxy's tcpSocket probe.
+    # The kubelet bind-mounts a writable file at terminationMessagePath.
+    - expression: "!has(variables.c.terminationMessagePath) || variables.c.terminationMessagePath == '/dev/termination-log'"
+      message: the termination message file is the default /dev/termination-log
     - expression: "!has(variables.c.livenessProbe) && !has(variables.c.startupProbe) && !has(variables.c.lifecycle) && (!has(variables.c.readinessProbe) || (!variables.isWorker && has(variables.c.readinessProbe.tcpSocket) && !has(variables.c.readinessProbe.tcpSocket.host)))"
       message: no liveness or startup probes or lifecycle hooks; only the proxy has a tcpSocket readiness probe, without a host
     # dyn(): the type checker does not model quantity maps (runtime is unaffected).
-    - expression: {{ printf "has(variables.c.resources) && !has(variables.c.resources.claims) && has(dyn(variables.c.resources).limits) && 'cpu' in dyn(variables.c.resources).limits && 'memory' in dyn(variables.c.resources).limits && quantity(dyn(variables.c.resources).limits['cpu']).compareTo(quantity(variables.isWorker ? '%s' : '500m')) <= 0 && quantity(dyn(variables.c.resources).limits['memory']).compareTo(quantity(variables.isWorker ? '%s' : '256Mi')) <= 0 && (!variables.isWorker || ('ephemeral-storage' in dyn(variables.c.resources).limits && quantity(dyn(variables.c.resources).limits['ephemeral-storage']).compareTo(quantity('1Gi')) <= 0))" .Values.sandbox.worker.cpuLimit .Values.sandbox.worker.memoryLimit | quote }}
-      message: CPU and memory limits are set and within the worker (or proxy) limits; the worker's ephemeral storage is at most 1Gi; no resource claims
+    - expression: {{ printf "has(variables.c.resources) && !has(variables.c.resources.claims) && has(dyn(variables.c.resources).limits) && dyn(variables.c.resources).limits.all(k, k in ['cpu', 'memory', 'ephemeral-storage']) && (!has(dyn(variables.c.resources).requests) || dyn(variables.c.resources).requests.all(k, k in ['cpu', 'memory', 'ephemeral-storage'])) && 'cpu' in dyn(variables.c.resources).limits && 'memory' in dyn(variables.c.resources).limits && quantity(dyn(variables.c.resources).limits['cpu']).compareTo(quantity(variables.isWorker ? '%s' : '500m')) <= 0 && quantity(dyn(variables.c.resources).limits['memory']).compareTo(quantity(variables.isWorker ? '%s' : '256Mi')) <= 0 && (!variables.isWorker || ('ephemeral-storage' in dyn(variables.c.resources).limits && quantity(dyn(variables.c.resources).limits['ephemeral-storage']).compareTo(quantity('1Gi')) <= 0))" .Values.sandbox.worker.cpuLimit .Values.sandbox.worker.memoryLimit | quote }}
+      message: CPU and memory limits are set and within the worker (or proxy) limits; the worker's ephemeral storage is at most 1Gi; no other resources (devices) and no resource claims
     - expression: "has(object.spec.dnsPolicy) && (variables.isWorker ? (object.spec.dnsPolicy == 'None' && has(object.spec.dnsConfig) && has(object.spec.dnsConfig.nameservers) && object.spec.dnsConfig.nameservers == ['127.0.0.1'] && !has(object.spec.dnsConfig.searches) && !has(object.spec.dnsConfig.options)) : (object.spec.dnsPolicy == 'ClusterFirst' && has(object.spec.dnsConfig) && !has(object.spec.dnsConfig.nameservers) && !has(object.spec.dnsConfig.searches) && has(object.spec.dnsConfig.options) && size(object.spec.dnsConfig.options) == 1 && object.spec.dnsConfig.options[0].name == 'ndots' && has(object.spec.dnsConfig.options[0].value) && object.spec.dnsConfig.options[0].value == '1'))"
       message: the worker resolves nothing (nameserver 127.0.0.1); the proxy uses cluster DNS with only the option ndots:1
     - expression: "!has(object.spec.imagePullSecrets) && !has(object.spec.hostname) && !has(object.spec.subdomain) && !has(object.spec.hostAliases) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers)"
@@ -113,10 +151,12 @@ spec:
     {{- end }}
     - expression: {{ with .Values.sandbox.runtimeClassName }}{{ printf "has(object.spec.runtimeClassName) && object.spec.runtimeClassName == '%s'" . | quote }}{{ else }}"!has(object.spec.runtimeClassName)"{{ end }}
       message: task pods use the configured RuntimeClass
-    - expression: {{ printf "has(object.spec.volumes) && object.spec.volumes.all(v, v.name == 'data' ? (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == '%s') : (variables.isWorker && v.name in ['tmp', 'home'] && has(v.emptyDir) && has(v.emptyDir.medium) && v.emptyDir.medium == 'Memory' && has(dyn(v.emptyDir).sizeLimit) && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity(v.name == 'tmp' ? '512Mi' : '128Mi')) <= 0))" (include "artex.sandboxClaim" .) | quote }}
-      message: volumes are the sandbox claim (data) and, for workers, the tmp (512Mi) and home (128Mi) memory emptyDirs
-    - expression: "has(variables.c.volumeMounts) && variables.c.volumeMounts.all(m, !has(m.subPathExpr) && (!has(m.mountPropagation) || m.mountPropagation == 'None') && (m.name == 'data' ? (has(m.subPath) && !m.subPath.contains('..') && m.subPath == (variables.isWorker ? 'tasks/' : 'egress-audit/') + object.metadata.annotations['artex.task'] && (variables.isWorker ? (m.mountPath == '/workspace' && m.subPath.matches('^tasks/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$')) : (m.mountPath == '/audit' && m.subPath.matches('^egress-audit/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$')))) : (!has(m.subPath) && m.mountPath == (m.name == 'tmp' ? '/tmp' : '/home/exec'))))"
-      message: the sandbox claim is mounted only at /workspace from tasks/<task> (worker) or /audit from egress-audit/<task> (proxy); tmp at /tmp, home at /home/exec
+    # Volume names are unique and each mount path is unique (API validation),
+    # so with these sizes the volumes and mounts are exactly the backend's.
+    - expression: {{ printf "has(object.spec.volumes) && size(object.spec.volumes) == (variables.isWorker ? 1 + size(variables.workerVolumes) : 1) && object.spec.volumes.all(v, v.name == 'data' ? (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == '%s') : (variables.isWorker && v.name in variables.workerVolumes && has(v.emptyDir) && has(v.emptyDir.medium) && v.emptyDir.medium == 'Memory' && has(dyn(v.emptyDir).sizeLimit) && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity(variables.workerVolumes[v.name].sizeLimit)) == 0))" (include "artex.sandboxClaim" .) | quote }}
+      message: volumes are the sandbox claim (data) and, for workers, exactly the memory emptyDirs tmp (512Mi), home (128Mi), pycache-workspace, pycache-tmp and pycache-home (64Mi each)
+    - expression: "has(variables.c.volumeMounts) && size(variables.c.volumeMounts) == size(object.spec.volumes) && variables.c.volumeMounts.all(m, !has(m.subPathExpr) && !(has(m.readOnly) && m.readOnly) && (!has(m.mountPropagation) || m.mountPropagation == 'None') && (m.name == 'data' ? (has(m.subPath) && !m.subPath.contains('..') && m.subPath == (variables.isWorker ? 'tasks/' : 'egress-audit/') + object.metadata.annotations['artex.task'] && (variables.isWorker ? (m.mountPath == '/workspace' && m.subPath.matches('^tasks/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$')) : (m.mountPath == '/audit' && m.subPath.matches('^egress-audit/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$')))) : (variables.isWorker && m.name in variables.workerVolumes && !has(m.subPath) && m.mountPath == variables.workerVolumes[m.name].mountPath)))"
+      message: each volume is mounted once, read-write; the sandbox claim only at /workspace from tasks/<task> (worker) or /audit from egress-audit/<task> (proxy); tmp at /tmp, home at /home/exec, pycache-workspace, pycache-tmp and pycache-home at /usr/local/lib/artex-pycache/workspace, tmp and home/exec
 ---
 # Every object the runner touches, exec included, is one of its task objects.
 apiVersion: admissionregistration.k8s.io/v1
@@ -140,13 +180,21 @@ spec:
   matchConditions:
     - name: runner
       expression: {{ printf "request.userInfo.username == '%s'" $user | quote }}
+  variables:
+    # The two commands waitNetworkReady (sandbox/kube.go) runs in a proxy pod.
+    - name: proxyProbes
+      expression: {{ list (list "getent" "hosts" "kubernetes.default.svc") (list "bash" "-c" $proxyDeny) | toRawJson | quote }}
+    # The PodExecOptions of an exec; dyn() because the type checker reads
+    # object as a Pod for every pods subresource.
+    - name: exec
+      expression: "dyn(object)"
   validations:
     - expression: "!has(request.subResource) || (request.resource.resource == 'pods' && request.subResource == 'exec')"
       message: the only subresource the runner uses is pods/exec (no attach, port-forward, proxy or ephemeral containers)
     # Commands run in the worker; in a proxy pod only the two probes of
     # waitNetworkReady (sandbox/kube.go), so the runner never gets a shell in
     # the proxy's network position. Never stdin or a TTY.
-    - expression: {{ printf "!has(request.subResource) || request.subResource != 'exec' || (!(has(object.stdin) && object.stdin) && !(has(object.tty) && object.tty) && has(object.container) && (request.name.startsWith('artex-w-') ? object.container == 'worker' : (object.container == 'egress-proxy' && has(object.command) && object.command in [['getent', 'hosts', 'kubernetes.default.svc'], ['bash', '-c', %s]])))" (toRawJson $proxyDeny) | quote }}
+    - expression: "!has(request.subResource) || request.subResource != 'exec' || (!(has(variables.exec.stdin) && variables.exec.stdin) && !(has(variables.exec.tty) && variables.exec.tty) && has(variables.exec.container) && (request.name.startsWith('artex-w-') ? variables.exec.container == 'worker' : (variables.exec.container == 'egress-proxy' && has(variables.exec.command) && variables.exec.command in variables.proxyProbes)))"
       message: exec runs in the worker container of a worker pod, or one of the runner's two network probes in a proxy pod, without stdin or a TTY
     - expression: {{ printf "request.resource.resource == 'pods' ? request.name.matches('%s') : request.name.matches(request.resource.resource == 'services' ? '^artex-p-[0-9a-f]{32}$' : '^artex-[wp]-[0-9a-f]{32}$')" $podName | quote }}
       message: the runner may only touch its own task pods, proxy services and task policies
@@ -214,6 +262,23 @@ spec:
       expression: {{ printf "{'kubernetes.io/metadata.name': '%s'}" .Values.sandbox.dns.namespace | quote }}
     - name: dnsPods
       expression: {{ include "artex.celMap" .Values.sandbox.dns.podLabels | quote }}
+    # The proxy's address blocks per egress rule, parsed once with their
+    # excepts, and split by what they can meet: the IPv4 ones, the IPv6 ones,
+    # and the IPv6 ones that overlap the NAT64 prefix 64:ff9b::/96.
+    - name: blocks
+      expression: "object.spec.egress.map(r, r.to.filter(p, has(p.ipBlock)).map(p, {'cidr': [cidr(p.ipBlock.cidr)], 'except': has(p.ipBlock.except) ? p.ipBlock.except.map(x, cidr(x)) : []}))"
+    - name: nat64
+      expression: "cidr('64:ff9b::/96')"
+    - name: blocks4
+      expression: "variables.blocks.map(l, l.filter(b, b.cidr[0].ip().family() == 4))"
+    - name: blocks6
+      expression: "variables.blocks.map(l, l.filter(b, b.cidr[0].ip().family() == 6))"
+    - name: blocksNAT64
+      expression: "variables.blocks6.map(l, l.filter(b, b.cidr[0].containsCIDR(variables.nat64) || variables.nat64.containsCIDR(b.cidr[0])))"
+    - name: blocks6Other
+      expression: "variables.blocks6.map(l, l.filter(b, !variables.nat64.containsCIDR(b.cidr[0])))"
+    - name: never
+      expression: {{ printf "%s.map(x, cidr(x))" (uniq $never | toRawJson) | quote }}
   validations:
     - expression: "has(object.spec.podSelector.matchLabels) && object.spec.podSelector.matchLabels == (variables.isWorker ? variables.workerSel : variables.proxySel) && !has(object.spec.podSelector.matchExpressions) && has(object.spec.policyTypes) && size(object.spec.policyTypes) == 2 && 'Ingress' in object.spec.policyTypes && 'Egress' in object.spec.policyTypes"
       message: a task policy selects exactly its own pod and covers ingress and egress
@@ -222,9 +287,19 @@ spec:
     - expression: "has(object.spec.egress) && object.spec.egress.all(r, has(r.to) && size(r.to) > 0 && (variables.isWorker ? (r.to.all(p, has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.proxySel && !has(p.namespaceSelector) && !has(p.ipBlock)) && has(r.ports) && r.ports.all(q, q.protocol == 'TCP' && q.port in variables.proxyPorts && !has(q.endPort))) : (r.to.all(p, has(p.namespaceSelector) && !has(p.namespaceSelector.matchExpressions) && has(p.namespaceSelector.matchLabels) && p.namespaceSelector.matchLabels == variables.dns && has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.dnsPods && !has(p.ipBlock)) && has(r.ports) && r.ports.all(q, q.port == 53 && !has(q.endPort))) || r.to.all(p, has(p.ipBlock) && !has(p.podSelector) && !has(p.namespaceSelector))))"
       message: the worker reaches only its proxy on 3128/1080; the proxy reaches the DNS pods on 53 and address blocks
     # One validation per never-reachable range keeps each within the CEL
-    # per-call cost limit for the largest scopes (8192 entries).
-    {{- range $n := uniq $never }}
-    - expression: {{ printf "variables.isWorker || object.spec.egress.all(r, r.to.all(p, !has(p.ipBlock) || (!cidr('%s').containsCIDR(p.ipBlock.cidr) && (!cidr(p.ipBlock.cidr).containsCIDR('%s') || (has(p.ipBlock.except) && p.ipBlock.except.exists(x, cidr(x).containsCIDR('%s')))))))" $n $n $n | quote }}
+    # per-call cost limit for the largest scopes (8192 entries). All share
+    # one cost budget, so each range is checked only against the blocks it
+    # can meet: an IPv4 range against IPv4 blocks; an IPv6 range inside
+    # 64:ff9b::/96 (the NAT64 forms) against the blocks overlapping it; any
+    # other IPv6 range against the IPv6 blocks not inside it (all of them if
+    # the range holds 64:ff9b::/96). The schema caps the CIDR lists (8 each)
+    # so that each kind stays within the budget.
+    {{- range $i, $n := uniq $never }}
+    {{- $blocks := "variables.blocks4" }}
+    {{- if contains ":" $n }}
+    {{- $blocks = printf "(variables.nat64.containsCIDR(variables.never[%d]) ? variables.blocksNAT64 : variables.never[%d].containsCIDR(variables.nat64) ? variables.blocks6 : variables.blocks6Other)" $i $i }}
+    {{- end }}
+    - expression: {{ printf "variables.isWorker || %s.all(l, l.all(b, !variables.never[%d].containsCIDR(b.cidr[0]) && (!b.cidr[0].containsCIDR(variables.never[%d]) || b.except.exists(x, x.containsCIDR(variables.never[%d])))))" $blocks $i $i $i | quote }}
       message: {{ printf "no address block of the proxy opens %s, a never-reachable range" $n | quote }}
     {{- end }}
 {{- with .Values.sandbox.runtimeClassName }}

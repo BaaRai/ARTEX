@@ -117,10 +117,13 @@ sandbox:
   #   service CIDRs: kubectl get servicecidrs (1.33+), else the API server's
   #                  --service-cluster-ip-range
   #   node CIDR:     the subnet of the INTERNAL-IP in kubectl get nodes -o wide
+  # At most 8 entries (this list, apiServerCIDRs and proxyDeniedCIDRs each),
+  # so the admission policy's checks of the largest task scope stay within
+  # the CEL cost budget; list a covering range instead of many small ones.
   clusterCIDRs: []
   # IPv4 ranges excepted from the egress proxy's internet rule, added to the
   # built-in ones (RFC 1918, CGNAT, loopback, link-local, metadata,
-  # multicast). A task's scope CIDRs can still allow them.
+  # multicast). A task's scope CIDRs can still allow them. At most 8.
   proxyDeniedCIDRs: []
   # Cluster DNS pods: the egress proxies and the panel may query them on 53.
   # NodeLocal DNSCache and DNS on another port are not supported.
@@ -205,6 +208,7 @@ networkPolicy:
   # policy refuses the egress proxy pods. On Cilium, ipBlock rules may not
   # match the API server (policy-cidr-match-mode): if the runner cannot reach
   # it, allow it with a CiliumNetworkPolicy (toEntities: kube-apiserver).
+  # At most 8.
   apiServerCIDRs: []
 
 ingress:
