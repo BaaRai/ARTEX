@@ -2853,5 +2853,13 @@
   "Large file: shown as plain text without line numbers or highlighting.": "文件较大：以纯文本显示，不含行号和语法高亮。",
   "This image could not be displayed.": "无法显示此图片。",
   "Showing the last {shown} of {total}. Download the file to see all of it.": "仅显示 {total} 中的最后 {shown}。下载文件可查看全部内容。",
-  "Worker #{id} files": "执行器 #{id} 的文件"
+  "Worker #{id} files": "执行器 #{id} 的文件",
+  "Task egress": "任务出口",
+  "Enforced allowlist": "生效的允许列表",
+  "The allowlist is empty: the proxy denies every connection until an operator approves task scope.": "允许列表为空：在操作员批准任务范围之前，代理会拒绝所有连接。",
+  "Task allow rules also grant egress: {count}.": "任务允许规则也授予出口权限：{count} 条。",
+  "decisions from egress.jsonl": "egress.jsonl 中的决策",
+  "The per-task audit file is not being written yet.": "任务的审计文件尚未写入。",
+  "No decisions recorded yet.": "尚未记录任何决策。",
+  "Older entries are not shown.": "更早的条目未显示。"
 }

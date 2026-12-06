@@ -2853,5 +2853,13 @@
   "Large file: shown as plain text without line numbers or highlighting.": "Arquivo grande: exibido como texto simples, sem números de linha nem destaque.",
   "This image could not be displayed.": "Não foi possível exibir esta imagem.",
   "Showing the last {shown} of {total}. Download the file to see all of it.": "Exibindo os últimos {shown} de {total}. Baixe o arquivo para ver tudo.",
-  "Worker #{id} files": "Arquivos do worker #{id}"
+  "Worker #{id} files": "Arquivos do worker #{id}",
+  "Task egress": "Saída da tarefa",
+  "Enforced allowlist": "Lista de permissões aplicada",
+  "The allowlist is empty: the proxy denies every connection until an operator approves task scope.": "A lista de permissões está vazia: o proxy nega todas as conexões até que um operador aprove o escopo da tarefa.",
+  "Task allow rules also grant egress: {count}.": "As regras de permissão da tarefa também concedem saída: {count}.",
+  "decisions from egress.jsonl": "decisões de egress.jsonl",
+  "The per-task audit file is not being written yet.": "O arquivo de auditoria da tarefa ainda não está sendo gravado.",
+  "No decisions recorded yet.": "Nenhuma decisão registrada ainda.",
+  "Older entries are not shown.": "Entradas mais antigas não são exibidas."
 }

@@ -2853,5 +2853,13 @@
   "Large file: shown as plain text without line numbers or highlighting.": "Tệp lớn: hiển thị dạng văn bản thuần, không có số dòng hay tô sáng cú pháp.",
   "This image could not be displayed.": "Không thể hiển thị hình ảnh này.",
   "Showing the last {shown} of {total}. Download the file to see all of it.": "Đang hiển thị {shown} cuối cùng trong tổng {total}. Tải tệp xuống để xem toàn bộ.",
-  "Worker #{id} files": "Tệp của worker #{id}"
+  "Worker #{id} files": "Tệp của worker #{id}",
+  "Task egress": "Lưu lượng ra của nhiệm vụ",
+  "Enforced allowlist": "Danh sách cho phép đang áp dụng",
+  "The allowlist is empty: the proxy denies every connection until an operator approves task scope.": "Danh sách cho phép đang trống: proxy từ chối mọi kết nối cho đến khi người vận hành phê duyệt phạm vi nhiệm vụ.",
+  "Task allow rules also grant egress: {count}.": "Các quy tắc cho phép của nhiệm vụ cũng cấp quyền ra: {count}.",
+  "decisions from egress.jsonl": "quyết định từ egress.jsonl",
+  "The per-task audit file is not being written yet.": "Tệp kiểm toán của nhiệm vụ chưa được ghi.",
+  "No decisions recorded yet.": "Chưa ghi nhận quyết định nào.",
+  "Older entries are not shown.": "Các mục cũ hơn không được hiển thị."
 }

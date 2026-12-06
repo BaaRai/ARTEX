@@ -2853,5 +2853,13 @@
   "Large file: shown as plain text without line numbers or highlighting.": "Büyük dosya: satır numarası ve vurgulama olmadan düz metin olarak gösteriliyor.",
   "This image could not be displayed.": "Bu görüntü gösterilemedi.",
   "Showing the last {shown} of {total}. Download the file to see all of it.": "{total} içinden son {shown} gösteriliyor. Tamamını görmek için dosyayı indirin.",
-  "Worker #{id} files": "Çalışan #{id} dosyaları"
+  "Worker #{id} files": "Çalışan #{id} dosyaları",
+  "Task egress": "Görev çıkışı",
+  "Enforced allowlist": "Uygulanan izin listesi",
+  "The allowlist is empty: the proxy denies every connection until an operator approves task scope.": "İzin listesi boş: bir operatör görev kapsamını onaylayana kadar proxy her bağlantıyı reddeder.",
+  "Task allow rules also grant egress: {count}.": "Görev izin kuralları da çıkışa izin verir: {count}.",
+  "decisions from egress.jsonl": "egress.jsonl içindeki kararlar",
+  "The per-task audit file is not being written yet.": "Görev denetim dosyası henüz yazılmıyor.",
+  "No decisions recorded yet.": "Henüz karar kaydedilmedi.",
+  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor."
 }
