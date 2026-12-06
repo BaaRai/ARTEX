@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -43,11 +42,21 @@ func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
 }
 
 // SetCaptureUpstream points every lane at a parent HTTP proxy for tunneling
-// (host:port). Capture is best-effort: a parent that fails the CONNECT logs
-// once per call and the lane falls back to the direct pinned dial, so a dead
-// or restarted panel never stalls worker traffic.
+// (host:port). Capture is best-effort: a parent that fails the CONNECT falls
+// back to the direct pinned dial (audited as "tunnel-fallback"), so a dead or
+// restarted panel never stalls worker traffic.
 func (p *EgressProxy) SetCaptureUpstream(addr string) {
 	p.captureUpstream = strings.TrimSpace(addr)
+	if p.Policy == nil {
+		return
+	}
+	if p.captureUpstream == "" {
+		p.Policy.Tunnel = nil
+		return
+	}
+	p.Policy.Tunnel = func(ctx context.Context, host string, port int) (net.Conn, error) {
+		return p.tunnelViaUpstream(ctx, host, port)
+	}
 }
 
 // ServeHTTP handles both HTTP CONNECT tunnels and plain HTTP proxy requests.
@@ -59,24 +68,13 @@ func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.handlePlainHTTP(w, r)
 }
 
-// dialTarget resolves+checks host:port against the policy and returns the
-// conn to relay through: the parent tunnel when a capture upstream is set
-// (with fallback to the direct dial), or the direct pinned conn otherwise.
+// dialTarget resolves+checks host:port against the policy and returns the conn
+// to relay through. The capture chain lives INSIDE DialPinned now (the
+// EgressPolicy.Tunnel hook is tried BEFORE the direct dial — on the broken-WAN
+// hosts the direct path errors out first, CAIXA-6); this stays the single
+// chokepoint the three lanes call.
 func (p *EgressProxy) dialTarget(ctx context.Context, host string, port int, lane string) (net.Conn, netip.Addr, error) {
-	up, addr, err := p.Policy.DialPinned(ctx, host, port, lane)
-	if err != nil {
-		return nil, netip.Addr{}, err
-	}
-	if p.captureUpstream == "" {
-		return up, addr, nil
-	}
-	tun, terr := p.tunnelViaUpstream(ctx, host, port)
-	if terr != nil {
-		log.Printf("[egress-proxy] capture upstream %s failed (%v); falling back to direct dial", p.captureUpstream, terr)
-		return up, addr, nil
-	}
-	_ = up.Close() // policy decision and audit already done; the tunnel replaces it
-	return tun, addr, nil
+	return p.Policy.DialPinned(ctx, host, port, lane)
 }
 
 // tunnelViaUpstream opens CONNECT host:port against the parent proxy and

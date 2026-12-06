@@ -136,6 +136,12 @@ type EgressPolicy struct {
 	Resolver func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dialer   func(ctx context.Context, network, addr string) (net.Conn, error)
 	Logger   *EgressLogger
+	// Tunnel optionally tunnels the connection through a parent HTTP proxy
+	// instead of dialing the pinned IP directly (capture chaining, O6/CAIXA-6):
+	// the pinned WAN path may be the broken one for some customers. Set by
+	// EgressProxy.SetCaptureUpstream; nil = always direct. The direct dial
+	// remains the fallback whenever the tunnel fails.
+	Tunnel func(ctx context.Context, host string, port int) (net.Conn, error)
 }
 
 // NewEgressPolicy parses comma-separated domain suffixes and IP/CIDR entries.
@@ -295,6 +301,16 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 		}
 		p.logDecision(host, port, ipStr, protocol, "deny", 0)
 		return nil, addr, err
+	}
+	// Capture chain first (O6): the direct pinned dial may travel the broken
+	// WAN path while the parent tunnel exits through the panel's route.
+	if p.Tunnel != nil {
+		if tun, terr := p.Tunnel(ctx, host, port); terr == nil {
+			return tun, addr, nil
+		} else {
+			p.logDecision(host, port, addr.String(), protocol, "tunnel-fallback", 0)
+			_ = terr // the direct dial below is the fallback; the audit line says why
+		}
 	}
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
 	dialFn := p.Dialer
