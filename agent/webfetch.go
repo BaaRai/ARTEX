@@ -43,6 +43,13 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 		dialer = sandboxScopeDialContextDynamic("WebFetch", policyFn, dialer)
 		checkRedirect = sandboxRedirectCheckDynamic(policyFn, checkRedirect)
 		disableDirect = true
+		// The recording proxy is a panel-loopback address the sandbox dialer
+		// refuses, and routing WebFetch through it would let the proxy resolve
+		// the target outside the policy's DNS pinning. Drop the proxy (and its
+		// MITM CA) so WebFetch dials the target directly under the pinned sandbox
+		// dialer, matching the sandbox enrich client (enrich/enrich.go).
+		proxy = ""
+		caCert = ""
 	}
 	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: checkRedirect,
 		DialContext: dialer, DisableDirectRetry: disableDirect})
