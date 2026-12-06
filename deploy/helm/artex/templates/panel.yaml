@@ -5,6 +5,15 @@
 {{- if not $pg.enabled }}
 {{- $pgHost = required "postgres.external.host is required when postgres.enabled=false" $pg.external.host }}
 {{- end }}
+# The panel never calls the Kubernetes API: the runner does.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $full }}-panel
+  labels:
+    {{- include "artex.labels" (list . "panel") | nindent 4 }}
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -25,7 +34,7 @@ spec:
         {{- include "artex.labels" (list . "panel") | nindent 8 }}
     spec:
       {{- with include "artex.pullSecrets" . }}{{ . | nindent 6 }}{{ end }}
-      # The panel never calls the Kubernetes API: the runner does.
+      serviceAccountName: {{ $full }}-panel
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:

@@ -122,7 +122,7 @@
             "memoryLimit": { "$ref": "#/definitions/quantity" }
           }
         },
-        "clusterCIDRs": { "type": "array", "items": { "$ref": "#/definitions/cidr" } },
+        "clusterCIDRs": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/cidr" } },
         "proxyDeniedCIDRs": { "type": "array", "items": { "$ref": "#/definitions/ipv4Cidr" } },
         "dns": {
           "type": "object",
@@ -195,7 +195,7 @@
         "panelIngressFrom": { "$ref": "#/definitions/peers" },
         "recordingProxyFrom": { "$ref": "#/definitions/peers" },
         "panelEgressTo": { "$ref": "#/definitions/peers" },
-        "apiServerCIDRs": { "type": "array", "items": { "$ref": "#/definitions/cidr" } }
+        "apiServerCIDRs": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/cidr" } }
       }
     },
     "ingress": {

@@ -30,7 +30,11 @@ rules:
     resources: ["pods"]
     verbs: ["get", "list", "create", "delete"]
   # Exec is a WebSocket GET; from Kubernetes 1.35 the upgrade also needs create
-  # (AuthorizePodWebsocketUpgradeCreatePermission).
+  # (AuthorizePodWebsocketUpgradeCreatePermission). RBAC cannot narrow it to
+  # worker pods (resourceNames takes exact names; task pod names are new per
+  # generation): the task-objects admission policy allows exec only into the
+  # worker container, and into a proxy only the runner's two network probes.
+  # No attach, port-forward, proxy or ephemeral containers.
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["get", "create"]
