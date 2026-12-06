@@ -429,7 +429,6 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // default — the user turns them on per-agent when needed. scopesentry additionally
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
-<<<<<<< HEAD
 //
 // Onda 7 T1: the money/business bundle seeds visible by default so the worker is
 // born knowing business logic (banks, casinos, brokers, wallets are the operator's

@@ -26,6 +26,11 @@ const (
 
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
+	// O6 capture chain: the network shared with the panel container (so the
+	// sidecar resolves its DNS name) and the panel MITM proxy addr the sidecar
+	// tunnels through, keeping worker traffic in the global traffic store.
+	EnvMainNet         = "ARTEX_MAIN_NET"
+	EnvCaptureUpstream = "ARTEX_CAPTURE_UPSTREAM"
 
 	DefaultRunnerURL     = "http://artex-runner:8789"
 	DefaultRunnerAddr    = ":8789"
@@ -47,7 +52,6 @@ const (
 	// panel and the chained task proxies: the panel is not on the egress
 	// network, where every task proxy and any container an operator attaches
 	// could reach its ports.
-	EnvCaptureUpstream = "ARTEX_CAPTURE_UPSTREAM"
 	EnvCaptureNet      = "ARTEX_CAPTURE_NET"
 	DefaultCaptureNet  = "capture-net"
 	// EnvCaptureToken carries the recording proxy's capture token to a

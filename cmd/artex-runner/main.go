@@ -132,6 +132,24 @@ func main() {
 		log.Fatalf("[runner] %v", err)
 	}
 
+	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
+	hostWSRoot := envOr("ARTEX_HOST_WORKSPACE_ROOT", wsRoot)
+	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
+	hostAuditRoot := envOr("ARTEX_HOST_AUDIT_ROOT", auditRoot)
+	backend := sandbox.NewDockerBackend(sandbox.DockerConfig{
+		SocketPath:        sock,
+		WorkerImage:       envOr(sandbox.EnvWorkerImage, sandbox.DefaultWorkerImage),
+		ProxyImage:        envOr(sandbox.EnvProxyImage, sandbox.DefaultProxyImage),
+		WorkspaceRoot:     wsRoot,
+		HostWorkspaceRoot: hostWSRoot,
+		AuditRoot:         auditRoot,
+		HostAuditRoot:     hostAuditRoot,
+		TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
+		EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
+		MainNet:           envOr(sandbox.EnvMainNet, ""),
+		CaptureUpstream:   envOr(sandbox.EnvCaptureUpstream, ""),
+	})
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

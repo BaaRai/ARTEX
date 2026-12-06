@@ -323,4 +323,3 @@ func TestBuiltinSkillVisibilityIncludesPlaywrightCLI(t *testing.T) {
 		t.Fatalf("playwright-cli visibility = %v, want worker+pentest", got)
 	}
 }
->>>>>>> 5f4fe1c6 (feat(onda10-T3): skill playwright-cli visivel por default (worker+pentest))

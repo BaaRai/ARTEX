@@ -65,6 +65,7 @@ type DockerConfig struct {
 	// The worker runs as uid 10001, so it needs this supplementary group to open
 	// the device. 0 adds no group.
 	WorkerKVMGID int
+	MainNet         string
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -1085,6 +1086,24 @@ func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
 	return b.String()
 }
 
+// captureChainKey folds the O6 capture-chain settings into the sidecar
+// recreate fingerprint, so changing MainNet/CaptureUpstream rebuilds sidecars
+// instead of leaving them chained through stale config. Empty when the chain
+// is off (the key then adds nothing and old behaviour is byte-identical).
+func captureChainKey(mainNet, upstream string) string {
+	mainNet, upstream = strings.TrimSpace(mainNet), strings.TrimSpace(upstream)
+	if mainNet == "" || upstream == "" {
+		return ""
+	}
+	return "|cap=" + mainNet + "," + upstream
+}
+
+// captureUpstreamEnv renders the optional sidecar env for the capture chain;
+// an unset upstream keeps the variable empty and the sidecar dials direct.
+func captureUpstreamEnv(upstream string) string {
+	return "ARTEX_CAPTURE_UPSTREAM=" + strings.TrimSpace(upstream)
+}
+
 func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*taskContainers, error) {
 	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)
 }
@@ -1145,7 +1164,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// Capture off keeps the fingerprint of before, so the proxy of a task
 	// that never turns capture on is not recreated. A new capture token (the
 	// panel restarted) recreates a chained proxy, which holds the old one.
-	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules) + captureChainKey(b.cfg.MainNet, b.cfg.CaptureUpstream)
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
@@ -1293,6 +1312,14 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			if err := b.connectNetwork(ctx, b.cfg.CaptureNet, pid); err != nil {
 				b.removeContainer(ctx, pid)
 				return nil, err
+			}
+		}
+		// O6 capture chain: join the panel network so the sidecar resolves the
+		// parent MITM proxy by DNS. Best-effort — a failure only turns capture
+		// chaining off for this sidecar (it keeps dialing direct).
+		if strings.TrimSpace(b.cfg.MainNet) != "" && strings.TrimSpace(b.cfg.CaptureUpstream) != "" {
+			if err := b.connectNetwork(ctx, b.cfg.MainNet, pid); err != nil {
+				log.Printf("[runner] sidecar %s could not join %s; capture chain stays off: %v", proxyName, b.cfg.MainNet, err)
 			}
 		}
 		if err := b.startContainer(ctx, pid); err != nil {
