@@ -9,9 +9,11 @@ Set-Content -Path $tokenFile -Value $r.token -NoNewline
 $h = @{ Authorization = "Bearer " + $r.token }
 "login=OK"
 
-# 2) Task 9 (CAIXA-5) healthy and progressing
-$t = Invoke-RestMethod -Uri 'http://localhost:8787/api/tasks/9' -Headers $h
-"task9 status=" + $t.status + " paused=" + $t.paused + " in_flight=" + $t.in_flight
+# 2) Live task healthy and progressing (was task 9/CAIXA-5 until the 2026-12-06
+# archive wave; task 12/CAIXA-6 is the current one — keep this in sync when the
+# caixa rotates, or point it at any live task id).
+$t = Invoke-RestMethod -Uri 'http://localhost:8787/api/tasks/12' -Headers $h
+"task12 status=" + $t.status + " paused=" + $t.paused + " in_flight=" + $t.in_flight
 
 # 3) T4 decision ledger endpoint (rebuild feature; table created by migration 0027)
 try {
