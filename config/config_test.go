@@ -161,6 +161,27 @@ func TestRedactMasksEveryDSNPasswordForm(t *testing.T) {
 	}
 }
 
+// A non-ASCII letter can case-fold to an ASCII one and change a keyword's byte
+// length: ſ folds to s and the Kelvin sign K to k. The byte scanner cannot read
+// those spellings, so they must keep the regex and lowercase behaviour that
+// masked them before.
+func TestRedactUnicodeCaseFoldedSecrets(t *testing.T) {
+	cases := []struct{ in, secret string }{
+		{"host=db.example paſſword=SECRET_ONE dbname=app", "SECRET_ONE"},
+		{"host=db.example sslpaſſword=SECRET_TWO dbname=app", "SECRET_TWO"},
+		{"postgres://u@db.example/app?to\u212Aen=SECRET_THREE", "SECRET_THREE"},
+	}
+	for _, c := range cases {
+		if got := Redact(c.in); strings.Contains(got, c.secret) {
+			t.Errorf("Redact(%q)=%q still contains %q", c.in, got, c.secret)
+		}
+	}
+	// The non-ASCII keyword keeps its spelling in the mask, as before.
+	if got := Redact("host=db.example paſſword=SECRET_ONE"); got != "host=db.example paſſword=****" {
+		t.Errorf("Redact kept spelling: got %q", got)
+	}
+}
+
 func TestMalformedConfigIsAnError(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	// What install.sh used to write for a password containing a double quote.

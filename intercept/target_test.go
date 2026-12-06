@@ -97,6 +97,9 @@ func TestExtractTargets(t *testing.T) {
 		{"mysql --host=203.0.113.7 -uroot", []Target{{TargetIP, "203.0.113.7", 0}}},
 		{"openssl s_client -connect app.example.com:443 -servername x", []Target{app}},
 		{"nc localhost:8080", []Target{{TargetDomain, "localhost", 8080}}},
+		// The host:port pattern is case-insensitive over Unicode: ſ folds to s,
+		// so localhoſt:8080 names localhost and is still a target.
+		{"curl localhoſt:8080", []Target{{TargetDomain, "localhost", 8080}}},
 		{"ping6 2001:db8::1", []Target{{TargetIP, "2001:db8::1", 0}}},
 		{"curl 'http://[2001:db8::1]:8080/'; nc [2001:db8::2]:22", []Target{{TargetIP, "2001:db8::1", 8080}, {TargetIP, "2001:db8::2", 22}}},
 		{"nmap fd00::/8 ::ffff:203.0.113.7", []Target{{TargetCIDR, "fd00::/8", 0}, {TargetIP, "203.0.113.7", 0}}},

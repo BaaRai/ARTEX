@@ -106,7 +106,6 @@ type StatefulTargetGuard struct {
 	leases    map[string]mutationLease // taskID+"\x00"+host -> lease entry
 	baselines map[string]bool          // taskID+"\x00"+host -> true once read-only GET completed
 	now       func() time.Time
-	ttl       time.Duration
 }
 
 func NewStatefulTargetGuard() *StatefulTargetGuard {
@@ -127,16 +126,6 @@ func (g *StatefulTargetGuard) SetClock(fn func() time.Time) {
 	g.mu.Unlock()
 }
 
-// SetTTL overrides the lease heartbeat TTL on this guard instance (0 = read env).
-func (g *StatefulTargetGuard) SetTTL(d time.Duration) {
-	if g == nil {
-		return
-	}
-	g.mu.Lock()
-	g.ttl = d
-	g.mu.Unlock()
-}
-
 func (g *StatefulTargetGuard) clockNow() time.Time {
 	if g.now != nil {
 		return g.now().UTC()
@@ -145,9 +134,6 @@ func (g *StatefulTargetGuard) clockNow() time.Time {
 }
 
 func (g *StatefulTargetGuard) effectiveTTL() time.Duration {
-	if g != nil && g.ttl > 0 {
-		return g.ttl
-	}
 	return StatefulLeaseTTL()
 }
 
