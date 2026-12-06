@@ -87,23 +87,23 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 
 | File | Lines | Domain |
 |------|-------|--------|
-| `server/server.go` | 2167 | routing, task lifecycle, orchestration core |
+| `server/server.go` | 2185 | routing, task lifecycle, orchestration core |
 | `server/server_mgmt.go` | 436 | task-delete flow + prompt template helpers (shared by all agent sections) |
-| `server/findings_api.go` | 608 | findings HTTP API |
+| `server/findings_api.go` | 628 | findings HTTP API |
 | `server/chat_api.go` | 300 | chat/sessions HTTP API |
-| `server/settings_api.go` | 467 | app settings + runtime toggles |
+| `server/settings_api.go` | 476 | app settings + runtime toggles |
 | `server/traffic_api.go` | 353 | traffic capture HTTP API |
 | `server/activity_api.go` | 500 | activity / worker-log HTTP API |
 | `server/llm_config.go` | 710 | LLM config handlers + profile load/save/apply internals + provider cache |
 | `server/agent_admin_api.go` | 858 | agent, tool & MCP admin handlers |
 | `server/skills_api.go` | 982 | skills filesystem API + visibility endpoints |
 | `server/profile_model_api.go` | 894 | LLM profile admin + SSRF-safe model URL guard |
-| `agent/tools_overview.go` | 723 | graph & related-task overview data builders |
+| `agent/tools_overview.go` | 715 | graph & related-task overview data builders |
 | `agent/tools.go` | 2284 | ToolSet + per-tool builder closures |
 
 **Documented exceptions** (reviewed during H5, intentionally NOT split — not open debt):
 
-- `traffic/traffic.go` (~2937): one cohesive engine — proxy wiring, request
+- `traffic/traffic.go` (~2908): one cohesive engine — proxy wiring, request
   recording, blob spill and search/pagination SQL all interlock through shared
   receiver state; no self-contained domain cluster inside.
 - `db/exploration.go` (~2466): one cohesive store — the `ExplorationStore`

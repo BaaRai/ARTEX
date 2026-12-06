@@ -19,3 +19,5 @@ bench/.env
 bench/scheduler.py
 bench/entrypoint_v2.sh
 bench/seed_v2.sh
+# R3: tests stay out of the image contexts (the runner rebuilt on every test change)
+**/*_test.go
