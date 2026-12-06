@@ -203,6 +203,9 @@ var (
 	reIPv4 = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2}|:\d{1,5})?`)
 	// IPv6 and IPv6/len: at least two colons, checked by the parser afterwards.
 	reIPv6 = regexp.MustCompile(`[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(?:%[\w.\-]+)?(?:/\d{1,3})?`)
+	// A numeric IPv4 host with a port, in the decimal, hex, octal or short forms
+	// curl reads without a scheme: 2130706433:8080, 0x7f000001:8080, 127.1:8080.
+	reNumericHostPort = regexp.MustCompile(`(?i)(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}:\d{1,5}`)
 	// name:port, for a name with a dot and an alphabetic last label, or localhost.
 	// A single label is not read as a host: user:1234 and image:22 are not targets.
 	reHostPort = regexp.MustCompile(`(?i)(?:localhost|[a-z0-9_](?:[a-z0-9_\-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_\-]*[a-z0-9_])?)*\.[a-z][a-z0-9\-]*[a-z0-9]):\d{1,5}`)
@@ -328,6 +331,25 @@ func (l *targetList) scan(s string) {
 			}
 		}
 		l.add(t)
+		return true
+	})
+	each(reNumericHostPort, func(m []int) bool {
+		start, end := m[0], m[1]
+		if start > 0 && (isWord(b[start-1]) || strings.IndexByte(`.-/\:`, b[start-1]) >= 0) {
+			return false
+		}
+		if !endsToken(b, end) || end < len(b) && b[end] == ':' {
+			return false
+		}
+		host, port, _ := strings.Cut(string(b[start:end]), ":")
+		n := validPort(port)
+		a, ok := parseIPv4Forms(strings.ToLower(host))
+		// An address in 0.0.0.0/8 is a small number: a time (10:30) or a port
+		// mapping (8080:80), not a host.
+		if n == 0 || !ok || a.As4()[0] == 0 {
+			return false
+		}
+		l.add(Target{Kind: TargetIP, Host: a.String(), Port: n})
 		return true
 	})
 	each(reHostPort, func(m []int) bool {

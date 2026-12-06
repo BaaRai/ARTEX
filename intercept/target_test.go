@@ -44,6 +44,7 @@ func TestNormalizeTarget(t *testing.T) {
 		{"underscore label", "http://my_host.internal/", Target{TargetDomain, "my_host.internal", 80}},
 		{"percent-encoded host", "http://%65vil.example/", Target{TargetDomain, "evil.example", 80}},
 		{"percent-encoded address", "http://127.0.0.1%2e/x", Target{TargetIP, "127.0.0.1", 80}},
+		{"trailing dots", "http://example.com../", Target{TargetDomain, "example.com", 80}},
 		{"a host no profile accepts is kept", "https://-odd-.example/", Target{TargetDomain, "-odd-.example", 443}},
 	}
 	for _, c := range cases {
@@ -51,6 +52,11 @@ func TestNormalizeTarget(t *testing.T) {
 		if !ok || got != c.want {
 			t.Errorf("%s: NormalizeTarget(%q) = %+v, %v; want %+v", c.name, c.raw, got, ok, c.want)
 		}
+	}
+	// Normalizing a normalized target gives the same target.
+	once, _ := NormalizeTarget("http://example.com..")
+	if twice, ok := NormalizeTarget(once.Host + ":80"); !ok || twice != once || once.Host != "example.com" {
+		t.Errorf("NormalizeTarget is not idempotent on trailing dots: %+v then %+v", once, twice)
 	}
 	for _, raw := range []string{"", "file:///etc/passwd", "http:///path", "http://app.example.com:99999/", "http://app.example.com:http/", "http://[::1", "10.0.0.0/99"} {
 		if got, ok := NormalizeTarget(raw); ok {
@@ -122,6 +128,12 @@ func TestExtractTargets(t *testing.T) {
 		{`curl "http://pinned.example,x@evil.example:8443/"`, []Target{{TargetDomain, "evil.example", 8443}, {TargetDomain, "pinned.example", 80}}},
 		{"curl http://a.example;curl http://b.example&&id", []Target{{TargetDomain, "a.example", 80}, {TargetDomain, "b.example", 80}}},
 		{"curl http://user:pw@app.example.com:8443/ http://%65vil.example/", []Target{{TargetDomain, "app.example.com", 8443}, {TargetDomain, "evil.example", 80}}},
+		// The numeric IPv4 forms curl reads without a scheme.
+		{"curl 0177.0.0.1:8080", []Target{{TargetIP, "127.0.0.1", 8080}}},
+		{"curl 127.1:8080", []Target{{TargetIP, "127.0.0.1", 8080}}},
+		{"curl 2130706433:8080", []Target{{TargetIP, "127.0.0.1", 8080}}},
+		{"curl 0x7f000001:8080", []Target{{TargetIP, "127.0.0.1", 8080}}},
+		{"curl 0XA9.254.0xa9fe:80", []Target{{TargetIP, "169.254.169.254", 80}}},
 		// A port the gate cannot read leaves the address a target.
 		{"for p in 80 443; do curl http://203.0.113.7:$p/; done", []Target{{TargetIP, "203.0.113.7", 0}}},
 	}
@@ -168,6 +180,9 @@ func TestExtractTargets(t *testing.T) {
 		"echo 999.1.1.1 1.2.3 1.2.3.4.5",
 		"python3 -c 'print(a[::-1])'; g++ -std=c++17 x.cc && echo std::cout",
 		"cat ./src/main.go:42",
+		"echo 10:30; docker run -p 8080:80 img; at 0:15",
+		"docker pull node:18.1:22; echo v127.1:8080 x-127.1:8080 a.127.1:8080",
+		"curl 127.1:99999; echo 1.2.3.4.5:80 127.1:8080:80",
 	} {
 		wantTargets(t, "Bash "+cmd, targetsOf("Bash", command(cmd)))
 	}
