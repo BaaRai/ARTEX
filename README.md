@@ -651,6 +651,13 @@ base URL `https://api.notholy.com/v1` with an API key from its console.
 Likewise, [Morse](https://trymorse.ai/inference) (private, uncensored open-weight models) uses
 base URL `https://inference.trymorse.ai/v1` with an API key from `https://console.trymorse.ai`.
 
+**DeepAI**: [DeepAI](https://deepai.website) is an OpenAI-compatible model hub — it serves
+`/v1/chat/completions`, `/v1/models` and `/v1/messages`. Add it with the **Custom
+OpenAI-compatible** preset: base URL `https://deepai.website/v1`, an API key from its console,
+then **↻** next to *Model* to load the catalog. The cyber-tuned ids it lists (for example
+`deepai-cyber`) are picked there or typed into *Model*; base URL and key are stored per profile,
+so a DeepAI profile keeps its own credential.
+
 **Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
 exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts
 bearer-token authentication. Enter the gateway's base URL (for example,
