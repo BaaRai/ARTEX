@@ -334,7 +334,7 @@ func TestEvidenceGCGraceAndActiveRestore(t *testing.T) {
 	// A portable package cannot substitute metadata while retaining its old ID.
 	bad := snap
 	bad.URL = "http://tampered.local/"
-	if err = s.InstallSnapshots(ctx, []db.TrafficEvidenceSnapshot{bad}, archive); err == nil {
+	if err = s.WithInstalledSnapshots(ctx, []db.TrafficEvidenceSnapshot{bad}, archive, func() error { return nil }); err == nil {
 		t.Fatal("accepted tampered snapshot")
 	}
 }

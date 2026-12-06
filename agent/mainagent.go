@@ -75,9 +75,6 @@ func (m *MainAgent) compactionWindow() int {
 // cert it trusts to verify HTTPS through it (empty addr = direct).
 func (m *MainAgent) SetProxy(addr, caCert string) { m.proxyAddr, m.proxyCACert = addr, caCert }
 
-// Deprecated: shared proxy captures cannot establish the source of a task fact.
-func (m *MainAgent) SetFactTraffic(FactTrafficLookup) {}
-
 // SetWebSearch selects the web_search backend for the main agent (off by default).
 func (m *MainAgent) SetWebSearch(o WebSearchOpts) { m.webSearch = o }
 

@@ -113,7 +113,10 @@ func TestRecordFactSharedCaptureDoesNotProveGoalPG(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tr.Close() })
-	worker.SetFactTraffic(tr)
+	// The shared-capture seam (SetFactTraffic/FactTrafficLookup) was removed as
+	// dead weight: shared proxy captures never proved a task fact's source, so
+	// wiring the recorder here was always a no-op. The import below proves the
+	// negative — attaching a capture changed nothing about recorded facts.
 	beforeCapture := shellFact()
 
 	appendRow(a, intentA, "worker-a", "tool_result", foreignURL+"\n"+shared)

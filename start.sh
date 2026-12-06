@@ -59,6 +59,14 @@ if [ "$(id -u)" = "0" ]; then
 		chown 0:0 "$d" 2>/dev/null || true
 		chmod 0755 "$d" 2>/dev/null || true
 	done
+	# Subtrees shared with the executor uid (capture payloads, sidecar
+	# egress audit): group-writeable for artex-exec, not world-writable
+	# (audit M1). The panel stays root — isolation drops privileges per agent.
+	for d in /app/data/payloads /app/data/egress-audit; do
+		[ -d "$d" ] || continue
+		chown 0:"$(id -g artex-exec 2>/dev/null || echo 0)" "$d" 2>/dev/null || true
+		chmod 0770 "$d" 2>/dev/null || true
+	done
 	if [ -d /app/skills ]; then
 		find /app/skills -type d -exec chown 0:0 {} + -exec chmod 0755 {} + 2>/dev/null || true
 		find /app/skills -type f -perm /111 -exec chown 0:0 {} + -exec chmod 0755 {} + 2>/dev/null || true

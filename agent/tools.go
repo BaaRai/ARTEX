@@ -272,9 +272,6 @@ func NewToolSet(ts *db.ExplorationStore, worker string) *ToolSet {
 	return &ToolSet{ts: ts, worker: worker}
 }
 
-// Deprecated: shared proxy captures cannot establish the source of a task fact.
-func (t *ToolSet) SetFactTraffic(FactTrafficLookup) {}
-
 // SetTaskID sets the PG task id on this ToolSet so that report_finding can
 // dual-write to the standalone findings table (which survives task deletion).
 func (t *ToolSet) SetTaskID(id int64) { t.taskID = id }
@@ -1369,11 +1366,6 @@ const (
 	factProvenanceOperator   = "operator_input"    // told to the agent by the human operator
 	factProvenanceUnverified = "unverified"        // evidence is missing or its source is uncertain
 )
-
-// FactTrafficLookup is the legacy shared capture lookup accepted by SetFactTraffic.
-type FactTrafficLookup interface {
-	ResponseContaining(lines []string, fromTS, toTS int64) (id string, ok bool, err error)
-}
 
 // factEvidenceMinRunes keeps trivial fragments (a bare tool name, "200 OK")
 // from tying a fact to unrelated activity. A real evidence line quotes the

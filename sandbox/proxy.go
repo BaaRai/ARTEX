@@ -335,23 +335,68 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	p.Policy.logDecision(host, port, addr.String(), "socks5", "allow", n)
 }
 
+// tunnelIdle bounds how long a relayed tunnel may sit silent in both
+// directions before it tears itself down (audit N2). A worker that dies
+// mid-CONNECT, or a keep-alive socket nobody closes, used to pin two
+// goroutines, one fd and the egress decision line forever. Override in tests.
+var tunnelIdle = 30 * time.Minute
+
+// idleConn refreshes read/write idle deadlines around every operation, so the
+// timer only fires when the tunnel has been quiet for the full window. The
+// halfCloser passthrough keeps the C1 half-close semantics for whatever the
+// wrapped conn implements.
+type idleConn struct {
+	net.Conn
+	idle time.Duration
+}
+
+func (c *idleConn) Read(b []byte) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(c.idle))
+	return c.Conn.Read(b)
+}
+
+func (c *idleConn) Write(b []byte) (int, error) {
+	_ = c.SetWriteDeadline(time.Now().Add(c.idle))
+	return c.Conn.Write(b)
+}
+
+func (c *idleConn) CloseWrite() error {
+	if hw, ok := c.Conn.(halfCloser); ok {
+		return hw.CloseWrite()
+	}
+	return nil
+}
+
+// deadlineReader refreshes the READ deadline on the connection a buffered
+// stream sits on before every read (the hijack buffer belongs to the caller,
+// so the deadline has to be re-armed per read rather than once).
+type deadlineReader struct {
+	R    io.Reader
+	c    net.Conn
+	idle time.Duration
+}
+
+func (d *deadlineReader) Read(b []byte) (int, error) {
+	_ = d.c.SetReadDeadline(time.Now().Add(d.idle))
+	return d.R.Read(b)
+}
+
 func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {
+	idleUp := &idleConn{Conn: upstream, idle: tunnelIdle}
+	idleClient := &idleConn{Conn: client, idle: tunnelIdle}
+	buf := &deadlineReader{R: clientBuf, c: client, idle: tunnelIdle}
 	var wg sync.WaitGroup
 	var c2u, u2c int64
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		c2u, _ = io.Copy(upstream, clientBuf)
-		if hw, ok := upstream.(halfCloser); ok {
-			_ = hw.CloseWrite()
-		}
+		c2u, _ = io.Copy(idleUp, buf)
+		_ = idleUp.CloseWrite() // delegates to the wrapped halfCloser when present
 	}()
 	go func() {
 		defer wg.Done()
-		u2c, _ = io.Copy(client, upstream)
-		if hw, ok := client.(halfCloser); ok {
-			_ = hw.CloseWrite()
-		}
+		u2c, _ = io.Copy(idleClient, idleUp)
+		_ = idleClient.CloseWrite()
 	}()
 	wg.Wait()
 	return c2u + u2c

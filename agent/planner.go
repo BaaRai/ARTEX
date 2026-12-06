@@ -112,9 +112,6 @@ func (p *Planner) compactionWindow() int {
 // it trusts to verify HTTPS through it (empty addr = direct).
 func (p *Planner) SetProxy(addr, caCert string) { p.proxyAddr, p.proxyCACert = addr, caCert }
 
-// Deprecated: shared proxy captures cannot establish the source of a task fact.
-func (p *Planner) SetFactTraffic(FactTrafficLookup) {}
-
 // SetWebSearch selects the web_search backend for the planner (off by default).
 func (p *Planner) SetWebSearch(o WebSearchOpts) { p.webSearch = o }
 
