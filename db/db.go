@@ -417,15 +417,21 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // born knowing business logic (banks, casinos, brokers, wallets are the operator's
 // target classes). Prompt cost when all five ride together is ~30KB (~8k tokens);
 // the manual toggle keeps winning — seeding is insert-if-absent.
+//
+// Onda 10 T3: playwright-cli joins the default-visible set — the worker image now
+// carries node + @playwright/cli + chromium (Dockerfile.worker toolbelt stage), so
+// SPA post-login finally runs INSIDE the sandbox and the skill that drives it must
+// be discoverable without a manual toggle.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon":     {"pentest", "worker"},
-	"sso-idp":       {"pentest", "worker"},
-	"crypto-ws":     {"pentest", "worker"},
-	"payment-logic": {"pentest", "worker"},
-	"role-baseline": {"pentest", "worker"},
-	"waf-bypass":    {"pentest", "worker"},
-	"api-security":  {"pentest", "worker"},
-	"web-auth":      {"pentest", "worker"},
+	"api-recon":      {"pentest", "worker"},
+	"sso-idp":        {"pentest", "worker"},
+	"crypto-ws":      {"pentest", "worker"},
+	"payment-logic":  {"pentest", "worker"},
+	"role-baseline":  {"pentest", "worker"},
+	"waf-bypass":     {"pentest", "worker"},
+	"api-security":   {"pentest", "worker"},
+	"web-auth":       {"pentest", "worker"},
+	"playwright-cli": {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

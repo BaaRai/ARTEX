@@ -304,3 +304,22 @@ func TestCryptoWsSeededVisibleForOffensiveRoles(t *testing.T) {
 		t.Errorf("agents with %s enabled = %v, want exactly %v", skill, keys, want)
 	}
 }
+
+// Onda 10 T3: the worker image carries node + @playwright/cli + chromium
+// (Dockerfile.worker toolbelt stage), so the skill that drives it must be
+// discoverable by default. If this regresses to invisible, SPA post-login
+// silently goes sandbox-off again. Pure map assertion — no DB needed.
+
+func TestBuiltinSkillVisibilityIncludesPlaywrightCLI(t *testing.T) {
+	got, ok := builtinSkillVisibility["playwright-cli"]
+	if !ok {
+		t.Fatal("playwright-cli missing from builtinSkillVisibility")
+	}
+	has := map[string]bool{}
+	for _, a := range got {
+		has[a] = true
+	}
+	if !has["worker"] || !has["pentest"] {
+		t.Fatalf("playwright-cli visibility = %v, want worker+pentest", got)
+	}
+}
