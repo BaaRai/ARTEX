@@ -38,3 +38,14 @@ test("apiKeySaved applies settings and clears only that provider's input", () =>
   assert.equal(s.apiKeys.keenable.input, "k");
   assert.equal(s.switches.trafficCapture, true);
 });
+
+test("settingsLoaded copies the SearXNG URL and a typed URL survives an unrelated reload", () => {
+  const loaded = reduce([
+    { type: "settingsLoaded", settings: { ...settings, searxng_base_url: "http://searxng:8080" } },
+  ]);
+  assert.equal(loaded.webSearch.searxngUrl, "http://searxng:8080");
+  assert.equal(reduce([{ type: "settingsLoaded", settings }]).webSearch.searxngUrl, "");
+  const edited = reduce([{ type: "webSearchChanged", patch: { searxngUrl: "http://x:1" } }], loaded);
+  assert.equal(edited.webSearch.searxngUrl, "http://x:1");
+  assert.equal(edited.webSearch.backend, "tavily");
+});
