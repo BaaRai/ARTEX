@@ -273,6 +273,26 @@ function interceptPageQuery(page: number, size: number, filter: InterceptApprova
   return query.toString();
 }
 
+// readBodyCapped reads a response body into chunks, or cancels it and returns
+// null once it passes maxBytes: a body sent without Content-Length, or a file
+// that grew after it was listed, is never loaded whole.
+async function readBodyCapped(r: Response, maxBytes: number): Promise<Uint8Array<ArrayBuffer>[] | null> {
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  if (!r.body) return chunks;
+  const reader = r.body.getReader();
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return chunks;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+}
+
 export const api = {
   // Backend application version (injected via ldflags at release, default "dev").
   // build.commit fills in the source revision for local builds, so the top bar
@@ -564,6 +584,34 @@ export const api = {
     a.click();
     a.remove();
     URL.revokeObjectURL(objUrl);
+  },
+  // Loads a workspace image for the preview sheet, or null when it is larger
+  // than maxBytes. The Blob takes `type` from the caller's image allow-list,
+  // not the server's guess, so a file that really holds HTML never becomes a
+  // same-origin page if its object URL is opened in a tab.
+  workspaceImage: async (path: string, type: string, maxBytes: number, signal?: AbortSignal) => {
+    if (MOCK) throw new Error(t("Binary file; online preview/editing is not supported."));
+    const r = await apiFetch(`/workspace/download?path=${encodeURIComponent(path)}`, { signal });
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    if (Number(r.headers.get("Content-Length")) > maxBytes) {
+      await r.body?.cancel();
+      return null;
+    }
+    const chunks = await readBodyCapped(r, maxBytes);
+    return chunks && new Blob(chunks, { type });
+  },
+  // Loads up to the last maxBytes of a workspace file with a suffix Range
+  // request on the download route, or null when the server sent more than
+  // that (it ignored the range).
+  workspaceTail: async (path: string, maxBytes: number, signal?: AbortSignal) => {
+    if (MOCK) throw new Error(t("File too large for online preview/editing."));
+    const r = await apiFetch(`/workspace/download?path=${encodeURIComponent(path)}`, {
+      signal,
+      headers: { Range: `bytes=-${maxBytes}` },
+    });
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const chunks = await readBodyCapped(r, maxBytes);
+    return chunks && new Uint8Array(await new Blob(chunks).arrayBuffer());
   },
 
   // ---- assets ----
@@ -1034,6 +1082,11 @@ export const api = {
     tavily_search_api_key?: string;
     keenable_search_api_key?: string;
   }) => post<{ ok: boolean; error?: string; count?: number; backend?: string }>(`/settings/web-search/test`, patch),
+  // Fetch a public endpoint through the given (or, when masked, the saved) global proxy. Saves nothing.
+  testGlobalProxy: (global_proxy: string) =>
+    post<{ ok: boolean; error?: string; latency_ms?: number; ip?: string }>(`/settings/global-proxy/test`, {
+      global_proxy,
+    }),
 
   // ---- Vulnerability IM push ----
   // Channels are multi-instance resources (several bots of the same kind, each with its own

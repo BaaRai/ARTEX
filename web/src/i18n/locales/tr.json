@@ -1763,6 +1763,9 @@
   "Proxy {proxy}": "Proxy {proxy}",
   "Proxy address": "Proxy adresi",
   "Proxy or upstream error": "Proxy veya üst sunucu hatası",
+  "Proxy test failed: {error}": "Proxy testi başarısız: {error}",
+  "Proxy test succeeded · {latency} ms": "Proxy testi başarılı · {latency} ms",
+  "Proxy test succeeded · {latency} ms · egress IP {ip}": "Proxy testi başarılı · {latency} ms · çıkış IP'si {ip}",
   "Proxy URL (empty = direct)": "Proxy URL'si (boş = doğrudan)",
   "Purge all": "Tümünü temizle",
   "Purge all traffic records?": "Tüm trafik kayıtları temizlensin mi?",
@@ -2810,5 +2813,9 @@
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "İzin kuralları bu kapıya uygulanmaz: varlık kapsamını ve sandbox giden trafik listesini belirler. Bir onay sabitleyene kadar kapı her hedef için izin ister.",
   "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Kapı kapalı ve bu görevde engelleme kuralları var: saklanırlar ama ağ hedefleri için hiç değerlendirilmezler.",
   "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "Hedef onayları {count} tamamlanmamış görev için kapalı ({optOut} açıkça devre dışı bırakılmış). Diğer ağ denetimleri ayrıca uygulanır.",
-  "Target-gate status is unavailable. Check task settings before proceeding.": "Hedef onayı durumu kullanılamıyor. Devam etmeden önce görev ayarlarını kontrol edin."
+  "Target-gate status is unavailable. Check task settings before proceeding.": "Hedef onayı durumu kullanılamıyor. Devam etmeden önce görev ayarlarını kontrol edin.",
+  "Large file: shown as plain text without line numbers or highlighting.": "Büyük dosya: satır numarası ve vurgulama olmadan düz metin olarak gösteriliyor.",
+  "This image could not be displayed.": "Bu görüntü gösterilemedi.",
+  "Showing the last {shown} of {total}. Download the file to see all of it.": "{total} içinden son {shown} gösteriliyor. Tamamını görmek için dosyayı indirin.",
+  "Worker #{id} files": "Çalışan #{id} dosyaları"
 }

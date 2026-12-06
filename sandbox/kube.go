@@ -128,7 +128,8 @@ type KubernetesBackend struct {
 	// delete and recreate each other's pods. Entries are reference counted and
 	// removed when unused.
 	locks map[string]*kubeTaskLock
-	// never: prefixes no task scope may open (kubeNeverCIDRs, ClusterCIDRs, API server).
+	// never: prefixes no task scope may open (kubeNeverCIDRs, ClusterCIDRs, API
+	// server, NAT64 forms of ProxyDeniedCIDRs).
 	never []netip.Prefix
 }
 
@@ -142,9 +143,23 @@ var DefaultProxyDeniedCIDRs = []string{
 
 // kubeNeverCIDRs are never reachable through a task's proxy, whatever its scope.
 // It includes the unspecified addresses (0.0.0.0/8, ::), which reach the proxy's
-// own host, IPv4-mapped IPv6, and link-local reached through NAT64.
+// own host, and IPv4-mapped IPv6. NewKubernetesBackend adds the NAT64 forms of
+// the denied IPv4 ranges (nat64Prefix).
 var kubeNeverCIDRs = []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "168.63.129.16/32", "100.100.100.200/32",
-	"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128", "64:ff9b::a9fe:0/112"}
+	"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128"}
+
+// nat64WKP is the NAT64 well-known prefix (RFC 6052): a NAT64 gateway connects
+// 64:ff9b::a.b.c.d to the IPv4 address a.b.c.d.
+var nat64WKP = netip.MustParsePrefix("64:ff9b::/96")
+
+// nat64Prefix returns the NAT64 form of the IPv4 prefix p: its address in the
+// low 32 bits of 64:ff9b::/96, and a prefix length 96 bits longer.
+func nat64Prefix(p netip.Prefix) netip.Prefix {
+	b := nat64WKP.Addr().As16()
+	v4 := p.Masked().Addr().As4()
+	copy(b[12:], v4[:])
+	return netip.PrefixFrom(netip.AddrFrom16(b), 96+p.Bits())
+}
 
 // kubeProbePublicAddr is dialled from the worker to prove it has no direct egress.
 // A deny probe passes only when it prints kubeProbeBlocked.
@@ -258,6 +273,10 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	cfg.ProxyDeniedCIDRs = nil
 	for _, p := range denied {
 		cfg.ProxyDeniedCIDRs = append(cfg.ProxyDeniedCIDRs, p.String())
+		// An IPv6 scope covering 64:ff9b::/96 would reach p through NAT64, so
+		// no scope opens p's NAT64 form. RFC 6052 does not allow that prefix
+		// for non-global IPv4 (private, loopback, link-local).
+		never = append(never, nat64Prefix(p))
 	}
 	if cfg.DNSNamespace == "" {
 		cfg.DNSNamespace = "kube-system"
@@ -745,7 +764,11 @@ scope:
 			if n.Bits() <= sp.Bits() && n.Contains(sp.Addr()) {
 				continue scope
 			}
-			if sp.Bits() < n.Bits() && sp.Contains(n.Addr()) {
+			// The API server rejects an IPv4-mapped except (::ffff:0:0/96) under
+			// an IPv6 block ("must be a strict subset of cidr"). Mapped
+			// addresses leave the pod as IPv4, where the IPv4 rules apply, and
+			// the proxy unmaps them before its checks.
+			if sp.Bits() < n.Bits() && sp.Contains(n.Addr()) && !n.Addr().Is4In6() {
 				except = append(except, n.String())
 			}
 		}
