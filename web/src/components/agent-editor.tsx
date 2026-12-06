@@ -967,20 +967,6 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       .catch(() => dispatch({ type: "toolsLoaded", tools: [] }));
   }, []);
 
-  function toggleTool(key: string) {
-    dispatch({ type: "toolNameToggled", key });
-  }
-
-  // resetForm clears the form and returns to "create" mode.
-  function resetForm() {
-    dispatch({ type: "formReset" });
-  }
-
-  // startEdit fills the form with an existing trigger and enters "edit" mode.
-  function startEdit(trg: AgentTrigger) {
-    dispatch({ type: "editStarted", trigger: trg });
-  }
-
   // submit creates or saves changes based on editingId; editing keeps the trigger's enabled state.
   async function submit() {
     const n = onInterval ? Math.max(1, Math.floor(Number(intervalSec) || 0)) : 0;
@@ -1017,7 +1003,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
         await api.createTrigger(agentKey, { ...body, enabled: true });
         toast.success(t("Trigger added"));
       }
-      resetForm();
+      dispatch({ type: "formReset" });
       reload();
     } catch (e) {
       const error = (e as Error).message;
@@ -1052,7 +1038,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
   async function del(id: number) {
     try {
       await api.deleteTrigger(id);
-      if (editingId === id) resetForm();
+      if (editingId === id) dispatch({ type: "formReset" });
       reload();
     } catch (e) {
       toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
@@ -1309,7 +1295,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                         aria-label={tool.key}
                         className="mt-0.5"
                         checked={toolNames.includes(tool.key)}
-                        onCheckedChange={() => toggleTool(tool.key)}
+                        onCheckedChange={() => dispatch({ type: "toolNameToggled", key: tool.key })}
                       />
                       <span className="min-w-0">
                         <span className="font-medium">{tool.key}</span>
@@ -1362,7 +1348,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <SaveIcon /> {editingId != null ? t("Save changes") : t("Add trigger")}
           </Button>
           {editingId != null && (
-            <Button size="sm" variant="ghost" onClick={resetForm} disabled={saving}>
+            <Button size="sm" variant="ghost" onClick={() => dispatch({ type: "formReset" })} disabled={saving}>
               <XIcon /> {t("Cancel edit")}
             </Button>
           )}
@@ -1425,7 +1411,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               variant="ghost"
               size="icon-sm"
               className="text-muted-foreground hover:text-foreground"
-              onClick={() => startEdit(trg)}
+              onClick={() => dispatch({ type: "editStarted", trigger: trg })}
               title={t("Edit")}
               aria-label={t("Edit")}
             >

@@ -521,14 +521,6 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
     };
   }, [taskId, page, size, kinds, query, order, live, atLive]);
 
-  const toggleKind = (kind: ExploreKind) => {
-    dispatch({ type: "kindToggled", kind });
-  };
-
-  const backToLive = () => {
-    dispatch({ type: "backToLive" });
-  };
-
   // Server-side refs only fill in "neighbors not on this page"; references between same-page nodes must fall back to items,
   // otherwise adjacent broadcasts referencing each other degrade to a bare "Node #id".
   const nodeIndex = React.useMemo(() => {
@@ -578,7 +570,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
               <button
                 key={kind}
                 type="button"
-                onClick={() => toggleKind(kind)}
+                onClick={() => dispatch({ type: "kindToggled", kind })}
                 aria-pressed={active}
                 className={cn(
                   "rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
@@ -636,7 +628,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
       {!atLive && pending > 0 && (
         <button
           type="button"
-          onClick={backToLive}
+          onClick={() => dispatch({ type: "backToLive" })}
           className="flex w-full items-center justify-center gap-1.5 border-b bg-primary/10 py-1.5 text-xs font-medium text-primary hover:bg-primary/15"
         >
           <ArrowUpToLineIcon className="size-3.5" />

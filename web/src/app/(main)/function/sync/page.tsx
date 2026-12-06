@@ -248,13 +248,6 @@ function SyncWorkbench() {
   const rows = dimension === "project" ? projects : tasks;
   const idOf = (row: SSProject | SSTask) => (dimension === "project" ? (row as SSProject).id : (row as SSTask).name);
 
-  const toggle = (id: string) => {
-    dispatch({ type: "selection/toggled", id });
-  };
-  const toggleAll = () => {
-    dispatch({ type: "allRowsToggled", ids: rows.map(idOf) });
-  };
-
   const chosenTypes = ASSET_TYPES.filter((t) => assetTypes[t.key]).map((t) => t.key);
 
   const runSync = async () => {
@@ -300,9 +293,16 @@ function SyncWorkbench() {
     }
     if (dimension === "project") {
       return projects.map((p) => (
-        <TableRow key={p.id} className="cursor-pointer" onClick={() => toggle(p.id)}>
+        <TableRow
+          key={p.id}
+          className="cursor-pointer"
+          onClick={() => dispatch({ type: "selection/toggled", id: p.id })}
+        >
           <TableCell onClick={(e) => e.stopPropagation()}>
-            <Checkbox checked={selected.has(p.id)} onCheckedChange={() => toggle(p.id)} />
+            <Checkbox
+              checked={selected.has(p.id)}
+              onCheckedChange={() => dispatch({ type: "selection/toggled", id: p.id })}
+            />
           </TableCell>
           <TableCell className="font-medium">{p.name}</TableCell>
           <TableCell>{p.tag ? <Badge variant="secondary">{p.tag}</Badge> : "—"}</TableCell>
@@ -311,9 +311,16 @@ function SyncWorkbench() {
       ));
     }
     return tasks.map((t) => (
-      <TableRow key={t.id} className="cursor-pointer" onClick={() => toggle(t.name)}>
+      <TableRow
+        key={t.id}
+        className="cursor-pointer"
+        onClick={() => dispatch({ type: "selection/toggled", id: t.name })}
+      >
         <TableCell onClick={(e) => e.stopPropagation()}>
-          <Checkbox checked={selected.has(t.name)} onCheckedChange={() => toggle(t.name)} />
+          <Checkbox
+            checked={selected.has(t.name)}
+            onCheckedChange={() => dispatch({ type: "selection/toggled", id: t.name })}
+          />
         </TableCell>
         <TableCell className="font-medium">{t.name}</TableCell>
         <TableCell>
@@ -403,7 +410,10 @@ function SyncWorkbench() {
             <TableHeader>
               <TableRow>
                 <TableHead className="w-10">
-                  <Checkbox checked={rows.length > 0 && selected.size === rows.length} onCheckedChange={toggleAll} />
+                  <Checkbox
+                    checked={rows.length > 0 && selected.size === rows.length}
+                    onCheckedChange={() => dispatch({ type: "allRowsToggled", ids: rows.map(idOf) })}
+                  />
                 </TableHead>
                 <TableHead>{dimension === "project" ? t("Project name") : t("Task name")}</TableHead>
                 {dimension === "project" ? (
