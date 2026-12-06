@@ -979,4 +979,3 @@ func (s *Server) pgToggleVisibility(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
-

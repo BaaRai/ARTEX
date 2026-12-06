@@ -90,8 +90,8 @@ func TestJsoneNonStringScalars(t *testing.T) {
 		t.Fatalf("render: %v", err)
 	}
 	var parsed struct {
-		N   int    `json:"n"`
-		Q   string `json:"q"`
+		N int    `json:"n"`
+		Q string `json:"q"`
 	}
 	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
 		t.Fatalf("invalid JSON body: %v\n%s", err, body)

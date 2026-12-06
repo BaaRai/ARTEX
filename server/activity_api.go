@@ -497,4 +497,3 @@ func (s *Server) activityDetail(w http.ResponseWriter, r *http.Request) {
 func taskActivityDetail(t *Task, seq int64) (string, error) {
 	return t.Store.ActivityDetailWithSources(seq)
 }
-

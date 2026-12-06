@@ -190,9 +190,9 @@ type hostState struct {
 	sent, dupes, inflight, peakInflight, peakRPM int
 	// onda 3.2 anti-lockout: CUMULATIVE status counters (never minute-reset)
 	// plus the per-host money-window pacing state.
-	count429      int
-	count503      int
-	moneyHits     int
+	count429         int
+	count503         int
+	moneyHits        int
 	moneyWindowUntil time.Time
 }
 

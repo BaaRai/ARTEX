@@ -15,10 +15,10 @@ var goldenCases = []struct {
 }{
 	{"AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", 9.8, "critical"},
 	{"AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", 7.5, "high"},
-	{"AV:P/AC:L/PR:L/UI:N/S:U/C:L/I:N/A:N", 2.1, "low"},  // NVD scores this 2.1 (CVE-2026-18591, CVE-2026-46167, CVE-2026-98110)
-	{"AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", 6.1, "medium"}, // spec example, scope changed
+	{"AV:P/AC:L/PR:L/UI:N/S:U/C:L/I:N/A:N", 2.1, "low"},               // NVD scores this 2.1 (CVE-2026-18591, CVE-2026-46167, CVE-2026-98110)
+	{"AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", 6.1, "medium"},            // spec example, scope changed
 	{"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", 9.8, "critical"}, // prefix tolerated
-	{"av:n/ac:l/pr:n/ui:n/s:u/c:h/i:h/a:h", 9.8, "critical"},         // lowercase tolerated
+	{"av:n/ac:l/pr:n/ui:n/s:u/c:h/i:h/a:h", 9.8, "critical"},          // lowercase tolerated
 }
 
 func TestAnalyzeGoldens(t *testing.T) {
@@ -46,8 +46,8 @@ var invalidCases = []struct {
 }{
 	{"AV:X/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "AV"}, // bad value
 	{"AV:N/AC:L/UI:N/S:U/C:H/I:H/A:H", "PR"},      // missing PR
-	{"", ""},                                     // empty string
-	{"CVSS:3.1/", ""},                            // prefix only
+	{"", ""},                                      // empty string
+	{"CVSS:3.1/", ""},                             // prefix only
 }
 
 func TestAnalyzeInvalid(t *testing.T) {

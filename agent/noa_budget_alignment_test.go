@@ -19,8 +19,8 @@ import (
 func noaBandRequest(window int) llm.CompletionRequest {
 	return llm.CompletionRequest{
 		MaxTokens: 8192,
-		System:    []string{strings.Repeat("sys", window*3/20/3)},                     // 30% of window in bytes
-		Messages:  []llm.Message{llm.UserText(strings.Repeat("m", window*7/10*4))},    // chars/4 == 0.7*window
+		System:    []string{strings.Repeat("sys", window*3/20/3)},                  // 30% of window in bytes
+		Messages:  []llm.Message{llm.UserText(strings.Repeat("m", window*7/10*4))}, // chars/4 == 0.7*window
 		Tools: []llm.ToolSchema{{Name: "big_tool", InputSchema: map[string]any{
 			"type":        "object",
 			"description": strings.Repeat("d", window*4/20), // ~20% of window once marshaled

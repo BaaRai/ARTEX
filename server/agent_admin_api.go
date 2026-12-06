@@ -855,4 +855,3 @@ func (s *Server) pgMCPTools(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"tools": tools})
 }
-

@@ -144,7 +144,7 @@ type taskLLMSelection struct {
 	// and replays the call on the chain/global level below it; profileID stays 0
 	// there, which is exactly what lets streamTaskLLM distinguish "binding exposed
 	// a quota error" from plain provider failures.
-	bindingID       int64
+	bindingID int64
 	// healthProfileID is the llm_profiles row whose breaker state the calls on
 	// this selection update. It equals profileID on the task-chain path; a bound
 	// agent or the global provider carries its own id here while profileID stays
@@ -362,7 +362,7 @@ func parseTaskID(id string) (int64, error) {
 // health for providers that are not the failover Pool.
 func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 	return taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) { return r.currentFor(ctx) },
+		current:        func(ctx context.Context) (taskLLMSelection, error) { return r.currentFor(ctx) },
 		excludeBinding: func(profileID int64) { r.s.excludeBindSource(r.taskID, r.agentKey, profileID) },
 		recordHealth: func(ctx context.Context, profileID int64, stream, committed bool, err error) {
 			if profileID == 0 || r.s == nil || r.s.llmHealth == nil {

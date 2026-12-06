@@ -21,10 +21,10 @@ type Analysis struct {
 
 // Official FIRST v3.1 weights (cvsscalc31.js "Weight" table).
 var (
-	wAV = map[string]float64{"N": .85, "A": .62, "L": .55, "P": .2}
-	wAC = map[string]float64{"L": .77, "H": .44}
-	wUI = map[string]float64{"N": .85, "R": .62}
-	wCI = map[string]float64{"N": 0, "L": .22, "H": .56}
+	wAV          = map[string]float64{"N": .85, "A": .62, "L": .55, "P": .2}
+	wAC          = map[string]float64{"L": .77, "H": .44}
+	wUI          = map[string]float64{"N": .85, "R": .62}
+	wCI          = map[string]float64{"N": 0, "L": .22, "H": .56}
 	wPRUnchanged = map[string]float64{"N": .85, "L": .62, "H": .27}
 	wPRChanged   = map[string]float64{"N": .85, "L": .68, "H": .5}
 	wScope       = map[string]float64{"U": 6.42, "C": 7.52}
@@ -101,8 +101,8 @@ func Analyze(vector string) (Analysis, error) {
 	}
 
 	scope := metrics["S"]
-	iss := 1 - (1-wCI[metrics["C"]]) * (1-wCI[metrics["I"]]) * (1-wCI[metrics["A"]])
-	impact := wScope[scope]*iss
+	iss := 1 - (1-wCI[metrics["C"]])*(1-wCI[metrics["I"]])*(1-wCI[metrics["A"]])
+	impact := wScope[scope] * iss
 	if scope == "C" {
 		impact = wScope["C"]*(iss-0.029) - 3.25*math.Pow(iss-0.02, 15)
 	}
@@ -179,4 +179,6 @@ type stringSet struct {
 
 func newStringSet(s string) stringSet { return stringSet{s: s} }
 
-func (st stringSet) Contains(v string) bool { return st.s != "" && strings.Contains(st.s, v) && len(v) == 1 }
+func (st stringSet) Contains(v string) bool {
+	return st.s != "" && strings.Contains(st.s, v) && len(v) == 1
+}

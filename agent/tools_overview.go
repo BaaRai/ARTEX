@@ -713,4 +713,3 @@ func countActionableFindings(nodes []*db.Node) int {
 	}
 	return n
 }
-

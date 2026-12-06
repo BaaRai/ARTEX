@@ -52,9 +52,9 @@ func TestHostStatusCountersAndMoneyWindowViaTransport(t *testing.T) {
 		}
 	})
 	ctx := task("t6-money")
-	do(t, g, ctx, "GET", srv.URL+"/plain-one") // 429
-	do(t, g, ctx, "GET", srv.URL+"/plain-two") // 429
-	do(t, g, ctx, "GET", srv.URL+"/plain-three") // 503
+	do(t, g, ctx, "GET", srv.URL+"/plain-one")             // 429
+	do(t, g, ctx, "GET", srv.URL+"/plain-two")             // 429
+	do(t, g, ctx, "GET", srv.URL+"/plain-three")           // 503
 	do(t, g, ctx, "POST", srv.URL+"/wallet/pay?amount=50") // money WRITE → window opens
 
 	snap := g.Snapshot()

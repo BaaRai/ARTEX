@@ -626,4 +626,3 @@ func (s *Server) deleteFinding(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
 }
-

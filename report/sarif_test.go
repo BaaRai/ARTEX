@@ -37,7 +37,7 @@ func sarifFixtures() []*db.DBFinding {
 			Summary: "Classic UNION-based", CvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", CvssScore: &f98,
 			PoELevel: 3, VerificationStatus: "verified", ReportState: "submitted",
 			TrafficBindings: []db.FindingTrafficBinding{{Snapshot: db.TrafficEvidenceSnapshot{URL: "https://victim.tld/login"}}},
-			CreatedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+			CreatedAt:       time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
 		},
 		{ // no bindings -> uri "-"; no CVSS -> cvss_score key absent
 			ID: 12, Severity: "medium", VulnClass: "info_disclosure", Summary: "Banner leaks version",

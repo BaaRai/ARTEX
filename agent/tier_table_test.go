@@ -26,7 +26,7 @@ func TestTierForGolden(t *testing.T) {
 		{StepRoutine, "claude-opus-4-8", TierVolume},
 		{StepRoutine, "claude-sonnet-4-6", TierVolume},
 		{StepRoutine, "gpt-5", TierVolume},
-		{"", "claude-opus-4-8", TierVolume},                    // empty = unclassified -> conservative
+		{"", "claude-opus-4-8", TierVolume},                      // empty = unclassified -> conservative
 		{StepCategory("mystery"), "claude-opus-4-8", TierVolume}, // unknown category -> conservative
 	}
 	for _, tc := range cases {

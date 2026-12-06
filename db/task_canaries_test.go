@@ -122,13 +122,13 @@ func TestTaskCanaryRecordFindingMarksMatch(t *testing.T) {
 	record := func(t *testing.T, summary string) int64 {
 		t.Helper()
 		rec, err := store.RecordFinding(ctx, RecordFindingInput{
-			TaskID:      a.ID,
-			VulnClass:   "xss",
-			Name:        "canary probe",
-			Severity:    "Low",
-			Summary:     summary,
-			Evidence:    "curl -s http://target/ | grep axc-",
-			Worker:      "tester",
+			TaskID:    a.ID,
+			VulnClass: "xss",
+			Name:      "canary probe",
+			Severity:  "Low",
+			Summary:   summary,
+			Evidence:  "curl -s http://target/ | grep axc-",
+			Worker:    "tester",
 		})
 		if err != nil {
 			t.Fatalf("RecordFinding: %v", err)

@@ -40,14 +40,14 @@ func TestCostLedgerEndpoint(t *testing.T) {
 		}
 	}
 	seed("worker", "claude-x", profile, 1_000_000, 500_000, now) // priced: 0.30 + 0.60 = 0.90
-	seed("planner", "gpt-y", "cl-costsrv-ghost", 100, 50, now)  // ghost profile: unpriced
+	seed("planner", "gpt-y", "cl-costsrv-ghost", 100, 50, now)   // ghost profile: unpriced
 	t.Cleanup(func() {
 		_, _ = pg.Exec(`DELETE FROM llm_records WHERE task_id=$1`, taskID)
 		_, _ = pg.Exec(`DELETE FROM llm_profiles WHERE name IN ($1, $2)`, profile, "cl-costsrv-ghost")
 	})
 
 	var out struct {
-		Rows   []struct {
+		Rows []struct {
 			Lane         string  `json:"lane"`
 			Model        string  `json:"model"`
 			Calls        int     `json:"calls"`
@@ -117,7 +117,7 @@ func TestCostLedgerEndpoint(t *testing.T) {
 
 	// Since window in the future: same shape, zero rows.
 	out = struct {
-		Rows   []struct {
+		Rows []struct {
 			Lane         string  `json:"lane"`
 			Model        string  `json:"model"`
 			Calls        int     `json:"calls"`
