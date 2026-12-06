@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -515,6 +516,105 @@ func TestCorruptEntryIsReported(t *testing.T) {
 		t.Fatalf("%+v", res.Failures)
 	}
 	requireNoTraffic(t, res)
+}
+
+func TestEntryTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path string
+		mode fs.FileMode
+		want Outcome
+	}{
+		{"regular file", "report.md", 0o644, OutcomeNoBoundTraffic},
+		{"directory", "group/", fs.ModeDir | 0o755, OutcomeNoBoundTraffic},
+		{"symlink", "attachment", fs.ModeSymlink | 0o777, OutcomeFail},
+		{"symlink with directory name", "attachment/", fs.ModeSymlink | 0o777, OutcomeFail},
+		{"named pipe", "attachment", fs.ModeNamedPipe | 0o600, OutcomeFail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			zw := zip.NewWriter(&buf)
+			header := &zip.FileHeader{Name: tc.path}
+			header.SetMode(tc.mode)
+			if _, err := zw.CreateHeader(header); err != nil {
+				t.Fatal(err)
+			}
+			if err := zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			res := VerifyFile(writeFile(t, buf.Bytes()), "", DefaultLimits())
+			if res.Outcome != tc.want {
+				t.Fatalf("want %s: %+v", tc.want, res)
+			}
+			if tc.want == OutcomeFail {
+				requireFailure(t, res, "entry-type", "", quote(tc.path))
+			}
+		})
+	}
+}
+
+func TestEntryReaderStopsAtLimit(t *testing.T) {
+	const budget = 4
+	for _, tc := range []struct {
+		name string
+		data string
+		want error
+	}{
+		{"empty", "", nil},
+		{"exact limit", "abcd", nil},
+		{"surplus", "abcdef", errEntrySize},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := strings.NewReader(tc.data)
+			rc := &entryReader{limited: &io.LimitedReader{R: src, N: budget + 1}}
+			if _, err := io.Copy(io.Discard, rc); err != tc.want {
+				t.Fatalf("want %v, got %v", tc.want, err)
+			}
+			if got, want := len(tc.data)-src.Len(), min(len(tc.data), budget+1); got != want {
+				t.Fatalf("read %d bytes, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestExactExpandedAndManifestLimits(t *testing.T) {
+	entries := bundle(sample()[:1])
+	limits := DefaultLimits()
+	limits.MaxExpandedBytes = 0
+	for _, e := range entries {
+		limits.MaxExpandedBytes += int64(len(e.data))
+		if strings.HasSuffix(e.name, "/manifest.json") {
+			limits.MaxManifestBytes = int64(len(e.data))
+		}
+	}
+	res := VerifyFile(writeZip(t, entries), "", limits)
+	if res.Outcome != OutcomePass {
+		t.Fatalf("entries at the exact limits should pass: %+v", res)
+	}
+}
+
+func TestManifestNestingLimit(t *testing.T) {
+	good := bundle(sample()[:1])
+	raw := good[1].data
+	for _, depth := range []int{maxJSONDepth, maxJSONDepth + 1} {
+		t.Run(fmt.Sprint(depth), func(t *testing.T) {
+			// The manifest's outer object counts as one level.
+			n := depth - 1
+			value := "{\"extension\":" + strings.Repeat("[", n) + "0" + strings.Repeat("]", n) + "," + string(raw[1:])
+			entries := replace(good, "/manifest.json", []byte(value))
+			res := VerifyFile(writeZip(t, entries), "", DefaultLimits())
+			if depth == maxJSONDepth {
+				if res.Outcome != OutcomePass {
+					t.Fatalf("manifest at the exact depth limit should pass: %+v", res)
+				}
+				return
+			}
+			requireFailure(t, res, "manifest-format", "11", "manifest.json")
+			if !strings.Contains(res.Failures[0].Reason, "JSON nesting limit") {
+				t.Fatalf("expected nesting limit failure: %+v", res)
+			}
+		})
+	}
 }
 
 func TestFailureListIsBounded(t *testing.T) {
