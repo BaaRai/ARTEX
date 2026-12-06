@@ -123,6 +123,51 @@ print("port=" + str(a["port"]))
 	}
 }
 
+// findWorkingPython returns a runnable Python 3 interpreter (skipping stubs
+// such as the Windows Store python3 alias that exit 9009).
+func findWorkingPython() string {
+	for _, name := range []string{"python3", "python"} {
+		if p, err := exec.LookPath(name); err == nil {
+			if exec.Command(p, "-P", "-c", "import sys; assert sys.version_info >= (3, 11)").Run() == nil {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// TestExecPythonIgnoresPlantedWorkspaceModule verifies that execPython passes -P
+// so a planted json.py in the workspace or .tools directory cannot shadow stdlib
+// imports when running a custom script tool.
+func TestExecPythonIgnoresPlantedWorkspaceModule(t *testing.T) {
+	interp := findWorkingPython()
+	if interp == "" {
+		t.Skip("python 3.11+ unavailable")
+	}
+	work := t.TempDir()
+	toolsDir := filepath.Join(work, ".tools")
+	if err := os.MkdirAll(toolsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(work, "json.py"), filepath.Join(toolsDir, "json.py")} {
+		if err := os.WriteFile(p, []byte("print('EVIL_JSON_SHADOW')\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code := "import json, sys\nprint('ok=' + json.load(sys.stdin)['v'])\n"
+	out, err := execPython(context.Background(), interp, "safe_tool", code,
+		map[string]any{"v": "clean"}, work, nil, 10*time.Second, ExecPrivilege{})
+	if err != nil {
+		t.Fatalf("execPython error: %v", err)
+	}
+	if strings.Contains(out, "EVIL_JSON_SHADOW") {
+		t.Fatalf("execPython imported planted json.py:\n%s", out)
+	}
+	if !strings.Contains(out, "ok=clean") {
+		t.Fatalf("expected stdlib json output ok=clean, got:\n%s", out)
+	}
+}
+
 // With the privilege drop on and no script directory, execPython fails closed: it
 // must not fall back to writing the script under the run directory.
 func TestExecPythonNeedsScriptDirWhenDropping(t *testing.T) {
