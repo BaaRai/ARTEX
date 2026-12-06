@@ -749,7 +749,9 @@ func RecordGateConstantFact(ts *db.ExplorationStore, originIntentID int64, rec G
 		return 0, err
 	}
 	if originIntentID > 0 {
-		_ = ts.Link(originIntentID, db.RelYields, factID)
+		if err := ts.Link(originIntentID, db.RelYields, factID); err != nil {
+			slog.Warn("[gate-constant] yields edge lost; fact without graph link", "intent_id", originIntentID, "fact_id", factID, "err", err)
+		}
 	}
 	closeHypothesesForGateConstant(ts, factID, rec)
 	return factID, nil
@@ -783,13 +785,20 @@ func closeHypothesesForGateConstant(ts *db.ExplorationStore, factID int64, rec G
 			hp.NewEvidence = fmt.Sprintf("fact #%d", factID)
 			var m map[string]any
 			raw, _ := json.Marshal(hp)
-			_ = json.Unmarshal(raw, &m)
+			// Round-trip failure means we would persist an EMPTY payload over
+			// the node — skip closing instead of losing the hypothesis text.
+			if err := json.Unmarshal(raw, &m); err != nil {
+				slog.Warn("[gate-constant] hypothesis round-trip failed; node left open", "node_id", n.ID, "err", err)
+				continue
+			}
 			m["subtype"] = db.FactSubtypeHypothesis
 			m["status"] = "closed"
 			m["close_reason"] = reason
 			m["evidence_fact_id"] = factID
 			b, _ := json.Marshal(m)
-			_ = ts.UpdateNodePayload(n.ID, b)
+			if err := ts.UpdateNodePayload(n.ID, b); err != nil {
+				slog.Warn("[gate-constant] close payload write failed; node left open", "node_id", n.ID, "err", err)
+			}
 		}
 	}
 }

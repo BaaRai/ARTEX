@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"strings"
@@ -260,7 +261,9 @@ func recordDiscoveryCoverageFact(ts *db.ExplorationStore, intentID int64, surfac
 		return 0, err
 	}
 	if intentID > 0 {
-		_ = ts.Link(intentID, db.RelYields, id)
+		if err := ts.Link(intentID, db.RelYields, id); err != nil {
+			slog.Warn("[discovery-gate] yields edge lost; probe without graph link", "intent_id", intentID, "node_id", id, "err", err)
+		}
 	}
 	return id, nil
 }

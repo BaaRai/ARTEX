@@ -203,6 +203,9 @@ on_setup_err() { local rc=$?; log "FATAL: setup failed (rc=$rc); fail-closed den
 trap on_setup_err ERR
 
 cleanup_rules
+# Clear any stale ready marker from a previous run (the log dir is a bind
+# volume): a crash-restart must not report healthy before setup finishes.
+rm -f "$LOGDIR/.ready"
 ensure_docker_user
 bootstrap_deny
 apply_rules
@@ -213,6 +216,10 @@ trap - ERR   # setup done; a later dnsmasq exit is handled below, not as a fatal
 dnsmasq -k -C "$CONF" &
 DNSMASQ_PID=$!
 log "dnsmasq listening on $GW:53 (pid $DNSMASQ_PID)"
+# Readiness marker for the compose healthcheck (audit R2): exists only once
+# rules are applied and dnsmasq was launched; the ERR trap can leave a deny
+# rule in place but never creates this file.
+touch "$LOGDIR/.ready"
 wait "$DNSMASQ_PID"
 # dnsmasq died unexpectedly: leave rules in place (fail closed) and let docker restart us.
 log "dnsmasq exited; rules left in place"
