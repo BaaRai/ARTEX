@@ -32,10 +32,25 @@ Since onda 2, `artex-worker:local` ships the same scanner suite as the main
 image (same `python:3.12-slim-bookworm` base, same pinned binaries: nuclei +
 baked nuclei-templates v10.5.1, httpx, subfinder, katana, ffuf, dalfox,
 sqlmap @ 1.9.9, plus bbot with preinstalled deps and the pinned pip packages).
-The worker container contract is UNCHANGED — 256 MiB / 500M CPU
-(`sandbox/docker.go`), read-only rootfs, `cap-drop ALL`, one mount. Run heavy
-scanners light inside workers: prefer `nuclei -lt high -tms 20s -rl 10` over
-full-rate sweeps and scope bbot to the modules one intent actually needs.
+
+Onda 10 (2026-12-06) added the **toolbelt stage**: `hydra`, `john`, `hashcat`,
+`ncrack`, `sshpass` via apt, plus pinned node v22.23.4 (tarball+sha256, same
+pin as the main image), `@playwright/cli` 0.1.22 + `playwright` 1.64.1 with
+chromium preinstalled (`PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright`,
+reachable by the executor through `/root` 0711). SPA post-login now runs
+INSIDE the sandbox via Bash — stdio MCP is skipped under required sandbox, so
+the CLI-through-Bash lane is the only one that counts here. The inventory has
+one Go-side source (`server/toolbelt_inventory.go`): each bin is seeded as a
+`kind="shell"` row bound to worker and surfaces through the shell-hints channel
+as text appended to Bash's description; `sandbox/docker_e2e_test.go` asserts
+the same names inside the real container, and a server unit test pins the two
+lists together against drift.
+
+The worker container contract: **2 GiB / 2 CPU for the worker**
+(`sandbox/docker.go`) — the old 256 MiB figure is the EGRESS PROXY sidecar's
+budget, not the worker's. Read-only rootfs, `cap-drop ALL`, one mount all stay.
+Run heavy scanners light inside workers: prefer `nuclei -lt high -tms 20s -rl 10`
+over full-rate sweeps and scope bbot to the modules one intent actually needs.
 
 ## Running with the sandbox
 

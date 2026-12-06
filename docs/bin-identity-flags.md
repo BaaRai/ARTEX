@@ -28,4 +28,21 @@ Evidência: `--help`/`-h` reais dentro de `artex-artex-worker-1` (versões pinad
 
 - httpx `-random-agent=true` default pode brigar com o `-H` (resolução no smoke T5; fallback pronto).
 - `nuclei -l hosts.txt` com origins fora do escopo: gate conservador lê o arquivo só quando cabe numa heurística simples (senão passthrough) — nunca pisar na cara do engajamento.
+
+## Toolbelt da onda 10 — passthrough declarado
+
+Os bins novos do sandbox do worker (**hydra, john, hashcat, ncrack, sshpass,
+node, npm, playwright-cli**) NÃO estão no `binTable` do exec-wrap: passthrough
+total pela regra 1 acima. Consequência honesta: brute-force/offline-cracking e
+a lane Playwright não carregam a face do engajamento (UA/headers pinados) —
+cada um fala o próprio protocolo (hydra/ncrack falam SSH/form-direct; chromium
+traz o UA default do browser). Se um dia hydra `http-form*` ou o lane browser
+precisarem da identidade do assessment, entram na tabela com o flag REAL
+verificado no `--help` pinado — mesmo ritual das 7 linhas acima.
+
+Onde a lista vive: `server/toolbelt_inventory.go` (fonte Go única) → rows
+`kind="shell"` semeadas bound em worker → nota appended na descrição do Bash
+(canal shell-hints de `server/assembly.go`). O docker e2e
+(`sandbox/docker_e2e_test.go`) assera os mesmos nomes dentro do container real
+e o teste de drift no pacote server pinça inventário↔Dockerfile.worker.
 - Conservacionismo a mais (deliberado, reviewer onda 8 #6): QUALQUER token do argv com `://` fora do escopo — até um valor de `Referer:` — fecha o gate inteiro. Sem shed parcial em argv, o conservador é o passthrough.

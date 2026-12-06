@@ -48,7 +48,7 @@ numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
 | `notify` | Outbound notifications (email, webhook, Telegram, Feishu, DingTalk) with masking and SSRF guards |
 | `quota` | Classifies provider errors: hard quota exhaustion vs transient rate limit (drives `llmpool` rotation decisions) |
 | `report` | Deliverables: findings rendered as Markdown, CSV and JSON (CVSS fields since onda 5 T1; SARIF 2.1.0/PDF/HTML exports since onda 5 — `findings_api.go`) |
-| `sandbox` | Disposable per-intent worker containers: Docker API client; 256 MiB / 500M CPU contract, read-only rootfs, `cap-drop ALL`, env cleaning, proxy-only egress, detached-child timeout kill |
+| `sandbox` | Disposable per-intent worker containers: Docker API client; worker 2 GiB / 2 CPU + egress-proxy sidecar 256 MiB contract, read-only rootfs, `cap-drop ALL`, env cleaning, proxy-only egress, detached-child timeout kill |
 | `server` | HTTP API + orchestration: `Manager`, `Engine` (`server/engine.go`), ~300 route registrations, JWT auth, SSE broadcaster, task chat |
 | `sidequestion` | Operator Q&A mid-run: suspends an intent until answered |
 | `traffic` | Recording MITM proxy (go-mitmproxy): capture, replay, stream frame replay & tamper (WS+SSE), rewrite rules, body archive, evidence extraction |
