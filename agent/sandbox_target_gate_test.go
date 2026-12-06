@@ -47,7 +47,11 @@ func TestSandboxedWebFetchHonorsHostnamePin(t *testing.T) {
 	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
 		TaskID:       taskID,
 		ScopeDomains: []string{"localhost"},
-		ScopeCIDRs:   []string{"127.0.0.1/32"},
+		// "localhost" resolution order is environment-dependent: this sandbox
+		// resolves it to 127.0.0.1 first, but some CI runners resolve it to
+		// ::1 first. Allow both loopback forms so the test exercises the
+		// hostname-pin behavior under test, not the host's resolver order.
+		ScopeCIDRs: []string{"127.0.0.1/32", "::1/128"},
 	})
 
 	body, isErr := callWebFetch(t, ctx, "", target+"/ok")
