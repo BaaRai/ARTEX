@@ -5,39 +5,47 @@ description: 在目标暴露源代码、Git 仓库、依赖清单或编译产物
 
 # GSC SAST（代码静态扫描）
 
-面向**已部署 GSC 实例**的用户。通过 MCP 连接 [GSC（Git Security Checker）](https://github.com/poliakarmai/gsc-core)，让 ARTEX 代理在渗透过程中对发现的**代码资产**做静态安全扫描，弥补 ARTEX 只看外部面（recon / DAST）而看不到代码内部的问题。
+面向**已部署 GSC 实例**的用户。通过 MCP 连接 [GSC（Git Security Checker）](https://github.com/poliakarmai/gsc)，让 ARTEX 代理在渗透过程中对发现的**代码资产**做静态安全扫描，弥补 ARTEX 只看外部面（recon / DAST）而看不到代码内部的问题。
 
 `GSC_ALLOWED_ROOTS` 限定可扫描的路径，`scan_repo` 只接受其下目录；未设置时按 GSC 默认策略处理，生产环境应显式配置。
 
 ## 0. 依赖与前置条件
 
-两个环境依赖缺失时，工具"能返回结果但结论不可信"：
+GSC 以公开 Docker 镜像发布（引擎 + MCP 服务 + PoC 沙箱一体），推荐用镜像部署，不依赖源码或额外沙箱镜像：
 
-- **fastmcp**：MCP 服务是 FastMCP 应用，需要装有 `fastmcp>=3.4.7` 的解释器。缺包时进程静默退出，客户端只看到 `server closed the pipe`，没有任何错误原因。确认：
+- **镜像**：`ghcr.io/poliakarmai/gsc-scanner`，**按 digest 固定版本**（不要用可变标签 `:latest`/`:v1`）：
   ```bash
-  python3 -c 'import fastmcp; print(fastmcp.__version__)'
+  IMAGE=ghcr.io/poliakarmai/gsc-scanner@sha256:d56381e83e300dcbca06ad17475d877a648a0f59263f45330da9d7d4c4c3bf05
+  docker pull "$IMAGE"
   ```
-- **沙箱镜像**：`verify_finding` 在容器里执行 PoC，默认镜像 `gsc-sandbox:latest`（可用 `GSC_SANDBOX_IMAGE` 覆盖）。只用 docker/podman/bwrap 不够——缺镜像时 docker run 失败，代码降级到宿主机执行并被 fail-closed 拒绝，返回 `verify_status: "unavailable"`、`isolation: "refused"`：
+- **状态卷**：`scan_repo` 把发现持久化到 SQLite（`/app/.hermes/state`），挂一个可写卷 `-v gsc-state:/app/.hermes/state`。
+- **沙箱（bwrap）**：`verify_finding` 在镜像内的 bubblewrap 沙箱执行 PoC（mount/pid/net/user 命名空间、空环境、只读系统树）。这需要两个容器旗标：
   ```bash
-  docker image inspect gsc-sandbox:latest >/dev/null 2>&1 || {
-    docker pull ghcr.io/poliakarmai/gsc-sandbox:latest
-    docker tag ghcr.io/poliakarmai/gsc-sandbox:latest gsc-sandbox:latest
-  }
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined
   ```
+  缺了它们内核拒绝 user namespace，`verify_finding` 返回 `status: "unavailable"`——意思是「PoC 没有执行」，不能读成「没有漏洞」。
 
-`unavailable` 表示 PoC **没有执行**，不能读成"没有漏洞"；只有 `verified` / `not_reproducible` 才是对代码的判断。不要用 `GSC_ALLOW_HOST_POC=1` 绕过——那是在宿主机上无隔离执行 PoC。
+`unavailable` 表示 PoC **没有执行**，只有 `verified` / `not_reproducible` 才是对代码的判断。不要用 `GSC_ALLOW_HOST_POC=1` 绕过——那是在宿主机上无隔离执行 PoC。不要挂载 `docker.sock`：等于把宿主 daemon（root 等价）交给 PoC，不是隔离。
 
 ## 1. 准备工作
 
 ### 1.1 部署 GSC MCP
 
-GSC 的 MCP 服务为 Streamable HTTP（SSE 应答），默认端点 `/mcp`，例如 `http://<gsc-host>:8002/mcp`。启动方式：
+GSC 的 MCP 服务为 Streamable HTTP（SSE 应答），默认端点 `/mcp`。本机（ARTEX 与 GSC 同机）启动，**只绑回环地址**，令牌走明文 HTTP 时绝不能暴露到网络：
 
 ```bash
-# 在 GSC 仓库根目录执行
-GSC_MCP_TOKEN=<随机令牌> GSC_ALLOWED_ROOTS=/data python3 gsc_cloud/gsc_mcp_server.py \
-  --transport http --host 0.0.0.0 --port 8002
+IMAGE=ghcr.io/poliakarmai/gsc-scanner@sha256:d56381e83e300dcbca06ad17475d877a648a0f59263f45330da9d7d4c4c3bf05
+docker run --rm \
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+  -p 127.0.0.1:8001:8001 \
+  -v /data/targets:/data:ro \
+  -v gsc-state:/app/.hermes/state \
+  -e GSC_MCP_TOKEN=<随机令牌> \
+  -e GSC_ALLOWED_ROOTS=/data \
+  "$IMAGE" mcp --transport http --host 127.0.0.1 --port 8001
 ```
+
+GSC 与 ARTEX 不在同一台机器时，不要直接 `--host 0.0.0.0` 明文暴露带 token 的 HTTP——改用 TLS 终结或反代（如 nginx/caddy 做 HTTPS 反代后再绑回环），或走 SSH 隧道把远端端口引到本机回环。
 
 ### 1.2 配置 ARTEX MCP
 
@@ -45,7 +53,7 @@ ARTEX → 系统设置 → MCP → 添加服务器：
 
 ```json
 {
-  "url": "http://<gsc-host>:8002/mcp",
+  "url": "http://127.0.0.1:8001/mcp",
   "headers": {
     "Authorization": "Bearer <GSC_MCP_TOKEN>"
   }
