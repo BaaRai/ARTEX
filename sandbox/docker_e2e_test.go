@@ -109,6 +109,12 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 			command -v sshpass >/dev/null 2>&1 && echo SSHPASS_OK
 			playwright-cli --version 2>&1 | head -1
 			command -v playwright-cli >/dev/null 2>&1 && echo PW_OK
+			# The lane must actually OPEN a page: the cli's default channel is
+			# 'chrome', absent from both images — --browser=chromium is the one
+			# that loads (reviewer proof 2026-12-06). about:blank keeps the check
+			# off the egress path; --help pinning catches flag renames.
+			cd /tmp && playwright-cli open --browser=chromium about:blank >/dev/null 2>&1 && echo PW_OPEN_OK
+			playwright-cli open --help 2>&1 | grep -q -- '--browser' && echo PW_FLAG_OK
 		`},
 		Workdir:   "/workspace",
 		TimeoutMS: 60000,
@@ -117,7 +123,7 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 		t.Fatalf("exec toolbelt check failed: %v", err)
 	}
 	t.Logf("worker toolbelt stdout:\n%s", res.Stdout)
-	for _, want := range []string{"HYDRA_OK", "JOHN_OK", "HASHCAT_OK", "NCRACK_OK", "SSHPASS_OK", "PW_OK"} {
+	for _, want := range []string{"HYDRA_OK", "JOHN_OK", "HASHCAT_OK", "NCRACK_OK", "SSHPASS_OK", "PW_OK", "PW_OPEN_OK", "PW_FLAG_OK"} {
 		if !strings.Contains(res.Stdout, want) {
 			t.Fatalf("missing toolbelt assertion %q in stdout:\n%s\nstderr:\n%s", want, res.Stdout, res.Stderr)
 		}
