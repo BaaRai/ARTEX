@@ -367,6 +367,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV5(); err != nil {
 		return fmt.Errorf("seed intercept rules v5: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV6(); err != nil {
+		return fmt.Errorf("seed intercept rules v6: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -449,6 +452,19 @@ const recursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*(?:r[a-z]*f|f[a-
 // rewrites a row that still carries it.
 const oldRecursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive|--no-preserve-root)`
 
+const (
+	killAllProcessesPattern          = `(?i)\bkill\b[ \t]+(?:-(?:9|(?:SIG)?KILL)|-(?:s|n)[ \t]+(?:9|(?:SIG)?KILL)|--signal(?:=|[ \t]+)(?:9|(?:SIG)?KILL))[ \t]+(?:--[ \t]+)?-1\b|\bkillall\b[ \t]+(?:-(?:9|(?:SIG)?KILL)|-s[ \t]+(?:9|(?:SIG)?KILL)|--signal(?:=|[ \t]+)(?:9|(?:SIG)?KILL))\b`
+	oldKillAllProcessesPattern       = `\bkill\s+-9\s+-1\b|\bkillall\s+-9\b`
+	killAllProcessesMessage          = "Sending SIGKILL to every process (kill -9/-KILL -1, killall -9/-KILL) is forbidden"
+	oldKillAllProcessesMessage       = "kill -9 -1 or killall -9 is forbidden (kills all processes)"
+	flushFirewallRulesPattern        = `\bip6?tables(?:-(?:nft|legacy))?(?:[ \t]+[^\s\\;&|]+){0,20}[ \t]+(?:-F|--flush)\b|\bnft\s+flush\s+ruleset\b`
+	oldFlushFirewallRulesPattern     = `\biptables\s+(?:-F|--flush)\b|\bnft\s+flush\s+ruleset\b`
+	curlDeleteRequestPattern         = `(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*DELETE|--request\s+DELETE|-XDELETE)|\bcurl\b(?:[^|\n&;"\\]|\\[^n"]){0,300}(?:-[a-z]*X\s*(?:['"]|\\")?DELETE|--request(?:\s+|=)\s*(?:['"]|\\")?DELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`
+	oldCurlDeleteRequestPattern      = `(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*DELETE|--request\s+DELETE|-XDELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`
+	pythonHTTPClientDeletePattern    = `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|(?:session|client)\.delete\s*\(|\b(?:(?:requests\.)?Session|(?:httpx\.)?(?:Async)?Client)\s*\(\s*\)\s*\.delete\s*\(|(?:\b(?:requests|httpx|aiohttp|urllib\.request)|(?:session|client))\.request\s*\(\s*(?:['"]|\\")DELETE(?:['"]|\\")|(?:\b(?:requests|httpx|aiohttp|urllib\.request)|(?:session|client))\.request\s*\((?:[^\\\n]|\\[^n]){0,200}\bmethod\s*=\s*(?:['"]|\\")DELETE(?:['"]|\\")`
+	oldPythonHTTPClientDeletePattern = `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(`
+)
+
 // seedDefaultInterceptRules inserts built-in safety intercept rules once on
 // first startup. The seed is gated by a settings flag so user edits (disable,
 // delete, re-order) are never overwritten on subsequent restarts.
@@ -525,9 +541,9 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Kill all processes",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\bkill\s+-9\s+-1\b|\bkillall\s+-9\b`,
+			pattern:  killAllProcessesPattern,
 			action:   "deny",
-			message:  "kill -9 -1 or killall -9 is forbidden (kills all processes)",
+			message:  killAllProcessesMessage,
 			priority: 100,
 		},
 		{
@@ -543,7 +559,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Flush firewall rules",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\biptables\s+(?:-F|--flush)\b|\bnft\s+flush\s+ruleset\b`,
+			pattern:  flushFirewallRulesPattern,
 			action:   "deny",
 			message:  "Flushing firewall rules is forbidden (iptables -F / nft flush)",
 			priority: 100,
@@ -594,7 +610,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] curl / wget sending DELETE requests",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*DELETE|--request\s+DELETE|-XDELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`,
+			pattern:  curlDeleteRequestPattern,
 			action:   "deny",
 			message:  "Sending HTTP DELETE requests via curl/wget is forbidden; it may delete data on the target system",
 			priority: 80,
@@ -603,7 +619,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(`,
+			pattern:  pythonHTTPClientDeletePattern,
 			action:   "deny",
 			message:  "Sending DELETE requests with Python HTTP clients is forbidden",
 			priority: 80,
@@ -643,7 +659,11 @@ ON CONFLICT DO NOTHING`,
 // destructiveSystemCommandsPattern is the v2 "Destructive system commands"
 // pattern with the same separate-flag fix: `rm -r -f /` is as destructive as
 // `rm -rf /` (GHSA-2crf).
-const destructiveSystemCommandsPattern = `(?i)\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)`
+const destructiveSystemCommandsPattern = `(?i)(?:\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot)|>\s*/dev/(?:sd|(?:hd|vd|xvd)[a-z]+\d*\b|nvme\d+n\d+(?:p\d+)?\b|mmcblk\d+(?:p\d+)?\b))`
+
+// oldDestructiveSystemCommandsV6Pattern is the corrected v4 text before v6
+// widened its disk-device families.
+const oldDestructiveSystemCommandsV6Pattern = `(?i)\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)`
 
 // oldDestructiveSystemCommandsPattern is the v2 text before GHSA-2crf; the v4
 // seed rewrites a row that still carries it.
@@ -865,4 +885,33 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v5", "done")
+}
+
+// seedDefaultInterceptRulesV6 widens five existing deny rules. Fresh installs
+// receive the corrected v1/v2 literals above; existing installs are updated
+// only when a row still has the exact old seed, preserving operator edits.
+func (d *DB) seedDefaultInterceptRulesV6() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v6"); v == "done" {
+		return nil
+	}
+	updates := []struct{ name, oldPattern, newPattern, oldMessage, newMessage string }{
+		{"[built-in] Kill all processes", oldKillAllProcessesPattern, killAllProcessesPattern, oldKillAllProcessesMessage, killAllProcessesMessage},
+		{"[built-in] Flush firewall rules", oldFlushFirewallRulesPattern, flushFirewallRulesPattern, "", ""},
+		{"[built-in] curl / wget sending DELETE requests", oldCurlDeleteRequestPattern, curlDeleteRequestPattern, "", ""},
+		{"[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)", oldPythonHTTPClientDeletePattern, pythonHTTPClientDeletePattern, "", ""},
+		{"[built-in] Destructive system commands", oldDestructiveSystemCommandsV6Pattern, destructiveSystemCommandsPattern, "", ""},
+	}
+	for _, u := range updates {
+		// The message follows the pattern only while both are the old seed; an
+		// edited message is kept, and the pattern is widened either way.
+		if u.oldMessage != "" {
+			if _, err := d.Exec(`UPDATE intercept_rules SET message=$1 WHERE name=$2 AND pattern=$3 AND message=$4`, u.newMessage, u.name, u.oldPattern, u.oldMessage); err != nil {
+				return fmt.Errorf("rule %q: %w", u.name, err)
+			}
+		}
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.newPattern, u.name, u.oldPattern); err != nil {
+			return fmt.Errorf("rule %q: %w", u.name, err)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v6", "done")
 }
