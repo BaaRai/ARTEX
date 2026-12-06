@@ -10,6 +10,12 @@
 # ValidatingAdmissionPolicies and their bindings (and to get RuntimeClasses
 # when sandbox.runtimeClassName is set); the runner gets no cluster-wide rights.
 # Task pods are not capped yet: set a ResourceQuota on the namespace if needed.
+# Limits against a compromised runner: it can use a new task pod before the
+# CNI enforces its policies, which the honest runner waits for (k3s's built-in
+# policy controller takes seconds; see waitNetworkReady in sandbox/kube.go).
+# Helm creates the admission policies after the runner's Role and Deployment:
+# install with --rollback-on-failure (Helm 4; --atomic in Helm 3) so a failed
+# install does not leave the runner without them.
 
 images:
   # Tag for the four images. There is no default: runner images up to 0.7.1
@@ -102,11 +108,15 @@ sandbox:
   worker:
     cpuLimit: "2"
     memoryLimit: 2Gi
-  # The cluster's pod, service and node CIDRs (IPv4 and IPv6, network address
-  # form). No task scope can open them. Empty: scope CIDRs that overlap
-  # private, loopback or link-local ranges are dropped. List the node CIDR too:
-  # without it a scope such as 172.16.0.0/12 reaches the kubelet of every node.
-  # The panel's egress excepts them, and networkPolicy.apiServerCIDRs, too.
+  # Required. The cluster's pod, service and node CIDRs (IPv4 and IPv6,
+  # network address form). No task scope can open them, nor their NAT64 forms,
+  # and the panel's egress excepts them. List the node CIDR too: without it a
+  # scope such as 172.16.0.0/12 reaches the kubelet of every node. To find them:
+  #   pod CIDRs:     kubectl get nodes -o jsonpath='{.items[*].spec.podCIDRs}'
+  #                  (per node; list the cluster-wide range they come from)
+  #   service CIDRs: kubectl get servicecidrs (1.33+), else the API server's
+  #                  --service-cluster-ip-range
+  #   node CIDR:     the subnet of the INTERNAL-IP in kubectl get nodes -o wide
   clusterCIDRs: []
   # IPv4 ranges excepted from the egress proxy's internet rule, added to the
   # built-in ones (RFC 1918, CGNAT, loopback, link-local, metadata,
@@ -171,9 +181,9 @@ postgres:
     sslMode: require
 
 networkPolicy:
-  # Default-deny policies for the release and the task pods, and what the panel,
-  # runner and database need. Task pods do not depend on this switch: the
-  # runner creates their policies and probes them before the first command.
+  # A default-deny policy for the release, and what the panel and database
+  # need. The task pods' default-deny and the runner's policy (only the API
+  # server) do not depend on this switch.
   enabled: true
   # NetworkPolicy "from" peers that may reach the panel on 8787 (an ingress
   # controller, for example). Empty: any source.
@@ -181,14 +191,20 @@ networkPolicy:
   # Peers that may reach the recording proxy. Empty: none.
   recordingProxyFrom: []
   # The panel may reach any address except the metadata endpoints, the
-  # cluster CIDRs and the API server CIDRs. Extra "to" peers for in-cluster
-  # services it needs, such as a model server or a database in the cluster.
+  # cluster CIDRs, the API server CIDRs and their NAT64 forms. Extra "to"
+  # peers for in-cluster services it needs, such as a model server or a
+  # database in the cluster.
   panelEgressTo: []
-  # API server addresses the runner may reach on 443 and 6443: the kubernetes
-  # Service IP and its endpoint addresses. Empty: those ports on any address.
-  # They are added to the runner's cluster ranges, so sandbox.clusterCIDRs must
-  # be set with them. On Cilium, ipBlock rules may not match node addresses
-  # (policy-cidr-match-mode): leave this empty there.
+  # Required. The only addresses the runner may reach (on 443 and 6443): the
+  # kubernetes Service IP and the API server endpoint addresses. They are also
+  # added to the cluster ranges no task scope can open. To find them:
+  #   kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}'
+  #   kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes \
+  #     -o jsonpath='{.items[*].endpoints[*].addresses[*]}'
+  # The Service IP must be here or in sandbox.clusterCIDRs, or the admission
+  # policy refuses the egress proxy pods. On Cilium, ipBlock rules may not
+  # match the API server (policy-cidr-match-mode): if the runner cannot reach
+  # it, allow it with a CiliumNetworkPolicy (toEntities: kube-apiserver).
   apiServerCIDRs: []
 
 ingress:

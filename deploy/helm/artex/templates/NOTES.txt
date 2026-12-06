@@ -22,20 +22,14 @@ ARTEX is deployed in namespace {{ .Release.Namespace }}.
    The runner proves each task's NetworkPolicies in effect before the first
    command: without a CNI that enforces NetworkPolicy, tasks fail instead of
    running unisolated. Set the kubelet podPidsLimit: the pod API has no PID limit.
-{{- if not .Values.sandbox.clusterCIDRs }}
 
-NOTE: sandbox.clusterCIDRs is empty. Task scope CIDRs that overlap private
-ranges are dropped. Set it to the pod, service and node CIDRs.
-{{- end }}
-{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.apiServerCIDRs) }}
-
-NOTE: networkPolicy.apiServerCIDRs is empty, so the runner may reach any address
-on 443 and 6443. List the API server addresses to restrict it.
-{{- end }}
+   The admission policies refuse every egress proxy pod while the kubernetes
+   Service IP (kubectl get svc kubernetes -n default) lies outside
+   sandbox.clusterCIDRs and networkPolicy.apiServerCIDRs.
 {{- if not .Values.networkPolicy.enabled }}
 
-NOTE: networkPolicy.enabled=false. The panel, runner and database are not
-network-restricted; task pods still are (the runner's per-task policies).
+NOTE: networkPolicy.enabled=false. The panel and database are not
+network-restricted; the runner and the task pods still are.
 {{- end }}
 {{- if and .Values.ingress.enabled (not .Values.ingress.tls) }}
 

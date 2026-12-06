@@ -1,6 +1,14 @@
 {{- if .Values.postgres.enabled }}
 {{- $full := include "artex.fullname" . }}
 apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $full }}-postgres
+  labels:
+    {{- include "artex.labels" (list . "postgres") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
 kind: Service
 metadata:
   name: {{ $full }}-postgres
@@ -33,6 +41,7 @@ spec:
         {{- include "artex.labels" (list . "postgres") | nindent 8 }}
     spec:
       {{- with include "artex.pullSecrets" . }}{{ . | nindent 6 }}{{ end }}
+      serviceAccountName: {{ $full }}-postgres
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
