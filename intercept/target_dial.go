@@ -58,6 +58,17 @@ func PinnedDialer(toolName string, scoped bool) func(ctx context.Context, networ
 	}
 }
 
+// PinnedDialerDirect is PinnedDialer for a connection ARTEX opens itself to a
+// named hop, such as a custom HTTP tool's own proxy. The hop is not behind the
+// proxy: the dial is checked and opened on the addresses the decision compared,
+// so a pin for its name cannot be satisfied by a name that later rebinds.
+func PinnedDialerDirect(toolName string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dial := PinnedDialer(toolName, true)
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dial(WithDirectHop(ctx), network, addr)
+	}
+}
+
 // GateOn reports whether ctx carries a target scope whose gate is on.
 func GateOn(ctx context.Context) bool {
 	_, on := renderedScope(ctx)
@@ -75,9 +86,12 @@ func (i *Interceptor) baseDialer() func(ctx context.Context, network, addr strin
 // address names, with a fresh lookup. URL rules are not matched: they ran on
 // the URL at the hook and on each hop in RedirectCheck.
 //
-// A derived exemption, and a pin that is name-only for this connection, dial
-// the address as received. A stored exemption that holds, and a pin that
-// holds every address of the lookup, dial those addresses and nothing else.
+// The connection is the dialer's own: whatever proxy is set for other traffic
+// and whatever state a pin was approved in, no proxy chooses this address, so
+// no cover is name-only. A derived exemption dials the address as received.
+// Every other cover (a stored exemption that holds, a pin that holds every
+// address of the lookup, a grant) dials the addresses the lookup compared and
+// nothing else; an address outside them fails closed.
 func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolName, network, addr string) (net.Conn, error) {
 	input, _ := json.Marshal(map[string]string{"dial": addr})
 	ctx = WithCall(ctx, toolName, input)
@@ -89,7 +103,7 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 	blocked := func(res TargetResult) error {
 		return &dialError{code: res.Code, target: t.String(), reason: res.Reason}
 	}
-	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, fresh: true}
+	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, fresh: true, direct: true}
 	unpinned, res := c.run([]Target{t})
 	if res.Code != "" {
 		return nil, blocked(res)
@@ -108,13 +122,12 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 		return nil, blocked(res)
 	}
 	switch ct := c.checked[0]; ct.cover {
-	case coverDerived, coverNameOnly:
+	case coverDerived:
 		return i.baseDialer()(ctx, network, addr)
 	default:
-		// coverScope lands here off-proxy: the grant covers the name, but the
+		// coverScope lands here too: the grant covers the name, but the
 		// connection is still bound to the addresses the decision compared,
-		// as for an address-pinned cover. Behind a proxy the check records
-		// the cover as name-only and the proxy chooses the address.
+		// as for an address-pinned cover.
 		return i.dialAddrs(ctx, network, ct.ips, t.Port)
 	}
 }
@@ -184,7 +197,7 @@ func notCovered(r TargetRequest, scope TargetScope) string {
 		return fmt.Sprintf("%s now resolves to %s, outside pin v%d (%s) of %s",
 			r.Host, strings.Join(r.ResolvedIPs, ", "), r.Pin.Version, strings.Join(r.Pin.PinnedIPs, ", "), scope.scopeName())
 	}
-	if r.Kind != TargetDomain {
+	if r.Kind != TargetDomain || len(r.ResolvedIPs) == 0 {
 		return fmt.Sprintf("%s is not approved for %s", r.Host, scope.scopeName())
 	}
 	return fmt.Sprintf("%s resolves to %s and is not approved for %s", r.Host, strings.Join(r.ResolvedIPs, ", "), scope.scopeName())
@@ -337,7 +350,7 @@ func (i *Interceptor) resolveTargetUDP4(ctx context.Context, scope TargetScope, 
 	blocked := func(res TargetResult) error {
 		return &dialError{code: res.Code, target: t.String(), reason: res.Reason}
 	}
-	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, fresh: true}
+	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, fresh: true, direct: true}
 	unpinned, res := c.run([]Target{t})
 	if res.Code != "" {
 		return nil, blocked(res)
@@ -355,7 +368,7 @@ func (i *Interceptor) resolveTargetUDP4(ctx context.Context, scope TargetScope, 
 		return nil, blocked(res)
 	}
 	switch ct := c.checked[0]; ct.cover {
-	case coverDerived, coverNameOnly:
+	case coverDerived:
 		return resolvePlainUDP4(ctx, addr)
 	default:
 		// A grant cover resolves like a pin: the datagram destination comes

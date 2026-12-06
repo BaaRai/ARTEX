@@ -154,7 +154,7 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 // blocks non-scope IPs, IMDS, loopback, RFC1918, non-scope domains, and
 // dangerous schemes like file:// or chrome://).
 func sandboxCheckBrowserInput(ctx context.Context, toolName string, raw json.RawMessage) error {
-	info, _ := agent.SandboxRunInfoFromContext(ctx)
+	info, _ := agent.ResolveSandboxRunInfo(ctx)
 	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 	if err != nil {
 		return fmt.Errorf("invalid task egress policy: %w", err)

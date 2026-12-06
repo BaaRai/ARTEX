@@ -130,6 +130,7 @@ func TestProveGoalFindingProofGatePG(t *testing.T) {
 	}
 	nonHTTPFact := addGuardNode(t, store, db.KindFact, map[string]any{
 		"summary":                "nmap confirmed port 6379 open with unauthenticated Redis INFO",
+		"evidence":               "6379/tcp open redis redis_version:7.2.4",
 		"source":                 "tool_output",
 		"confidence":             "observed",
 		"provenance":             factProvenanceRecorded,

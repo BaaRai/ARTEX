@@ -18,6 +18,7 @@ import { AccountSwitcher } from "./sidebar/account-switcher";
 import { LayoutControls } from "./sidebar/layout-controls";
 import { SearchDialog } from "./sidebar/search-dialog";
 import { ThemeSwitcher } from "./sidebar/theme-switcher";
+import { TargetGatePostureBanner } from "./target-gate-posture-banner";
 
 // Task detail pages stay as-is: they bring their own header/Tabs and padding, so no extra global header or padding is stacked here.
 function isFullBleed(pathname: string) {
@@ -99,6 +100,7 @@ export function MainContent({ children }: { children: ReactNode }) {
     return (
       <>
         {isolationBanner}
+        <TargetGatePostureBanner />
         {updateBanner}
         {children}
       </>
@@ -108,6 +110,7 @@ export function MainContent({ children }: { children: ReactNode }) {
   return (
     <>
       {isolationBanner}
+      <TargetGatePostureBanner />
       {updateBanner}
       <header
         className={cn(

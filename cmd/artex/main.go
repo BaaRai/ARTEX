@@ -221,7 +221,9 @@ func run() int {
 	}
 	// Tighten an existing key directory before running the isolation self-test:
 	// a host bind mount (typically 0755) masks the image's 0700.
-	keyLockErr := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir))
+	// The transcripts and noa archives (whole conversations) too: Norma leaves
+	// them 0755/0644, readable by the executor.
+	keyLockErr := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir), server.LockDownPrivateDataDirs(*dataDir))
 	// Before the stores open and any agent runs: check that the isolation above holds
 	// (server/isolation.go). Startup is fail-closed unless ARTEX_ALLOW_UNISOLATED=1
 	// (or -dev-insecure-no-isolation) is explicitly set.
@@ -249,19 +251,19 @@ func run() int {
 	}
 	defer mgr.Close()
 
-	// Emit prominent startup warnings if egress enforcement is off or active tasks run without target_gate.
-	ungatedActive := 0
-	if tasks, err := mgr.PG().ListTasks(); err == nil {
-		for _, t := range tasks {
-			if t.Status != "completed" && t.Status != "failed" && t.Status != "stopped" && !t.TargetGate {
-				ungatedActive++
-			}
-		}
+	// This log is a startup snapshot. The operator UI reads current posture through
+	// the authenticated API, so later task changes never rely on this old count.
+	postureCheck := server.SecurityPostureCheck{EgressMode: os.Getenv("EGRESS_MODE")}
+	postureCtx, cancelPostureRead := context.WithTimeout(ctx, 5*time.Second)
+	posture, postureErr := mgr.PG().GetTargetGatePosture(postureCtx)
+	cancelPostureRead()
+	if postureErr != nil {
+		postureCheck.TargetGatePostureUnavailable = true
+	} else {
+		postureCheck.UngatedActiveTasks = posture.UngatedUnfinishedTasks
+		postureCheck.TargetGateOptedOut = posture.ExplicitOptOutTasks > 0
 	}
-	server.LogSecurityStartupWarnings(server.SecurityPostureCheck{
-		EgressMode:         os.Getenv("EGRESS_MODE"),
-		UngatedActiveTasks: ungatedActive,
-	})
+	server.LogSecurityStartupWarnings(postureCheck)
 
 	sandboxCfg, err := sandbox.PanelConfigFromEnv()
 	if err != nil {

@@ -128,6 +128,8 @@ type Server struct {
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel map[string]context.CancelCauseFunc
+	// Includes retest sandbox cleanup before shutdown.
+	conversationWG sync.WaitGroup
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
@@ -407,8 +409,8 @@ func (s *Server) restoreTaskRuntimes() {
 	}
 }
 
-// Wait blocks until the task goroutines snapshotted now, and the archive
-// worker, have finished, or until ctx ends.
+// Wait blocks until task and conversation runs (including sandbox cleanup),
+// and the archive worker, have finished, or until ctx ends.
 func (s *Server) Wait(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -420,6 +422,7 @@ func (s *Server) Wait(ctx context.Context) error {
 	}
 	done := make(chan struct{})
 	go func() {
+		s.conversationWG.Wait()
 		s.archiveWG.Wait()
 		close(done)
 	}()
@@ -588,7 +591,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	}
 	if prov == nil {
 		var err error
-		prov, err = cfg.NewProvider()
+		prov, err = s.guardModelConfig(cfg).NewProvider()
 		if err != nil {
 			return err
 		}
@@ -727,7 +730,9 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 	if !ok {
 		return nil, agent.Config{}, false
 	}
-	prov, err := cfg.NewProvider()
+	// Only the client is built from the guarded copy: the cached cfg stays equal
+	// to loadProfileConfig's, which applyLLM compares with the active profile.
+	prov, err := s.guardModelConfig(cfg).NewProvider()
 	if err != nil {
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
 		return nil, agent.Config{}, false
@@ -986,6 +991,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/chat-bridges/{kind}", perm.Authenticated, s.chatBridgeSave)
 	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Authenticated, s.chatBridgeTest)
 	s.handle(mux, "POST /api/settings/web-search/test", perm.Authenticated, s.testWebSearch)
+	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Authenticated, s.testGlobalProxy)
 	s.handle(mux, "GET /api/report", perm.Authenticated, s.getReport)
 	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
 	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
@@ -1134,6 +1140,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/target-gate/exemptions", perm.Authenticated, s.targetGateGetExemptions)
 	s.handle(mux, "PUT /api/target-gate/exemptions", perm.Authenticated, s.targetGateSetExemptions)
 	s.handle(mux, "GET /api/target-gate/exemptions/history", perm.Authenticated, s.targetGateExemptionHistory)
+	s.handle(mux, "GET /api/target-gate/posture", perm.Authenticated, s.targetGatePosture)
 	s.handle(mux, "GET /api/intercept/judge", perm.Authenticated, s.interceptGetJudgeConfig)
 	s.handle(mux, "PUT /api/intercept/judge", perm.Authenticated, s.interceptSetJudgeConfig)
 	s.handle(mux, "GET /api/intercept/judge/usage", perm.Authenticated, s.interceptJudgeUsage) // cumulative token usage of fallback approval
@@ -1153,7 +1160,15 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	// everything else is served by the embedded frontend (public — auth is
 	// enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := cors(s.requireAuth(s.requirePerm(mux)))
+	securedAPI := cors(s.requireAuth(s.requirePerm(mux)))
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Posture is a live security snapshot. Set no-store before auth so counts
+		// and 401/503 responses cannot be reused from a browser or proxy cache.
+		if r.URL.Path == "/api/target-gate/posture" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		securedAPI.ServeHTTP(w, r)
+	})
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	webui := s.webuiHandler()
@@ -1611,6 +1626,11 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	// Keyless formats (Ollama) need no key; the others keep/require one.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		writeErr(w, 400, "api_key required")
+		return
+	}
+	// Same endpoint and proxy guard as a saved profile (checkModelRoute).
+	if err := s.checkModelRoute(r.Context(), cfg); err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	// Validate provider construction before persisting it as the active profile.
@@ -3752,9 +3772,17 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	pq.MatchNone = q.Get("company") != "" && len(hosts) == 0 // a company owning no host matches nothing
 	ex, matched, _ := tr.Page(pq, page, size)
 	count, _ := tr.Count() // global total, for the stat card
+	enabled := s.m.TrafficEnabled()
+	// The proxy agents use: the local recording proxy with capture on, else
+	// the global egress proxy, which may carry user:pass and is masked as in
+	// GET /api/settings.
+	proxy := maskedSecret(s.m.GlobalProxy())
+	if enabled {
+		proxy = tr.ProxyAddr()
+	}
 	writeJSON(w, 200, map[string]any{
-		"enabled":   s.m.TrafficEnabled(), // reflect the capture toggle
-		"proxy":     s.m.ProxyAddr(),
+		"enabled":   enabled, // reflect the capture toggle
+		"proxy":     proxy,
 		"count":     count,   // total recorded (unfiltered)
 		"total":     matched, // rows matching the current filter (for pagination)
 		"page":      page,
@@ -4470,6 +4498,77 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "count": len(results), "backend": backend})
+}
+
+// globalProxyTestURL is fetched through the proxy by testGlobalProxy: a cheap
+// HTTPS GET whose plain-text body is the caller's (the proxy's egress) IP.
+var globalProxyTestURL = "https://api.ipify.org"
+
+// testGlobalProxy checks that a request through the global proxy works, without
+// saving anything. It uses the proxy from the form, or the saved one when the
+// form echoes the masked placeholder, and reports latency and the egress IP.
+// The proxy address itself is never echoed back: it may carry credentials.
+func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Proxy string `json:"global_proxy"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	proxy := strings.TrimSpace(req.Proxy)
+	if isMaskedSecret(proxy) {
+		proxy = s.m.GlobalProxy()
+	}
+	if proxy == "" {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "no proxy configured"})
+		return
+	}
+	pu, err := traffic.ValidateProxyURL(proxy)
+	if err != nil {
+		// The validation error quotes the raw address, credentials included.
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "invalid proxy address: use http://, https:// or socks5://host:port"})
+		return
+	}
+	tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, globalProxyTestURL, nil)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	start := time.Now()
+	resp, err := (&http.Client{Transport: tr}).Do(hreq)
+	if err != nil {
+		// Never echo err.Error(): it can carry the proxy address or a proxy
+		// response line (for example a 407 on an HTTPS CONNECT comes back here).
+		msg := "could not connect through the proxy"
+		if errors.Is(err, context.DeadlineExceeded) {
+			msg = "proxy did not respond within 15s"
+		}
+		writeJSON(w, 200, map[string]any{"ok": false, "error": msg})
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
+	latency := time.Since(start).Milliseconds()
+	if resp.StatusCode != http.StatusOK {
+		// A plain-HTTP proxy surfaces 407 here. Map it to a fixed message so the
+		// raw proxy response line never reaches the UI.
+		if resp.StatusCode == http.StatusProxyAuthRequired {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "proxy authentication failed", "latency_ms": latency})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "unexpected response: " + resp.Status, "latency_ms": latency})
+		return
+	}
+	ip := ""
+	if addr, err := netip.ParseAddr(strings.TrimSpace(string(body))); err == nil {
+		ip = addr.String()
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "latency_ms": latency, "ip": ip})
 }
 
 // mainSessions lists the task's main-agent conversation segments (newest-first) and

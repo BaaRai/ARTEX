@@ -107,6 +107,12 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if d := req.droppedScope; len(d) > 0 {
+		if len(d) > 20 {
+			d = append(d[:20:20], fmt.Sprintf("... %d more", len(req.droppedScope)-20))
+		}
+		log.Printf("[runner] task %s: dropped %d invalid scope entries: %q", taskID, len(req.droppedScope), d)
+	}
 	res, err := rs.backend.Exec(r.Context(), taskID, req)
 	if err != nil {
 		rs.writeBackendErr(w, err)

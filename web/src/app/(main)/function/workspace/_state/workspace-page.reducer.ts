@@ -2,11 +2,16 @@ import { createList, isListAction, type ListAction, type ListState, listReducer 
 import { setSlice } from "@/lib/reducers/slice";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 
+/** Whether the sheet shows the file's preview or the text editor. */
+export type WorkspaceEditorMode = "preview" | "edit";
+
 /** File open in the view / edit sheet. */
 export type WorkspaceEditor = {
   file: WorkspaceFile;
   content: string;
   dirty: boolean;
+  /** A file opens in preview; the preview shows unsaved edits too. */
+  mode: WorkspaceEditorMode;
   /** Kept on the editor (not a shared request flag): reopening a file starts idle, and a save that settles after
    * the sheet closed is ignored. */
   saving: boolean;
@@ -33,6 +38,7 @@ export type WorkspacePageAction =
   | { type: "directoryLoaded"; path: string; entries: WorkspaceEntry[] }
   | { type: "fileOpened"; file: WorkspaceFile }
   | { type: "editorClosed" }
+  | { type: "editorModeChanged"; mode: WorkspaceEditorMode }
   | { type: "editorContentChanged"; content: string }
   | { type: "saveStarted" }
   | { type: "saveSucceeded" }
@@ -71,10 +77,12 @@ export function workspacePageReducer(state: WorkspacePageState, action: Workspac
     case "fileOpened":
       return {
         ...state,
-        editor: { file: action.file, content: action.file.content ?? "", dirty: false, saving: false },
+        editor: { file: action.file, content: action.file.content ?? "", dirty: false, saving: false, mode: "preview" },
       };
     case "editorClosed":
       return { ...state, editor: null };
+    case "editorModeChanged":
+      return withEditor(state, (e) => ({ ...e, mode: action.mode }));
     case "editorContentChanged":
       return withEditor(state, (e) => ({ ...e, content: action.content, dirty: true }));
     case "saveStarted":

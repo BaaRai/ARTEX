@@ -165,7 +165,7 @@ func TestRefreshRecordFactContract(t *testing.T) {
 	seedAgents, _ := json.Marshal(seed.Agents)
 	restore := func() {
 		_ = m.pg.UpsertToolForce("record_fact", seed.Desc, seedSchema, seedAgents)
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key='tool_schema_refresh_record_fact_facts_only'`)
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key='tool_schema_refresh_record_fact_evidence_lines'`)
 	}
 	defer restore()
 
@@ -176,7 +176,7 @@ func TestRefreshRecordFactContract(t *testing.T) {
 		if err := m.pg.UpsertToolForce("record_fact", desc, json.RawMessage(legacySchema), seedAgents); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.pg.Exec(`DELETE FROM settings WHERE key='tool_schema_refresh_record_fact_facts_only'`); err != nil {
+		if _, err := m.pg.Exec(`DELETE FROM settings WHERE key='tool_schema_refresh_record_fact_evidence_lines'`); err != nil {
 			t.Fatal(err)
 		}
 		s.seedFactInputSchema()
@@ -217,7 +217,7 @@ func TestRefreshRecordFactContract(t *testing.T) {
 		if enum, _ := items["source"].(map[string]any)["enum"].([]any); len(enum) != 5 {
 			t.Fatalf("source enum missing on the items: %v", items["source"])
 		}
-		if v, _, _ := m.pg.GetSetting("tool_schema_refresh_record_fact_facts_only"); v != "true" {
+		if v, _, _ := m.pg.GetSetting("tool_schema_refresh_record_fact_evidence_lines"); v != "true" {
 			t.Fatal("flag not set")
 		}
 		// Second start: nothing changes.
@@ -252,7 +252,7 @@ func TestFix410RefreshFlagNotSetOnFailure(t *testing.T) {
 	}
 	defer m.Close()
 	s := &Server{m: m}
-	const flag = "tool_schema_refresh_record_fact_facts_only"
+	const flag = "tool_schema_refresh_record_fact_evidence_lines"
 	seed := recordFactSeed(t)
 	seedSchema, _ := json.Marshal(seed.Schema)
 	seedAgents, _ := json.Marshal(seed.Agents)
