@@ -38,7 +38,7 @@ var hostProfile = idna.Lookup
 
 // NormalizeTarget parses one target written as a URL with a scheme, or as a
 // host, host:port, [IPv6]:port, IP literal or CIDR. The name is lower-cased, its
-// trailing dot, userinfo and IPv6 brackets are removed, the host of a URL is
+// trailing dots, userinfo and IPv6 brackets are removed, the host of a URL is
 // percent-decoded, an IPv4-mapped IPv6 address is unmapped, the decimal, hex, octal and short forms of an IPv4
 // address become dotted, and a Unicode name becomes punycode. The port is the
 // explicit one, else the default of the scheme, else 0.
@@ -137,7 +137,7 @@ func isPlainLowerASCIIHost(h string) bool {
 // (2130706433, 0x7f000001, 0177.0.0.1, 127.1), which a URL host may use; in
 // free text they would turn every number into an address.
 func normalizeHost(raw string, numeric bool) (kind, host string, ok bool) {
-	h := strings.TrimSuffix(toLowerFast(strings.TrimSpace(raw)), ".")
+	h := strings.TrimRight(toLowerFast(strings.TrimSpace(raw)), ".")
 	if h == "" {
 		return "", "", false
 	}
