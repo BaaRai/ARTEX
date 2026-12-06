@@ -991,6 +991,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/chat-bridges/{kind}", perm.Authenticated, s.chatBridgeSave)
 	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Authenticated, s.chatBridgeTest)
 	s.handle(mux, "POST /api/settings/web-search/test", perm.Authenticated, s.testWebSearch)
+	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Authenticated, s.testGlobalProxy)
 	s.handle(mux, "GET /api/report", perm.Authenticated, s.getReport)
 	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
 	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
@@ -4497,6 +4498,77 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "count": len(results), "backend": backend})
+}
+
+// globalProxyTestURL is fetched through the proxy by testGlobalProxy: a cheap
+// HTTPS GET whose plain-text body is the caller's (the proxy's egress) IP.
+var globalProxyTestURL = "https://api.ipify.org"
+
+// testGlobalProxy checks that a request through the global proxy works, without
+// saving anything. It uses the proxy from the form, or the saved one when the
+// form echoes the masked placeholder, and reports latency and the egress IP.
+// The proxy address itself is never echoed back: it may carry credentials.
+func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Proxy string `json:"global_proxy"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	proxy := strings.TrimSpace(req.Proxy)
+	if isMaskedSecret(proxy) {
+		proxy = s.m.GlobalProxy()
+	}
+	if proxy == "" {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "no proxy configured"})
+		return
+	}
+	pu, err := traffic.ValidateProxyURL(proxy)
+	if err != nil {
+		// The validation error quotes the raw address, credentials included.
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "invalid proxy address: use http://, https:// or socks5://host:port"})
+		return
+	}
+	tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, globalProxyTestURL, nil)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	start := time.Now()
+	resp, err := (&http.Client{Transport: tr}).Do(hreq)
+	if err != nil {
+		// Never echo err.Error(): it can carry the proxy address or a proxy
+		// response line (for example a 407 on an HTTPS CONNECT comes back here).
+		msg := "could not connect through the proxy"
+		if errors.Is(err, context.DeadlineExceeded) {
+			msg = "proxy did not respond within 15s"
+		}
+		writeJSON(w, 200, map[string]any{"ok": false, "error": msg})
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
+	latency := time.Since(start).Milliseconds()
+	if resp.StatusCode != http.StatusOK {
+		// A plain-HTTP proxy surfaces 407 here. Map it to a fixed message so the
+		// raw proxy response line never reaches the UI.
+		if resp.StatusCode == http.StatusProxyAuthRequired {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "proxy authentication failed", "latency_ms": latency})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "unexpected response: " + resp.Status, "latency_ms": latency})
+		return
+	}
+	ip := ""
+	if addr, err := netip.ParseAddr(strings.TrimSpace(string(body))); err == nil {
+		ip = addr.String()
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "latency_ms": latency, "ip": ip})
 }
 
 // mainSessions lists the task's main-agent conversation segments (newest-first) and
