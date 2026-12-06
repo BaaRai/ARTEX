@@ -48,7 +48,11 @@ func TestDockerTimeoutRemovesDetachedChild(t *testing.T) {
 child="import time; f=open('/workspace/timeout-canary','ab',buffering=0); [(f.write(b'x'),time.sleep(.05)) for _ in range(200)]"
 subprocess.Popen([sys.executable,'-c',child],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 time.sleep(10)`
-	res, err := b.Exec(ctx, id, ExecRequest{Argv: []string{"python3", "-c", script}, Workdir: "/workspace", TimeoutMS: 1000})
+	// 3s, not 1s: the child's first canary byte needs a cold python3 start
+	// inside the worker container, and an already-loaded gate host pushed that
+	// past 1s once (gate #4 red, clean re-run 28/28). The parent still sleeps
+	// 10s, so the timeout fires well inside the script either way.
+	res, err := b.Exec(ctx, id, ExecRequest{Argv: []string{"python3", "-c", script}, Workdir: "/workspace", TimeoutMS: 3000})
 	if err != nil || !res.TimedOut {
 		t.Fatalf("response=%+v error=%v", res, err)
 	}
