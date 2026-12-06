@@ -85,6 +85,15 @@ func inheritedIntentTerminal(state string) bool {
 	}
 }
 
+// IntentTerminalState reports whether an intent state ends its life for
+// re-planning purposes: inheritance folding uses it, and so does the duplicate
+// fold in agent.addOneIntent (audit R5/I1). The schema CHECK (ck_node_state)
+// admits a wider vocabulary; these are the states whose work is over — plus
+// deleted rows, which no caller can ever resume.
+func IntentTerminalState(state string) bool {
+	return inheritedIntentTerminal(state) || state == "deleted"
+}
+
 // ListByKindWithSources returns local nodes followed by nodes from each direct
 // source in relation order. The limit remains per exploration, matching the
 // existing ListByKind contract while ensuring one large task cannot hide all

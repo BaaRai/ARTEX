@@ -44,8 +44,15 @@ func TestEgressProxyCaptureUpstreamChainsAndFallsBack(t *testing.T) {
 			return
 		}
 		defer clientConn.Close()
-		up, derr := net.Dial("tcp", r.Host)
+		// Dial the LOOPBACK port of the target, not its name: the test process
+		// cannot resolve target.test, and a 502 here used to let the fallback
+		// path pass while the tunnel itself stayed unexercised (audit I4).
+		_, tPortFromHost, derr := net.SplitHostPort(r.Host)
 		if derr != nil {
+			tPortFromHost = tPort
+		}
+		up, uerr := net.Dial("tcp", "127.0.0.1:"+tPortFromHost)
+		if uerr != nil {
 			_, _ = io.WriteString(clientConn, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
 			return
 		}
@@ -59,6 +66,7 @@ func TestEgressProxyCaptureUpstreamChainsAndFallsBack(t *testing.T) {
 	defer parent.Close()
 
 	logger := NewEgressLogger("task-cap", filepath.Join(t.TempDir(), "egress.jsonl"), io.Discard)
+	defer logger.Close() // the fd would otherwise pin TempDir on Windows (audit I2)
 	pol, err := NewEgressPolicy("task-cap", []string{"target.test"}, []string{"127.0.0.1/32"}, logger)
 	if err != nil {
 		t.Fatal(err)

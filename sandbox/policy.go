@@ -74,9 +74,12 @@ func NewEgressLogger(taskID, logPath string, stdout io.Writer) *EgressLogger {
 	}
 	l := &EgressLogger{taskID: taskID, stdout: stdout}
 	if strings.TrimSpace(logPath) != "" {
-		_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
-		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+			fmt.Fprintf(stdout, "[egress] audit dir %s unavailable (%v); logging to stdout only\n", logPath, err)
+		} else if f, oerr := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); oerr == nil {
 			l.file = f
+		} else {
+			fmt.Fprintf(stdout, "[egress] audit log %s unavailable (%v); logging to stdout only\n", logPath, oerr)
 		}
 	}
 	return l

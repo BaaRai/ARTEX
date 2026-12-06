@@ -27,6 +27,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- **Onda 11 (pós-auditoria)**: erros silenciosos viraram log/propagação (reopen de hypothesis, watermarks do scheduler, edges de grafo em discovery-gate/capability/gate-constant/tools); intents de summary idêntico sobre intent vivo fazem fold em vez de empilhar (o vocabulário terminal vem do schema — done/blocked/exhausted/stopped/deleted reabrem o replanejamento); sidecars de egress encadeiam a captura no proxy MITM do painel (`ARTEX_CAPTURE_UPSTREAM`) e nascem na rede do painel com fallback para dial direto quando o pai cai ou a rede não existe; egress-guard ganhou readiness (marker + healthcheck + `service_healthy`); guard genérico de ARGs entre `Dockerfile` e `Dockerfile.worker`; túnel de captura consome o head do CONNECT por conta própria (sem deadlock) e preserva o half-close.
+
 - **God-file splits (structural wave)**: `server/findings_api.go`, `chat_api.go`, `settings_api.go`, `traffic_api.go`, `activity_api.go`, `llm_config.go`, `agent_admin_api.go`, `skills_api.go`, `profile_model_api.go` and `agent/tools_overview.go` came out of their monoliths; the remaining oversized files keep a registered exception in `ARCHITECTURE.md` with measured line counts.
 - **Release image defaults**: `docker-compose.ghcr.yml` pins `0.7.1` explicitly (opt back into floating images with `ARTEX_IMAGE_TAG=latest`); GHCR carries `v0.7.1` and `latest` for the panel, runner, worker and egress-proxy images.
 - Repo-wide `gofmt` normalisation: the CI Linux formatting leg was red on 27 pre-existing tracked files independent of any feature; the whole tree is now formatted and the EOL policy relies on git's `text=auto`.

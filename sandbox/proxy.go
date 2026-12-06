@@ -94,15 +94,36 @@ func (p *EgressProxy) tunnelViaUpstream(ctx context.Context, host string, port i
 		return nil, err
 	}
 	br := bufio.NewReader(c)
-	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect, Header: http.Header{}})
+	// Manual head parse: http.ReadResponse hands back a Body that blocks until
+	// the tunnel moves bytes (C1 deadlock on the happy path) — only the status
+	// line matters here, and every byte past it belongs to the payload.
+	line, err := br.ReadString('\n')
 	if err != nil {
 		_ = c.Close()
 		return nil, err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode != http.StatusOK {
+	fields := strings.SplitN(strings.TrimRight(line, "\r\n"), " ", 3)
+	if len(fields) < 2 {
 		_ = c.Close()
-		return nil, fmt.Errorf("parent CONNECT %s replied %s", target, resp.Status)
+		return nil, fmt.Errorf("parent CONNECT %s: bad status line %q", target, line)
+	}
+	// Consume the remaining head lines INCLUDING the trailing blank one: any
+	// byte left here would be the first thing the tunnelled protocol reads and
+	// corrupt its first line (audit C1 follow-up — the empty first line was
+	// surfacing as "malformed HTTP response").
+	for {
+		h, herr := br.ReadString('\n')
+		if herr != nil || h == "\r\n" || h == "\n" {
+			break
+		}
+	}
+	if fields[1] != "200" {
+		reason := ""
+		if len(fields) > 2 {
+			reason = strings.TrimSpace(fields[2])
+		}
+		_ = c.Close()
+		return nil, fmt.Errorf("parent CONNECT %s replied %s %s", target, fields[1], reason)
 	}
 	return &prependConn{Conn: c, r: io.MultiReader(br, c)}, nil
 }
@@ -115,6 +136,17 @@ type prependConn struct {
 }
 
 func (c *prependConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// halfCloser lets the relay finish one direction without tearing the whole
+// conn down (N2): the tunnel wrapper forwards it to the underlying TCP conn.
+type halfCloser interface{ CloseWrite() error }
+
+func (c *prependConn) CloseWrite() error {
+	if hw, ok := c.Conn.(halfCloser); ok {
+		return hw.CloseWrite()
+	}
+	return nil
+}
 
 func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
 	if strings.Contains(raw, ":") {
@@ -312,15 +344,15 @@ func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn)
 	go func() {
 		defer wg.Done()
 		c2u, _ = io.Copy(upstream, clientBuf)
-		if tc, ok := upstream.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
+		if hw, ok := upstream.(halfCloser); ok {
+			_ = hw.CloseWrite()
 		}
 	}()
 	go func() {
 		defer wg.Done()
 		u2c, _ = io.Copy(client, upstream)
-		if tc, ok := client.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
+		if hw, ok := client.(halfCloser); ok {
+			_ = hw.CloseWrite()
 		}
 	}()
 	wg.Wait()

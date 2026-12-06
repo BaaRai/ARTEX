@@ -748,6 +748,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	// Runs AFTER every validation so rejection contracts (strict gains, closed
 	// hypothesis, asset intercept) keep their meaning for each submission.
 	if dupID, ok := t.liveDuplicateIntent(it.Summary); ok {
+		slog.Info("[add_intent] duplicate folded into live intent", "intent_id", dupID, "summary", it.Summary)
 		return dupID, nil
 	}
 	if it.NotBefore != "" {
@@ -778,28 +779,31 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	// upstream lineage: link each (validated) fact/finding parent → this intent, so
 	// "multiple facts combine into one new intent" is expressible.
 	for _, parent := range parents {
-		_ = t.ts.Link(parent, db.RelDerivedFrom, id)
+		if err := t.ts.Link(parent, db.RelDerivedFrom, id); err != nil {
+			slog.Warn("[add_intent] derived-from edge lost", "parent_id", parent, "intent_id", id, "err", err)
+		}
 	}
 	// a top-level intent (no explicit parent) connects to the origin fact, so every
 	// intent still traces back to a fact node — at task start the only fact is the
 	// origin, and the first intents derive from it.
 	if len(parents) == 0 {
 		if origin, _ := t.ts.OriginFactID(); origin > 0 {
-			_ = t.ts.Link(origin, db.RelDerivedFrom, id)
+			if err := t.ts.Link(origin, db.RelDerivedFrom, id); err != nil {
+				slog.Warn("[add_intent] origin link lost", "origin_id", origin, "intent_id", id, "err", err)
+			}
 		}
 	}
 	return id, nil
 }
 
-// terminalIntentStates are the intent states a finished direction lives in; a
-// duplicate over any of them no longer folds (the plan may run again).
-var terminalIntentStates = map[string]bool{
-	"done": true, "closed": true, "completed": true,
-	"failed": true, "cancelled": true, "canceled": true,
-}
-
-// liveDuplicateIntent returns the oldest non-terminal intent whose summary
+// liveDuplicateIntent returns the most RECENT non-terminal intent whose summary
 // matches exactly (case/whitespace-insensitive), or false when none exists.
+// Terminal vocabulary comes from db.IntentTerminalState (the schema CHECK
+// truth): done/blocked/exhausted/stopped/deleted no longer fold — the same
+// plan may run again after its previous attempt ended; open/running/paused DO
+// fold (the R5 anti-pile-up case). ListByKind is newest-first capped at 500:
+// duplicates older than that window simply do not fold — accepted cost of the
+// cheap scan rather than a paginated rescan per add_intent item.
 func (t *ToolSet) liveDuplicateIntent(summary string) (int64, bool) {
 	if t.ts == nil {
 		return 0, false
@@ -813,7 +817,7 @@ func (t *ToolSet) liveDuplicateIntent(summary string) (int64, bool) {
 		return 0, false
 	}
 	for _, n := range nodes {
-		if terminalIntentStates[n.State] {
+		if db.IntentTerminalState(n.State) {
 			continue
 		}
 		var p struct {
@@ -1112,7 +1116,9 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 					return actool.Errorf(fmt.Sprintf("prove_goal refused: finding %d cannot close goal %d (%s). The finding remains recorded and visible; bind at least one verified traffic_ref matching the finding's asset via bind_finding_traffic, or for non-HTTP goals prove with a fact backed by a recorded operator message. Goal %d stays open.", ev, goal, check.Reason, goal)), nil
 				}
 			}
-			_ = t.ts.Link(ev, db.RelProves, goal)
+			if err := t.ts.Link(ev, db.RelProves, goal); err != nil {
+				slog.Warn("[prove_goal] proves edge lost", "finding_id", ev, "goal_id", goal, "err", err)
+			}
 			_ = t.ts.SetNodeState(goal, "met")
 			// Each time a goal is marked met, check whether [all goals] of this task are
 			// met; if so, automatically judge the task complete (set GoalMet) — no need to
@@ -1521,7 +1527,9 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 		return 0, err
 	}
 	if intent > 0 {
-		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
+		if err := t.ts.Link(intent, db.RelYields, id); err != nil {
+			slog.Warn("[record_fact] yields edge lost", "intent_id", intent, "fact_id", id, "err", err)
+		} // chain: intent -> fact
 	}
 	t.writes.Facts++
 	return id, nil
@@ -1668,7 +1676,9 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 		return 0, err
 	}
 	if of, _ := t.ts.OriginFactID(); of > 0 && id > 0 {
-		_ = t.ts.Link(of, db.RelSpawns, id) // goals descend from the task root (origin fact)
+		if err := t.ts.Link(of, db.RelSpawns, id); err != nil {
+			slog.Warn("[add_goal] spawns edge lost", "origin_fact_id", of, "goal_id", id, "err", err)
+		} // goals descend from the task root (origin fact)
 	}
 	return id, nil
 }

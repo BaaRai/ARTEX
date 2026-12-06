@@ -49,6 +49,8 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | LLM streaming | `ARTEX_LLM_STREAM` (`false`/`0`/`off` switches providers to non-streaming; streaming is the default) | `agent/provider.go` |
 | Egress audit log path | `ARTEX_EGRESS_LOG_PATH` (JSONL audit log for `artex-egress-proxy`; task sidecars set `/audit/egress.jsonl` inside the sandbox) | `cmd/artex-egress-proxy/main.go` |
 | Shared-browser binary | `ARTEX_BROWSER_EXECUTABLE` (explicit Chromium executable for the shared browser lane; unset = newest found on the system) | `server/sharedbrowser.go` |
+| Sandbox capture chain (panel net) | `ARTEX_MAIN_NET` (network shared with the panel container so sidecars resolve its DNS name; set by both compose presets) | `sandbox/docker.go` |
+| Sandbox capture chain (parent proxy) | `ARTEX_CAPTURE_UPSTREAM` (e.g. `artex:8788`: sidecars tunnel every dial through the panel MITM proxy so worker traffic keeps landing in the traffic store; fallback to direct dials when the parent is down) | `cmd/artex-egress-proxy/main.go` |
 
 Agent profiles, providers, notifications and other runtime settings live in the database
 and are edited in **System → LLM / Settings / Notify**, not in `config.json`.
@@ -192,6 +194,19 @@ zip novo (`GOPRIVATE='github.com/BaaRai/*' GOPROXY=off GOSUMDB=off`); o
 tag ficou no commit pai e o seed veio sem os hooks. Quando o operador der
 WRITE em `BaaRai/*`, `git push origin main --tags` passa a funcionar e o
 semeado continua valendo como offline-fallback.
+
+**Seed no host de dev (Windows):** Docker/CI semeiam via COPY, mas um checkout
+novo roda `go build ./...` VERMELHO até o module cache local ter as entradas —
+copie uma vez por máquina:
+
+```powershell
+$dst = Join-Path (go env GOMODCACHE) 'cache/download/github.com/!baa!rai/!norma/@v'
+New-Item -ItemType Directory -Force $dst | Out-Null
+Copy-Item third_party/normodl/* $dst
+```
+
+(Sem `.ziphash`: o proxy `file://` e o build a partir do zip bastam — verificado
+no reviewer da onda 4; o go recalcula o hash.)
 
 ## 9. CVP Defense Access — regras de chave/antrópico (até 15/dez/2026)
 

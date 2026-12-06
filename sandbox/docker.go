@@ -444,6 +444,21 @@ func scopeFingerprint(domains, cidrs []string) string {
 	return strings.Join(d, ",") + "|" + strings.Join(c, ",")
 }
 
+// probeNetwork checks a network EXISTS without creating it (audit I3): a wrong
+// ARTEX_MAIN_NET must degrade the capture chain to direct dials, never fail
+// task provisioning with a 404.
+func (b *DockerBackend) probeNetwork(ctx context.Context, name string) error {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks/"+url.PathEscape(name), nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("network %s: HTTP %d", name, resp.StatusCode)
+	}
+	return nil
+}
+
 // captureChainKey folds the O6 capture-chain settings into the sidecar
 // recreate fingerprint, so changing MainNet/CaptureUpstream rebuilds sidecars
 // instead of leaving them chained through stale config. Empty when the chain
@@ -533,9 +548,15 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		// to a WAN exit that could not reach every customer CDN, and attaching
 		// MainNet later would not move the default route. The worker keeps
 		// reaching the sidecar over the task network (secondary attach below).
+		// Probed, never created (I3): a wrong MainNet degrades the chain, it
+		// does not kill task provisioning.
 		proxyNet := netName
 		if strings.TrimSpace(b.cfg.MainNet) != "" && strings.TrimSpace(b.cfg.CaptureUpstream) != "" {
-			proxyNet = b.cfg.MainNet
+			if perr := b.probeNetwork(ctx, b.cfg.MainNet); perr != nil {
+				log.Printf("[runner] panel network %s unavailable (%v); sidecars stay on %s — capture chain off", b.cfg.MainNet, perr, netName)
+			} else {
+				proxyNet = b.cfg.MainNet
+			}
 		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
