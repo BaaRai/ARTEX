@@ -836,6 +836,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
 	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
+	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
@@ -1212,10 +1213,10 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 // --- handlers ---
 
 // health answers without a token (requireAuth exempts it), but only a caller
-// with a valid token gets the service name and version; the web UI's
+// with a valid session gets the service name and version; the web UI's
 // preferences panel reads the version, and sends its token.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	if !s.sessionOK(extractToken(r)) {
+	if _, err := s.authenticate(r); err != nil {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
@@ -3643,11 +3644,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "streaming unsupported")
 		return
 	}
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if _, ok := requestPrincipal(r); !ok {
+		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	tok := extractToken(r) // checked again on every line and keep-alive
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -3700,11 +3701,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if _, ok := requestPrincipal(r); !ok {
+		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	tok := extractToken(r) // checked again on every event and keep-alive
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
 		writeErr(w, 404, "task not found")
