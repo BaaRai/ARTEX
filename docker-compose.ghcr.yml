@@ -1,12 +1,12 @@
 # ARTEX from the published GHCR image, with the same PostgreSQL service as
 # docker-compose.yml. Use this file to run and update without a git checkout:
 #
-#   docker compose -f docker-compose.ghcr.yml pull
+#   docker compose -f docker-compose.ghcr.yml --profile build-only pull
 #   docker compose -f docker-compose.ghcr.yml up -d
 #
-# The image is published from the next tagged release: v0.7.0 predates the
-# GHCR publish step, so the pull above fails with "denied" until then. Use
-# `docker compose up -d --build` with docker-compose.yml in the meantime.
+# The pull above also fetches artex-worker and artex-egress-proxy, which the
+# runner starts per task. A plain pull skips them, and the first task then fails
+# with "No such image".
 #
 # Set POSTGRES_PASSWORD in .env. The images default to 0.7.1: an upgrade is an
 # explicit ARTEX_IMAGE_TAG edit, not an implicit `pull` of a moving tag (set
