@@ -107,3 +107,51 @@ func TestToolbeltDescriptionsPinImageVersions(t *testing.T) {
 		}
 	}
 }
+
+// dockerfileARGDefaults parses every "ARG NAME=value" line of a Dockerfile.
+func dockerfileARGDefaults(t *testing.T, file string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if v, ok := strings.CutPrefix(line, "ARG "); ok {
+			if name, def, has := strings.Cut(v, "="); has {
+				out[name] = strings.TrimRight(strings.TrimSuffix(def, "\\"), " ")
+			} else {
+				out[name] = ""
+			}
+		}
+	}
+	return out
+}
+
+// Audit R1: the two images share version/sha ARGs by policy; today they agree
+// on all of them. Generic guard — ANY future divergent default on a shared
+// name fails here instead of surfacing as mystery bit-drift at deploy time.
+func TestSharedDockerfileArgsStayInSync(t *testing.T) {
+	main := dockerfileARGDefaults(t, "../Dockerfile")
+	worker := dockerfileARGDefaults(t, "../Dockerfile.worker")
+	checked := 0
+	for name, mv := range main {
+		wv, ok := worker[name]
+		if !ok {
+			continue // worker-only or main-only ARGs are legitimate (e.g. PW CLI)
+		}
+		// A bare "ARG NAME" declares without a default (main lets buildx/build.sh
+		// feed TARGETOS/TARGETARCH); only two DECLARED defaults can drift.
+		if mv == "" || wv == "" {
+			continue
+		}
+		checked++
+		if mv != wv {
+			t.Errorf("ARG %s drift: Dockerfile=%q Dockerfile.worker=%q", name, mv, wv)
+		}
+	}
+	if checked < 5 {
+		t.Fatalf("expected the shared-ARG surface to be non-trivial, saw %d shared names", checked)
+	}
+}

@@ -185,7 +185,10 @@ func (t *ToolSet) checkClosedHypothesis(it intentItem) error {
 	}
 	matchedPayload.NewEvidence = strings.TrimSpace(it.NewEvidence)
 	matchedPayload.ReopenReason = strings.TrimSpace(it.ReopenReason)
-	_ = t.updateHypothesisNode(matched.ID, matchedPayload, "open")
+	// Propagate: a reopen that failed to persist must not answer OK (audit B3).
+	if err := t.updateHypothesisNode(matched.ID, matchedPayload, "open"); err != nil {
+		return fmt.Errorf("reopen hypothesis #%d: %w", matched.ID, err)
+	}
 	return nil
 }
 

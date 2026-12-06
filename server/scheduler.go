@@ -69,7 +69,7 @@ func (sc *Scheduler) init() {
 				}
 			}
 		}
-		_ = sc.pg.SetSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10))
+		sc.setSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10))
 	}
 	if sc.mustState(schedKeyFiredGoals) == "" {
 		set := map[int64]bool{}
@@ -98,7 +98,7 @@ func (sc *Scheduler) init() {
 				}
 			}
 		}
-		_ = sc.pg.SetSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10))
+		sc.setSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10))
 	}
 	if sc.mustState(schedKeyLastTaskCreate) == "" {
 		var maxID int64
@@ -109,7 +109,7 @@ func (sc *Scheduler) init() {
 				}
 			}
 		}
-		_ = sc.pg.SetSchedState(schedKeyLastTaskCreate, strconv.FormatInt(maxID, 10))
+		sc.setSchedState(schedKeyLastTaskCreate, strconv.FormatInt(maxID, 10))
 	}
 }
 
@@ -176,7 +176,7 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Finding trigger · task#%d", e.TaskID), tr.FindingMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
-	_ = sc.pg.SetSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10))
+	sc.setSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10))
 }
 
 // fireGoals fires on_goal_met triggers for met goals not yet in the fired set.
@@ -289,7 +289,7 @@ func (sc *Scheduler) fireTaskCreates(triggers []*db.AgentTrigger) {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Task-create trigger · task#%d", e.TaskID), tr.TaskCreateMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
-	_ = sc.pg.SetSchedState(schedKeyLastTaskCreate, strconv.FormatInt(maxID, 10))
+	sc.setSchedState(schedKeyLastTaskCreate, strconv.FormatInt(maxID, 10))
 }
 
 // fireToolCalls fires on_tool_call triggers for tool calls (tool_result rows) above
@@ -329,7 +329,7 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Tool trigger · %s · task#%d", e.Tool, e.TaskID), tr.ToolCallMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
-	_ = sc.pg.SetSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10))
+	sc.setSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10))
 }
 
 func findingTriggerContext(e db.TaskEvent) string {
@@ -371,7 +371,10 @@ func trunc(s string, max int) string {
 }
 
 func (sc *Scheduler) mustState(key string) string {
-	v, _ := sc.pg.GetSchedState(key)
+	v, err := sc.pg.GetSchedState(key)
+	if err != nil {
+		log.Printf("[scheduler] GetSchedState %s failed (treating as empty — triggers may re-fire): %v", key, err)
+	}
 	return v
 }
 
@@ -398,5 +401,13 @@ func (sc *Scheduler) saveFiredSet(key string, set map[int64]bool) {
 	b, _ := json.Marshal(ids)
 	if err := sc.pg.SetSchedState(key, string(b)); err != nil {
 		log.Printf("[scheduler] save %s failed: %v", key, err)
+	}
+}
+
+// setSchedState logs instead of swallowing (audit B4): a transient DB failure
+// used to reset watermarks silently and re-fire triggers with no trace.
+func (sc *Scheduler) setSchedState(key, value string) {
+	if err := sc.pg.SetSchedState(key, value); err != nil {
+		log.Printf("[scheduler] SetSchedState %s failed (watermark may re-fire): %v", key, err)
 	}
 }

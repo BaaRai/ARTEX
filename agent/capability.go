@@ -159,7 +159,9 @@ func (t *ToolSet) recordCapability() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			for _, provID := range validProving {
-				_ = t.ts.Link(provID, db.RelDerivedFrom, id)
+				if err := t.ts.Link(provID, db.RelDerivedFrom, id); err != nil {
+					slog.Warn("[capability] derived-from edge lost", "proof_id", provID, "finding_id", id, "err", err)
+				}
 			}
 			return jsonResult(map[string]any{
 				"id":       id,

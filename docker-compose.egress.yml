@@ -11,7 +11,7 @@ services:
       - 172.31.250.1
     depends_on:
       egress-guard:
-        condition: service_started
+        condition: service_healthy
 
   egress-guard:
     build:
@@ -31,6 +31,14 @@ services:
     volumes:
       - ./egress-guard/lists:/etc/egress-guard:ro
       - ./egress-guard/logs:/var/log/egress
+    # Audit R2 readiness: entrypoint touches .ready only after apply_rules +
+    # dnsmasq launch succeeded (stale markers cleared at boot).
+    healthcheck:
+      test: ["CMD-SHELL", "[ -f /var/log/egress/.ready ] && kill -0 $(pgrep -x dnsmasq | head -n1) 2>/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
     restart: unless-stopped
 
 # Give the ARTEX network a fixed subnet/gateway so dnsmasq and the firewall
