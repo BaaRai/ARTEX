@@ -121,12 +121,13 @@ export default function WorkspacePage() {
     }
   }, []);
 
-  const startResize = React.useCallback((ev: React.PointerEvent<HTMLDivElement>) => {
+  const startResize = React.useCallback((ev: React.PointerEvent<HTMLButtonElement>) => {
     ev.preventDefault();
     setSheetExpanded(false);
     setResizing(true);
 
-    const clamp = (w: number) => Math.max(MIN_SHEET_WIDTH, Math.min(w, Math.max(MIN_SHEET_WIDTH, window.innerWidth - 48)));
+    const clamp = (w: number) =>
+      Math.max(MIN_SHEET_WIDTH, Math.min(w, Math.max(MIN_SHEET_WIDTH, window.innerWidth - 48)));
     let latestWidth = clamp(window.innerWidth - ev.clientX);
     setSheetWidth(latestWidth);
 
@@ -436,27 +437,42 @@ export default function WorkspacePage() {
           )}
         >
           {/* Left-edge drag handle to resize the preview panel */}
-          <div
-            role="separator"
-            aria-orientation="vertical"
+          <button
+            type="button"
             aria-label={t("Resize panel")}
             title={t("Resize panel")}
             onPointerDown={startResize}
-            className="group absolute inset-y-0 left-0 z-20 -ml-1 hidden w-2.5 cursor-ew-resize items-center justify-center sm:flex"
+            onKeyDown={(ev) => {
+              if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+              ev.preventDefault();
+              setSheetExpanded(false);
+              const delta = ev.key === "ArrowLeft" ? 40 : -40;
+              setSheetWidth((cur) => {
+                const maxW = Math.max(MIN_SHEET_WIDTH, window.innerWidth - 48);
+                const next = Math.max(MIN_SHEET_WIDTH, Math.min(cur + delta, maxW));
+                try {
+                  window.localStorage.setItem(SHEET_WIDTH_STORAGE_KEY, String(Math.round(next)));
+                } catch {
+                  // Ignore storage errors.
+                }
+                return next;
+              });
+            }}
+            className="group absolute inset-y-0 left-0 z-20 -ml-1 hidden w-2.5 cursor-ew-resize items-center justify-center border-0 bg-transparent p-0 focus-visible:outline-none sm:flex"
           >
             <div
               className={cn(
-                "h-full w-0.5 transition-colors group-hover:bg-primary/60",
+                "h-full w-0.5 transition-colors group-hover:bg-primary/60 group-focus-visible:bg-primary",
                 resizing ? "bg-primary" : "bg-transparent",
               )}
             />
             <div
               className={cn(
-                "absolute h-10 w-1.5 rounded-full bg-border transition-colors group-hover:bg-primary/80",
+                "absolute h-10 w-1.5 rounded-full bg-border transition-colors group-hover:bg-primary/80 group-focus-visible:bg-primary",
                 resizing && "bg-primary",
               )}
             />
-          </div>
+          </button>
           {/* Transparent drag overlay so embedded PDF iframes never swallow pointer events while resizing */}
           {resizing && <div className="fixed inset-0 z-50 cursor-ew-resize" />}
           {edit && (

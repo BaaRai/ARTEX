@@ -138,12 +138,12 @@ test("tokenizeLine highlights JSON, Python, PHP, and HTML tokens", () => {
   assert.ok(json.some((t) => t.kind === "boolean" && t.text === "true"));
   assert.ok(json.some((t) => t.kind === "number" && t.text === "42"));
 
-  const py = tokenizeLine('def greet(name): # hi', "python");
+  const py = tokenizeLine("def greet(name): # hi", "python");
   assert.ok(py.some((t) => t.kind === "keyword" && t.text === "def"));
   assert.ok(py.some((t) => t.kind === "function" && t.text === "greet"));
   assert.ok(py.some((t) => t.kind === "comment" && t.text === "# hi"));
 
-  const php = tokenizeLine('<?php echo $user; ?>', "php");
+  const php = tokenizeLine("<?php echo $user; ?>", "php");
   assert.ok(php.some((t) => t.kind === "tag" && t.text === "<?php"));
   assert.ok(php.some((t) => t.kind === "keyword" && t.text === "echo"));
   assert.ok(php.some((t) => t.kind === "variable" && t.text === "$user"));

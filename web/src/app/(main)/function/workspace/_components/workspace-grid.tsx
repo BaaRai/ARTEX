@@ -229,7 +229,10 @@ export function WorkspaceGrid({
                     className="size-9 transition-transform duration-200 group-hover:scale-105"
                   />
                   {ext && (
-                    <Badge variant="secondary" className="max-w-[80%] truncate px-1.5 py-0 font-mono text-[10px] uppercase">
+                    <Badge
+                      variant="secondary"
+                      className="max-w-[80%] truncate px-1.5 py-0 font-mono text-[10px] uppercase"
+                    >
                       {ext}
                     </Badge>
                   )}

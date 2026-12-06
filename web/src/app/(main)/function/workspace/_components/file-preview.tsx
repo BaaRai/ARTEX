@@ -338,10 +338,7 @@ export function WorkspaceTailPreview({ path, size }: { path: string; size: numbe
  */
 export function WorkspaceCsvPreview({ content, isTsv = false }: { content: string; isTsv?: boolean }) {
   const [raw, setRaw] = React.useState(false);
-  const parsed = React.useMemo(
-    () => parseCsv(content, isTsv ? { delimiter: "\t" } : undefined),
-    [content, isTsv],
-  );
+  const parsed = React.useMemo(() => parseCsv(content, isTsv ? { delimiter: "\t" } : undefined), [content, isTsv]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -350,20 +347,10 @@ export function WorkspaceCsvPreview({ content, isTsv = false }: { content: strin
           {t("{rows} rows · {cols} columns", { rows: parsed.rows.length, cols: parsed.totalColumns })}
         </span>
         <div className="flex items-center gap-1">
-          <Button
-            type="button"
-            variant={raw ? "ghost" : "secondary"}
-            size="xs"
-            onClick={() => setRaw(false)}
-          >
+          <Button type="button" variant={raw ? "ghost" : "secondary"} size="xs" onClick={() => setRaw(false)}>
             <TableIcon className="size-3.5" /> {t("Table")}
           </Button>
-          <Button
-            type="button"
-            variant={raw ? "secondary" : "ghost"}
-            size="xs"
-            onClick={() => setRaw(true)}
-          >
+          <Button type="button" variant={raw ? "secondary" : "ghost"} size="xs" onClick={() => setRaw(true)}>
             <CodeIcon className="size-3.5" /> {t("Raw")}
           </Button>
         </div>
@@ -584,10 +571,7 @@ export function WorkspaceMediaPreview({
   );
 }
 
-type HexState =
-  | { status: "loading" }
-  | { status: "ready"; bytes: Uint8Array }
-  | { status: "failed"; error: string };
+type HexState = { status: "loading" } | { status: "ready"; bytes: Uint8Array } | { status: "failed"; error: string };
 
 /**
  * Hex + printable-ASCII inspector for arbitrary binary files (archives,
@@ -617,10 +601,7 @@ export function WorkspaceHexPreview({ path, size }: { path: string; size: number
     return () => controller.abort();
   }, [path, size]);
 
-  const rows = React.useMemo(
-    () => (state.status === "ready" ? formatHexDump(state.bytes) : []),
-    [state],
-  );
+  const rows = React.useMemo(() => (state.status === "ready" ? formatHexDump(state.bytes) : []), [state]);
 
   if (state.status === "loading") {
     return <div className="text-muted-foreground flex flex-1 items-center justify-center text-sm">{t("Loading…")}</div>;
