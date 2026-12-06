@@ -92,6 +92,37 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 		}
 	}
 
+	// 1b) Toolbelt visibility (onda 10 / E4): every pinned bin of the worker
+	//     image must be on PATH and self-report a version — the agent plans
+	//     against what actually exists inside the sandbox. Fails until
+	//     Dockerfile.worker grows the toolbelt stage.
+	res, err = backend.Exec(ctx, taskA, ExecRequest{
+		Argv: []string{"bash", "-c", `
+			command -v hydra >/dev/null 2>&1 && echo HYDRA_OK
+			john --version 2>&1 | head -1
+			command -v john >/dev/null 2>&1 && echo JOHN_OK
+			hashcat --version 2>/dev/null | head -1
+			command -v hashcat >/dev/null 2>&1 && echo HASHCAT_OK
+			ncrack --version 2>&1 | head -1
+			command -v ncrack >/dev/null 2>&1 && echo NCRACK_OK
+			sshpass -V 2>&1 | head -1
+			command -v sshpass >/dev/null 2>&1 && echo SSHPASS_OK
+			playwright-cli --version 2>&1 | head -1
+			command -v playwright-cli >/dev/null 2>&1 && echo PW_OK
+		`},
+		Workdir:   "/workspace",
+		TimeoutMS: 60000,
+	})
+	if err != nil {
+		t.Fatalf("exec toolbelt check failed: %v", err)
+	}
+	t.Logf("worker toolbelt stdout:\n%s", res.Stdout)
+	for _, want := range []string{"HYDRA_OK", "JOHN_OK", "HASHCAT_OK", "NCRACK_OK", "SSHPASS_OK", "PW_OK"} {
+		if !strings.Contains(res.Stdout, want) {
+			t.Fatalf("missing toolbelt assertion %q in stdout:\n%s\nstderr:\n%s", want, res.Stdout, res.Stderr)
+		}
+	}
+
 	// 2) Cannot reach metadata (169.254.169.254), arbitrary IP (1.1.1.1), SOCKS5, or direct IP bypass.
 	netRes, err := backend.Exec(ctx, taskA, ExecRequest{
 		Argv: []string{"bash", "-c", fmt.Sprintf(`

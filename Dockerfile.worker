@@ -9,8 +9,15 @@
 # profile would create drift). The runner fixes Cmd artex-exec-wrap --init
 # and User 10001 at create time (sandbox/docker.go), so any image carrying
 # exec-wrap works - and this one does. The worker container's memory/CPU
-# contract (256MiB/500M, sandbox/docker.go) is UNCHANGED; run heavy scanners
-# light (e.g. nuclei -lt high -tms 20s). See docs/SANDBOX.md.
+# contract is 2GiB/2CPU (sandbox/docker.go); the old 256MiB figure is the
+# egress-proxy sidecar's budget, not the worker's. Run heavy scanners light
+# (e.g. nuclei -lt high -tms 20s). See docs/SANDBOX.md.
+#
+# Onda 10 (2026-12-06): toolbelt stage — hydra/john/hashcat/ncrack/sshpass
+# via apt plus pinned node 22 + @playwright/cli/chromium, so brute-force and
+# SPA post-login finally run INSIDE the sandbox. The bin list has one Go-side
+# source (server/toolbelt_inventory.go) seeded as kind="shell" rows; the
+# docker e2e asserts the same names in the real container.
 # syntax=docker/dockerfile:1
 FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS wrap-build
 WORKDIR /src
@@ -115,12 +122,17 @@ RUN set -eux; \
 # (archive handling for agent-downloaded artifacts).
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 ARG TARGETARCH
+# Wave 10 / E4 toolbelt: brute-force/ssh suite mirrors the main image's apt
+# list so the agent never ask_operator's for a bin that exists one stage over.
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
-      nmap openssh-client perl python3 procps unzip xz-utils; \
-    rm -rf /var/lib/apt/lists/*
+      nmap openssh-client perl python3 procps unzip xz-utils \
+      hydra john hashcat ncrack sshpass; \
+    rm -rf /var/lib/apt/lists/*; \
+    command -v hydra john hashcat ncrack sshpass; \
+    john --version | head -1; hashcat --version | head -1; sshpass -V
 # Python packages needed by agent-generated scripts (main Dockerfile pins).
 RUN pip install --no-cache-dir --break-system-packages \
       requests==2.32.3 \
@@ -146,6 +158,40 @@ RUN set -eux; \
     templates="$(nuclei -tl -silent -duc | wc -l)"; \
     echo "nuclei templates visible at build time: $templates"; \
     test "$templates" -gt 10000
+
+# Wave 10 / E4: pinned node + the Playwright CLI lane so SPA post-login runs
+# INSIDE the sandbox (stdio MCP is skipped under required sandbox — the agent
+# drives playwright-cli through Bash). Node tarball+sha and the playwright pins
+# mirror the main image verbatim; upgrade them all together, deliberately.
+ARG NODE_VERSION=22.23.4
+ARG NODE_SHA256_AMD64=1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce
+ARG NODE_SHA256_ARM64=6287aa46b6c375d816e63ae66d024fbbfd70404825aabdfdf898a970871d2f4b
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) NODE_ARCH=x64; want="$NODE_SHA256_AMD64" ;; \
+      arm64) NODE_ARCH=arm64; want="$NODE_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    base="https://nodejs.org/dist/v${NODE_VERSION}"; \
+    asset="node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz"; \
+    curl -fsSL "$base/$asset" -o "/tmp/$asset"; \
+    [ -n "$want" ] || { echo "no pinned digest for $asset" >&2; exit 1; }; \
+    got="$(sha256sum "/tmp/$asset" | cut -d' ' -f1)"; \
+    if [ "$want" != "$got" ]; then echo "checksum mismatch for $asset: want $want got $got" >&2; exit 1; fi; \
+    tar -xJf "/tmp/$asset" -C /usr/local --strip-components=1 --no-same-owner; \
+    rm -f "/tmp/$asset"; \
+    node --version; npm --version
+ARG PLAYWRIGHT_CLI_VERSION=0.1.22
+ARG PLAYWRIGHT_VERSION=1.64.1
+RUN set -eux; \
+    npm install -g "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}" "playwright@${PLAYWRIGHT_VERSION}"; \
+    playwright-cli --help >/dev/null; \
+    playwright install --with-deps chromium; \
+    "$(npm root -g)/@playwright/cli/node_modules/.bin/playwright-core" install chromium; \
+    rm -rf /var/lib/apt/lists/*
+# Browsers live in root's cache; the executor (uid 10001) reaches it through
+# /root's 0711 below — the main image relies on the same arrangement.
+ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
 # bbot recursive recon orchestrator (#117): own venv, fully hashed lock,
 # deps preinstalled so scans never need pip under the egress allowlist
 # (main Dockerfile stage, verbatim).
@@ -184,7 +230,9 @@ RUN set -eux; \
     mkdir -p /workspace /home/exec; \
     chown -R 10001:10001 /workspace /home/exec
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
-RUN chmod 0755 /usr/local/bin/artex-exec-wrap
+# 0711 on /root lets the executor traverse into root's playwright browser cache
+# (same arrangement as the main image, whose stage-3 does this chmod too).
+RUN chmod 0755 /usr/local/bin/artex-exec-wrap && chmod 0711 /root
 # No setuid or setgid programs (bbot's chrome_sandbox, ...): a worker process
 # runs as the executor and must not regain root through one.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
