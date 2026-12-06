@@ -232,6 +232,7 @@ jobs:
       - run: npm run test:bash
       - run: npm run test:openai-compatible
       - run: npm run test:reducers
+      - run: npm run test:scope-approval
       - run: npm run test:activity-merge
       - run: npm run test:chat-mentions
       - run: npm run test:format
