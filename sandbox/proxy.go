@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -23,6 +24,12 @@ type EgressProxy struct {
 	httpServer *http.Server
 	httpLn     net.Listener
 	socksLn    net.Listener
+
+	// captureUpstream chains every pinned dial through a parent HTTP proxy
+	// (the panel's MITM capture lane, O6): worker traffic then keeps landing
+	// in the global traffic store instead of bypassing it behind the sidecar.
+	// Empty = direct dials, the pre-chain behaviour.
+	captureUpstream string
 }
 
 // NewEgressProxy creates an EgressProxy bound to Policy.
@@ -35,6 +42,14 @@ func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
 	return ep
 }
 
+// SetCaptureUpstream points every lane at a parent HTTP proxy for tunneling
+// (host:port). Capture is best-effort: a parent that fails the CONNECT logs
+// once per call and the lane falls back to the direct pinned dial, so a dead
+// or restarted panel never stalls worker traffic.
+func (p *EgressProxy) SetCaptureUpstream(addr string) {
+	p.captureUpstream = strings.TrimSpace(addr)
+}
+
 // ServeHTTP handles both HTTP CONNECT tunnels and plain HTTP proxy requests.
 func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
@@ -43,6 +58,63 @@ func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.handlePlainHTTP(w, r)
 }
+
+// dialTarget resolves+checks host:port against the policy and returns the
+// conn to relay through: the parent tunnel when a capture upstream is set
+// (with fallback to the direct dial), or the direct pinned conn otherwise.
+func (p *EgressProxy) dialTarget(ctx context.Context, host string, port int, lane string) (net.Conn, netip.Addr, error) {
+	up, addr, err := p.Policy.DialPinned(ctx, host, port, lane)
+	if err != nil {
+		return nil, netip.Addr{}, err
+	}
+	if p.captureUpstream == "" {
+		return up, addr, nil
+	}
+	tun, terr := p.tunnelViaUpstream(ctx, host, port)
+	if terr != nil {
+		log.Printf("[egress-proxy] capture upstream %s failed (%v); falling back to direct dial", p.captureUpstream, terr)
+		return up, addr, nil
+	}
+	_ = up.Close() // policy decision and audit already done; the tunnel replaces it
+	return tun, addr, nil
+}
+
+// tunnelViaUpstream opens CONNECT host:port against the parent proxy and
+// returns the tunnelled conn. Any pre-buffered bytes after the response head
+// stay readable through the returned wrapper.
+func (p *EgressProxy) tunnelViaUpstream(ctx context.Context, host string, port int) (net.Conn, error) {
+	d := net.Dialer{Timeout: 10 * time.Second}
+	c, err := d.DialContext(ctx, "tcp", p.captureUpstream)
+	if err != nil {
+		return nil, err
+	}
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+	if _, err := io.WriteString(c, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n"); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect, Header: http.Header{}})
+	if err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		_ = c.Close()
+		return nil, fmt.Errorf("parent CONNECT %s replied %s", target, resp.Status)
+	}
+	return &prependConn{Conn: c, r: io.MultiReader(br, c)}, nil
+}
+
+// prependConn serves buffered bytes (the parent's head reader) before the
+// raw conn — Write goes straight to the conn.
+type prependConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c *prependConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
 func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
 	if strings.Contains(raw, ":") {
@@ -64,7 +136,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad CONNECT host", http.StatusBadRequest)
 		return
 	}
-	up, addr, err := p.Policy.DialPinned(r.Context(), host, port, "https-connect")
+	up, addr, err := p.dialTarget(r.Context(), host, port, "https-connect")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
@@ -101,7 +173,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad target host", http.StatusBadRequest)
 		return
 	}
-	up, addr, err := p.Policy.DialPinned(r.Context(), host, port, "http")
+	up, addr, err := p.dialTarget(r.Context(), host, port, "http")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
@@ -219,7 +291,7 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	}
 	port := int(binary.BigEndian.Uint16(portBuf))
 
-	up, addr, err := p.Policy.DialPinned(ctx, host, port, "socks5")
+	up, addr, err := p.dialTarget(ctx, host, port, "socks5")
 	if err != nil {
 		// 0x02 = connection not allowed by ruleset
 		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})

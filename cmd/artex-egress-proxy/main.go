@@ -41,6 +41,13 @@ func main() {
 		log.Fatalf("[egress-proxy] invalid scope policy: %v", err)
 	}
 	proxy := sandbox.NewEgressProxy(policy)
+	// O6 capture chain: tunnel every dial through the panel's MITM proxy so
+	// worker traffic keeps landing in the global traffic store. Optional; when
+	// unset (or the parent is down) the sidecar dials direct as before.
+	if upstream := strings.TrimSpace(os.Getenv("ARTEX_CAPTURE_UPSTREAM")); upstream != "" {
+		proxy.SetCaptureUpstream(upstream)
+		log.Printf("[egress-proxy] task=%s capture upstream=%s", taskID, upstream)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

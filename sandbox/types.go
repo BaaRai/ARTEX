@@ -21,6 +21,11 @@ const (
 	EnvAuditRoot     = "ARTEX_AUDIT_ROOT"
 	EnvTaskNetPrefix = "ARTEX_TASK_NET_PREFIX"
 	EnvEgressNet     = "ARTEX_EGRESS_NET"
+	// O6 capture chain: the network shared with the panel container (so the
+	// sidecar resolves its DNS name) and the panel MITM proxy addr the sidecar
+	// tunnels through, keeping worker traffic in the global traffic store.
+	EnvMainNet         = "ARTEX_MAIN_NET"
+	EnvCaptureUpstream = "ARTEX_CAPTURE_UPSTREAM"
 
 	DefaultRunnerURL     = "http://artex-runner:8789"
 	DefaultRunnerAddr    = ":8789"

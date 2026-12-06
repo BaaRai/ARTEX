@@ -151,6 +151,11 @@ services:
       ARTEX_HOST_AUDIT_ROOT: ${ARTEX_HOST_AUDIT_ROOT:-./data/egress-audit}
       ARTEX_TASK_NET_PREFIX: ${ARTEX_TASK_NET_PREFIX:-artex-task-}
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
+      # O6 capture chain: sidecars join the panel network and tunnel every
+      # dial through the panel MITM proxy, so worker traffic keeps landing in
+      # the global traffic store instead of bypassing it behind the sidecar.
+      ARTEX_MAIN_NET: ${COMPOSE_PROJECT_NAME:-artex}_default
+      ARTEX_CAPTURE_UPSTREAM: artex:8788
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
       interval: 5s

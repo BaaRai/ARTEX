@@ -32,6 +32,12 @@ type DockerConfig struct {
 	HostAuditRoot     string // host path used in Docker bind mounts for AuditRoot
 	TaskNetPrefix     string // default artex-task-
 	EgressNet         string // default egress-net
+	// Capture chain (O6): when MainNet AND CaptureUpstream are set, the proxy
+	// sidecar joins MainNet and tunnels every dial through the parent proxy at
+	// CaptureUpstream, so its traffic keeps landing in the panel's traffic
+	// store instead of bypassing it behind the sidecar.
+	MainNet         string
+	CaptureUpstream string
 }
 
 type taskContainers struct {
@@ -438,6 +444,24 @@ func scopeFingerprint(domains, cidrs []string) string {
 	return strings.Join(d, ",") + "|" + strings.Join(c, ",")
 }
 
+// captureChainKey folds the O6 capture-chain settings into the sidecar
+// recreate fingerprint, so changing MainNet/CaptureUpstream rebuilds sidecars
+// instead of leaving them chained through stale config. Empty when the chain
+// is off (the key then adds nothing and old behaviour is byte-identical).
+func captureChainKey(mainNet, upstream string) string {
+	mainNet, upstream = strings.TrimSpace(mainNet), strings.TrimSpace(upstream)
+	if mainNet == "" || upstream == "" {
+		return ""
+	}
+	return "|cap=" + mainNet + "," + upstream
+}
+
+// captureUpstreamEnv renders the optional sidecar env for the capture chain;
+// an unset upstream keeps the variable empty and the sidecar dials direct.
+func captureUpstreamEnv(upstream string) string {
+	return "ARTEX_CAPTURE_UPSTREAM=" + strings.TrimSpace(upstream)
+}
+
 func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*taskContainers, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
@@ -460,7 +484,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 	tc.netName = netName
 	proxyName := "artex-egress-" + taskID
 	workerName := "artex-worker-" + taskID
-	sh := scopeFingerprint(scopeDomains, scopeCIDRs)
+	sh := scopeFingerprint(scopeDomains, scopeCIDRs) + captureChainKey(b.cfg.MainNet, b.cfg.CaptureUpstream)
 
 	if tc.scopeHash == sh {
 		proxyOK := tc.proxyID != "" && b.startContainer(ctx, tc.proxyID) == nil
@@ -514,6 +538,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
 				fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
 				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
+				captureUpstreamEnv(b.cfg.CaptureUpstream),
 			},
 			"Labels": map[string]string{
 				LabelTask:      taskID,
@@ -538,6 +563,14 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		if err := b.connectNetwork(ctx, b.cfg.EgressNet, pid); err != nil {
 			b.removeContainer(ctx, pid)
 			return nil, err
+		}
+		// O6 capture chain: join the panel network so the sidecar resolves the
+		// parent MITM proxy by DNS. Best-effort — a failure only turns capture
+		// chaining off for this sidecar (it keeps dialing direct).
+		if strings.TrimSpace(b.cfg.MainNet) != "" && strings.TrimSpace(b.cfg.CaptureUpstream) != "" {
+			if err := b.connectNetwork(ctx, b.cfg.MainNet, pid); err != nil {
+				log.Printf("[runner] sidecar %s could not join %s; capture chain stays off: %v", proxyName, b.cfg.MainNet, err)
+			}
 		}
 		if err := b.startContainer(ctx, pid); err != nil {
 			b.removeContainer(ctx, pid)
