@@ -31,8 +31,8 @@ import (
 // Cleanup: when a case finishes, the events it produced (with deliveries deleted
 // by cascade) and its channels are removed, leaving no backlog for real channels.
 //
-// Assertion policy: stepRealtime/stepDigest return nothing and log internally, so
-// what is asserted here is **observable external behavior** (what the fake
+// Assertion policy: stepRealtime/stepDigest only return how many tokens they used
+// and log internally, so what is asserted here is **observable external behavior** (what the fake
 // receiver got, what state the delivery rows landed in), not function return
 // values — this is closer to the real call path than stubbing return values.
 
@@ -1059,6 +1059,91 @@ func TestNotifyTakeTokensKeepsUnusedTokens(t *testing.T) {
 	}
 	if got := n2.takeTokens(1, 20, 20, now); got != 20 {
 		t.Fatalf("the want=0 call should not have consumed any tokens, the full 20 should still be available, got %d", got)
+	}
+}
+
+// TestNotifyIdleTicksKeepBurstForNextFinding pins down that a round returns the
+// tokens it did not use.
+//
+// A previous version took up to notifyMaxSendsPerChannelPerTick tokens every
+// tick before claiming and never gave back what it did not use, so empty
+// 3-second ticks kept a quiet channel's bucket empty: with rate_per_min=3 the
+// first finding after a quiet period waited up to 20 seconds (19 s observed
+// against a real webhook channel). Now the first finding after idle ticks goes out
+// on the next tick, a backlog bursts up to the bucket size, and the per-minute
+// limit still holds after that.
+//
+// It drives stepChannel on this case's own channel only (never the global step,
+// see the note at the top of this file), with a simulated clock.
+func TestNotifyIdleTicksKeepBurstForNextFinding(t *testing.T) {
+	f := newNotifyFixture(t)
+	hook := newFakeWebhook(t)
+	const rate = 3
+	chID := f.createChannel(t, map[string]any{
+		"name":         "idle burst",
+		"kind":         notify.KindDingTalk,
+		"rate_per_min": rate,
+		"config":       map[string]any{"webhook": hook.URL},
+	})
+	ctx := context.Background()
+	ch := f.channel(t, chID)
+	if ch.RatePerMin != rate {
+		t.Fatalf("channel rate_per_min = %d, want %d", ch.RatePerMin, rate)
+	}
+	t0 := time.Now()
+	tick := func(i int) {
+		t.Helper()
+		if _, _, err := f.pg.FanOutPendingEvents(ctx, 500); err != nil {
+			t.Fatalf("fan-out failed: %v", err)
+		}
+		f.n.stepChannel(ctx, ch, "", t0.Add(time.Duration(i)*notifyTick))
+	}
+
+	// Ten idle ticks (30 s of a quiet channel): nothing to send.
+	for i := 0; i < 10; i++ {
+		tick(i)
+	}
+	if hook.count() != 0 {
+		t.Fatalf("idle ticks sent %d messages", hook.count())
+	}
+
+	// One finding: it must go out on the very next tick.
+	f.record(t, "idle burst first", "high")
+	tick(10)
+	if hook.count() != 1 {
+		t.Fatalf("the first finding after idle ticks was not sent on the next tick (sent %d) — idle ticks drained the bucket", hook.count())
+	}
+
+	// Sustained load: record more than the bucket holds.
+	for i := 0; i < 6; i++ {
+		f.record(t, fmt.Sprintf("idle burst backlog %d", i), "high")
+	}
+	tick(11)
+	if got := hook.count(); got != rate {
+		t.Fatalf("the backlog should burst up to the bucket size: %d sent in total, want %d", got, rate)
+	}
+	// The bucket was full at tick 10, so from then on the running total may never
+	// exceed the bucket size plus what has refilled since (rate per 60 s).
+	for i := 12; i <= 31; i++ {
+		tick(i)
+		elapsed := time.Duration(i-10) * notifyTick
+		limit := rate + int(elapsed.Seconds()*rate/60+1e-9)
+		if got := hook.count(); got > limit {
+			t.Fatalf("rate limit exceeded at +%v: %d sent, at most %d allowed", elapsed, got, limit)
+		}
+	}
+	if got := hook.count(); got != 2*rate {
+		t.Fatalf("after a full minute of refill %d messages should have gone out, got %d", 2*rate, got)
+	}
+	// Nothing was lost or sent twice: every delivery is either sent or still
+	// pending, and the number sent matches what the receiver got.
+	var sent, total int
+	if err := f.pg.QueryRow(`SELECT count(*) FILTER (WHERE state=$2), count(*) FROM notification_deliveries WHERE channel_id=$1`,
+		chID, db.NotifyStateSent).Scan(&sent, &total); err != nil {
+		t.Fatal(err)
+	}
+	if total != 7 || sent != hook.count() {
+		t.Fatalf("deliveries: %d sent / %d total, receiver got %d (want 7 total, sent == received)", sent, total, hook.count())
 	}
 }
 
