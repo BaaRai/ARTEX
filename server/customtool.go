@@ -762,10 +762,11 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	}
 	// The tool's own proxy is a connection the panel opens too: with the gate
 	// on it is a target, as a proxy named on a Bash command line is, and the
-	// dial is checked again (httpToolTransport). Gate off, it is not checked,
-	// like the tool URL itself, which may name a loopback or private address
-	// in that mode. In required mode too: the sandbox scope says where the
-	// panel may connect, not which targets the operator approved.
+	// dial is checked again (httpToolTransport, or sandboxHTTPTransport in
+	// required mode). Gate off, it is not checked, like the tool URL itself,
+	// which may name a loopback or private address in that mode. In required
+	// mode too: the sandbox scope says where the panel may connect, not which
+	// targets the operator approved.
 	if proxy := s.toolOwnProxy(spec); proxy != "" {
 		// The proxy is a direct hop: ARTEX dials it itself, so its pin binds
 		// the addresses the approval resolved, not the name alone.
@@ -807,7 +808,11 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	var base http.RoundTripper = http.DefaultTransport
 	tr, recorder := s.httpToolTransport(ctx, key, spec)
 	if sbPolicy != nil {
-		tr = sandboxHTTPTransport(tr, policyFn)
+		var proxyDial func(ctx context.Context, network, addr, at string) (net.Conn, error)
+		if intercept.GateOn(ctx) && s.toolOwnProxy(spec) != "" {
+			proxyDial = intercept.PinnedDialerDirectAt(key)
+		}
+		tr = sandboxHTTPTransport(tr, policyFn, proxyDial)
 	}
 	if tr != nil {
 		base = tr
@@ -981,7 +986,14 @@ func sandboxRedirectCheck(policy func(context.Context) *sandbox.EgressPolicy, ch
 // not: no connection outlives the call it was checked for. The policy is
 // resolved on every dial, like the redirect check, so a scope change while the
 // call is in flight is enforced on the next connection.
-func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sandbox.EgressPolicy) *http.Transport {
+//
+// proxyDial is set for the tool's own proxy with the gate on
+// (intercept.PinnedDialerDirectAt): it opens each connection in place of tr's
+// dialer, given the proxy name and the address the sandbox dialer allowed. The
+// gate decides on the name as outside required mode, and the proxy is dialled
+// at that address only when the approval pinned it, so a name that answers
+// another in-scope address after the approval is not dialled.
+func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sandbox.EgressPolicy, proxyDial func(ctx context.Context, network, addr, at string) (net.Conn, error)) *http.Transport {
 	if tr == nil {
 		base, ok := http.DefaultTransport.(*http.Transport)
 		if !ok {
@@ -997,7 +1009,13 @@ func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sand
 		if pol == nil {
 			return nil, errors.New("sandbox http tool blocked: missing task egress policy")
 		}
-		return agent.SandboxScopeDialContext("http tool", pol, baseDial)(ctx, network, addr)
+		dial := baseDial
+		if proxyDial != nil {
+			dial = func(ctx context.Context, network, at string) (net.Conn, error) {
+				return proxyDial(ctx, network, addr, at)
+			}
+		}
+		return agent.SandboxScopeDialContext("http tool", pol, dial)(ctx, network, addr)
 	}
 	return tr
 }
@@ -1008,7 +1026,8 @@ func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sand
 // a gated scope connects through the pinned dialer, to addresses a pin covers;
 // so does the tool's own proxy outside required mode. In required mode the
 // proxy was gated in runHTTPTool and the sandbox dialer connects only to the
-// in-scope address it resolved (sandboxHTTPTransport).
+// in-scope address it resolved, and with the gate on only when that address is
+// one the proxy's pin covers (sandboxHTTPTransport).
 func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExec) (*http.Transport, bool) {
 	if tr, recorder := s.httpProxyTransport(spec); tr != nil {
 		if intercept.GateOn(ctx) && !agent.SandboxRequired() && s.toolOwnProxy(spec) != "" {
