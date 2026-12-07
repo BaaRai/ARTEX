@@ -86,6 +86,11 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
 	res := g.applyIntercept(ctx, ev, cmd)
+	if res.Decision != "block" {
+		if err := intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", ""); err != nil {
+			res = g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
+		}
+	}
 	if g.targetOnly {
 		// Not recorded on a pass: the audit ring is for the gated worker and chat
 		// calls. A block still writes through block().
@@ -250,9 +255,6 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 		if !g.interceptor.HandleAsk(ctx, convID, dec, d.tool, d.input) {
 			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
 		}
-	}
-	if err := intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", ""); err != nil {
-		return g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
 	}
 	return hook.Result{}
 }
