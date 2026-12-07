@@ -197,6 +197,20 @@ func (c *targetCheck) namePinned(host string) (bool, error) {
 	return slices.ContainsFunc(c.pins, func(p *db.TargetPin) bool { return p.Host == host }), nil
 }
 
+// nameApproved reports whether something already approved the name of ct, so
+// that it may be resolved: a stored exemption on the target, an
+// operator-approved egress grant that covers it, or an active pin of the scope
+// on any port of the name. The stored exemption must be on the exact host and
+// port of ct; LookupAllowed, whose target has no port, also takes one on any
+// port of the name. The error is a failed read of the pins.
+func (c *targetCheck) nameApproved(ct *checkedTarget, ex exemptions, grants []db.ScopeEgress) (bool, error) {
+	pinned, err := c.namePinned(ct.Host)
+	if err != nil {
+		return false, err
+	}
+	return pinned || ex.stored[db.TargetKey(ct.Host, ct.Port)] || scopeGrantCover(grants, ct), nil
+}
+
 func (c *targetCheck) readPins() error {
 	if c.pinsRead {
 		return nil
@@ -416,11 +430,11 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	var named []int
 	for n, ct := range checked {
 		if ct.Kind == TargetDomain && !ex.derived[db.TargetKey(ct.Host, ct.Port)] {
-			pinned, err := c.namePinned(ct.Host)
+			approved, err := c.nameApproved(ct, ex, grants)
 			if err != nil {
 				return c.block(TargetGateUnavailable, "gate_unavailable", ct, "the pins could not be read: "+err.Error())
 			}
-			if pinned || ex.stored[db.TargetKey(ct.Host, ct.Port)] || scopeGrantCover(grants, ct) {
+			if approved {
 				named = append(named, n)
 				continue
 			}

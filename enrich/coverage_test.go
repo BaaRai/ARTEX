@@ -256,12 +256,13 @@ func TestCloseIdempotent(t *testing.T) {
 
 func TestResolveDomainEnqueues(t *testing.T) {
 	e := &Engine{jobs: make(chan job, 8), closed: make(chan struct{})}
-	e.ResolveDomain(1, "example.com")
+	ctx := context.Background()
+	e.ResolveDomain(ctx, 1, "example.com")
 	if len(e.jobs) != 1 {
 		t.Error("ResolveDomain should enqueue one job")
 	}
 	j := <-e.jobs
-	if j.kind != jobDNS || j.id != 1 || j.arg != "example.com" {
+	if j.kind != jobDNS || j.id != 1 || j.arg != "example.com" || j.ctx != ctx {
 		t.Errorf("unexpected job: %+v", j)
 	}
 }
