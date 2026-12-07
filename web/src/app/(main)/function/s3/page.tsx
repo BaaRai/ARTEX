@@ -585,16 +585,16 @@ export default function S3StoragePage() {
         if (res.errors && res.errors.length > 0) {
           toast.warning(
             t("Transferred {count} file(s) ({size}) with {errors} error(s).", {
-              count: res.transferred,
-              size: formatBytes(res.bytes),
+              count: res.files_transferred,
+              size: formatBytes(res.bytes_transferred),
               errors: res.errors.length,
             }),
           );
         } else {
           toast.success(
             t("Downloaded {count} file(s) ({size}) to Workspace.", {
-              count: res.transferred,
-              size: formatBytes(res.bytes),
+              count: res.files_transferred,
+              size: formatBytes(res.bytes_transferred),
             }),
           );
         }
