@@ -24,6 +24,8 @@ export type LogsPageState = {
   /** Paused: incoming live lines are dropped and the view stops auto-scrolling. */
   paused: boolean;
   hasMore: boolean;
+  /** Set once older history has been prepended, so a live line keeps that history (cap HISTORY_LINES_MAX) instead of trimming back to the live tail. */
+  historyLoaded: boolean;
   requests: Requests<"history">;
 };
 
@@ -43,6 +45,7 @@ export const initialLogsPageState: LogsPageState = {
   filters: { q: "", level: "all" },
   paused: false,
   hasMore: false,
+  historyLoaded: false,
   requests: createRequests(["history"]),
 };
 
@@ -66,14 +69,23 @@ export function logsPageReducer(state: LogsPageState, action: LogsPageAction): L
   if (isRequestAction<"history">(action)) return setSlice(state, "requests", requestReducer(state.requests, action));
   switch (action.type) {
     case "linesReplaced":
-      return { ...state, lines: action.lines };
-    case "lineReceived":
+      return { ...state, lines: action.lines, historyLoaded: false };
+    case "lineReceived": {
       if (state.lines.some((x) => x.seq === action.line.seq)) return state;
-      return { ...state, lines: [...state.lines, action.line].slice(-LIVE_LINES_MAX) };
+      // Once older history has been prepended the list may exceed the live tail,
+      // so cap a live line at HISTORY_LINES_MAX rather than LIVE_LINES_MAX:
+      // trimming back to the live cap here would silently drop the history the
+      // user loaded and make the visible line count fall on the next line.
+      // Without any loaded history the list stays bounded by the live tail.
+      const max = state.historyLoaded ? HISTORY_LINES_MAX : LIVE_LINES_MAX;
+      return { ...state, lines: [...state.lines, action.line].slice(-max) };
+    }
     case "olderLoaded": {
       const lines = action.items.length ? prependOlder(state.lines, action.items) : state.lines;
-      if (lines === state.lines && action.hasMore === state.hasMore) return state;
-      return { ...state, lines, hasMore: action.hasMore };
+      const historyLoaded = state.historyLoaded || action.items.length > 0;
+      if (lines === state.lines && action.hasMore === state.hasMore && historyLoaded === state.historyLoaded)
+        return state;
+      return { ...state, lines, hasMore: action.hasMore, historyLoaded };
     }
     case "hasMoreChanged":
       return action.hasMore === state.hasMore ? state : { ...state, hasMore: action.hasMore };
@@ -85,6 +97,6 @@ export function logsPageReducer(state: LogsPageState, action: LogsPageAction): L
     case "pauseToggled":
       return { ...state, paused: !state.paused };
     case "cleared":
-      return { ...state, lines: [] };
+      return { ...state, lines: [], historyLoaded: false };
   }
 }
