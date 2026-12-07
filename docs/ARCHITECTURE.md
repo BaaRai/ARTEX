@@ -127,29 +127,29 @@ o que está registrado aqui.
 
 | Package | Prod lines | Budget |
 |---------|-----------:|-------:|
-| `server` | 39564 | 40000 |
-| `db` | 26918 | 28000 |
-| `agent` | 19357 | 20000 |
+| `server` | 41925 | 43000 |
+| `db` | 28750 | 29500 |
+| `agent` | 20098 | 20500 |
 | `traffic` | 10141 | 10500 |
-| `intercept` | 6226 | 6500 |
-| `notify` | 2837 | 3000 |
-| `sandbox` | 2285 | 2400 |
+| `intercept` | 8292 | 8500 |
+| `notify` | 3042 | 3500 |
+| `sandbox` | 4494 | 5000 |
 | `sharedbrowser` | 2123 | 2200 |
 | `traffic/hookvm` | 1626 | 1700 |
 | `validators` | 1378 | 1450 |
 | `report` | 1360 | 1450 |
 | `traffic/rewrite` | 1148 | 1200 |
-| `chatbridge` | 915 | 1000 |
+| `chatbridge` | 1061 | 1500 |
 | `llmrec` | 884 | 950 |
 | `mcphttp` | 805 | 850 |
 | `egress` | 744 | 800 |
 | `sidequestion` | 711 | 800 |
-| `config` | 537 | 600 |
+| `config` | 711 | 1000 |
 | `llmpool` | 502 | 550 |
 | `cmd/artex-exec-wrap` | 425 | 500 |
 | `evidence` | 426 | 500 |
 | `guard` | 411 | 500 |
-| `enrich` | 390 | 450 |
+| `enrich` | 473 | 500 |
 | `ghidra` | 388 | 450 |
 | `cmd/artex` | 383 | 450 |
 
@@ -198,6 +198,8 @@ O que `server/architecture_test.go` cobra:
 | `TestOnlyCmdImportsServer` | só `cmd/*` importa `server` (raiz de composição) |
 | `TestLayerDirection` | baixo → alto só pela exceção registrada |
 | `TestNoImportCycles` | nenhum ciclo no grafo interno |
+
+<!-- recontado em 2026-12-07 depois do merge de origin/main --> Política de budget: próximo múltiplo de 500 acima de 1,02 × a medição; tolerância de drift do ratchet é 500 linhas.
 
 ## 3. End-to-end flow: goal → finding with evidence
 

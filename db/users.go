@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Users, identity-provider links and sessions (migration 0029_users.sql).
+// Users, identity-provider links and sessions (migration 0036_users.sql).
 // Nothing outside this package calls these yet: login still uses the single
 // ARTEX account in settings (server/auth.go).
 
@@ -49,7 +49,7 @@ const (
 // validUsername checks a trimmed username against users_username_nonblank and
 // users_username_limits.
 // TODO(#790): normalise to Unicode NFC once SCIM/LDAP provisioning writes
-// usernames (see 0029_users.sql).
+// usernames (see 0036_users.sql).
 func validUsername(username string) error {
 	if username == "" {
 		return fmt.Errorf("%w: username is required", ErrUserInvalid)
@@ -227,7 +227,7 @@ func (d *DB) DisableUser(id int64) (ok bool, err error) {
 // the user. An identity belongs to one user only: linking one that is already
 // linked, to this user or another, returns ErrIdentityLinked. Callers must
 // never pick userID by matching the provider's email or username (see the
-// comment on user_identities in 0029_users.sql).
+// comment on user_identities in 0036_users.sql).
 func (d *DB) LinkIdentity(userID int64, providerID, subject string) error {
 	if providerID == "" || subject == "" {
 		return fmt.Errorf("%w: provider and subject are required", ErrUserInvalid)

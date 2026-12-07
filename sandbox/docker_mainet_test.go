@@ -22,7 +22,21 @@ func TestSidecarCreatedOnPanelNetworkWhenCaptureChainSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: f}
+	// O base passou a listar redes antes de criar o sidecar (proxyNeverList: as
+	// CIDRs que o proxy NUNCA lista vêm das subnets da egress-net e da task
+	// net). O fakeDocker histórico não conhece GET /networks, então este teste
+	// responde só essa rota com o mesmo corpus do docker_never_test.go e deixa
+	// o resto cair no fake — assim a asserção continua sendo sobre o payload de
+	// create do sidecar, não sobre a listagem.
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/networks" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(dockerNets))
+			return
+		}
+		f.ServeHTTP(w, r)
+	})
+	srv := &http.Server{Handler: handler}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() {
 		_ = srv.Close()
@@ -45,6 +59,7 @@ func TestSidecarCreatedOnPanelNetworkWhenCaptureChainSet(t *testing.T) {
 		SocketPath:        sock,
 		MainNet:           "panel-net",
 		CaptureUpstream:   "artex:8788",
+		EgressNet:         "egress-net",
 		HostWorkspaceRoot: wsRoot,
 		WorkspaceRoot:     "/app/data/tasks",
 	})
