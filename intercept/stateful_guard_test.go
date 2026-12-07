@@ -383,6 +383,15 @@ func TestClassifyHTTPActionCommandFlags(t *testing.T) {
 		{`curl --data-ascii a=1 https://target.lab.local/api`, true},
 		{`wget --post-data 'a=1' https://target.lab.local/api`, true},
 		{`wget --method=DELETE https://target.lab.local/api/1`, true},
+		// -X at the end of a short-option cluster: curl parses -sSX POST as
+		// -s -S -X POST, so these are mutating requests.
+		{`curl -sSX POST https://target.lab.local/api/promote`, true},
+		{`curl -4X PUT https://target.lab.local/api/config`, true},
+		{`curl -sSXPATCH https://target.lab.local/api/state`, true},
+		{`curl -fsSLX DELETE https://target.lab.local/api/1`, true},
+		// -o takes a value, so in -oX the X is the output file name, not a
+		// method flag; the no-argument short-option class keeps this read-only.
+		{`curl -oX POST https://target.lab.local/`, false},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
@@ -462,5 +471,21 @@ func TestStatefulGuardRefusesAttachedValueUploadWithoutBaseline(t *testing.T) {
 	RecordStatefulReadOnly(ctx, "Bash", input, "", "")
 	if g.HasBaseline("task-1", "target.lab.local") {
 		t.Fatal("a mutating upload was recorded as the read-only baseline")
+	}
+}
+
+// A mutating -X verb inside a short-option cluster (curl -sSX POST) is refused
+// for a missing baseline instead of being recorded as the read-only baseline
+// for the host, the same double fail-open the attached-body-flag case guards.
+func TestStatefulGuardRefusesClusteredMethodFlagWithoutBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+	input := json.RawMessage(`{"command":"curl -sSX POST https://target.lab.local/api/promote"}`)
+	if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil {
+		t.Fatal("a clustered -sSX POST was allowed with no baseline")
+	}
+	RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+	if g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("a clustered mutation was recorded as the read-only baseline")
 	}
 }
