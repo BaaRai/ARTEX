@@ -823,8 +823,13 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		httpToolTransportHook()
 	}
 	if sbPolicy != nil {
+		// The gate is not read here: in a call with a target scope the tool's
+		// own proxy is always dialled through the pinned dialer, which reads the
+		// gate at the dial and, with the gate off there, dials the address the
+		// sandbox allowed. A gate switched off now and back on before the
+		// connection cannot leave the proxy dialled without it.
 		var proxyDial func(ctx context.Context, network, addr, at string) (net.Conn, error)
-		if intercept.GateOn(ctx) && toolProxy.own != "" {
+		if _, scoped := intercept.TargetScopeFromContext(ctx); scoped && toolProxy.own != "" {
 			proxyDial = intercept.PinnedDialerDirectAt(key)
 		}
 		tr = sandboxHTTPTransport(tr, policyFn, proxyDial)
@@ -1002,9 +1007,11 @@ func sandboxRedirectCheck(policy func(context.Context) *sandbox.EgressPolicy, ch
 // resolved on every dial, like the redirect check, so a scope change while the
 // call is in flight is enforced on the next connection.
 //
-// proxyDial is set for the tool's own proxy with the gate on
+// proxyDial is set for the tool's own proxy in a call with a target scope,
+// whatever the gate state when the transport is built
 // (intercept.PinnedDialerDirectAt): it opens each connection in place of tr's
-// dialer, given the proxy name and the address the sandbox dialer allowed. The
+// dialer, given the proxy name and the address the sandbox dialer allowed. It
+// reads the gate at the dial: gate off, it dials that address; gate on, the
 // gate decides on the name as outside required mode. Under a pin, a grant or a
 // stored exemption the proxy is dialled at that address only when it is one
 // the decision compared, so a name that answers another in-scope address after
