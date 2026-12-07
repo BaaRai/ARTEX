@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"net/netip"
-	"strings"
 )
 
 // sandboxIdentity is the real hostname a connect address stands in for. It is
@@ -38,12 +37,16 @@ type sandboxIdentityKey struct{}
 // WithSandboxIdentity records that the sandbox egress policy already resolved
 // host to ip and approved that address for this dial. ip must be the exact
 // address the connection this ctx carries is about to be made to. host is
-// normalized (lowercased, trailing dot trimmed) and ip is unmapped, so later
-// comparisons never fail solely over case, a trailing FQDN dot, or an
-// IPv4-mapped-IPv6 (::ffff:a.b.c.d) representation of the same address.
+// canonicalized the same way a target or an asset rule is (normalizeHost,
+// numeric forms included) and ip is unmapped, so later comparisons never fail
+// solely over case, whitespace, a trailing FQDN dot, a non-dotted-decimal
+// IPv4 form, IDN, or an IPv4-mapped-IPv6 (::ffff:a.b.c.d) representation of
+// the same address. A host that normalizes to an IP or CIDR literal is not a
+// hostname an operator can recognize or a pin can be written against, so it
+// is dropped here rather than carried as if it were a domain identity.
 func WithSandboxIdentity(ctx context.Context, host string, ip netip.Addr) context.Context {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	if host == "" || !ip.IsValid() {
+	kind, host, ok := normalizeHost(host, true)
+	if !ok || kind != TargetDomain || host == "" || !ip.IsValid() {
 		return ctx
 	}
 	return context.WithValue(ctx, sandboxIdentityKey{}, sandboxIdentity{host: host, ip: ip.Unmap()})
