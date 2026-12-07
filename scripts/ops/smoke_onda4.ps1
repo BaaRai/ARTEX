@@ -1,6 +1,9 @@
 # Onda-4 post-deploy smoke: apply the config.json mount (deploy raced ahead of
 # the compose edit), verify identity loads, then refusals/stats + runner parity
 # + worker-image freshness.
+# 2026-12-07 (onda 14): += os quatro artefatos de export na rota viva, o manifesto
+# do pacote-do-cliente, o refusal playbook e a presença dos clientes de banco no
+# worker — tudo medido no painel depois do deploy #6.
 $ErrorActionPreference = 'Continue'
 Set-Location C:\Users\Administrator\Desktop\Projetos\artex
 docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d artex 2>&1 | Select-Object -Last 3
@@ -20,3 +23,11 @@ if ($runImg -eq $tagImg) { "runner_parity=OK" } else { "runner_parity=DRIFT $run
 $wkRun = (docker inspect artex-artex-worker-1 --format '{{.Image}}')
 $wkTag = docker image inspect artex-worker:local --format '{{.Id}}'
 if ($wkRun -eq $wkTag) { "worker_parity=OK" } else { "worker_parity=DRIFT $($wkRun.Substring(0,19)) vs $($wkTag.Substring(0,19))" }
+"--- onda 14 ---"
+foreach ($f in @('csv','sarif','html','pdf')) {
+  try { $r = Invoke-WebRequest -Uri "http://127.0.0.1:8787/api/exploration/findings/export?scope=filtered&task_id=12&format=$f" -Headers @{ Authorization = "Bearer $t" } -UseBasicParsing -TimeoutSec 90; "export_${f}=HTTP$($r.StatusCode) bytes=$($r.RawContentLength)" } catch { "export_${f}=FALHA $($_.Exception.Message)" }
+}
+try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8787/api/tasks/12/package' -Headers @{ Authorization = "Bearer $t" } -UseBasicParsing -TimeoutSec 60; $pkg = $r.Content | ConvertFrom-Json; "task_package=HTTP$($r.StatusCode) findings=$($pkg.summary.findings_total) cvss_scored=$($pkg.summary.cvss.scored) artifacts=$($pkg.artifacts.Count)" } catch { "task_package=FALHA $($_.Exception.Message)" }
+try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8787/api/refusals/playbook?since=168h' -Headers @{ Authorization = "Bearer $t" } -UseBasicParsing -TimeoutSec 60; $pb = $r.Content | ConvertFrom-Json; "refusals_playbook=HTTP$($r.StatusCode) since=$($pb.since) entries=$($pb.entries.Count) burned=$($pb.totals.burned_tokens)" } catch { "refusals_playbook=FALHA $($_.Exception.Message)" }
+$wkTools = docker exec artex-artex-worker-1 sh -c 'command -v psql mysql redis-cli 2>&1 | tr "\n" ","' 2>&1
+"worker_clients=$wkTools"
