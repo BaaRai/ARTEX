@@ -167,3 +167,91 @@ func TestSandboxHTTPToolOwnProxyDialPinnedToApprovedAddress(t *testing.T) {
 		})
 	}
 }
+
+// ARTEX_SANDBOX=required with the gate on, a tool with use_recording_proxy and
+// its own proxy: the call goes through the tool's own proxy while capture is
+// off and no global proxy is set. The operator turns capture on or sets a
+// global proxy after the call's transport is built (httpToolTransportHook).
+// The call keeps the proxy it chose, checked and built its transport for, and
+// the dial of that proxy stays pinned: when the name answers another in-scope
+// address at the dial, that address gets nothing and the call fails closed.
+func TestSandboxHTTPToolOwnProxyStaysPinnedWhenOperatorProxyChangesMidCall(t *testing.T) {
+	const (
+		name     = "proxy.example.com"
+		approved = "127.0.0.2"
+		rebound  = "127.0.0.3"
+	)
+	for _, tc := range []struct {
+		name    string
+		traffic bool // the recorder must exist for the change to matter
+		change  func(m *Manager)
+	}{
+		{"global proxy set", false, func(m *Manager) { m.globalProxy = "http://192.0.2.10:3128" }},
+		{"traffic capture turned on", true, func(m *Manager) { m.trafficOn = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorderAddr := ""
+			if tc.traffic {
+				recorderAddr = recordingProxyTestAddr(t)
+			}
+			g := newGateServerWithProxy(t, recorderAddr)
+			if tc.traffic && g.m.Traffic() == nil {
+				t.Fatal("the manager has no traffic recorder")
+			}
+			g.m.mu.Lock()
+			g.m.globalProxy, g.m.trafficOn = "", false
+			g.m.mu.Unlock()
+			on := true
+			task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+			target, _ := canaryServer(t, "127.0.0.1", nil)
+			targetKey := strings.TrimPrefix(target.URL, "http://")
+			approvedHits, approvedAddr := proxyCanary(t, approved+":0")
+			_, port, _ := net.SplitHostPort(approvedAddr)
+			reboundHits, _ := proxyCanary(t, net.JoinHostPort(rebound, port))
+			proxyKey := name + ":" + port
+			gateDNS := &countingResolver{answers: map[string][]string{name: {approved}}}
+			g.m.interceptor.SetResolver(gateDNS)
+			dns := &rebindingDNS{name: name, approved: approved, rebound: rebound, rebindAfter: -1, gate: gateDNS}
+			sandboxRequired(t)
+			ctx := sandbox.WithResolver(agent.WithSandboxRunInfo(gatedCtx(task, 0), agent.SandboxRunInfo{
+				TaskID: task.ID, ScopeDomains: []string{"example.com"},
+				ScopeCIDRs: []string{"127.0.0.1/32", approved + "/32", rebound + "/32"},
+			}), dns.lookup)
+			tool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy_flip", Kind: "http", Exec: execJSON(t, map[string]any{
+				"method": "GET", "url": target.URL + "/", "proxy": "http://" + proxyKey, "use_recording_proxy": true,
+			})})
+			call := func() (string, bool) { return callTool(t, tool, ctx, `{}`, nil) }
+			approveTarget(t, g, task, tool, call, targetKey)
+			approveTarget(t, g, task, tool, call, proxyKey)
+			if out, isErr := call(); isErr || !strings.Contains(out, "CANARY_BODY") || approvedHits.Load() != 1 {
+				t.Fatalf("approved proxy: error=%v out=%q approved hits=%d", isErr, out, approvedHits.Load())
+			}
+
+			// The sandbox's scope check of the proxy still sees the approved
+			// address; the lookup of the dial sees the rebound one.
+			dns.rebindAfterLookups(1, false)
+			changes := 0
+			httpToolTransportHook = func() {
+				changes++
+				g.m.mu.Lock()
+				tc.change(g.m)
+				g.m.mu.Unlock()
+			}
+			t.Cleanup(func() { httpToolTransportHook = nil })
+			out, isErr := call()
+			httpToolTransportHook = nil
+			if changes != 1 {
+				t.Fatalf("the operator state changed %d times during the call, want 1", changes)
+			}
+			if n := reboundHits.Load(); n != 0 {
+				t.Fatalf("the rebound address %s received %d request(s) after the operator state changed: error=%v out=%q", rebound, n, isErr, out)
+			}
+			if !isErr || !strings.Contains(out, "TARGET_RESOLVE_FAILED") {
+				t.Fatalf("rebound proxy after the operator state changed: error=%v out=%q, want TARGET_RESOLVE_FAILED", isErr, out)
+			}
+			if n := approvedHits.Load(); n != 1 {
+				t.Fatalf("the approved address received %d request(s), want 1", n)
+			}
+		})
+	}
+}
