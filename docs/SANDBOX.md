@@ -88,6 +88,30 @@ worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
 [the worker Dockerfile](../Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
 
+`nmap` on the worker PATH is a TCP connect scan through the task proxy
+([cmd/artex-nmap](../cmd/artex-nmap), installed as `/usr/local/bin/nmap`). The
+worker has no default route and stock nmap ignores `ALL_PROXY`, so
+`/usr/bin/nmap` reports every port of an approved target `filtered
+(net-unreach)`. The shim makes one SOCKS5 CONNECT through the task proxy per
+target and port, so the proxy's scope, never-list and audit log decide every
+connection. A port is `open` only when the proxy made the connection. Every
+other port is `inconclusive`, because the proxy refuses an out-of-scope or
+denylisted address, a closed port, a filtered port and an unreachable host
+alike; a scan with no usable proxy says so and exits 1. It takes `-sT -Pn -n
+-6 -p -oN -oX --open --reason -v -d -T --max-rate --max-retries
+--unprivileged` and single IP address or host name targets, refuses raw SYN,
+UDP, ICMP and other raw-packet modes, and is bounded to 1024 connections per
+run, 16 in flight (1 at `-T0` to `-T2`), 10 seconds per connection and 5
+minutes per run. Version detection (`-sV`), default scripts (`-sC`) and other
+script options (`--script`) are not supported and are refused with the list of
+supported options; OS detection (`-O`) and `-A` are refused as raw-packet
+modes. Results of the stock `/usr/bin/nmap` in the worker, `filtered` or
+`net-unreach`, are inconclusive, not evidence that a port is closed or
+filtered. Without `-p` it scans
+the 1000 most frequent ports of nmap's services file. The proxy resolves a host
+name target, so the `-oX` output of such a scan has no address and
+`ingest_scan_output` skips it: scan the address to ingest the result.
+
 In required mode, a finding retest gets its own worker, egress proxy and
 workspace at `tasks/retest-<conversation-id>`. Bash and the confined file tools
 share that workspace. The first retest turn inherits the source task's current
