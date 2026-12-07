@@ -2896,5 +2896,10 @@
   "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.": "Activé : les approbations de cette tâche sont acceptées automatiquement et enregistrées comme décisions Turbo. Les règles de blocage et les contrôles réseau s'appliquent toujours ; les approbations de modifications persistantes et des commandes qu'une règle de refus peut cibler attendent toujours un opérateur.",
   "Off: approvals of this task wait for an operator.": "Désactivé : les approbations de cette tâche attendent un opérateur.",
   "Turbo mode accepts approvals automatically for {count} unfinished tasks. Block rules and other network controls still apply.": "Le mode Turbo accepte automatiquement les approbations pour {count} tâches inachevées. Les règles de blocage et les autres contrôles réseau s'appliquent toujours.",
-  "Turbo": "Turbo"
+  "Turbo": "Turbo",
+  "SSRF verification": "Vérification SSRF",
+  "Use the exact HTTP(S) verification URL required by your SRC program. This global setting applies to new agent runs, including tasks for other programs. Clear it to restore default behavior.": "Utilisez l’URL HTTP(S) exacte exigée par votre programme SRC. Ce réglage global s’applique aux nouvelles exécutions des agents, y compris aux tâches d’autres programmes. Videz le champ pour rétablir le comportement par défaut.",
+  "Verification URL": "URL de vérification",
+  "The complete URL is shared with agents; do not include credentials. Saving does not contact the URL or verify SSRF. This guides agents, not network access controls.": "L’URL complète est transmise aux agents ; n’y incluez aucun identifiant secret. L’enregistrement ne contacte pas l’URL et ne vérifie pas la SSRF. Ce réglage guide les agents, sans contrôler les accès réseau.",
+  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "L’enregistrement LLM peut conserver cette URL dans l’historique des requêtes. Effacer ce réglage ne supprime pas les enregistrements antérieurs."
 }
