@@ -64,10 +64,21 @@ type taskCtxInfo struct{ taskID, agentName string }
 // the task's exploration stream (making them appear inline in session transcripts).
 func WithTaskContext(ctx context.Context, taskID, agentName string, emit func(db.Activity)) context.Context {
 	ctx = context.WithValue(ctx, taskInfoCtxKey, taskCtxInfo{taskID, agentName})
-	if emit != nil {
-		ctx = context.WithValue(ctx, taskEmitCtxKey, emit)
+	// Rebinding a task without an emitter must not inherit the previous task's sink.
+	return context.WithValue(ctx, taskEmitCtxKey, emit)
+}
+
+// TaskActivityEmitter returns the runtime's sink only when both independently
+// attached task scopes name the same task and neither is a conversation.
+func TaskActivityEmitter(ctx context.Context) func(db.Activity) {
+	id, _ := taskInfoFromCtx(ctx)
+	scope, ok := TargetScopeFromContext(ctx)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if !ok || err != nil || n <= 0 || strconv.FormatInt(n, 10) != id || id != scope.TaskID ||
+		scope.ConversationID != 0 || ConvIDFromContext(ctx) != 0 {
+		return nil
 	}
-	return ctx
+	return taskEmitFromCtx(ctx)
 }
 
 func taskInfoFromCtx(ctx context.Context) (taskID, agentName string) {
