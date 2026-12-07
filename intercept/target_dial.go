@@ -21,10 +21,14 @@ import (
 // on its own when it connects: a name can answer differently in between. In a
 // gated scope the dialer takes a second, independent decision on the address
 // it is asked to connect to (the target of the call, of a redirect hop, or a
-// proxy). It resolves the name afresh, compares the answer with the pins, and
-// connects only to the addresses it compared, never to the name. It never
+// proxy). It resolves the name afresh and compares the answer with the pins;
+// under a pin, a grant or a stored exemption it connects only to the addresses
+// it compared, never to the name. A derived exemption is neither resolved nor
+// compared: the dialer connects to the address as it received it, or for
+// PinnedDialerDirectAt to the one address the other layer allowed. It never
 // waits: an address no pin covers finds or opens the approval request and
-// fails the connection at once with TARGET_APPROVAL_PENDING.
+// fails the connection at once with TARGET_APPROVAL_PENDING, unless the gate
+// was switched off meanwhile, when it dials as with the gate off.
 
 // baseDial opens a connection with the dialer settings of http.DefaultTransport.
 var baseDial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
@@ -72,8 +76,11 @@ func pinnedDial(ctx context.Context, toolName string, scoped bool, network, addr
 
 // PinnedDialerDirect is PinnedDialer for a connection ARTEX opens itself to a
 // named hop, such as a custom HTTP tool's own proxy. The hop is not behind the
-// proxy: the dial is checked and opened on the addresses the decision compared,
-// so a pin for its name cannot be satisfied by a name that later rebinds.
+// proxy: under a pin, a grant or a stored exemption the dial is checked and
+// opened on the addresses the decision compared, so a pin for its name cannot
+// be satisfied by a name that later rebinds. A derived exemption does not
+// compare: addr is dialled as received, a name resolved again at the connect,
+// as with the gate off.
 func PinnedDialerDirect(toolName string) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	dial := PinnedDialer(toolName, true)
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
