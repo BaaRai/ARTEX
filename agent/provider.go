@@ -476,9 +476,7 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		if wireFormat != llm.FormatOpenAIResponses {
 			return nil, errors.New("extra arguments require the OpenAI Responses format")
 		}
-		qt := client.Transport.(quotaAwareTransport)
-		qt.extraBody = extraBody
-		client.Transport = qt
+		client.Transport = extraBodyTransport{base: client.Transport, extraBody: extraBody}
 	}
 	lc := llm.Config{
 		Format:     wireFormat,
@@ -573,7 +571,7 @@ func ParseExtraBody(raw string) (map[string]json.RawMessage, error) {
 	}
 	for key := range extra {
 		switch key {
-		case "model", "input", "instructions", "tools", "tool_choice", "stream", "max_output_tokens", "previous_response_id", "conversation":
+		case "model", "input", "instructions", "tools", "tool_choice", "stream", "store", "prompt_cache_key", "max_output_tokens", "previous_response_id", "conversation":
 			return nil, fmt.Errorf("extra arguments cannot replace %q", key)
 		}
 	}
@@ -619,6 +617,21 @@ func mergeExtraBody(req *http.Request, extra map[string]json.RawMessage) (*http.
 	return copy, nil
 }
 
+// extraBodyTransport merges profile fields before the inner transport records
+// or sends a Responses request. The inner transport is already configured.
+type extraBodyTransport struct {
+	base      http.RoundTripper
+	extraBody map[string]json.RawMessage
+}
+
+func (t extraBodyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req, err := mergeExtraBody(req, t.extraBody)
+	if err != nil {
+		return nil, err
+	}
+	return t.base.RoundTrip(req)
+}
+
 // quotaAwareTransport preserves Norma's normal retry behavior except for a 429
 // whose body explicitly says the account quota/balance is exhausted. Norma's
 // retry loop treats every 429 as transient; normalizing only that response to
@@ -626,8 +639,6 @@ func mergeExtraBody(req *http.Request, extra map[string]json.RawMessage) (*http.
 // response body for provider-specific classification and audit logs.
 type quotaAwareTransport struct {
 	base http.RoundTripper
-	// Applied before recording so captures contain the actual request body.
-	extraBody map[string]json.RawMessage
 	// sessionHeaderKey, when non-empty, is the HTTP header name each request
 	// carries; its value is the session id read from the request context. Empty
 	// disables it. See Config.SessionHeaderKey.
@@ -638,13 +649,6 @@ type quotaAwareTransport struct {
 }
 
 func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if len(t.extraBody) > 0 {
-		var err error
-		req, err = mergeExtraBody(req, t.extraBody)
-		if err != nil {
-			return nil, err
-		}
-	}
 	// Custom session-id header: name is user-configured, value is THIS run's
 	// session id (norma stashes it on the context via transcript.WithSessionID).
 	// Stable across a session's turns and distinct across sessions — exactly what
