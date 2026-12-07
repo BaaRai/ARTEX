@@ -1171,6 +1171,7 @@ This repository is the actively maintained community continuation of ARTEX, orig
 
 - [Cairn](https://github.com/oritera/Cairn)
 - Approval-details UI inspired by [AegisHook](https://github.com/RuoJi6/AegisHook)
+- [CertSpotter CT Logs MCP Server](https://mcpstamp.com/free-servers/certspotter-ct-logs-security-mcp/) for zero-key certificate transparency reconnaissance and subdomain discovery
 
 ---
 
