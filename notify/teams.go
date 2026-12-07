@@ -2,12 +2,14 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // teamsChannel implements Microsoft Teams through Workflows (Power Automate)
@@ -142,5 +144,171 @@ func (c teamsChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	if err := c.Validate(cfg); err != nil {
 		return 0, Permanent(err)
 	}
-	return 0, Permanent(errors.New("not implemented"))
+	card, kept := teamsCard(m)
+	// A Workflows trigger answers 202 Accepted with an empty body; failures
+	// carry a meaningful status (400 for a card it cannot read, 401/404 for a
+	// revoked or deleted flow, 429 when throttled), which doJSON already
+	// classifies as retryable or permanent. Its errors show only the host:
+	// the sig secret in the query never reaches last_error.
+	if _, err := doJSON(ctx, "POST", cfgString(cfg, "webhook"), nil, teamsPayload(card)); err != nil {
+		return 0, err
+	}
+	return kept, nil
+}
+
+// teamsCardBudget is the most bytes the JSON request body may take. Teams
+// documents about 28 KB per message; the budget leaves headroom for the
+// envelope Teams and the flow add around the card.
+const teamsCardBudget = 24 * 1024
+
+// teamsCard renders the Adaptive Card and returns it together with the number
+// of items actually written (see Channel.Send).
+//
+// Every piece of dynamic text, trusted or not, is a TextRun inside a
+// RichTextBlock. Teams parses Markdown in TextBlock and Fact text and documents
+// no way to escape it, while TextRun text is documented as never parsed as
+// Markdown. So finding text (titles, summaries, assets: target and model
+// output) is shown as written and cannot form a link, bold text that passes for
+// a field label, or a list. It is also single-lined, as in Slack, so a digest
+// cannot show forged entries. Links come only from ARTEX's own link-back
+// setting and are buttons, never text.
+func teamsCard(m Message) (map[string]any, int) {
+	lim := m.limits()
+	var body []any
+	var values []map[string]any // runs of untrusted text, which the size guard may shorten
+	var actions []any
+	kept := 0
+	if m.Batch {
+		if m.HomeURL != "" {
+			actions = append(actions, teamsOpenURL("View all on the platform", m.HomeURL))
+		}
+		entry := func(it Item, idx int) map[string]any {
+			return teamsPlainRun(slackBatchLine(it, idx+1, lim))
+		}
+		// The title states the batch total; how many items follow it depends
+		// on the packing, so the reserve is measured with the longest form.
+		probe := teamsBuild([]any{teamsTitle(slackBatchTitle(m, m.Items[:0], len(m.Items)))}, actions)
+		reserve := teamsJSONSize(teamsPayload(probe)) + 80
+		// Entries are measured as they will be sent: JSON-encoded, plus the
+		// comma between array elements.
+		kept = packItemCount(m.Items, teamsCardBudget, reserve, "", byteSize, func(it Item, idx int) string {
+			raw, _ := json.Marshal(teamsBlock(entry(it, idx)))
+			return string(raw) + ","
+		})
+		items := m.Items[:kept]
+		body = append(body, teamsTitle(slackBatchTitle(m, items, len(m.Items))))
+		for i, it := range items {
+			run := entry(it, i)
+			values = append(values, run)
+			body = append(body, teamsBlock(run))
+		}
+	} else {
+		body = append(body, teamsTitle(markdownTitle(m)))
+		if len(m.Items) > 0 {
+			kept = 1
+			it := m.Items[0]
+			field := func(label, value string) {
+				run := teamsPlainRun(value)
+				values = append(values, run)
+				body = append(body, teamsBlock(map[string]any{"type": "TextRun", "text": label + ": ", "weight": "bolder"}, run))
+			}
+			if it.IsStatusChange() {
+				field("Status change", StatusLabel(it.FromStatus)+" → "+StatusLabel(it.ToStatus))
+			}
+			if it.VulnClass != "" && it.VulnClass != it.Title() {
+				field("Type", it.VulnClass)
+			}
+			if a := assetLine(it.Assets, lim.AssetsShown); OneLine(a, 0) != "" {
+				field("Assets", a)
+			}
+			if s := OneLine(it.Summary, lim.SummaryRunes); s != "" {
+				field("Summary", s)
+			}
+			if it.DetailURL != "" {
+				actions = append(actions, teamsOpenURL("View details", it.DetailURL))
+			}
+		}
+	}
+	card := teamsBuild(body, actions)
+	teamsShrink(card, values)
+	return card, kept
+}
+
+// teamsShrink is the final size guard: with the summary and asset limits set
+// to 0 ("no limit"), a single field can outgrow the budget on its own. It
+// halves the longest untrusted run until the request fits. Digest packing
+// already keeps a digest under the budget, except a first entry that is too
+// long by itself, which this also covers.
+func teamsShrink(card map[string]any, values []map[string]any) {
+	for teamsJSONSize(teamsPayload(card)) > teamsCardBudget {
+		var longest map[string]any
+		n := 0
+		for _, r := range values {
+			if l := utf8.RuneCountInString(r["text"].(string)); l > n {
+				longest, n = r, l
+			}
+		}
+		if longest == nil || n <= 1 {
+			return
+		}
+		longest["text"] = TruncateRunes(longest["text"].(string), n/2)
+	}
+}
+
+// teamsPayload wraps a card in the message envelope Workflows webhooks expect.
+func teamsPayload(card map[string]any) map[string]any {
+	return map[string]any{
+		"type": "message",
+		"attachments": []any{map[string]any{
+			"contentType": "application/vnd.microsoft.card.adaptive",
+			"contentUrl":  nil,
+			"content":     card,
+		}},
+	}
+}
+
+func teamsBuild(body, actions []any) map[string]any {
+	card := map[string]any{
+		"type":    "AdaptiveCard",
+		"version": "1.4",
+		"msteams": map[string]any{"width": "Full"},
+		"body":    body,
+	}
+	if len(actions) > 0 {
+		card["actions"] = actions
+	}
+	return card
+}
+
+// teamsTitle is the bold first line; its text is trusted wording around
+// single-lined finding text, and it is a TextRun like everything else.
+func teamsTitle(text string) map[string]any {
+	return teamsBlock(map[string]any{"type": "TextRun", "text": OneLine(text, 0), "weight": "bolder", "size": "medium"})
+}
+
+// teamsPlainRun is a run of untrusted text, single-lined.
+func teamsPlainRun(text string) map[string]any {
+	return map[string]any{"type": "TextRun", "text": OneLine(text, 0)}
+}
+
+func teamsBlock(runs ...map[string]any) map[string]any {
+	inlines := make([]any, len(runs))
+	for i, r := range runs {
+		inlines[i] = r
+	}
+	return map[string]any{"type": "RichTextBlock", "inlines": inlines}
+}
+
+func teamsOpenURL(title, u string) map[string]any {
+	return map[string]any{"type": "Action.OpenUrl", "title": title, "url": u}
+}
+
+// teamsJSONSize measures v as doJSON will send it (encoding/json, with its
+// HTML escaping of <, > and &, which can grow text six-fold).
+func teamsJSONSize(v any) int {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return 0
+	}
+	return len(raw)
 }
