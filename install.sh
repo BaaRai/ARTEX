@@ -199,7 +199,7 @@ ensure_buildx(){
 DOCKER_SOCK_RESOLVED=""
 DOCKER_ENGINE_PODMAN=0
 resolve_docker_sock(){
-  local sock="" engine=""
+  local sock="" engine="" ctx_host=""
   DOCKER_SOCK_RESOLVED=""
   DOCKER_ENGINE_PODMAN=0
   case "${DOCKER_HOST:-}" in
@@ -224,6 +224,17 @@ resolve_docker_sock(){
       sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
     fi
     [ -n "$sock" ] || sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock"
+  fi
+  # A Docker engine whose active context is not the default socket (OrbStack,
+  # Colima, Rancher Desktop, rootless Docker) registers its real endpoint with
+  # the CLI; ask for it instead of assuming the Docker default (issue #742).
+  # The default context already reports unix:///var/run/docker.sock, so this is
+  # a no-op for a stock Docker Engine and keeps existing .env files unchanged.
+  if [ -z "$sock" ] && [ "$DOCKER_ENGINE_PODMAN" = 0 ] && command -v docker >/dev/null 2>&1; then
+    ctx_host="$(docker context inspect --format '{{ .Endpoints.docker.Host }}' 2>/dev/null || true)"
+    case "$ctx_host" in
+      unix://*) sock="${ctx_host#unix://}" ;;
+    esac
   fi
   [ -n "$sock" ] || sock="/var/run/docker.sock"
 
