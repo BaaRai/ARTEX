@@ -177,6 +177,21 @@ type targetCheck struct {
 	// pins are the active pins of the scope, read once per run (pinsRead).
 	pins     []*db.TargetPin
 	pinsRead bool
+	// preresolved, when set, is consulted by resolve() before any real
+	// lookup: a trusted caller (the sandbox egress policy, in
+	// ARTEX_SANDBOX=required mode) already resolved and validated this
+	// exact host:port, so resolve() reuses that answer instead of
+	// performing a second, independent resolution. See sandboxIdentityFor
+	// in sandbox_identity.go and its use in dialTarget.
+	preresolved *preresolvedTarget
+}
+
+// preresolvedTarget is a (host, port) -> already-validated addresses pair
+// that resolve() returns instead of doing a real lookup.
+type preresolvedTarget struct {
+	host string
+	port int
+	ips  []string
 }
 
 // activePins returns the active pins that may cover (host, port). The pins of
@@ -478,6 +493,14 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 
 // resolve fills the addresses of a name. fresh skips the cache.
 func (c *targetCheck) resolve(ct *checkedTarget, fresh bool) {
+	if p := c.preresolved; p != nil && p.host == ct.Host && p.port == ct.Port {
+		// Already resolved and validated by the sandbox egress policy for
+		// this exact host:port: reuse that answer instead of a second,
+		// independent lookup. A mismatched port or a different host falls
+		// through to an ordinary lookup below.
+		ct.ips, ct.resolver, ct.resolvedAt, ct.err = p.ips, "sandbox-policy", time.Now(), nil
+		return
+	}
 	ct.resolver = c.i.resolve.name()
 	res, err := c.i.resolve.lookup(c.ctx, ct.Host, fresh)
 	ct.ips, ct.resolvedAt, ct.err = res.ips, res.at, err

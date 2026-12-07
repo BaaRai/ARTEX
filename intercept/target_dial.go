@@ -100,10 +100,39 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 		res := undeterminedTarget(ctx, scope, toolName, input, "the address of the connection could not be read ("+err.Error()+")")
 		return nil, &dialError{code: res.Code, target: addr, reason: res.Reason}
 	}
+	// If the sandbox egress policy already resolved and validated this exact
+	// address for a real hostname (ARTEX_SANDBOX=required mode: see
+	// agent/sandbox.go and WithSandboxIdentity), check and pin this
+	// connection on that hostname instead of the literal address it is
+	// made to. Without this, a sandboxed connection is identified only by
+	// its resolved IP, and a pin or approval granted for a hostname -- the
+	// only way one is ever granted today -- can never match it. This adds
+	// no second resolution: dialAddrs below still dials exactly the
+	// address recorded here, nothing else.
+	//
+	// The recorded "host" is only ever promoted to a domain target when it
+	// is not itself a literal IP: an operator can approve or scope a target
+	// by a literal IP/CIDR today, and the sandbox dialer's own host (from
+	// net.SplitHostPort) is exactly that literal IP whenever a tool dials
+	// an address directly rather than through a name. Forcing such a dial
+	// to TargetDomain would stop it from ever matching an IP- or
+	// CIDR-scoped pin, exemption or grant -- a regression this must not
+	// introduce. normalizeHost is the same canonicalization
+	// WithSandboxIdentity already applied when it recorded host (and the one
+	// every asset rule and operator-approved target is written in), so this
+	// is a kind check on a value already in canonical form, not a second,
+	// looser normalization that could disagree with it.
+	var preresolved *preresolvedTarget
+	if host, ip, ok := sandboxIdentityFor(ctx, addr); ok {
+		if kind, canon, ok := normalizeHost(host, true); ok && kind == TargetDomain {
+			preresolved = &preresolvedTarget{host: canon, port: t.Port, ips: []string{ip.String()}}
+			t.Kind, t.Host = TargetDomain, canon
+		}
+	}
 	blocked := func(res TargetResult) error {
 		return &dialError{code: res.Code, target: t.String(), reason: res.Reason}
 	}
-	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, fresh: true, direct: true}
+	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, fresh: true, direct: true, preresolved: preresolved}
 	unpinned, res := c.run([]Target{t})
 	if res.Code != "" {
 		return nil, blocked(res)
