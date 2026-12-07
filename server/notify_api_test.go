@@ -1225,3 +1225,58 @@ func TestNotifyLimitValue(t *testing.T) {
 		}
 	}
 }
+
+// TestNotifyRenderFailureKeepsToken pins down that a realtime delivery which
+// fails to render, and so never makes an HTTP request, does not use a
+// rate-limit token. Only deliveries that reach the channel count as used; the
+// rest of the allowance goes back into the bucket.
+func TestNotifyRenderFailureKeepsToken(t *testing.T) {
+	f := newNotifyFixture(t)
+	hook := newFakeWebhook(t)
+	const rate = 3
+	chID := f.createChannel(t, map[string]any{
+		"name":         "render failure token",
+		"kind":         notify.KindDingTalk,
+		"rate_per_min": rate,
+		"config":       map[string]any{"webhook": hook.URL},
+	})
+	ctx := context.Background()
+	ch := f.channel(t, chID)
+	t0 := time.Now()
+	tick := func(i int) {
+		t.Helper()
+		if _, _, err := f.pg.FanOutPendingEvents(ctx, 500); err != nil {
+			t.Fatalf("fan-out failed: %v", err)
+		}
+		f.n.stepChannel(ctx, ch, "", t0.Add(time.Duration(i)*notifyTick))
+	}
+
+	// Three findings; the snapshots of two of them cannot be parsed.
+	f.record(t, "render failure good", "high")
+	bad1 := f.record(t, "render failure bad 1", "high")
+	bad2 := f.record(t, "render failure bad 2", "high")
+	if _, err := f.pg.Exec(`UPDATE notification_events SET snapshot='"broken"'::jsonb WHERE finding_id = ANY($1) AND NOT fanned_out`,
+		[]int64{bad1, bad2}); err != nil {
+		t.Fatal(err)
+	}
+	tick(0)
+	if hook.count() != 1 {
+		t.Fatalf("tick 0 sent %d messages, want 1", hook.count())
+	}
+	var failed int
+	if err := f.pg.QueryRow(`SELECT count(*) FROM notification_deliveries WHERE channel_id=$1 AND state=$2`,
+		chID, db.NotifyStateFailed).Scan(&failed); err != nil {
+		t.Fatal(err)
+	}
+	if failed != 2 {
+		t.Fatalf("%d deliveries failed, want 2 (the broken snapshots)", failed)
+	}
+
+	// Two tokens were not used by a request, so the next finding goes out on
+	// the next tick instead of waiting for a refill.
+	f.record(t, "render failure next", "high")
+	tick(1)
+	if hook.count() != 2 {
+		t.Fatalf("the next finding was not sent on the next tick (sent %d in total) — failed renders used tokens", hook.count())
+	}
+}

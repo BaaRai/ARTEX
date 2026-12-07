@@ -236,9 +236,10 @@ func digestTickPlan() (tokens, claimLimit int) {
 }
 
 // stepRealtime claims and delivers a channel's realtime tasks, one message per
-// vulnerability. It returns how many deliveries it claimed, which is the number
-// of tokens the round used: the caller returns the rest of its allowance to the
-// bucket.
+// vulnerability. It returns how many messages it sent (deliveries that reached
+// the channel; a failed render or an unregistered kind makes no request), which
+// is the number of tokens the round used: the caller returns the rest of its
+// allowance to the bucket.
 func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel, allow int, baseURL string) int {
 	deliveries, err := n.pg.ClaimRealtimeDeliveries(ctx, ch.ID, allow, notifyLease)
 	if err != nil {
@@ -251,25 +252,28 @@ func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel,
 	channel, cfg, ok := n.adapt(ch)
 	if !ok {
 		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), fmt.Sprintf("channel type %q is not registered", ch.Kind))
-		return len(deliveries)
+		return 0
 	}
 	limits := notifyLimits(n.pg)
+	sent := 0
 	for _, dl := range deliveries {
 		msg, err := n.renderSingle(ctx, dl, baseURL, limits)
 		if err != nil {
 			// A render failure is a local data problem; retrying will not help.
+			// No request was made, so it uses no token.
 			_ = n.pg.FailDeliveries(ctx, []int64{dl.ID}, err.Error())
 			continue
 		}
 		n.send(ctx, channel, cfg, msg, []*db.NotificationDelivery{dl})
+		sent++
 	}
-	return len(deliveries)
+	return sent
 }
 
 // stepDigest aggregates a channel's pending deliveries into one message and sends
-// it when the batch is due. It returns the number of messages the round used:
-// 1 once it has claimed a batch, 0 when nothing was due or claimed, so the caller
-// can return the unused token to the bucket.
+// it when the batch is due. It returns the number of messages the round sent:
+// 1 once it has sent a batch, 0 when nothing was due, claimed or renderable (no
+// request made), so the caller can return the unused token to the bucket.
 func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, allow int, baseURL string) int {
 	window := n.digestInterval()
 	due, err := n.pg.DigestBatchDue(ctx, ch.ID, window)
@@ -291,12 +295,12 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 	channel, cfg, ok := n.adapt(ch)
 	if !ok {
 		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), fmt.Sprintf("channel type %q is not registered", ch.Kind))
-		return 1
+		return 0
 	}
 	msg, included, err := n.renderBatch(ctx, deliveries, baseURL, int(window.Minutes()), notifyLimits(n.pg))
 	if err != nil {
 		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), err.Error())
-		return 1
+		return 0
 	}
 	// Deliveries whose snapshots were broken and did not make it into the message
 	// must be marked failed explicitly. Otherwise they stay outside `included`,
