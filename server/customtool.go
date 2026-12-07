@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -804,12 +805,21 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// under the noise profile (off by default: the base transport itself). It is
 	// resolved per request, so a changed profile applies to the next call.
 	var base http.RoundTripper = http.DefaultTransport
-	tr := s.httpToolTransport(ctx, key, spec)
+	tr, recorder := s.httpToolTransport(ctx, key, spec)
 	if sbPolicy != nil {
 		tr = sandboxHTTPTransport(tr, policyFn)
 	}
 	if tr != nil {
 		base = tr
+		if emit := intercept.TaskActivityEmitter(ctx); recorder && emit != nil {
+			observer := &nativeHTTPObserver{base: tr, origin: req.URL}
+			base = observer
+			defer func() {
+				for _, receipt := range observer.receipts {
+					emit(db.Activity{Kind: "native_http_response_id", Tool: key, Metadata: encodeJSON(receipt)})
+				}
+			}()
+		}
 	}
 	client.Transport = egress.Current().Transport(key, base)
 	resp, err := client.Do(req)
@@ -999,18 +1009,18 @@ func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sand
 // so does the tool's own proxy outside required mode. In required mode the
 // proxy was gated in runHTTPTool and the sandbox dialer connects only to the
 // in-scope address it resolved (sandboxHTTPTransport).
-func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExec) *http.Transport {
-	if tr := s.httpProxyTransport(spec); tr != nil {
+func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExec) (*http.Transport, bool) {
+	if tr, recorder := s.httpProxyTransport(spec); tr != nil {
 		if intercept.GateOn(ctx) && !agent.SandboxRequired() && s.toolOwnProxy(spec) != "" {
 			// The proxy hop is direct: the dial resolves and pins its addresses,
 			// so a proxy name that later answers another address is refused.
 			tr.DialContext = intercept.PinnedDialerDirect(key)
 			tr.DisableKeepAlives = true
 		}
-		return tr
+		return tr, recorder
 	}
 	if !intercept.GateOn(ctx) {
-		return nil
+		return nil, false
 	}
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
@@ -1022,12 +1032,12 @@ func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExe
 	tr.DialContext = intercept.PinnedDialer(key, true)
 	// One request per call: no idle connection outlives the call.
 	tr.DisableKeepAlives = true
-	return tr
+	return tr, false
 }
 
 // httpProxyTransport builds a Transport for the http tool's proxy config, or nil
 // (direct). use_recording_proxy routes through the recording proxy + trusts its CA.
-func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
+func (s *Server) httpProxyTransport(spec httpExec) (*http.Transport, bool) {
 	proxyStr := proxyURLString(spec.Proxy)
 	var caFile string
 	if spec.UseRecordingProxy {
@@ -1039,11 +1049,11 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 		}
 	}
 	if proxyStr == "" {
-		return nil
+		return nil, false
 	}
 	pu, err := url.Parse(proxyStr)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
 	if caFile != "" {
@@ -1056,7 +1066,10 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 			}
 		}
 	}
-	return tr
+	// This is the same selection that built the transport. A global or
+	// explicitly configured proxy can have the very same loopback address.
+	ip, _ := netip.ParseAddr(pu.Hostname())
+	return tr, caFile != "" && pu.User == nil && ip.Unmap().IsLoopback()
 }
 
 // toolOwnProxy returns the proxy URL of the tool's own exec.proxy when the call
