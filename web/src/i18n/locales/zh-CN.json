@@ -2925,5 +2925,22 @@
   "Original excerpt": "原始摘录",
   "Source unavailable": "来源不可用",
   "Older candidates": "更早的候选信息",
-  "Activity": "活动"
+  "Activity": "活动",
+  "Assign to company ({count})": "分配到公司（{count}）",
+  "Assign to company": "分配到公司",
+  "The selected domains are added to the company scope. An existing operator entry stays as it is, and an agent entry becomes operator-approved.": "所选域名会加入公司范围。已有的运营者条目保持不变，代理添加的条目将变为运营者已批准。",
+  "Select a company": "选择公司",
+  "Domains": "域名",
+  "No domains selected": "未选择域名",
+  "{count} domains will be written to the scope": "{count} 个域名将写入范围",
+  "Reason": "原因",
+  "Why these domains belong to the company": "这些域名为何属于该公司",
+  "Assigning.": "正在分配。",
+  "Assign {count}": "分配 {count} 个",
+  "Assigned from the assets table": "从资产表分配",
+  "{count} added": "已添加 {count} 个",
+  "{count} already present": "已存在 {count} 个",
+  "{count} invalid": "{count} 个无效",
+  "Company scope updated: {summary}": "公司范围已更新：{summary}",
+  "Assign failed: {error}": "分配失败：{error}"
 }

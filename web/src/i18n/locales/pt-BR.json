@@ -2925,5 +2925,22 @@
   "Original excerpt": "Trecho original",
   "Source unavailable": "Fonte indisponível",
   "Older candidates": "Candidatos anteriores",
-  "Activity": "Atividade"
+  "Activity": "Atividade",
+  "Assign to company ({count})": "Atribuir à empresa ({count})",
+  "Assign to company": "Atribuir à empresa",
+  "The selected domains are added to the company scope. An existing operator entry stays as it is, and an agent entry becomes operator-approved.": "Os domínios selecionados são adicionados ao escopo da empresa. Uma entrada do operador existente permanece como está e uma entrada do agente passa a ser aprovada pelo operador.",
+  "Select a company": "Selecionar uma empresa",
+  "Domains": "Domínios",
+  "No domains selected": "Nenhum domínio selecionado",
+  "{count} domains will be written to the scope": "{count} domínios serão gravados no escopo",
+  "Reason": "Motivo",
+  "Why these domains belong to the company": "Por que estes domínios pertencem à empresa",
+  "Assigning.": "Atribuindo.",
+  "Assign {count}": "Atribuir {count}",
+  "Assigned from the assets table": "Atribuído a partir da tabela de ativos",
+  "{count} added": "{count} adicionados",
+  "{count} already present": "{count} já presentes",
+  "{count} invalid": "{count} inválidos",
+  "Company scope updated: {summary}": "Escopo da empresa atualizado: {summary}",
+  "Assign failed: {error}": "Falha ao atribuir: {error}"
 }

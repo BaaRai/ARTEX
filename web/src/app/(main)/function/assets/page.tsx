@@ -130,6 +130,22 @@ export default function AssetsPage() {
   const selected = state.selection;
   const { ids: deleteIds, open: deleteOpen, deleting } = state.assetDelete;
 
+  // "Assign to company": only the domain tabs, and only what this page shows.
+  const assignable = tab === "root_domain" || tab === "subdomain";
+  const [assignOpen, setAssignOpen] = React.useState(false);
+  const assignRules = React.useMemo<CompanyScopeRule[]>(() => {
+    const seen = new Set<string>();
+    const rules: CompanyScopeRule[] = [];
+    for (const asset of rows) {
+      if (!selected.has(asset.id)) continue;
+      const host = (asset.domain ?? asset.root_domain ?? "").trim().toLowerCase();
+      if (!host || seen.has(host)) continue;
+      seen.add(host);
+      rules.push({ kind: "domain", value: host });
+    }
+    return rules;
+  }, [rows, selected]);
+
   // company delete
   const {
     target: companyDeleteTarget,
@@ -286,6 +302,11 @@ export default function AssetsPage() {
           <span className="text-sm text-muted-foreground tabular-nums">
             {t("{count} assets in total", { count: totalAssets })}
           </span>
+          {assignable && assignRules.length > 0 && (
+            <Button variant="outline" size="sm" onClick={() => setAssignOpen(true)}>
+              <BuildingIcon className="size-3.5" /> {t("Assign to company ({count})", { count: assignRules.length })}
+            </Button>
+          )}
           {selected.size > 0 && (
             <Button
               variant="destructive"
@@ -303,6 +324,17 @@ export default function AssetsPage() {
           <CompanyDialog onSaved={refresh} />
         </div>
       </div>
+
+      <AssignToCompanyDialog
+        open={assignOpen}
+        onOpenChange={setAssignOpen}
+        rules={assignRules}
+        companies={companies}
+        onAssigned={() => {
+          dispatch({ type: "selection/cleared" });
+          refresh();
+        }}
+      />
 
       <Tabs
         value={tab}
@@ -1230,6 +1262,119 @@ function AppendScopeDialog({ company, onSaved }: { company: Company; onSaved: ()
           </Button>
           <Button onClick={submit} disabled={busy || parsedScope.rules.length === 0 || parsedScope.errors.length > 0}>
             {busy ? t("Saving…") : t("Append")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AssignToCompanyDialog({
+  open,
+  onOpenChange,
+  rules,
+  companies,
+  onAssigned,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  rules: CompanyScopeRule[];
+  companies: Company[];
+  onAssigned: () => void;
+}) {
+  const [companyID, setCompanyID] = React.useState("");
+  const [reason, setReason] = React.useState("");
+  const [saving, setSaving] = React.useState(false);
+
+  // Every open starts from a clean slate: the previous company and reason must
+  // not leak into an assignment the operator did not describe.
+  React.useEffect(() => {
+    if (!open) return;
+    setCompanyID("");
+    setReason(t("Assigned from the assets table"));
+  }, [open]);
+
+  const canSubmit = companyID !== "" && rules.length > 0 && !saving;
+
+  const submit = async () => {
+    if (!canSubmit) return;
+    setSaving(true);
+    try {
+      const res = await api.addCompanyScope(Number(companyID), rules, reason.trim());
+      const parts = [t("{count} added", { count: res.added })];
+      if (res.skipped > 0) parts.push(t("{count} already present", { count: res.skipped }));
+      if (res.invalid > 0) parts.push(t("{count} invalid", { count: res.invalid }));
+      toast.success(t("Company scope updated: {summary}", { summary: parts.join(", ") }));
+      onOpenChange(false);
+      onAssigned();
+    } catch (e) {
+      toast.error(t("Assign failed: {error}", { error: String((e as Error)?.message ?? e) }));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t("Assign to company")}</DialogTitle>
+          <DialogDescription>
+            {t(
+              "The selected domains are added to the company scope. An existing operator entry stays as it is, and an agent entry becomes operator-approved.",
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        <FieldGroup>
+          <Field>
+            <FieldLabel>{t("Company")}</FieldLabel>
+            <Select value={companyID} onValueChange={setCompanyID}>
+              <SelectTrigger>
+                <SelectValue placeholder={t("Select a company")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {companies.map((c) => (
+                    <SelectItem key={c.id} value={String(c.id)}>
+                      {c.name}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field>
+            <FieldLabel>{t("Domains")}</FieldLabel>
+            <div className="max-h-40 overflow-y-auto rounded-md border p-2">
+              {rules.length === 0 ? (
+                <p className="text-sm text-muted-foreground">{t("No domains selected")}</p>
+              ) : (
+                <ul className="space-y-1 font-mono text-xs">
+                  {rules.map((r) => (
+                    <li key={r.value}>{r.value}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {t("{count} domains will be written to the scope", { count: rules.length })}
+            </p>
+          </Field>
+          <Field>
+            <FieldLabel>{t("Reason")}</FieldLabel>
+            <Input
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder={t("Why these domains belong to the company")}
+            />
+          </Field>
+        </FieldGroup>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
+            {t("Cancel")}
+          </Button>
+          <Button onClick={submit} disabled={!canSubmit}>
+            {saving ? t("Assigning.") : t("Assign {count}", { count: rules.length })}
           </Button>
         </DialogFooter>
       </DialogContent>
