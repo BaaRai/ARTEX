@@ -87,9 +87,10 @@ func PinnedDialerDirect(toolName string) func(ctx context.Context, network, addr
 // at (that IP and the port of addr). The gate decides on addr, the name, as
 // PinnedDialerDirect does, and the connection is opened to at and nowhere
 // else: under a pin, a grant or a stored exemption at must be one of the
-// addresses the decision compared, or the connection fails closed. A name that
-// answers another address between the approval and the dial is not dialled,
-// even when the other layer allows that address.
+// addresses the decision compared, or the connection fails closed, so a name
+// that answers another address between the approval and the dial is not
+// dialled, even when the other layer allows that address. A derived exemption
+// does not compare: at is dialled as the other layer allowed it.
 func PinnedDialerDirectAt(toolName string) func(ctx context.Context, network, addr, at string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr, at string) (net.Conn, error) {
 		if at == "" {
