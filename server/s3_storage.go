@@ -580,25 +580,29 @@ func (s *Server) initS3Helper() {
 		return
 	}
 
-	mux := http.NewServeMux()
-	requireHelperTok := func(next http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
-				writeErr(w, http.StatusUnauthorized, "unauthorized")
-				return
-			}
-			next(w, r)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
 		}
-	}
-	mux.HandleFunc("GET /list", requireHelperTok(s.s3List))
-	mux.HandleFunc("GET /read", requireHelperTok(s.s3Read))
-	mux.HandleFunc("GET /download", requireHelperTok(s.s3Download))
-	mux.HandleFunc("PUT /stream", requireHelperTok(s.s3StreamUpload))
-	mux.HandleFunc("POST /stream", requireHelperTok(s.s3StreamUpload))
-	mux.HandleFunc("DELETE /delete", requireHelperTok(s.s3Delete))
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/list":
+			s.s3List(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/read":
+			s.s3Read(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/download":
+			s.s3Download(w, r)
+		case (r.Method == http.MethodPut || r.Method == http.MethodPost) && r.URL.Path == "/stream":
+			s.s3StreamUpload(w, r)
+		case r.Method == http.MethodDelete && r.URL.Path == "/delete":
+			s.s3Delete(w, r)
+		default:
+			writeErr(w, http.StatusNotFound, "not found")
+		}
+	})
 
-	srv := &http.Server{Handler: mux}
+	srv := &http.Server{Handler: handler}
 	agent.SetGlobalS3Helper("http://"+ln.Addr().String(), token)
 	go func() {
 		_ = srv.Serve(ln)
