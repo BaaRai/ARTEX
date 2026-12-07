@@ -2861,5 +2861,18 @@
   "decisions from egress.jsonl": "egress.jsonl 中的决策",
   "The per-task audit file is not being written yet.": "任务的审计文件尚未写入。",
   "No decisions recorded yet.": "尚未记录任何决策。",
-  "Older entries are not shown.": "更早的条目未显示。"
+  "Older entries are not shown.": "更早的条目未显示。",
+  "List view": "列表视图",
+  "Grid view": "网格视图",
+  "Folder": "文件夹",
+  "Table": "表格",
+  "Empty file": "空文件",
+  "Showing first {shown} rows. Switch to Raw or download to see all rows.": "仅显示前 {shown} 行。切换到原始视图或下载文件以查看全部行。",
+  "Open in new tab": "在新标签页中打开",
+  "Resize panel": "调整面板宽度",
+  "{rows} rows · {cols} columns": "{rows} 行 · {cols} 列",
+  "This PDF could not be displayed.": "无法显示此 PDF。",
+  "This media file could not be played.": "无法播放此媒体文件。",
+  "Binary file · showing first {shown} of {total} (hex view).": "二进制文件 · 仅显示 {total} 中的前 {shown}（十六进制视图）。",
+  "Binary file · {total} (hex view).": "二进制文件 · {total}（十六进制视图）。"
 }

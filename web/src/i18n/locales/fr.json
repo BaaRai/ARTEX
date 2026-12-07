@@ -2861,5 +2861,18 @@
   "decisions from egress.jsonl": "décisions issues de egress.jsonl",
   "The per-task audit file is not being written yet.": "Le fichier d'audit de la tâche n'est pas encore écrit.",
   "No decisions recorded yet.": "Aucune décision enregistrée pour l'instant.",
-  "Older entries are not shown.": "Les entrées plus anciennes ne sont pas affichées."
+  "Older entries are not shown.": "Les entrées plus anciennes ne sont pas affichées.",
+  "List view": "Vue liste",
+  "Grid view": "Vue grille",
+  "Folder": "Dossier",
+  "Table": "Tableau",
+  "Empty file": "Fichier vide",
+  "Showing first {shown} rows. Switch to Raw or download to see all rows.": "Affichage des {shown} premières lignes. Passez en Brut ou téléchargez pour voir toutes les lignes.",
+  "Open in new tab": "Ouvrir dans un nouvel onglet",
+  "Resize panel": "Redimensionner le panneau",
+  "{rows} rows · {cols} columns": "{rows} lignes · {cols} colonnes",
+  "This PDF could not be displayed.": "Impossible d'afficher ce PDF.",
+  "This media file could not be played.": "Impossible de lire ce fichier multimédia.",
+  "Binary file · showing first {shown} of {total} (hex view).": "Fichier binaire · affichage des {shown} premiers octets sur {total} (vue hexadécimale).",
+  "Binary file · {total} (hex view).": "Fichier binaire · {total} (vue hexadécimale)."
 }

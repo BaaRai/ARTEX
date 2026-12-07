@@ -43,3 +43,12 @@ test("an image opened without content gets an empty editor buffer", () => {
   assert.equal(s.editor.content, "");
   assert.equal(s.editor.mode, "preview");
 });
+
+test("viewModeChanged toggles between list and grid views", () => {
+  assert.equal(initialWorkspacePageState.viewMode, "list");
+  const grid = workspacePageReducer(initialWorkspacePageState, { type: "viewModeChanged", viewMode: "grid" });
+  assert.equal(grid.viewMode, "grid");
+  assert.equal(workspacePageReducer(grid, { type: "viewModeChanged", viewMode: "grid" }), grid);
+  const back = workspacePageReducer(grid, { type: "viewModeChanged", viewMode: "list" });
+  assert.equal(back.viewMode, "list");
+});

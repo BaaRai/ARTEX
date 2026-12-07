@@ -615,11 +615,11 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(objUrl);
   },
-  // Loads a workspace image for the preview sheet, or null when it is larger
-  // than maxBytes. The Blob takes `type` from the caller's image allow-list,
+  // Loads a workspace file into a Blob for inline preview, or null when it is
+  // larger than maxBytes. The Blob takes `type` from the caller's allow-list,
   // not the server's guess, so a file that really holds HTML never becomes a
   // same-origin page if its object URL is opened in a tab.
-  workspaceImage: async (path: string, type: string, maxBytes: number, signal?: AbortSignal) => {
+  workspaceBlob: async (path: string, type: string, maxBytes: number, signal?: AbortSignal) => {
     if (MOCK) throw new Error(t("Binary file; online preview/editing is not supported."));
     const r = await apiFetch(`/workspace/download?path=${encodeURIComponent(path)}`, { signal });
     if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
@@ -629,6 +629,22 @@ export const api = {
     }
     const chunks = await readBodyCapped(r, maxBytes);
     return chunks && new Blob(chunks, { type });
+  },
+  workspaceImage: (path: string, type: string, maxBytes: number, signal?: AbortSignal) =>
+    api.workspaceBlob(path, type, maxBytes, signal),
+  // Loads up to the first maxBytes of a workspace file with a Range request on
+  // the download route, used for binary hex/ASCII inspection.
+  workspaceHead: async (path: string, maxBytes: number, signal?: AbortSignal) => {
+    if (MOCK) throw new Error(t("Binary file; online preview/editing is not supported."));
+    if (maxBytes <= 0) return new Uint8Array(0);
+    const r = await apiFetch(`/workspace/download?path=${encodeURIComponent(path)}`, {
+      signal,
+      headers: { Range: `bytes=0-${maxBytes - 1}` },
+    });
+    if (r.status === 416) return new Uint8Array(0);
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const chunks = await readBodyCapped(r, maxBytes);
+    return chunks && new Uint8Array(await new Blob(chunks).arrayBuffer());
   },
   // Loads up to the last maxBytes of a workspace file with a suffix Range
   // request on the download route, or null when the server sent more than
