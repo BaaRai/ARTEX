@@ -52,8 +52,12 @@ import {
  * What the file sheet shows: an image, the text preview and editor, the end of
  * a file over the server's read limit, or a download prompt.
  */
-function sheetView(file: WorkspaceFile): "image" | "text" | "tail" | "none" {
+function sheetView(
+  file: WorkspaceFile,
+): "image" | "spreadsheet" | "document" | "presentation" | "text" | "tail" | "none" {
   if (workspaceImageType(file.path)) return "image";
+  const office = workspaceOfficePreviewType(file.path);
+  if (office) return office.kind;
   if (file.too_large) return "tail";
   if (file.binary) return "none";
   return "text";
