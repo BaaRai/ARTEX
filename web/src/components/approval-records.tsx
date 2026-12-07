@@ -949,8 +949,6 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     };
   }, [load]);
 
-  const changePageSize = (next: number) => dispatch({ type: "pagination/sizeChanged", size: next });
-
   const changeFilter = (next: InterceptApprovalFilter) => {
     // An in-flight response for the old filter must not repopulate the table.
     request.current++;
@@ -1302,7 +1300,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
             pageSize={pageSize}
             total={total}
             onPageChange={(next) => dispatch({ type: "pagination/pageChanged", page: next })}
-            onPageSizeChange={changePageSize}
+            onPageSizeChange={(size) => dispatch({ type: "pagination/sizeChanged", size })}
             pageSizeOptions={[10, 20, 50]}
           />
         ) : null}
