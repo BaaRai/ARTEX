@@ -397,6 +397,77 @@ func TestFactProvenanceTiedToRecordedActivity(t *testing.T) {
 	}
 }
 
+// A tool_output fact whose evidence the server verified against a recorded
+// tool_result of the intent is stored as confidence=observed when the model
+// omitted the field (#1053): the tie prove_goal trusts is already established,
+// so a formatting detail must not keep a verified fact from proving a goal.
+// Every other path keeps its label: a caller-set confidence, an unverified tie,
+// a target-authored fact.
+func TestRecordFactDefaultsObservedOnVerifiedTie(t *testing.T) {
+	s := guardTaskStore(t)
+	intent := addGuardNode(t, s, db.KindIntent, map[string]any{"text": "fingerprint the site"}, "running")
+	if _, err := s.AppendActivity(db.Activity{NodeID: &intent, Kind: "tool_result", Tool: "Bash", Detail: "HTTP/1.1 200 OK\nServer: nginx/1.25.3"}); err != nil {
+		t.Fatal(err)
+	}
+	goal := addGuardNode(t, s, db.KindGoal, map[string]any{"text": "identify the web server"}, "open")
+
+	tsx := NewToolSet(s, "worker-11")
+	tsx.SetOwnerNode(intent)
+	record := func(input string) (int64, map[string]any) {
+		t.Helper()
+		out := callGuardTool(t, tsx.recordFact(), input).Flatten()
+		if !strings.HasPrefix(out, "fact recorded: ") {
+			t.Fatalf("record_fact: %q", out)
+		}
+		id, err := strconv.ParseInt(strings.TrimPrefix(out, "fact recorded: "), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := s.GetNode(id)
+		if err != nil || n == nil {
+			t.Fatalf("node %d: %v", id, err)
+		}
+		var p map[string]any
+		_ = json.Unmarshal(n.Payload, &p)
+		return id, p
+	}
+
+	// Omitted confidence on a verified tie: the server labels it observed.
+	id, p := record(`{"summary":"the target runs nginx 1.25.3","evidence":"Server: nginx/1.25.3","source":"tool_output"}`)
+	if p["provenance"] != factProvenanceRecorded || p["source"] != "tool_output" || p["confidence"] != "observed" {
+		t.Fatalf("verified tie without confidence: provenance=%v source=%v confidence=%v, want recorded/tool_output/observed", p["provenance"], p["source"], p["confidence"])
+	}
+	if res := callGuardTool(t, tsx.proveGoal(), `{"goal_id":`+strconv.FormatInt(goal, 10)+`,"evidence_id":`+strconv.FormatInt(id, 10)+`,"reason":"x"}`); res.IsError || nodeState(t, s, goal) != "met" {
+		t.Fatalf("verified tool_output fact without a declared confidence should prove the goal: %q", res.Flatten())
+	}
+
+	// A caller-set confidence is never overwritten — even a weaker one.
+	_, p = record(`{"summary":"the target runs nginx 1.25.3","evidence":"Server: nginx/1.25.3","confidence":"inferred","source":"tool_output"}`)
+	if p["confidence"] != "inferred" {
+		t.Fatalf("caller-set confidence overwritten: %v", p["confidence"])
+	}
+
+	// An unverified tie keeps the old behaviour: relabelled inference, no
+	// confidence key written when the caller left it out.
+	_, p = record(`{"summary":"the server banner looked like nginx","evidence":"the banner said nginx","source":"tool_output"}`)
+	if p["provenance"] != factProvenanceUnverified || p["source"] != "inference" {
+		t.Fatalf("unverified tie: provenance=%v source=%v, want unverified/inference", p["provenance"], p["source"])
+	}
+	if _, ok := p["confidence"]; ok {
+		t.Fatalf("unverified tie without a declared confidence wrote confidence %v", p["confidence"])
+	}
+
+	// A target-authored fact keeps no observed label even when its evidence ties
+	// to recorded activity: the target could have planted the text.
+	_, p = record(`{"summary":"the target says it runs nginx","evidence":"Server: nginx/1.25.3","source":"target_response"}`)
+	if p["provenance"] != factProvenanceRecorded || p["source"] != "target_response" {
+		t.Fatalf("target_response fact: provenance=%v source=%v", p["provenance"], p["source"])
+	}
+	if _, ok := p["confidence"]; ok {
+		t.Fatalf("target_response fact without a declared confidence wrote confidence %v", p["confidence"])
+	}
+}
+
 // The tie picks the newest matching activity across all lines, not the newest
 // match for whichever line the model wrote first.
 func TestActivityContainingEvidenceNewestAcrossLines(t *testing.T) {

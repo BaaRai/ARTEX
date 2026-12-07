@@ -2141,6 +2141,14 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 		if strings.EqualFold(confidence, "observed") {
 			confidence = "inferred"
 		}
+	} else if confidence == "" && source == factSourceToolOutput && prov == factProvenanceRecorded {
+		// The evidence is a verified tie to a recorded tool_result of this intent
+		// (#1053): the tie prove_goal trusts is already established by the server,
+		// so an omitted confidence — small models routinely leave the optional
+		// field out — must not keep a verified fact from proving a goal. Only the
+		// empty label is filled: a caller-set confidence, an inference fact, a
+		// target-authored fact and an unverified tie stay exactly as they were.
+		confidence = "observed"
 	}
 	payload := map[string]any{"summary": it.Summary, "source": source, "provenance": prov}
 	if it.Outcome != "" && it.Outcome != "verified" && it.Outcome != "negative" && it.Outcome != "blocked" && it.Outcome != "incomplete" {
