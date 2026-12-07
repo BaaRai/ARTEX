@@ -33,6 +33,12 @@ import { api, type TaskEgressView } from "@/lib/api";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
+import {
+  egressEntryKey,
+  egressRecentLimit,
+  newestFirstEgressEntries,
+  olderEgressEntriesHidden,
+} from "@/lib/task-egress-view";
 import type {
   AssetInterceptKind,
   AssetInterceptRule,
@@ -1105,8 +1111,12 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
   const domains = view?.domains ?? [];
   const cidrs = view?.cidrs ?? [];
   const allowRuleCount = view?.allow_rule_count ?? 0;
-  // Newest first, whether the backend appended the entries oldest- or newest-first.
-  const recent = [...(view?.entries ?? [])].sort((a, b) => b.ts.localeCompare(a.ts)).slice(0, 10);
+  // Newest first, whether the backend appended the entries oldest- or
+  // newest-first. The notice below also fires when this cap hides entries the
+  // response still carries, so a slice of 11 to 100 is not silently truncated.
+  const allEntries = view?.entries ?? [];
+  const recent = newestFirstEgressEntries(allEntries, egressRecentLimit);
+  const olderHidden = olderEgressEntriesHidden(allEntries.length, recent.length, Boolean(view?.entries_truncated));
 
   return (
     <Card>
@@ -1159,9 +1169,9 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
 
         {recent.length > 0 ? (
           <div className="flex flex-col gap-1">
-            {recent.map((entry) => (
+            {recent.map((entry, i) => (
               <div
-                key={`${entry.ts}-${entry.host}-${entry.port}-${entry.protocol}-${entry.bytes}`}
+                key={egressEntryKey(i, entry)}
                 className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
               >
                 <span className="min-w-0 flex-1 truncate font-mono">
@@ -1176,9 +1186,7 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
         ) : (
           <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
         )}
-        {view?.entries_truncated ? (
-          <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p>
-        ) : null}
+        {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
       </CardContent>
     </Card>
   );

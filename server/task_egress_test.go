@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,6 +83,25 @@ func TestTaskEgressNoScope(t *testing.T) {
 	}
 	if len(resp.Entries) != 0 || resp.EntriesTruncated {
 		t.Errorf("entries=%v truncated=%v, want empty/false", resp.Entries, resp.EntriesTruncated)
+	}
+}
+
+// TestTaskEgressScopeErrorGeneric covers #1066: the raw scope-read error (for
+// example Postgres error text) goes to the server log, and the response carries
+// only the generic label.
+func TestTaskEgressScopeErrorGeneric(t *testing.T) {
+	dir := t.TempDir()
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	resp := decodeTaskEgress(t, callTaskEgress(newEgressTestServer(dir), "7"))
+	if resp.ScopeError != taskEgressScopeErrorLabel {
+		t.Errorf("scope_error=%q, want the generic label %q", resp.ScopeError, taskEgressScopeErrorLabel)
+	}
+	if !strings.Contains(logs.String(), "no database") {
+		t.Errorf("the raw scope error was not logged: %q", logs.String())
 	}
 }
 
