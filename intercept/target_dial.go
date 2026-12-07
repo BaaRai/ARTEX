@@ -117,12 +117,16 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 	// an address directly rather than through a name. Forcing such a dial
 	// to TargetDomain would stop it from ever matching an IP- or
 	// CIDR-scoped pin, exemption or grant -- a regression this must not
-	// introduce.
+	// introduce. normalizeHost is the same canonicalization
+	// WithSandboxIdentity already applied when it recorded host (and the one
+	// every asset rule and operator-approved target is written in), so this
+	// is a kind check on a value already in canonical form, not a second,
+	// looser normalization that could disagree with it.
 	var preresolved *preresolvedTarget
 	if host, ip, ok := sandboxIdentityFor(ctx, addr); ok {
-		if _, err := netip.ParseAddr(host); err != nil {
-			preresolved = &preresolvedTarget{host: host, port: t.Port, ips: []string{ip.String()}}
-			t.Kind, t.Host = TargetDomain, host
+		if kind, canon, ok := normalizeHost(host, true); ok && kind == TargetDomain {
+			preresolved = &preresolvedTarget{host: canon, port: t.Port, ips: []string{ip.String()}}
+			t.Kind, t.Host = TargetDomain, canon
 		}
 	}
 	blocked := func(res TargetResult) error {
