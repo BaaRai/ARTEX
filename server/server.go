@@ -83,6 +83,10 @@ type Server struct {
 	// the production keys. Tests set unique keys so a shared database is left alone.
 	authHashKey    string
 	authVersionKey string
+	// sessions backs session tokens; nil uses m.pg (sessionStore). sessCache
+	// limits session row reads and last_seen_at writes.
+	sessions  sessionStore
+	sessCache sessionCache
 
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in
@@ -822,6 +826,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
 	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
+	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)

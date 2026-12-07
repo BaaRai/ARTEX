@@ -546,6 +546,11 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 			if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES ('auth.password_version', $1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, fmt.Sprintf("%d", newPwdVersion)); err != nil {
 				return fmt.Errorf("bump auth.password_version: %w", err)
 			}
+			// The version bump already rejects every token; this also marks
+			// the session rows revoked, so they read as signed out.
+			if _, err := tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at=now() WHERE revoked_at IS NULL`); err != nil {
+				return fmt.Errorf("revoke sessions: %w", err)
+			}
 		}
 
 		if err := tx.Commit(); err != nil {
