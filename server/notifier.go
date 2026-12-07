@@ -166,29 +166,45 @@ func (n *Notifier) step(ctx context.Context) {
 		if !ch.IsEnabled() {
 			continue
 		}
-		// The token bucket is metered in **messages** (equivalent to HTTP requests),
-		// not vulnerabilities. In realtime mode the two are the same (one message per
-		// vulnerability); in digest mode a whole batch of vulnerabilities becomes one
-		// message, so it consumes only one token.
-		//
-		// Both modes ask the token bucket first and then claim within that allowance —
-		// the order must not be reversed, otherwise deliveries blocked by rate limiting
-		// would already have consumed retry attempts.
-		now := time.Now()
-		if ch.Mode == db.NotifyModeDigest {
-			tokens, claimLimit := digestTickPlan()
-			if n.takeTokens(ch.ID, ch.RatePerMin, tokens, now) <= 0 {
-				continue
-			}
-			n.stepDigest(ctx, ch, claimLimit, baseURL)
-			continue
-		}
-		allow := n.takeTokens(ch.ID, ch.RatePerMin, notifyMaxSendsPerChannelPerTick, now)
-		if allow <= 0 {
-			continue
-		}
-		n.stepRealtime(ctx, ch, allow, baseURL)
+		n.stepChannel(ctx, ch, baseURL, time.Now())
 	}
+}
+
+// stepChannel runs one delivery round for a single channel at time now.
+//
+// The token bucket is metered in **messages** (equivalent to HTTP requests),
+// not vulnerabilities. In realtime mode the two are the same (one message per
+// vulnerability); in digest mode a whole batch of vulnerabilities becomes one
+// message, so it consumes only one token.
+//
+// Both modes ask the token bucket first and then claim within that allowance —
+// the order must not be reversed, otherwise deliveries blocked by rate limiting
+// would already have consumed retry attempts.
+//
+// Tokens the round did not use (fewer rows to claim than the allowance, or a
+// digest batch that was not due) go back into the bucket. Without the refund an
+// idle channel spends its whole bucket on empty 3-second ticks, so the first
+// finding after a quiet period waits up to 60/rate seconds instead of going out
+// at once, and the "burst up to the bucket size" the bucket exists for never
+// happens. The refund only returns tokens taken in this same round, so the
+// per-minute limit still holds.
+func (n *Notifier) stepChannel(ctx context.Context, ch *db.NotificationChannel, baseURL string, now time.Time) {
+	if ch.Mode == db.NotifyModeDigest {
+		tokens, claimLimit := digestTickPlan()
+		taken := n.takeTokens(ch.ID, ch.RatePerMin, tokens, now)
+		if taken <= 0 {
+			return
+		}
+		used := n.stepDigest(ctx, ch, claimLimit, baseURL)
+		n.returnTokens(ch.ID, ch.RatePerMin, taken-used)
+		return
+	}
+	allow := n.takeTokens(ch.ID, ch.RatePerMin, notifyMaxSendsPerChannelPerTick, now)
+	if allow <= 0 {
+		return
+	}
+	used := n.stepRealtime(ctx, ch, allow, baseURL)
+	n.returnTokens(ch.ID, ch.RatePerMin, allow-used)
 }
 
 // digestTickPlan returns the token consumption and batch-size upper bound for a
@@ -220,20 +236,22 @@ func digestTickPlan() (tokens, claimLimit int) {
 }
 
 // stepRealtime claims and delivers a channel's realtime tasks, one message per
-// vulnerability.
-func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel, allow int, baseURL string) {
+// vulnerability. It returns how many deliveries it claimed, which is the number
+// of tokens the round used: the caller returns the rest of its allowance to the
+// bucket.
+func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel, allow int, baseURL string) int {
 	deliveries, err := n.pg.ClaimRealtimeDeliveries(ctx, ch.ID, allow, notifyLease)
 	if err != nil {
 		log.Printf("[notify] failed to claim realtime deliveries channel=%d: %v", ch.ID, err)
-		return
+		return 0
 	}
 	if len(deliveries) == 0 {
-		return
+		return 0
 	}
 	channel, cfg, ok := n.adapt(ch)
 	if !ok {
 		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), fmt.Sprintf("channel type %q is not registered", ch.Kind))
-		return
+		return len(deliveries)
 	}
 	limits := notifyLimits(n.pg)
 	for _, dl := range deliveries {
@@ -245,37 +263,40 @@ func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel,
 		}
 		n.send(ctx, channel, cfg, msg, []*db.NotificationDelivery{dl})
 	}
+	return len(deliveries)
 }
 
 // stepDigest aggregates a channel's pending deliveries into one message and sends
-// it when the batch is due.
-func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, allow int, baseURL string) {
+// it when the batch is due. It returns the number of messages the round used:
+// 1 once it has claimed a batch, 0 when nothing was due or claimed, so the caller
+// can return the unused token to the bucket.
+func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, allow int, baseURL string) int {
 	window := n.digestInterval()
 	due, err := n.pg.DigestBatchDue(ctx, ch.ID, window)
 	if err != nil {
 		log.Printf("[notify] failed to check digest batch channel=%d: %v", ch.ID, err)
-		return
+		return 0
 	}
 	if !due {
-		return
+		return 0
 	}
 	deliveries, err := n.pg.ClaimDigestBatch(ctx, ch.ID, allow, notifyLease)
 	if err != nil {
 		log.Printf("[notify] failed to claim digest batch channel=%d: %v", ch.ID, err)
-		return
+		return 0
 	}
 	if len(deliveries) == 0 {
-		return
+		return 0
 	}
 	channel, cfg, ok := n.adapt(ch)
 	if !ok {
 		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), fmt.Sprintf("channel type %q is not registered", ch.Kind))
-		return
+		return 1
 	}
 	msg, included, err := n.renderBatch(ctx, deliveries, baseURL, int(window.Minutes()), notifyLimits(n.pg))
 	if err != nil {
 		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), err.Error())
-		return
+		return 1
 	}
 	// Deliveries whose snapshots were broken and did not make it into the message
 	// must be marked failed explicitly. Otherwise they stay outside `included`,
@@ -294,6 +315,7 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 	// to attribute "the channel reported fitting the first K entries" to the
 	// correct delivery rows.
 	n.send(ctx, channel, cfg, msg, included)
+	return 1
 }
 
 // send delivers and transitions state according to the result.
@@ -565,6 +587,21 @@ func (n *Notifier) takeTokens(channelID int64, ratePerMin, want int, now time.Ti
 	}
 	b.tokens -= float64(take)
 	return take
+}
+
+// returnTokens puts back k tokens that a round took with takeTokens but did not
+// use, capped at the bucket capacity. It must only return tokens taken in the
+// same round: returning anything else would let a channel exceed its per-minute
+// limit. A channel without a rate limit has no bucket, so there is nothing to do.
+func (n *Notifier) returnTokens(channelID int64, ratePerMin, k int) {
+	if k <= 0 || ratePerMin <= 0 {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if b := n.buckets[channelID]; b != nil {
+		b.tokens = minF(float64(ratePerMin), b.tokens+float64(k))
+	}
 }
 
 // enabled reads the master switch.
