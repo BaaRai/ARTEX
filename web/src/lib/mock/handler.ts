@@ -2328,6 +2328,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       message_total: items.filter((message) => message.direction !== "meta").length,
     };
   }
+  if (path === "/settings/dnslog" && m === "GET") return { enabled: false, server: "", domain: "", token_set: false };
+  if (path === "/settings/dnslog" && m === "PUT")
+    return { enabled: b.enabled, server: b.server, domain: b.domain, token_set: Boolean(b.token) };
+  if (path === "/settings/dnslog/test" && m === "POST") return { ok: true };
   if (path === "/settings" && m === "GET") return D.settings;
   if (path === "/settings" && m === "PUT") return { ...D.settings, ...b };
   if (path === "/settings/web-search/test") return { ok: true, count: 5, backend: D.settings.web_search_backend };
