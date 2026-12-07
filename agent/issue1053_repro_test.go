@@ -40,6 +40,13 @@ func i1053ToolUse(t *testing.T, s *db.ExplorationStore, intent int64, detail str
 	}
 }
 
+func i1053User(t *testing.T, s *db.ExplorationStore, intent int64, detail string) {
+	t.Helper()
+	if _, err := s.AppendActivity(db.Activity{NodeID: &intent, Worker: "user", Kind: "user", Detail: detail}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func i1053Record(t *testing.T, tsx *ToolSet, input string) int64 {
 	t.Helper()
 	out := callGuardTool(t, tsx.recordFact(), input).Flatten()
@@ -130,7 +137,23 @@ func TestIssue1053FixObservedProvesGoal(t *testing.T) {
 }
 
 // Do-not-upgrade guardrails (GREEN on main and branch): no observed label is
-// written, and prove_goal keeps the goal open. A caller-set confidence survives.
+// written and prove_goal keeps the goal open; a caller-set confidence survives.
+// Each row isolates one reason the label is withheld:
+//
+//	paraphrased_evidence  evidence quotes no recorded output (unverified)
+//	incomplete_multi_line one of two lines is absent from the tool_result (unverified)
+//	echoed_tool_input     a real tool_result holds the line AND a tool input echoes
+//	                      it, so the echo alone blocks the label
+//	no_activity           the intent has no recorded activity (unverified)
+//	inference_source      a verified tool_result tie, but the source is inference
+//	target_response       a verified recorded tie, but the source is target_response:
+//	                      the source alone blocks the label (set confidence observed
+//	                      with the source gate removed and this row goes red)
+//	third_party_intel     source third_party_intel (unverified fallback)
+//	operator_input        a verified operator tie (a kind=user operator message),
+//	                      source operator_input: its provenance is operator, not a
+//	                      recorded tool_result, so it is not a tool_output tie
+//	caller_set_inferred   the caller set confidence=inferred; it is kept, not replaced
 func TestIssue1053DoNotUpgrade(t *testing.T) {
 	const line = "probe-tool: component reachable on the configured port"
 	const other = "probe-tool: component build identifier is present"
@@ -138,18 +161,20 @@ func TestIssue1053DoNotUpgrade(t *testing.T) {
 	cases := []struct {
 		name     string
 		fact     string
-		withUse  bool // append a tool_use carrying the evidence (echoed input)
+		withUse  bool // append a tool_use input echoing the evidence line
+		opMsg    bool // append a kind=user operator message quoting the line
 		noResult bool // append no tool_result
 		wantConf string
+		wantProv string // optional: assert the stored provenance
 	}{
-		{name: "paraphrased_evidence", fact: `{"summary":"looked reachable","evidence":"a paraphrase that is not in any recorded output","source":"tool_output"}`, wantConf: ""},
-		{name: "incomplete_multi_line", fact: `{"summary":"reachable, identified","evidence":"` + line + `\n` + other + `","source":"tool_output"}`, wantConf: ""}, // only l1 is in the tool_result
-		{name: "echoed_tool_input", fact: `{"summary":"reachable","evidence":"` + line + `","source":"tool_output"}`, withUse: true, noResult: true, wantConf: ""},
-		{name: "no_activity", fact: `{"summary":"reachable","evidence":"` + line + `","source":"tool_output"}`, noResult: true, wantConf: ""},
-		{name: "inference_source", fact: `{"summary":"maybe reachable","evidence":"` + line + `"}`, wantConf: ""},
-		{name: "target_response", fact: `{"summary":"target echoed it","evidence":"` + line + `","source":"target_response"}`, wantConf: ""},
-		{name: "third_party_intel", fact: `{"summary":"a CVE db says so","evidence":"` + line + `","source":"third_party_intel"}`, wantConf: ""},
-		{name: "operator_input", fact: `{"summary":"operator told me","evidence":"` + line + `","source":"operator_input"}`, wantConf: ""},
+		{name: "paraphrased_evidence", fact: `{"summary":"looked reachable","evidence":"a paraphrase that is not in any recorded output","source":"tool_output"}`},
+		{name: "incomplete_multi_line", fact: `{"summary":"reachable, identified","evidence":"` + line + `\n` + other + `","source":"tool_output"}`},
+		{name: "echoed_tool_input", fact: `{"summary":"reachable","evidence":"` + line + `","source":"tool_output"}`, withUse: true},
+		{name: "no_activity", fact: `{"summary":"reachable","evidence":"` + line + `","source":"tool_output"}`, noResult: true},
+		{name: "inference_source", fact: `{"summary":"maybe reachable","evidence":"` + line + `"}`},
+		{name: "target_response", fact: `{"summary":"target echoed it","evidence":"` + line + `","source":"target_response"}`},
+		{name: "third_party_intel", fact: `{"summary":"a CVE db says so","evidence":"` + line + `","source":"third_party_intel"}`},
+		{name: "operator_input", fact: `{"summary":"operator told me","evidence":"` + line + `","source":"operator_input"}`, opMsg: true, noResult: true, wantProv: "operator_input"},
 		{name: "caller_set_inferred", fact: `{"summary":"reachable, not exhaustive","evidence":"` + line + `","source":"tool_output","confidence":"inferred"}`, wantConf: "inferred"},
 	}
 
@@ -157,13 +182,15 @@ func TestIssue1053DoNotUpgrade(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s := guardTaskStore(t)
 			intent := i1053Intent(t, s)
+			if c.opMsg {
+				i1053User(t, s, intent, line)
+			}
 			if c.withUse {
 				i1053ToolUse(t, s, intent, "echo marker\n"+line)
 			}
 			if !c.noResult {
-				// incomplete_multi_line gets only the first line; the rest get both.
 				if c.name == "incomplete_multi_line" {
-					i1053Result(t, s, intent, "ran the probe\n"+line)
+					i1053Result(t, s, intent, "ran the probe\n"+line) // only the first line
 				} else {
 					i1053Result(t, s, intent, "ran the probe\n"+line+"\n"+other)
 				}
@@ -179,6 +206,17 @@ func TestIssue1053DoNotUpgrade(t *testing.T) {
 				}
 			} else if c0 != c.wantConf {
 				t.Fatalf("%s: confidence=%q, want %q (caller value kept)", c.name, c0, c.wantConf)
+			}
+			if c.wantProv != "" {
+				n, err := s.GetNode(id)
+				if err != nil || n == nil {
+					t.Fatalf("%s: node %d: %v", c.name, id, err)
+				}
+				var p map[string]any
+				_ = json.Unmarshal(n.Payload, &p)
+				if p["provenance"] != c.wantProv {
+					t.Fatalf("%s: provenance=%v, want %q (a verified tie, not unverified)", c.name, p["provenance"], c.wantProv)
+				}
 			}
 			if i1053Prove(t, tsx, goal, id) || nodeState(t, s, goal) == "met" {
 				t.Fatalf("%s: prove_goal accepted the fact; it must stay refused", c.name)
