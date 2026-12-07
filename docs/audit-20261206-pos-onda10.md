@@ -295,3 +295,44 @@ Mandato do operador depois do fechamento da 13: fazer os itens declarados, não 
 **O que os números dizem, sem maquiagem**: o produtor de CVSS está na imagem e nos testes, mas **nenhum** dos 102 findings vivos tem vetor — porque nenhuma rodada de agente rodou desde a onda 13 (task 12 pausada há dias, perfis Anthropic sem crédito). A mesma honestidade vale para o playbook: corpus vazio em produção devolve lista vazia, que é a resposta certa. Ambos viraram número impresso no smoke para não voltarem como "achismo".
 
 **Housekeeping**: `docker system prune -f` recuperou **17,6 GB** de cache de build; known-goods podados para as 3 tags mais novas (20261207 / 20261206b / 20261206); C: com **583,6 GB** livres.
+
+## Onda 15 — estrutura (medir antes, dividir depois)
+
+Pedido do operador: *"faça o que tiver que fazer pra melhorar a estrutura"*. Antes de propor qualquer corte, censos com `go/parser` + contagem de linhas não-vazias por arquivo (a mesma métrica que o teste passou a cobrar):
+
+| Medição | Valor | O que diz |
+|---|---|---|
+| Ciclos no grafo interno de imports | **0** | estrutura NÃO é emaranhada |
+| Importadores de `server` | só `cmd/artex` | raiz de composição correta |
+| Razão prod/test | server 39.564/42.323 · db 26.918/22.868 · agent 19.357/19.009 | ~1:1 em todo pacote |
+| Maior função (espaço entre assinaturas) | ~360 linhas | sem dívida de função monstra |
+| Pacotes ≥ 300 linhas de prod | 24 | todos com budget registrado a partir daqui |
+
+Conclusão honesta: o `server` (380 arquivos, 41.654 linhas de prod) não era um spaghetti de dependências — era **volume**. Então a onda faz duas coisas: torna as regras explícitas e paga uma dívida concreta.
+
+**(a) Estrutura vira teste** — `server/architecture_test.go` lê `docs/ARCHITECTURE.md` (mesma cultura do *god-file register*): budget de linhas por pacote como **chicote**, "só `cmd/*` importa `server`", direção de camada com a única exceção registrada (`db` → `sidequestion`: é folha, inverter criaria ciclo) e caça-ciclo. TDD respeitado: a perna do budget nasceu **RED de propósito** (`server: 41654 linhas de prod, budget registrado 40000`) e as outras três já nasciam verdes — ficam como guarda de regressão, não como decoração.
+
+**(b) A extração que o budget exigiu** — pacote `sharedbrowser/` com **2.123 linhas**: núcleo (1.310), cliente CDP (358), proxy CDP tokenizado por run (233), pipes unix/other (78) e preparação do diretório de perfil (110 + o sanitizador de escopo). `git mv` em todos os arquivos, então o histórico segue rastreável; o diff real de conteúdo foi de 699+/240−.
+
+Decisões de fronteira, cada uma por acoplamento medido e não por gosto:
+
+- Handlers HTTP (`server/browser_api.go`) e invólucro de ferramenta (`server/browser_tool.go`) **ficaram**: são as duas metades que precisam ver agent/db/sandbox.
+- `sharedbrowser.Executor{Enabled,UID,GID}` em vez de `server.ExecPrivilege` — o browser nunca usou `ScriptDir`, e importar o tipo puxaria as opções de drop junto.
+- `ProcessEnv`/`ApplyCredential` viraram **hooks no Config** preenchidos pelo server com `agentProcessEnv`/`applyExecCredential` (funções do drop de privilégio, build-tagged unix/other).
+- `SanitizeProfileScope` exportado: a regra é do dono dos diretórios, mas api e tool usam a mesma regra.
+- `DefaultSharedBrowserLockTimeout` = alias de `sharedbrowser.DefaultLockTimeout` (fonte única; `cmd/main.go` e as opções seguem compilando sem alteração).
+- O teste foi dividido **junto** com o código: 15 testes brancos do núcleo → `sharedbrowser/browser_test.go`; os 5 do invólucro → `server/browser_tool_test.go`; `TestSharedBrowserProfileIsolation` passou a usar escopos literais (o que ele prova é isolamento de diretório, não o mapeamento) e o mapeamento `RunInfo` → escopo ganhou `TestBrowserProfileScope` onde o helper mora — antes só era exercitado de longe.
+
+Resultado: `server` **39.564** linhas de prod (−2.090), budget 40.000 volta a valer, `sharedbrowser` 2.123/2.200 registrado. Recount do god-file também disparou e foi feito (`server/server.go` 2191 → 2195 pelas linhas de import/hook) — as duas guardas juntas verdes na mesma execução, `go vet` limpo nos dois pacotes, suite do `sharedbrowser` ok em 0.049s.
+
+**Gate #13 = FULL_GATE_GREEN** em `681e1f9`: buildvet **616 s** (BUILD_OK+VET_OK) · alltests **RC=0 em 1376 s** com **34 pacotes** ok — inclusive o `sharedbrowser` em 0,037 s · sandboxe2e **RC=0, PASSES=28 em 52 s**. O gate **#12**, no mesmo pé, foi RED por um flake que esta onda causou e corrigiu: `db/TestEvidenceHeadsArchiveRoundTrip` com "archive snapshot identity/state mismatch", vindo de `t.Parallel()` **dentro** do pacote `db` contra o claim FIFO (fix no commit `681e1f9`).
+
+**Deploy #7 = DONE_DEPLOY** em `681e1f9`, tag de rollback `artex:local-known-good-20261207b`. Painel e worker recriados; `artex-runner` deu **DRIFT de paridade** (container de 4 h segurando a imagem antiga — segundo deploy consecutivo com o mesmo sintoma, e o `--force-recreate` é parte do fechamento, não acidente) → **OK**; alias `postgres` presente; boot limpo com `[retention] boot prune: llm_records=0 intercept_pending=0 transcripts=0`.
+
+**Verify pós-deploy** (tudo green): login OK · task 12 `paused=True in_flight=0` · decisions ledger HTTP 200 (5) · pending intercepts 0 · egress direto deepseek **401** / fora-do-escopo **000** / frota bet065 **200** · runner_parity **OK** · freshness OK (baseline `681e1f9`, image_age 642 s) · `llm_record=true` · `m1_perms=770 root:artex-exec` nos dois diretórios · `EGRESS_MODE=enforce` · `boot_off_warning=0` · regra de dinheiro 1 linha, pattern_len 1404, stamp `78425f0f…` (edição do operador preservada).
+
+**Smoke no painel vivo**: refusals/stats HTTP 200 · parity runner/worker OK · export da task 12 csv **7.779 B** · sarif **7.290 B** · html **20.182 B** · pdf **10.738 B** · `/api/tasks/12/package` HTTP 200 (findings=5, artifacts=11) · `/api/refusals/playbook?since=168h` HTTP 200 (entries=0 — zero recusas na janela, resposta certa) · `worker_clients=psql mysql redis-cli` · `cvss_vectors_scored=0/102` · e a linha do boot que prova a explicação da entrada arquivada: `task_user_agents task ID 9 is ARCHIVED (task_archives); ignoring its entry…`.
+
+**Binário e imagem, medidos**: `/app/artex` = **55.361.666 B** contra 55.357.566 B do known-good anterior (**+4,09 KB** — mover 2.123 linhas para um pacote novo não muda o tamanho do binário, exatamente o esperado de uma extração byte-idêntica). A *queda* de 8,62 GB → 8,33 GB na tag é composição de camadas do rebuild, não código. Housekeeping: prune recuperou **18,03 GB**; known-goods podados para as 3 tags mais novas (20261207b / 20261207 / 20261206b); C: com **573,7 GB** livres.
+
+**Critério de re-visita do god-file conferido, com número**: `ARCHITECTURE.md` dizia sobre `agent/tools.go` ("~2401 pós-split") *"Revisit only if one family grows past ~500 lines"*. Medido por espaço entre assinaturas no arquivo: a maior construtor de ferramenta tem **~235 linhas** (`agent/tools.go:1176`), a segunda ~143 — ou seja nenhuma família chegou perto do gatilho, e o registro continua correto sem virar dívida. Mesma leitura para `traffic/traffic.go` (~2908, um motor coeso com estado de receiver compartilhado) e `db/exploration.go` (~2465, um set de métodos CRUD sobre uma família de tabelas): as três exceções documentadas seguem sendo exceção, não preguiça. O que a onda 15 cortou foi o único caso em que o corte era óbvio **e** medível: subsistema de browser com zero método em `*Server` e dependência só de stdlib/websocket.
