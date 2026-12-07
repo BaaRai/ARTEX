@@ -318,10 +318,11 @@ func (s *Server) searchTasks(query string, limit int) []taskSearchHit {
 	list := s.m.List()
 	scored := make([]scoredTask, 0, min(len(list), limit))
 	for _, t := range list {
+		lifecycle := t.lifecycleSnapshot()
 		status := s.resolvedTaskStatus(t)
 		best := 0
 		matched := false
-		for _, field := range []string{t.ID, "#" + t.ID, t.Name, t.Description, t.Goal, status} {
+		for _, field := range []string{t.ID, "#" + t.ID, lifecycle.Name, t.Description, t.Goal, status} {
 			if sc, ok := fuzzyScore(query, field); ok && (!matched || sc > best) {
 				best = sc
 				matched = true
@@ -333,7 +334,7 @@ func (s *Server) searchTasks(query string, limit int) []taskSearchHit {
 		scored = append(scored, scoredTask{
 			hit: taskSearchHit{
 				ID:          t.ID,
-				Name:        t.Name,
+				Name:        lifecycle.Name,
 				Description: t.Description,
 				Status:      status,
 			},

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,4 +163,40 @@ func TestGlobalSearchSurfacesWorkerErrors(t *testing.T) {
 	if len(body.Tasks) != 2 {
 		t.Fatalf("expected tasks still returned when workers fail, got %+v", body.Tasks)
 	}
+}
+
+func TestGlobalSearchConcurrentRenameNoRace(t *testing.T) {
+	s, tok := newTestSearchServer(t)
+	s.searchLimit = searchLimiter{limit: 10000, window: time.Minute}
+	h := s.Handler()
+	task := s.m.tasks["1"]
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			name := fmt.Sprintf("Billing Audit %d", i)
+			task.updateLifecycle(func(st *taskLifecycleState) {
+				st.Name = name
+			})
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			req := httptest.NewRequest(http.MethodGet, "/api/search?q=billing", nil)
+			req.Header.Set("Authorization", "Bearer "+tok)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent search status = %d, want 200", rec.Code)
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
 }
