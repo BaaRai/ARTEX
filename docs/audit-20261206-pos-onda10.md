@@ -222,4 +222,30 @@ Mandato do operador: *"resolva tudo nessa sessao e para a outra arruma e melhora
 - **Marcador de caixa parada**: `%TEMP%\opencode\t9watch_expect_paused` criado; `t9watch.ps1` passou de `ALERTA - task12 status=created` para `INFO - task12 parada como esperado` (medido rodando o script).
 - **Retenção ainda não rodou neste deploy**: `verify-deploy` mostrou `m1_perms=777 root:root` e nenhum log `[retention]` na janela — os três commits da onda 12 só chegam ao host com o deploy seguinte, e as checagens 10/11 são o oráculo disso.
 
-**Gate/deploy/smoke deste lote**: gate canônico #4b deu FULL_GATE_GREEN em `9222dd2`, mas ANTES destes edits Go. O gate **#5** teve buildvet verde (967s) e foi **interrompido pelo timeout do harness** na perna de testes (SIGTERM, não falha). O gate **#6** rodou a árvore com o produtor do CVSS e deu **FULL_GATE_RED — e o RED foi do guard que esta onda escreveu**: `TestGodFileRegisterMatchesReality` pegou `agent/tools.go = 2371` no registro quando a realidade era 2401, porque o próprio commit que adicionou o `cvss_vector` engordou o god-file. Recount feito (linha da tabela **e** a exceção "~N"), guard volta a verde; os outros 12 registros foram conferidos um a um e batem. Gate **#7** roda a árvore corrigida e é o que vale; o deploy #5, o verify (11 checagens) e o smoke preenchem esta linha no fechamento — deltas posteriores ao gate #7 são só markdown (esta linha) e poda de imagem known-good.
+**Pendências que só o operador resolve** (nada de código atrás delas)
+
+- **Recarga Anthropic**: perfis 1 (`opus-main`) e 5 (`workhorse-s46`) estão parados por `credit balance too low`; o breaker já acumulou `trips` e o `last_error` é esse 400 com `request_id`. Nenhuma correção de código destrava.
+- **Escrita no GitHub**: `git push --dry-run` = **403** para `royalvittamatriz` com token de escopo `repo`+`workflow` — falta write em `BaaRai/ARTEX`. Estão 172 commits locais sem upstream.
+- **WIF + CVP Defense Access até 15/dez** (lembrete armado: automação `wif-cvp-1213-reminder`, 13/dez 09:00 BRT).
+- **Task 12 (CAIXA-6/kingss.bet)**: troca de alvo quando o operador quiser; enquanto está parada de propósito, o marcador `%TEMP%\opencode\t9watch_expect_paused` silencia o alerta — **apagá-lo quando a task voltar a `running`**.
+- **`t9-watch-v6` expira ~10/dez**: renovar antes disso ou o cron para em silêncio.
+
+**Gate/deploy/smoke deste lote**: gate canônico #4b deu FULL_GATE_GREEN em `9222dd2`, mas ANTES destes edits Go. O gate **#5** teve buildvet verde (967s) e foi **interrompido pelo timeout do harness** na perna de testes (SIGTERM, não falha). O gate **#6** rodou a árvore com o produtor do CVSS e deu **FULL_GATE_RED — e o RED foi do guard que esta onda escreveu**: `TestGodFileRegisterMatchesReality` pegou `agent/tools.go = 2371` no registro quando a realidade era 2401, porque o próprio commit que adicionou o `cvss_vector` engordou o god-file. Recount feito (linha da tabela **e** a exceção "~N"), guard volta a verde; os outros 12 registros foram conferidos um a um e batem. Gate **#7** deu **FULL_GATE_GREEN** em `e8e7a8a` (buildvet 801s BUILD_OK/VET_OK · alltests RC=0 em 1619s, os 17 pacotes ok, `server` 699s e `traffic` 447s · sandboxe2e RC=0 PASSES=28 em 108s).
+
+**Deploy #5** (`-SkipMerge -KnownGoodSuffix 20261206b`) = `DONE_DEPLOY`, tag `artex:local-known-good-20261206b` (8,51 GB). O compose **não recriou** nenhum container ("Container … Running") mesmo com imagem nova, então o `--force-recreate` de `artex`/`artex-runner`/`artex-worker` fez o que o `up -d` não fez: depois dele `runner_image_parity=OK` e painel/worker com `running == tagged`. Lição para o runbook: após este deploy, parity se confirma medindo, não assumindo.
+
+**Verify-deploy, 11 checagens** — tudo verde no ponto que importa:
+
+| checagem | antes do deploy #5 | depois |
+| --- | --- | --- |
+| `m1_perms` | `777 root:root` | **`770 root:artex-exec`** (payloads + egress-audit) |
+| `egress_mode_env` | `MISSING` | **`EGRESS_MODE=enforce`** |
+| `boot_off_warning` | warning impresso no boot | **0** |
+| regra built-in dinheiro | `pattern_len=733`, `stamp=<unset>` | **`pattern_len=1404`, `stamp=78425f0f…`** (o boot sync re-apontou e carimbou) |
+| `retention_log` | nenhum na janela | **`[retention] boot prune: …`** — o primeiro boot pós-deploy podou **4.965** linhas de `llm_records`; o segundo (forçado pelo recreate) achou 0/0/0 |
+
+Prova de conteúdo (substitui o `freshness=STALE`, que é o caso documentado de cache reuse): `strings /app/artex | grep -c` devolve **1** para `"optional: canonical CVSS v3.1 base vector"` (o produtor da onda 13 está no binário) e **6**/**4** para `"Environmental score"`/`cvss_env_score` (a UI e o campo derivado também). **Smoke**: `refusals_stats=HTTP200`, `runner_parity=OK`, `worker_parity=OK`; canary do task 12 existente reaproveitado (`axc-9f3ebf516a1e8ca6`).
+
+**Disco**: prune recuperou **10,76 GB** de build cache (37,67 → 26,92 GB) + 173,9 MB de imagem dangling, e a retenção de known-good apagou as três tags mais antigas (20261202/03/04), mantendo as três mais novas conforme OPS §7. C: com **590,3 GB livres**.
+
+**Aviso benigno conhecido**: `config.json` do host tem uma entrada `task_user_agents` para a task **9** (arquivada), e todo boot imprime `task ID 9 is unavailable, ignoring its entry`. O arquivo é estado local (fora do git) e carrega os domínios da Caixa-5 — mexer nele é decisão do operador, não deste lote.
