@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -201,6 +202,23 @@ func TestDockerResolveVolumeMounts(t *testing.T) {
 			}}})
 		case r.Method == http.MethodGet && r.URL.Path == "/volumes/artex_data":
 			_ = json.NewEncoder(w).Encode(map[string]string{"Mountpoint": mountpoint})
+		case r.Method == http.MethodGet && r.URL.Path == "/networks":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"Name":   DefaultEgressNet,
+					"Driver": "bridge",
+					"IPAM": map[string]any{"Config": []map[string]string{
+						{"Subnet": "172.31.0.0/24", "Gateway": "172.31.0.1"},
+					}},
+				},
+				{
+					"Name":   DefaultTaskNetPrefix + "1",
+					"Driver": "bridge",
+					"IPAM": map[string]any{"Config": []map[string]string{
+						{"Subnet": "172.32.0.0/24", "Gateway": "172.32.0.1"},
+					}},
+				},
+			})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/networks/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"Internal": true,
@@ -233,7 +251,7 @@ func TestDockerResolveVolumeMounts(t *testing.T) {
 	}))
 	t.Cleanup(fake.Close)
 
-	newBackend := func() *DockerBackend {
+	newBackend := func(cfg DockerConfig) *DockerBackend {
 		b := NewDockerBackend(cfg)
 		tr := b.http.Transport.(*http.Transport)
 		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -264,7 +282,7 @@ func TestDockerResolveVolumeMounts(t *testing.T) {
 	}
 
 	t.Run("volume subpath mount", func(t *testing.T) {
-		if _, err := newBackend().ensureTask(context.Background(), "1", nil, nil); err != nil {
+		if _, err := newBackend(cfg).ensureTask(context.Background(), "1", nil, nil); err != nil {
 			t.Fatalf("ensureTask: %v", err)
 		}
 		mu.Lock()
@@ -275,7 +293,7 @@ func TestDockerResolveVolumeMounts(t *testing.T) {
 
 	t.Run("old daemon binds the mountpoint", func(t *testing.T) {
 		apiVersion = "1.44"
-		if _, err := newBackend().ensureTask(context.Background(), "1", nil, nil); err != nil {
+		if _, err := newBackend(cfg).ensureTask(context.Background(), "1", nil, nil); err != nil {
 			t.Fatalf("ensureTask: %v", err)
 		}
 		mu.Lock()
@@ -295,4 +313,67 @@ func TestDockerResolveVolumeMounts(t *testing.T) {
 			t.Fatalf("audit Binds = %v, want %q", auditBinds, wantAudit)
 		}
 	})
+
+	t.Run("unmounted root fails closed", func(t *testing.T) {
+		mu.Lock()
+		specs = map[string]map[string]any{}
+		mu.Unlock()
+		unmounted := DockerConfig{
+			WorkspaceRoot: filepath.Join(root, "elsewhere", "tasks"),
+			AuditRoot:     filepath.Join(root, "elsewhere", "egress-audit"),
+		}
+		_, err := newBackend(unmounted).ensureTask(context.Background(), "1", nil, nil)
+		if !errors.Is(err, errUnmountedRoot) {
+			t.Fatalf("ensureTask error = %v, want errUnmountedRoot", err)
+		}
+		if strings.Contains(err.Error(), root) {
+			t.Fatalf("error leaks a host path: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(specs) != 0 {
+			t.Fatalf("containers created despite unresolved mount: %v", specs)
+		}
+	})
+}
+
+// TestApiVersionRetriesAfterFailure proves a transient GET /version failure is
+// not cached: the next mount attempt asks again and caches the success.
+func TestApiVersionRetriesAfterFailure(t *testing.T) {
+	attempts := 0
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/version" {
+			http.NotFound(w, r)
+			return
+		}
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"ApiVersion": "1.56"})
+	}))
+	t.Cleanup(fake.Close)
+
+	b := NewDockerBackend(DockerConfig{SocketPath: filepath.Join(t.TempDir(), "docker.sock")})
+	tr := b.http.Transport.(*http.Transport)
+	tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", fake.Listener.Addr().String())
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+
+	ctx := context.Background()
+	if got := b.dockerAPIVersion(ctx); got != "" {
+		t.Fatalf("first version = %q, want \"\"", got)
+	}
+	if got := b.dockerAPIVersion(ctx); got != "1.56" {
+		t.Fatalf("retried version = %q, want 1.56", got)
+	}
+	if got := b.dockerAPIVersion(ctx); got != "1.56" {
+		t.Fatalf("cached version = %q, want 1.56", got)
+	}
+	if attempts != 2 {
+		t.Fatalf("version attempts = %d, want 2", attempts)
+	}
 }
