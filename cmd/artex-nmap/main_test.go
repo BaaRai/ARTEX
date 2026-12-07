@@ -321,6 +321,31 @@ func TestTaskProxyScanRawModesRefused(t *testing.T) {
 	}
 }
 
+// Version detection, scripts and -A are refused before any connection. -sV,
+// -sC, --script and -sTV get the list of supported options; -A is a raw mode.
+func TestTaskProxyScanUnsupportedOptionsRefused(t *testing.T) {
+	useServices(t)
+	for _, tc := range []struct{ name, flag, want string }{
+		{"version detection", "-sV", "option -sV is not supported by the task-proxy scan. Supported: -sT"},
+		{"default scripts", "-sC", "option -sC is not supported by the task-proxy scan. Supported: -sT"},
+		{"script option", "--script=default", "option --script is not supported by the task-proxy scan. Supported: -sT"},
+		{"connect with version detection", "-sTV", "option -sTV is not supported by the task-proxy scan. Supported: -sT"},
+		{"aggressive", "-A", "-A (aggressive scan (OS detection, traceroute)) is unsupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tp := newTaskProxy(t, []string{"203.0.113.10/32"}, nil, map[string]string{"203.0.113.10:80": listenTarget(t)})
+			code, out, errOut := scanWith(tp.env, tc.flag, "-Pn", "-n", "-p", "80", "203.0.113.10")
+			if code != 1 || out != "" || !strings.Contains(errOut, tc.want) {
+				t.Fatalf("%s not refused: exit %d\nstdout:\n%s\nstderr:\n%s", tc.flag, code, out, errOut)
+			}
+			time.Sleep(50 * time.Millisecond)
+			if a := tp.audit.String(); a != "" || len(tp.dials()) != 0 {
+				t.Fatalf("a refused option reached the proxy: audit %q dials %v", a, tp.dials())
+			}
+		})
+	}
+}
+
 // A run is bounded in connections and in output, and without -p it scans the
 // most frequent ports of nmap's services file.
 func TestTaskProxyScanBounded(t *testing.T) {
