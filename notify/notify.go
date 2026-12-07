@@ -86,11 +86,19 @@ var severityOrder = []string{"critical", "high", "medium", "low", "info"}
 // no label (empty severity) it returns text alone, so a finding without a
 // severity reads "name", not "[] name" or " · name".
 func withSeverity(format, severity, text string) string {
+	return withSeverityEscaped(format, severity, text, func(s string) string { return s })
+}
+
+// withSeverityEscaped is withSeverity with the label passed through esc first.
+// The severity comes from the model as free text and an unknown one is echoed
+// as its label, so a channel that renders markup must escape the label like any
+// other finding text (Markdown channels pass markdownText).
+func withSeverityEscaped(format, severity, text string, esc func(string) string) string {
 	label := SeverityLabel(severity)
 	if label == "" {
 		return text
 	}
-	return fmt.Sprintf(format, label, text)
+	return fmt.Sprintf(format, esc(label), text)
 }
 
 // StatusLabel maps a handling status to a human-readable label, used in

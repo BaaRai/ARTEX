@@ -99,3 +99,31 @@ func TestDigestCountsListInfo(t *testing.T) {
 		t.Fatalf("email digest header should list Info, got:\n%s", html)
 	}
 }
+
+// TestMarkdownSeverityLabelIsEscaped covers a severity the model sent as free
+// text. On the Markdown channels (DingTalk, WeCom, Feishu) an unknown severity
+// is echoed as its label, so it must be escaped like the title: otherwise a
+// severity such as "[critical](https://evil.example)" renders as a link.
+func TestMarkdownSeverityLabelIsEscaped(t *testing.T) {
+	const sev = "[critical](https://evil.example) **x**"
+	lim := Limits{SummaryRunes: DefaultMaxSummaryRunes, AssetsShown: DefaultMaxAssetsShown}
+	it := Item{Severity: sev, Name: "n", Summary: "s"}
+	var b strings.Builder
+	writeItem(&b, it, "", true, lim)
+	var d strings.Builder
+	writeItem(&d, it, "1. ", false, lim)
+	outs := map[string]string{
+		"markdown single": b.String(),
+		"markdown digest": d.String(),
+		"feishu single":   feishuItemLines(it, lim),
+		"feishu digest":   feishuBatchLine(it, 1, lim),
+	}
+	for name, out := range outs {
+		if strings.Contains(out, "[critical](") || strings.Contains(out, "**x**") {
+			t.Errorf("%s: severity label is not escaped: %q", name, out)
+		}
+		if !strings.Contains(out, markdownText(sev, 0)) {
+			t.Errorf("%s: escaped severity label missing: %q", name, out)
+		}
+	}
+}

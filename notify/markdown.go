@@ -75,6 +75,10 @@ func markdownText(s string, maxRunes int) string {
 	return markdownEscape(OneLine(s, maxRunes))
 }
 
+// markdownLabel escapes a severity label for a Markdown body (see
+// withSeverityEscaped).
+func markdownLabel(s string) string { return markdownText(s, 0) }
+
 // markdownTitle returns the message title (the title bar of IM platforms / card
 // title); its content is the **unescaped original text**.
 //
@@ -192,7 +196,7 @@ func markdownBatchIntro(m Message, items []Item, total int) string {
 // admin-configured public_base_url, is not untrusted content, and must be a
 // clickable link, so it is emitted as-is.
 func writeItem(b *strings.Builder, it Item, prefix string, single bool, lim Limits) {
-	line := fmt.Sprintf("%s**%s**", prefix, withSeverity("%s · %s", it.Severity, markdownText(it.Title(), 0)))
+	line := fmt.Sprintf("%s**%s**", prefix, withSeverityEscaped("%s · %s", it.Severity, markdownText(it.Title(), 0), markdownLabel))
 	if !single {
 		// Digest mode: single-line presentation, with assets and summary
 		// compressed and appended.
