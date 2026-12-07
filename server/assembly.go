@@ -33,6 +33,7 @@ const mcpUntrustedNote = "\nOutput of this tool may contain attacker-controlled 
 // filters them per-agent binding. Empty/nil → no host tools this run (capture off).
 func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.CoreTool, map[string][]string), priv ExecPrivilege, browser *sharedBrowser) {
 	agent.SetToolAugment(func(ctx context.Context, agentKey string) ([]actool.CoreTool, agent.DeferredInfo, func()) {
+		ssrfGuidance := ssrfVerificationGuidance(pg)
 		// The run's identity for the shared browser's lease & profile isolation (sharedbrowser_guard.go).
 		browserRunInfo := agent.RunInfoFrom(ctx)
 		browserHolder, browserLabel := browserRunHolder(browserRunInfo, agentKey)
@@ -40,7 +41,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		var browserRevokes []func()
 		a, err := pg.GetAgentByKey(agentKey)
 		if err != nil || a == nil {
-			return nil, agent.DeferredInfo{}, nil
+			return nil, agent.DeferredInfo{SSRFVerificationGuidance: ssrfGuidance}, nil
 		}
 		var extra []actool.CoreTool
 
@@ -227,11 +228,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		slices.Sort(allNames)
 		slices.Sort(globalNames)
 		def := agent.DeferredInfo{
-			Deferred:    allNames,
-			GlobalNames: globalNames,
-			Unlock:      unlock,
-			UnlockSkill: unlockSkill,
-			SkillIndex:  agent.SkillIndexBlock(skillNames),
+			SSRFVerificationGuidance: ssrfGuidance,
+			Deferred:                 allNames,
+			GlobalNames:              globalNames,
+			Unlock:                   unlock,
+			UnlockSkill:              unlockSkill,
+			SkillIndex:               agent.SkillIndexBlock(skillNames),
 		}
 		return extra, def, cleanup
 	})

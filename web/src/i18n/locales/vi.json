@@ -2896,5 +2896,10 @@
   "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.": "Bật: các phê duyệt của tác vụ này được tự động chấp nhận và ghi nhận là quyết định Turbo. Quy tắc chặn và các kiểm soát mạng vẫn được áp dụng; phê duyệt cho các thay đổi lâu dài và cho các lệnh mà một quy tắc từ chối có thể khớp vẫn chờ người vận hành.",
   "Off: approvals of this task wait for an operator.": "Tắt: các phê duyệt của tác vụ này chờ người vận hành.",
   "Turbo mode accepts approvals automatically for {count} unfinished tasks. Block rules and other network controls still apply.": "Chế độ Turbo đang tự động chấp nhận phê duyệt cho {count} tác vụ chưa hoàn tất. Quy tắc chặn và các kiểm soát mạng khác vẫn được áp dụng.",
-  "Turbo": "Turbo"
+  "Turbo": "Turbo",
+  "SSRF verification": "Xác minh SSRF",
+  "Use the exact HTTP(S) verification URL required by your SRC program. This global setting applies to new agent runs, including tasks for other programs. Clear it to restore default behavior.": "Sử dụng đúng URL xác minh HTTP(S) mà chương trình SRC yêu cầu. Cài đặt toàn cục này áp dụng cho các lượt chạy tác nhân mới, kể cả tác vụ của chương trình khác. Xóa giá trị để khôi phục hành vi mặc định.",
+  "Verification URL": "URL xác minh",
+  "The complete URL is shared with agents; do not include credentials. Saving does not contact the URL or verify SSRF. This guides agents, not network access controls.": "URL đầy đủ được chia sẻ với tác nhân; không đưa thông tin xác thực vào URL. Thao tác lưu không truy cập URL hay xác minh SSRF. Cài đặt này hướng dẫn tác nhân, không kiểm soát truy cập mạng.",
+  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "Tính năng ghi lại LLM có thể lưu URL này trong lịch sử yêu cầu. Xóa cài đặt này không xóa các bản ghi trước đó."
 }
