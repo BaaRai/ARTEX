@@ -21,6 +21,15 @@
 #     ./server clean on the identical tree). When a RED contradicts the tree, spend
 #     30s proving the symbol/mount (grep in-container + `go build` on that one
 #     package) BEFORE burning another 8-minute leg on it.
+#   - `-p 1` on alltests, measured 2026-12-07: every package test connects to the
+#     SAME database, and several of them claim an archive job through the FIFO
+#     ClaimTaskArchiveJob (ORDER BY requested_at,id over the whole table). With
+#     packages running concurrently they steal each other's rows: gate #10 died on
+#     db/TestSideTaskArchiveVersions/1 ("archive snapshot identity/state mismatch")
+#     while that very test passed 3/3 in isolation and on a fresh database. Serial
+#     packages removes the class instead of papering over one test; the same leg
+#     also prints the FAILING test names up front — `tail -60` of a grep hid them
+#     twice (gates #9 and #10 both lost the culprit to the window).
 $ErrorActionPreference = 'Stop'
 $repo = if ($env:ARTEX_REPO) { $env:ARTEX_REPO } else { Split-Path (Split-Path $PSScriptRoot) -Parent }
 # Go image pin: single source of truth in scripts/pins/go-image.txt (guarded by
@@ -52,7 +61,7 @@ function Invoke-GateLeg {
 
 Invoke-GateLeg -Name 'buildvet' -Cmd 'go build ./... && echo BUILD_OK && go vet ./... && echo VET_OK'
 
-Invoke-GateLeg -Name 'alltests' -Cmd 'go test ./... -count=1 -timeout 45m > /tmp/at.log 2>&1; rc=$?; grep -E "^(--- FAIL|FAIL|ok  |PASS)" /tmp/at.log | tail -60; echo ALLTESTS_RC=$rc; tail -2 /tmp/at.log; exit $rc'
+Invoke-GateLeg -Name 'alltests' -Cmd 'go test ./... -count=1 -timeout 45m -p 1 > /tmp/at.log 2>&1; rc=$?; echo "--- failing tests ---"; grep -E "^(--- FAIL|    --- FAIL|FAIL[[:space:]])" /tmp/at.log | head -30; echo "--- first failure context ---"; grep -A8 -- "^--- FAIL" /tmp/at.log | head -60; grep -E "^(ok  |FAIL)" /tmp/at.log | tail -30; echo ALLTESTS_RC=$rc; tail -2 /tmp/at.log; exit $rc'
 
 # Live sandbox e2e leg (real artex-worker:local containers via the Docker socket).
 docker network ls --format '{{.Name}}' | Where-Object { $_ -like 'artex-test*' } | ForEach-Object { [void](docker network rm $_) }
