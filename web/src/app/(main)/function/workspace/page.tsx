@@ -269,6 +269,18 @@ export default function WorkspacePage() {
     }
   }, [selectedEntries]);
 
+  const handleBulkDownloadZip = React.useCallback(async () => {
+    if (selectedEntries.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await api.workspaceDownloadZip(selectedEntries.map((e) => e.path));
+    } catch (err) {
+      toast.error(t("Download failed: {error}", { error: (err as Error).message }));
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [selectedEntries]);
+
   const handleBulkDelete = React.useCallback(async () => {
     if (selectedEntries.length === 0) return;
     setBulkBusy(true);
@@ -341,6 +353,7 @@ export default function WorkspacePage() {
         onClear={() => setSelectedPaths(new Set())}
         onTransfer={() => setTransferOpen(true)}
         onDownload={() => void handleBulkDownload()}
+        onDownloadZip={() => void handleBulkDownloadZip()}
         onDelete={() => setDeleteOpen(true)}
       />
 

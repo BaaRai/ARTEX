@@ -624,6 +624,18 @@ export default function S3StoragePage() {
     }
   }, [selectedEntries]);
 
+  const handleBulkDownloadZip = React.useCallback(async () => {
+    if (selectedEntries.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await api.s3DownloadZip(selectedEntries.map((e) => ({ path: e.path, dir: e.dir })));
+    } catch (err) {
+      toast.error(t("Download failed: {error}", { error: (err as Error).message }));
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [selectedEntries]);
+
   const handleBulkDelete = React.useCallback(async () => {
     if (selectedEntries.length === 0) return;
     setBulkBusy(true);
@@ -854,6 +866,7 @@ export default function S3StoragePage() {
           onClear={() => setSelectedPaths(new Set())}
           onTransfer={() => setTransferOpen(true)}
           onDownload={() => void handleBulkDownload()}
+          onDownloadZip={() => void handleBulkDownloadZip()}
           onDelete={() => setDeleteOpen(true)}
         />
       )}

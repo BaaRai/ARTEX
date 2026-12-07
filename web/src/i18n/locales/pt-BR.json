@@ -2908,5 +2908,6 @@
   "Destination folder (optional)": "Pasta de destino (opcional)",
   "Confirm permanent deletion": "Confirmar exclusão permanente",
   "Delete {count} selected item(s), including {folders} folder(s) and everything inside? This cannot be undone.": "Excluir {count} item(ns) selecionado(s), incluindo {folders} pasta(s) e todo o conteúdo? Esta ação não pode ser desfeita.",
-  "Delete {count} selected file(s)? This cannot be undone.": "Excluir {count} arquivo(s) selecionado(s)? Esta ação não pode ser desfeita."
+  "Delete {count} selected file(s)? This cannot be undone.": "Excluir {count} arquivo(s) selecionado(s)? Esta ação não pode ser desfeita.",
+  "Download as .zip": "Baixar como .zip"
 }

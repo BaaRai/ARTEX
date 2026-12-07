@@ -2908,5 +2908,6 @@
   "Destination folder (optional)": "Dossier de destination (facultatif)",
   "Confirm permanent deletion": "Confirmer la suppression définitive",
   "Delete {count} selected item(s), including {folders} folder(s) and everything inside? This cannot be undone.": "Supprimer {count} élément(s) sélectionné(s), dont {folders} dossier(s) et tout leur contenu ? Cette action est irréversible.",
-  "Delete {count} selected file(s)? This cannot be undone.": "Supprimer {count} fichier(s) sélectionné(s) ? Cette action est irréversible."
+  "Delete {count} selected file(s)? This cannot be undone.": "Supprimer {count} fichier(s) sélectionné(s) ? Cette action est irréversible.",
+  "Download as .zip": "Télécharger en .zip"
 }

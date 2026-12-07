@@ -899,6 +899,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/s3/delete", perm.Authenticated, s.s3Delete)
 	s.handle(mux, "POST /api/s3/transfer/to-s3", perm.Authenticated, s.s3TransferToS3)
 	s.handle(mux, "POST /api/s3/transfer/to-workspace", perm.Authenticated, s.s3TransferToWorkspace)
+	s.handle(mux, "POST /api/s3/download-zip", perm.Authenticated, s.s3DownloadZip)
+	s.handle(mux, "POST /api/workspace/download-zip", perm.Authenticated, s.wsDownloadZip)
 	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)

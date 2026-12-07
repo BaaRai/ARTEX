@@ -6,6 +6,7 @@ import {
   AlertTriangleIcon,
   CloudUploadIcon,
   DownloadIcon,
+  FileArchiveIcon,
   FileIcon,
   FolderIcon,
   HardDriveDownloadIcon,
@@ -35,6 +36,7 @@ export function StorageBulkBar({
   onClear,
   onTransfer,
   onDownload,
+  onDownloadZip,
   onDelete,
 }: {
   mode: "workspace" | "s3";
@@ -43,6 +45,7 @@ export function StorageBulkBar({
   onClear: () => void;
   onTransfer: () => void;
   onDownload: () => void;
+  onDownloadZip: () => void;
   onDelete: () => void;
 }) {
   if (selectedEntries.length === 0) return null;
@@ -72,6 +75,10 @@ export function StorageBulkBar({
             <DownloadIcon className="size-3.5" /> {t("Download")}
           </Button>
         )}
+        <Button type="button" variant="outline" size="xs" onClick={onDownloadZip} disabled={busy}>
+          {busy ? <Loader2Icon className="size-3.5 animate-spin" /> : <FileArchiveIcon className="size-3.5" />}
+          {t("Download as .zip")}
+        </Button>
         <Button type="button" variant="destructive" size="xs" onClick={onDelete} disabled={busy}>
           <Trash2Icon className="size-3.5" /> {t("Delete")}
         </Button>

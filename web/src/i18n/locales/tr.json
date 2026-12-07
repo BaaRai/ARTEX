@@ -2908,5 +2908,6 @@
   "Destination folder (optional)": "Hedef klasör (isteğe bağlı)",
   "Confirm permanent deletion": "Kalıcı silmeyi onayla",
   "Delete {count} selected item(s), including {folders} folder(s) and everything inside? This cannot be undone.": "{folders} klasör ve içindeki her şey dahil seçili {count} öğe silinsin mi? Bu işlem geri alınamaz.",
-  "Delete {count} selected file(s)? This cannot be undone.": "Seçili {count} dosya silinsin mi? Bu işlem geri alınamaz."
+  "Delete {count} selected file(s)? This cannot be undone.": "Seçili {count} dosya silinsin mi? Bu işlem geri alınamaz.",
+  "Download as .zip": ".zip olarak indir"
 }

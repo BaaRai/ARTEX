@@ -660,6 +660,48 @@ export const api = {
     post<StorageTransferResponse>("/s3/transfer/to-s3", { paths, dest_prefix: destPrefix }),
   s3TransferToWorkspace: (items: { path: string; dir: boolean }[], destDir = "") =>
     post<StorageTransferResponse>("/s3/transfer/to-workspace", { items, dest_dir: destDir }),
+  workspaceDownloadZip: async (paths: string[]) => {
+    if (MOCK) return;
+    const r = await apiFetch("/workspace/download-zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths }),
+    });
+    if (!r.ok) throw new Error(await errorMessage(r, `HTTP ${r.status}`));
+    const blob = await r.blob();
+    const cd = r.headers.get("Content-Disposition") ?? "";
+    const match = /filename="([^"]+)"/.exec(cd);
+    const filename = match?.[1] ?? "workspace.zip";
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  },
+  s3DownloadZip: async (items: { path: string; dir: boolean }[]) => {
+    if (MOCK) return;
+    const r = await apiFetch("/s3/download-zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }),
+    });
+    if (!r.ok) throw new Error(await errorMessage(r, `HTTP ${r.status}`));
+    const blob = await r.blob();
+    const cd = r.headers.get("Content-Disposition") ?? "";
+    const match = /filename="([^"]+)"/.exec(cd);
+    const filename = match?.[1] ?? "s3-storage.zip";
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  },
   s3Upload: async (dir: string, files: File[]) => {
     if (MOCK) return { uploaded: files.length };
     const form = new FormData();

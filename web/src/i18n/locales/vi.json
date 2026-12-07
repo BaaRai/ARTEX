@@ -2908,5 +2908,6 @@
   "Destination folder (optional)": "Thư mục đích (tùy chọn)",
   "Confirm permanent deletion": "Xác nhận xóa vĩnh viễn",
   "Delete {count} selected item(s), including {folders} folder(s) and everything inside? This cannot be undone.": "Xóa {count} mục đã chọn, bao gồm {folders} thư mục và toàn bộ nội dung bên trong? Hành động này không thể hoàn tác.",
-  "Delete {count} selected file(s)? This cannot be undone.": "Xóa {count} tệp đã chọn? Hành động này không thể hoàn tác."
+  "Delete {count} selected file(s)? This cannot be undone.": "Xóa {count} tệp đã chọn? Hành động này không thể hoàn tác.",
+  "Download as .zip": "Tải xuống dạng .zip"
 }

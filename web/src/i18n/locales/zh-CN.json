@@ -2908,5 +2908,6 @@
   "Destination folder (optional)": "目标文件夹（可选）",
   "Confirm permanent deletion": "确认永久删除",
   "Delete {count} selected item(s), including {folders} folder(s) and everything inside? This cannot be undone.": "删除选中的 {count} 项，包括 {folders} 个文件夹及其所有内容？此操作无法撤销。",
-  "Delete {count} selected file(s)? This cannot be undone.": "删除选中的 {count} 个文件？此操作无法撤销。"
+  "Delete {count} selected file(s)? This cannot be undone.": "删除选中的 {count} 个文件？此操作无法撤销。",
+  "Download as .zip": "打包下载 .zip"
 }
