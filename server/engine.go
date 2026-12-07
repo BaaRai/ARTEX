@@ -1589,6 +1589,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		return true
 	}
 	if errors.Is(err, agent.ErrFailLoopDetected) || errors.Is(workCause, agent.ErrFailLoopDetected) {
+		workCancel(agent.AbortOperatorHandoff)
 		var ferr *agent.FailLoopError
 		if !errors.As(err, &ferr) {
 			errors.As(workCause, &ferr)
