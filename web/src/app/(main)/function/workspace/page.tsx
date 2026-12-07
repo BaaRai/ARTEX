@@ -4,10 +4,12 @@ import * as React from "react";
 
 import {
   DownloadIcon,
+  EyeIcon,
   FileIcon,
   FolderIcon,
   FolderPlusIcon,
   HardDriveIcon,
+  PencilIcon,
   RefreshCwIcon,
   SaveIcon,
   Trash2Icon,
@@ -21,15 +23,38 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
-import type { WorkspaceEntry } from "@/lib/types";
+import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { initialWorkspacePageState, workspacePageReducer } from "./_state/workspace-page.reducer";
+import {
+  WorkspaceImagePreview,
+  WorkspaceNoPreview,
+  WorkspaceTailPreview,
+  WorkspaceTextPreview,
+} from "./_components/file-preview";
+import { workspaceImageType, workspacePreviewKind } from "./_state/file-preview";
+import {
+  initialWorkspacePageState,
+  type WorkspaceEditorMode,
+  workspacePageReducer,
+} from "./_state/workspace-page.reducer";
+
+/**
+ * What the file sheet shows: an image, the text preview and editor, the end of
+ * a file over the server's read limit, or a download prompt.
+ */
+function sheetView(file: WorkspaceFile): "image" | "text" | "tail" | "none" {
+  if (workspaceImageType(file.path)) return "image";
+  if (file.too_large) return "tail";
+  if (file.binary) return "none";
+  return "text";
+}
 
 export default function WorkspacePage() {
   const [urlPath, setUrlPath] = useQueryState("path", "");
@@ -91,6 +116,11 @@ export default function WorkspacePage() {
   }, [path]);
 
   const openFile = (e: WorkspaceEntry) => {
+    // An image skips /workspace/read, which would read up to 2 MiB only to report it as binary.
+    if (workspaceImageType(e.path)) {
+      dispatch({ type: "fileOpened", file: { path: e.path, size: e.size, binary: true } });
+      return;
+    }
     api
       .workspaceRead(e.path)
       .then((f) => dispatch({ type: "fileOpened", file: f }))
@@ -154,6 +184,8 @@ export default function WorkspacePage() {
       })
       .catch((err) => toast.error(t("Create failed: {error}", { error: (err as Error).message })));
   };
+
+  const view = edit && sheetView(edit.file);
 
   return (
     <div className="flex flex-col gap-4">
@@ -271,7 +303,7 @@ export default function WorkspacePage() {
 
       {/* File view / edit */}
       <Sheet open={edit !== null} onOpenChange={(o) => !o && dispatch({ type: "editorClosed" })}>
-        <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl">
+        <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 data-[side=right]:sm:max-w-2xl">
           {edit && (
             <>
               <SheetHeader className="border-b p-4">
@@ -284,27 +316,52 @@ export default function WorkspacePage() {
                 <span className="text-muted-foreground text-xs">{formatBytes(edit.file.size)}</span>
               </SheetHeader>
 
-              {edit.file.binary || edit.file.too_large ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-                  <p className="text-muted-foreground text-sm">
-                    {edit.file.too_large
-                      ? t("File too large for online preview/editing.")
-                      : t("Binary file; online preview/editing is not supported.")}
-                  </p>
-                  <Button variant="outline" onClick={() => api.workspaceDownload(edit.file.path)}>
-                    <DownloadIcon /> {t("Download file")}
-                  </Button>
-                </div>
-              ) : (
+              {view === "image" && (
+                <WorkspaceImagePreview
+                  key={edit.file.path}
+                  path={edit.file.path}
+                  size={edit.file.size}
+                  type={workspaceImageType(edit.file.path) ?? ""}
+                />
+              )}
+              {view === "tail" && (
+                <WorkspaceTailPreview key={edit.file.path} path={edit.file.path} size={edit.file.size} />
+              )}
+              {view === "none" && (
+                <WorkspaceNoPreview
+                  path={edit.file.path}
+                  message={t("Binary file; online preview/editing is not supported.")}
+                />
+              )}
+              {view === "text" && (
                 <>
-                  <div className="min-h-0 flex-1 p-3">
-                    <Textarea
-                      value={edit.content}
-                      onChange={(ev) => dispatch({ type: "editorContentChanged", content: ev.target.value })}
-                      spellCheck={false}
-                      className="h-full min-h-[50vh] resize-none font-mono text-xs leading-relaxed"
-                    />
-                  </div>
+                  <Tabs
+                    value={edit.mode}
+                    onValueChange={(mode) => dispatch({ type: "editorModeChanged", mode: mode as WorkspaceEditorMode })}
+                    className="min-h-0 flex-1 gap-0"
+                  >
+                    <div className="border-b px-3 py-2">
+                      <TabsList>
+                        <TabsTrigger value="preview">
+                          <EyeIcon /> {t("Preview")}
+                        </TabsTrigger>
+                        <TabsTrigger value="edit">
+                          <PencilIcon /> {t("Edit")}
+                        </TabsTrigger>
+                      </TabsList>
+                    </div>
+                    <TabsContent value="preview" className="flex min-h-0 flex-col">
+                      <WorkspaceTextPreview content={edit.content} kind={workspacePreviewKind(edit.file.path)} />
+                    </TabsContent>
+                    <TabsContent value="edit" className="min-h-0 p-3">
+                      <Textarea
+                        value={edit.content}
+                        onChange={(ev) => dispatch({ type: "editorContentChanged", content: ev.target.value })}
+                        spellCheck={false}
+                        className="h-full min-h-[50vh] resize-none font-mono text-xs leading-relaxed"
+                      />
+                    </TabsContent>
+                  </Tabs>
                   <SheetFooter className="flex-row items-center justify-between border-t p-3">
                     <span className="text-muted-foreground text-xs">
                       {edit.dirty ? t("Unsaved changes") : t("In sync")}

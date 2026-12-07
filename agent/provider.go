@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
@@ -35,6 +36,8 @@ import (
 
 // Config describes the LLM backend resolved from the environment.
 type Config struct {
+	// Zero Options preserves legacy behavior. Explicit options enable affinity.
+	llmpolicy.Options
 	Format  llm.Format
 	BaseURL string
 	APIKey  string
@@ -82,13 +85,10 @@ type Config struct {
 	// max_tokens outright with unsupported_parameter, while most compatible gateways
 	// accept only the former — so no auto-detection; the user picks per endpoint.
 	MaxTokensField string
-	// SessionHeaderKey, when non-empty, makes every LLM request carry a custom HTTP
-	// header named by this value, with the [current session's session id] as its value
-	// (chat session = conv-<id>, worker = exp<x>-worker-i<intent>, etc.; see
-	// WorkerSessionID). Used by gateways that do prompt caching / sticky routing keyed
-	// on a session-id header. Empty = don't send. The value is attached to the request
-	// context via transcript.WithSessionID and read by the RoundTripper, so even a
-	// shared provider emits different header values per session.
+	// SessionHeaderKey names the header used in custom mode; its value is the
+	// current logical session ID (or a recovered routing binding). Auto mode
+	// resolves endpoint defaults, and off sends no session header. A nonempty
+	// legacy key with zero Options keeps the original header transport.
 	SessionHeaderKey string
 	// UserAgent, when non-empty, overrides the User-Agent header on every outbound
 	// LLM request built from this config. Empty = don't set it, leaving the Go/Norma
@@ -414,7 +414,11 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
-	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent)
+	sessionHeader := c.SessionHeaderKey
+	if c.Options != (llmpolicy.Options{}) {
+		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
+	}
+	client, err := quotaAwareHTTPClient(c.Proxy, sessionHeader, c.UserAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +489,18 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
 		lc.RateLimit = &llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
 	}
-	return llm.NewProvider(lc)
+	if c.Options == (llmpolicy.Options{}) {
+		return llm.NewProvider(lc)
+	}
+	_, err = attachAffinity(client, &lc, c)
+	if err != nil {
+		return nil, err
+	}
+	inner, err := llm.NewProvider(lc)
+	if err != nil {
+		return nil, err
+	}
+	return &affinityProvider{inner: inner}, nil
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
@@ -616,16 +631,22 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Clie
 	if proxy == "" {
 		transport.Proxy = nil // empty = direct; no fallback to the HTTP_PROXY/HTTPS_PROXY env vars
 	} else {
+		// Validation errors reach API responses and logs: never quote the
+		// proxy address, its scheme, or url.Parse's raw error (which quotes
+		// its input), since the URL may carry credentials.
 		proxyURL, err := url.Parse(proxy)
 		if err != nil {
-			return nil, fmt.Errorf("llm: invalid proxy %q: %w", proxy, err)
+			return nil, errors.New("llm: proxy address is not a valid URL")
 		}
 		switch proxyURL.Scheme {
 		case "http", "https", "socks5":
 		case "":
-			return nil, fmt.Errorf("llm: proxy %q missing scheme (use http://, https:// or socks5://)", proxy)
+			return nil, errors.New("llm: proxy address is missing a scheme (use http://, https://, or socks5://)")
 		default:
-			return nil, fmt.Errorf("llm: unsupported proxy scheme %q (use http, https or socks5)", proxyURL.Scheme)
+			return nil, errors.New("llm: unsupported proxy scheme (use http, https, or socks5)")
+		}
+		if proxyURL.Host == "" {
+			return nil, errors.New("llm: proxy address is missing a host")
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}

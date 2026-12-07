@@ -146,11 +146,15 @@ func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string)
 	return out, digest, nil
 }
 
-// exemptions is the exemption list as one gated call sees it.
+// exemptions is the exemption list as one gated call sees it. storedName holds
+// the host of every stored exemption: a stored exemption on the name on any of
+// its ports approves a lookup of the name (LookupAllowed), while a connection
+// needs one on its exact host and port (stored).
 type exemptions struct {
-	derived map[string]bool // db.TargetKey(host, port)
-	stored  map[string]bool
-	digest  string // of the stored list
+	derived    map[string]bool // db.TargetKey(host, port)
+	stored     map[string]bool
+	storedName map[string]bool // host as stored
+	digest     string          // of the stored list
 }
 
 func (i *Interceptor) loadExemptions() (exemptions, error) {
@@ -158,12 +162,13 @@ func (i *Interceptor) loadExemptions() (exemptions, error) {
 	if err != nil {
 		return exemptions{}, err
 	}
-	ex := exemptions{derived: map[string]bool{}, stored: map[string]bool{}, digest: digest}
+	ex := exemptions{derived: map[string]bool{}, stored: map[string]bool{}, storedName: map[string]bool{}, digest: digest}
 	for _, e := range i.DerivedExemptions() {
 		ex.derived[db.TargetKey(e.Host, e.Port)] = true
 	}
 	for _, e := range stored {
 		ex.stored[db.TargetKey(e.Host, e.Port)] = true
+		ex.storedName[e.Host] = true
 	}
 	return ex, nil
 }

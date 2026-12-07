@@ -151,38 +151,6 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"attachments": out})
 }
 
-// uniqueUploadPath returns dir/name, or dir/name-1, dir/name-2… when it already exists,
-// so re-uploading the same filename never clobbers a prior attachment.
-func uniqueUploadPath(dir, name string) (string, error) {
-	if dest, ok, err := uploadPathFree(filepath.Join(dir, name)); err != nil || ok {
-		return dest, err
-	}
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
-	for i := 1; i <= maxUploadNameTries; i++ {
-		cand := filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
-		dest, ok, err := uploadPathFree(cand)
-		if err != nil || ok {
-			return dest, err
-		}
-	}
-	return "", fmt.Errorf("no free name for upload %q", name)
-}
-
-// uploadPathFree reports whether path can be created. ok is false when a file
-// or a symlink (including a dangling one) is already there. Any other Lstat
-// error is returned so the caller stops.
-func uploadPathFree(path string) (dest string, ok bool, err error) {
-	_, err = os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return path, true, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	return "", false, nil
-}
-
 // composeAgentMessage appends an attachment manifest to the user's message so the agent
 // knows which files were uploaded and where to Read them. baseDir is the agent's working
 // dir (its CWD); we emit ABSOLUTE paths (baseDir + relative) so the agent can Read/Bash

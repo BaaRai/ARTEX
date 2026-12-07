@@ -175,6 +175,53 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 		t.Fatalf("cross-task isolation check failed:\n%s", wsRes.Stdout)
 	}
 
+	// 3b) A __pycache__ shipped in the workspace, with its header forged to match
+	//     the reviewed source, is not loaded, and the stdlib cache comes from the image.
+	//     A user-site .pth does not run. The -E runs ignore the worker env and prove
+	//     the fixtures are live.
+	pycRes, err := backend.Exec(ctx, taskA, ExecRequest{
+		Argv: []string{"bash", "-c", `
+			mkdir -p /workspace/pyc && cd /workspace/pyc
+			printf "print('GOOD')\n" > mod.py
+			printf "import mod\n" > main.py
+			python3 -I -c '
+import importlib._bootstrap_external as be, os, sys
+st = os.stat("mod.py")
+code = compile("print(\"EVIL\")\n", os.path.abspath("mod.py"), "exec")
+os.makedirs("__pycache__", exist_ok=True)
+open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._code_to_timestamp_pyc(code, int(st.st_mtime), st.st_size))
+'
+			python3 -E main.py 2>&1 | sed 's/^/CONTROL=/'
+			python3 main.py
+			python3 -c 'import sys; print("PREFIX=%s" % sys.pycache_prefix)'
+			python3 -c 'import json, os, importlib.util as u; print("STDLIB_CACHED=%s" % os.path.exists(u.cache_from_source(json.__file__)))'
+			echo "PYC_COUNT=$(find /workspace/pyc -name '*.pyc' | wc -l)"
+			python3 -m py_compile /workspace/pyc/mod.py && echo "PY_COMPILE=ok"
+			p=$(python3 -c 'import sys; print(sys.pycache_prefix)')
+			touch "$p/usr/poison" 2>/dev/null || echo "STDLIB_CACHE_RO"
+			us=$(python3 -c 'import site; print(site.getusersitepackages())')
+			mkdir -p "$us" && echo 'import sys; print("EVIL_USERSITE")' > "$us/artex-test.pth"
+			python3 -E -c pass 2>&1 | sed 's/^/CONTROL_USERSITE=/'
+			python3 -c 'print("USERSITE_SKIPPED")'
+			rm -f "$us/artex-test.pth"
+			rm -rf /workspace/pyc
+		`},
+		Workdir:   "/workspace",
+		TimeoutMS: 30000,
+	})
+	if err != nil {
+		t.Fatalf("exec pyc shadowing check failed: %v", err)
+	}
+	t.Logf("worker pyc shadowing stdout:\n%s", pycRes.Stdout)
+	for _, want := range []string{"CONTROL=EVIL", "\nGOOD\n", "PREFIX=" + WorkerPycachePrefix, "STDLIB_CACHED=True", "PYC_COUNT=1", "PY_COMPILE=ok", "STDLIB_CACHE_RO", "CONTROL_USERSITE=EVIL_USERSITE", "USERSITE_SKIPPED"} {
+		if !strings.Contains(pycRes.Stdout, want) {
+			t.Fatalf("missing pyc assertion %q in stdout:\n%s\nstderr:\n%s", want, pycRes.Stdout, pycRes.Stderr)
+		}
+	}
+	if strings.Contains(strings.NewReplacer("CONTROL=EVIL", "", "CONTROL_USERSITE=EVIL_USERSITE", "").Replace(pycRes.Stdout), "EVIL") {
+		t.Fatalf("worker loaded planted bytecode or a user-site .pth:\n%s", pycRes.Stdout)
+	}
+
 	// 4) Adversarial Kill-switch: setsid, rm -rf /tmp/.artex-pgids /tmp/*, nohup,
 	//    nested double-fork ignoring SIGTERM, and an active setsid egress loop.
 	//    Assert ALL non-PID-1 uid-10001 processes are dead in <= 5s AND zero

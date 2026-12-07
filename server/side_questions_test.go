@@ -402,7 +402,7 @@ func TestSideCheckpointPersistsBeforeAdmissionAndRestart(t *testing.T) {
 	if _, err = restarted.sideProvider(restored.Model); err != nil {
 		t.Fatal(err)
 	}
-	if req, err := sidequestion.BuildRequest(*restored, nil, "continue after restart"); err != nil || req.Messages[0].Text() != "live checkpoint" {
+	if req, err := sidequestion.CloneRequest(restored.Request); err != nil || llm.MessagesForAPI(req.Messages)[0].Text() != "live checkpoint" {
 		t.Fatal("restart cannot ask from stored context")
 	}
 	// All routes pass the same authentication middleware.
