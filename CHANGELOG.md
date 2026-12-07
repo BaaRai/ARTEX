@@ -1460,3 +1460,4 @@ First release of this fork. The engine underneath is still upstream's, but this 
 [0.3.4]: https://github.com/Autumn-27/ARTEX/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/Autumn-27/ARTEX/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/Autumn-27/ARTEX/compare/v0.3.1...v0.3.2
+- **O pipeline de CVSS ganhou produtor**: `report_finding` aceita `cvss_vector` opcional e pontua o finding que acabou de registrar (`db.ExplorationStore.ScoreFindingCVSS`). Medido antes: **102 findings, zero com vetor** — coluna, API, exports SARIF/PDF/HTML e (agora) o painel existiam sem ninguém alimentando, e `grep cvss` no pacote `agent` devolvia zero hits. Vetor rejeitado pela calculadora não perde o finding: vira `cvss_note` acionável; vetor válido ecoa `cvss_score`/`cvss_vector`. Opcional de propósito — vetor errado pesa mais que nenhum.
