@@ -69,9 +69,11 @@ func teamsHostAllowed(host string) bool {
 		return true
 	}
 	for _, s := range teamsHostSuffixes {
-		if strings.HasSuffix(host, s) && len(host) > len(s) {
-			return true
+		prefix, ok := strings.CutSuffix(host, s)
+		if !ok || prefix == "" || strings.HasPrefix(prefix, ".") || strings.HasSuffix(prefix, ".") || strings.Contains(prefix, "..") {
+			continue
 		}
+		return true
 	}
 	return false
 }
@@ -219,8 +221,8 @@ func teamsCard(m Message) (map[string]any, int) {
 			if it.IsStatusChange() {
 				field("Status change", StatusLabel(it.FromStatus)+" → "+StatusLabel(it.ToStatus))
 			}
-			if it.VulnClass != "" && it.VulnClass != it.Title() {
-				field("Type", it.VulnClass)
+			if vc := OneLine(it.VulnClass, 0); vc != "" && vc != OneLine(it.Title(), 0) {
+				field("Type", vc)
 			}
 			if a := assetLine(it.Assets, lim.AssetsShown); OneLine(a, 0) != "" {
 				field("Assets", a)
