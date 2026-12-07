@@ -2894,5 +2894,19 @@
   "Route uploads and downloads independently through Tor with remote DNS resolution.": "Roteie uploads e downloads separadamente via Tor com resolução DNS remota.",
   "Route uploads through Tor (Target → S3)": "Rotear uploads via Tor (Alvo → S3)",
   "Route downloads & browsing through Tor (S3 → Workspace)": "Rotear downloads e navegação via Tor (S3 → Workspace)",
-  "Tor SOCKS5 proxy": "Proxy SOCKS5 Tor"
+  "Tor SOCKS5 proxy": "Proxy SOCKS5 Tor",
+  "Transferred {count} file(s) ({size}) with {errors} error(s).": "{count} arquivo(s) transferido(s) ({size}) com {errors} erro(s).",
+  "Downloaded {count} file(s) ({size}) to Workspace.": "{count} arquivo(s) baixado(s) ({size}) para o Workspace.",
+  "Transfer failed: {error}": "Falha na transferência: {error}",
+  "Deleted {deleted} item(s), {failed} failed.": "{deleted} item(ns) excluído(s), {failed} falha(s).",
+  "Deleted {count} item(s).": "{count} item(ns) excluído(s).",
+  "Uploaded {count} file(s) ({size}) to S3 Storage.": "{count} arquivo(s) enviado(s) ({size}) para o S3 Storage.",
+  "Upload to S3": "Enviar para S3",
+  "Download to Workspace": "Baixar para o Workspace",
+  "Transfer {count} selected item(s) to S3 Storage (encrypted on the fly if rclone crypt is enabled).": "Transferir {count} item(ns) selecionado(s) para o S3 Storage (criptografado em tempo real se rclone crypt estiver ativado).",
+  "Transfer {count} selected item(s) from S3 Storage into Workspace (decrypted on the fly).": "Transferir {count} item(ns) selecionado(s) do S3 Storage para o Workspace (descriptografado em tempo real).",
+  "Destination folder (optional)": "Pasta de destino (opcional)",
+  "Confirm permanent deletion": "Confirmar exclusão permanente",
+  "Delete {count} selected item(s), including {folders} folder(s) and everything inside? This cannot be undone.": "Excluir {count} item(ns) selecionado(s), incluindo {folders} pasta(s) e todo o conteúdo? Esta ação não pode ser desfeita.",
+  "Delete {count} selected file(s)? This cannot be undone.": "Excluir {count} arquivo(s) selecionado(s)? Esta ação não pode ser desfeita."
 }

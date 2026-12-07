@@ -27,9 +27,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { StorageBulkBar, StorageBulkDeleteDialog, StorageTransferDialog } from "@/components/storage-bulk-dialogs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { SortableHead } from "@/components/ui/sortable-head";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -462,6 +464,7 @@ export default function S3StoragePage() {
     currentPathRef.current = path;
     pendingScrollRestoreRef.current = path;
     setVisibleCount(visibleCountsRef.current.get(path) ?? VISIBLE_BATCH_SIZE);
+    setSelectedPaths(new Set());
   }, [path]);
 
   React.useEffect(() => {
@@ -533,12 +536,120 @@ export default function S3StoragePage() {
     }
   }, []);
 
+  const [selectedPaths, setSelectedPaths] = React.useState<Set<string>>(() => new Set());
+  const [transferOpen, setTransferOpen] = React.useState(false);
+  const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const [bulkBusy, setBulkBusy] = React.useState(false);
+
   const entries = React.useMemo(
     () => sortEntries(items, sortPref.field, sortPref.direction),
     [items, sortPref.field, sortPref.direction],
   );
   const visibleEntries = React.useMemo(() => entries.slice(0, visibleCount), [entries, visibleCount]);
   const hasMore = visibleCount < entries.length;
+
+  const selectedEntries = React.useMemo(
+    () => entries.filter((e) => selectedPaths.has(e.path)),
+    [entries, selectedPaths],
+  );
+  const allSelected = visibleEntries.length > 0 && visibleEntries.every((e) => selectedPaths.has(e.path));
+  const someSelected = !allSelected && visibleEntries.some((e) => selectedPaths.has(e.path));
+
+  const toggleSelect = React.useCallback((entryPath: string) => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(entryPath)) next.delete(entryPath);
+      else next.add(entryPath);
+      return next;
+    });
+  }, []);
+
+  const toggleSelectAll = React.useCallback(() => {
+    setSelectedPaths((prev) => {
+      if (visibleEntries.length > 0 && visibleEntries.every((e) => prev.has(e.path))) {
+        return new Set();
+      }
+      return new Set(visibleEntries.map((e) => e.path));
+    });
+  }, [visibleEntries]);
+
+  const handleBulkTransfer = React.useCallback(
+    async (destDir: string) => {
+      if (selectedEntries.length === 0) return;
+      setBulkBusy(true);
+      try {
+        const res = await api.s3TransferToWorkspace(
+          selectedEntries.map((e) => ({ path: e.path, dir: e.dir })),
+          destDir,
+        );
+        if (res.errors && res.errors.length > 0) {
+          toast.warning(
+            t("Transferred {count} file(s) ({size}) with {errors} error(s).", {
+              count: res.transferred,
+              size: formatBytes(res.bytes),
+              errors: res.errors.length,
+            }),
+          );
+        } else {
+          toast.success(
+            t("Downloaded {count} file(s) ({size}) to Workspace.", {
+              count: res.transferred,
+              size: formatBytes(res.bytes),
+            }),
+          );
+        }
+        setSelectedPaths(new Set());
+        setTransferOpen(false);
+      } catch (err) {
+        toast.error(t("Transfer failed: {error}", { error: (err as Error).message }));
+      } finally {
+        setBulkBusy(false);
+      }
+    },
+    [selectedEntries],
+  );
+
+  const handleBulkDownload = React.useCallback(async () => {
+    const files = selectedEntries.filter((e) => !e.dir);
+    if (files.length === 0) return;
+    setBulkBusy(true);
+    try {
+      for (const f of files) {
+        await api.s3Download(f.path);
+      }
+    } catch (err) {
+      toast.error(t("Download failed: {error}", { error: (err as Error).message }));
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [selectedEntries]);
+
+  const handleBulkDelete = React.useCallback(async () => {
+    if (selectedEntries.length === 0) return;
+    setBulkBusy(true);
+    let deleted = 0;
+    let failed = 0;
+    try {
+      for (const e of selectedEntries) {
+        try {
+          await api.s3Delete(e.path, e.dir);
+          deleted++;
+        } catch {
+          failed++;
+        }
+      }
+      if (failed > 0) {
+        toast.warning(t("Deleted {deleted} item(s), {failed} failed.", { deleted, failed }));
+      } else {
+        toast.success(t("Deleted {count} item(s).", { count: deleted }));
+      }
+      setSelectedPaths(new Set());
+      setDeleteOpen(false);
+      loadDir(currentPathRef.current);
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [selectedEntries, loadDir]);
 
   React.useEffect(() => {
     if (!hasMore) return;
@@ -735,6 +846,18 @@ export default function S3StoragePage() {
         </div>
       </div>
 
+      {configured && (
+        <StorageBulkBar
+          mode="s3"
+          selectedEntries={selectedEntries}
+          busy={bulkBusy}
+          onClear={() => setSelectedPaths(new Set())}
+          onTransfer={() => setTransferOpen(true)}
+          onDownload={() => void handleBulkDownload()}
+          onDelete={() => setDeleteOpen(true)}
+        />
+      )}
+
       {configured === false ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center gap-3 py-16 text-center">
@@ -752,34 +875,47 @@ export default function S3StoragePage() {
         </Card>
       ) : viewMode === "grid" ? (
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-end gap-1">
-            {(
-              [
-                ["name", t("Name")],
-                ["size", t("Size")],
-                ["mtime", t("Modified")],
-              ] as const
-            ).map(([field, label]) => {
-              const active = sortPref.field === field;
-              return (
-                <Button
-                  key={field}
-                  type="button"
-                  variant={active ? "secondary" : "ghost"}
-                  size="xs"
-                  onClick={() => handleSort(field)}
-                  className="gap-1"
-                >
-                  <span>{label}</span>
-                  {active &&
-                    (sortPref.direction === "asc" ? (
-                      <ArrowUpIcon className="size-3" />
-                    ) : (
-                      <ArrowDownIcon className="size-3" />
-                    ))}
-                </Button>
-              );
-            })}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-muted-foreground text-xs">
+              <Checkbox
+                id="s3-grid-select-all"
+                checked={allSelected ? true : someSelected ? "indeterminate" : false}
+                onCheckedChange={toggleSelectAll}
+                aria-label={t("Select all")}
+              />
+              <label htmlFor="s3-grid-select-all" className="cursor-pointer">
+                {t("Select all")}
+              </label>
+            </div>
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  ["name", t("Name")],
+                  ["size", t("Size")],
+                  ["mtime", t("Modified")],
+                ] as const
+              ).map(([field, label]) => {
+                const active = sortPref.field === field;
+                return (
+                  <Button
+                    key={field}
+                    type="button"
+                    variant={active ? "secondary" : "ghost"}
+                    size="xs"
+                    onClick={() => handleSort(field)}
+                    className="gap-1"
+                  >
+                    <span>{label}</span>
+                    {active &&
+                      (sortPref.direction === "asc" ? (
+                        <ArrowUpIcon className="size-3" />
+                      ) : (
+                        <ArrowDownIcon className="size-3" />
+                      ))}
+                  </Button>
+                );
+              })}
+            </div>
           </div>
           {visibleEntries.length === 0 ? (
             <Card>
@@ -791,11 +927,27 @@ export default function S3StoragePage() {
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
               {visibleEntries.map((entry) => {
                 const imgType = entry.dir ? null : workspaceImageType(entry.path);
+                const isSelected = selectedPaths.has(entry.path);
                 return (
                   <div
                     key={entry.path}
-                    className="group relative flex flex-col overflow-hidden rounded-lg border bg-card text-card-foreground shadow-xs hover:border-primary/40"
+                    className={cn(
+                      "group relative flex flex-col overflow-hidden rounded-lg border bg-card text-card-foreground shadow-xs hover:border-primary/40",
+                      isSelected && "border-primary ring-1 ring-primary/40",
+                    )}
                   >
+                    <div
+                      className={cn(
+                        "absolute top-1.5 left-1.5 z-10 rounded bg-background/90 p-1 shadow-xs transition-opacity",
+                        isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+                      )}
+                    >
+                      <Checkbox
+                        checked={isSelected}
+                        onCheckedChange={() => toggleSelect(entry.path)}
+                        aria-label={entry.name}
+                      />
+                    </div>
                     <div className="absolute top-1.5 right-1.5 z-10 flex items-center gap-0.5 rounded-md border bg-background/90 p-0.5 opacity-0 transition-opacity group-hover:opacity-100">
                       {!entry.dir && (
                         <Button
@@ -863,6 +1015,13 @@ export default function S3StoragePage() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-10">
+                    <Checkbox
+                      checked={allSelected ? true : someSelected ? "indeterminate" : false}
+                      onCheckedChange={toggleSelectAll}
+                      aria-label={t("Select all")}
+                    />
+                  </TableHead>
                   <SortableHead
                     field="name"
                     label={t("Name")}
@@ -893,59 +1052,69 @@ export default function S3StoragePage() {
               <TableBody>
                 {visibleEntries.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={4} className="py-10 text-center text-muted-foreground text-sm">
+                    <TableCell colSpan={5} className="py-10 text-center text-muted-foreground text-sm">
                       {loading ? t("Loading…") : t("Empty directory")}
                     </TableCell>
                   </TableRow>
                 )}
-                {visibleEntries.map((e) => (
-                  <TableRow key={e.path}>
-                    <TableCell>
-                      <button
-                        type="button"
-                        onClick={() => (e.dir ? navigateTo(e.path) : openFile(e))}
-                        className="flex items-center gap-2 text-left hover:underline"
-                      >
-                        {e.dir ? (
-                          <FolderIcon className="size-4 shrink-0 text-blue-500" />
-                        ) : (
-                          <S3FileIcon path={e.path} className="size-4 shrink-0" />
-                        )}
-                        <span className="truncate font-mono text-sm">{e.name}</span>
-                      </button>
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-muted-foreground text-xs">
-                      {e.dir ? "—" : formatBytes(e.size)}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground text-xs">
-                      {e.mtime ? formatShortDateTime(e.mtime, { year: true, seconds: false }) : "—"}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-end gap-1">
-                        {!e.dir && (
+                {visibleEntries.map((e) => {
+                  const isSelected = selectedPaths.has(e.path);
+                  return (
+                    <TableRow key={e.path} className={cn(isSelected && "bg-primary/5")}>
+                      <TableCell className="w-10">
+                        <Checkbox
+                          checked={isSelected}
+                          onCheckedChange={() => toggleSelect(e.path)}
+                          aria-label={e.name}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <button
+                          type="button"
+                          onClick={() => (e.dir ? navigateTo(e.path) : openFile(e))}
+                          className="flex items-center gap-2 text-left hover:underline"
+                        >
+                          {e.dir ? (
+                            <FolderIcon className="size-4 shrink-0 text-blue-500" />
+                          ) : (
+                            <S3FileIcon path={e.path} className="size-4 shrink-0" />
+                          )}
+                          <span className="truncate font-mono text-sm">{e.name}</span>
+                        </button>
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-muted-foreground text-xs">
+                        {e.dir ? "—" : formatBytes(e.size)}
+                      </TableCell>
+                      <TableCell className="text-muted-foreground text-xs">
+                        {e.mtime ? formatShortDateTime(e.mtime, { year: true, seconds: false }) : "—"}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center justify-end gap-1">
+                          {!e.dir && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-7"
+                              title={t("Download")}
+                              onClick={() => void api.s3Download(e.path)}
+                            >
+                              <DownloadIcon className="size-3.5" />
+                            </Button>
+                          )}
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="size-7"
-                            title={t("Download")}
-                            onClick={() => void api.s3Download(e.path)}
+                            className="size-7 text-destructive"
+                            title={t("Delete")}
+                            onClick={() => delEntry(e)}
                           >
-                            <DownloadIcon className="size-3.5" />
+                            <Trash2Icon className="size-3.5" />
                           </Button>
-                        )}
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="size-7 text-destructive"
-                          title={t("Delete")}
-                          onClick={() => delEntry(e)}
-                        >
-                          <Trash2Icon className="size-3.5" />
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </CardContent>
@@ -1042,6 +1211,23 @@ export default function S3StoragePage() {
           )}
         </SheetContent>
       </Sheet>
+
+      <StorageTransferDialog
+        open={transferOpen}
+        onOpenChange={setTransferOpen}
+        mode="s3"
+        selectedEntries={selectedEntries}
+        busy={bulkBusy}
+        onConfirm={(destDir) => void handleBulkTransfer(destDir)}
+      />
+
+      <StorageBulkDeleteDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        selectedEntries={selectedEntries}
+        busy={bulkBusy}
+        onConfirm={() => void handleBulkDelete()}
+      />
 
       <S3ConfigDialog
         open={configOpen}

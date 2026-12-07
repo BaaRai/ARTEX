@@ -2894,5 +2894,19 @@
   "Route uploads and downloads independently through Tor with remote DNS resolution.": "Acheminez les envois et téléchargements indépendamment via Tor avec résolution DNS distante.",
   "Route uploads through Tor (Target → S3)": "Acheminer les envois via Tor (Cible → S3)",
   "Route downloads & browsing through Tor (S3 → Workspace)": "Acheminer les téléchargements et la navigation via Tor (S3 → Workspace)",
-  "Tor SOCKS5 proxy": "Proxy SOCKS5 Tor"
+  "Tor SOCKS5 proxy": "Proxy SOCKS5 Tor",
+  "Transferred {count} file(s) ({size}) with {errors} error(s).": "{count} fichier(s) transféré(s) ({size}) avec {errors} erreur(s).",
+  "Downloaded {count} file(s) ({size}) to Workspace.": "{count} fichier(s) téléchargé(s) ({size}) vers l'espace de travail.",
+  "Transfer failed: {error}": "Échec du transfert : {error}",
+  "Deleted {deleted} item(s), {failed} failed.": "{deleted} élément(s) supprimé(s), {failed} échec(s).",
+  "Deleted {count} item(s).": "{count} élément(s) supprimé(s).",
+  "Uploaded {count} file(s) ({size}) to S3 Storage.": "{count} fichier(s) envoyé(s) ({size}) vers S3 Storage.",
+  "Upload to S3": "Envoyer vers S3",
+  "Download to Workspace": "Télécharger vers l'espace de travail",
+  "Transfer {count} selected item(s) to S3 Storage (encrypted on the fly if rclone crypt is enabled).": "Transférer {count} élément(s) sélectionné(s) vers S3 Storage (chiffré à la volée si rclone crypt est activé).",
+  "Transfer {count} selected item(s) from S3 Storage into Workspace (decrypted on the fly).": "Transférer {count} élément(s) sélectionné(s) de S3 Storage vers l'espace de travail (déchiffré à la volée).",
+  "Destination folder (optional)": "Dossier de destination (facultatif)",
+  "Confirm permanent deletion": "Confirmer la suppression définitive",
+  "Delete {count} selected item(s), including {folders} folder(s) and everything inside? This cannot be undone.": "Supprimer {count} élément(s) sélectionné(s), dont {folders} dossier(s) et tout leur contenu ? Cette action est irréversible.",
+  "Delete {count} selected file(s)? This cannot be undone.": "Supprimer {count} fichier(s) sélectionné(s) ? Cette action est irréversible."
 }

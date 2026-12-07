@@ -93,6 +93,7 @@ import type {
   SSProject,
   SSTask,
   Stats,
+  StorageTransferResponse,
   TamperDryRunRequest,
   TamperDryRunResult,
   TamperHook,
@@ -655,6 +656,10 @@ export const api = {
   s3Read: (path: string) => get<WorkspaceFile>(`/s3/read?path=${encodeURIComponent(path)}`),
   s3Delete: (path: string, dir = false) =>
     del<{ ok: boolean }>(`/s3/delete?path=${encodeURIComponent(path)}&dir=${dir ? "true" : "false"}`),
+  s3TransferToS3: (paths: string[], destPrefix = "") =>
+    post<StorageTransferResponse>("/s3/transfer/to-s3", { paths, dest_prefix: destPrefix }),
+  s3TransferToWorkspace: (items: { path: string; dir: boolean }[], destDir = "") =>
+    post<StorageTransferResponse>("/s3/transfer/to-workspace", { items, dest_dir: destDir }),
   s3Upload: async (dir: string, files: File[]) => {
     if (MOCK) return { uploaded: files.length };
     const form = new FormData();

@@ -388,6 +388,13 @@ export interface S3StorageTestResponse {
   samples?: string[];
   error?: string;
 }
+
+export interface StorageTransferResponse {
+  ok: boolean;
+  files_transferred: number;
+  bytes_transferred: number;
+  errors?: string[];
+}
 export interface WorkspaceFile {
   path: string;
   size: number;

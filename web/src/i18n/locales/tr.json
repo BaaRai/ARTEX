@@ -2894,5 +2894,19 @@
   "Route uploads and downloads independently through Tor with remote DNS resolution.": "Yüklemeleri ve indirmeleri uzak DNS çözümlemesiyle Tor üzerinden bağımsız yönlendirin.",
   "Route uploads through Tor (Target → S3)": "Yüklemeleri Tor üzerinden yönlendir (Hedef → S3)",
   "Route downloads & browsing through Tor (S3 → Workspace)": "İndirme ve göz atmayı Tor üzerinden yönlendir (S3 → Workspace)",
-  "Tor SOCKS5 proxy": "Tor SOCKS5 proxy"
+  "Tor SOCKS5 proxy": "Tor SOCKS5 proxy",
+  "Transferred {count} file(s) ({size}) with {errors} error(s).": "{count} dosya ({size}) aktarıldı, {errors} hata oluştu.",
+  "Downloaded {count} file(s) ({size}) to Workspace.": "{count} dosya ({size}) Çalışma Alanına indirildi.",
+  "Transfer failed: {error}": "Aktarım başarısız: {error}",
+  "Deleted {deleted} item(s), {failed} failed.": "{deleted} öğe silindi, {failed} başarısız.",
+  "Deleted {count} item(s).": "{count} öğe silindi.",
+  "Uploaded {count} file(s) ({size}) to S3 Storage.": "{count} dosya ({size}) S3 Storage'a yüklendi.",
+  "Upload to S3": "S3'e Yükle",
+  "Download to Workspace": "Çalışma Alanına İndir",
+  "Transfer {count} selected item(s) to S3 Storage (encrypted on the fly if rclone crypt is enabled).": "Seçili {count} öğeyi S3 Storage'a aktar (rclone crypt etkinse anlık şifrelenir).",
+  "Transfer {count} selected item(s) from S3 Storage into Workspace (decrypted on the fly).": "Seçili {count} öğeyi S3 Storage'dan Çalışma Alanına aktar (anlık şifresi çözülür).",
+  "Destination folder (optional)": "Hedef klasör (isteğe bağlı)",
+  "Confirm permanent deletion": "Kalıcı silmeyi onayla",
+  "Delete {count} selected item(s), including {folders} folder(s) and everything inside? This cannot be undone.": "{folders} klasör ve içindeki her şey dahil seçili {count} öğe silinsin mi? Bu işlem geri alınamaz.",
+  "Delete {count} selected file(s)? This cannot be undone.": "Seçili {count} dosya silinsin mi? Bu işlem geri alınamaz."
 }
