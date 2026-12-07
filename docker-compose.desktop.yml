@@ -39,6 +39,11 @@ services:
       - data:/app/data
       - keys:/app/keys
       - skills:/app/skills
+      # ./data/tasks must be a host bind mount, not a named volume: the artex-runner
+      # bind-mounts the same host path and the runner creates per-task workspace
+      # directories inside it. Without this mount the artex container writes to the
+      # named volume and the runner (and worker containers) sees an empty directory.
+      - ./data/tasks:/app/data/tasks
 
 volumes:
   data:
