@@ -18,7 +18,7 @@ export const THEME_PRESET_OPTIONS = [
     value: "ink",
     primary: {
       light: "#0a0a0b",
-      dark: "#ececef",
+      dark: "#ececec",
     },
   },
   {

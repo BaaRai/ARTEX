@@ -7,6 +7,7 @@
  * preventing layout or theme flicker and keeping RootLayout fully static.
  */
 import { PREFERENCE_DEFAULTS, PREFERENCE_PERSISTENCE } from "@/lib/preferences/preferences-config";
+import { THEME_PRESET_VALUES } from "@/lib/preferences/theme";
 
 export function ThemeBootScript() {
   const persistence = JSON.stringify({
@@ -29,12 +30,15 @@ export function ThemeBootScript() {
     sidebar_collapsible: PREFERENCE_DEFAULTS.sidebar_collapsible,
   });
 
+  const presets = JSON.stringify(THEME_PRESET_VALUES);
+
   const code = `
     (function () {
       try {
         var root = document.documentElement;
         var PERSISTENCE = ${persistence};
         var DEFAULTS = ${defaults};
+        var PRESETS = ${presets};
 
         function readCookie(name) {
           var match = document.cookie.split("; ").find(function(c) {
@@ -70,6 +74,18 @@ export function ThemeBootScript() {
           return value;
         }
 
+        function writePreference(key, value) {
+          var mode = PERSISTENCE[key];
+          try {
+            if (mode === "localStorage") {
+              window.localStorage.setItem(key, value);
+            } else if (mode === "client-cookie" || mode === "server-cookie") {
+              var expires = new Date(Date.now() + 7 * 864e5).toUTCString();
+              document.cookie = key + "=" + value + "; expires=" + expires + "; path=/";
+            }
+          } catch (e) {}
+        }
+
         var rawMode = readPreference("theme_mode", DEFAULTS.theme_mode);
         var rawPreset = readPreference("theme_preset", DEFAULTS.theme_preset);
         var rawFont = readPreference("font", DEFAULTS.font);
@@ -84,7 +100,13 @@ export function ThemeBootScript() {
           mode === "system" && window.matchMedia
             ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
             : mode;
-        var preset = rawPreset || DEFAULTS.theme_preset;
+        // Builds before Ink stored the base theme as "default"; rewrite it to
+        // "ink" so the store and the preferences Select see a known preset.
+        if (rawPreset === "default") {
+          rawPreset = "ink";
+          writePreference("theme_preset", rawPreset);
+        }
+        var preset = PRESETS.indexOf(rawPreset) !== -1 ? rawPreset : DEFAULTS.theme_preset;
         var font = rawFont || DEFAULTS.font;
         var contentLayout = rawContentLayout || DEFAULTS.content_layout;
         var navbarStyle = rawNavbarStyle || DEFAULTS.navbar_style;

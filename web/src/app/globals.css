@@ -33,6 +33,7 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -54,12 +55,14 @@
 }
 
 /* Base theme: Ink. A quiet, flat console look; it applies whenever no other
-   preset is selected (including a stored "default" from older builds), so there
-   is no separate ink.css. Background, sidebar, panels and cards share one
-   colour per mode and hairline borders separate them. Dark is a neutral grey
-   scale (#121212 ground, no blue tint); modals, popovers and menus use the
-   same ground and are lifted by their border and shadow. Cards carry no shadow. With
-   --radius 0.625rem, cards, panels and dialogs (rounded-xl) land on 14px. */
+   preset is selected, so there is no separate ink.css. The boot script rewrites
+   a stored "default" from older builds to "ink". Background, sidebar, panels
+   and cards share one colour per mode and borders separate them. Dark is a
+   neutral grey scale (#121212 ground, no blue tint); modals, popovers and menus
+   use the same ground and are lifted by their border and shadow. Cards carry no
+   shadow. Text tokens meet WCAG 2.1 AA (4.5:1) and border, input and ring meet
+   3:1 against the background. With --radius 0.625rem, cards, panels and dialogs
+   (rounded-xl) land on 14px. */
 :root {
   --radius: 0.625rem;
   --background: #cccccc;
@@ -73,13 +76,14 @@
   --secondary: #e6e6e1;
   --secondary-foreground: #1c1c1f;
   --muted: #ecece8;
-  --muted-foreground: #66666c;
+  --muted-foreground: #525258;
   --accent: #e6e6e1;
   --accent-foreground: #0a0a0b;
-  --destructive: #d63e3e;
-  --border: #dcdcd7;
-  --input: #dcdcd7;
-  --ring: #9a9a9f;
+  --destructive: #a11d1d;
+  --destructive-foreground: #ffffff;
+  --border: #6e6e74;
+  --input: #6e6e74;
+  --ring: #55555b;
   --chart-1: #3f74c4;
   --chart-2: #2f9a65;
   --chart-3: #b8901a;
@@ -91,8 +95,8 @@
   --sidebar-primary-foreground: #f4f4f1;
   --sidebar-accent: #e6e6e1;
   --sidebar-accent-foreground: #0a0a0b;
-  --sidebar-border: #dcdcd7;
-  --sidebar-ring: #9a9a9f;
+  --sidebar-border: #6e6e74;
+  --sidebar-ring: #55555b;
   --shadow-2xs: 0 0 #0000;
   --shadow-xs: 0 0 #0000;
   --shadow-sm: 0 0 #0000;
@@ -123,9 +127,10 @@
   --accent: #242424;
   --accent-foreground: #ffffff;
   --destructive: #eb5757;
+  --destructive-foreground: #121212;
   --border: #2a2a2a;
-  --input: #333333;
-  --ring: #5c5c5c;
+  --input: #6b6b6b;
+  --ring: #7a7a7a;
   --chart-1: #6e9cdf;
   --chart-2: #4cb782;
   --chart-3: #f2c94c;
@@ -138,7 +143,7 @@
   --sidebar-accent: #1f1f1f;
   --sidebar-accent-foreground: #ffffff;
   --sidebar-border: #242424;
-  --sidebar-ring: #5c5c5c;
+  --sidebar-ring: #7a7a7a;
   --shadow-2xs: 0 0 #0000;
   --shadow-xs: 0 0 #0000;
   --shadow-sm: 0 0 #0000;
@@ -185,35 +190,35 @@ body {
 }
 
 @layer utilities {
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-2xs {
+  [data-theme-preset] .shadow-2xs {
     box-shadow: var(--shadow-2xs);
   }
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-xs {
+  [data-theme-preset] .shadow-xs {
     box-shadow: var(--shadow-xs);
   }
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-sm {
+  [data-theme-preset] .shadow-sm {
     box-shadow: var(--shadow-sm);
   }
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow {
+  [data-theme-preset] .shadow {
     box-shadow: var(--shadow);
   }
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-md {
+  [data-theme-preset] .shadow-md {
     box-shadow: var(--shadow-md);
   }
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-lg {
+  [data-theme-preset] .shadow-lg {
     box-shadow: var(--shadow-lg);
   }
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-xl {
+  [data-theme-preset] .shadow-xl {
     box-shadow: var(--shadow-xl);
   }
 
-  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-2xl {
+  [data-theme-preset] .shadow-2xl {
     box-shadow: var(--shadow-2xl);
   }
 
