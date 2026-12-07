@@ -434,6 +434,63 @@ func (d *decryptReader) Read(p []byte) (int, error) {
 	return copied, nil
 }
 
+// EncryptReader wraps a plaintext stream and yields rclone-encrypted bytes
+// (32-byte header + 64 KiB NaCl secretbox blocks) with O(64 KiB) memory usage,
+// suitable for multi-GB streaming S3 multipart uploads.
+func (c *Cipher) EncryptReader(r io.Reader) (io.Reader, error) {
+	var nonce [FileNonceSize]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, err
+	}
+	hdr := make([]byte, 0, FileHeaderSize)
+	hdr = append(hdr, FileMagic...)
+	hdr = append(hdr, nonce[:]...)
+	return &encryptReader{
+		c:     c,
+		r:     r,
+		nonce: nonce,
+		plain: make([]byte, BlockDataSize),
+		buf:   hdr,
+	}, nil
+}
+
+type encryptReader struct {
+	c     *Cipher
+	r     io.Reader
+	nonce [FileNonceSize]byte
+	plain []byte
+	buf   []byte
+	eof   bool
+}
+
+func (e *encryptReader) Read(p []byte) (int, error) {
+	for len(e.buf) == 0 {
+		if e.eof {
+			return 0, io.EOF
+		}
+		n, err := io.ReadFull(e.r, e.plain)
+		if err == io.EOF {
+			e.eof = true
+			return 0, io.EOF
+		}
+		if err != nil && err != io.ErrUnexpectedEOF {
+			return 0, err
+		}
+		if err == io.ErrUnexpectedEOF {
+			e.eof = true
+		}
+		if n == 0 {
+			e.eof = true
+			return 0, io.EOF
+		}
+		e.buf = secretbox.Seal(nil, e.plain[:n], &e.nonce, &e.c.dataKey)
+		addNonce(&e.nonce, 1)
+	}
+	copied := copy(p, e.buf)
+	e.buf = e.buf[copied:]
+	return copied, nil
+}
+
 // EncryptBytes encrypts plaintext into the rclone crypt binary format.
 func (c *Cipher) EncryptBytes(plain []byte) ([]byte, error) {
 	var nonce [FileNonceSize]byte

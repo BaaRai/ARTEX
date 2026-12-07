@@ -238,6 +238,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.initSetupToken()
 	s.loadPasswordVersion()
 	s.initSideQuestions()
+	s.initS3Helper()
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
 	// and again on every policy save (saveLLMRetryPolicy).
 	s.applyRetryPolicy()
@@ -893,6 +894,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/s3/read", perm.Authenticated, s.s3Read)
 	s.handle(mux, "GET /api/s3/download", perm.Authenticated, s.s3Download)
 	s.handle(mux, "POST /api/s3/upload", perm.Authenticated, s.s3Upload)
+	s.handle(mux, "PUT /api/s3/stream", perm.Authenticated, s.s3StreamUpload)
+	s.handle(mux, "POST /api/s3/stream", perm.Authenticated, s.s3StreamUpload)
 	s.handle(mux, "DELETE /api/s3/delete", perm.Authenticated, s.s3Delete)
 	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)

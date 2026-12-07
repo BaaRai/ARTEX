@@ -3,11 +3,15 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -22,9 +26,11 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/rclonecrypt"
 )
 
@@ -140,9 +146,10 @@ func (c *s3StorageConfig) normalizeAndValidate() error {
 }
 
 type s3Runtime struct {
-	cfg    s3StorageConfig
-	client *s3.Client
-	cipher *rclonecrypt.Cipher
+	cfg      s3StorageConfig
+	client   *s3.Client
+	uploader *manager.Uploader
+	cipher   *rclonecrypt.Cipher
 }
 
 type s3StorageCache struct {
@@ -204,7 +211,329 @@ func buildS3Runtime(ctx context.Context, cfg s3StorageConfig) (*s3Runtime, error
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
-	return &s3Runtime{cfg: cfg, client: client, cipher: cipher}, nil
+	uploader := manager.NewUploader(client, func(u *manager.Uploader) {
+		u.PartSize = 10 * 1024 * 1024 // 10 MiB parts for streaming multi-GB uploads
+		u.Concurrency = 3
+	})
+	return &s3Runtime{cfg: cfg, client: client, uploader: uploader, cipher: cipher}, nil
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// List implements agent.S3Client.
+func (rt *s3Runtime) List(ctx context.Context, relPath string) ([]agent.S3Entry, error) {
+	rel, err := sanitizeS3RelPath(relPath)
+	if err != nil {
+		return nil, err
+	}
+	prefix, err := rt.buildKey(rel, true)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]agent.S3Entry, 0, 64)
+	seen := make(map[string]bool)
+	var token *string
+	for len(entries) < s3ListMaxEntries {
+		out, err := rt.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+			Bucket:            aws.String(rt.cfg.Bucket),
+			Prefix:            aws.String(prefix),
+			Delimiter:         aws.String("/"),
+			MaxKeys:           aws.Int32(1000),
+			ContinuationToken: token,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("S3 list failed: %w", err)
+		}
+		for _, cp := range out.CommonPrefixes {
+			rawName := strings.TrimSuffix(strings.TrimPrefix(aws.ToString(cp.Prefix), prefix), "/")
+			if rawName == "" {
+				continue
+			}
+			name := rawName
+			if rt.cipher != nil {
+				if dec, decErr := rt.cipher.DecryptDirSegment(rawName); decErr == nil && dec != "" {
+					name = dec
+				}
+			}
+			entryPath := name
+			if rel != "" {
+				entryPath = rel + "/" + name
+			}
+			if seen["d:"+entryPath] {
+				continue
+			}
+			seen["d:"+entryPath] = true
+			entries = append(entries, agent.S3Entry{Name: name, Path: entryPath, Dir: true})
+		}
+		for _, obj := range out.Contents {
+			rawName := strings.TrimPrefix(aws.ToString(obj.Key), prefix)
+			if rawName == "" || strings.HasSuffix(rawName, "/") {
+				continue
+			}
+			name := rawName
+			size := aws.ToInt64(obj.Size)
+			if rt.cipher != nil {
+				if dec, decErr := rt.cipher.DecryptFileSegment(rawName); decErr == nil && dec != "" {
+					name = dec
+				}
+				if plainSize, szErr := rclonecrypt.DecryptedSize(size); szErr == nil {
+					size = plainSize
+				}
+			}
+			entryPath := name
+			if rel != "" {
+				entryPath = rel + "/" + name
+			}
+			if seen["f:"+entryPath] {
+				continue
+			}
+			seen["f:"+entryPath] = true
+			var mtime int64
+			if obj.LastModified != nil {
+				mtime = obj.LastModified.UnixMilli()
+			}
+			entries = append(entries, agent.S3Entry{Name: name, Path: entryPath, Dir: false, Size: size, MTime: mtime})
+		}
+		if !aws.ToBool(out.IsTruncated) || out.NextContinuationToken == nil {
+			break
+		}
+		token = out.NextContinuationToken
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Dir != entries[j].Dir {
+			return entries[i].Dir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+	return entries, nil
+}
+
+// Read implements agent.S3Client (on-demand decrypted read up to 2 MiB).
+func (rt *s3Runtime) Read(ctx context.Context, relPath string) (agent.S3ReadResult, error) {
+	rel, err := sanitizeS3RelPath(relPath)
+	if err != nil || rel == "" {
+		return agent.S3ReadResult{}, errors.New("valid file path is required")
+	}
+	key, err := rt.buildKey(rel, false)
+	if err != nil {
+		return agent.S3ReadResult{}, err
+	}
+	head, err := rt.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(rt.cfg.Bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return agent.S3ReadResult{}, fmt.Errorf("object not found: %w", err)
+	}
+	encSize := aws.ToInt64(head.ContentLength)
+	plainSize := encSize
+	if rt.cipher != nil {
+		if ps, szErr := rclonecrypt.DecryptedSize(encSize); szErr == nil {
+			plainSize = ps
+		}
+	}
+	if plainSize > s3ReadMaxBytes {
+		return agent.S3ReadResult{Path: rel, Size: plainSize, TooLarge: true}, nil
+	}
+	obj, err := rt.client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(rt.cfg.Bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return agent.S3ReadResult{}, fmt.Errorf("S3 read failed: %w", err)
+	}
+	defer obj.Body.Close()
+	var reader io.Reader = obj.Body
+	if rt.cipher != nil {
+		dec, decErr := rt.cipher.DecryptReader(obj.Body)
+		if decErr != nil {
+			return agent.S3ReadResult{}, fmt.Errorf("rclone decrypt failed: %w", decErr)
+		}
+		reader = dec
+	}
+	data, err := io.ReadAll(io.LimitReader(reader, s3ReadMaxBytes+1))
+	if err != nil {
+		return agent.S3ReadResult{}, err
+	}
+	if int64(len(data)) > s3ReadMaxBytes {
+		return agent.S3ReadResult{Path: rel, Size: plainSize, TooLarge: true}, nil
+	}
+	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return agent.S3ReadResult{Path: rel, Size: int64(len(data)), Binary: true}, nil
+	}
+	return agent.S3ReadResult{Path: rel, Size: int64(len(data)), Content: string(data)}, nil
+}
+
+// UploadStream implements agent.S3Client using streaming S3 Multipart Upload
+// and on-the-fly rclone crypt encryption (O(10 MiB) RAM, zero local disk).
+func (rt *s3Runtime) UploadStream(ctx context.Context, relPath string, r io.Reader) (int64, error) {
+	rel, err := sanitizeS3RelPath(relPath)
+	if err != nil || rel == "" {
+		return 0, errors.New("valid destination path is required")
+	}
+	key, err := rt.buildKey(rel, false)
+	if err != nil {
+		return 0, err
+	}
+	counter := &countingReader{r: r}
+	var body io.Reader = counter
+	if rt.cipher != nil {
+		encReader, err := rt.cipher.EncryptReader(counter)
+		if err != nil {
+			return 0, err
+		}
+		body = encReader
+	}
+	if _, err := rt.uploader.Upload(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(rt.cfg.Bucket),
+		Key:    aws.String(key),
+		Body:   body,
+	}); err != nil {
+		return counter.n, fmt.Errorf("S3 upload failed: %w", err)
+	}
+	return counter.n, nil
+}
+
+// DownloadTo implements agent.S3Client, streaming decrypted bytes into w.
+func (rt *s3Runtime) DownloadTo(ctx context.Context, relPath string, w io.Writer) (int64, error) {
+	rel, err := sanitizeS3RelPath(relPath)
+	if err != nil || rel == "" {
+		return 0, errors.New("valid source path is required")
+	}
+	key, err := rt.buildKey(rel, false)
+	if err != nil {
+		return 0, err
+	}
+	obj, err := rt.client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(rt.cfg.Bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return 0, fmt.Errorf("S3 download failed: %w", err)
+	}
+	defer obj.Body.Close()
+	var reader io.Reader = obj.Body
+	if rt.cipher != nil {
+		dec, err := rt.cipher.DecryptReader(obj.Body)
+		if err != nil {
+			return 0, fmt.Errorf("rclone decrypt failed: %w", err)
+		}
+		reader = dec
+	}
+	return io.Copy(w, reader)
+}
+
+// Delete implements agent.S3Client.
+func (rt *s3Runtime) Delete(ctx context.Context, relPath string, isDir bool) error {
+	rel, err := sanitizeS3RelPath(relPath)
+	if err != nil || rel == "" {
+		return errors.New("valid path is required")
+	}
+	if !isDir {
+		key, err := rt.buildKey(rel, false)
+		if err != nil {
+			return err
+		}
+		_, err = rt.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket: aws.String(rt.cfg.Bucket),
+			Key:    aws.String(key),
+		})
+		return err
+	}
+	prefix, err := rt.buildKey(rel, true)
+	if err != nil {
+		return err
+	}
+	var token *string
+	for {
+		out, err := rt.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+			Bucket:            aws.String(rt.cfg.Bucket),
+			Prefix:            aws.String(prefix),
+			MaxKeys:           aws.Int32(1000),
+			ContinuationToken: token,
+		})
+		if err != nil {
+			return fmt.Errorf("S3 list for delete failed: %w", err)
+		}
+		if len(out.Contents) > 0 {
+			objs := make([]types.ObjectIdentifier, 0, len(out.Contents))
+			for _, o := range out.Contents {
+				objs = append(objs, types.ObjectIdentifier{Key: o.Key})
+			}
+			if _, err := rt.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+				Bucket: aws.String(rt.cfg.Bucket),
+				Delete: &types.Delete{Objects: objs, Quiet: aws.Bool(true)},
+			}); err != nil {
+				return fmt.Errorf("S3 batch delete failed: %w", err)
+			}
+		}
+		if !aws.ToBool(out.IsTruncated) || out.NextContinuationToken == nil {
+			break
+		}
+		token = out.NextContinuationToken
+	}
+	return nil
+}
+
+// initS3Helper wires agent built-in S3 tools and starts a loopback-only
+// ephemeral HTTP helper (127.0.0.1:0) for the `artex-s3` Bash CLI so workers
+// can stream target data directly to S3 + rclone crypt without S3 credentials.
+func (s *Server) initS3Helper() {
+	agent.SetGlobalS3Client(func(ctx context.Context) (agent.S3Client, error) {
+		return s.getS3Runtime(ctx)
+	})
+
+	var tokBytes [32]byte
+	if _, err := rand.Read(tokBytes[:]); err != nil {
+		return
+	}
+	token := hex.EncodeToString(tokBytes[:])
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
+	}
+
+	mux := http.NewServeMux()
+	requireHelperTok := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+				writeErr(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			next(w, r)
+		}
+	}
+	mux.HandleFunc("GET /list", requireHelperTok(s.s3List))
+	mux.HandleFunc("GET /read", requireHelperTok(s.s3Read))
+	mux.HandleFunc("GET /download", requireHelperTok(s.s3Download))
+	mux.HandleFunc("PUT /stream", requireHelperTok(s.s3StreamUpload))
+	mux.HandleFunc("POST /stream", requireHelperTok(s.s3StreamUpload))
+	mux.HandleFunc("DELETE /delete", requireHelperTok(s.s3Delete))
+
+	srv := &http.Server{Handler: mux}
+	agent.SetGlobalS3Helper("http://"+ln.Addr().String(), token)
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	if s.ctx != nil {
+		go func() {
+			<-s.ctx.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(ctx)
+		}()
+	}
 }
 
 func (s *Server) loadS3Config() (s3StorageConfig, bool, error) {
@@ -824,14 +1153,35 @@ func (s *Server) s3Download(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, decRange)
 }
 
-// POST /api/s3/upload — multipart upload to S3 (encrypts on the fly when rclone crypt is enabled).
+// PUT/POST /api/s3/stream?path=<rel> — streams raw request body directly into
+// S3 Multipart Upload with on-the-fly rclone crypt encryption (zero local disk).
+func (s *Server) s3StreamUpload(w http.ResponseWriter, r *http.Request) {
+	rt, err := s.getS3Runtime(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rel, err := sanitizeS3RelPath(r.URL.Query().Get("path"))
+	if err != nil || rel == "" {
+		writeErr(w, http.StatusBadRequest, "valid destination path is required")
+		return
+	}
+	n, err := rt.UploadStream(r.Context(), rel, r.Body)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": rel, "bytes_uploaded": n})
+}
+
+// POST /api/s3/upload — multipart upload to S3 (streams through Multipart Upload
+// and encrypts on the fly when rclone crypt is enabled).
 func (s *Server) s3Upload(w http.ResponseWriter, r *http.Request) {
 	rt, err := s.getS3Runtime(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, s3UploadMaxBytes)
 	if err := r.ParseMultipartForm(16 << 20); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid multipart upload: "+err.Error())
 		return
@@ -863,38 +1213,15 @@ func (s *Server) s3Upload(w http.ResponseWriter, r *http.Request) {
 		if dirRel != "" {
 			fileRel = dirRel + "/" + name
 		}
-		key, err := rt.buildKey(fileRel, false)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
 		f, err := fh.Open()
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		raw, err := io.ReadAll(io.LimitReader(f, s3UploadMaxBytes))
+		_, upErr := rt.UploadStream(r.Context(), fileRel, f)
 		_ = f.Close()
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		payload := raw
-		if rt.cipher != nil {
-			payload, err = rt.cipher.EncryptBytes(raw)
-			if err != nil {
-				writeErr(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-		}
-		_, err = rt.client.PutObject(r.Context(), &s3.PutObjectInput{
-			Bucket:        aws.String(rt.cfg.Bucket),
-			Key:           aws.String(key),
-			Body:          bytes.NewReader(payload),
-			ContentLength: aws.Int64(int64(len(payload))),
-		})
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, "S3 upload failed: "+err.Error())
+		if upErr != nil {
+			writeErr(w, http.StatusBadGateway, upErr.Error())
 			return
 		}
 		uploaded++

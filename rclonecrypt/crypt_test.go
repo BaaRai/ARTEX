@@ -172,3 +172,45 @@ func TestDirectoryNameEncryptionOffPreservesFolders(t *testing.T) {
 		t.Fatalf("expected only filename encrypted, got %q", fileEnc)
 	}
 }
+
+func TestEncryptReaderStreamingRoundTrip(t *testing.T) {
+	c, err := NewCipher(Config{
+		Password:                "stream-enc-pass",
+		Salt:                    "stream-enc-salt",
+		FilenameEncryption:      FilenameModeStd,
+		DirectoryNameEncryption: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Test both 0-byte and multi-block (200 KiB = 4 blocks) streams.
+	for _, size := range []int{0, 200*1024 + 33} {
+		plain := make([]byte, size)
+		for i := range plain {
+			plain[i] = byte((i * 19) % 253)
+		}
+		er, err := c.EncryptReader(bytes.NewReader(plain))
+		if err != nil {
+			t.Fatalf("EncryptReader(size=%d): %v", size, err)
+		}
+		enc, err := io.ReadAll(er)
+		if err != nil {
+			t.Fatalf("ReadAll encrypted(size=%d): %v", size, err)
+		}
+		if int64(len(enc)) != EncryptedSize(int64(size)) {
+			t.Fatalf("EncryptedSize(size=%d) = %d, want %d", size, len(enc), EncryptedSize(int64(size)))
+		}
+		dr, err := c.DecryptReader(bytes.NewReader(enc))
+		if err != nil {
+			t.Fatalf("DecryptReader(size=%d): %v", size, err)
+		}
+		got, err := io.ReadAll(dr)
+		if err != nil {
+			t.Fatalf("ReadAll decrypted(size=%d): %v", size, err)
+		}
+		if !bytes.Equal(got, plain) {
+			t.Fatalf("streaming round-trip mismatch for size=%d", size)
+		}
+	}
+}

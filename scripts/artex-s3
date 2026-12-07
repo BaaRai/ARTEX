@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Streaming CLI helper for ARTEX S3 Storage (with runtime rclone crypt).
+
+Streams directly to/from the panel's loopback S3 helper without exposing S3
+credentials or rclone crypt keys to the worker and without local disk staging.
+
+Usage:
+  artex-s3 ls [path]
+  artex-s3 put <s3_path> [local_file]   (reads stdin when local_file is omitted)
+  artex-s3 get <s3_path> [local_file]   (writes stdout when local_file is omitted)
+  artex-s3 rm  <s3_path> [--dir]
+"""
+
+import http.client
+import json
+import os
+import sys
+import urllib.parse
+
+
+def get_conn():
+    api = os.environ.get("ARTEX_S3_API", "").strip()
+    token = os.environ.get("ARTEX_S3_TOKEN", "").strip()
+    if not api or not token:
+        sys.stderr.write("artex-s3: ARTEX_S3_API / ARTEX_S3_TOKEN not set in environment\n")
+        sys.exit(1)
+    u = urllib.parse.urlparse(api)
+    cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+    return cls(u.hostname, u.port, timeout=3600), token
+
+
+def cmd_ls(path=""):
+    conn, token = get_conn()
+    q = urllib.parse.urlencode({"path": path})
+    conn.request("GET", f"/list?{q}", headers={"Authorization": f"Bearer {token}"})
+    resp = conn.getresponse()
+    body = resp.read()
+    if resp.status != 200:
+        sys.stderr.write(f"artex-s3 ls failed ({resp.status}): {body.decode('utf-8', 'replace')}\n")
+        sys.exit(1)
+    data = json.loads(body.decode("utf-8"))
+    for e in data.get("entries", []):
+        if e.get("dir"):
+            print(f"DIR  {'-':>12}  {e['path']}/")
+        else:
+            print(f"FILE {e.get('size', 0):>12}  {e['path']}")
+
+
+def cmd_put(s3_path, local_file=None):
+    conn, token = get_conn()
+    q = urllib.parse.urlencode({"path": s3_path})
+    conn.putrequest("PUT", f"/stream?{q}")
+    conn.putheader("Authorization", f"Bearer {token}")
+    conn.putheader("Transfer-Encoding", "chunked")
+    conn.putheader("Content-Type", "application/octet-stream")
+    conn.endheaders()
+
+    src = open(local_file, "rb") if local_file else sys.stdin.buffer
+    try:
+        while True:
+            chunk = src.read(65536)
+            if not chunk:
+                break
+            conn.send(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+        conn.send(b"0\r\n\r\n")
+    finally:
+        if local_file:
+            src.close()
+
+    resp = conn.getresponse()
+    body = resp.read()
+    if resp.status != 200:
+        sys.stderr.write(f"artex-s3 put failed ({resp.status}): {body.decode('utf-8', 'replace')}\n")
+        sys.exit(1)
+    print(body.decode("utf-8", "replace"))
+
+
+def cmd_get(s3_path, local_file=None):
+    conn, token = get_conn()
+    q = urllib.parse.urlencode({"path": s3_path})
+    conn.request("GET", f"/download?{q}", headers={"Authorization": f"Bearer {token}"})
+    resp = conn.getresponse()
+    if resp.status != 200:
+        body = resp.read()
+        sys.stderr.write(f"artex-s3 get failed ({resp.status}): {body.decode('utf-8', 'replace')}\n")
+        sys.exit(1)
+    dst = open(local_file, "wb") if local_file else sys.stdout.buffer
+    try:
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            dst.write(chunk)
+    finally:
+        if local_file:
+            dst.close()
+
+
+def cmd_rm(s3_path, is_dir=False):
+    conn, token = get_conn()
+    q = urllib.parse.urlencode({"path": s3_path, "dir": "true" if is_dir else "false"})
+    conn.request("DELETE", f"/delete?{q}", headers={"Authorization": f"Bearer {token}"})
+    resp = conn.getresponse()
+    body = resp.read()
+    if resp.status != 200:
+        sys.stderr.write(f"artex-s3 rm failed ({resp.status}): {body.decode('utf-8', 'replace')}\n")
+        sys.exit(1)
+    print(body.decode("utf-8", "replace"))
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        sys.exit(0)
+    cmd = args[0]
+    if cmd == "ls":
+        cmd_ls(args[1] if len(args) > 1 else "")
+    elif cmd == "put":
+        if len(args) < 2:
+            sys.stderr.write("usage: artex-s3 put <s3_path> [local_file]\n")
+            sys.exit(2)
+        cmd_put(args[1], args[2] if len(args) > 2 else None)
+    elif cmd == "get":
+        if len(args) < 2:
+            sys.stderr.write("usage: artex-s3 get <s3_path> [local_file]\n")
+            sys.exit(2)
+        cmd_get(args[1], args[2] if len(args) > 2 else None)
+    elif cmd == "rm":
+        if len(args) < 2:
+            sys.stderr.write("usage: artex-s3 rm <s3_path> [--dir]\n")
+            sys.exit(2)
+        cmd_rm(args[1], "--dir" in args[2:])
+    else:
+        sys.stderr.write(f"unknown command: {cmd}\n")
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
