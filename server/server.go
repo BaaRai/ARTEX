@@ -488,6 +488,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/task-templates/{id}", s.pgDeleteTaskTemplate)
 	mux.HandleFunc("GET /api/tasks/{id}", s.getTask)
 	mux.HandleFunc("GET /api/tasks/{id}/outcome", s.taskOutcome)
+	mux.HandleFunc("GET /api/tasks/{id}/package", s.taskPackage) // o "pacote do cliente" numa chamada (onda 14)
 	mux.HandleFunc("GET /api/tasks/{id}/lessons", s.taskLessons)
 	mux.HandleFunc("POST /api/tasks/{id}/lessons/extract", s.extractTaskLessons)
 	mux.HandleFunc("GET /api/tasks/{id}/assessment", s.taskAssessmentGet)
@@ -549,6 +550,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/cost-ledger", s.costLedger) // per-task cost ledger (lane x model) + re-tier advice (onda 2.2)
 	mux.HandleFunc("GET /api/tasks/{id}/cells", s.cells)            // per-cell token/cost report (intent/planning/main/...) (onda 2.3)
 	mux.HandleFunc("GET /api/refusals/stats", s.refusalStats)       // refusal corpus per category + terminal split (onda 3.2)
+	mux.HandleFunc("GET /api/refusals/playbook", s.refusalPlaybook) // o corpus vira decisão: advice por categoria (onda 14)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/messages", s.sendWorkerMessage)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/rerun", s.rerunIntent)    // rerun one blocked/exhausted/stopped intent

@@ -115,6 +115,13 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 			# off the egress path; --help pinning catches flag renames.
 			cd /tmp && playwright-cli open --browser=chromium about:blank >/dev/null 2>&1 && echo PW_OPEN_OK
 			playwright-cli open --help 2>&1 | grep -q -- '--browser' && echo PW_FLAG_OK
+			# Onda 14 / E9: read-only clients = canal de evidência não-HTTP.
+			psql --version 2>&1 | head -1
+			command -v psql >/dev/null 2>&1 && echo PSQL_OK
+			mysql --version 2>&1 | head -1
+			command -v mysql >/dev/null 2>&1 && echo MYSQL_OK
+			redis-cli --version 2>&1 | head -1
+			command -v redis-cli >/dev/null 2>&1 && echo REDIS_OK
 		`},
 		Workdir:   "/workspace",
 		TimeoutMS: 60000,
@@ -123,7 +130,7 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 		t.Fatalf("exec toolbelt check failed: %v", err)
 	}
 	t.Logf("worker toolbelt stdout:\n%s", res.Stdout)
-	for _, want := range []string{"HYDRA_OK", "JOHN_OK", "HASHCAT_OK", "NCRACK_OK", "SSHPASS_OK", "PW_OK", "PW_OPEN_OK", "PW_FLAG_OK"} {
+	for _, want := range []string{"HYDRA_OK", "JOHN_OK", "HASHCAT_OK", "NCRACK_OK", "SSHPASS_OK", "PW_OK", "PW_OPEN_OK", "PW_FLAG_OK", "PSQL_OK", "MYSQL_OK", "REDIS_OK"} {
 		if !strings.Contains(res.Stdout, want) {
 			t.Fatalf("missing toolbelt assertion %q in stdout:\n%s\nstderr:\n%s", want, res.Stdout, res.Stderr)
 		}

@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -14,16 +13,10 @@ import (
 // away so playbooks/intercepts can chase them. Empty since = full history;
 // "24h"-style durations are accepted for operator convenience.
 func (s *Server) refusalStats(w http.ResponseWriter, r *http.Request) {
-	since := time.Time{}
-	if q := r.URL.Query().Get("since"); q != "" {
-		if parsed, err := time.Parse(time.RFC3339, q); err == nil {
-			since = parsed
-		} else if d, err := time.ParseDuration(q); err == nil {
-			since = time.Now().Add(-d)
-		} else {
-			writeErr(w, http.StatusBadRequest, "since must be RFC3339 or a duration like 24h")
-			return
-		}
+	since, badRequest := parseSinceQuery(r.URL.Query().Get("since"))
+	if badRequest != "" {
+		writeErr(w, http.StatusBadRequest, badRequest)
+		return
 	}
 	pg := s.m.PG()
 	if pg == nil {

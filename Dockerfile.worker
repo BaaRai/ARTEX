@@ -129,9 +129,15 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
       nmap openssh-client perl python3 procps unzip xz-utils \
-      hydra john hashcat ncrack sshpass; \
+      hydra john hashcat ncrack sshpass \
+      postgresql-client default-mysql-client redis-tools; \
     rm -rf /var/lib/apt/lists/*; \
     command -v hydra john hashcat ncrack sshpass; \
+    # Onda 14 / E9: read-only clients are the NON-HTTP evidence channel — a
+    # finding about a payout, a wallet or a queue is proven by querying the
+    # datastore, not by an HTTP request (the audit measured the gap as
+    # "nenhum cliente psql/mysql/redis nas imagens").
+    command -v psql mysql redis-cli; \
     john --version | head -1; hashcat --version | head -1; sshpass -V
 # Python packages needed by agent-generated scripts (main Dockerfile pins).
 RUN pip install --no-cache-dir --break-system-packages \

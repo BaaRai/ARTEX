@@ -33,6 +33,12 @@ func toolbeltSeeds() []toolbeltBin {
 		{"node", "Node.js v22.23.4 (pinned tarball+sha256) JavaScript runtime for agent-generated scripts"},
 		{"npm", "npm bundled with the pinned Node — global installs land under /usr/local/lib/node_modules"},
 		{"playwright-cli", "Playwright CLI 0.1.22 with chromium preinstalled — drive SPAs post-login through Bash (`playwright-cli open --browser=chromium <url>`, then goto/click/snapshot); the CLI default channel 'chrome' is NOT in the image, ALWAYS pass --browser=chromium there; browsers cached at PLAYWRIGHT_BROWSERS_PATH"},
+		// Onda 14 / E9: read-only clients as the NON-HTTP evidence channel. A money,
+		// wallet, queue or ledger finding is proven by querying the datastore; without
+		// these bins the only proof left was HTTP (the audit named this exact gap).
+		{"psql", "PostgreSQL client — read-only evidence from a relational target or your own ledger (`psql \"$DSN\" -c 'select …'`); pair with -tA for machine-readable output"},
+		{"mysql", "MySQL/MariaDB client — same role for MySQL targets (`mysql -h host -u user -pPASS -e 'select …'`); mind that the password rides argv on shared hosts"},
+		{"redis-cli", "Redis client — inspect queues, caches and rate-limit counters as evidence (`redis-cli -h host info keyspace`, `--scan` for keys) — prefer --scan over KEYS on big datasets"},
 	}
 }
 

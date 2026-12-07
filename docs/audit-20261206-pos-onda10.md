@@ -249,3 +249,29 @@ Prova de conteúdo (substitui o `freshness=STALE`, que é o caso documentado de 
 **Disco**: prune recuperou **10,76 GB** de build cache (37,67 → 26,92 GB) + 173,9 MB de imagem dangling, e a retenção de known-good apagou as três tags mais antigas (20261202/03/04), mantendo as três mais novas conforme OPS §7. C: com **590,3 GB livres**.
 
 **Aviso benigno conhecido**: `config.json` do host tem uma entrada `task_user_agents` para a task **9** (arquivada), e todo boot imprime `task ID 9 is unavailable, ignoring its entry`. O arquivo é estado local (fora do git) e carrega os domínios da Caixa-5 — mexer nele é decisão do operador, não deste lote.
+
+---
+
+## Onda 14 (2026-12-07) — "vamos fazer tudo": backlog virado código ou medição
+
+Mandato do operador depois do fechamento da 13: fazer os itens declarados, não só registrá-los. Três entraram como código; o resto saiu com medição que permite decidir em vez de repetir a declaração.
+
+**Código**
+
+- **#10 pacote-do-cliente** ✅ `GET /api/tasks/{id}/package` (`server/task_package.go`). Manifesto medido da MESMA consulta que o export usa (`ListFindingsForExport`) para que número e arquivo não possam divergir: identidade/status/paused da task, total de findings, distribuição por severidade, CVSS scored/unscored/máximo, contagem de assets por tipo, e a lista de artefatos apontando as rotas que já geram markdown/csv/json/sarif/html/pdf/evidence-zip + assessment/cost-ledger/coverage. Nada é re-implementado: formato novo entra no manifesto quando alguém registra a rota. Teste pin kind/url por artefato, escopo por task na URL, ordem por custo, 404 e 400.
+- **#9 canal de evidência não-HTTP** ✅ `psql`, `mysql` e `redis-cli` nas DUAS imagens (Dockerfile runtime + Dockerfile.worker) com verificação no build, três seeds no toolbelt (`toolbelt_inventory.go` — a hint que o agente lê) e asserções no e2e do sandbox (`PSQL_OK`/`MYSQL_OK`/`REDIS_OK`). Era exatamente o gap nomeado pela auditoria: um finding sobre payout/carteira/fila não tem prova HTTP, então a prova era impossível dentro do sandbox. O drift guard (`TestToolbeltSeedsMatchDockerfileWorker`) continua casando seed ↔ imagem.
+- **refusal corpus → playbook** ✅ `GET /api/refusals/playbook?since=…` (`server/refusals_playbook.go`). `/api/refusals/stats` já dava o número; faltava a decisão, e sem ela o corpus morria numa tela que ninguém abre. Três regras derivadas do próprio contrato do dado (`db.RefusalRecord`): terminal > 0 ⇒ a escada já gastou o segundo refusal ⇒ **trocar família de perfil**; categoria de tarifa cheia (bio/frontier_llm/reasoning_extraction) com share ≥ 0.15 ⇒ **prompt/plano antes de culpar o alvo**; cyber pre-output ⇒ **aceitar** (custo ~zero). Resposta ranqueada por tokens queimados, com totais e a fatia de tarifa cheia. `parseSinceQuery` agora é compartilhado com `/stats` (as duas janelas não podem divergir).
+
+**Operação / automações**
+
+- **Check-in refeito**: `artex-caixa-checkin-v3` apontava para `-d artex_intercept` (homônimo de 0 linhas) e para a task 9 arquivada. Criada `artex-caixa-checkin-v4` (cron `51 */2 * * *` America/Sao_Paulo) que lê a caixa viva da API, usa o banco `artex`, roda `scripts/ops/checkin9.ps1` do repo e mantém as regras herdadas (money-path R$50+ = aprovar, destrutivo = negar). A v3 foi apagada.
+- **`ollama-stall-kicker` revivia**: estava `paused` com `lastOutcome=failed` e `lastOutput="The session that authorized this command no longer exists"` — a ação shell morreu com a sessão que a criou. Recriada idêntica (25 min), antiga apagada. Lição: automação de `shell` morre junto com a sessão autorizadora; prompt-shape sobrevive.
+- **Renovação do `t9-watch-v6` já estava armada** (`t9watch-renew-v7-1210`, 10/dez 09:00) — o item não era pendência, era automação existente; registrado para não ser re-aberto.
+- **GitHub**: o fork `royalvittamatriz/ARTEX` já existia (público). `git remote add fork` + push `main` (`6479ed7..9d8442f`, fast-forward de 241 commits) e **PR #1091** aberto contra `BaaRai/ARTEX`. O 403 continua valendo para o repo base — o que muda é que o trabalho está publicado e revisável.
+
+**Declarado com medição (não é preguiça, é fronteira medida)**
+
+- **F8 N-cheap-parallel+merge**: a capacidade existe (`WithFanoutCap`/`FanoutCapFrom`, zona de esforço onda 3.1; pool com perfis baratos) — o que falta é o passo de **merge** de N tentativas baratas. Delta nomeado, não reinventado.
+- **JA3/TLS coerente**: `grep -i ja3` em `*.go` = **0 hits**. A impressão digital de TLS vem da stdlib Go; alinhar exige camada nova (ou Camoufox, non-goal declarado desde a onda 4).
+- **WCAG/a11y**: markup `aria-*` no painel (66 atributos / 14 componentes) + Biome no CI; não há skill/validator/artefato WCAG em Go.
+- **Painel non-root total**: medido DENTRO do container — `docker exec -u 10001:10001` mostra `W_OK` só para `/app/data/payloads` e `/app/data/egress-audit` (os dirs group-shared da onda 12/M1) e `W_NO` para `/app/data`, `/app/data/traffic`, `/app/keys` e `/app/skills`. Virar non-root é redesign de posse/com sidecar escrevente, não uma flag no compose.
