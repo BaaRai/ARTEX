@@ -706,8 +706,11 @@ func (s *Server) seedTaskScopeDescription() {
 		if seed.Key != "add_task_scope" {
 			continue
 		}
+		previousCoverageDescription := strings.Replace(seed.Desc,
+			"it is the denominator of asset test coverage; this tool does not grant network access. In Docker mode the proxy enforces operator-approved scope; use network_access for a network approval request.",
+			"it is the denominator of asset test coverage; nothing blocks a tool call outside it.", 1)
 		_, err := s.m.pg.Exec(`UPDATE tools SET description=$1,updated_at=now()
-WHERE key='add_task_scope' AND system AND description=$2`, seed.Desc, oldTaskScopeDescription)
+WHERE key='add_task_scope' AND system AND description IN ($2,$3)`, seed.Desc, oldTaskScopeDescription, previousCoverageDescription)
 		if err != nil {
 			log.Printf("[tools] upgrade add_task_scope description: %v", err)
 		}
