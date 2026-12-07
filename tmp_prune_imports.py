@@ -35,7 +35,12 @@ def prune(path):
         if alias in ("_", "."):
             kept.append(l)
             continue
-        ident = alias or pth.rsplit("/", 1)[-1]
+        segs = [x for x in pth.split("/") if x]
+        base = segs[-1]
+        # path com major version (/v5): o identificador é o nome do pacote, não "v5"
+        if re.fullmatch(r"v\d+", base) and len(segs) >= 2:
+            base = segs[-2]
+        ident = alias or base
         if re.search(r"\b" + re.escape(ident) + r"\.", code):
             kept.append(l)
         else:

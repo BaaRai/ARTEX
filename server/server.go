@@ -696,6 +696,12 @@ func (s *Server) chatUnavailableReason() string {
 // ok=false when the profile is missing/invalid → caller falls back to the global pair.
 func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool) {
 	s.provCacheMu.Lock()
+	// Tests that build a Server literal by hand leave the cache map nil, and the
+	// write below would panic on it; the New() path initialises it, this makes
+	// every entry point safe.
+	if s.provByProfile == nil {
+		s.provByProfile = map[int64]*provEntry{}
+	}
 	if e := s.provByProfile[id]; e != nil {
 		s.provCacheMu.Unlock()
 		return e.prov, e.cfg, true

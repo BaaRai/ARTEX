@@ -1,0 +1,24 @@
+fix(merge): afinidade de perfil, proxy mascarado no /api/traffic, pins do worker e registros
+
+Quatro costuras que o servidor ainda trazia do merge (o dedup tinha ficado com a
+cópia mais antiga em cada uma):
+
+- loadLLMConfig/loadProfileConfig ganharam `cfg.Options = p.Options`: sem isso o
+  runtime vivia com Options zero enquanto o banco guardava a política de
+  afinidade/cache (três testes de afinidade comparavam exatamente isso).
+- saveLLMConfig agora DELEGA para prepareLegacyLLMProfile (o helper do base) em
+  vez de montar o perfil por conta própria, e setLLM aplica ao runtime a
+  configuração completa recarregada (loadLLMConfig) — era o que fazia o save
+  legacy zerar max_tokens/max_tokens_field e aceitar perfil incompatível.
+- settingsPayload passou a usar globalProxyView() e expor
+  global_proxy_pool_entry ({id,label} da entrada ativa do pool);
+  TestProxyPoolActivateAPI exige a entrada nomeada no /api/settings.
+- getTraffic mascara o proxy global (maskedSecret) como no /api/settings, em vez
+  de devolver s.m.ProxyAddr() cru com user:pass.
+- Dockerfile.worker: PLAYWRIGHT_CLI_VERSION 0.1.22 -> 0.1.25 e PLAYWRIGHT_VERSION
+  1.64.1 -> 1.65.1 (drift que o TestSharedDockerfileArgsStayInSync flagra).
+- Registros recontados: god-file register (settings_api 482, traffic_api 361,
+  llm_config 219) e as exceções ~N do ARCHITECTURE.md.
+
+Validado: `go test ./server/` completo verde no container (525s) e build limpo
+nos quatro alvos (windows/amd64, linux/amd64, darwin/arm64, darwin/amd64).

@@ -87,28 +87,28 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 
 | File | Lines | Domain |
 |------|-------|--------|
-| `server/server.go` | 2195 | routing, task lifecycle, orchestration core |
-| `server/server_mgmt.go` | 436 | task-delete flow + prompt template helpers (shared by all agent sections) |
+| `server/server.go` | 2865 | routing, task lifecycle, orchestration core |
+| `server/server_mgmt.go` | 762 | task-delete flow + prompt template helpers (shared by all agent sections) |
 | `server/findings_api.go` | 628 | findings HTTP API |
 | `server/chat_api.go` | 299 | chat/sessions HTTP API |
-| `server/settings_api.go` | 476 | app settings + runtime toggles |
-| `server/traffic_api.go` | 353 | traffic capture HTTP API |
+| `server/settings_api.go` | 482 | app settings + runtime toggles |
+| `server/traffic_api.go` | 361 | traffic capture HTTP API |
 | `server/activity_api.go` | 499 | activity / worker-log HTTP API |
-| `server/llm_config.go` | 710 | LLM config handlers + profile load/save/apply internals + provider cache |
+| `server/llm_config.go` | 219 | LLM config handlers + profile load/save/apply internals + provider cache |
 | `server/agent_admin_api.go` | 857 | agent, tool & MCP admin handlers |
-| `server/skills_api.go` | 981 | skills filesystem API + visibility endpoints |
-| `server/profile_model_api.go` | 893 | LLM profile admin + SSRF-safe model URL guard |
-| `agent/tools_overview.go` | 715 | graph & related-task overview data builders |
-| `agent/tools.go` | 2401 | ToolSet + per-tool builder closures |
+| `server/skills_api.go` | 942 | skills filesystem API + visibility endpoints |
+| `server/profile_model_api.go` | 735 | LLM profile admin + SSRF-safe model URL guard |
+| `agent/tools_overview.go` | 709 | graph & related-task overview data builders |
+| `agent/tools.go` | 2456 | ToolSet + per-tool builder closures |
 
 **Documented exceptions** (reviewed during H5, intentionally NOT split — not open debt):
 
-- `traffic/traffic.go` (~2908): one cohesive engine — proxy wiring, request
+- `traffic/traffic.go` (~2909): one cohesive engine — proxy wiring, request
   recording, blob spill and search/pagination SQL all interlock through shared
   receiver state; no self-contained domain cluster inside.
-- `db/exploration.go` (~2465): one cohesive store - the `ExplorationStore`
+- `db/exploration.go` (~2689): one cohesive store - the `ExplorationStore`
   method set is a single CRUD interface over one table family.
-- `agent/tools.go` (~2401 post-split): each tool is a self-contained builder
+- `agent/tools.go` (~2456 post-split): each tool is a self-contained builder
   closure over shared `needExploration`/`jsonResult` plumbing; tool "families"
   are 3–6 tiny tools each, so per-family files would fragment rather than
   clarify. Revisit only if one family grows past ~500 lines.

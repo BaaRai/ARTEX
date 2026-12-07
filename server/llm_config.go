@@ -5,14 +5,13 @@
 package server
 
 import (
-	"encoding/json"
 	"log"
-	"net/http"
 	"os"
 	"strings"
 
+	"encoding/json"
 	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"net/http"
 )
 
 // setLLM configures the LLM at runtime. A blank api_key keeps the existing key.
@@ -67,6 +66,16 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "api_key required")
 		return
 	}
+	// Valida o que VAI ser salvo, incluindo as override de afinidade que esta
+	// request legacy não sabe expressar: o perfil as carrega e o runtime tem que
+	// rodar exatamente com o que foi persistido (era o que o prepareLegacyLLMProfile
+	// do base fazia dentro do setLLM; aqui o save já delega para ele).
+	profile, perr := s.prepareLegacyLLMProfile(cfg)
+	if perr != nil {
+		writeErr(w, 500, "load provider settings failed: "+perr.Error())
+		return
+	}
+	cfg.Options, cfg.SessionHeaderKey = profile.Options, profile.SessionHeaderKey
 	// Validate provider construction before persisting it as the active profile.
 	if _, err := cfg.NewProvider(); err != nil {
 		writeErr(w, 400, "provider init failed: "+err.Error())
@@ -77,15 +86,20 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateProfileAgents()
-	if _, ok := s.loadLLMConfig(); !ok {
+	// O runtime é construído a partir da configuração COMPLETA que foi persistida —
+	// o body desta rota legacy não carrega max_tokens/max_tokens_field nem as
+	// override de afinidade, então aplicar o cfg derivado do request deixava o
+	// runtime divergindo do perfil salvo (o base faz exatamente este reload).
+	liveCfg, ok := s.loadLLMConfig()
+	if !ok {
 		writeErr(w, 500, "saved provider is unavailable")
 		return
 	}
-	if err := s.applyLLM(cfg); err != nil {
+	if err := s.applyLLM(liveCfg); err != nil {
 		writeErr(w, 400, "provider init failed: "+err.Error())
 		return
 	}
-	log.Printf("[engine] LLM configured via UI: %s / %s", cfg.Provider(), cfg.Model)
+	log.Printf("[engine] LLM configured via UI: %s / %s", liveCfg.Provider(), liveCfg.Model)
 	s.getLLM(w, r)
 }
 
@@ -106,6 +120,10 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	cfg.UserAgent = p.UserAgent
 	cfg.RefusalFallbackModel = refusalFallbackModel()
 	cfg.CustomHeaders = p.CustomHeaders
+	// Affinity/cache policy do perfil (llm_affinity.go): sem esta linha o runtime
+	// roda com Options zero enquanto o banco guarda o valor salvo — os testes de
+	// afinidade comparavam exatamente isso.
+	cfg.Options = p.Options
 	s.applyProfileRetry(&cfg, p)
 	// Ollama profiles run keyless (local server); the other formats need a key.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
@@ -118,49 +136,15 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 }
 
 // saveLLMConfig persists the LLM config as the active "default" profile in PG.
+// The profile assembly lives in prepareLegacyLLMProfile (server.go): the merge
+// brought both copies and this one predates the affinity columns, so it delegates
+// instead of drifting again on the next column.
 func (s *Server) saveLLMConfig(cfg agent.Config) error {
-	// cfg.Provider() already returns one of the three valid format strings
-	// (anthropic / openai / openai-responses), matching the DB CHECK constraint.
-	format := cfg.Provider()
-	var id int64
-	// This legacy endpoint's request body carries no failover/streaming/output-cap params, so the values already stored in the DB are passed back untouched —
-	// otherwise every save would silently reset the profile's priority, pool_exclude, streaming and output caps
-	// (max_tokens / max_tokens_field) to zero values.
-	var priority int
-	var poolExclude bool
-	streaming := true // legacy DBs / new saves default to streaming
-	var maxTokens int
-	var maxTokensField string
-	var sessionHeaderKey string
-	var userAgent string
-	var retry db.RetryOverride
-	clearCustomHeaders := format != "bedrock-gateway"
-	if profs, _ := s.m.pg.ListProfiles(); profs != nil {
-		for _, p := range profs {
-			if p.Name == "default" {
-				// A header saved for one gateway must not follow the legacy
-				// endpoint's default profile to another destination or egress
-				// proxy.
-				if !sameLLMRoute(format, cfg.BaseURL, cfg.Proxy, p.Format, p.BaseURL, p.Proxy) {
-					clearCustomHeaders = true
-				}
-				id, priority, poolExclude, streaming = p.ID, p.Priority, p.PoolExclude, p.Streaming
-				maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
-				sessionHeaderKey = p.SessionHeaderKey
-				userAgent = p.UserAgent
-				retry = p.Retry
-				break
-			}
-		}
+	p, err := s.prepareLegacyLLMProfile(cfg)
+	if err != nil {
+		return err
 	}
-	newID, err := s.m.pg.SaveProfile(&db.LLMProfile{
-		ID: id, Name: "default", Format: format, Model: cfg.Model, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy,
-		APIKey: cfg.APIKey, RatePerSecond: cfg.RatePerSecond, RatePerMinute: cfg.RatePerMinute,
-		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
-		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
-		MaxTokens: maxTokens, MaxTokensField: maxTokensField, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent,
-		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
-	})
+	newID, err := s.m.pg.SaveProfile(p)
 	if err != nil {
 		return err
 	}
@@ -193,6 +177,9 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	cfg.UserAgent = p.UserAgent
 	cfg.RefusalFallbackModel = refusalFallbackModel()
 	cfg.CustomHeaders = p.CustomHeaders
+	// Afinidade/política de cache do perfil (ver loadLLMConfig): o dedup do merge
+	// tinha ficado com a cópia sem esta linha.
+	cfg.Options = p.Options
 	s.applyProfileRetry(&cfg, p)
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false
