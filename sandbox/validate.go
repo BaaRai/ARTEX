@@ -94,9 +94,10 @@ func IsForbiddenEnvName(name string) bool {
 }
 
 // isReservedEnvName reports whether name is set by the worker itself (proxy
-// routing, PATH, where Python reads bytecode) or makes a shell, the loader or
-// Python run code the command did not ask for (LD_*, BASH_ENV, ENV, GCONV_PATH,
-// PYTHONPATH). A request may not set these in either backend.
+// routing, PATH, where Python reads bytecode, the git overrides) or makes a
+// shell, the loader or Python run code the command did not ask for (LD_*,
+// BASH_ENV, ENV, GCONV_PATH, PYTHONPATH). A request may not set these in
+// either backend.
 func isReservedEnvName(name string) bool {
 	u := toUpperFast(name)
 	switch u {
@@ -105,10 +106,11 @@ func isReservedEnvName(name string) bool {
 		"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "PROMPT_COMMAND",
 		"GCONV_PATH", "GLIBC_TUNABLES", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME",
 		"NODE_OPTIONS", "PERL5OPT", "PERL5LIB", "RUBYOPT", "JAVA_TOOL_OPTIONS",
-		"GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS":
+		"GIT_SSH_COMMAND", "GIT_SSH", "GIT_EXEC_PATH",
+		"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM":
 		return true
 	}
-	return strings.HasPrefix(u, "LD_")
+	return strings.HasPrefix(u, "LD_") || strings.HasPrefix(u, "GIT_CONFIG_KEY_") || strings.HasPrefix(u, "GIT_CONFIG_VALUE_")
 }
 
 // ValidateEnv rejects forbidden or reserved variable names, invalid names, NUL bytes, or values > 8192 bytes.

@@ -24,6 +24,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/gitpolicy"
 )
 
 func main() {
@@ -51,6 +53,10 @@ func run() int {
 		timeoutMS = 600000
 	}
 	argv := os.Args[3:]
+	if err := neutralizeCwdGit(); err != nil {
+		fmt.Fprintf(os.Stderr, "artex-exec-wrap: %s\n", err.Error())
+		return 1
+	}
 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = os.Stdin
@@ -119,6 +125,22 @@ func runInit() int {
 			return 0
 		}
 	}
+}
+
+// neutralizeCwdGit strips a hostile repository config before the command runs.
+// A second call on an already-clean repository does not rewrite the file.
+// A symlink is a failure: the command is not started.
+func neutralizeCwdGit() error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	gitDir, err := gitpolicy.FindGitDir(cwd, nil, os.Environ())
+	if err != nil || gitDir == "" {
+		return err
+	}
+	_, _, err = gitpolicy.NeutralizeDir(gitDir)
+	return err
 }
 
 func terminateGroup(pgid int, waitCh <-chan error, grace time.Duration) {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
@@ -174,6 +175,19 @@ type sandboxBashTool struct {
 
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	if !SandboxRequired() {
+		// The worker image is not on this path. Strip a repository that is already
+		// on disk and pass the same git overrides the worker container gets, except
+		// hooksPath, which exists only in that image.
+		if tc != nil {
+			if tc.WorkingDir != "" {
+				if err := neutralizeWorkdirGit(tc.WorkingDir); err != nil {
+					return actool.Errorf("Error: git config in the working directory could not be neutralized: " + err.Error()), nil
+				}
+			}
+			prev := tc.Env
+			tc.Env = append(append([]string{}, prev...), gitpolicy.EnvHost()...)
+			defer func() { tc.Env = prev }()
+		}
 		return t.CoreTool.Call(ctx, input, tc)
 	}
 	var in struct {
@@ -203,6 +217,15 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		return actool.Errorf(fmt.Sprintf("Error: sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
 	}
 	return formatSandboxExecResult(resp, tc), nil
+}
+
+func neutralizeWorkdirGit(dir string) error {
+	gitDir, err := gitpolicy.FindGitDir(dir, nil, nil)
+	if err != nil || gitDir == "" {
+		return err
+	}
+	_, _, err = gitpolicy.NeutralizeDir(gitDir)
+	return err
 }
 
 func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {

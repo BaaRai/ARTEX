@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/gitpolicy"
 )
 
 func newTestKubeBackend(t *testing.T, f *fakeKubeAPI, srv *httptest.Server, mods ...func(*KubeConfig)) *KubernetesBackend {
@@ -356,6 +358,11 @@ func TestKubeWorkerPythonBytecodeEnvAndPycacheMounts(t *testing.T) {
 		"PYTHONPYCACHEPREFIX":     "/usr/local/lib/artex-pycache",
 		"PYTHONDONTWRITEBYTECODE": "1",
 		"PYTHONNOUSERSITE":        "1",
+		"GIT_EXEC_PATH":           gitpolicy.ExecPath,
+	}
+	for _, kv := range gitpolicy.Env() {
+		k, v, _ := strings.Cut(kv, "=")
+		want[k] = v
 	}
 	pod := f.obj("pods", b.getTask("t1").workerPod)
 	ctr := dig(pod, "spec", "containers", 0)

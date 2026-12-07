@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/gitpolicy"
 )
 
 // Kubernetes-specific labels and annotations. Task IDs may contain characters or
@@ -604,13 +606,19 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 func workerBaseEnv(proxyIP string) [][2]string {
 	proxyURL := "http://" + net.JoinHostPort(proxyIP, strconv.Itoa(DefaultProxyPort))
 	socksURL := "socks5h://" + net.JoinHostPort(proxyIP, strconv.Itoa(DefaultSocksPort))
-	return [][2]string{
+	base := [][2]string{
 		{"PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
 		{"HOME", "/home/exec"}, {"LANG", "C.UTF-8"}, {"TERM", "xterm"},
 		{"PYTHONPYCACHEPREFIX", WorkerPycachePrefix}, {"PYTHONDONTWRITEBYTECODE", "1"}, {"PYTHONNOUSERSITE", "1"},
+		{"GIT_EXEC_PATH", gitpolicy.ExecPath},
 		{"HTTP_PROXY", proxyURL}, {"HTTPS_PROXY", proxyURL}, {"ALL_PROXY", socksURL}, {"NO_PROXY", "localhost,127.0.0.1"},
 		{"http_proxy", proxyURL}, {"https_proxy", proxyURL}, {"all_proxy", socksURL}, {"no_proxy", "localhost,127.0.0.1"},
 	}
+	for _, kv := range gitpolicy.Env() {
+		k, v, _ := strings.Cut(kv, "=")
+		base = append(base, [2]string{k, v})
+	}
+	return base
 }
 
 func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]any {
