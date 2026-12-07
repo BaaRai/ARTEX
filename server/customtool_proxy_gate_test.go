@@ -1,11 +1,16 @@
 package server
 
 import (
+	"context"
+	"net"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // Gate on: the tool's own proxy is a target. An approved target URL does not
@@ -202,4 +207,83 @@ func TestSandboxHTTPToolGatesOwnProxy(t *testing.T) {
 	if isErr || !strings.Contains(out, "CANARY_BODY") || proxyHits.Load() != 1 || targetHits.Load() != before {
 		t.Fatalf("required mode, approved in-scope proxy: error=%v out=%q proxy hits=%d", isErr, out, proxyHits.Load())
 	}
+}
+
+// ARTEX_SANDBOX=required with the gate on, a proxy approved by NAME (#1061):
+// the dial re-resolves the name through the gate and requires the answer to
+// hold the pin, so a name that re-resolves to another in-scope address between
+// the approval and the dial is refused at once, and the decoy address it now
+// names is never connected. While the pin holds, the pinned address is what
+// the sandbox scope dialer validates and opens.
+func TestSandboxHTTPToolOwnProxyRebindingRefused(t *testing.T) {
+	g := newGateServer(t)
+	on := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+	target, targetHits := canaryServer(t, "127.0.0.1", nil)
+	proxy, proxyHits := canaryServer(t, "127.0.0.1", nil)
+	decoy, decoyHits := canaryServer(t, "127.0.0.2", nil) // where a rebind would land
+	_, proxyPort, err := net.SplitHostPort(strings.TrimPrefix(proxy.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyKey := "proxy.example.com:" + proxyPort
+	targetKey := strings.TrimPrefix(target.URL, "http://")
+	res := &countingResolver{answers: map[string][]string{"proxy.example.com": {"127.0.0.1"}}}
+	g.m.interceptor.SetResolver(res)
+	sandboxRequired(t)
+	// The sandbox scope allows the whole loopback: both the pinned address and
+	// the decoy a rebind would name pass the scope, so the refusal below comes
+	// from the pin, not from the scope.
+	sbCtx := func() context.Context {
+		ctx := sandbox.WithResolver(gatedCtx(task, 0), dnsTable(map[string][]string{
+			"proxy.example.com": {"127.0.0.1", decoyIP(t, decoy)},
+		}))
+		return agent.WithSandboxRunInfo(ctx, agent.SandboxRunInfo{
+			TaskID: task.ID, ScopeDomains: []string{"proxy.example.com"}, ScopeCIDRs: []string{"127.0.0.0/8"},
+		})
+	}
+	call := func(exec map[string]any) (string, bool) {
+		tool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_rebind", Kind: "http", Exec: execJSON(t, exec)})
+		return callTool(t, tool, sbCtx(), `{}`, nil)
+	}
+	direct := map[string]any{"method": "GET", "url": target.URL + "/"}
+	directTool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_rebind", Kind: "http", Exec: execJSON(t, direct)})
+	approveTarget(t, g, task, directTool, func() (string, bool) { return call(direct) }, targetKey)
+
+	proxied := map[string]any{"method": "GET", "url": target.URL + "/", "proxy": "http://" + proxyKey}
+	proxyTool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_rebind", Kind: "http", Exec: execJSON(t, proxied)})
+	approveTarget(t, g, task, proxyTool, func() (string, bool) { return call(proxied) }, proxyKey)
+	proxyPortNum, err := strconv.Atoi(proxyPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins, err := g.m.pg.ActiveTargetPins(taskRef(t, task), "proxy.example.com", proxyPortNum)
+	if err != nil || len(pins) != 1 || len(pins[0].PinnedIPs) != 1 || pins[0].PinnedIPs[0] != "127.0.0.1" {
+		t.Fatalf("proxy pin: %+v, %v", pins, err)
+	}
+	out, isErr := call(proxied)
+	if isErr || !strings.Contains(out, "CANARY_BODY") || proxyHits.Load() != 1 {
+		t.Fatalf("approved name proxy within its pin: error=%v out=%q proxy hits=%d", isErr, out, proxyHits.Load())
+	}
+
+	// The name re-resolves to another address the task scope would still allow:
+	// the pin no longer holds it, the dial is refused and nothing is connected.
+	res.set("proxy.example.com", decoyIP(t, decoy))
+	out, isErr = call(proxied)
+	if !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || !strings.Contains(out, proxyKey) {
+		t.Fatalf("rebound proxy: error=%v out=%q", isErr, out)
+	}
+	if proxyHits.Load() != 1 || decoyHits.Load() != 0 || targetHits.Load() != 0 {
+		t.Fatalf("a rebound proxy was reached: proxy=%d decoy=%d target=%d", proxyHits.Load(), decoyHits.Load(), targetHits.Load())
+	}
+}
+
+// decoyIP returns the loopback address a canary listens on, parsed from its URL.
+func decoyIP(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+	host, _, err := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return host
 }

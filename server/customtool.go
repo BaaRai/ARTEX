@@ -806,7 +806,20 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	var base http.RoundTripper = http.DefaultTransport
 	tr := s.httpToolTransport(ctx, key, spec)
 	if sbPolicy != nil {
-		tr = sandboxHTTPTransport(tr, policyFn)
+		// The tool's own proxy is a direct hop the gate approved by name above.
+		// In required mode the proxy is the connection the transport dials, so
+		// the gate decides on it at the dial too (#1061): the pinned dialer
+		// resolves the proxy name afresh and requires the pin to hold, and the
+		// addresses it compared are opened by the sandbox scope dialer, so a
+		// scope change while the call is in flight still applies to them. A
+		// proxy name that re-resolves to another in-scope address between the
+		// gate and the dial is refused at once, like on the direct hop of a
+		// non-required call (httpToolTransport).
+		if intercept.GateOn(ctx) && s.toolOwnProxy(spec) != "" && tr != nil {
+			tr = sandboxPinnedProxyTransport(tr, key, policyFn)
+		} else {
+			tr = sandboxHTTPTransport(tr, policyFn)
+		}
 	}
 	if tr != nil {
 		base = tr
@@ -989,6 +1002,24 @@ func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sand
 		}
 		return agent.SandboxScopeDialContext("http tool", pol, baseDial)(ctx, network, addr)
 	}
+	return tr
+}
+
+// sandboxPinnedProxyTransport is the required-mode transport of a call through
+// the tool's own proxy: the gate's pinned dialer is the outer dial, and the
+// sandbox scope dialer is its base (sandboxHTTPTransport's dial, without the
+// wrap, so the name the gate approved is what the pinned dialer resolves and
+// compares, and the address it dials is what the sandbox re-checks).
+func sandboxPinnedProxyTransport(tr *http.Transport, key string, policy func(context.Context) *sandbox.EgressPolicy) *http.Transport {
+	base := tr.DialContext
+	tr.DialContext = intercept.PinnedDialerDirectBase(key, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		pol := policy(ctx)
+		if pol == nil {
+			return nil, errors.New("sandbox http tool blocked: missing task egress policy")
+		}
+		return agent.SandboxScopeDialContext("http tool", pol, base)(ctx, network, addr)
+	})
+	tr.DisableKeepAlives = true
 	return tr
 }
 

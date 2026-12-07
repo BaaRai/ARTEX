@@ -3,6 +3,7 @@ package intercept
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 	"sort"
@@ -172,6 +173,10 @@ type targetCheck struct {
 	// no proxy chooses its address, so no cover is name-only and the
 	// connection goes only to the addresses the run compared.
 	direct bool
+	// base is the caller's dialer underneath the gate's own (PinnedDialerBase):
+	// the connections the decision lets through are opened by it, so a second
+	// egress check layered on the dial still sees the pinned addresses.
+	base func(ctx context.Context, network, addr string) (net.Conn, error)
 	// checked is what the run decided about each target, read by dialTarget.
 	checked []*checkedTarget
 	// pins are the active pins of the scope, read once per run (pinsRead).
@@ -195,6 +200,16 @@ func (c *targetCheck) namePinned(host string) (bool, error) {
 		return false, err
 	}
 	return slices.ContainsFunc(c.pins, func(p *db.TargetPin) bool { return p.Host == host }), nil
+}
+
+// dialBase opens the connection the gate decided on: the caller's dialer when
+// the dial was built with one (PinnedDialerBase), the interceptor's own
+// otherwise.
+func (c *targetCheck) dialBase(ctx context.Context, network, addr string) (net.Conn, error) {
+	if c.base != nil {
+		return c.base(ctx, network, addr)
+	}
+	return c.i.baseDialer()(ctx, network, addr)
 }
 
 func (c *targetCheck) readPins() error {
