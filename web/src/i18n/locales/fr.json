@@ -2889,5 +2889,10 @@
   "Filename encryption": "Chiffrement des noms de fichiers",
   "Filename encoding": "Encodage des noms de fichiers",
   "Encrypt directory names": "Chiffrer les noms de dossiers",
-  "Connection successful": "Connexion réussie"
+  "Connection successful": "Connexion réussie",
+  "Tor routing (SOCKS5, optional)": "Routage Tor (SOCKS5, optionnel)",
+  "Route uploads and downloads independently through Tor with remote DNS resolution.": "Acheminez les envois et téléchargements indépendamment via Tor avec résolution DNS distante.",
+  "Route uploads through Tor (Target → S3)": "Acheminer les envois via Tor (Cible → S3)",
+  "Route downloads & browsing through Tor (S3 → Workspace)": "Acheminer les téléchargements et la navigation via Tor (S3 → Workspace)",
+  "Tor SOCKS5 proxy": "Proxy SOCKS5 Tor"
 }

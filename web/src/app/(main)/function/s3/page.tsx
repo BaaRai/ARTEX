@@ -669,6 +669,14 @@ export default function S3StoragePage() {
               rclone crypt
             </Badge>
           )}
+          {configured && (config.tor_for_uploads || config.tor_for_downloads) && (
+            <Badge
+              variant="secondary"
+              className="ml-1 gap-1 font-mono text-[10px] text-violet-600 dark:text-violet-400"
+            >
+              Tor {config.tor_for_uploads && config.tor_for_downloads ? "↑↓" : config.tor_for_uploads ? "↑" : "↓"}
+            </Badge>
+          )}
         </div>
 
         <div className="flex items-center gap-2">

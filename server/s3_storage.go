@@ -29,6 +29,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"golang.org/x/net/proxy"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/rclonecrypt"
@@ -58,7 +59,12 @@ type s3StorageConfig struct {
 	CryptFilenameEncryption      string `json:"crypt_filename_encryption"`
 	CryptDirectoryNameEncryption bool   `json:"crypt_directory_name_encryption"`
 	CryptFilenameEncoding        string `json:"crypt_filename_encoding"`
+	TorProxy                     string `json:"tor_proxy"`
+	TorForUploads                bool   `json:"tor_for_uploads"`
+	TorForDownloads              bool   `json:"tor_for_downloads"`
 }
+
+const defaultS3TorProxy = "socks5h://127.0.0.1:9050"
 
 func defaultS3StorageConfig() s3StorageConfig {
 	return s3StorageConfig{
@@ -66,6 +72,7 @@ func defaultS3StorageConfig() s3StorageConfig {
 		CryptFilenameEncryption:      rclonecrypt.FilenameModeStd,
 		CryptDirectoryNameEncryption: true,
 		CryptFilenameEncoding:        rclonecrypt.EncodingBase32,
+		TorProxy:                     defaultS3TorProxy,
 	}
 }
 
@@ -111,9 +118,18 @@ func (c *s3StorageConfig) normalizeAndValidate() error {
 	if c.CryptFilenameEncoding == "" {
 		c.CryptFilenameEncoding = rclonecrypt.EncodingBase32
 	}
+	c.TorProxy = strings.TrimSpace(c.TorProxy)
+	if (c.TorForUploads || c.TorForDownloads) && c.TorProxy == "" {
+		c.TorProxy = defaultS3TorProxy
+	}
 
 	if !c.Enabled {
 		return nil
+	}
+	if c.TorForUploads || c.TorForDownloads {
+		if _, _, err := parseS3TorProxy(c.TorProxy); err != nil {
+			return err
+		}
 	}
 	if c.Bucket == "" || strings.ContainsAny(c.Bucket, "/\\:@?# ") {
 		return errors.New("a valid S3 bucket name is required")
@@ -146,10 +162,84 @@ func (c *s3StorageConfig) normalizeAndValidate() error {
 }
 
 type s3Runtime struct {
-	cfg      s3StorageConfig
-	client   *s3.Client
-	uploader *manager.Uploader
-	cipher   *rclonecrypt.Cipher
+	cfg          s3StorageConfig
+	client       *s3.Client // used for reads/lists/downloads (routes via Tor when TorForDownloads is true)
+	uploadClient *s3.Client // used for uploads/deletes (routes via Tor when TorForUploads is true)
+	uploader     *manager.Uploader
+	cipher       *rclonecrypt.Cipher
+}
+
+func parseS3TorProxy(raw string) (hostPort string, auth *proxy.Auth, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		s = defaultS3TorProxy
+	}
+	if !strings.Contains(s, "://") {
+		s = "socks5h://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "socks5" && u.Scheme != "socks5h") || u.Host == "" {
+		return "", nil, errors.New("Tor proxy must be a valid socks5:// or socks5h:// host:port address")
+	}
+	if _, _, err := net.SplitHostPort(u.Host); err != nil {
+		return "", nil, errors.New("Tor proxy must include a port (e.g. socks5h://127.0.0.1:9050)")
+	}
+	if u.User != nil {
+		pw, _ := u.User.Password()
+		auth = &proxy.Auth{User: u.User.Username(), Password: pw}
+	}
+	return u.Host, auth, nil
+}
+
+func buildS3Client(ctx context.Context, cfg s3StorageConfig, useTor bool) (*s3.Client, error) {
+	var torDialer proxy.Dialer
+	if useTor {
+		hostPort, auth, err := parseS3TorProxy(cfg.TorProxy)
+		if err != nil {
+			return nil, err
+		}
+		// golang.org/x/net/proxy SOCKS5 resolves hostnames remotely over Tor (ATYP=0x03), preventing DNS leaks.
+		d, err := proxy.SOCKS5("tcp", hostPort, auth, &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second})
+		if err != nil {
+			return nil, fmt.Errorf("configure Tor SOCKS5 proxy: %w", err)
+		}
+		torDialer = d
+	}
+
+	httpClient := awshttp.NewBuildableClient().WithTransportOptions(func(t *http.Transport) {
+		t.ResponseHeaderTimeout = 60 * time.Second
+		if torDialer != nil {
+			t.Proxy = nil
+			if cd, ok := torDialer.(proxy.ContextDialer); ok {
+				t.DialContext = cd.DialContext
+			} else {
+				t.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+					return torDialer.Dial(network, addr)
+				}
+			}
+		}
+	})
+	opts := []func(*awsconfig.LoadOptions) error{
+		awsconfig.WithRegion(cfg.Region),
+		awsconfig.WithHTTPClient(httpClient),
+	}
+	if cfg.AccessKeyID != "" && cfg.SecretAccessKey != "" {
+		opts = append(opts, awsconfig.WithCredentialsProvider(
+			credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, ""),
+		))
+	}
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("load S3 config: %w", err)
+	}
+	return s3.NewFromConfig(awsCfg, func(o *s3.Options) {
+		if cfg.Endpoint != "" {
+			o.BaseEndpoint = aws.String(cfg.Endpoint)
+		}
+		o.UsePathStyle = cfg.ForcePathStyle
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+	}), nil
 }
 
 type s3StorageCache struct {
@@ -187,35 +277,22 @@ func buildS3Runtime(ctx context.Context, cfg s3StorageConfig) (*s3Runtime, error
 		}
 	}
 
-	httpClient := awshttp.NewBuildableClient().WithTransportOptions(func(t *http.Transport) {
-		t.ResponseHeaderTimeout = 60 * time.Second
-	})
-	opts := []func(*awsconfig.LoadOptions) error{
-		awsconfig.WithRegion(cfg.Region),
-		awsconfig.WithHTTPClient(httpClient),
-	}
-	if cfg.AccessKeyID != "" && cfg.SecretAccessKey != "" {
-		opts = append(opts, awsconfig.WithCredentialsProvider(
-			credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, ""),
-		))
-	}
-	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
+	readClient, err := buildS3Client(ctx, cfg, cfg.TorForDownloads)
 	if err != nil {
-		return nil, fmt.Errorf("load S3 config: %w", err)
+		return nil, err
 	}
-	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
-		if cfg.Endpoint != "" {
-			o.BaseEndpoint = aws.String(cfg.Endpoint)
+	uploadClient := readClient
+	if cfg.TorForUploads != cfg.TorForDownloads {
+		uploadClient, err = buildS3Client(ctx, cfg, cfg.TorForUploads)
+		if err != nil {
+			return nil, err
 		}
-		o.UsePathStyle = cfg.ForcePathStyle
-		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
-		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
-	})
-	uploader := manager.NewUploader(client, func(u *manager.Uploader) {
+	}
+	uploader := manager.NewUploader(uploadClient, func(u *manager.Uploader) {
 		u.PartSize = 10 * 1024 * 1024 // 10 MiB parts for streaming multi-GB uploads
 		u.Concurrency = 3
 	})
-	return &s3Runtime{cfg: cfg, client: client, uploader: uploader, cipher: cipher}, nil
+	return &s3Runtime{cfg: cfg, client: readClient, uploadClient: uploadClient, uploader: uploader, cipher: cipher}, nil
 }
 
 type countingReader struct {
@@ -702,6 +779,18 @@ func (s *Server) s3TestConfig(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
+	}
+	// If upload Tor routing differs from download routing, verify the upload path too.
+	if rt.uploadClient != rt.client {
+		if _, err := rt.uploadClient.ListObjectsV2(r.Context(), &s3.ListObjectsV2Input{
+			Bucket:    aws.String(rt.cfg.Bucket),
+			Prefix:    aws.String(prefix),
+			Delimiter: aws.String("/"),
+			MaxKeys:   aws.Int32(1),
+		}); err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "Tor upload path failed: " + err.Error()})
+			return
+		}
 	}
 
 	samples := make([]string, 0, 5)

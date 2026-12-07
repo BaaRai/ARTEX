@@ -43,6 +43,25 @@ func TestS3ConfigMaskingAndValidation(t *testing.T) {
 	if err := badPrefix.normalizeAndValidate(); err == nil {
 		t.Fatalf("expected traversal prefix to fail")
 	}
+
+	// Independent Tor toggles + proxy validation.
+	torUpOnly := cfg
+	torUpOnly.TorForUploads = true
+	torUpOnly.TorForDownloads = false
+	torUpOnly.TorProxy = ""
+	if err := torUpOnly.normalizeAndValidate(); err != nil {
+		t.Fatalf("expected default Tor proxy when TorForUploads=true, got %v", err)
+	}
+	if torUpOnly.TorProxy != defaultS3TorProxy {
+		t.Fatalf("expected default TorProxy %q, got %q", defaultS3TorProxy, torUpOnly.TorProxy)
+	}
+
+	badTor := cfg
+	badTor.TorForDownloads = true
+	badTor.TorProxy = "http://127.0.0.1:8080"
+	if err := badTor.normalizeAndValidate(); err == nil {
+		t.Fatalf("expected non-SOCKS5 Tor proxy scheme to fail")
+	}
 }
 
 func TestSanitizeS3RelPath(t *testing.T) {

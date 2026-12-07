@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { CheckCircle2Icon, CloudIcon, Loader2Icon, LockIcon, XCircleIcon } from "lucide-react";
+import { CheckCircle2Icon, CloudIcon, Loader2Icon, LockIcon, ShieldIcon, XCircleIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -39,6 +39,9 @@ export const EMPTY_S3_CONFIG: S3StorageConfig = {
   crypt_filename_encryption: "standard",
   crypt_directory_name_encryption: true,
   crypt_filename_encoding: "base32",
+  tor_proxy: "socks5h://127.0.0.1:9050",
+  tor_for_uploads: false,
+  tor_for_downloads: false,
 };
 
 export function S3ConfigDialog({
@@ -288,6 +291,54 @@ export function S3ConfigDialog({
                 </div>
               </div>
             )}
+          </div>
+
+          {/* Optional Tor SOCKS5 routing (independent for uploads vs downloads) */}
+          <div className="space-y-3 rounded-md border p-3">
+            <div className="flex items-center gap-2">
+              <ShieldIcon className="size-4 text-violet-500" />
+              <div>
+                <p className="font-medium text-sm">{t("Tor routing (SOCKS5, optional)")}</p>
+                <p className="text-muted-foreground text-xs">
+                  {t("Route uploads and downloads independently through Tor with remote DNS resolution.")}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t pt-3">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="s3-tor-up" className="font-normal text-xs">
+                  {t("Route uploads through Tor (Target → S3)")}
+                </Label>
+                <Switch
+                  id="s3-tor-up"
+                  checked={form.tor_for_uploads}
+                  onCheckedChange={(v) => patch({ tor_for_uploads: v })}
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <Label htmlFor="s3-tor-down" className="font-normal text-xs">
+                  {t("Route downloads & browsing through Tor (S3 → Workspace)")}
+                </Label>
+                <Switch
+                  id="s3-tor-down"
+                  checked={form.tor_for_downloads}
+                  onCheckedChange={(v) => patch({ tor_for_downloads: v })}
+                />
+              </div>
+
+              {(form.tor_for_uploads || form.tor_for_downloads) && (
+                <div className="space-y-1.5 pt-1">
+                  <Label htmlFor="s3-tor-proxy">{t("Tor SOCKS5 proxy")}</Label>
+                  <Input
+                    id="s3-tor-proxy"
+                    placeholder="socks5h://127.0.0.1:9050"
+                    value={form.tor_proxy}
+                    onChange={(e) => patch({ tor_proxy: e.target.value })}
+                  />
+                </div>
+              )}
+            </div>
           </div>
 
           {testResult && (

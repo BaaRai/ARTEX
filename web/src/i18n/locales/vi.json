@@ -2889,5 +2889,10 @@
   "Filename encryption": "Mã hóa tên tệp",
   "Filename encoding": "Mã hóa ký tự tên tệp",
   "Encrypt directory names": "Mã hóa tên thư mục",
-  "Connection successful": "Kết nối thành công"
+  "Connection successful": "Kết nối thành công",
+  "Tor routing (SOCKS5, optional)": "Định tuyến Tor (SOCKS5, tùy chọn)",
+  "Route uploads and downloads independently through Tor with remote DNS resolution.": "Định tuyến tải lên và tải xuống độc lập qua Tor với phân giải DNS từ xa.",
+  "Route uploads through Tor (Target → S3)": "Định tuyến tải lên qua Tor (Mục tiêu → S3)",
+  "Route downloads & browsing through Tor (S3 → Workspace)": "Định tuyến tải xuống & duyệt qua Tor (S3 → Workspace)",
+  "Tor SOCKS5 proxy": "Proxy SOCKS5 Tor"
 }

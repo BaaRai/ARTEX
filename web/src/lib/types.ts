@@ -371,6 +371,9 @@ export interface S3StorageConfig {
   crypt_filename_encryption: "standard" | "off";
   crypt_directory_name_encryption: boolean;
   crypt_filename_encoding: "base32" | "base64";
+  tor_proxy: string;
+  tor_for_uploads: boolean;
+  tor_for_downloads: boolean;
 }
 
 export interface S3StorageConfigResponse {
