@@ -115,13 +115,33 @@ install_all() {
 }
 
 install_all
+NS0=$(readlink /proc/self/ns/net 2>/dev/null || echo unknown)
 
-# Self-heal: if artex is recreated (new netns) or the rules are flushed, re-apply them
-# instead of silently failing open. The OUTPUT hook into our chain is the sentinel.
+# Self-heal. The sidecar shares artex's netns. If artex is RE-CREATED the shared netns
+# is torn down, and a naive watcher would keep inspecting a stale/dead namespace and
+# never protect the new one (fail open). So:
+#   - a netns change, or an iptables error (netns broken) -> exit; `restart:
+#     unless-stopped` recreates the sidecar, which re-pins to artex's current netns.
+#   - a merely flushed chain (rule absent) -> re-apply in place.
+# For a window-free guarantee, run this from artex's own entrypoint before the
+# privilege drop (see docker-compose.harden-egress.yml note).
 while true; do
 	sleep "$WATCH_SECS"
-	if ! iptables -C OUTPUT -j "$CHAIN" 2>/dev/null; then
-		echo "egress-firewall: rules missing (netns reset?) — re-applying" >&2
+	NSN=$(readlink /proc/self/ns/net 2>/dev/null || echo gone)
+	if [ "$NSN" != "$NS0" ]; then
+		echo "egress-firewall: netns changed ($NS0 -> $NSN) — exiting for restart/re-pin" >&2
+		exit 0
+	fi
+	if iptables -C OUTPUT -j "$CHAIN" 2>/dev/null; then
+		rc=0
+	else
+		rc=$?
+	fi
+	if [ "$rc" -eq 1 ]; then
+		echo "egress-firewall: chain missing (flushed?) — re-applying" >&2
 		install_all
+	elif [ "$rc" -ne 0 ]; then
+		echo "egress-firewall: iptables error (rc=$rc, netns broken?) — exiting for restart" >&2
+		exit 0
 	fi
 done
