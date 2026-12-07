@@ -573,7 +573,7 @@ func ParseExtraBody(raw string) (map[string]json.RawMessage, error) {
 	}
 	for key := range extra {
 		switch key {
-		case "model", "input", "instructions", "tools", "tool_choice", "stream", "max_output_tokens", "previous_response_id", "conversation":
+		case "model", "input", "instructions", "tools", "tool_choice", "stream", "store", "prompt_cache_key", "max_output_tokens", "previous_response_id", "conversation":
 			return nil, fmt.Errorf("extra arguments cannot replace %q", key)
 		}
 	}

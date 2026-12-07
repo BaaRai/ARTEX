@@ -92,7 +92,6 @@ const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: "xhigh", label: "xhigh" },
   { value: "max", label: "max" },
 ];
-const DAYBREAK_RED_MODELS = new Set(["gpt-5.5-cyber-preview", "gpt-5.6-cyber", "gpt-6-cyber"]);
 
 function cooldownText(secs: number) {
   if (secs <= 0) return "";
@@ -446,7 +445,7 @@ function ProfileSheet({
       const parsed = JSON.parse(value);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("object required");
     } catch {
-      toast.error("Extra arguments must be a JSON object");
+      toast.error(t("Extra arguments must be a JSON object"));
       return null;
     }
     return value;
@@ -765,21 +764,7 @@ function ProfileSheet({
 
           {format === "openai-responses" && (
             <div className="grid gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="p-extra-body">Extra arguments (JSON)</Label>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    const modelId = model.trim().split("/").pop() ?? "";
-                    const cyber = DAYBREAK_RED_MODELS.has(modelId) ? "daybreak_red" : "daybreak_blue";
-                    setField({ extraBody: JSON.stringify({ access_programs: { cyber } }, null, 2) });
-                  }}
-                >
-                  Populate with Daybreak
-                </Button>
-              </div>
+              <Label htmlFor="p-extra-body">{t("Extra arguments (JSON)")}</Label>
               <textarea
                 id="p-extra-body"
                 className="min-h-20 w-full rounded-md border bg-background px-3 py-2 font-mono text-sm"
@@ -787,10 +772,7 @@ function ProfileSheet({
                 onChange={(e) => setField({ extraBody: e.target.value })}
                 spellCheck={false}
               />
-              <p className="text-muted-foreground text-xs">
-                Merged into each Responses API request. The button fills Daybreak Blue for general models and Red for
-                Cyber model IDs.
-              </p>
+              <p className="text-muted-foreground text-xs">{t("Merged into each Responses API request.")}</p>
             </div>
           )}
 

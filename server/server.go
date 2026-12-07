@@ -1793,11 +1793,8 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	if cfg.Format != llm.FormatOpenAI || cfg.MaxTokensField != llm.MaxTokensFieldCompletion {
 		cfg.MaxTokensField = ""
 	}
-	if req.ExtraBody != nil {
-		cfg.ExtraBody = strings.TrimSpace(*req.ExtraBody)
-	} else if stored != nil {
-		cfg.ExtraBody = stored.ExtraBody
-	}
+	cfg.ExtraBody = resolveExtraBody(req.ExtraBody, stored,
+		stored != nil && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy))
 	extra, err := agent.ParseExtraBody(cfg.ExtraBody)
 	if err != nil {
 		writeErr(w, 400, err.Error())
