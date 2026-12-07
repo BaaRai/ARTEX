@@ -190,10 +190,75 @@ ensure_buildx(){
   esac
 }
 
+# resolve_docker_sock picks and validates the host Docker API socket before any
+# image is built. Docker Engine uses /var/run/docker.sock; rootless Podman
+# exposes the same API under XDG_RUNTIME_DIR, so a hardcoded path cannot work
+# there (issue #742). persist_docker_sock records it in .env, and only the host
+# side is configurable: compose mounts it at the fixed in-container path the
+# runner dials.
+DOCKER_SOCK_RESOLVED=""
+DOCKER_ENGINE_PODMAN=0
+resolve_docker_sock(){
+  local sock="" engine=""
+  DOCKER_SOCK_RESOLVED=""
+  DOCKER_ENGINE_PODMAN=0
+  case "${DOCKER_HOST:-}" in
+    "") ;;
+    unix://*) sock="${DOCKER_HOST#unix://}" ;;
+    *) die "the sandbox runner needs a local Unix Docker socket, but DOCKER_HOST=${DOCKER_HOST} cannot be mounted into a container. Unset DOCKER_HOST or point it at a unix:// socket" ;;
+  esac
+
+  # The CLI has no .Server.Engine field; the platform name is where Docker and
+  # Podman identify themselves ("Docker Engine - Community", "Podman Engine").
+  # Detection also runs for an explicit DOCKER_HOST so the warning below covers
+  # the common Podman-compat setup.
+  engine="$(docker version --format '{{.Server.Platform.Name}}' 2>/dev/null || true)"
+  case "$engine" in
+    *[Pp]odman*) DOCKER_ENGINE_PODMAN=1 ;;
+  esac
+
+  # Podman advertises a Docker-compatible socket; ask it where its API socket
+  # actually is instead of assuming the Docker default.
+  if [ "$DOCKER_ENGINE_PODMAN" = 1 ] && [ -z "$sock" ]; then
+    if command -v podman >/dev/null 2>&1; then
+      sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
+    fi
+    [ -n "$sock" ] || sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock"
+  fi
+  [ -n "$sock" ] || sock="/var/run/docker.sock"
+
+  # Docker Desktop on macOS publishes /var/run/docker.sock as a symlink into
+  # ~/.docker/run, so follow it (test -S and find -L) instead of refusing it.
+  if [ ! -S "$sock" ]; then
+    die "no Docker API socket at $sock; if the engine uses another path, set DOCKER_HOST=unix:///path/to.sock and rerun (issue #742)"
+  fi
+  if [ ! -r "$sock" ] || [ ! -w "$sock" ]; then
+    die "the Docker API socket $sock is not readable and writable by $(id -un); add that user to the engine's group or run a rootless engine"
+  fi
+  if find -L "$sock" -maxdepth 0 -perm -0002 2>/dev/null | grep -q .; then
+    die "the Docker API socket $sock is world-writable; run 'chmod o-w $sock' and rerun"
+  fi
+  DOCKER_SOCK_RESOLVED="$sock"
+  if [ "$DOCKER_ENGINE_PODMAN" = 1 ]; then
+    warn "Podman detected: the API socket is supported, but task networking, cgroup limits and port publishing are not verified yet (#742); run one task and report what breaks"
+  fi
+}
+
+# persist_docker_sock records the resolved socket in .env. The default path is
+# left implicit so existing .env files and installations do not change.
+persist_docker_sock(){
+  if [ -z "$DOCKER_SOCK_RESOLVED" ] || [ ! -f .env ]; then
+    return 0
+  fi
+  if [ "$DOCKER_SOCK_RESOLVED" = "/var/run/docker.sock" ]; then
+    return 0
+  fi
+  set_env ARTEX_DOCKER_SOCK "$DOCKER_SOCK_RESOLVED"
+  ok "Docker API socket: $DOCKER_SOCK_RESOLVED"
+}
+
 # ensure_docker_engine refuses a container engine the sandbox cannot use, before
-# the four images are built. Rootless Podman answers the Docker CLI through its
-# compat socket, but artex-runner still mounts /var/run/docker.sock inside its
-# container, so the install would end with an unhealthy runner after a full build.
+# the four images are built, and resolves the socket the runner will mount.
 ensure_docker_engine(){
   local info
   if ! info="$(docker info 2>&1)"; then
@@ -201,16 +266,7 @@ ensure_docker_engine(){
     printf '%s\n' "$info" | sed 's/^/      /' >&2
     die "start Docker (or add your user to the docker group and log in again), then rerun this script"
   fi
-  case "${DOCKER_HOST:-}" in
-    *podman*)
-      die "rootless Podman is not supported by the 0.7.1 sandbox: artex-runner mounts /var/run/docker.sock, while Podman exposes its socket under XDG_RUNTIME_DIR. Use Docker Engine (docker-ce or Docker Desktop); Podman compatibility is tracked in issue #742" ;;
-  esac
-  if docker version 2>/dev/null | grep -qi podman; then
-    die "rootless Podman is not supported by the 0.7.1 sandbox: artex-runner mounts /var/run/docker.sock, while Podman exposes its socket under XDG_RUNTIME_DIR. Use Docker Engine (docker-ce or Docker Desktop); Podman compatibility is tracked in issue #742"
-  fi
-  if [ -n "${DOCKER_HOST:-}" ] && [ ! -S /var/run/docker.sock ]; then
-    die "the sandbox runner needs /var/run/docker.sock but it is missing, and DOCKER_HOST is set to ${DOCKER_HOST}. Run Docker with its default socket, or make it available at /var/run/docker.sock; a configurable socket is tracked in issue #742"
-  fi
+  resolve_docker_sock
 }
 
 # ── 1) All-Docker ───────────────────────────────
@@ -234,6 +290,7 @@ install_docker(){
   fi
   stamp_version
   ensure_runner_token
+  persist_docker_sock
   info "building the panel and the sandbox images from this checkout..."
   "${COMPOSE_CMD[@]}" build artex artex-runner
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy

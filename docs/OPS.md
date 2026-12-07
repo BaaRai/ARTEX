@@ -5,10 +5,16 @@
 Docker (recommended):
 
 ```bash
-cp .env.example .env          # set POSTGRES_PASSWORD; optionally an LLM key
-docker compose up -d --build
+cp .env.example .env          # set POSTGRES_PASSWORD and ARTEX_RUNNER_TOKEN; optionally an LLM key
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose up -d
 docker compose logs artex | grep "Setup token"
 ```
+
+The `--profile build-only` build is required: `artex-worker` and `artex-egress-proxy` are
+build-only services the runner instantiates per task, and a plain `docker compose up -d --build`
+skips them (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
 Open `http://localhost:8787`. The first visit to `/setup` asks for the one-time setup
 token printed at startup (`[auth] no admin password is set. Setup token for the /setup
@@ -66,11 +72,11 @@ scripts/backup.sh                       # database dump only, 14 rotations
 scripts/backup.sh --with-data --keep 30 # also archive the data/ bind mount
 ```
 
-The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore:
+The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore into an empty database:
 
 ```bash
 gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
-  psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+  sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 Back up the key directory as well: without it, JWTs cannot be verified and sealed
@@ -81,6 +87,13 @@ Schema migrations are forward-only (`db/migrations/`, rules in `db/db.go`): ther
 no down migrations. An older binary refuses to start against a database that has a
 migration it does not ship. To roll back an upgrade, take a dump before upgrading,
 then restore that dump into an empty database and start the previous release.
+
+When rehearsing a restore with v0.7.0, keep the ARTEX server stopped if the restored
+tasks and integrations must stay idle. This release has no read-only console mode.
+During startup the server starts the scheduler, restores eligible tasks,
+and starts tool discovery for enabled MCP servers with an empty tool cache.
+To verify saved records without starting this work, inspect the restored PostgreSQL
+copy in a read-only transaction.
 
 ## 4. Key rotation
 

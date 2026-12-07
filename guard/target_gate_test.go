@@ -141,7 +141,7 @@ func TestTargetOnlyGuardRecordsBlocksOnly(t *testing.T) {
 		{"add_intent", `{"summary":"probe https://app.example.com/"}`}, {"shell_send", `{"text":"nc 203.0.113.7 22\n"}`},
 		{"ExecuteExtraTool", `{"tool_name":"mcp__scan__run","params":{"target":"203.0.113.7"}}`},
 	}
-	for round := 0; round < 50; round++ {
+	for range 50 {
 		for _, c := range calls {
 			if block, msg := pre(g, ctx, c.tool, c.input); block {
 				t.Fatalf("%s blocked: %s", c.tool, msg)
@@ -332,7 +332,8 @@ func newGateDB(t *testing.T) *gateDB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { d.Close() })
-	task, err := d.CreateTaskWithOptions("guard target gate", "the gate in the hook", db.TaskCreateOptions{})
+	on := true
+	task, err := d.CreateTaskWithOptions("guard target gate", "the gate in the hook", db.TaskCreateOptions{TargetGate: &on})
 	if err != nil {
 		t.Fatal(err)
 	}

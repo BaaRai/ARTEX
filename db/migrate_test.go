@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"io/fs"
+	"maps"
 	"net/url"
 	"strings"
 	"testing"
@@ -86,9 +87,7 @@ func withEmbedded(t *testing.T, extra fstest.MapFS) fstest.MapFS {
 		}
 		out[name] = &fstest.MapFile{Data: content}
 	}
-	for name, f := range extra {
-		out[name] = f
-	}
+	maps.Copy(out, extra)
 	return out
 }
 
@@ -123,7 +122,7 @@ func readApplied(t *testing.T, d *DB) []appliedMigration {
 // embedded migration is recorded with the SHA-256 of its file.
 func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 	t.Helper()
-	for _, table := range []string{"llm_records", "llm_usage", "llm_context", "traffic_tamper_hooks", "traffic_tamper_hook_versions", "chat_bridges", "chat_bridge_chats", "chat_bridge_approvals", "planner_progress"} {
+	for _, table := range []string{"llm_records", "llm_usage", "llm_context", "traffic_tamper_hooks", "traffic_tamper_hook_versions", "chat_bridges", "chat_bridge_chats", "chat_bridge_approvals", "planner_progress", "users", "user_identities", "user_sessions"} {
 		var exists bool
 		if err := d.QueryRow(`SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil {
 			t.Fatal(err)

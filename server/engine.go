@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -222,7 +223,14 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 	if e.m != nil {
 		pg = e.m.pg
 	}
-	return agent.WithSandboxRunInfo(ctx, taskSandboxRunInfo(pg, e.sandboxDataDir, taskID))
+	info := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
+	if pg != nil {
+		info.ResolveScope = func() ([]string, []string) {
+			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
+			return fresh.ScopeDomains, fresh.ScopeCIDRs
+		}
+	}
+	return agent.WithSandboxRunInfo(ctx, info)
 }
 
 // Pause stops a task: marks it paused AND cancels any in-flight planner/worker run
@@ -729,8 +737,7 @@ const emptyTurnNudge = "[Idle-turn reminder] Your last turn produced only thinki
 // isThinkingOnlyTurn reports whether the latest assistant turn produced neither
 // text nor a tool call — i.e. the model spent the whole round thinking.
 func isThinkingOnlyTurn(messages []llm.Message) bool {
-	for i := len(messages) - 1; i >= 0; i-- {
-		m := messages[i]
+	for _, m := range slices.Backward(messages) {
 		if m.Role != llm.RoleAssistant {
 			continue
 		}
@@ -1007,10 +1014,24 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		e.started.Delete(t.ID)
 		return
 	}
+	// Loud, not silent (#830): a chat-spawned task can carry scope rows that
+	// grant no egress (agent-stamped company links stay unapproved), leaving
+	// the proxy allowlist empty so every connection 403s with no hint why.
+	// Checked only once the task really starts: Run is called again on a task
+	// that is already running (resume, intent rerun, follow-ups), and each of
+	// those calls must not append another warning.
+	if e.sandboxMode == sandbox.ModeRequired && e.m != nil && t.Store != nil {
+		if tid, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil {
+			if msg := emptyEgressScopeWarning(e.m.pg, tid, taskSandboxRunInfo(e.m.pg, e.sandboxDataDir, t.ID)); msg != "" {
+				log.Printf("[sandbox] task %s: %s", t.ID, msg)
+				_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true, Summary: msg})
+			}
+		}
+	}
 	e.touch(t.ID)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.claimSweepLoop(loopCtx, t) })
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		name := fmt.Sprintf("work#%d", i+1)
 		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
 	}
@@ -1028,10 +1049,8 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 // plannerHeartbeatInterval parses a task's planner heartbeat interval.
 // db.CreateTask already normalizes it (anything below 600 is raised to 600); this is one more safety net against abnormal in-memory values.
 func plannerHeartbeatInterval(t *Task) time.Duration {
-	sec := t.PlanHeartbeatSeconds
-	if sec < db.MinPlanHeartbeatSeconds { // floor = default = 600 (10min)
-		sec = db.MinPlanHeartbeatSeconds
-	}
+	// floor = default = 600 (10min)
+	sec := max(t.PlanHeartbeatSeconds, db.MinPlanHeartbeatSeconds)
 	return time.Duration(sec) * time.Second
 }
 
@@ -1623,6 +1642,26 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		e.touch(t.ID)
 		return true
 	}
+	if errors.Is(err, agent.ErrFailLoopDetected) || errors.Is(workCause, agent.ErrFailLoopDetected) {
+		workCancel(agent.AbortOperatorHandoff)
+		var ferr *agent.FailLoopError
+		if !errors.As(err, &ferr) {
+			errors.As(workCause, &ferr)
+		}
+		// Settle before emitting: when the fenced claim write fails (e.g. the
+		// claim was lost to another worker) the intent is not paused by this
+		// run, and the handoff below would be a phantom activity. No
+		// t.Notify() here, like the operator-pause path: on a goalless task a
+		// notify lets plannerLoop see no active intent (paused is excluded)
+		// and mark the task done, stranding the operator request.
+		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
+			log.Printf("[worker %s] task %s intent #%d failed to pause after failure loop: %v", name, t.ID, intent.ID, perr)
+			return true
+		}
+		e.emitFailLoopOperatorHandoff(t, name, intent.ID, ferr)
+		e.touch(t.ID)
+		return true
+	}
 	// if a pause cancelled this run mid-flight, return the intent to the frontier
 	// so it is re-claimed on resume — the worker will resume the prior LLM
 	// conversation from its transcript instead of restarting from scratch.
@@ -1765,7 +1804,7 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_user", "paused_by_orchestrator", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "task_deleted":
 		return true
 	default:
 		return false
@@ -1815,6 +1854,34 @@ func (e *Engine) emitPollLoopOperatorHandoff(t *Task, workerName string, intentI
 		Kind:    "result",
 		IsError: false,
 		Summary: "(paused for operator input: " + agent.AbortOperatorHandoff.Short + "; waiting for operator reply)",
+		Detail:  agent.AbortOperatorHandoff.Text,
+	})
+}
+
+// emitFailLoopOperatorHandoff posts the OPERATOR INPUT REQUESTED activity and
+// the non-error operator_handoff result after the worker kept repeating one
+// deterministically failing tool call (#894). The caller invokes it only
+// after the fenced SettleIntentClaim("paused") succeeded, so a lost claim
+// leaves no phantom activity. ferr may be nil when the failure detail did not
+// survive to the settle path; the question then stays generic.
+func (e *Engine) emitFailLoopOperatorHandoff(t *Task, workerName string, intentID int64, ferr *agent.FailLoopError) {
+	subject := "a tool call"
+	if ferr != nil && ferr.Tool != "" {
+		subject = fmt.Sprintf("the %q tool call", ferr.Tool)
+	}
+	q := "Repeated identical failure detected: " + subject + " kept returning the same error for the same input, so retrying it again cannot change the outcome. Please reply with guidance to continue (skip that call, change approach, or confirm the intent is complete)."
+	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
+	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
+	act.NodeID = &intentID
+	act.Worker = workerName
+	act.IsError = false
+	e.emitActivity(t, act)
+	e.emitActivity(t, db.Activity{
+		NodeID:  &intentID,
+		Worker:  workerName,
+		Kind:    "result",
+		IsError: false,
+		Summary: "(paused for operator input: " + agent.AbortOperatorHandoff.Short + "; failure loop on " + subject + " — waiting for operator reply)",
 		Detail:  agent.AbortOperatorHandoff.Text,
 	})
 }

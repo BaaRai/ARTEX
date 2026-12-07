@@ -42,6 +42,20 @@ func TestRouteCommandAddressedToThisOrOtherBot(t *testing.T) {
 	}
 }
 
+func TestRouteCommandArgsAfterNewlineOrTab(t *testing.T) {
+	r := testRouter()
+	for text, want := range map[string]string{
+		"/echo\nhello":           "echo:hello:op",
+		"/echo\thello":           "echo:hello:op",
+		"/echo@artex_bot\nhello": "echo:hello:op",
+		"/echo hello\nworld":     "echo:hello\nworld:op",
+	} {
+		if d, reply := r.Route(context.Background(), KindTelegram, Access{Chats: []string{"100"}}, msg("100", text)); d != DecisionHandled || reply != want {
+			t.Errorf("%q: got %v %q, want %q", text, d, reply, want)
+		}
+	}
+}
+
 func TestRouteUnknownChatRefusedOnceThenMuted(t *testing.T) {
 	r := testRouter()
 	d, reply := r.Route(context.Background(), KindTelegram, Access{Chats: []string{"100"}}, msg("555", "/echo hi"))
@@ -51,7 +65,7 @@ func TestRouteUnknownChatRefusedOnceThenMuted(t *testing.T) {
 	if strings.Contains(reply, "echo") {
 		t.Fatalf("refusal must not run the command: %q", reply)
 	}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if d, reply := r.Route(context.Background(), KindTelegram, Access{Chats: []string{"100"}}, msg("555", "hello?")); d != DecisionMuted || reply != "" {
 			t.Fatalf("repeat %d: got %v %q", i, d, reply)
 		}
@@ -67,7 +81,7 @@ func TestRouteEmptyAllowlistRefusesEveryone(t *testing.T) {
 
 func TestRouteRefusalMemoryIsBounded(t *testing.T) {
 	r := testRouter()
-	for i := 0; i < maxRefusedChats; i++ {
+	for i := range maxRefusedChats {
 		r.Route(context.Background(), KindTelegram, Access{}, msg("c"+itoa(i), "hi"))
 	}
 	// Past the cap the memory starts over: a new chat (it may be the

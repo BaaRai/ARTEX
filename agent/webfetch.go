@@ -25,19 +25,28 @@ import (
 // adds it, so the tool list keeps its order. caCert is the recording proxy's
 // CA, trusted to verify the HTTPS it re-signs. Each call goes through the shared
 // egress governor (see governedFetch). tools is not modified.
+// In ARTEX_SANDBOX=required mode each redirect hop is first checked against the
+// task's egress policy (sandboxRedirectCheck): through a proxy the sandbox
+// dialer only sees the proxy.
 func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert string) []actool.CoreTool {
 	scope, scoped := intercept.TargetScopeFromContext(ctx)
 	gated := scoped && scope.Enabled != nil && scope.Enabled()
 	dialer := intercept.PinnedDialer("WebFetch", scoped)
 	disableDirect := gated
-	var sbPolicy *sandbox.EgressPolicy
+	checkRedirect := intercept.RedirectCheck("WebFetch")
+	var policyFn func(context.Context) *sandbox.EgressPolicy
 	if SandboxRequired() {
-		pol := SandboxEgressPolicy(ctx)
-		sbPolicy = pol
-		dialer = sandboxScopeDialContext(pol, dialer)
+		policyFn = func(callCtx context.Context) *sandbox.EgressPolicy {
+			if _, ok := SandboxRunInfoFromContext(callCtx); ok {
+				return SandboxEgressPolicy(callCtx)
+			}
+			return SandboxEgressPolicy(ctx)
+		}
+		dialer = sandboxScopeDialContextDynamic("WebFetch", policyFn, dialer)
+		checkRedirect = sandboxRedirectCheckDynamic(policyFn, checkRedirect)
 		disableDirect = true
 	}
-	fetchCfg := actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: intercept.RedirectCheck("WebFetch"),
+	fetchCfg := actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: checkRedirect,
 		DialContext: dialer, DisableDirectRetry: disableDirect}
 	if scoped {
 		// Onda 4: the WebFetch lane carries the task's session identity on
@@ -73,7 +82,7 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 	webFetch := actool.NewWebFetch(fetchCfg)
 	var wrapped actool.CoreTool = governedFetch{webFetch}
 	if SandboxRequired() {
-		wrapped = &sandboxScopeWebFetchTool{CoreTool: wrapped, policy: sbPolicy}
+		wrapped = &sandboxScopeWebFetchTool{CoreTool: wrapped, policyFn: policyFn}
 	}
 	return append(tools[:len(tools):len(tools)], wrapped)
 }

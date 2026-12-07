@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	actool "github.com/Autumn-27/norma/tool"
@@ -305,6 +307,11 @@ type Manager struct {
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
 	globalProxy string
+	// globalProxyMu serializes each global proxy write from its store write
+	// through its apply (in memory, recorder, browser MCP), so the stored
+	// value, the active pool entry and what is applied all come from the same
+	// write. Never held with mu by the caller: apply takes mu itself.
+	globalProxyMu sync.Mutex
 }
 
 // Settings keys the UI toggles at runtime.
@@ -320,7 +327,7 @@ const (
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
-	settingGlobalProxy = "global_proxy"
+	settingGlobalProxy = pgdb.GlobalProxySetting
 	settingWorkers     = "workers"
 	settingLLMRecord   = "llm_record"
 	// LLM failover (round-robin). Off by default — when on, an agent on the "globally
@@ -416,6 +423,8 @@ func (m *Manager) Enrich() *enrich.Engine { return m.enrich }
 // NewManager connects to PostgreSQL and, if proxyAddr is non-empty, starts the
 // traffic-recording proxy. PostgreSQL is required (it is the single data source).
 func NewManager(dir, proxyAddr string) (*Manager, error) {
+	// Before any agent or tool exists (datadir_private.go).
+	disableNormaRipgrepInstall()
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, err
@@ -431,6 +440,13 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
+	}
+	// cmd/artex runs this before the isolation self-test and fails the start on
+	// an error unless the operator opts out (ARTEX_ALLOW_UNISOLATED=1), as for the
+	// key directory. Here it covers every other way a Manager is built, and only
+	// logs: the start decision is made there.
+	if err := LockDownPrivateDataDirs(dir); err != nil {
+		log.Printf("[data] keep transcripts and noa owner-only: %v", err)
 	}
 	dsn, source, err := pgdb.DSN()
 	if err != nil {
@@ -479,9 +495,23 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if err := pg.EnsureLLMUsageTable(); err != nil {
 		log.Printf("[llmusage] create table: %v", err)
 	}
+	// Before any task runs: settle the file staging of a deletion that did not
+	// finish. What cannot be settled stays staged and is reported.
+	if err := recoverTaskFileStages(dir, func(id int64) (bool, error) {
+		task, err := pg.GetTask(id)
+		return task != nil, err
+	}); err != nil {
+		log.Printf("[task-delete] recover file staging: %v", err)
+	}
 	m := &Manager{
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
 		taskUserAgents: cfg.TaskUserAgents,
+	}
+	// Load the global egress proxy before starting listeners so a read error
+	// fails closed instead of silently serving direct egress.
+	if err := m.loadGlobalProxy(pg); err != nil {
+		_ = pg.Close()
+		return nil, err
 	}
 	// Behind any proxy in the path (the recording proxy, the global egress proxy,
 	// or a custom tool's own proxy) the proxy chooses the address, so a target
@@ -517,6 +547,11 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			m.traffic = tr
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind ARTEX_TAMPER_HOOKS_ENABLED=1
+			if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
+				// Neither the stored value nor err (which quotes it) is logged: both
+				// can carry the proxy credentials.
+				log.Printf("[proxy] global proxy %q invalid, ignored; set it again in Settings (shown without credentials, empty when it cannot be parsed)", proxyWithoutCredentials(m.globalProxy))
+			}
 			if scfg, ok := traffic.SOCKS5ConfigFromEnv(); ok {
 				scfg.DialContext = m.interceptor.DialSOCKS5
 				scfg.ResolveUDP4 = m.interceptor.ResolveUDP4
@@ -568,20 +603,16 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
 		m.webSearchProxy = v
 	}
-	// Global egress proxy (default: direct). When capture is on, feed it to the
-	// MITM as its upstream so recorded traffic exits through it; when capture is
-	// off, ProxyAddr hands it to agents directly (bash env / WebFetch).
-	if v, ok, _ := pg.GetSetting(settingGlobalProxy); ok {
-		m.globalProxy = strings.TrimSpace(v)
-	}
-	if m.traffic != nil {
-		if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
-			// Neither the stored value nor err (which quotes it) is logged: both
-			// can carry the proxy credentials.
-			log.Printf("[proxy] global proxy %q invalid, ignored; set it again in Settings (shown without credentials, empty when it cannot be parsed)", proxyWithoutCredentials(m.globalProxy))
-		}
-	}
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
+	// Panel-side asset probes are agent-triggered: while the sandbox is required,
+	// they leave through the task's sandbox egress policy, as WebFetch and custom
+	// HTTP tools do, instead of the recording proxy that has no destination check.
+	m.enrich.SetSandboxPolicy(func(ctx context.Context) *sandbox.EgressPolicy {
+		if !agent.SandboxRequired() {
+			return nil
+		}
+		return agent.SandboxEgressPolicy(ctx)
+	})
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
 	m.syncBrowserMCPProxy()
@@ -599,6 +630,10 @@ func (m *Manager) TrafficEnabled() bool {
 // SetTrafficEnabled persists and applies the traffic-capture toggle. Callers must
 // rebuild the agents (applyLLM) afterwards so the new proxy/tools/prompt take hold.
 func (m *Manager) SetTrafficEnabled(on bool) error {
+	// The browser MCP's proxy depends on both the capture flag and the global
+	// proxy: one sync at a time, so a stale one never lands last.
+	m.globalProxyMu.Lock()
+	defer m.globalProxyMu.Unlock()
 	if err := m.pg.SetBool(settingTrafficCapture, on); err != nil {
 		return err
 	}
@@ -804,11 +839,14 @@ const browserMCPName = "browser"
 // recording proxy (--proxy-server) and trust its MITM CA (NODE_EXTRA_CA_CERTS);
 // capture off → strip both. Idempotent, and a no-op if the user deleted/renamed the
 // MCP. Must be called WITHOUT m.mu held (ProxyAddr/ProxyCACert take the lock).
-func (m *Manager) syncBrowserMCPProxy() {
+// It saves the row's configuration only: a running browser takes it when it
+// is restarted. synced is false when there is no browser MCP row to update;
+// err is the error it logged.
+func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 	servers, err := m.pg.ListMCP()
 	if err != nil {
 		log.Printf("[mcp] browser proxy sync: failed to read MCP list: %v", err)
-		return
+		return false, err
 	}
 	var srv *pgdb.MCPServer
 	for _, s := range servers {
@@ -818,7 +856,7 @@ func (m *Manager) syncBrowserMCPProxy() {
 		}
 	}
 	if srv == nil {
-		return // user removed/renamed it — leave it alone
+		return false, nil // user removed/renamed it — leave it alone
 	}
 
 	// "" when capture is off and no global proxy is set. The global proxy can
@@ -840,13 +878,14 @@ func (m *Manager) syncBrowserMCPProxy() {
 	srv.Env = encodeJSON(env)
 	if _, err := m.pg.SaveMCP(srv); err != nil {
 		log.Printf("[mcp] browser proxy sync failed: %v", err)
-		return
+		return false, err
 	}
 	if proxy != "" {
 		log.Printf("[mcp] browser MCP now has the capture proxy %s attached (CA %s)", proxy, cert)
 	} else {
 		log.Printf("[mcp] browser MCP capture proxy configuration removed")
 	}
+	return true, nil
 }
 
 // proxyWithoutCredentials returns a proxy URL without its user:password, for
@@ -982,6 +1021,33 @@ func (m *Manager) ProxyCACert() string {
 	return m.traffic.CACertPath()
 }
 
+// globalProxyReader is the slice of *db.DB needed to load global_proxy at
+// manager startup, kept small so load failures are unit-testable without Postgres.
+type globalProxyReader interface {
+	GetSetting(key string) (value string, ok bool, err error)
+}
+
+// loadGlobalProxy reads settingGlobalProxy from g and updates m.globalProxy.
+// An absent setting clears m.globalProxy to direct egress; a read error leaves
+// m.globalProxy untouched and fails closed so startup never falls back to direct.
+func (m *Manager) loadGlobalProxy(g globalProxyReader) error {
+	if g == nil {
+		return fmt.Errorf("read %s: nil settings store", settingGlobalProxy)
+	}
+	v, ok, err := g.GetSetting(settingGlobalProxy)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", settingGlobalProxy, err)
+	}
+	m.mu.Lock()
+	if ok {
+		m.globalProxy = strings.TrimSpace(v)
+	} else {
+		m.globalProxy = ""
+	}
+	m.mu.Unlock()
+	return nil
+}
+
 // GlobalProxy returns the configured global egress proxy URL (empty = direct).
 func (m *Manager) GlobalProxy() string {
 	m.mu.RLock()
@@ -989,9 +1055,11 @@ func (m *Manager) GlobalProxy() string {
 	return m.globalProxy
 }
 
-// SetGlobalProxy validates, persists and applies the global egress proxy
-// (http/https/socks5, optional user:pass; empty = direct). It updates the MITM's
-// upstream immediately; callers must rebuild agents (applyLLM) afterwards so the
+// SetGlobalProxy validates, persists and applies a global egress proxy set by
+// hand (http/https/socks5, optional user:pass; empty = direct). Persisting it
+// deactivates the proxy pool in the same transaction: a value typed in is
+// never attributed to a pool entry. It updates the MITM's upstream
+// immediately; callers must rebuild agents (applyLLM) afterwards so the
 // capture-off path (bash env / WebFetch) picks up the change too.
 func (m *Manager) SetGlobalProxy(raw string) error {
 	raw = strings.TrimSpace(raw)
@@ -1000,20 +1068,88 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 			return err
 		}
 	}
-	if err := m.pg.SetSetting(settingGlobalProxy, raw); err != nil {
+	m.globalProxyMu.Lock()
+	defer m.globalProxyMu.Unlock()
+	if err := m.pg.SetManualGlobalProxy(raw); err != nil {
 		return err
 	}
+	if st := m.applyGlobalProxy(raw); st.Recorder == applyFailed {
+		return errors.New("the global proxy was saved but the recording proxy did not take it")
+	}
+	return nil
+}
+
+// Apply outcomes of one step of a global proxy change.
+const (
+	applyOK      = "ok"
+	applyFailed  = "failed"
+	applySkipped = "skipped" // the step does not apply (capture off, no LLM configured)
+)
+
+// globalProxyApply reports how a saved global proxy was applied. Saving comes
+// first and is all or nothing; each step after it is best effort.
+type globalProxyApply struct {
+	Saved       bool   `json:"saved"`
+	Recorder    string `json:"recorder"`     // the recording proxy's upstream
+	BrowserSync string `json:"browser_sync"` // the browser MCP row's --proxy-server; a running browser takes it on restart
+	Agents      string `json:"agents"`       // the agent rebuild Settings runs, for capture-off Bash and WebFetch (set by the server)
+}
+
+// applyGlobalProxy applies a global proxy that is already saved: in memory,
+// then the recorder's upstream (an in-memory swap: existing upstream
+// connections and tunnels keep their proxy, new ones take this one), then
+// the browser MCP. The caller holds globalProxyMu.
+func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
+	st := globalProxyApply{Saved: true, Recorder: applySkipped, BrowserSync: applyOK, Agents: applySkipped}
 	m.mu.Lock()
 	m.globalProxy = raw
 	m.mu.Unlock()
 	if m.traffic != nil {
+		st.Recorder = applyOK
 		if err := m.traffic.SetUpstreamProxy(raw); err != nil {
-			return err
+			st.Recorder = applyFailed
 		}
 	}
-	// Keep the browser MCP's egress in sync with the new global proxy too.
-	m.syncBrowserMCPProxy()
-	return nil
+	switch synced, err := m.syncBrowserMCPProxy(); {
+	case err != nil:
+		st.BrowserSync = applyFailed
+	case !synced:
+		st.BrowserSync = applySkipped
+	}
+	return st
+}
+
+// ActivateProxyPoolEntry makes a pool entry the global proxy: inside one
+// transaction the store validates the row it commits, marks it active and
+// saves its address as the global proxy; then it is applied. Callers rebuild
+// agents afterwards, as for SetGlobalProxy.
+func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
+	m.globalProxyMu.Lock()
+	defer m.globalProxyMu.Unlock()
+	e, err := m.pg.ActivateProxyPoolEntry(id, func(addr string) error {
+		if _, err := traffic.ValidateProxyURL(addr); err != nil {
+			return fmt.Errorf("%w: the stored address is not a valid proxy", pgdb.ErrProxyPoolInvalid)
+		}
+		return nil
+	})
+	if err != nil {
+		return e, globalProxyApply{}, err
+	}
+	return e, m.applyGlobalProxy(e.Address), nil
+}
+
+// UpdateProxyPoolEntry edits a pool entry. When the edit moves the active
+// entry to a new address, the store saved it as the global proxy too, and it
+// is applied here; apply is nil otherwise.
+func (m *Manager) UpdateProxyPoolEntry(id int64, edit pgdb.ProxyPoolEdit) (pgdb.ProxyPoolEntry, *globalProxyApply, error) {
+	m.globalProxyMu.Lock()
+	defer m.globalProxyMu.Unlock()
+	e, err := m.pg.UpdateProxyPoolEntry(id, edit)
+	if err != nil || !e.Active || e.Address == m.GlobalProxy() {
+		return e, nil, err
+	}
+	st := m.applyGlobalProxy(e.Address)
+	return e, &st, nil
 }
 
 func (m *Manager) Close() error {
@@ -1140,7 +1276,13 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	// Live switch (#86): runRound reads the flag per round, so the next
 	// planning round (edge or heartbeat) already respects the new value.
 	task.PlanQuietMode = updated.PlanQuietMode
+	wasTargetGateEnabled := task.targetGate.Load()
 	task.targetGate.Store(updated.TargetGate)
+	if wasTargetGateEnabled && !updated.TargetGate {
+		if err := m.interceptor.CloseTargetRequests(pgdb.TargetScopeRef{TaskID: id}, pgdb.TargetGateDisabledReason); err != nil {
+			log.Printf("[target-gate] close requests for task %s: %v", taskID, err)
+		}
+	}
 	return task, nil
 }
 
@@ -1864,16 +2006,17 @@ type stagedTaskPath struct {
 }
 
 type taskFileDeleteStage struct {
-	stageDir string
-	moves    []stagedTaskPath
-	deleted  bool
-	done     bool
+	stageDirs []string
+	moves     []stagedTaskPath
+	deleted   bool
+	done      bool
 }
 
 // stageTaskFiles atomically renames the task workspace, its command-output spill
-// directory and owned transcripts to a same-filesystem staging directory. The
-// trailing dash in the transcript prefix is significant: exploration 12 must not
-// match exploration 123.
+// directory and owned transcripts into staging directories next to their sources.
+// These parents can be separate mounts (for example, a task workspace bind mount
+// inside the Docker Desktop data volume). The trailing dash in the transcript
+// prefix is significant: exploration 12 must not match exploration 123.
 func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDeleteStage, error) {
 	stage := &taskFileDeleteStage{}
 	var targets []string
@@ -1906,22 +2049,22 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 		return stage, nil
 	}
 
-	parent := filepath.Join(dataDir, ".delete-staging")
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return nil, err
-	}
-	stage.stageDir, err = os.MkdirTemp(parent, "task-"+taskID+"-")
-	if err != nil {
-		return nil, err
-	}
+	byParent := make(map[string]string)
 	for _, source := range targets {
-		staged := filepath.Join(stage.stageDir, fmt.Sprintf("%d-%s", len(stage.moves), filepath.Base(source)))
+		parent := filepath.Dir(source)
+		stageDir := byParent[parent]
+		if stageDir == "" {
+			stageDir, err = os.MkdirTemp(parent, ".delete-staging-"+taskID+"-")
+			if err != nil {
+				return nil, rollbackTaskDelete(fmt.Errorf("create task file stage in %s: %w", parent, err), nil, stage)
+			}
+			stage.stageDirs = append(stage.stageDirs, stageDir)
+			byParent[parent] = stageDir
+		}
+		staged := filepath.Join(stageDir, filepath.Base(source))
 		if err := os.Rename(source, staged); err != nil {
 			cause := fmt.Errorf("stage task file %s: %w", source, err)
-			if restoreErr := stage.rollback(); restoreErr != nil {
-				return nil, errors.Join(cause, fmt.Errorf("restore partially staged task files: %w", restoreErr))
-			}
-			return nil, cause
+			return nil, rollbackTaskDelete(cause, nil, stage)
 		}
 		stage.moves = append(stage.moves, stagedTaskPath{source: source, staged: staged})
 	}
@@ -1933,9 +2076,18 @@ func (s *taskFileDeleteStage) commit() error {
 	if s == nil || s.done {
 		return nil
 	}
-	err := os.RemoveAll(s.stageDir)
 	s.done = true
-	return err
+	return s.removeStageDirs()
+}
+
+func (s *taskFileDeleteStage) removeStageDirs() error {
+	var errs []error
+	for _, dir := range s.stageDirs {
+		if err := os.RemoveAll(dir); err != nil {
+			errs = append(errs, fmt.Errorf("remove task file stage %s: %w", dir, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (s *taskFileDeleteStage) rollback() error {
@@ -1943,8 +2095,7 @@ func (s *taskFileDeleteStage) rollback() error {
 		return nil
 	}
 	var errs []error
-	for i := len(s.moves) - 1; i >= 0; i-- {
-		move := s.moves[i]
+	for _, move := range slices.Backward(s.moves) {
 		if _, err := os.Lstat(move.source); err == nil {
 			errs = append(errs, fmt.Errorf("restore destination already exists: %s", move.source))
 			continue
@@ -1960,12 +2111,10 @@ func (s *taskFileDeleteStage) rollback() error {
 			errs = append(errs, fmt.Errorf("restore %s: %w", move.source, err))
 		}
 	}
-	if len(errs) == 0 && s.stageDir != "" {
-		if err := os.RemoveAll(s.stageDir); err != nil {
-			errs = append(errs, fmt.Errorf("remove task file stage: %w", err))
-		}
-	}
 	s.done = true
+	if len(errs) == 0 {
+		return s.removeStageDirs()
+	}
 	return errors.Join(errs...)
 }
 
@@ -1980,6 +2129,118 @@ func deleteTaskFiles(dataDir, taskID string, explorationID int64) (bool, error) 
 		return deleted, err
 	}
 	return deleted, nil
+}
+
+const taskFileStagePrefix = ".delete-staging-"
+
+// taskFileStageID returns the task ID in the name of a directory stageTaskFiles
+// creates: .delete-staging-<canonical task ID>-<decimal os.MkdirTemp suffix>.
+func taskFileStageID(name string) (string, bool) {
+	rest, ok := strings.CutPrefix(name, taskFileStagePrefix)
+	if !ok {
+		return "", false
+	}
+	id, suffix, ok := strings.Cut(rest, "-")
+	if !ok || suffix == "" || strings.Trim(suffix, "0123456789") != "" {
+		return "", false
+	}
+	if canonical, ok := canonicalTaskID(id); !ok || canonical != id {
+		return "", false
+	}
+	return id, true
+}
+
+// taskFileStageEntryValid reports whether name can be an entry stageTaskFiles
+// moved from parent for taskID: the task workspace or spill directory, or an
+// exploration transcript (exp<N>-...).
+func taskFileStageEntryValid(dataDir, parent, taskID, name string) bool {
+	if parent != filepath.Join(dataDir, "transcripts") {
+		return name == taskID
+	}
+	digits, _, ok := strings.Cut(strings.TrimPrefix(name, "exp"), "-")
+	return strings.HasPrefix(name, "exp") && ok && digits != "" && strings.Trim(digits, "0123456789") == ""
+}
+
+// recoverTaskFileStages resolves the staging directories a task deletion leaves
+// next to the files it moves when it does not finish: a crash between staging and
+// the purge, or a failed rollback or purge. taskAlive reports whether the task is
+// still in the database. The staging of a deleted task is removed. The staged
+// entries of a live task move back when their original path is free; an entry
+// whose path exists again, or an unexpected name, stays in the owner-only staging
+// directory, which shareRunDirs does not share. Symlinks are never followed.
+func recoverTaskFileStages(dataDir string, taskAlive func(int64) (bool, error)) error {
+	var errs []error
+	// The parents stageTaskFiles stages in: the task workspace, the spill
+	// directory (agent.TaskSpillDir) and the transcripts.
+	parents := []string{
+		filepath.Join(dataDir, "tasks"),
+		filepath.Join(dataDir, "spill", "tasks"),
+		filepath.Join(dataDir, "transcripts"),
+	}
+	for _, parent := range parents {
+		entries, err := os.ReadDir(parent)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, entry := range entries {
+			taskID, ok := taskFileStageID(entry.Name())
+			if !ok || !entry.IsDir() {
+				continue
+			}
+			stageDir := filepath.Join(parent, entry.Name())
+			n, _ := strconv.ParseInt(taskID, 10, 64)
+			alive, err := taskAlive(n)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("check task %s for %s: %w", taskID, stageDir, err))
+				continue
+			}
+			if !alive {
+				if err := os.RemoveAll(stageDir); err != nil {
+					errs = append(errs, fmt.Errorf("remove task file stage %s: %w", stageDir, err))
+				}
+				continue
+			}
+			if err := restoreTaskFileStage(dataDir, parent, stageDir, taskID); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// restoreTaskFileStage moves the entries of stageDir back into parent, never over
+// an existing path, and removes stageDir once it is empty.
+func restoreTaskFileStage(dataDir, parent, stageDir, taskID string) error {
+	staged, err := os.ReadDir(stageDir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range staged {
+		if !taskFileStageEntryValid(dataDir, parent, taskID, e.Name()) {
+			errs = append(errs, fmt.Errorf("unexpected entry %q kept in task file stage %s", e.Name(), stageDir))
+			continue
+		}
+		dest := filepath.Join(parent, e.Name())
+		if _, err := os.Lstat(dest); err == nil {
+			errs = append(errs, fmt.Errorf("restore destination already exists, kept in task file stage %s: %s", stageDir, dest))
+			continue
+		} else if !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("inspect restore destination %s: %w", dest, err))
+			continue
+		}
+		if err := os.Rename(filepath.Join(stageDir, e.Name()), dest); err != nil {
+			errs = append(errs, fmt.Errorf("restore %s: %w", dest, err))
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return os.Remove(stageDir)
 }
 
 func (m *Manager) Task(id string) (*Task, bool) {

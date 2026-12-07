@@ -20,9 +20,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/quota"
 	"github.com/Autumn-27/norma/agentcore"
@@ -36,6 +38,8 @@ import (
 
 // Config describes the LLM backend resolved from the environment.
 type Config struct {
+	// Zero Options preserves legacy behavior. Explicit options enable affinity.
+	llmpolicy.Options
 	Format  llm.Format
 	BaseURL string
 	APIKey  string
@@ -83,13 +87,10 @@ type Config struct {
 	// max_tokens outright with unsupported_parameter, while most compatible gateways
 	// accept only the former — so no auto-detection; the user picks per endpoint.
 	MaxTokensField string
-	// SessionHeaderKey, when non-empty, makes every LLM request carry a custom HTTP
-	// header named by this value, with the [current session's session id] as its value
-	// (chat session = conv-<id>, worker = exp<x>-worker-i<intent>, etc.; see
-	// WorkerSessionID). Used by gateways that do prompt caching / sticky routing keyed
-	// on a session-id header. Empty = don't send. The value is attached to the request
-	// context via transcript.WithSessionID and read by the RoundTripper, so even a
-	// shared provider emits different header values per session.
+	// SessionHeaderKey names the header used in custom mode; its value is the
+	// current logical session ID (or a recovered routing binding). Auto mode
+	// resolves endpoint defaults, and off sends no session header. A nonempty
+	// legacy key with zero Options keeps the original header transport.
 	SessionHeaderKey string
 	// UserAgent, when non-empty, overrides the User-Agent header on every outbound
 	// LLM request built from this config. Empty = don't set it, leaving the Go/Norma
@@ -431,7 +432,11 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if c.Format != llm.FormatAnthropic && c.Format != FormatBedrockGateway {
 		fb = ""
 	}
-	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent)
+	sessionHeader := c.SessionHeaderKey
+	if c.Options != (llmpolicy.Options{}) {
+		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
+	}
+	client, err := quotaAwareHTTPClient(c.Proxy, sessionHeader, c.UserAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -510,13 +515,58 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
 		lc.RateLimit = &llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
 	}
-	return llm.NewProvider(lc)
+	if c.Options == (llmpolicy.Options{}) {
+		return llm.NewProvider(lc)
+	}
+	_, err = attachAffinity(client, &lc, c)
+	if err != nil {
+		return nil, err
+	}
+	inner, err := llm.NewProvider(lc)
+	if err != nil {
+		return nil, err
+	}
+	return &affinityProvider{inner: inner}, nil
 }
 
-// quota.IsQuotaExhaustedMessage (leaf package "quota") classifies whether a
-// provider error message means hard account-quota exhaustion (rotate provider)
-// versus a transient rate limit (stay put). It lives in its own dependency-free
-// package so both agent and llmpool can call it without importing each other.
+// IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
+// billing, credit, or quota-exhaustion signals. Generic 429/rate-limit text,
+// authentication failures, network errors, and server failures are excluded.
+var nonFailoverHTTPStatus = regexp.MustCompile(`(?:status(?:\s+code)?|http(?:\s+status)?)\s*[=:]?\s*(?:401|403|5\d\d)\b`)
+var transientQuotaLimit = regexp.MustCompile(`(?i)(?:\b(?:rpm|tpm|rpd|qps)\b|quota[_\s-]*metric|rate[_\s-]*limit|too many requests|(?:requests?|tokens?)\s+(?:per|/)\s*(?:second|minute)|(?:per|/)\s*(?:second|minute)\s+(?:requests?|tokens?)|generate[_\s-]*requests[_\s-]*per[_\s-]*(?:minute|second)|tokens?[_\s-]*per[_\s-]*(?:minute|second))`)
+
+func IsQuotaExhaustedMessage(message string) bool {
+	message = strings.ToLower(message)
+	// Authentication/authorization and provider-side 5xx failures never rotate,
+	// even when a gateway happens to echo a quota-looking phrase in the body.
+	if nonFailoverHTTPStatus.MatchString(message) {
+		return false
+	}
+	// Provider APIs frequently describe an ordinary rate limit as "quota
+	// exceeded", especially Google-style responses containing a quota metric.
+	// These limits recover with time and must stay on the current provider.
+	if transientQuotaLimit.MatchString(message) {
+		return false
+	}
+	markers := []string{
+		"insufficient_quota", "quota_exceeded", "quota exceeded", "quota exhausted", "quota has been exhausted",
+		"exceeded your current quota", "billing_hard_limit_reached",
+		"billing hard limit", "billing_not_active", "credit balance", "insufficient credit",
+		"insufficient balance", "balance is too low", "payment required", "status 402",
+		"insufficient funds", "out of credit", "credit used up", "in arrears",
+	}
+	for _, marker := range markers {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	// gRPC RESOURCE_EXHAUSTED is overloaded for both account quota and ordinary
+	// request-rate limiting. Preserve it as an explicit exhaustion signal only
+	// when the same error does not identify a transient rate limit.
+	return strings.Contains(message, "resource_exhausted") &&
+		!strings.Contains(message, "rate limit") &&
+		!strings.Contains(message, "too many requests")
+}
 
 // quotaAwareTransport preserves Norma's normal retry behavior except for a 429
 // whose body explicitly says the account quota/balance is exhausted. Norma's
@@ -617,16 +667,22 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Clie
 		pfx := httpproxy.FromEnvironment().ProxyFunc()
 		transport.Proxy = func(req *http.Request) (*url.URL, error) { return pfx(req.URL) }
 	} else {
+		// Validation errors reach API responses and logs: never quote the
+		// proxy address, its scheme, or url.Parse's raw error (which quotes
+		// its input), since the URL may carry credentials.
 		proxyURL, err := url.Parse(proxy)
 		if err != nil {
-			return nil, fmt.Errorf("llm: invalid proxy %q: %w", proxy, err)
+			return nil, errors.New("llm: proxy address is not a valid URL")
 		}
 		switch proxyURL.Scheme {
 		case "http", "https", "socks5":
 		case "":
-			return nil, fmt.Errorf("llm: proxy %q missing scheme (use http://, https:// or socks5://)", proxy)
+			return nil, errors.New("llm: proxy address is missing a scheme (use http://, https://, or socks5://)")
 		default:
-			return nil, fmt.Errorf("llm: unsupported proxy scheme %q (use http, https or socks5)", proxyURL.Scheme)
+			return nil, errors.New("llm: unsupported proxy scheme (use http, https, or socks5)")
+		}
+		if proxyURL.Host == "" {
+			return nil, errors.New("llm: proxy address is missing a host")
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}

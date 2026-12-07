@@ -63,7 +63,7 @@ func TestSideHTTPPreparationCancellationAndClear(t *testing.T) {
 			f := newSideHTTPFixture(t)
 			p, path := f.conversation(t)
 			snap := f.checkpoint(t, p)
-			for i := 0; i < 21; i++ {
+			for i := range 21 {
 				e, _, err := f.m.pg.StartSideRequest(t.Context(), snap, fmt.Sprint(i), "past question")
 				if err != nil {
 					t.Fatal(err)
@@ -251,7 +251,7 @@ func TestSideHTTPBusyIsolationClearAndReconnect(t *testing.T) {
 	// SSE reconnect always starts with a cumulative snapshot even with Last-Event-ID.
 	httpServer := httptest.NewServer(f.handler)
 	defer httpServer.Close()
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		req, _ := http.NewRequest("GET", httpServer.URL+"/api/side-questions/"+e.ID+"/events", nil)
 		req.Header.Set("Authorization", "Bearer "+f.token)
 		req.Header.Set("Last-Event-ID", "999")
@@ -307,7 +307,7 @@ func TestSideHTTPBusyIsolationClearAndReconnect(t *testing.T) {
 func TestSideHTTPGlobalLimitTaskWorkerAndDeletion(t *testing.T) {
 	f := newSideHTTPFixture(t)
 	var requests []sidequestion.Exchange
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		p, path := f.conversation(t)
 		f.checkpoint(t, p)
 		want := 202
@@ -403,7 +403,7 @@ func TestSideCheckpointPersistsBeforeAdmissionAndRestart(t *testing.T) {
 	if _, err = restarted.sideProvider(restored.Model); err != nil {
 		t.Fatal(err)
 	}
-	if req, err := sidequestion.BuildRequest(*restored, nil, "continue after restart"); err != nil || req.Messages[0].Text() != "live checkpoint" {
+	if req, err := sidequestion.CloneRequest(restored.Request); err != nil || llm.MessagesForAPI(req.Messages)[0].Text() != "live checkpoint" {
 		t.Fatal("restart cannot ask from stored context")
 	}
 	// All routes pass the same authentication middleware.

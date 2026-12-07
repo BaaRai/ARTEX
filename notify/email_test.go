@@ -3,7 +3,7 @@ package notify
 import (
 	"bufio"
 	"context"
-
+	"maps"
 	"net"
 	"net/mail"
 	"strings"
@@ -151,9 +151,7 @@ func emailCfg(t *testing.T, f *fakeSMTP, extra map[string]any) map[string]any {
 		"from": "artex@example.com",
 		"to":   []any{"a@example.com", "b@example.com"},
 	}
-	for k, v := range extra {
-		cfg[k] = v
-	}
+	maps.Copy(cfg, extra)
 	return cfg
 }
 

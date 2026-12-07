@@ -19,8 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/traffic"
 )

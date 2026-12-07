@@ -52,7 +52,7 @@ func TestUntrustedBoundaryWiredInOptionsLiterals(t *testing.T) {
 			t.Fatal(err)
 		}
 		n := 0
-		for _, line := range strings.Split(string(src), "\n") {
+		for line := range strings.SplitSeq(string(src), "\n") {
 			if strings.TrimSpace(line) == want {
 				n++
 			}

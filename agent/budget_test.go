@@ -65,7 +65,7 @@ func TestWrapupMarginTriggersOnceAndStopsDispatch(t *testing.T) {
 		t.Fatalf("at the reserve: %+v, want AtMargin and no dispatch", st)
 	}
 	running, wrapups := l.StartIntent(), 0
-	for i := 0; i < 3; i++ { // several planner wake-ups at the reserve
+	for range 3 { // several planner wake-ups at the reserve
 		if l.BeginWrapup() {
 			wrapups++
 		}

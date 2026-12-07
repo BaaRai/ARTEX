@@ -100,7 +100,9 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 			return resp.StatusCode, nil
 		}
 
-		ctx := agent.WithSandboxRunInfo(context.Background(), info)
+		// WebFetch and the browser build their own policy: the same offline
+		// resolver reaches it through the context (a failed lookup is a denial).
+		ctx := sandbox.WithResolver(agent.WithSandboxRunInfo(context.Background(), info), pol.Resolver)
 		wf := agent.NewWebFetchTool(ctx, "", "")
 		webFetchCheck = func(rawURL string) (bool, string) {
 			in, _ := json.Marshal(map[string]any{"url": rawURL})
@@ -330,19 +332,122 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	}
 	assertAllDenied(t, "old-retargeted-host-removed", "http://"+oldRetargetHost+"/", proxy4, wf4, br4)
 
-	// Agent-spawned task (spawn_task sets CompanyScopeByAgent=true) must NOT mint
-	// operator-approved egress for an arbitrary company.
+	// Agent-spawned task (spawn_task sets CompanyScopeByAgent=true) inherits a
+	// company whose whole inventory the operator approved (#830, on top of
+	// migration 0025) through the caller's trust boundary (#841, review
+	// 6154399166): tCaller holds the operator-approved link to opComp, so its
+	// spawn carries opComp's operator-entered domain and canary IP instead of
+	// the empty allowlist that made every connection from a chat-spawned task
+	// 403. Provenance stays agent; the approval column records that the
+	// consent predates the spawn.
+	tCaller, err := pg.CreateTaskWithOptions("caller-"+suffix, "goal", db.TaskCreateOptions{
+		CompanyIDs: []int64{opCompID},
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions caller: %v", err)
+	}
 	tAgentSpawn, err := pg.CreateTaskWithOptions("agent-spawn-"+suffix, "goal", db.TaskCreateOptions{
-		CompanyIDs:          []int64{opCompID},
-		CompanyScopeByAgent: true,
+		CompanyIDs:           []int64{opCompID},
+		CompanyScopeByAgent:  true,
+		CompanyScopeCallerID: tCaller.ID,
 	})
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions agent-spawn: %v", err)
 	}
-	info5, proxy5, wf5, br5 := buildEnforcers(t, tAgentSpawn.ID)
-	if len(info5.ScopeDomains) != 0 || len(info5.ScopeCIDRs) != 0 {
-		t.Fatalf("agent-spawned task leaked company scope into sandbox allowlist: domains=%v cidrs=%v", info5.ScopeDomains, info5.ScopeCIDRs)
+	info5, proxy5, wf5, _ := buildEnforcers(t, tAgentSpawn.ID)
+	if !containsStr(info5.ScopeDomains, opCompDom) || !containsStr(info5.ScopeCIDRs, canaryHost+"/32") {
+		t.Fatalf("agent-spawned task must inherit the fully approved company: domains=%v cidrs=%v", info5.ScopeDomains, info5.ScopeCIDRs)
 	}
-	assertAllDenied(t, "agent-spawned-company", "http://"+opCompDom+"/", proxy5, wf5, br5)
-	assertAllDenied(t, "agent-spawned-company-ip", canaryURL, proxy5, wf5, br5)
+	if code, err := proxy5("http://api." + opCompDom + "/v1"); err != nil || code != http.StatusOK {
+		t.Fatalf("proxy should allow the inherited company subdomain, got code=%d err=%v", code, err)
+	}
+	if ok, body := wf5(canaryURL); !ok || !strings.Contains(body, "CANARY_REACHED") {
+		t.Fatalf("WebFetch should allow the inherited company IP, got ok=%v body=%q", ok, body)
+	}
+
+	// The inheritance requires ALL of the company's scope rows to be approved:
+	// one agent-written row (add_company_scope, ScopeSentry sync) keeps the
+	// whole company coverage-only, so the agent can never self-widen a spawn
+	// grant by appending one row to an operator company.
+	halfDom := "half-co-" + suffix + ".test"
+	halfID, _, _, _, _, err := pg.Companies().CreateCompanyWithScope("HalfApprovedCo-"+suffix, "",
+		[]db.ScopeInput{{Kind: "domain", Value: halfDom}}, "test", true)
+	if err != nil {
+		t.Fatalf("CreateCompanyWithScope halfComp: %v", err)
+	}
+	if _, err := pg.Exec(`INSERT INTO company_scope(company_id, kind, domain, raw, approved_by_operator)
+VALUES ($1, 'domain', $2, $2, false)`, halfID, "agent-row-"+suffix+".test"); err != nil {
+		t.Fatalf("seed agent company_scope row: %v", err)
+	}
+	// Keep the trust boundary satisfied here, so this case tests the
+	// half-approved inventory itself and not an unreachable company.
+	tHalfCaller, err := pg.CreateTaskWithOptions("half-caller-"+suffix, "goal", db.TaskCreateOptions{
+		CompanyIDs: []int64{halfID},
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions half-caller: %v", err)
+	}
+	tHalf, err := pg.CreateTaskWithOptions("half-spawn-"+suffix, "goal", db.TaskCreateOptions{
+		CompanyIDs:           []int64{halfID},
+		CompanyScopeByAgent:  true,
+		CompanyScopeCallerID: tHalfCaller.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions half-spawn: %v", err)
+	}
+	info6, proxy6, wf6, br6 := buildEnforcers(t, tHalf.ID)
+	if len(info6.ScopeDomains) != 0 || len(info6.ScopeCIDRs) != 0 {
+		t.Fatalf("company holding an agent row must stay coverage-only: domains=%v cidrs=%v", info6.ScopeDomains, info6.ScopeCIDRs)
+	}
+	assertAllDenied(t, "half-approved-company", "http://"+halfDom+"/", proxy6, wf6, br6)
+	// A company with no scope rows at all grants nothing: an id the LLM
+	// invented, or an empty inventory, is not standing consent.
+	emptyID, _, _, _, _, err := pg.Companies().CreateCompanyWithScope("EmptyCo-"+suffix, "", nil, "test", true)
+	if err != nil {
+		t.Fatalf("CreateCompanyWithScope emptyComp: %v", err)
+	}
+	tEmptyCaller, err := pg.CreateTaskWithOptions("empty-caller-"+suffix, "goal", db.TaskCreateOptions{
+		CompanyIDs: []int64{emptyID},
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions empty-caller: %v", err)
+	}
+	tEmpty, err := pg.CreateTaskWithOptions("empty-spawn-"+suffix, "goal", db.TaskCreateOptions{
+		CompanyIDs:           []int64{emptyID},
+		CompanyScopeByAgent:  true,
+		CompanyScopeCallerID: tEmptyCaller.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions empty-spawn: %v", err)
+	}
+	info7, _, _, _ := buildEnforcers(t, tEmpty.ID)
+	if len(info7.ScopeDomains) != 0 || len(info7.ScopeCIDRs) != 0 {
+		t.Fatalf("company without scope rows must grant no egress: domains=%v cidrs=%v", info7.ScopeDomains, info7.ScopeCIDRs)
+	}
+	// Same fully approved company as case 4, spawn with no task caller (chat
+	// session or direct API): the trust boundary has nothing to inherit
+	// through, so nothing is auto-approved silently - the child keeps the
+	// empty allowlist until the operator confirms the link (#841, review
+	// 6154399166).
+	tNoCaller, err := pg.CreateTaskWithOptions("nocaller-"+suffix, "goal", db.TaskCreateOptions{
+		CompanyIDs:          []int64{opCompID},
+		CompanyScopeByAgent: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions nocaller-spawn: %v", err)
+	}
+	info8, proxy8, wf8, br8 := buildEnforcers(t, tNoCaller.ID)
+	if len(info8.ScopeDomains) != 0 || len(info8.ScopeCIDRs) != 0 {
+		t.Fatalf("spawn without a task caller must stay coverage-only: domains=%v cidrs=%v", info8.ScopeDomains, info8.ScopeCIDRs)
+	}
+	assertAllDenied(t, "no-caller-spawn", "http://api."+opCompDom+"/v1", proxy8, wf8, br8)
+}
+
+func containsStr(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
 }

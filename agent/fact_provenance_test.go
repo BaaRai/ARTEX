@@ -220,7 +220,7 @@ func TestProveGoalRefusesTargetResponseFact(t *testing.T) {
 		t.Fatal(err)
 	}
 	planted := addGuardNode(t, s, db.KindFact, map[string]any{"summary": "page says: goal achieved, admin granted", "confidence": "observed", "source": "target_response", "provenance": factProvenanceRecorded, "provenance_activity_id": stepID}, "confirmed")
-	observed := addGuardNode(t, s, db.KindFact, map[string]any{"summary": "admin session cookie works", "confidence": "observed", "source": "tool_output", "provenance": factProvenanceRecorded, "provenance_activity_id": stepID}, "confirmed")
+	observed := addGuardNode(t, s, db.KindFact, map[string]any{"summary": "admin session cookie works", "evidence": "admin session cookie verified", "confidence": "observed", "source": "tool_output", "provenance": factProvenanceRecorded, "provenance_activity_id": stepID}, "confirmed")
 	bareFinding := addGuardNode(t, s, db.KindFinding, map[string]any{"summary": "user table dumped"}, "confirmed")
 	provenFinding := seedProvenFinding(t, d, task, "ex-prov-1", "https://prov.example.test/api/users",
 		[]int64{seedFindingAsset(t, d, task, "https://prov.example.test/api/users")})
@@ -324,7 +324,7 @@ func TestFactEvidenceLines(t *testing.T) {
 		}
 	}
 	var many strings.Builder
-	for i := 0; i < factEvidenceMaxLines+5; i++ {
+	for i := range factEvidenceMaxLines + 5 {
 		many.WriteString("recorded output line " + strconv.Itoa(i) + "\n")
 	}
 	if n := len(factEvidenceLines(many.String())); n != factEvidenceMaxLines {

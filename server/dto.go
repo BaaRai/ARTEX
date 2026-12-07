@@ -3,10 +3,12 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"strconv"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -401,7 +403,7 @@ func assetLabel(a *db.Asset) string {
 		return a.Domain
 	case a.IP != "":
 		if a.Port != nil && *a.Port > 0 {
-			return fmt.Sprintf("%s:%d", a.IP, *a.Port)
+			return net.JoinHostPort(a.IP, strconv.Itoa(*a.Port))
 		}
 		return a.IP
 	case a.AppName != "":
@@ -645,6 +647,7 @@ func agentDTOs(in []*db.Agent) []AgentDTO {
 // ---- LLMProfile (frontend "LLMProfile") — string id ----
 
 type LLMProfileDTO struct {
+	llmpolicy.Options
 	ID              string  `json:"id"`
 	Name            string  `json:"name"`
 	Format          string  `json:"format"`
@@ -712,6 +715,7 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		SessionHeaderKey: p.SessionHeaderKey,
 		UserAgent:        p.UserAgent,
 		CustomHeadersSet: p.CustomHeaders != "",
+		Options:          p.Options,
 		Retry:            p.Retry,
 
 		PriceInputPerM:      p.PriceInputPerM,

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/Autumn-27/artex/sharedbrowser"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/server/perm"
+	"github.com/Autumn-27/artex/sharedbrowser"
 )
 
 // Shared browser API (Function ÔåÆ Browser in the web UI).
@@ -21,12 +23,12 @@ import (
 //
 // All of them sit behind requireAuth like every other /api route.
 
-func (s *Server) registerSharedBrowserRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/browser/status", s.browserStatus)
-	mux.HandleFunc("GET /api/browser/stream", s.browserStream)
-	mux.HandleFunc("POST /api/browser/start", s.browserStart)
-	mux.HandleFunc("POST /api/browser/control", s.browserControl)
-	mux.HandleFunc("POST /api/browser/input", s.browserInput)
+func (s *Server) registerSharedBrowserRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/browser/status", perm.Authenticated, s.browserStatus)
+	s.handle(mux, "GET /api/browser/stream", perm.Authenticated, s.browserStream)
+	s.handle(mux, "POST /api/browser/start", perm.Authenticated, s.browserStart)
+	s.handle(mux, "POST /api/browser/control", perm.Authenticated, s.browserControl)
+	s.handle(mux, "POST /api/browser/input", perm.Authenticated, s.browserInput)
 }
 
 func (s *Server) browserStatus(w http.ResponseWriter, _ *http.Request) {

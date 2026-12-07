@@ -228,10 +228,11 @@ func statusOf(err error) int {
 // Never fails over on context cancellation — that's the user stopping a task or a
 // task-level timeout, and burning a backup key on it would both waste credit and
 // pollute the run's termination diagnosis. Never on a plain 400 either: a
-// malformed or over-long request fails identically everywhere. One exception —
-// some providers report an exhausted balance as 400 instead of 402; that message
-// means THIS KEY is dead while another key serves the same request fine, so it
-// fails over.
+// malformed or over-long request fails identically everywhere. Duas exceções
+// falham over: provedor com saldo esgotado reportando 400 em vez de 402
+// (quota.IsQuotaExhaustedMessage — esta chave está morta enquanto outra
+// atende o mesmo pedido) e recusa de conteúdo/segurança do provedor
+// (isContentPolicyRefusal — outro modelo pode aceitar o mesmo pedido).
 func shouldFailover(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
@@ -243,11 +244,42 @@ func shouldFailover(ctx context.Context, err error) bool {
 	case code == 0:
 		return true // no status → transport-level failure (reset / DNS / timeout)
 	case code == 400:
-		return quota.IsQuotaExhaustedMessage(err.Error()) // dead key masquerading as bad request
+		// Recusa de conteúdo/segurança (ex.: OpenAI cyber_policy) NÃO é "idêntica em
+		// todo lugar": um modelo de fallback que não recusa pode bem aceitar o mesmo
+		// pedido, então falha over para ele. Saldo esgotado disfarçado de 400 também
+		// (esta chave está morta; outra atende). Malformed/over-long 400 continua não.
+		return quota.IsQuotaExhaustedMessage(err.Error()) || isContentPolicyRefusal(err)
 	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
 		return true
 	case code >= 500:
 		return true
+	}
+	return false
+}
+
+// isContentPolicyRefusal reports whether a 400 is a provider content/safety
+// refusal (which a different model may not share) rather than a malformed
+// request. Such a refusal is worth failing over to a non-refusing fallback.
+//
+// It matches the specific error codes providers return when they decline a
+// prompt on content/safety grounds, not loose words. In particular it does NOT
+// match request-shape 400s that merely contain the word "safety" — OpenAI's
+// safety_identifier parameter or Gemini's safety_settings — which fail
+// identically everywhere and must not trigger failover.
+func isContentPolicyRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, code := range []string{
+		"cyber_policy",             // OpenAI offensive-security refusal
+		"content_policy_violation", // OpenAI moderation refusal
+		"invalid_prompt",           // OpenAI flagged-prompt refusal
+		"content_filter",           // Azure OpenAI content filter (ResponsibleAIPolicyViolation)
+	} {
+		if strings.Contains(s, code) {
+			return true
+		}
 	}
 	return false
 }

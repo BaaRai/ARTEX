@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -72,9 +73,7 @@ func (s *Server) startTaskArchiveWorker() {
 		log.Printf("[task-archive] worker disabled because startup recovery is incomplete")
 		return
 	}
-	s.archiveWG.Add(1)
-	go func() {
-		defer s.archiveWG.Done()
+	s.archiveWG.Go(func() {
 		ticker := time.NewTicker(taskArchivePollInterval)
 		defer ticker.Stop()
 		for {
@@ -88,7 +87,7 @@ func (s *Server) startTaskArchiveWorker() {
 			case <-ticker.C:
 			}
 		}
-	}()
+	})
 	s.notifyTaskArchiveWorker()
 }
 
@@ -180,6 +179,9 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	}
 	if task == nil {
 		return pgdb.ErrTaskArchiveNotFound
+	}
+	if err := s.releaseTaskArchiveSandbox(taskID); err != nil {
+		return err
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "stage_files", 10)
 	fileStage, err := stageTaskArchiveFiles(s.m.dir, job.ID, taskID, task.ExplorationID)
@@ -350,6 +352,11 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	if snapshot.TaskID != job.TaskID || !pgdb.IsTaskArchiveFormatSupported(snapshot.FormatVersion) {
 		return pgdb.ErrTaskArchiveFormatMismatch
 	}
+	// Archives made by older versions may still have a worker mounted on the
+	// removed directory. Release it before installing the replacement workspace.
+	if err := s.releaseTaskArchiveSandbox(strconv.FormatInt(job.TaskID, 10)); err != nil {
+		return err
+	}
 	evidenceSnapshots, err := pgdb.ArchiveEvidenceSnapshots(&snapshot)
 	if err != nil {
 		return err
@@ -357,6 +364,25 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	return s.evidenceStore().WithInstalledSnapshots(s.ctx, evidenceSnapshots, filepath.Join(extracted, "evidence"), func() error {
 		return s.restoreTaskArchivePayload(job, &snapshot, extracted)
 	})
+}
+
+// Kill stops commands but keeps the worker's bind/subPath mount and proxy alive.
+// Directory staging needs Delete to finish first; an uncertain cleanup must
+// leave the task files and archive package untouched so the job can be retried.
+func (s *Server) releaseTaskArchiveSandbox(taskID string) error {
+	if s.sandboxMode != sandbox.ModeRequired {
+		return nil
+	}
+	if s.sandboxClient == nil {
+		return fmt.Errorf("release task %s sandbox: %w", taskID, sandbox.ErrRunnerUnavailable)
+	}
+	// Kubernetes cleanup waits for both worker and proxy Pod deletion.
+	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Minute)
+	defer cancel()
+	if _, err := s.sandboxClient.Delete(ctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+		return fmt.Errorf("release task %s sandbox: %w", taskID, err)
+	}
+	return nil
 }
 
 func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb.TaskArchiveSnapshot, extracted string) (runErr error) {

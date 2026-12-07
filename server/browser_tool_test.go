@@ -2,14 +2,15 @@ package server
 
 import (
 	"encoding/json"
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sharedbrowser"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sharedbrowser"
 )
 
 func TestSharedBrowserMCPArgs(t *testing.T) {

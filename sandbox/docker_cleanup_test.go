@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeDocker is a minimal Docker Engine API stub over a unix socket. It records
@@ -32,6 +33,7 @@ type fakeDocker struct {
 	inspectBody          string
 	streamReady          chan struct{}
 	streamStarted        bool
+	execDelay            time.Duration // delay before the exec stream answers, as a running command would
 }
 
 func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +71,7 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(f.execStartCode)
 			return
 		}
+		time.Sleep(f.execDelay)
 		w.WriteHeader(http.StatusOK)
 		f.mu.Lock()
 		firstStream := f.streamReady != nil && !f.streamStarted

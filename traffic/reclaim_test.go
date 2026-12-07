@@ -14,7 +14,7 @@ import (
 // the test stays fast; the FTS side is covered by TestReclaimMergesFTSTombstones.
 func bulkRecord(tr *Traffic, host string, n, size int) {
 	body := []byte(strings.Repeat("A", size))
-	for i := 0; i < n; i++ {
+	for i := range n {
 		tr.record(newFlow(host, "GET", fmt.Sprintf("/blob/%d", i), nil, body,
 			withRespType("application/octet-stream")))
 	}
@@ -78,9 +78,9 @@ func TestReclaimMergesFTSTombstones(t *testing.T) {
 	}
 	// Deleted in batches, which is what leaves tombstones spread over many
 	// segments rather than emptying the index in one shot.
-	for round := 0; round < 4; round++ {
+	for round := range 4 {
 		host := fmt.Sprintf("fts%d.example.com", round)
-		for i := 0; i < 20; i++ {
+		for i := range 20 {
 			tr.record(newFlow(host, "GET", fmt.Sprintf("/p/%d", i), nil,
 				[]byte(strings.Repeat("secret token chinese body padding ", 200))))
 		}

@@ -4,8 +4,6 @@ import (
 	"net/http"
 	"sort"
 	"time"
-
-	"github.com/Autumn-27/artex/db"
 )
 
 // GET /api/refusals/playbook?since=<rfc3339|duration> — a segunda metade do
@@ -124,5 +122,3 @@ func parseSinceQuery(q string) (time.Time, string) {
 	}
 	return time.Time{}, "since must be RFC3339 or a duration like 24h"
 }
-
-var _ = db.RefusalCategoryCount{}

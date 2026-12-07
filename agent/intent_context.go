@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
+
 	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
-	"time"
 )
 
 func (t *ToolSet) intentContext(ctx context.Context, id, before int64, limit int) (map[string]any, error) {

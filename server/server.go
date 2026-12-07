@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Autumn-27/artex/sharedbrowser"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -27,10 +27,16 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/server/perm"
+	"github.com/Autumn-27/artex/sharedbrowser"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/transcript"
 )
 
 // BuildVersion is the backend application version, injected from cmd/artex at
@@ -125,6 +131,8 @@ type Server struct {
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel map[string]context.CancelCauseFunc
+	// Includes retest sandbox cleanup before shutdown.
+	conversationWG sync.WaitGroup
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
@@ -184,6 +192,15 @@ type Server struct {
 	archiveStore    *archivestore.Store
 	archiveStoreErr error
 	side            *sideQuestionState
+	// --- campos do merge (base) ---
+	// provByProfile caches ONE provider per LLM profile id so every agent bound or
+	// pinned to the same profile shares a single provider instance — hence one rate
+	// limiter. applyLLM also resolves the persisted global-active profile through this
+	// cache, so global fallback and task chains do not accidentally double the
+	// configured request rate. Cleared on profile edits, then repopulated by active reapply.
+	provCacheMu   sync.Mutex
+	provByProfile map[int64]*provEntry
+	provCacheGen  uint64
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -233,12 +250,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
-			Mode:   s.sandboxMode,
-			Runner: s.sandboxClient,
-			OnUnavailable: func(taskID string, err error) {
-				log.Printf("[sandbox] runner unavailable for task %s (%v): auto-pausing task (no local fallback; watchdog resumes on recovery)", taskID, err)
-				s.engine.PauseSandboxUnavailable(taskID, agent.AbortPausedByOrchestrator)
-			},
+			Mode:          s.sandboxMode,
+			Runner:        s.sandboxClient,
+			OnUnavailable: s.pauseTaskForSandboxFailure,
 		})
 		// Recovery watchdog: in required mode an unavailable runner auto-pauses
 		// tasks (see above and Engine.Run); this loop watches the runner's health
@@ -436,8 +450,8 @@ func (s *Server) restoreTaskRuntimes() {
 	}
 }
 
-// Wait blocks until the task goroutines snapshotted now, and the archive
-// worker, have finished, or until ctx ends.
+// Wait blocks until task and conversation runs (including sandbox cleanup),
+// and the archive worker, have finished, or until ctx ends.
 func (s *Server) Wait(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -449,6 +463,7 @@ func (s *Server) Wait(ctx context.Context) error {
 	}
 	done := make(chan struct{})
 	go func() {
+		s.conversationWG.Wait()
 		s.archiveWG.Wait()
 		close(done)
 	}()
@@ -460,349 +475,679 @@ func (s *Server) Wait(ctx context.Context) error {
 	}
 }
 
-func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
+// agentMaxTurns returns the configured max_turns for an agent key (0 = unlimited,
+// also the fallback when no DB or no row).
+func (s *Server) agentMaxTurns(key string) int {
+	if s.m.pg == nil {
+		return 0
+	}
+	a, err := s.m.pg.GetAgentByKey(key)
+	if err != nil || a == nil {
+		return 0
+	}
+	return a.MaxTurns
+}
+
+// agentRunSeconds returns the configured wall-clock run budget (seconds) for an
+// agent key (0 = unlimited; 1200 fallback when no DB or no row, matching schema).
+func (s *Server) agentRunSeconds(key string) int {
+	if s.m.pg == nil {
+		return 1200
+	}
+	a, err := s.m.pg.GetAgentByKey(key)
+	if err != nil || a == nil {
+		return 1200
+	}
+	return a.RunSecs
+}
+
+// prepareLegacyLLMProfile merges settings omitted by the legacy API without persisting them.
+func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, error) {
+	// cfg.Provider() already returns one of the three valid format strings
+	// (anthropic / openai / openai-responses), matching the DB CHECK constraint.
+	format := cfg.Provider()
+	var id int64
+	// This legacy endpoint's request body carries no failover/streaming/output-cap params, so the values already stored in the DB are passed back untouched —
+	// otherwise every save would silently reset the profile's priority, pool_exclude, streaming and output caps
+	// (max_tokens / max_tokens_field) to zero values.
+	var priority int
+	var poolExclude bool
+	streaming := true // legacy DBs / new saves default to streaming
+	var maxTokens int
+	var maxTokensField string
+	var sessionHeaderKey string
+	var userAgent string
+	var affinityOptions llmpolicy.Options
+	var retry db.RetryOverride
+	clearCustomHeaders := format != "bedrock-gateway"
+	profs, err := s.m.pg.ListProfiles()
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range profs {
+		if p.Name == "default" {
+			// A header saved for one gateway must not follow the legacy
+			// endpoint's default profile to another destination or egress
+			// proxy.
+			if !sameLLMRoute(format, cfg.BaseURL, cfg.Proxy, p.Format, p.BaseURL, p.Proxy) {
+				clearCustomHeaders = true
+			}
+			id, priority, poolExclude, streaming = p.ID, p.Priority, p.PoolExclude, p.Streaming
+			maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
+			sessionHeaderKey = p.SessionHeaderKey
+			userAgent = p.UserAgent
+			affinityOptions = p.Options
+			retry = p.Retry
+			break
+		}
+	}
+	return &db.LLMProfile{
+		ID: id, Name: "default", Format: format, Model: cfg.Model, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy,
+		APIKey: cfg.APIKey, RatePerSecond: cfg.RatePerSecond, RatePerMinute: cfg.RatePerMinute,
+		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
+		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
+		MaxTokens: maxTokens, MaxTokensField: maxTokensField, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
+		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
+	}, nil
+}
+
+// reapplyActiveProfile hot-reloads the engine from the active DB profile so that
+// saving or activating a profile takes effect without a restart. Best-effort:
+// logs on failure and leaves the running engine untouched.
+func (s *Server) reapplyActiveProfile() {
+	cfg, ok := s.loadLLMConfig()
+	if !ok {
+		return
+	}
+	if err := s.applyLLM(cfg); err != nil {
+		log.Printf("[engine] reapply active profile failed: %v", err)
+		return
+	}
+	log.Printf("[engine] LLM reapplied from active profile: %s / %s", cfg.Provider(), cfg.Model)
+}
+
+// webSearchFor gates the global web-search opts (backend/key) by an agent's own
+// web_search flag: the backend/key come from the global config, each agent decides on/off.
+func (s *Server) webSearchFor(key string) agent.WebSearchOpts {
+	o := s.m.WebSearchOpts()
+	if a, err := s.m.pg.GetAgentByKey(key); err != nil || a == nil || !a.WebSearch {
+		o.Enabled = false
+	}
+	return o
+}
+
+// nonStreamingResolver returns a resolver capturing a profile's streaming choice.
+// The agents read it per run; a profile change rebuilds the agents (applyLLM),
+// so the captured value is always the one in effect for this build.
+func nonStreamingResolver(cfg agent.Config) func() bool {
+	nonStreaming := !cfg.Stream
+	return func() bool { return nonStreaming }
+}
+
+// maxTokensResolver mirrors nonStreamingResolver for the per-reply output cap.
+func maxTokensResolver(cfg agent.Config) func() int {
+	maxTokens := cfg.MaxTokens
+	return func() int { return maxTokens }
+}
+
+// applyLLM (re)builds the planner/worker/main-agent from cfg and installs them on
+// the running engine as the GLOBAL active pair. Safe to call at runtime (UI configures LLM).
+func (s *Server) applyLLM(cfg agent.Config) error {
+	var prov llm.Provider
+	var healthID int64
+	// A persisted active profile must use the same cached provider as task chains
+	// and Agent bindings, otherwise each path owns a separate rate limiter.
+	if active, _ := s.m.pg.ActiveProfile(); active != nil {
+		if activeCfg, ok := s.loadProfileConfig(active.ID); ok && activeCfg == cfg {
+			prov, _, _ = s.providerForProfile(active.ID)
+			healthID = active.ID
+		}
+	}
+	if prov == nil {
+		var err error
+		prov, err = s.guardModelConfig(cfg).NewProvider()
+		if err != nil {
+			return err
+		}
+		// Non-persisted/env configs do not have a profile cache key.
+		s.cfgMu.Lock()
+		profName := s.llmProf
+		s.cfgMu.Unlock()
+		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
+		prov = bindSideProvider(prov, cfg, 0, profName)
+	}
+	s.cfgMu.Lock()
+	s.llmDirect = prov
+	s.cfgMu.Unlock()
+	// LLM failover pool (default off): wraps the active profile in a failover chain and switches to the next one automatically when the current is unavailable.
+	// It only affects this "global active profile" path — agent-bound / task-pinned ones go through providerForProfile,
+	// still owning that profile exclusively by default (see poolForBinding). When off or with no alternatives, the original provider is returned and behavior is unchanged.
+	if act, err := s.m.pg.ActiveProfile(); err == nil && act != nil {
+		prov = s.poolForActive(act.ID, prov, cfg)
+	}
+	// No global planner/worker pair: every task runs on its own task-routed pair
+	// (agentsForTask), resolved through the engine's authoritative resolver. Global
+	// readiness (Ready()/llm_configured) is reported from s.llmOn, set below.
+
+	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	win := cfg.CompactionWindow()
+	// chat stays the GLOBAL fallback since one ChatAgent serves many agent keys — its
+	// per-agent binding is resolved at Chat time (runConversationSync →
+	// chatAgentForProfile). The main-agent has no global instance: each task builds its
+	// own via agentsForTask (task-routed), so nothing is constructed for it here.
+	s.cfgMu.Lock()
+	// chat agent serves MANY custom agents by key → it holds the GLOBAL opts
+	// (backend/key) and gates Enabled per-conversation-agent at Chat time. Conversations always use the active profile.
+	s.chatAgent = agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, win) // chat page runner
+	s.chatAgent.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	s.chatAgent.SetWebSearch(s.m.WebSearchOpts())
+	s.chatAgent.SetGuard(s.chatGuard())
+	s.chatAgent.SetNonStreaming(nonStreamingResolver(cfg))
+	s.chatAgent.SetMaxTokens(maxTokensResolver(cfg))
+	s.chatAgent.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (read per run)
+	s.llmProv = prov
+	s.llmCfg = cfg
+	s.llmHealthProfileID = healthID
+	s.llmOn = true
+	s.cfgMu.Unlock()
+	s.invalidateTaskAgents()
+
+	// wake the active task so a task created while idle starts exploring.
+	if t := s.m.ActiveTask(); t != nil {
+		t.Notify()
+	}
+	return nil
+}
+
+// resolveChatAgent picks the ChatAgent for one conversation: the agent's own
+// binding or this conversation's chosen profile first, the global active config
+// only as a fallback. Both the send precheck and the background runner MUST use
+// this — resolving differently in the two paths is how a conversation that had
+// picked a valid profile still got rejected with "LLM not configured" when no global
+// config was active.
+func (s *Server) resolveChatAgent(c *db.Conversation) *agent.ChatAgent {
+	ca := s.chatAgentRef()
+	if eff := s.effectiveProfileForAgent(c.AgentKey, c.LLMProfileID); eff != nil {
+		if pa := s.chatAgentForProfile(*eff); pa != nil {
+			ca = pa
+		}
+	}
+	return ca
+}
+
+// chatUnavailableReason explains why no ChatAgent could be resolved, so the user
+// knows whether to add a config, activate one, or pick one for this conversation
+// — rather than a flat "not configured" that hides which of those it is.
+func (s *Server) chatUnavailableReason() string {
+	if s.m.pg != nil {
+		if profiles, err := s.m.pg.ListProfiles(); err == nil && len(profiles) == 0 {
+			return "No LLM configured yet: go to System → LLM Profiles to add one"
+		}
+		if active, err := s.m.pg.ActiveProfile(); err == nil && active == nil {
+			return "No active LLM profile: activate one under System → LLM Profiles, or pick one for this conversation"
+		}
+	}
+	return "LLM not ready for chat: check that System → LLM Profiles has a usable, activated profile"
+}
+
+// providerForProfile returns a cached provider+cfg for a profile id, so every agent
+// bound/pinned to the same profile shares one provider instance (one rate limiter).
+// ok=false when the profile is missing/invalid → caller falls back to the global pair.
+func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool) {
+	s.provCacheMu.Lock()
+	if e := s.provByProfile[id]; e != nil {
+		s.provCacheMu.Unlock()
+		return e.prov, e.cfg, true
+	}
+	generation := s.provCacheGen
+	s.provCacheMu.Unlock()
+	cfg, ok := s.loadProfileConfig(id)
+	if !ok {
+		return nil, agent.Config{}, false
+	}
+	// Only the client is built from the guarded copy: the cached cfg stays equal
+	// to loadProfileConfig's, which applyLLM compares with the active profile.
+	prov, err := s.guardModelConfig(cfg).NewProvider()
+	if err != nil {
+		log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
+		return nil, agent.Config{}, false
+	}
+	// Wrap with recorder, tagged with this profile's name.
+	if p, _ := s.m.pg.ProfileByID(id); p != nil {
+		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
+		prov = bindSideProvider(prov, cfg, id, p.Name)
+	}
+	s.provCacheMu.Lock()
+	if generation != s.provCacheGen {
+		s.provCacheMu.Unlock()
+		return s.providerForProfile(id)
+	}
+	if e := s.provByProfile[id]; e != nil { // lost the race → keep the winner
+		prov, cfg = e.prov, e.cfg
+	} else {
+		s.provByProfile[id] = &provEntry{prov: prov, cfg: cfg}
+		log.Printf("[engine] built provider for LLM profile %d (%s / %s)", id, cfg.Provider(), cfg.Model)
+	}
+	s.provCacheMu.Unlock()
+	return prov, cfg, true
+}
+
+// chatAgentForProfile returns a ChatAgent built from a specific LLM profile, cached
+// per profile id. Returns nil if the profile is missing or has no API key.
+func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
+	s.profMu.Lock()
+	cached := s.profChatAgents[id]
+	s.profMu.Unlock()
+	if cached != nil {
+		return cached
+	}
+	prov, cfg, ok := s.providerForProfile(id)
+	if !ok {
+		return nil
+	}
+	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
+	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	ca.SetWebSearch(s.m.WebSearchOpts())
+	ca.SetGuard(s.chatGuard())
+	ca.SetNonStreaming(nonStreamingResolver(cfg))
+	ca.SetMaxTokens(maxTokensResolver(cfg))
+	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (read per run)
+	s.profMu.Lock()
+	if ex := s.profChatAgents[id]; ex != nil { // lost the race → keep the winner
+		ca = ex
+	} else {
+		s.profChatAgents[id] = ca
+	}
+	s.profMu.Unlock()
+	return ca
+}
+
+func (s *Server) chatAgentRef() *agent.ChatAgent {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	return s.chatAgent
+}
+
+// apiRoutes builds the /api/ mux with every API route and its permission.
+func (s *Server) apiRoutes() *apiMux {
+	mux := newAPIMux()
 	s.registerSideRoutes(mux)
 	s.registerSharedBrowserRoutes(mux)
 
 	// Auth routes — exempt from JWT check (handled in requireAuth)
-	mux.HandleFunc("GET /api/auth/status", s.authStatus)
-	mux.HandleFunc("POST /api/auth/init", s.authInit)
-	mux.HandleFunc("POST /api/auth/login", s.authLogin)
-	mux.HandleFunc("POST /api/auth/change-password", s.authChangePassword)
+	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
+	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
+	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
+	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
 
-	mux.HandleFunc("GET /api/health", s.health)
-	mux.HandleFunc("GET /api/ready", s.ready)
-	mux.HandleFunc("GET /api/stats", s.stats)
-	mux.HandleFunc("GET /api/logs", s.getLogs)
-	mux.HandleFunc("GET /api/logs/history", s.getLogsHistory)
-	mux.HandleFunc("GET /api/logs/stream", s.streamLogs)
+	s.handle(mux, "GET /api/health", perm.Public, s.health)
+	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
+	s.handle(mux, "GET /api/stats", perm.Authenticated, s.stats)
+	s.handle(mux, "GET /api/logs", perm.Authenticated, s.getLogs)
+	s.handle(mux, "GET /api/logs/history", perm.Authenticated, s.getLogsHistory)
+	s.handle(mux, "GET /api/logs/stream", perm.Authenticated, s.streamLogs)
 
-	mux.HandleFunc("GET /api/tasks", s.listTasks)
-	mux.HandleFunc("POST /api/tasks", s.createTask)
-	mux.HandleFunc("GET /api/skill-gaps", s.skillGaps)
-	mux.HandleFunc("GET /api/task-categories", s.pgListTaskCategories)
-	mux.HandleFunc("POST /api/task-categories", s.pgCreateTaskCategory)
-	mux.HandleFunc("PATCH /api/task-categories/{id}", s.pgRenameTaskCategory)
-	mux.HandleFunc("DELETE /api/task-categories/{id}", s.pgDeleteTaskCategory)
-	mux.HandleFunc("POST /api/tasks/category/batch", s.updateTasksCategoryBatch)
-	mux.HandleFunc("GET /api/task-templates", s.pgListTaskTemplates)
-	mux.HandleFunc("POST /api/task-templates", s.pgCreateTaskTemplate)
-	mux.HandleFunc("PATCH /api/task-templates/{id}", s.pgUpdateTaskTemplate)
-	mux.HandleFunc("DELETE /api/task-templates/{id}", s.pgDeleteTaskTemplate)
-	mux.HandleFunc("GET /api/tasks/{id}", s.getTask)
-	mux.HandleFunc("GET /api/tasks/{id}/outcome", s.taskOutcome)
-	mux.HandleFunc("GET /api/tasks/{id}/package", s.taskPackage) // o "pacote do cliente" numa chamada (onda 14)
-	mux.HandleFunc("GET /api/tasks/{id}/lessons", s.taskLessons)
-	mux.HandleFunc("POST /api/tasks/{id}/lessons/extract", s.extractTaskLessons)
-	mux.HandleFunc("GET /api/tasks/{id}/assessment", s.taskAssessmentGet)
-	mux.HandleFunc("PUT /api/tasks/{id}/assessment", s.taskAssessmentPut)
-	mux.HandleFunc("PATCH /api/tasks/{id}", s.updateTaskMetadata)
-	mux.HandleFunc("PATCH /api/tasks/{id}/category", s.updateTaskCategory)
+	s.handle(mux, "GET /api/tasks", perm.Authenticated, s.listTasks)
+	s.handle(mux, "POST /api/tasks", perm.Authenticated, s.createTask)
+	s.handle(mux, "GET /api/skill-gaps", perm.Authenticated, s.skillGaps)
+	s.handle(mux, "GET /api/task-categories", perm.Authenticated, s.pgListTaskCategories)
+	s.handle(mux, "POST /api/task-categories", perm.Authenticated, s.pgCreateTaskCategory)
+	s.handle(mux, "PATCH /api/task-categories/{id}", perm.Authenticated, s.pgRenameTaskCategory)
+	s.handle(mux, "DELETE /api/task-categories/{id}", perm.Authenticated, s.pgDeleteTaskCategory)
+	s.handle(mux, "POST /api/tasks/category/batch", perm.Authenticated, s.updateTasksCategoryBatch)
+	s.handle(mux, "GET /api/task-templates", perm.Authenticated, s.pgListTaskTemplates)
+	s.handle(mux, "POST /api/task-templates", perm.Authenticated, s.pgCreateTaskTemplate)
+	s.handle(mux, "PATCH /api/task-templates/{id}", perm.Authenticated, s.pgUpdateTaskTemplate)
+	s.handle(mux, "DELETE /api/task-templates/{id}", perm.Authenticated, s.pgDeleteTaskTemplate)
+	s.handle(mux, "GET /api/tasks/{id}", perm.Authenticated, s.getTask)
+	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.taskOutcome)
+	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
+	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)
+	s.handle(mux, "POST /api/tasks/{id}/lessons/extract", perm.Authenticated, s.extractTaskLessons)
+	s.handle(mux, "PATCH /api/tasks/{id}", perm.Authenticated, s.updateTaskMetadata)
+	s.handle(mux, "PATCH /api/tasks/{id}/category", perm.Authenticated, s.updateTaskCategory)
+	// rotas do fork preservadas na forma perm-aware do base:
+	s.handle(mux, "GET /api/tasks/{id}/package", perm.Authenticated, s.taskPackage) // o "pacote do cliente" numa chamada (onda 14)
+	s.handle(mux, "GET /api/tasks/{id}/assessment", perm.Authenticated, s.taskAssessmentGet)
+	s.handle(mux, "PUT /api/tasks/{id}/assessment", perm.Authenticated, s.taskAssessmentPut)
 	// task-level asset interception/allow rules
-	mux.HandleFunc("GET /api/tasks/{id}/intercept-rules", s.taskInterceptListRules)
-	mux.HandleFunc("POST /api/tasks/{id}/intercept-rules", s.taskInterceptCreateRule)
-	mux.HandleFunc("PUT /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptUpdateRule)
-	mux.HandleFunc("DELETE /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptDeleteRule)
-	mux.HandleFunc("POST /api/tasks/{id}/intercept-rules/{rid}/toggle", s.taskInterceptToggleRule)
-	mux.HandleFunc("GET /api/tasks/{id}/target-pins", s.taskListTargetPins)
-	mux.HandleFunc("POST /api/tasks/{id}/target-pins/{pid}/revoke", s.taskRevokeTargetPin)
-	mux.HandleFunc("POST /api/tasks/control/batch", s.controlTasksBatch)
-	mux.HandleFunc("GET /api/task-archives", s.listTaskArchives)
-	mux.HandleFunc("GET /api/task-archives/{id}", s.getTaskArchive)
-	mux.HandleFunc("GET /api/tasks/{id}/credentials", s.listTaskCredentials)
-	mux.HandleFunc("POST /api/tasks/{id}/credentials", s.addTaskCredential)
-	mux.HandleFunc("DELETE /api/tasks/{id}/credentials/{cid}", s.deleteTaskCredential)
-	mux.HandleFunc("POST /api/tasks/{id}/archive", s.queueTaskArchive)
-	mux.HandleFunc("POST /api/tasks/archive/batch", s.queueTaskArchivesBatch)
-	mux.HandleFunc("POST /api/task-archives/{id}/restore", s.queueTaskArchiveRestore)
-	mux.HandleFunc("POST /api/task-archives/restore/batch", s.restoreTaskArchivesBatch)
-	mux.HandleFunc("DELETE /api/task-archives/{id}", s.queueTaskArchiveDelete)
-	mux.HandleFunc("POST /api/task-archives/delete/batch", s.deleteTaskArchivesBatch)
-	mux.HandleFunc("GET /api/tasks/{id}/coverage", s.taskCoverage)
-	mux.HandleFunc("GET /api/tasks/{id}/coverage-graph", s.taskCoverageGraph)
-	mux.HandleFunc("GET /api/tasks/{id}/asset-refs", s.taskAssetRefs)
-	mux.HandleFunc("POST /api/tasks/{id}/assets", s.attachTaskAssets)
-	mux.HandleFunc("DELETE /api/tasks/{id}/assets/{assetID}", s.detachTaskAsset)
-	mux.HandleFunc("GET /api/tasks/{id}/intent-assets", s.taskIntentAssets)
+	s.handle(mux, "GET /api/tasks/{id}/intercept-rules", perm.Authenticated, s.taskInterceptListRules)
+	s.handle(mux, "POST /api/tasks/{id}/intercept-rules", perm.Authenticated, s.taskInterceptCreateRule)
+	s.handle(mux, "PUT /api/tasks/{id}/intercept-rules/{rid}", perm.Authenticated, s.taskInterceptUpdateRule)
+	s.handle(mux, "DELETE /api/tasks/{id}/intercept-rules/{rid}", perm.Authenticated, s.taskInterceptDeleteRule)
+	s.handle(mux, "POST /api/tasks/{id}/intercept-rules/{rid}/toggle", perm.Authenticated, s.taskInterceptToggleRule)
+	s.handle(mux, "GET /api/tasks/{id}/target-pins", perm.Authenticated, s.taskListTargetPins)
+	s.handle(mux, "POST /api/tasks/{id}/target-pins/{pid}/revoke", perm.Authenticated, s.taskRevokeTargetPin)
+	s.handle(mux, "POST /api/tasks/control/batch", perm.Authenticated, s.controlTasksBatch)
+	s.handle(mux, "GET /api/task-archives", perm.Authenticated, s.listTaskArchives)
+	s.handle(mux, "GET /api/task-archives/{id}", perm.Authenticated, s.getTaskArchive)
+	s.handle(mux, "GET /api/tasks/{id}/credentials", perm.Authenticated, s.listTaskCredentials)
+	s.handle(mux, "POST /api/tasks/{id}/credentials", perm.Authenticated, s.addTaskCredential)
+	s.handle(mux, "DELETE /api/tasks/{id}/credentials/{cid}", perm.Authenticated, s.deleteTaskCredential)
+	s.handle(mux, "POST /api/tasks/{id}/archive", perm.Authenticated, s.queueTaskArchive)
+	s.handle(mux, "POST /api/tasks/archive/batch", perm.Authenticated, s.queueTaskArchivesBatch)
+	s.handle(mux, "POST /api/task-archives/{id}/restore", perm.Authenticated, s.queueTaskArchiveRestore)
+	s.handle(mux, "POST /api/task-archives/restore/batch", perm.Authenticated, s.restoreTaskArchivesBatch)
+	s.handle(mux, "DELETE /api/task-archives/{id}", perm.Authenticated, s.queueTaskArchiveDelete)
+	s.handle(mux, "POST /api/task-archives/delete/batch", perm.Authenticated, s.deleteTaskArchivesBatch)
+	s.handle(mux, "GET /api/tasks/{id}/coverage", perm.Authenticated, s.taskCoverage)
+	s.handle(mux, "GET /api/tasks/{id}/coverage-graph", perm.Authenticated, s.taskCoverageGraph)
+	s.handle(mux, "GET /api/tasks/{id}/asset-refs", perm.Authenticated, s.taskAssetRefs)
+	s.handle(mux, "POST /api/tasks/{id}/assets", perm.Authenticated, s.attachTaskAssets)
+	s.handle(mux, "DELETE /api/tasks/{id}/assets/{assetID}", perm.Authenticated, s.detachTaskAsset)
+	s.handle(mux, "GET /api/tasks/{id}/intent-assets", perm.Authenticated, s.taskIntentAssets)
 
 	// workspace file manager (over workDir)
-	mux.HandleFunc("GET /api/workspace/list", s.wsList)
-	mux.HandleFunc("GET /api/workspace/read", s.wsRead)
-	mux.HandleFunc("POST /api/workspace/write", s.wsWrite)
-	mux.HandleFunc("POST /api/workspace/mkdir", s.wsMkdir)
-	mux.HandleFunc("DELETE /api/workspace/delete", s.wsDelete)
-	mux.HandleFunc("GET /api/workspace/download", s.wsDownload)
-	mux.HandleFunc("POST /api/workspace/upload", s.wsUpload)
-	mux.HandleFunc("GET /api/tasks/{id}/scope", s.taskScopeList)
-	mux.HandleFunc("POST /api/tasks/{id}/scope", s.taskScopeAdd)
-	mux.HandleFunc("DELETE /api/tasks/{id}/scope/{sid}", s.taskScopeDelete)
-	mux.HandleFunc("GET /api/tasks/{id}/goals", s.listGoals)                       // goal management: list all goals of this task
-	mux.HandleFunc("POST /api/tasks/{id}/goals", s.addGoal)                        // goal management: human-added goal (revives the task)
-	mux.HandleFunc("PATCH /api/tasks/{id}/goals/{gid}", s.editGoal)                // goal management: edit a goal (revives the task)
-	mux.HandleFunc("DELETE /api/tasks/{id}/goals/{gid}", s.deleteGoal)             // goal management: hard-delete a goal (no revival)
-	mux.HandleFunc("GET /api/tasks/{id}/constraints", s.listConstraints)           // constraint management: list this task's operation constraints
-	mux.HandleFunc("POST /api/tasks/{id}/constraints", s.addConstraint)            // constraint management: add a constraint (planner not notified)
-	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)    // constraint management: edit a constraint
-	mux.HandleFunc("DELETE /api/tasks/{id}/constraints/{cid}", s.deleteConstraint) // constraint management: delete a constraint
-	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
-	mux.HandleFunc("POST /api/tasks/{id}/canary/rotate", s.rotateTaskCanary) // rotate this task's canary token (new version, immediate reload)
-	mux.HandleFunc("POST /api/tasks/{id}/retarget", s.retargetTaskHandler)
-	mux.HandleFunc("POST /api/tasks/{id}/extend", s.extendTaskHandler)
-	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
-	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
-	mux.HandleFunc("GET /api/tasks/{id}/cost-ledger", s.costLedger) // per-task cost ledger (lane x model) + re-tier advice (onda 2.2)
-	mux.HandleFunc("GET /api/tasks/{id}/cells", s.cells)            // per-cell token/cost report (intent/planning/main/...) (onda 2.3)
-	mux.HandleFunc("GET /api/refusals/stats", s.refusalStats)       // refusal corpus per category + terminal split (onda 3.2)
-	mux.HandleFunc("GET /api/refusals/playbook", s.refusalPlaybook) // o corpus vira decisão: advice por categoria (onda 14)
-	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
-	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/messages", s.sendWorkerMessage)
-	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/rerun", s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
-	mux.HandleFunc("POST /api/tasks/{id}/intents/rerun-blocked", s.rerunBlocked) // batch-rerun all blocked intents of this task
-	mux.HandleFunc("POST /api/active", s.setActive)
+	s.handle(mux, "GET /api/workspace/list", perm.Authenticated, s.wsList)
+	s.handle(mux, "GET /api/workspace/read", perm.Authenticated, s.wsRead)
+	s.handle(mux, "POST /api/workspace/write", perm.Authenticated, s.wsWrite)
+	s.handle(mux, "POST /api/workspace/mkdir", perm.Authenticated, s.wsMkdir)
+	s.handle(mux, "DELETE /api/workspace/delete", perm.Authenticated, s.wsDelete)
+	s.handle(mux, "GET /api/workspace/download", perm.Authenticated, s.wsDownload)
+	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
+	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
+	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
+	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
+	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.listGoals)                       // goal management: list all goals of this task
+	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
+	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.editGoal)                // goal management: edit a goal (revives the task)
+	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.deleteGoal)             // goal management: hard-delete a goal (no revival)
+	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.listConstraints)           // constraint management: list this task's operation constraints
+	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Authenticated, s.addConstraint)            // constraint management: add a constraint (planner not notified)
+	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)    // constraint management: edit a constraint
+	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.deleteConstraint) // constraint management: delete a constraint
+	s.handle(mux, "POST /api/tasks/{id}/control", perm.Authenticated, s.control)
+	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Authenticated, s.retargetTaskHandler)
+	s.handle(mux, "POST /api/tasks/{id}/extend", perm.Authenticated, s.extendTaskHandler)
+	s.handle(mux, "PUT /api/tasks/{id}/llm", perm.Authenticated, s.updateTaskLLMProfiles)
+	s.handle(mux, "GET /api/tasks/{id}/llm/resolution", perm.Authenticated, s.taskLLMResolutionHandler)
+	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/control", perm.Authenticated, s.controlIntent)
+	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/messages", perm.Authenticated, s.sendWorkerMessage)
+	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/rerun", perm.Authenticated, s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
+	s.handle(mux, "POST /api/tasks/{id}/intents/rerun-blocked", perm.Authenticated, s.rerunBlocked) // batch-rerun all blocked intents of this task
+	s.handle(mux, "POST /api/active", perm.Authenticated, s.setActive)
+	// rotas do fork preservadas na forma perm-aware do base:
+	s.handle(mux, "POST /api/tasks/{id}/canary/rotate", perm.Authenticated, s.rotateTaskCanary) // rotate this task's canary token (new version, immediate reload)
+	s.handle(mux, "GET /api/tasks/{id}/cost-ledger", perm.Authenticated, s.costLedger)          // per-task cost ledger (lane x model) + re-tier advice (onda 2.2)
+	s.handle(mux, "GET /api/tasks/{id}/cells", perm.Authenticated, s.cells)                     // per-cell token/cost report (intent/planning/main/...) (onda 2.3)
+	s.handle(mux, "GET /api/refusals/stats", perm.Authenticated, s.refusalStats)                // refusal corpus per category + terminal split (onda 3.2)
+	s.handle(mux, "GET /api/refusals/playbook", perm.Authenticated, s.refusalPlaybook)          // o corpus vira decisão: advice por categoria (onda 14)
 
-	mux.HandleFunc("GET /api/llm", s.getLLM)
-	mux.HandleFunc("POST /api/llm", s.setLLM)
-	mux.HandleFunc("POST /api/llm/test", s.testLLM)
+	s.handle(mux, "GET /api/llm", perm.Authenticated, s.getLLM)
+	s.handle(mux, "POST /api/llm", perm.Authenticated, s.setLLM)
+	s.handle(mux, "POST /api/llm/test", perm.Authenticated, s.testLLM)
+	s.handle(mux, "POST /api/llm/policy", perm.Authenticated, s.previewLLMPolicy)
 
 	// asset system
-	mux.HandleFunc("GET /api/assets", s.listAssets)
-	mux.HandleFunc("GET /api/assets/counts", s.assetCounts)
-	mux.HandleFunc("POST /api/assets", s.insertAssets)
-	mux.HandleFunc("DELETE /api/assets", s.deleteAssets)
+	s.handle(mux, "GET /api/assets", perm.Authenticated, s.listAssets)
+	s.handle(mux, "GET /api/assets/counts", perm.Authenticated, s.assetCounts)
+	s.handle(mux, "POST /api/assets", perm.Authenticated, s.insertAssets)
+	s.handle(mux, "DELETE /api/assets", perm.Authenticated, s.deleteAssets)
 
 	// company system
-	mux.HandleFunc("GET /api/companies", s.listCompanies)
-	mux.HandleFunc("POST /api/companies", s.createCompany)
-	mux.HandleFunc("GET /api/companies/{id}", s.getCompany)
-	mux.HandleFunc("DELETE /api/companies/{id}", s.deleteCompany)
-	mux.HandleFunc("POST /api/companies/{id}/scope", s.addCompanyScope)
-	mux.HandleFunc("POST /api/companies/reattribute", s.reattribute)
+	s.handle(mux, "GET /api/companies", perm.Authenticated, s.listCompanies)
+	s.handle(mux, "POST /api/companies", perm.Authenticated, s.createCompany)
+	s.handle(mux, "GET /api/companies/{id}", perm.Authenticated, s.getCompany)
+	s.handle(mux, "DELETE /api/companies/{id}", perm.Authenticated, s.deleteCompany)
+	s.handle(mux, "POST /api/companies/{id}/scope", perm.Authenticated, s.addCompanyScope)
+	s.handle(mux, "POST /api/companies/reattribute", perm.Authenticated, s.reattribute)
 
-	mux.HandleFunc("GET /api/exploration/frontier", s.frontier)
-	mux.HandleFunc("GET /api/exploration/findings", s.findings)
-	mux.HandleFunc("GET /api/exploration/findings/groups", s.findingGroups)
-	mux.HandleFunc("GET /api/exploration/findings/asset-tree", s.findingAssetTree)
-	mux.HandleFunc("GET /api/exploration/findings/stats", s.findingStats)
-	mux.HandleFunc("GET /api/exploration/findings/export", s.findingsExport)
+	s.handle(mux, "GET /api/exploration/frontier", perm.Authenticated, s.frontier)
+	s.handle(mux, "GET /api/exploration/findings", perm.Authenticated, s.findings)
+	s.handle(mux, "GET /api/exploration/findings/groups", perm.Authenticated, s.findingGroups)
+	s.handle(mux, "GET /api/exploration/findings/asset-tree", perm.Authenticated, s.findingAssetTree)
+	s.handle(mux, "GET /api/exploration/findings/stats", perm.Authenticated, s.findingStats)
+	s.handle(mux, "GET /api/exploration/findings/export", perm.Authenticated, s.findingsExport)
 	s.registerFindingTraffic(mux)
-	mux.HandleFunc("GET /api/exploration/findings/{id}", s.getFinding)
-	mux.HandleFunc("GET /api/exploration/findings/{id}/lineage", s.findingLineage)
-	mux.HandleFunc("POST /api/exploration/findings/{id}/deepen", s.deepenFinding)
-	mux.HandleFunc("GET /api/exploration/findings/{id}/retests", s.listFindingRetests)
-	mux.HandleFunc("GET /api/exploration/findings/retests/active", s.listActiveFindingRetests)
-	mux.HandleFunc("POST /api/exploration/findings/{id}/retests", s.startFindingRetest)
-	mux.HandleFunc("PATCH /api/exploration/findings/{id}", s.patchFinding)
-	mux.HandleFunc("PATCH /api/exploration/findings/{id}/cvss", s.patchFindingCVSS)
-	mux.HandleFunc("POST /api/exploration/findings/bulk-status", s.bulkPatchFindingStatus)
-	mux.HandleFunc("POST /api/exploration/findings/bulk-report-state", s.bulkPatchFindingReportState)
-	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
-	mux.HandleFunc("GET /api/exploration/intents", s.intents)
-	mux.HandleFunc("GET /api/exploration/graph", s.explorationGraph)
-	mux.HandleFunc("GET /api/exploration/nodes", s.explorationNodes)
-	mux.HandleFunc("GET /api/exploration/activity", s.activity)
-	mux.HandleFunc("GET /api/exploration/activity/history", s.activityHistory)
-	mux.HandleFunc("GET /api/exploration/main-sessions", s.mainSessions)
-	mux.HandleFunc("POST /api/exploration/main-session/new", s.newMainSession)
-	mux.HandleFunc("GET /api/exploration/activity/stream", s.streamActivity)
-	mux.HandleFunc("GET /api/exploration/activity/{seq}", s.activityDetail)
-	mux.HandleFunc("GET /api/exploration/tokens", s.tokenStats)
-	mux.HandleFunc("GET /api/tokens/daily", s.tokenDailyStats)
-	mux.HandleFunc("GET /api/tokens/conversations", s.conversationTokens)
-	mux.HandleFunc("GET /api/tokens/usage", s.pgUsageStats) // global llm_usage aggregation (new dashboard view)
+	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.getFinding)
+	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
+	s.handle(mux, "POST /api/exploration/findings/{id}/deepen", perm.Authenticated, s.deepenFinding)
+	s.handle(mux, "GET /api/exploration/findings/{id}/retests", perm.Authenticated, s.listFindingRetests)
+	s.handle(mux, "GET /api/exploration/findings/retests/active", perm.Authenticated, s.listActiveFindingRetests)
+	s.handle(mux, "POST /api/exploration/findings/{id}/retests", perm.Authenticated, s.startFindingRetest)
+	s.handle(mux, "PATCH /api/exploration/findings/{id}", perm.Authenticated, s.patchFinding)
+	s.handle(mux, "POST /api/exploration/findings/bulk-status", perm.Authenticated, s.bulkPatchFindingStatus)
+	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Authenticated, s.bulkPatchFindingReportState)
+	s.handle(mux, "DELETE /api/exploration/findings/{id}", perm.Authenticated, s.deleteFinding)
+	s.handle(mux, "GET /api/exploration/intents", perm.Authenticated, s.intents)
+	s.handle(mux, "GET /api/exploration/graph", perm.Authenticated, s.explorationGraph)
+	s.handle(mux, "GET /api/exploration/nodes", perm.Authenticated, s.explorationNodes)
+	s.handle(mux, "GET /api/exploration/activity", perm.Authenticated, s.activity)
+	s.handle(mux, "GET /api/exploration/activity/history", perm.Authenticated, s.activityHistory)
+	s.handle(mux, "GET /api/exploration/main-sessions", perm.Authenticated, s.mainSessions)
+	s.handle(mux, "POST /api/exploration/main-session/new", perm.Authenticated, s.newMainSession)
+	s.handle(mux, "GET /api/exploration/activity/stream", perm.Authenticated, s.streamActivity)
+	s.handle(mux, "GET /api/exploration/activity/{seq}", perm.Authenticated, s.activityDetail)
+	s.handle(mux, "GET /api/exploration/tokens", perm.Authenticated, s.tokenStats)
+	s.handle(mux, "GET /api/tokens/daily", perm.Authenticated, s.tokenDailyStats)
+	s.handle(mux, "GET /api/tokens/conversations", perm.Authenticated, s.conversationTokens)
+	s.handle(mux, "GET /api/tokens/usage", perm.Authenticated, s.pgUsageStats) // global llm_usage aggregation (new dashboard view)
 
-	mux.HandleFunc("GET /api/audit", s.getAudit)
-	mux.HandleFunc("POST /api/gc", s.gc)
-	mux.HandleFunc("GET /api/traffic", s.getTraffic)
-	mux.HandleFunc("GET /api/traffic/hosts", s.getTrafficHosts)
-	mux.HandleFunc("DELETE /api/traffic", s.deleteTraffic)
-	mux.HandleFunc("DELETE /api/traffic/hosts", s.deleteTrafficHosts)
-	mux.HandleFunc("DELETE /api/traffic/all", s.deleteAllTraffic)
-	mux.HandleFunc("GET /api/traffic/exchange", s.getTrafficExchange)
-	mux.HandleFunc("GET /api/traffic/stream", s.getTrafficStream)
-	mux.HandleFunc("GET /api/traffic/blob", s.getTrafficBlob)
-	mux.HandleFunc("POST /api/traffic/ingest", s.ingestTraffic)
-	mux.HandleFunc("POST /api/traffic/replay", s.replayTraffic)
-	mux.HandleFunc("POST /api/traffic/stream-replay", s.streamReplayTraffic)
-	mux.HandleFunc("POST /api/traffic/import/har", s.importTrafficHAR)
-	mux.HandleFunc("GET /api/traffic/export/har", s.exportTrafficHAR)
-	mux.HandleFunc("GET /api/commands", s.pgListCommands)
-	mux.HandleFunc("GET /api/commands/stats", s.pgToolStats) // aggregate call counts per tool
-	mux.HandleFunc("GET /api/llm/records", s.pgListLLMRecords)
-	mux.HandleFunc("GET /api/llm/context/summary", s.pgLLMContextSummary)
-	mux.HandleFunc("DELETE /api/llm/records", s.pgDeleteLLMRecords)
-	mux.HandleFunc("GET /api/llm/records/tasks", s.pgLLMTasks)
-	mux.HandleFunc("GET /api/llm/records/by-model", s.pgTokenByModel) // aggregate this task's token usage by model
-	mux.HandleFunc("GET /api/llm/records/{id}", s.pgGetLLMRecord)
-	mux.HandleFunc("GET /api/settings", s.getSettings)
-	mux.HandleFunc("PUT /api/settings", s.putSettings)
-	mux.HandleFunc("GET /api/settings/noise", s.noiseStatus) // current noise profile + per-host counters (no reset)
+	s.handle(mux, "GET /api/audit", perm.Authenticated, s.getAudit)
+	s.handle(mux, "POST /api/gc", perm.Authenticated, s.gc)
+	s.handle(mux, "GET /api/traffic", perm.Authenticated, s.getTraffic)
+	s.handle(mux, "GET /api/traffic/hosts", perm.Authenticated, s.getTrafficHosts)
+	s.handle(mux, "DELETE /api/traffic", perm.Authenticated, s.deleteTraffic)
+	s.handle(mux, "DELETE /api/traffic/hosts", perm.Authenticated, s.deleteTrafficHosts)
+	s.handle(mux, "DELETE /api/traffic/all", perm.Authenticated, s.deleteAllTraffic)
+	s.handle(mux, "GET /api/traffic/exchange", perm.Authenticated, s.getTrafficExchange)
+	s.handle(mux, "GET /api/traffic/stream", perm.Authenticated, s.getTrafficStream)
+	s.handle(mux, "GET /api/traffic/blob", perm.Authenticated, s.getTrafficBlob)
+	s.handle(mux, "POST /api/traffic/ingest", perm.Authenticated, s.ingestTraffic)
+	s.handle(mux, "POST /api/traffic/replay", perm.Authenticated, s.replayTraffic)
+	s.handle(mux, "POST /api/traffic/import/har", perm.Authenticated, s.importTrafficHAR)
+	s.handle(mux, "GET /api/traffic/export/har", perm.Authenticated, s.exportTrafficHAR)
+	s.handle(mux, "GET /api/commands", perm.Authenticated, s.pgListCommands)
+	s.handle(mux, "GET /api/commands/stats", perm.Authenticated, s.pgToolStats) // aggregate call counts per tool
+	s.handle(mux, "GET /api/llm/records", perm.Authenticated, s.pgListLLMRecords)
+	s.handle(mux, "GET /api/llm/context/summary", perm.Authenticated, s.pgLLMContextSummary)
+	s.handle(mux, "DELETE /api/llm/records", perm.Authenticated, s.pgDeleteLLMRecords)
+	s.handle(mux, "GET /api/llm/records/tasks", perm.Authenticated, s.pgLLMTasks)
+	s.handle(mux, "GET /api/llm/records/by-model", perm.Authenticated, s.pgTokenByModel) // aggregate this task's token usage by model
+	s.handle(mux, "GET /api/llm/records/{id}", perm.Authenticated, s.pgGetLLMRecord)
+	s.handle(mux, "GET /api/settings", perm.Authenticated, s.getSettings)
+	s.handle(mux, "PUT /api/settings", perm.Authenticated, s.putSettings)
+	s.handle(mux, "GET /api/settings/noise", perm.Authenticated, s.noiseStatus) // current noise profile + per-host counters (no reset)
+	// rotas do fork preservadas na forma perm-aware do base:
+	s.handle(mux, "PATCH /api/exploration/findings/{id}/cvss", perm.Authenticated, s.patchFindingCVSS)
+	s.handle(mux, "POST /api/traffic/stream-replay", perm.Authenticated, s.streamReplayTraffic)
 	// Vulnerability IM push. Channels are "multi-instance + per-instance filter rules" resources, so they get their own group of
 	// REST endpoints instead of being stuffed into the flat /api/settings key-value store.
-	mux.HandleFunc("GET /api/notify/meta", s.notifyMeta)
-	mux.HandleFunc("GET /api/notify/channels", s.notifyListChannels)
-	mux.HandleFunc("POST /api/notify/channels", s.notifyCreateChannel)
-	mux.HandleFunc("PATCH /api/notify/channels/{id}", s.notifyUpdateChannel)
-	mux.HandleFunc("DELETE /api/notify/channels/{id}", s.notifyDeleteChannel)
-	mux.HandleFunc("POST /api/notify/channels/{id}/test", s.notifyTestChannel)
-	mux.HandleFunc("GET /api/notify/deliveries", s.notifyListDeliveries)
-	mux.HandleFunc("POST /api/notify/deliveries/{id}/retry", s.notifyRetryDelivery)
+	s.handle(mux, "GET /api/notify/meta", perm.Authenticated, s.notifyMeta)
+	s.handle(mux, "GET /api/notify/channels", perm.Authenticated, s.notifyListChannels)
+	s.handle(mux, "POST /api/notify/channels", perm.Authenticated, s.notifyCreateChannel)
+	s.handle(mux, "PATCH /api/notify/channels/{id}", perm.Authenticated, s.notifyUpdateChannel)
+	s.handle(mux, "DELETE /api/notify/channels/{id}", perm.Authenticated, s.notifyDeleteChannel)
+	s.handle(mux, "POST /api/notify/channels/{id}/test", perm.Authenticated, s.notifyTestChannel)
+	s.handle(mux, "GET /api/notify/deliveries", perm.Authenticated, s.notifyListDeliveries)
+	s.handle(mux, "POST /api/notify/deliveries/{id}/retry", perm.Authenticated, s.notifyRetryDelivery)
 	// Inbound chat bridges, one per transport kind (telegram).
-	mux.HandleFunc("GET /api/chat-bridges", s.chatBridgeList)
-	mux.HandleFunc("PUT /api/chat-bridges/{kind}", s.chatBridgeSave)
-	mux.HandleFunc("POST /api/chat-bridges/{kind}/test", s.chatBridgeTest)
-	mux.HandleFunc("POST /api/settings/web-search/test", s.testWebSearch)
-	mux.HandleFunc("GET /api/report", s.getReport)
-	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
-	mux.HandleFunc("POST /api/chat", s.chat)
-	mux.HandleFunc("POST /api/chat/upload", s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
-	mux.HandleFunc("GET /api/tasks/{id}/chat/status", s.taskChatStatus)
-	mux.HandleFunc("POST /api/tasks/{id}/chat/stop", s.stopChat)
+	s.handle(mux, "GET /api/chat-bridges", perm.Authenticated, s.chatBridgeList)
+	s.handle(mux, "PUT /api/chat-bridges/{kind}", perm.Authenticated, s.chatBridgeSave)
+	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Authenticated, s.chatBridgeTest)
+	s.handle(mux, "POST /api/settings/web-search/test", perm.Authenticated, s.testWebSearch)
+	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Authenticated, s.testGlobalProxy)
+	s.handle(mux, "GET /api/report", perm.Authenticated, s.getReport)
+	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
+	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
+	s.handle(mux, "POST /api/chat/upload", perm.Authenticated, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
+	s.handle(mux, "GET /api/tasks/{id}/chat/status", perm.Authenticated, s.taskChatStatus)
+	s.handle(mux, "POST /api/tasks/{id}/chat/stop", perm.Authenticated, s.stopChat)
 
 	// --- Admin API (PostgreSQL data source; new database & admin console plan) ---
-	mux.HandleFunc("DELETE /api/tasks/{id}", s.pgDeleteTask)
+	s.handle(mux, "DELETE /api/tasks/{id}", perm.Authenticated, s.pgDeleteTask)
 	// Agents
 	// conversations (chat page)
-	mux.HandleFunc("GET /api/conversations", s.pgListConversations)
-	mux.HandleFunc("POST /api/conversations", s.pgCreateConversation)
-	mux.HandleFunc("POST /api/conversations/delete/batch", s.pgDeleteConversationsBatch)
-	mux.HandleFunc("PATCH /api/conversations/{id}", s.pgRenameConversation)
-	mux.HandleFunc("PATCH /api/conversations/{id}/profile", s.pgUpdateConversation)
-	mux.HandleFunc("DELETE /api/conversations/{id}", s.pgDeleteConversation)
-	mux.HandleFunc("GET /api/conversations/{id}/messages", s.pgConversationMessages)
-	mux.HandleFunc("POST /api/conversations/{id}/messages", s.pgSendConversationMessage)
-	mux.HandleFunc("POST /api/conversations/{id}/stop", s.pgStopConversation)
-	mux.HandleFunc("GET /api/conversations/{id}/messages/{seq}", s.pgConversationMsgDetail)
-	mux.HandleFunc("GET /api/conversations/{id}/target-pins", s.convListTargetPins)
-	mux.HandleFunc("POST /api/conversations/{id}/target-pins/{pid}/revoke", s.convRevokeTargetPin)
+	s.handle(mux, "GET /api/conversations", perm.Authenticated, s.pgListConversations)
+	s.handle(mux, "POST /api/conversations", perm.Authenticated, s.pgCreateConversation)
+	s.handle(mux, "POST /api/conversations/delete/batch", perm.Authenticated, s.pgDeleteConversationsBatch)
+	s.handle(mux, "PATCH /api/conversations/{id}", perm.Authenticated, s.pgRenameConversation)
+	s.handle(mux, "PATCH /api/conversations/{id}/profile", perm.Authenticated, s.pgUpdateConversation)
+	s.handle(mux, "DELETE /api/conversations/{id}", perm.Authenticated, s.pgDeleteConversation)
+	s.handle(mux, "GET /api/conversations/{id}/messages", perm.Authenticated, s.pgConversationMessages)
+	s.handle(mux, "POST /api/conversations/{id}/messages", perm.Authenticated, s.pgSendConversationMessage)
+	s.handle(mux, "POST /api/conversations/{id}/stop", perm.Authenticated, s.pgStopConversation)
+	s.handle(mux, "GET /api/conversations/{id}/messages/{seq}", perm.Authenticated, s.pgConversationMsgDetail)
+	s.handle(mux, "GET /api/conversations/{id}/target-pins", perm.Authenticated, s.convListTargetPins)
+	s.handle(mux, "POST /api/conversations/{id}/target-pins/{pid}/revoke", perm.Authenticated, s.convRevokeTargetPin)
 
-	mux.HandleFunc("GET /api/agents", s.pgListAgents)
-	mux.HandleFunc("POST /api/agents", s.pgCreateAgent)
-	mux.HandleFunc("GET /api/agents/{key}", s.pgGetAgent)
-	mux.HandleFunc("PATCH /api/agents/{key}", s.pgUpdateAgent)
-	mux.HandleFunc("DELETE /api/agents/{key}", s.pgDeleteAgent)
-	mux.HandleFunc("PUT /api/agents/{key}/config", s.pgSaveAgentConfig)
-	mux.HandleFunc("PUT /api/agents/{key}/prompt", s.pgSavePrompt)
-	mux.HandleFunc("POST /api/agents/{key}/prompt/reset", s.pgResetPrompt)
-	mux.HandleFunc("PUT /api/agents/{key}/wrapup", s.pgSaveWrapup)
-	mux.HandleFunc("POST /api/agents/{key}/wrapup/reset", s.pgResetWrapup)
-	mux.HandleFunc("PUT /api/agents/{key}/wrapup/task-timeout", s.pgSaveTaskTimeoutWrapup)
-	mux.HandleFunc("POST /api/agents/{key}/wrapup/task-timeout/reset", s.pgResetTaskTimeoutWrapup)
-	mux.HandleFunc("GET /api/agents/{key}/triggers", s.pgListTriggers)
-	mux.HandleFunc("POST /api/agents/{key}/triggers", s.pgCreateTrigger)
-	mux.HandleFunc("PATCH /api/triggers/{id}", s.pgUpdateTrigger)
-	mux.HandleFunc("DELETE /api/triggers/{id}", s.pgDeleteTrigger)
-	mux.HandleFunc("GET /api/agents/{key}/prompts", s.pgListPromptVersions)
-	mux.HandleFunc("GET /api/agents/{key}/variables", s.pgPromptVars)
-	mux.HandleFunc("POST /api/agents/{key}/prompt/preview", s.pgPreviewPrompt)
-	mux.HandleFunc("GET /api/agents/{key}/visibility", s.pgGetAgentVisibility)
-	mux.HandleFunc("PUT /api/agents/{key}/visibility", s.pgSetAgentVisibility)
+	s.handle(mux, "GET /api/agents", perm.Authenticated, s.pgListAgents)
+	s.handle(mux, "POST /api/agents", perm.Authenticated, s.pgCreateAgent)
+	s.handle(mux, "GET /api/agents/{key}", perm.Authenticated, s.pgGetAgent)
+	s.handle(mux, "PATCH /api/agents/{key}", perm.Authenticated, s.pgUpdateAgent)
+	s.handle(mux, "DELETE /api/agents/{key}", perm.Authenticated, s.pgDeleteAgent)
+	s.handle(mux, "PUT /api/agents/{key}/config", perm.Authenticated, s.pgSaveAgentConfig)
+	s.handle(mux, "PUT /api/agents/{key}/prompt", perm.Authenticated, s.pgSavePrompt)
+	s.handle(mux, "POST /api/agents/{key}/prompt/reset", perm.Authenticated, s.pgResetPrompt)
+	s.handle(mux, "PUT /api/agents/{key}/wrapup", perm.Authenticated, s.pgSaveWrapup)
+	s.handle(mux, "POST /api/agents/{key}/wrapup/reset", perm.Authenticated, s.pgResetWrapup)
+	s.handle(mux, "PUT /api/agents/{key}/wrapup/task-timeout", perm.Authenticated, s.pgSaveTaskTimeoutWrapup)
+	s.handle(mux, "POST /api/agents/{key}/wrapup/task-timeout/reset", perm.Authenticated, s.pgResetTaskTimeoutWrapup)
+	s.handle(mux, "GET /api/agents/{key}/triggers", perm.Authenticated, s.pgListTriggers)
+	s.handle(mux, "POST /api/agents/{key}/triggers", perm.Authenticated, s.pgCreateTrigger)
+	s.handle(mux, "PATCH /api/triggers/{id}", perm.Authenticated, s.pgUpdateTrigger)
+	s.handle(mux, "DELETE /api/triggers/{id}", perm.Authenticated, s.pgDeleteTrigger)
+	s.handle(mux, "GET /api/agents/{key}/prompts", perm.Authenticated, s.pgListPromptVersions)
+	s.handle(mux, "GET /api/agents/{key}/variables", perm.Authenticated, s.pgPromptVars)
+	s.handle(mux, "POST /api/agents/{key}/prompt/preview", perm.Authenticated, s.pgPreviewPrompt)
+	s.handle(mux, "GET /api/agents/{key}/visibility", perm.Authenticated, s.pgGetAgentVisibility)
+	s.handle(mux, "PUT /api/agents/{key}/visibility", perm.Authenticated, s.pgSetAgentVisibility)
 	// built-in tool catalog (description/param defaults editable, bound per agent; key and handler live in code)
-	mux.HandleFunc("GET /api/tools", s.pgListTools)
-	mux.HandleFunc("PUT /api/tools/{key}", s.pgUpdateTool)
-	mux.HandleFunc("POST /api/tools/custom", s.pgCreateCustomTool)
-	mux.HandleFunc("POST /api/tools/custom/test", s.pgTestCustomTool)
-	mux.HandleFunc("PUT /api/tools/custom/{key}", s.pgUpdateCustomTool)
-	mux.HandleFunc("DELETE /api/tools/custom/{key}", s.pgDeleteCustomTool)
-	mux.HandleFunc("POST /api/settings/python/detect", s.pgDetectPython)
-	mux.HandleFunc("POST /api/tools/{key}/reset", s.pgResetTool)
+	s.handle(mux, "GET /api/tools", perm.Authenticated, s.pgListTools)
+	s.handle(mux, "PUT /api/tools/{key}", perm.Authenticated, s.pgUpdateTool)
+	s.handle(mux, "POST /api/tools/custom", perm.Authenticated, s.pgCreateCustomTool)
+	s.handle(mux, "POST /api/tools/custom/test", perm.Authenticated, s.pgTestCustomTool)
+	s.handle(mux, "PUT /api/tools/custom/{key}", perm.Authenticated, s.pgUpdateCustomTool)
+	s.handle(mux, "DELETE /api/tools/custom/{key}", perm.Authenticated, s.pgDeleteCustomTool)
+	s.handle(mux, "POST /api/settings/python/detect", perm.Authenticated, s.pgDetectPython)
+	s.handle(mux, "POST /api/tools/{key}/reset", perm.Authenticated, s.pgResetTool)
 	// MCP CRUD
-	mux.HandleFunc("GET /api/mcp", s.pgListMCP)
-	mux.HandleFunc("POST /api/mcp", s.pgSaveMCP)
-	mux.HandleFunc("DELETE /api/mcp/{id}", s.pgDeleteMCP)
-	mux.HandleFunc("GET /api/mcp/{id}/tools", s.pgMCPTools)
-	mux.HandleFunc("POST /api/mcp/{id}/refresh", s.pgRefreshMCP)
+	s.handle(mux, "GET /api/mcp", perm.Authenticated, s.pgListMCP)
+	s.handle(mux, "POST /api/mcp", perm.Authenticated, s.pgSaveMCP)
+	s.handle(mux, "DELETE /api/mcp/{id}", perm.Authenticated, s.pgDeleteMCP)
+	s.handle(mux, "GET /api/mcp/{id}/tools", perm.Authenticated, s.pgMCPTools)
+	s.handle(mux, "POST /api/mcp/{id}/refresh", perm.Authenticated, s.pgRefreshMCP)
 	// asset sync — ScopeSentry data source
-	mux.HandleFunc("GET /api/sync/scopesentry/status", s.syncSSStatus)
-	mux.HandleFunc("POST /api/sync/scopesentry/datasource", s.syncSSDatasource)
-	mux.HandleFunc("GET /api/sync/scopesentry/projects", s.syncSSProjects)
-	mux.HandleFunc("GET /api/sync/scopesentry/tasks", s.syncSSTasks)
-	mux.HandleFunc("POST /api/sync/scopesentry/sync", s.syncSSRun)
+	s.handle(mux, "GET /api/sync/scopesentry/status", perm.Authenticated, s.syncSSStatus)
+	s.handle(mux, "POST /api/sync/scopesentry/datasource", perm.Authenticated, s.syncSSDatasource)
+	s.handle(mux, "GET /api/sync/scopesentry/projects", perm.Authenticated, s.syncSSProjects)
+	s.handle(mux, "GET /api/sync/scopesentry/tasks", perm.Authenticated, s.syncSSTasks)
+	s.handle(mux, "POST /api/sync/scopesentry/sync", perm.Authenticated, s.syncSSRun)
 	// Skill CRUD (filesystem)
-	mux.HandleFunc("GET /api/skills", s.fsListSkills)
-	mux.HandleFunc("POST /api/skills", s.fsCreateSkill)
-	mux.HandleFunc("POST /api/skills/upload", s.fsUploadSkill)
-	mux.HandleFunc("DELETE /api/skills/{name}", s.fsDeleteSkill)
-	mux.HandleFunc("GET /api/skills/missing", s.fsMissingSkills)   // names of skills that were invoked but do not exist
-	mux.HandleFunc("GET /api/skills/{name}/usage", s.fsSkillUsage) // recent invocations of one skill
-	mux.HandleFunc("PUT /api/skills/{name}/meta", s.fsUpdateSkillMeta)
-	mux.HandleFunc("POST /api/skills/{name}/dirs", s.fsCreateDir)
-	mux.HandleFunc("GET /api/skills/{name}/files", s.fsListFiles)
+	s.handle(mux, "GET /api/skills", perm.Authenticated, s.fsListSkills)
+	s.handle(mux, "POST /api/skills", perm.Authenticated, s.fsCreateSkill)
+	s.handle(mux, "POST /api/skills/upload", perm.Authenticated, s.fsUploadSkill)
+	s.handle(mux, "DELETE /api/skills/{name}", perm.Authenticated, s.fsDeleteSkill)
+	s.handle(mux, "GET /api/skills/missing", perm.Authenticated, s.fsMissingSkills)   // names of skills that were invoked but do not exist
+	s.handle(mux, "GET /api/skills/{name}/usage", perm.Authenticated, s.fsSkillUsage) // recent invocations of one skill
+	s.handle(mux, "PUT /api/skills/{name}/meta", perm.Authenticated, s.fsUpdateSkillMeta)
+	s.handle(mux, "POST /api/skills/{name}/dirs", perm.Authenticated, s.fsCreateDir)
+	s.handle(mux, "GET /api/skills/{name}/files", perm.Authenticated, s.fsListFiles)
 	// {file...} captures path segments including slashes (e.g. scripts/extract.py)
-	mux.HandleFunc("GET /api/skills/{name}/files/{file...}", s.fsReadFile)
-	mux.HandleFunc("PUT /api/skills/{name}/files/{file...}", s.fsWriteFile)
-	mux.HandleFunc("DELETE /api/skills/{name}/files/{file...}", s.fsDeletePath)
+	s.handle(mux, "GET /api/skills/{name}/files/{file...}", perm.Authenticated, s.fsReadFile)
+	s.handle(mux, "PUT /api/skills/{name}/files/{file...}", perm.Authenticated, s.fsWriteFile)
+	s.handle(mux, "DELETE /api/skills/{name}/files/{file...}", perm.Authenticated, s.fsDeletePath)
 	// MCP resource-side visibility (more specific skill routes match first)
-	mux.HandleFunc("GET /api/visibility/{kind}/{id}", s.pgResourceVisibility)
-	mux.HandleFunc("POST /api/visibility/toggle", s.pgToggleVisibility)
+	s.handle(mux, "GET /api/visibility/{kind}/{id}", perm.Authenticated, s.pgResourceVisibility)
+	s.handle(mux, "POST /api/visibility/toggle", perm.Authenticated, s.pgToggleVisibility)
 	// Skill visibility (by name, more specific, takes priority over the wildcard routes above)
-	mux.HandleFunc("GET /api/visibility/skill/{name}", s.pgSkillVisibility)
-	mux.HandleFunc("POST /api/visibility/skill/toggle", s.pgToggleSkillVisibility)
+	s.handle(mux, "GET /api/visibility/skill/{name}", perm.Authenticated, s.pgSkillVisibility)
+	s.handle(mux, "POST /api/visibility/skill/toggle", perm.Authenticated, s.pgToggleSkillVisibility)
 	// LLM multi-profile
-	mux.HandleFunc("GET /api/llm/profiles", s.pgListProfiles)
-	mux.HandleFunc("POST /api/llm/profiles", s.pgSaveProfile)
-	mux.HandleFunc("DELETE /api/llm/profiles/{id}", s.pgDeleteProfile)
-	mux.HandleFunc("POST /api/llm/profiles/active", s.pgActivateProfile)
-	mux.HandleFunc("GET /api/llm/retry-policy", s.pgGetLLMRetryPolicy)
-	mux.HandleFunc("POST /api/llm/retry-policy", s.pgSaveLLMRetryPolicy)
-	mux.HandleFunc("GET /api/llm/pool", s.pgLLMPoolStatus)
-	mux.HandleFunc("POST /api/llm/pool/reset", s.pgLLMPoolReset)
-	mux.HandleFunc("POST /api/llm/models", s.pgListModels)
+	s.handle(mux, "GET /api/llm/profiles", perm.Authenticated, s.pgListProfiles)
+	s.handle(mux, "POST /api/llm/profiles", perm.Authenticated, s.pgSaveProfile)
+	s.handle(mux, "DELETE /api/llm/profiles/{id}", perm.Authenticated, s.pgDeleteProfile)
+	s.handle(mux, "POST /api/llm/profiles/active", perm.Authenticated, s.pgActivateProfile)
+	s.handle(mux, "GET /api/llm/retry-policy", perm.Authenticated, s.pgGetLLMRetryPolicy)
+	s.handle(mux, "POST /api/llm/retry-policy", perm.Authenticated, s.pgSaveLLMRetryPolicy)
+	s.handle(mux, "GET /api/llm/pool", perm.Authenticated, s.pgLLMPoolStatus)
+	s.handle(mux, "POST /api/llm/pool/reset", perm.Authenticated, s.pgLLMPoolReset)
+	s.handle(mux, "POST /api/llm/models", perm.Authenticated, s.pgListModels)
 
 	// interception rule management
-	mux.HandleFunc("GET /api/intercept/rules", s.interceptListRules)
-	mux.HandleFunc("POST /api/intercept/rules", s.interceptCreateRule)
-	mux.HandleFunc("PUT /api/intercept/rules/{id}", s.interceptUpdateRule)
-	mux.HandleFunc("DELETE /api/intercept/rules/{id}", s.interceptDeleteRule)
-	mux.HandleFunc("POST /api/intercept/rules/{id}/toggle", s.interceptToggleRule)
+	s.handle(mux, "GET /api/intercept/rules", perm.Authenticated, s.interceptListRules)
+	s.handle(mux, "POST /api/intercept/rules", perm.Authenticated, s.interceptCreateRule)
+	s.handle(mux, "PUT /api/intercept/rules/{id}", perm.Authenticated, s.interceptUpdateRule)
+	s.handle(mux, "DELETE /api/intercept/rules/{id}", perm.Authenticated, s.interceptDeleteRule)
+	s.handle(mux, "POST /api/intercept/rules/{id}/toggle", perm.Authenticated, s.interceptToggleRule)
 
 	// capture-proxy rewrite rule management (stored and compiled; not applied by the proxy yet)
-	mux.HandleFunc("GET /api/traffic/rewrite-rules", s.rewriteListRules)
-	mux.HandleFunc("POST /api/traffic/rewrite-rules", s.rewriteCreateRule)
-	mux.HandleFunc("PUT /api/traffic/rewrite-rules/{id}", s.rewriteUpdateRule)
-	mux.HandleFunc("DELETE /api/traffic/rewrite-rules/{id}", s.rewriteDeleteRule)
-	mux.HandleFunc("POST /api/traffic/rewrite-rules/{id}/toggle", s.rewriteToggleRule)
+	s.handle(mux, "GET /api/traffic/rewrite-rules", perm.Authenticated, s.rewriteListRules)
+	s.handle(mux, "POST /api/traffic/rewrite-rules", perm.Authenticated, s.rewriteCreateRule)
+	s.handle(mux, "PUT /api/traffic/rewrite-rules/{id}", perm.Authenticated, s.rewriteUpdateRule)
+	s.handle(mux, "DELETE /api/traffic/rewrite-rules/{id}", perm.Authenticated, s.rewriteDeleteRule)
+	s.handle(mux, "POST /api/traffic/rewrite-rules/{id}/toggle", perm.Authenticated, s.rewriteToggleRule)
+	// Proxy pool (#545): stored candidates for the global proxy; activating one sets it.
+	s.handle(mux, "GET /api/proxy-pool", perm.Authenticated, s.proxyPoolList)
+	s.handle(mux, "POST /api/proxy-pool", perm.Authenticated, s.proxyPoolCreate)
+	s.handle(mux, "PATCH /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolUpdate)
+	s.handle(mux, "DELETE /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolDelete)
+	s.handle(mux, "POST /api/proxy-pool/{id}/activate", perm.Authenticated, s.proxyPoolActivate)
 
 	// capture-proxy constrained Go tampering hooks (P4.2, operator-only, opt-in via ARTEX_TAMPER_HOOKS_ENABLED)
-	mux.HandleFunc("GET /api/traffic/hooks", s.tamperListHooks)
-	mux.HandleFunc("POST /api/traffic/hooks", s.tamperCreateHook)
-	mux.HandleFunc("PUT /api/traffic/hooks/{id}", s.tamperUpdateHook)
-	mux.HandleFunc("DELETE /api/traffic/hooks/{id}", s.tamperDeleteHook)
-	mux.HandleFunc("POST /api/traffic/hooks/{id}/toggle", s.tamperToggleHook)
-	mux.HandleFunc("GET /api/traffic/hooks/{id}/versions", s.tamperListHookVersions)
-	mux.HandleFunc("POST /api/traffic/hooks/{id}/rollback", s.tamperRollbackHook)
-	mux.HandleFunc("POST /api/traffic/hooks/dry-run", s.tamperDryRunHook)
+	s.handle(mux, "GET /api/traffic/hooks", perm.Authenticated, s.tamperListHooks)
+	s.handle(mux, "POST /api/traffic/hooks", perm.Authenticated, s.tamperCreateHook)
+	s.handle(mux, "PUT /api/traffic/hooks/{id}", perm.Authenticated, s.tamperUpdateHook)
+	s.handle(mux, "DELETE /api/traffic/hooks/{id}", perm.Authenticated, s.tamperDeleteHook)
+	s.handle(mux, "POST /api/traffic/hooks/{id}/toggle", perm.Authenticated, s.tamperToggleHook)
+	s.handle(mux, "GET /api/traffic/hooks/{id}/versions", perm.Authenticated, s.tamperListHookVersions)
+	s.handle(mux, "POST /api/traffic/hooks/{id}/rollback", perm.Authenticated, s.tamperRollbackHook)
+	s.handle(mux, "POST /api/traffic/hooks/dry-run", perm.Authenticated, s.tamperDryRunHook)
 
 	// asset interception rule management (global blocklist: domains/IPs/URLs/CIDRs)
-	mux.HandleFunc("GET /api/asset-intercept/rules", s.assetInterceptListRules)
-	mux.HandleFunc("POST /api/asset-intercept/rules", s.assetInterceptCreateRule)
-	mux.HandleFunc("PUT /api/asset-intercept/rules/{id}", s.assetInterceptUpdateRule)
-	mux.HandleFunc("DELETE /api/asset-intercept/rules/{id}", s.assetInterceptDeleteRule)
-	mux.HandleFunc("POST /api/asset-intercept/rules/{id}/toggle", s.assetInterceptToggleRule)
+	s.handle(mux, "GET /api/asset-intercept/rules", perm.Authenticated, s.assetInterceptListRules)
+	s.handle(mux, "POST /api/asset-intercept/rules", perm.Authenticated, s.assetInterceptCreateRule)
+	s.handle(mux, "PUT /api/asset-intercept/rules/{id}", perm.Authenticated, s.assetInterceptUpdateRule)
+	s.handle(mux, "DELETE /api/asset-intercept/rules/{id}", perm.Authenticated, s.assetInterceptDeleteRule)
+	s.handle(mux, "POST /api/asset-intercept/rules/{id}/toggle", perm.Authenticated, s.assetInterceptToggleRule)
 
-	mux.HandleFunc("GET /api/intercept/pending", s.interceptListPending)
-	mux.HandleFunc("GET /api/intercept/pending/{id}", s.interceptGetOne)
-	mux.HandleFunc("POST /api/intercept/pending/{id}/decide", s.interceptDecide)
-	mux.HandleFunc("POST /api/intercept/pending/batch-decide", s.interceptBatchDecide)
-	mux.HandleFunc("POST /api/intercept/pending/{id}/always-allow", s.interceptAlwaysAllow) // creates an argv allow rule; the request stays pending
-	mux.HandleFunc("GET /api/intercept/history", s.interceptHistory)
-	mux.HandleFunc("GET /api/intercept/history/{id}", s.interceptDetail)
-	mux.HandleFunc("GET /api/intercept/history/{id}/execution", s.interceptExecution)
-	mux.HandleFunc("GET /api/intercept/task/{taskID}", s.interceptListTaskItems)
-	mux.HandleFunc("GET /api/intercept/tool-config", s.interceptGetToolConfig)
-	mux.HandleFunc("PUT /api/intercept/tool-config", s.interceptSetToolConfig)
-	mux.HandleFunc("GET /api/target-gate/exemptions", s.targetGateGetExemptions)
-	mux.HandleFunc("PUT /api/target-gate/exemptions", s.targetGateSetExemptions)
-	mux.HandleFunc("GET /api/target-gate/exemptions/history", s.targetGateExemptionHistory)
-	mux.HandleFunc("GET /api/intercept/judge", s.interceptGetJudgeConfig)
-	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
-	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage)  // cumulative token usage of fallback approval
-	mux.HandleFunc("GET /api/intercept/decisions", s.interceptListDecisions) // append-only decision ledger (every resolved intercept)
+	s.handle(mux, "GET /api/intercept/pending", perm.Authenticated, s.interceptListPending)
+	s.handle(mux, "GET /api/intercept/pending/{id}", perm.Authenticated, s.interceptGetOne)
+	s.handle(mux, "POST /api/intercept/pending/{id}/decide", perm.Authenticated, s.interceptDecide)
+	s.handle(mux, "POST /api/intercept/pending/batch-decide", perm.Authenticated, s.interceptBatchDecide)
+	s.handle(mux, "POST /api/intercept/pending/{id}/always-allow", perm.Authenticated, s.interceptAlwaysAllow) // creates an argv allow rule; the request stays pending
+	s.handle(mux, "GET /api/intercept/history", perm.Authenticated, s.interceptHistory)
+	s.handle(mux, "GET /api/intercept/history/{id}", perm.Authenticated, s.interceptDetail)
+	s.handle(mux, "GET /api/intercept/history/{id}/execution", perm.Authenticated, s.interceptExecution)
+	s.handle(mux, "GET /api/intercept/task/{taskID}", perm.Authenticated, s.interceptListTaskItems)
+	s.handle(mux, "GET /api/intercept/task/{taskID}/pending-summary", perm.Authenticated, s.interceptTaskPendingSummary)
+	s.handle(mux, "GET /api/intercept/tool-config", perm.Authenticated, s.interceptGetToolConfig)
+	s.handle(mux, "PUT /api/intercept/tool-config", perm.Authenticated, s.interceptSetToolConfig)
+	s.handle(mux, "GET /api/target-gate/exemptions", perm.Authenticated, s.targetGateGetExemptions)
+	s.handle(mux, "PUT /api/target-gate/exemptions", perm.Authenticated, s.targetGateSetExemptions)
+	s.handle(mux, "GET /api/target-gate/exemptions/history", perm.Authenticated, s.targetGateExemptionHistory)
+	s.handle(mux, "GET /api/target-gate/posture", perm.Authenticated, s.targetGatePosture)
+	s.handle(mux, "GET /api/intercept/judge", perm.Authenticated, s.interceptGetJudgeConfig)
+	s.handle(mux, "PUT /api/intercept/judge", perm.Authenticated, s.interceptSetJudgeConfig)
+	s.handle(mux, "GET /api/intercept/judge/usage", perm.Authenticated, s.interceptJudgeUsage) // cumulative token usage of fallback approval
+	// rotas do fork preservadas na forma perm-aware do base:
+	s.handle(mux, "GET /api/intercept/decisions", perm.Authenticated, s.interceptListDecisions) // append-only decision ledger (every resolved intercept)
 
-	// /api/* goes through CORS + JWT; everything else is served by the embedded
-	// frontend (public — auth is enforced client-side and on the API). With the
+	return mux
+}
+
+func (s *Server) Handler() http.Handler {
+	return s.handlerFor(s.apiRoutes())
+}
+
+// handlerFor builds the production handler around an API mux. Handler uses
+// it with the real route table; tests use it with their own routes, so they
+// exercise the same chain.
+func (s *Server) handlerFor(mux *apiMux) http.Handler {
+	// /api/* goes through CORS, JWT and the route permission check (routes.go);
+	// everything else is served by the embedded frontend (public — auth is
+	// enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := cors(s.requireAuth(mux))
+	securedAPI := cors(s.requireAuth(s.requirePerm(mux)))
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Posture is a live security snapshot. Set no-store before auth so counts
+		// and 401/503 responses cannot be reused from a browser or proxy cache.
+		if r.URL.Path == "/api/target-gate/posture" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		securedAPI.ServeHTTP(w, r)
+	})
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	webui := s.webuiHandler()
@@ -817,8 +1162,8 @@ func (s *Server) Handler() http.Handler {
 // --- handlers ---
 
 // health answers without a token (requireAuth exempts it), but only a caller
-// with a valid token gets the service name and version; the web UI's top bar
-// reads the version, and sends its token.
+// with a valid token gets the service name and version; the web UI's
+// preferences panel reads the version, and sends its token.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if !s.sessionOK(extractToken(r)) {
 		writeJSON(w, 200, map[string]any{"ok": true})
@@ -1188,6 +1533,253 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[task] #%s batch-reopened %d blocked intents", t.ID, n)
 	}
 	writeJSON(w, 200, map[string]any{"id": t.ID, "reopened": n, "queued": queued})
+}
+
+// getLLM returns the current LLM config (key never exposed).
+func (s *Server) getLLM(w http.ResponseWriter, r *http.Request) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	writeJSON(w, 200, map[string]any{
+		"configured":       s.llmOn,
+		"provider":         s.llmCfg.Provider(),
+		"model":            s.llmCfg.Model,
+		"base_url":         s.llmCfg.BaseURL,
+		"proxy":            maskedSecret(s.llmCfg.Proxy),
+		"proxy_set":        s.llmCfg.Proxy != "",
+		"key_set":          s.llmCfg.APIKey != "",
+		"rate_per_second":  s.llmCfg.RatePerSecond,
+		"rate_per_minute":  s.llmCfg.RatePerMinute,
+		"context_window_k": s.llmCfg.ContextWindowK,
+		"thinking_type":    s.llmCfg.ThinkingType,
+		"reasoning_effort": s.llmCfg.ReasoningEffort,
+	})
+}
+
+// testLLM makes a real minimal completion to verify the config works.
+func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Provider         string  `json:"provider"`
+		Model            string  `json:"model"`
+		BaseURL          string  `json:"base_url"`
+		Proxy            string  `json:"proxy"`
+		APIKey           string  `json:"api_key"`
+		ThinkingType     string  `json:"thinking_type"`
+		ReasoningEffort  string  `json:"reasoning_effort"`
+		ProfileID        *int64  `json:"profile_id"`         // passed when testing a stored profile: if api_key is empty, its stored key is used
+		Streaming        *bool   `json:"streaming"`          // omitted = streaming, the same defaults as when saving a profile
+		SessionHeaderKey *string `json:"session_header_key"` // non-empty = the test also sends this custom session header, with a one-off random session id as the value
+		UserAgent        string  `json:"user_agent"`         // non-empty = the test overrides the User-Agent header with this value (mirrors production)
+		CustomHeaders    string  `json:"custom_headers"`
+		// Which request key carries the output cap (openai format only): "" = max_tokens,
+		// "max_completion_tokens" = the newer key. Omitted (nil) = the stored profile's choice.
+		MaxTokensField      *string `json:"max_tokens_field"`
+		SessionHeaderMode   *string `json:"session_header_mode"`
+		SessionRecoveryMode *string `json:"session_recovery_mode"`
+		PromptCacheKeyMode  *string `json:"prompt_cache_key_mode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	// A stored profile must be tested AS STORED: the list-view test button
+	// sends only profile_id, and ConfigFrom's defaults for an empty
+	// provider/base_url point at the canonical provider endpoint, sending this
+	// profile's key to the wrong host (the stored-key 401s). Fill whatever the
+	// form left empty from the row first; explicit form values still win.
+	var stored *db.LLMProfile
+	if req.ProfileID != nil {
+		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
+			stored = p
+		}
+	}
+	if isMaskedSecret(req.Proxy) { // the form echoes the masked proxy: test with the stored one
+		req.Proxy = ""
+		if stored == nil {
+			s.cfgMu.Lock()
+			req.Proxy = s.llmCfg.Proxy
+			s.cfgMu.Unlock()
+		}
+	}
+	if stored != nil {
+		if strings.TrimSpace(req.Provider) == "" {
+			req.Provider = stored.Format
+		}
+		if strings.TrimSpace(req.Model) == "" {
+			req.Model = stored.Model
+		}
+		if strings.TrimSpace(req.BaseURL) == "" {
+			req.BaseURL = stored.BaseURL
+		}
+		if strings.TrimSpace(req.Proxy) == "" {
+			req.Proxy = stored.Proxy
+		}
+		if req.Streaming == nil {
+			st := stored.Streaming
+			req.Streaming = &st
+		}
+		if strings.TrimSpace(req.ThinkingType) == "" {
+			req.ThinkingType = stored.ThinkingType
+		}
+		if strings.TrimSpace(req.ReasoningEffort) == "" {
+			req.ReasoningEffort = stored.ReasoningEffort
+		}
+	}
+	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
+	// mirror production: send the SAME thinking params so a provider that rejects the
+	// reasoning_effort/thinking field fails the test too (no false "test ok, run 400").
+	cfg.ThinkingType = req.ThinkingType
+	cfg.ReasoningEffort = req.ReasoningEffort
+	// Likewise, the streaming mode follows that profile's choice: endpoints supporting only one of the two channels must fail
+	// here already, instead of discovering mid-conversation that "the profile that passed the test cannot run at all".
+	if req.Streaming != nil {
+		cfg.Stream = *req.Streaming
+	}
+	// The output-cap key follows the profile as well: OpenAI reasoning models reject
+	// max_tokens with unsupported_parameter, so a profile set to max_completion_tokens
+	// must be tested with that key, or the test 400s while conversations would work.
+	// Same normalization as saving a profile: only openai + the known value survives.
+	if req.MaxTokensField != nil {
+		cfg.MaxTokensField = strings.TrimSpace(*req.MaxTokensField)
+	} else if stored != nil {
+		cfg.MaxTokensField = stored.MaxTokensField
+	}
+	if cfg.Format != llm.FormatOpenAI || cfg.MaxTokensField != llm.MaxTokensFieldCompletion {
+		cfg.MaxTokensField = ""
+	}
+	// The custom session header name follows that profile too: when non-empty, the test request also sends it (value is a one-off random session id,
+	// see TestConnection). Endpoints like opencode zen that mandate x-opencode-session return
+	// 400 without it, so the test path must send it too — otherwise "chat works, test 400s".
+	key, opts, affinityErr := resolveAffinityInput(affinityInput{req.SessionHeaderKey, req.SessionHeaderMode, req.SessionRecoveryMode, req.PromptCacheKeyMode}, stored)
+	if affinityErr != nil {
+		writeErr(w, 400, affinityErr.Error())
+		return
+	}
+	cfg.SessionHeaderKey, cfg.Options = key, opts
+
+	// The custom User-Agent follows the profile too, so the test request uses the
+	// exact UA a real conversation would; the form value wins, else the stored one.
+	cfg.UserAgent = strings.TrimSpace(req.UserAgent)
+	if stored != nil && cfg.UserAgent == "" {
+		cfg.UserAgent = strings.TrimSpace(stored.UserAgent)
+	}
+	// Same rule as saving a profile: a value with control characters or over the
+	// length cap never reaches the wire, not even from the test button.
+	ua, err := agent.ValidateUserAgent(cfg.UserAgent)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	cfg.UserAgent = ua
+	cfg.CustomHeaders = req.CustomHeaders
+	if stored != nil && cfg.CustomHeaders == "" && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy) {
+		cfg.CustomHeaders = stored.CustomHeaders
+	}
+	if _, err := agent.ParseBedrockGatewayHeaders(cfg.CustomHeaders); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	// Keyless formats (Ollama) skip the key resolution entirely.
+	if cfg.NeedsAPIKey() {
+		// API key resolution precedence: form input > the named profile's stored key > the global config's key.
+		// A stored profile's key is never sent back to the browser, so the form is empty when testing a stored profile and the key comes from the DB.
+		// Saved credentials follow only their saved endpoint and proxy. An HTTP
+		// proxy can observe a plaintext gateway request even when its URL is unchanged.
+		withheld := false
+		if stored != nil && cfg.APIKey == "" {
+			if sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy) {
+				// Trim like ConfigFrom does for form values: a key stored with
+				// surrounding whitespace runs fine in conversations (the runtime
+				// path re-trims) but would be sent raw here and fail auth.
+				cfg.APIKey = strings.TrimSpace(stored.APIKey)
+			} else {
+				withheld = true
+			}
+		}
+		if cfg.APIKey == "" {
+			s.cfgMu.Lock()
+			global := s.llmCfg
+			s.cfgMu.Unlock()
+			if global.APIKey != "" {
+				if sameLLMCredentialRoute(cfg, global.Provider(), global.BaseURL, global.Proxy) {
+					cfg.APIKey = global.APIKey
+					if cfg.CustomHeaders == "" {
+						cfg.CustomHeaders = global.CustomHeaders
+					}
+				} else {
+					withheld = true
+				}
+			}
+		}
+		if cfg.APIKey == "" {
+			msg := "no API key provided"
+			if withheld {
+				msg = "no API key provided: the saved key is only sent through its saved endpoint and proxy; enter the key to test a different base URL, provider, or proxy"
+			}
+			writeJSON(w, 200, map[string]any{"ok": false, "error": msg})
+			return
+		}
+	}
+	// The test sends a real request to the base URL and proxy the form names and
+	// returns the reply or the error text. Same guard as POST /api/llm/models:
+	// both URLs are validated before anything is sent (only public addresses,
+	// or an exact host:port listed in ARTEX_LLM_PRIVATE_ENDPOINTS), and every
+	// connection and redirect goes through it, so the button cannot reach
+	// loopback, private or instance-metadata addresses.
+	guard := newModelURLGuard(s)
+	var proxyURL *url.URL
+	if p := strings.TrimSpace(cfg.Proxy); p != "" {
+		if proxyURL, err = guard.validateURL(r.Context(), p, "proxy"); err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+	}
+	if cfg.Format == agent.FormatOllama && strings.TrimSpace(req.BaseURL) == "" {
+		guard.allowDefaultOllama()
+	} else if strings.TrimSpace(cfg.BaseURL) != "" {
+		if _, err := guard.validateURL(r.Context(), cfg.BaseURL, "endpoint"); err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+	}
+	transport := s.modelTransport(guard, proxyURL)
+	defer transport.CloseIdleConnections()
+	cfg.HTTPTransport = transport
+	cfg.RedirectPolicy = guard
+	// Retry params do [not] go into the connection test: the test has a 30s hard timeout, and stacking the configured retry counts/long intervals on top
+	// would only turn a perfectly usable endpoint into a "timeout failure". The test asks "does this endpoint work at all"; retry pacing
+	// is a runtime concern.
+	lat, reply, err := agent.TestConnection(r.Context(), cfg)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	// Return the model's actual reply so a "passed" test has evidence: you can see it really spoke, not just an HTTP 200.
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(reply),
+		"policy": func() llmpolicy.Policy { p, _ := cfg.CachePolicy(); return p }(),
+	})
+}
+
+// sameLLMEndpoint reports whether two provider/base URL pairs resolve to the same
+// endpoint after ConfigFrom's normalization (trimmed, endpoint suffix stripped;
+// an empty base URL means the provider's canonical host). A saved API key may only
+// be sent when the request's endpoint matches the one it was saved for.
+func sameLLMEndpoint(provA, baseA, provB, baseB string) bool {
+	a := agent.ConfigFrom(provA, "", baseA, "", "")
+	b := agent.ConfigFrom(provB, "", baseB, "", "")
+	return a.Format == b.Format && a.BaseURL == b.BaseURL
+}
+
+// truncateReply clips a connection-test reply for display. A model told to answer
+// "OK" can still ramble (or think out loud); the UI only needs enough to show it
+// really said something. Rune-based so multibyte text never splits mid-character.
+func truncateReply(s string) string {
+	const max = 200
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
 }
 
 type createTaskReq struct {
@@ -2013,7 +2605,7 @@ func (s *Server) nodeAnchoredAssets(t *Task, nodeIDs []int64) map[string][]Findi
 // csvValues splits a comma-separated query parameter, dropping empty entries.
 func csvValues(s string) []string {
 	out := []string{}
-	for _, part := range strings.Split(s, ",") {
+	for part := range strings.SplitSeq(s, ",") {
 		if v := strings.TrimSpace(part); v != "" {
 			out = append(out, v)
 		}
@@ -2193,3 +2785,74 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		"remaining_seconds": remS,
 	})
 }
+
+// testGlobalProxy checks that a request through the global proxy works, without
+// saving anything. It uses the proxy from the form, or the saved one when the
+// form echoes the masked placeholder, and reports latency and the egress IP.
+// The proxy address itself is never echoed back: it may carry credentials.
+func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Proxy string `json:"global_proxy"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	proxy := strings.TrimSpace(req.Proxy)
+	if isMaskedSecret(proxy) {
+		proxy = s.m.GlobalProxy()
+	}
+	if proxy == "" {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "no proxy configured"})
+		return
+	}
+	pu, err := traffic.ValidateProxyURL(proxy)
+	if err != nil {
+		// The validation error quotes the raw address, credentials included.
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "invalid proxy address: use http://, https:// or socks5://host:port"})
+		return
+	}
+	tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, globalProxyTestURL, nil)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	start := time.Now()
+	resp, err := (&http.Client{Transport: tr}).Do(hreq)
+	if err != nil {
+		// Never echo err.Error(): it can carry the proxy address or a proxy
+		// response line (for example a 407 on an HTTPS CONNECT comes back here).
+		msg := "could not connect through the proxy"
+		if errors.Is(err, context.DeadlineExceeded) {
+			msg = "proxy did not respond within 15s"
+		}
+		writeJSON(w, 200, map[string]any{"ok": false, "error": msg})
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
+	latency := time.Since(start).Milliseconds()
+	if resp.StatusCode != http.StatusOK {
+		// A plain-HTTP proxy surfaces 407 here. Map it to a fixed message so the
+		// raw proxy response line never reaches the UI.
+		if resp.StatusCode == http.StatusProxyAuthRequired {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "proxy authentication failed", "latency_ms": latency})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "unexpected response: " + resp.Status, "latency_ms": latency})
+		return
+	}
+	ip := ""
+	if addr, err := netip.ParseAddr(strings.TrimSpace(string(body))); err == nil {
+		ip = addr.String()
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "latency_ms": latency, "ip": ip})
+}
+
+// globalProxyTestURL is fetched through the proxy by testGlobalProxy: a cheap
+// HTTPS GET whose plain-text body is the caller's (the proxy's egress) IP.
+var globalProxyTestURL = "https://api.ipify.org"

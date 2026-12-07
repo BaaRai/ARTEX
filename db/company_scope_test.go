@@ -2,7 +2,7 @@ package db
 
 import (
 	"fmt"
-	"math/rand/v2"
+	"math/rand"
 	"testing"
 	"time"
 )
@@ -366,7 +366,7 @@ func TestCompanyScopeAttribution(t *testing.T) {
 	// run from 198.18.0.0/15 so a scope left by an interrupted run cannot claim
 	// this run's IP.
 	uniq := fmt.Sprintf("%d%d", time.Now().UnixNano(), rand.Uint32())
-	n := rand.IntN(512)
+	n := rand.Intn(512)
 	cidr := fmt.Sprintf("198.%d.%d.0/24", 18+n/256, n%256)
 	root := fmt.Sprintf("scopetest%s.com", uniq)
 	sub := "api." + root

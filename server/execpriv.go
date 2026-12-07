@@ -2,12 +2,13 @@ package server
 
 import (
 	"fmt"
-	"github.com/Autumn-27/artex/sharedbrowser"
 	"log"
 	"os"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/sharedbrowser"
 )
 
 // Agent process privilege. The server keeps running as root (the Docker image does),

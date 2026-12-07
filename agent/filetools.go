@@ -158,7 +158,7 @@ func openWorkRoot(base, dir string) (*workRoot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("data directory: %w", err)
 	}
-	for _, c := range strings.Split(rel, string(filepath.Separator)) {
+	for c := range strings.SplitSeq(rel, string(filepath.Separator)) {
 		next, err := r.OpenRoot(c)
 		r.Close()
 		if err != nil {

@@ -82,7 +82,7 @@ func TestSideBudgetCountsContentNotJSONCharacters(t *testing.T) {
 	if len(before) < 200000 {
 		t.Fatal("fixture too small to exercise regression")
 	}
-	req, err := BuildRequest(snap, nil, "progress?")
+	req, err := (&contextBuilder{}).prepare(t.Context(), snap, "progress?", ContextOptions{}, false)
 	if err != nil {
 		t.Fatalf("valid code-heavy snapshot rejected: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestSideGateAdmitsNoaHealthyLongSession(t *testing.T) {
 	snap := Snapshot{Request: fixture(), Model: Model{WindowTokens: 200000}}
 	snap.Request.MaxTokens = 32768 // output budget 8192, reserve 8192 -> budget 183616
 	snap.Request.Messages = append(snap.Request.Messages, llm.UserText(strings.Repeat("evidence line\n", 40000)))
-	req, err := BuildRequest(snap, nil, "progress?")
+	req, err := BuildRequest(t.Context(), snap, "progress?")
 	if err != nil {
 		t.Fatalf("noa-healthy session rejected at the gate: %v", err)
 	}

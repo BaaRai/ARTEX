@@ -1,12 +1,12 @@
 # ARTEX from the published GHCR image, with the same PostgreSQL service as
 # docker-compose.yml. Use this file to run and update without a git checkout:
 #
-#   docker compose -f docker-compose.ghcr.yml pull
+#   docker compose -f docker-compose.ghcr.yml --profile build-only pull
 #   docker compose -f docker-compose.ghcr.yml up -d
 #
-# The image is published from the next tagged release: v0.7.0 predates the
-# GHCR publish step, so the pull above fails with "denied" until then. Use
-# `docker compose up -d --build` with docker-compose.yml in the meantime.
+# The pull above also fetches artex-worker and artex-egress-proxy, which the
+# runner starts per task. A plain pull skips them, and the first task then fails
+# with "No such image".
 #
 # Set POSTGRES_PASSWORD in .env. The images default to 0.7.1: an upgrade is an
 # explicit ARTEX_IMAGE_TAG edit, not an implicit `pull` of a moving tag (set
@@ -14,6 +14,15 @@
 # built-in /app/skills; this file does not mount a host skills/ directory. To use
 # custom skills, copy them into a host directory and add
 # `- ./skills:/app/skills` to the artex volumes.
+# Log rotation for the long-running services: Docker's default json-file driver
+# keeps container logs without a size limit, so a chatty task can fill the disk
+# (on Docker Desktop, a full VM disk turns the whole VM read-only).
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
@@ -28,6 +37,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    logging: *default-logging
     restart: unless-stopped
 
   artex:
@@ -89,6 +99,7 @@ services:
     volumes:
       - ./data:/app/data
       - ./keys:/app/keys
+    logging: *default-logging
     restart: unless-stopped
 
   artex-runner:
@@ -96,10 +107,14 @@ services:
     networks:
       - runner-net
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      # Only the host side of the engine socket is configurable (rootless Podman
+      # exposes it under XDG_RUNTIME_DIR, issue #742). The in-container path stays
+      # fixed so every deployment dials the same socket from inside the runner.
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
       - ./data/tasks:/app/data/tasks
       - ./data/egress-audit:/app/data/egress-audit
     environment:
+      DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
       ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-ghcr.io/baarai/artex-worker:${ARTEX_IMAGE_TAG:-0.7.1}}
       ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-ghcr.io/baarai/artex-egress-proxy:${ARTEX_IMAGE_TAG:-0.7.1}}
@@ -113,11 +128,13 @@ services:
       # the panel network and tunnel through the MITM proxy for traffic capture.
       ARTEX_MAIN_NET: ${COMPOSE_PROJECT_NAME:-artex}_default
       ARTEX_CAPTURE_UPSTREAM: artex:8788
+      ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
       interval: 5s
       timeout: 3s
       retries: 10
+    logging: *default-logging
     restart: unless-stopped
 
   # Images the runner instantiates per task. They are pulled with

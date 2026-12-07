@@ -12,9 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jung-kurt/gofpdf"
-
 	"github.com/Autumn-27/artex/db"
+	"github.com/jung-kurt/gofpdf"
 )
 
 const (

@@ -41,6 +41,7 @@ export interface Task {
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
+  target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -373,6 +374,8 @@ export interface TaskScopeRow {
   value?: string;
   source: "auto" | "agent" | "manual";
   reason?: string;
+  approved_by_operator: boolean;
+  expanded?: boolean; // omitted when false (json omitempty)
 }
 
 export type CompanyScopeKind = "domain" | "ip" | "cidr" | "icp" | "keyword";
@@ -663,6 +666,7 @@ export type ActivityKind =
   | "intent" // LLM-generated exploration objective leading a worker session (UI-synthesized)
   | "round" // planner round boundary marker (engine-emitted)
   | "usage" // live cumulative token usage (per model turn); not rendered
+  | "native_http_response_id" // archived native HTTP observation
   | "llm_switch" // automatic/manual task-level LLM switch
   | "llm_failover" // task-level provider switch / chain exhaustion audit event
   | "intercept_request"; // user-approval request from the intercept layer
@@ -1179,6 +1183,20 @@ export interface NotificationDelivery {
 }
 
 // ---- LLM config ----
+export interface LLMCachePolicy {
+  platform: string;
+  session_header: string;
+  header_source: string;
+  prompt_cache_key: boolean;
+  cache_key_source: string;
+  recover_session: boolean;
+}
+
+export type LLMPolicyInput = Pick<
+  LLMProfile,
+  "session_header_key" | "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode"
+> & { provider: string; base_url: string };
+
 export interface LLMProfile {
   id: string;
   name: string;
@@ -1212,12 +1230,15 @@ export interface LLMProfile {
   // Which request field name carries the cap; only meaningful for format="openai":
   // ""=max_tokens (default) | "max_completion_tokens" (OpenAI reasoning models only accept it)
   max_tokens_field?: string;
-  // Custom session header name: when non-empty every request carries this HTTP header, value = the current session/intent session id.
-  // "" = not sent. For gateways that do prompt caching/sticky routing on a session-id header.
+  // Custom routing header name; session_header_mode controls whether it is used.
   session_header_key?: string;
   // Custom User-Agent: when non-empty, every outbound LLM request overrides its User-Agent header with this value. "" = do not override (keep the default UA).
   user_agent?: string;
   custom_headers_set?: boolean;
+  session_header_mode?: "auto" | "custom" | "off";
+  session_recovery_mode?: "auto" | "off";
+  prompt_cache_key_mode?: "auto" | "session" | "off";
+
   // This profile's retry overrides (connect / empty response / same-provider safety window). Empty / all zeros = follow the global policy.
   retry?: LLMRetryOverride;
 }
@@ -1974,4 +1995,10 @@ export interface SharedBrowserInput {
   code?: string;
   text?: string;
   keyCode?: number;
+}
+
+// Compact task/session badge data; full approval details are loaded on demand.
+export interface InterceptPendingSummary {
+  total: number;
+  agents: { agent_name: string; count: number }[];
 }

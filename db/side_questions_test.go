@@ -49,7 +49,7 @@ func TestSideHistoryIdempotencyPagingAndRecovery(t *testing.T) {
 	if _, _, err = d.StartSideRequest(ctx, s, "request-1", "question-1"); !errors.Is(err, ErrSideBusy) {
 		t.Fatalf("busy %v", err)
 	}
-	for i := 0; i < 24; i++ {
+	for i := range 24 {
 		e := first
 		if i > 0 {
 			e, _, err = d.StartSideRequest(ctx, s, fmt.Sprintf("request-%d", i), fmt.Sprintf("question-%d", i))
@@ -106,7 +106,7 @@ func TestSideMemoryPagingClearAndRestart(t *testing.T) {
 	d, s := sideFixture(t)
 	ctx := t.Context()
 	var ordinal int64
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		e, _, err := d.StartSideRequest(ctx, s, fmt.Sprint(i), "history")
 		if err != nil {
 			t.Fatal(err)
@@ -186,7 +186,7 @@ func TestSideMemoryPagingClearAndRestart(t *testing.T) {
 
 func TestSideMemoryClearRace(t *testing.T) {
 	d, s := sideFixture(t)
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		e, _, err := d.StartSideRequest(t.Context(), s, "race", "question")
 		if err != nil {
 			t.Fatal(err)
@@ -261,7 +261,7 @@ func TestSideArchiveRowsWithoutNewFields(t *testing.T) {
 func TestSideClearLateWritersAndDeletedParent(t *testing.T) {
 	d, s := sideFixture(t)
 	ctx := t.Context()
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		e, _, err := d.StartSideRequest(ctx, s, "same-client", "question")
 		if err != nil {
 			t.Fatal(err)

@@ -43,6 +43,23 @@ func TestValidateEnvRejectsForbiddenPatternsAndOversizedValues(t *testing.T) {
 	}
 }
 
+func TestFilterPanelEnvKeepsWorkerPythonBytecodeEnv(t *testing.T) {
+	got := FilterPanelEnv([]string{"PYTHONPYCACHEPREFIX=/workspace/c", "PYTHONDONTWRITEBYTECODE=", "PYTHONNOUSERSITE=",
+		"pythonpycacheprefix=/workspace/c", "PythonDontWriteBytecode=", "pythonnousersite=", "FOO=bar"})
+	if len(got) != 1 || got["FOO"] != "bar" {
+		t.Fatalf("panel env = %v, want only FOO", got)
+	}
+}
+
+func TestValidateEnvRefusesWorkerPythonBytecodeEnv(t *testing.T) {
+	for _, k := range []string{"PYTHONPYCACHEPREFIX", "pythonpycacheprefix", "PYTHONDONTWRITEBYTECODE",
+		"PythonDontWriteBytecode", "PYTHONNOUSERSITE", "pythonNoUserSite"} {
+		if err := ValidateEnv(map[string]string{k: ""}); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("ValidateEnv(%s) = %v, want ErrBadRequest", k, err)
+		}
+	}
+}
+
 type fakeBackend struct {
 	mu          sync.Mutex
 	pingErr     error
@@ -187,6 +204,8 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 		switch host {
 		case "rebind.allowed.example":
 			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+		case "ipv6-imds.allowed.example":
+			return []netip.Addr{netip.MustParseAddr("fd00:ec2::254")}, nil
 		case "ipv6.allowed.example":
 			return []netip.Addr{netip.MustParseAddr("2606:2800:220:1:248:1893:25c8:1946")}, nil
 		case "ok.allowed.example":
@@ -206,8 +225,8 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 		"172.16.0.1",
 		"192.168.1.1",
 		"evil.example",
-		"rebind.allowed.example", // DNS rebinding to IMDS denied!
-		"ipv6.allowed.example",   // IPv6 denied unless in ARTEX_SCOPE_CIDRS!
+		"rebind.allowed.example",    // DNS rebinding to IMDS denied!
+		"ipv6-imds.allowed.example", // IPv6 IMDS denied unless in ARTEX_SCOPE_CIDRS!
 	}
 	for _, h := range deniedHosts {
 		if _, err := polStrict.ResolveAndCheck(context.Background(), h); err == nil {
@@ -216,6 +235,9 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	}
 	if ip, err := polStrict.ResolveAndCheck(context.Background(), "ok.allowed.example"); err != nil || ip.String() != "93.184.216.34" {
 		t.Fatalf("ok.allowed.example = %v %v, want 93.184.216.34", ip, err)
+	}
+	if ip, err := polStrict.ResolveAndCheck(context.Background(), "ipv6.allowed.example"); err != nil || ip.String() != "2606:2800:220:1:248:1893:25c8:1946" {
+		t.Fatalf("ipv6.allowed.example = %v %v, want public global IPv6 allowed", ip, err)
 	}
 
 	// Policy 2: explicit CIDR 127.0.0.1/32 for live HTTP proxy & SOCKS5 proxy tests.
@@ -319,55 +341,103 @@ func TestDemuxDockerStreamCapsAt1MiB(t *testing.T) {
 	}
 }
 
-func TestComposeSandboxConfigBoundary(t *testing.T) {
+type composeProject struct {
+	Networks map[string]struct {
+		Internal bool `json:"internal"`
+	} `json:"networks"`
+	Services map[string]struct {
+		Networks    map[string]any    `json:"networks"`
+		Volumes     []map[string]any  `json:"volumes"`
+		Environment map[string]string `json:"environment"`
+	} `json:"services"`
+}
+
+// composeRendered renders the sandbox overlay with any ARTEX_DOCKER_SOCK from
+// the host environment removed, then appends extra env entries.
+func composeRendered(t *testing.T, extra ...string) composeProject {
+	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker CLI not available")
 	}
+	env := make([]string, 0, len(os.Environ())+3)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "ARTEX_DOCKER_SOCK=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "POSTGRES_PASSWORD=test", "ARTEX_RUNNER_TOKEN=testtoken")
+	env = append(env, extra...)
 	cmd := exec.Command("docker", "compose", "-f", "../docker-compose.yml", "-f", "../docker-compose.sandbox.yml", "config", "--format", "json")
-	cmd.Env = append(os.Environ(), "POSTGRES_PASSWORD=test", "ARTEX_RUNNER_TOKEN=testtoken")
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("docker compose config failed: %v\n%s", err, out)
 	}
-	var cfg struct {
-		Networks map[string]struct {
-			Internal bool `json:"internal"`
-		} `json:"networks"`
-		Services map[string]struct {
-			Networks    map[string]any    `json:"networks"`
-			Volumes     []map[string]any  `json:"volumes"`
-			Environment map[string]string `json:"environment"`
-		} `json:"services"`
-	}
+	var cfg composeProject
 	if err := json.Unmarshal(out, &cfg); err != nil {
 		t.Fatalf("unmarshal compose json: %v", err)
 	}
+	return cfg
+}
+
+// assertRunnerSocket pins the engine-socket boundary: only artex-runner mounts
+// it, the host side is wantSource, and the in-container path stays fixed so the
+// runner always dials one known socket regardless of the host engine (#742).
+func assertRunnerSocket(t *testing.T, cfg composeProject, wantSource string) {
+	t.Helper()
+	runner, ok := cfg.Services["artex-runner"]
+	if !ok {
+		t.Fatal("compose has no artex-runner service")
+	}
+	for name, svc := range cfg.Services {
+		var mounts []string
+		for _, v := range svc.Volumes {
+			src, _ := v["source"].(string)
+			tgt, _ := v["target"].(string)
+			if strings.Contains(src, "docker.sock") || strings.Contains(tgt, "docker.sock") {
+				mounts = append(mounts, src+" -> "+tgt)
+			}
+		}
+		if name != "artex-runner" {
+			if len(mounts) != 0 {
+				t.Fatalf("service %s must never mount an engine socket, got %v", name, mounts)
+			}
+			continue
+		}
+		want := wantSource + " -> /var/run/docker.sock"
+		if len(mounts) != 1 || mounts[0] != want {
+			t.Fatalf("artex-runner engine socket mount = %v, want exactly %q", mounts, want)
+		}
+	}
+	if got := runner.Environment["DOCKER_SOCK"]; got != "/var/run/docker.sock" {
+		t.Fatalf("artex-runner DOCKER_SOCK = %q, want /var/run/docker.sock", got)
+	}
+}
+
+func TestComposeSandboxConfigBoundary(t *testing.T) {
+	cfg := composeRendered(t)
 	rn, ok := cfg.Networks["runner-net"]
 	if !ok || !rn.Internal {
 		t.Fatalf("runner-net must be internal: true, got %+v", cfg.Networks)
 	}
 	artexSvc := cfg.Services["artex"]
-	runnerSvc := cfg.Services["artex-runner"]
-	for _, v := range artexSvc.Volumes {
-		if src, _ := v["source"].(string); strings.Contains(src, "docker.sock") {
-			t.Fatalf("panel artex service must NEVER mount docker.sock: %+v", v)
-		}
-	}
 	if artexSvc.Environment["ARTEX_SANDBOX"] != "required" {
 		t.Fatalf("artex ARTEX_SANDBOX = %q, want required", artexSvc.Environment["ARTEX_SANDBOX"])
 	}
-	hasSock := false
-	for _, v := range runnerSvc.Volumes {
-		if src, _ := v["source"].(string); src == "/var/run/docker.sock" {
-			hasSock = true
-		}
-	}
-	if !hasSock {
-		t.Fatalf("artex-runner must mount /var/run/docker.sock, got %+v", runnerSvc.Volumes)
-	}
+	runnerSvc := cfg.Services["artex-runner"]
 	if _, hasRunnerNet := runnerSvc.Networks["runner-net"]; len(runnerSvc.Networks) != 1 || !hasRunnerNet {
 		t.Fatalf("artex-runner must attach ONLY to runner-net, got %+v", runnerSvc.Networks)
 	}
+	assertRunnerSocket(t, cfg, "/var/run/docker.sock")
+}
+
+// TestComposeRunnerSocketIsConfigurable covers the rootless Podman case (#742):
+// the host side follows ARTEX_DOCKER_SOCK while the in-container path does not.
+func TestComposeRunnerSocketIsConfigurable(t *testing.T) {
+	const sock = "/run/user/1000/podman/podman.sock"
+	cfg := composeRendered(t, "ARTEX_DOCKER_SOCK="+sock)
+	assertRunnerSocket(t, cfg, sock)
 }
 
 // TestDockerBackendRejectsUnsafeExistingNetwork verifies ensureNetwork fails
@@ -513,5 +583,109 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 	}
 	if workerCreates.Load() != 1 {
 		t.Fatalf("expected 1 worker create call, got %d", workerCreates.Load())
+	}
+}
+
+// TestDockerBackendWorkerPythonBytecodeEnv pins the worker env that keeps Python
+// from loading a __pycache__ shipped in /workspace.
+func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "docker.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var workerEnv []string
+	var workerTmpfs map[string]string
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case r.Method == http.MethodGet && p == "/networks":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"Name": "egress-net", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},
+				{"Name": "artex-task-tpy", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.31.0.0/24", "Gateway": "172.31.0.1"}}}},
+			})
+		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/artex-task-"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Internal": true,
+				"Labels":   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "tpy"},
+			})
+		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
+		case r.Method == http.MethodPost && p == "/containers/create":
+			if strings.HasPrefix(r.URL.Query().Get("name"), "artex-worker-") {
+				var spec struct {
+					Env        []string
+					HostConfig struct{ Tmpfs map[string]string }
+				}
+				_ = json.NewDecoder(r.Body).Decode(&spec)
+				mu.Lock()
+				workerEnv = spec.Env
+				workerTmpfs = spec.HostConfig.Tmpfs
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
+		case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && strings.HasSuffix(p, "/start"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = ln.Close()
+	})
+
+	ws := t.TempDir()
+	au := t.TempDir()
+	b := NewDockerBackend(DockerConfig{
+		SocketPath:        sock,
+		WorkspaceRoot:     ws,
+		HostWorkspaceRoot: ws,
+		AuditRoot:         au,
+		HostAuditRoot:     au,
+	})
+	if _, err := b.ensureTask(context.Background(), "tpy", nil, nil); err != nil {
+		t.Fatalf("ensureTask failed: %v", err)
+	}
+
+	mu.Lock()
+	env := workerEnv
+	tmpfs := workerTmpfs
+	mu.Unlock()
+	for _, want := range []string{
+		"PYTHONPYCACHEPREFIX=/usr/local/lib/artex-pycache",
+		"PYTHONDONTWRITEBYTECODE=1",
+		"PYTHONNOUSERSITE=1",
+	} {
+		found := false
+		for _, kv := range env {
+			if kv == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("worker env missing %q: %v", want, env)
+		}
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PYTHONSAFEPATH=") {
+			t.Fatalf("worker env sets %q; sibling imports from /workspace would break", kv)
+		}
+	}
+	// py_compile on a workspace file writes under the prefix; the stdlib part must stay read-only.
+	for _, dir := range []string{"/workspace", "/tmp", "/home/exec"} {
+		if _, ok := tmpfs[WorkerPycachePrefix+dir]; !ok {
+			t.Fatalf("no writable pycache subtree for %s: %v", dir, tmpfs)
+		}
+	}
+	if _, ok := tmpfs[WorkerPycachePrefix]; ok {
+		t.Fatalf("pycache prefix root is writable, stdlib cache could be replaced: %v", tmpfs)
 	}
 }

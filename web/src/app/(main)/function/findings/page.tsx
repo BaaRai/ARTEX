@@ -99,7 +99,9 @@ export default function FindingsPage() {
   const [state, dispatch] = React.useReducer(findingsPageReducer, urlView as FindingView, (initialView) => ({
     ...createInitialFindingsPageState(),
     view: initialView,
+    company,
   }));
+  if (state.company !== company) dispatch({ type: "companyChanged", company });
   React.useEffect(() => {
     dispatch({ type: "viewChanged", view: urlView as FindingView });
   }, [urlView]);
@@ -246,9 +248,6 @@ export default function FindingsPage() {
   }, []);
 
   // When opening the export dialog, default the scope to "Selected" if any rows are checked, else "Current filter".
-  function openExport() {
-    dispatch({ type: "exportOpened" });
-  }
 
   async function doExport() {
     dispatch({ type: "request/started", key: "export" });
@@ -291,14 +290,6 @@ export default function FindingsPage() {
   expandedGroupsRef.current = expandedGroups;
   groupFindingsRef.current = groupFindings;
   visibleGroupKeysRef.current = new Set(groups.map(findingGroupKey));
-
-  // A company switch drops the picked asset node: the node may belong to the
-  // company we just left, and the tree is about to be reloaded under the new one.
-  React.useEffect(() => {
-    // company is a trigger here, not a value the effect reads.
-    void company;
-    dispatch({ type: "assetScopeSelected", scope: null });
-  }, [company]);
 
   // The asset view's right-hand list = the flat list + a filter for the selected subtree, so both views share one list state.
   const activeAssetScope = view === "asset" ? assetScope : null;
@@ -508,19 +499,6 @@ export default function FindingsPage() {
     },
     [loadAssetTree, loadFlat, loadGroup, refreshGroups, view],
   );
-
-  // Reset every view's pagination and expansion when a shared finding filter changes.
-  React.useEffect(() => {
-    void filterFingerprint;
-    // Filters change the tree too; the previously selected node may no longer be in it, so the reducer falls back to "All assets".
-    dispatch({ type: "filterFingerprintChanged" });
-  }, [filterFingerprint]);
-
-  // Switching asset nodes means a different result set; go back to page one.
-  React.useEffect(() => {
-    void assetScope;
-    dispatch({ type: "pagination/pageChanged", page: 1 });
-  }, [assetScope]);
 
   // The asset tree is queried once on view entry / filter change (plus actively re-pulled by
   // refreshAfterMutation after this page mutates a finding); no polling.
@@ -1135,7 +1113,7 @@ export default function FindingsPage() {
                 </Select>
               </div>
             )}
-            <Button size="sm" variant="outline" onClick={openExport}>
+            <Button size="sm" variant="outline" onClick={() => dispatch({ type: "exportOpened" })}>
               <DownloadIcon /> {t("Export")}
             </Button>
           </div>

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -125,11 +126,17 @@ func run() int {
 		rotateSecrets       = flag.Bool("rotate-secrets", false, "re-encrypt database secrets from -rotate-old-secret-file to -rotate-new-secret-file, invalidate active JWT sessions, and exit")
 		rotateOldSecretFile = flag.String("rotate-old-secret-file", "", "path to current secret.key (used with -rotate-secrets)")
 		rotateNewSecretFile = flag.String("rotate-new-secret-file", "", "path to staged new secret.key (used with -rotate-secrets)")
+		// Scope export for the optional egress-guard overlay, invoked by egress-guard/export-scope.sh.
+		exportEgressGuardScope = flag.Bool("export-egress-guard-scope", false, "print the operator-approved task scope in the form egress-guard/export-scope.sh reads, and exit")
+		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", "comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)")
 	)
 	flag.Parse()
 
 	if *rotateSecrets {
 		return runRotateSecrets(*rotateOldSecretFile, *rotateNewSecretFile)
+	}
+	if *exportEgressGuardScope {
+		return runExportEgressGuardScope(*exportEgressGuardTasks, os.Stdout)
 	}
 
 	// hand the build version and source revision to the server package so
@@ -214,7 +221,9 @@ func run() int {
 	}
 	// Tighten an existing key directory before running the isolation self-test:
 	// a host bind mount (typically 0755) masks the image's 0700.
-	keyLockErr := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir))
+	// The transcripts and noa archives (whole conversations) too: Norma leaves
+	// them 0755/0644, readable by the executor.
+	keyLockErr := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir), server.LockDownPrivateDataDirs(*dataDir))
 	// Before the stores open and any agent runs: check that the isolation above holds
 	// (server/isolation.go). Startup is fail-closed unless ARTEX_ALLOW_UNISOLATED=1
 	// (or -dev-insecure-no-isolation) is explicitly set.
@@ -242,19 +251,19 @@ func run() int {
 	}
 	defer mgr.Close()
 
-	// Emit prominent startup warnings if egress enforcement is off or active tasks run without target_gate.
-	ungatedActive := 0
-	if tasks, err := mgr.PG().ListTasks(); err == nil {
-		for _, t := range tasks {
-			if t.Status != "completed" && t.Status != "failed" && t.Status != "stopped" && !t.TargetGate {
-				ungatedActive++
-			}
-		}
+	// This log is a startup snapshot. The operator UI reads current posture through
+	// the authenticated API, so later task changes never rely on this old count.
+	postureCheck := server.SecurityPostureCheck{EgressMode: os.Getenv("EGRESS_MODE")}
+	postureCtx, cancelPostureRead := context.WithTimeout(ctx, 5*time.Second)
+	posture, postureErr := mgr.PG().GetTargetGatePosture(postureCtx)
+	cancelPostureRead()
+	if postureErr != nil {
+		postureCheck.TargetGatePostureUnavailable = true
+	} else {
+		postureCheck.UngatedActiveTasks = posture.UngatedUnfinishedTasks
+		postureCheck.TargetGateOptedOut = posture.ExplicitOptOutTasks > 0
 	}
-	server.LogSecurityStartupWarnings(server.SecurityPostureCheck{
-		EgressMode:         os.Getenv("EGRESS_MODE"),
-		UngatedActiveTasks: ungatedActive,
-	})
+	server.LogSecurityStartupWarnings(postureCheck)
 
 	sandboxCfg, err := sandbox.PanelConfigFromEnv()
 	if err != nil {
@@ -346,6 +355,51 @@ func envBool(name string, def bool) bool {
 		return def
 	}
 	return v
+}
+
+// runExportEgressGuardScope prints the egress-guard allowlist derived from the
+// operator-approved task scope. Nothing is written to out unless the whole
+// export succeeded, so a failed run cannot hand the caller a partial list.
+func runExportEgressGuardScope(tasksCSV string, out io.Writer) int {
+	var taskIDs []int64
+	for _, part := range strings.Split(tasksCSV, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		id, err := strconv.ParseInt(part, 10, 64)
+		if err != nil || id <= 0 {
+			slog.Error("[egress-guard-export] invalid task id in -export-egress-guard-tasks", "value", part)
+			return 2
+		}
+		taskIDs = append(taskIDs, id)
+	}
+	if strings.TrimSpace(tasksCSV) != "" && len(taskIDs) == 0 {
+		slog.Error("[egress-guard-export] -export-egress-guard-tasks names no task")
+		return 2
+	}
+	dsn, _, err := config.PostgresDSN()
+	if err != nil {
+		slog.Error("[egress-guard-export] database DSN unavailable", "err", err)
+		return 1
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		slog.Error("[egress-guard-export] open database failed", "err", err)
+		return 1
+	}
+	defer pg.Close()
+
+	scope, err := server.ExportEgressGuardScope(pg, taskIDs)
+	if err != nil {
+		slog.Error("[egress-guard-export] export failed, nothing written", "err", err)
+		return 1
+	}
+	if err := scope.Render(out); err != nil {
+		slog.Error("[egress-guard-export] write failed", "err", err)
+		return 1
+	}
+	return 0
 }
 
 // runRotateSecrets atomically re-encrypts database secrets from oldPath to

@@ -20,7 +20,3 @@ func setNoNewPrivileges() error {
 	}
 	return nil
 }
-
-// setNoNewPrivsFn is the step the executor shims run before they drop identity. A
-// variable so a test can make it fail.
-var setNoNewPrivsFn = setNoNewPrivileges

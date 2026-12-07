@@ -358,10 +358,7 @@ func relatedOverviewBudgetForSources(sourceCount int) int {
 	if sourceCount > db.MaxTaskSourceCount {
 		sourceCount = db.MaxTaskSourceCount
 	}
-	perSource := relatedOverviewTotalTextRunes / sourceCount
-	if perSource > relatedOverviewMaxTextPerSource {
-		perSource = relatedOverviewMaxTextPerSource
-	}
+	perSource := min(relatedOverviewTotalTextRunes/sourceCount, relatedOverviewMaxTextPerSource)
 	return perSource
 }
 
@@ -383,10 +380,7 @@ func (b *overviewTextBudget) take(value any, fieldLimit int) string {
 		return ""
 	}
 	runes := []rune(text)
-	limit := fieldLimit
-	if limit > b.remaining {
-		limit = b.remaining
-	}
+	limit := min(fieldLimit, b.remaining)
 	if len(runes) > limit {
 		b.truncated = true
 		if limit == 1 {

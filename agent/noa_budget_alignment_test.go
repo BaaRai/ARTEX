@@ -48,7 +48,7 @@ func TestNoaGateAdmitsSessionAtNoasOwnHealthyLine(t *testing.T) {
 func TestSideQuestionAdmitsContextAtNoasOwnHealthyLine(t *testing.T) {
 	window := 200000
 	snap := sidequestion.Snapshot{Request: noaBandRequest(window), Model: sidequestion.Model{WindowTokens: window}}
-	if _, err := sidequestion.BuildRequest(snap, nil, "status?"); err != nil {
+	if _, err := sidequestion.BuildRequest(t.Context(), snap, "status?"); err != nil {
 		if errors.Is(err, sidequestion.ErrContextBudget) {
 			t.Fatalf("side-question gate stricter than noa's trim line: %v", err)
 		}
