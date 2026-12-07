@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"github.com/Autumn-27/artex/sharedbrowser"
 	"log"
 	"os"
 	"strconv"
@@ -92,9 +93,9 @@ func execIDString(id uint32) string { return strconv.FormatUint(uint64(id), 10) 
 // WithSharedBrowser turns the shared browser on or off (sharedbrowser.go). Off
 // keeps the previous behavior: each agent run's browser MCP launches its own
 // private headless browser.
-// DefaultSharedBrowserLockTimeout is the default expiry for an idle operator
-// take-over lock or an ask_operator browser hold.
-const DefaultSharedBrowserLockTimeout = 15 * time.Minute
+// DefaultSharedBrowserLockTimeout mora no subsistema de browser agora; o alias
+// mantém cmd/main.go e as opções do server numa fonte só de verdade.
+const DefaultSharedBrowserLockTimeout = sharedbrowser.DefaultLockTimeout
 
 func WithSharedBrowser(on bool) Option {
 	return func(s *Server) { s.sharedBrowserOn = on }

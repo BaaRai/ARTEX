@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Autumn-27/artex/sharedbrowser"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -84,7 +85,7 @@ func sharedBrowserMCPArgs(args []string, endpoint string) []string {
 func browserRunHolder(ri agent.RunInfo, agentKey string) (key, label string) {
 	switch {
 	case ri.TaskID != 0 && ri.IntentID != 0:
-		return fmt.Sprintf("t%d/i%d", ri.TaskID, ri.IntentID), fmt.Sprintf("task %d · intent %d (%s)", ri.TaskID, ri.IntentID, agentKey)
+		return fmt.Sprintf("t%d/i%d", ri.TaskID, ri.IntentID), fmt.Sprintf("task %d ┬À intent %d (%s)", ri.TaskID, ri.IntentID, agentKey)
 	case ri.TaskID != 0:
 		return fmt.Sprintf("t%d/%s", ri.TaskID, agentKey), fmt.Sprintf("task %d (%s)", ri.TaskID, agentKey)
 	case ri.SessionID != "":
@@ -102,35 +103,16 @@ func browserProfileScope(ri agent.RunInfo) string {
 	case ri.TaskID != 0:
 		return fmt.Sprintf("task-%d", ri.TaskID)
 	case strings.TrimSpace(ri.SessionID) != "":
-		return "session-" + sanitizeProfileScope(ri.SessionID)
+		return "session-" + sharedbrowser.SanitizeProfileScope(ri.SessionID)
 	}
-	return "run-" + sanitizeProfileScope(uuid.NewString())
-}
-
-// sanitizeProfileScope restricts a profile scope segment to [A-Za-z0-9_-]
-// (max 64 bytes) so untrusted session IDs can never traverse out of ProfileDir.
-func sanitizeProfileScope(in string) string {
-	var b strings.Builder
-	for i := 0; i < len(in) && b.Len() < 64; i++ {
-		c := in[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
-			b.WriteByte(c)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	out := strings.Trim(b.String(), "_-")
-	if out == "" {
-		return "default"
-	}
-	return out
+	return "run-" + sharedbrowser.SanitizeProfileScope(uuid.NewString())
 }
 
 // sharedBrowserTool wraps one browser MCP tool with the shared-browser gate:
 // operator control, the one-run-at-a-time lease, and the CAPTCHA handoff.
 type sharedBrowserTool struct {
 	actool.CoreTool
-	b      *sharedBrowser
+	b      *sharedbrowser.Browser
 	holder string
 	label  string
 }
@@ -228,7 +210,7 @@ func (t *sharedBrowserTool) AcceptsRawInput() bool {
 // isolated task/session profile, issues a per-run authenticated CDP proxy token,
 // and returns a copy of the MCP row pointed at that authenticated endpoint plus
 // a revoke callback for cleanup. ok is false when the browser could not start.
-func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPServer, ri agent.RunInfo, holder string) (*db.MCPServer, bool, func()) {
+func prepareSharedBrowserMCP(ctx context.Context, b *sharedbrowser.Browser, m *db.MCPServer, ri agent.RunInfo, holder string) (*db.MCPServer, bool, func()) {
 	args := jsonStrSlice(m.Args)
 	proxy, caCertPath := browserMCPProxy(args, jsonStrMap(m.Env))
 	scope := browserProfileScope(ri)

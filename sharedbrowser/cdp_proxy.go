@@ -1,4 +1,4 @@
-package server
+package sharedbrowser
 
 import (
 	"crypto/rand"
@@ -31,7 +31,7 @@ import (
 // HTTP request and every WebSocket message so operator take-over cannot be
 // bypassed even if the token is read.
 type cdpProxy struct {
-	b        *sharedBrowser
+	b        *Browser
 	ln       net.Listener
 	srv      *http.Server
 	addr     string
@@ -41,7 +41,7 @@ type cdpProxy struct {
 	tokens map[string]string // token -> holder
 }
 
-func newCDPProxy(b *sharedBrowser) (*cdpProxy, error) {
+func newCDPProxy(b *Browser) (*cdpProxy, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("cdp proxy listen: %w", err)

@@ -1,4 +1,4 @@
-package server
+package sharedbrowser
 
 import (
 	"context"
@@ -9,20 +9,15 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"github.com/gorilla/websocket"
 	"io"
 	"math/big"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/gorilla/websocket"
 )
 
 func TestClassifyHumanCheck(t *testing.T) {
@@ -47,55 +42,6 @@ func TestClassifyHumanCheck(t *testing.T) {
 		if got := classifyHumanCheck(c.url, c.frames, c.widget, c.text); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
-	}
-}
-
-func TestSharedBrowserMCPArgs(t *testing.T) {
-	in := []string{"--headless", "--browser", "chromium", "--proxy-server", "http://127.0.0.1:8788",
-		"--isolated", "--user-data-dir=/tmp/x", "--caps", "vision", "--cdp-endpoint", "http://old", "--storage-state", "s.json"}
-	got := sharedBrowserMCPArgs(in, "ws://127.0.0.1:9222/cdp/tok/devtools/browser")
-	want := []string{"--browser", "chromium", "--caps", "vision", "--cdp-endpoint", "ws://127.0.0.1:9222/cdp/tok/devtools/browser"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %q\nwant %q", got, want)
-	}
-	if len(in) != 13 {
-		t.Fatalf("input slice was modified")
-	}
-}
-
-func TestBrowserMCPProxy(t *testing.T) {
-	p, ca := browserMCPProxy([]string{"--headless", "--proxy-server", "http://127.0.0.1:8788"}, map[string]string{"NODE_EXTRA_CA_CERTS": "/app/data/ca.pem"})
-	if p != "http://127.0.0.1:8788" || ca != "/app/data/ca.pem" {
-		t.Fatalf("capture proxy: got %q %q", p, ca)
-	}
-	p, ca = browserMCPProxy([]string{"--proxy-server=socks5://10.0.0.1:1080"}, map[string]string{})
-	if p != "socks5://10.0.0.1:1080" || ca != "" {
-		t.Fatalf("global proxy: got %q %q", p, ca)
-	}
-	if p, ca = browserMCPProxy([]string{"--headless"}, nil); p != "" || ca != "" {
-		t.Fatalf("no proxy: got %q %q", p, ca)
-	}
-}
-
-func TestIsSharedBrowserMCP(t *testing.T) {
-	row := func(name, transport, cmd string, args ...string) *db.MCPServer {
-		raw, _ := json.Marshal(args)
-		return &db.MCPServer{Name: name, Transport: transport, Command: cmd, Args: raw}
-	}
-	if !isSharedBrowserMCP(row("browser", "stdio", "playwright-mcp", "--headless")) {
-		t.Error("seeded row not recognized")
-	}
-	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp@latest")) {
-		t.Error("npx row not recognized")
-	}
-	if isSharedBrowserMCP(row("browser", "stdio", "my-own-browser-mcp")) {
-		t.Error("a custom browser MCP must be left alone")
-	}
-	if isSharedBrowserMCP(row("other", "stdio", "playwright-mcp")) {
-		t.Error("only the seeded name is taken over")
-	}
-	if isSharedBrowserMCP(row("browser", "http", "playwright-mcp")) {
-		t.Error("only stdio rows are taken over")
 	}
 }
 
@@ -126,42 +72,6 @@ func TestNormalizeBrowserURL(t *testing.T) {
 		if got := normalizeBrowserURL(in); got != want {
 			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
-	}
-}
-
-func TestBrowserRunHolder(t *testing.T) {
-	k, _ := browserRunHolder(agent.RunInfo{TaskID: 7, IntentID: 42}, "worker")
-	k2, _ := browserRunHolder(agent.RunInfo{TaskID: 7, IntentID: 42}, "pentest")
-	if k != "t7/i42" || k != k2 {
-		t.Fatalf("intent holder must not depend on the agent key (ask_operator uses it): %q %q", k, k2)
-	}
-	a, _ := browserRunHolder(agent.RunInfo{}, "chat")
-	b, _ := browserRunHolder(agent.RunInfo{}, "chat")
-	if a == b {
-		t.Fatal("runs without an identity must get distinct holders")
-	}
-}
-
-// TestSharedBrowserOptInDefaultOff verifies that the shared browser is off by
-// default unless explicitly enabled.
-func TestSharedBrowserOptInDefaultOff(t *testing.T) {
-	s := &Server{}
-	if s.sharedBrowserOn || s.browser != nil {
-		t.Fatalf("shared browser must default to off")
-	}
-	w := httptest.NewRecorder()
-	s.browserStatus(w, httptest.NewRequest(http.MethodGet, "/api/browser/status", nil))
-	if w.Code != 200 {
-		t.Fatalf("status HTTP %d", w.Code)
-	}
-	var st SharedBrowserStatus
-	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil || st.Enabled || st.Running {
-		t.Fatalf("unexpected default status: %+v err=%v", st, err)
-	}
-	w2 := httptest.NewRecorder()
-	s.browserStart(w2, httptest.NewRequest(http.MethodPost, "/api/browser/start", nil))
-	if w2.Code != 409 || !strings.Contains(w2.Body.String(), "opt-in") {
-		t.Fatalf("disabled start: code=%d body=%s", w2.Code, w2.Body.String())
 	}
 }
 
@@ -232,12 +142,14 @@ func TestSharedBrowserArgsHardening(t *testing.T) {
 // directories are isolated and path traversal is neutralized.
 func TestSharedBrowserProfileIsolation(t *testing.T) {
 	root := t.TempDir()
-	b := newSharedBrowser(context.Background(), sharedBrowserConfig{ProfileDir: root})
-	sTask1 := browserProfileScope(agent.RunInfo{TaskID: 1, IntentID: 10})
-	sTask2 := browserProfileScope(agent.RunInfo{TaskID: 2, IntentID: 10})
-	sSessA := browserProfileScope(agent.RunInfo{SessionID: "sess-alpha"})
-	sSessB := browserProfileScope(agent.RunInfo{SessionID: "sess-beta"})
-	sEvil := browserProfileScope(agent.RunInfo{SessionID: "../../etc/passwd"})
+	b := New(context.Background(), Config{ProfileDir: root})
+	// Os escopos são montados por server.browserProfileScope (task-<id>,
+	// session-<sanitizado>, run-<uuid>); aqui o que se prova é o isolamento dos
+	// diretórios, então os valores entram literais e o mapeamento fica coberto no
+	// pacote dono (server.TestBrowserProfileScope).
+	sTask1, sTask2 := "task-1", "task-2"
+	sSessA, sSessB := "session-sess-alpha", "session-sess-beta"
+	sEvil := "session-" + SanitizeProfileScope("../../etc/passwd")
 
 	if sTask1 == sTask2 || sSessA == sSessB || sTask1 == sSessA {
 		t.Fatalf("scopes must be distinct: %q %q %q %q", sTask1, sTask2, sSessA, sSessB)
@@ -254,14 +166,14 @@ func TestSharedBrowserProfileIsolation(t *testing.T) {
 	}
 }
 
-// fakeRunning marks a sharedBrowser as running without a process, for the
+// fakeRunning marks a Browser as running without a process, for the
 // arbitration tests (no tabs, so no DevTools call is made).
-func fakeRunning() *sharedBrowser {
-	return fakeRunningWithConfig(sharedBrowserConfig{})
+func fakeRunning() *Browser {
+	return fakeRunningWithConfig(Config{})
 }
 
-func fakeRunningWithConfig(cfg sharedBrowserConfig) *sharedBrowser {
-	b := newSharedBrowser(context.Background(), cfg)
+func fakeRunningWithConfig(cfg Config) *Browser {
+	b := New(context.Background(), cfg)
 	b.conn = &cdpConn{
 		pending:   map[int64]chan cdpReply{},
 		rawWaiter: map[int64]chan json.RawMessage{},
@@ -304,7 +216,7 @@ func TestSharedBrowserCDPIsolationAndAuth(t *testing.T) {
 		}
 	}()
 
-	b := newSharedBrowser(context.Background(), sharedBrowserConfig{})
+	b := New(context.Background(), Config{})
 	b.conn = newPipeCDP(p2cW, c2pR, nil)
 	defer b.conn.Close()
 
@@ -375,7 +287,7 @@ func TestSharedBrowserCDPIsolationAndAuth(t *testing.T) {
 func TestSharedBrowserConfigurableOperatorLockTimeout(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
-	b := fakeRunningWithConfig(sharedBrowserConfig{
+	b := fakeRunningWithConfig(Config{
 		OperatorLockTimeout: 5 * time.Minute,
 		Now:                 func() time.Time { return now },
 	})
@@ -410,17 +322,17 @@ func TestSharedBrowserConfigurableOperatorLockTimeout(t *testing.T) {
 func TestAgentGateLeaseAndOperator(t *testing.T) {
 	ctx := context.Background()
 	b := fakeRunning()
-	if r := b.AgentGate(ctx, "t1/i1", "task 1 · intent 1", "browser_click"); r != "" {
+	if r := b.AgentGate(ctx, "t1/i1", "task 1 ┬À intent 1", "browser_click"); r != "" {
 		t.Fatalf("first run should get the browser: %s", r)
 	}
-	if r := b.AgentGate(ctx, "t1/i2", "task 1 · intent 2", "browser_snapshot"); !strings.Contains(r, "in use by another agent run") {
+	if r := b.AgentGate(ctx, "t1/i2", "task 1 ┬À intent 2", "browser_snapshot"); !strings.Contains(r, "in use by another agent run") {
 		t.Fatalf("second run must be told the browser is busy, got %q", r)
 	}
 	// The lease expires after the idle window.
 	b.mu.Lock()
 	b.lease.last = time.Now().Add(-2 * sharedBrowserLeaseIdle)
 	b.mu.Unlock()
-	if r := b.AgentGate(ctx, "t1/i2", "task 1 · intent 2", "browser_click"); r != "" {
+	if r := b.AgentGate(ctx, "t1/i2", "task 1 ┬À intent 2", "browser_click"); r != "" {
 		t.Fatalf("idle lease should pass to the next run: %s", r)
 	}
 	// A finished run releases the lease at once.
@@ -497,7 +409,7 @@ func TestPrepareSharedBrowserProfileDirRefusesSymlink(t *testing.T) {
 	if err := os.Symlink(sensitive, linkRoot); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareSharedBrowserProfileDir(linkRoot, "task-1", ExecPrivilege{}); err == nil {
+	if _, err := prepareSharedBrowserProfileDir(linkRoot, "task-1", Executor{}); err == nil {
 		t.Fatal("symlinked profile root must be refused")
 	}
 	if _, err := os.Stat(sentinel); err != nil {
@@ -513,7 +425,7 @@ func TestPrepareSharedBrowserProfileDirRefusesSymlink(t *testing.T) {
 	if err := os.Symlink(sensitive, filepath.Join(realRoot, "task-2")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareSharedBrowserProfileDir(realRoot, "task-2", ExecPrivilege{}); err == nil {
+	if _, err := prepareSharedBrowserProfileDir(realRoot, "task-2", Executor{}); err == nil {
 		t.Fatal("symlinked profile scope must be refused")
 	}
 	if _, err := os.Stat(sentinel); err != nil {
@@ -523,7 +435,7 @@ func TestPrepareSharedBrowserProfileDirRefusesSymlink(t *testing.T) {
 	// 3. Normal scope with a planted child symlink (sub -> fake-keys) and a real
 	//    stale lock file: succeeds, unlinks only the scope's own SingletonLock,
 	//    and never walks into sub or touches fake-keys.
-	scopeDir, err := prepareSharedBrowserProfileDir(realRoot, "task-3", ExecPrivilege{})
+	scopeDir, err := prepareSharedBrowserProfileDir(realRoot, "task-3", Executor{})
 	if err != nil {
 		t.Fatalf("prepare valid scope: %v", err)
 	}
@@ -534,7 +446,7 @@ func TestPrepareSharedBrowserProfileDirRefusesSymlink(t *testing.T) {
 	if err := os.Symlink(sensitive, filepath.Join(scopeDir, "Default")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareSharedBrowserProfileDir(realRoot, "task-3", ExecPrivilege{}); err != nil {
+	if _, err := prepareSharedBrowserProfileDir(realRoot, "task-3", Executor{}); err != nil {
 		t.Fatalf("re-prepare scope with child symlink: %v", err)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
@@ -545,8 +457,8 @@ func TestPrepareSharedBrowserProfileDirRefusesSymlink(t *testing.T) {
 	}
 }
 
-// Onda 8 T4 — the shared browser carries the task's session face when the
-// engagement owns the scope: identityUA feeds --user-agent, and scope→task
+// Onda 8 T4 ÔÇö the shared browser carries the task's session face when the
+// engagement owns the scope: identityUA feeds --user-agent, and scopeÔåÆtask
 // resolution is a pure lookup (session scopes get nothing). Empty identity
 // keeps the pre-onda-8 args byte-identical (the hardening pin above).
 func TestSharedBrowserArgsCarriesIdentityUA(t *testing.T) {

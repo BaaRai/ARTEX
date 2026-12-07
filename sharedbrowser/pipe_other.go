@@ -1,6 +1,6 @@
 //go:build !unix
 
-package server
+package sharedbrowser
 
 import (
 	"context"
@@ -16,7 +16,7 @@ const sharedBrowserUsesPipe = false
 // is unavailable) using an ephemeral loopback port, deletes DevToolsActivePort
 // immediately after reading it, and routes MCP clients through ARTEX's
 // authenticated CDP proxy.
-func (b *sharedBrowser) startSharedBrowserCDP(ctx context.Context, cmd *exec.Cmd, profileDir string) (*cdpConn, <-chan struct{}, error) {
+func (b *Browser) startSharedBrowserCDP(ctx context.Context, cmd *exec.Cmd, profileDir string) (*cdpConn, <-chan struct{}, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, nil, fmt.Errorf("start %s: %w", cmd.Path, err)
 	}

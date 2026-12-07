@@ -1,6 +1,6 @@
 //go:build !unix
 
-package server
+package sharedbrowser
 
 import (
 	"fmt"
@@ -15,8 +15,8 @@ var sharedBrowserStaleLockFiles = []string{
 	"DevToolsActivePort",
 }
 
-func prepareSharedBrowserProfileDir(root, scope string, _ ExecPrivilege) (string, error) {
-	scope = sanitizeProfileScope(scope)
+func prepareSharedBrowserProfileDir(root, scope string, _ Executor) (string, error) {
+	scope = SanitizeProfileScope(scope)
 	if fi, err := os.Lstat(root); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return "", fmt.Errorf("profile root %q must not be a symlink", root)
 	}

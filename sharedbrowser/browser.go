@@ -1,4 +1,4 @@
-package server
+package sharedbrowser
 
 import (
 	"bufio"
@@ -32,7 +32,7 @@ import (
 //
 // Now ARTEX launches one persistent Chromium itself and points every browser MCP
 // at it over CDP (--cdp-endpoint). The operator watches the same browser live in
-// the web UI (Function → Browser), can take over to solve a CAPTCHA or sign in,
+// the web UI (Function ÔåÆ Browser), can take over to solve a CAPTCHA or sign in,
 // and hands it back; the agent continues in the same tab with the same cookies.
 //
 // Security & policy:
@@ -52,7 +52,7 @@ import (
 //     (--disable-blink-features=AutomationControlled or HeadlessChrome UA
 //     rewriting). Human verification challenges are detected and handed off to
 //     the operator via ask_operator. The single exception (onda 8 D4): a
-//     --user-agent carrying the task's ASSESSMENT identity on task-N scopes —
+//     --user-agent carrying the task's ASSESSMENT identity on task-N scopes ÔÇö
 //     engagement face, not stealth rewriting.
 
 const (
@@ -62,23 +62,41 @@ const (
 	// last browser call. Another run that calls a browser tool within this window
 	// is told the browser is busy; afterwards it takes the lease over.
 	sharedBrowserLeaseIdle = 90 * time.Second
-	// sharedBrowserProfileDir is the root directory under data holding isolated
-	// per-task and per-session browser profiles (<data>/browser-profiles/<scope>).
-	sharedBrowserProfileDir = "browser-profiles"
+	// ProfileDirRoot is the root directory under data holding isolated per-task and
+	// per-session browser profiles (<data>/browser-profiles/<scope>).
+	ProfileDirRoot = "browser-profiles"
+	// DefaultLockTimeout is how long an idle operator take-over keeps the browser
+	// when nothing configured a different value.
+	DefaultLockTimeout = 15 * time.Minute
 )
 
-// sharedBrowserConfig is how the shared browser is launched.
-type sharedBrowserConfig struct {
+// Config is how the shared browser is launched.
+// Executor is the identity Chromium runs as. It is deliberately NOT server's
+// ExecPrivilege: the browser only needs Enabled/UID/GID, and keeping the field set
+// small stops the subsystem from dragging the whole privilege-drop options type
+// (and therefore the composition root) along with it.
+type Executor struct {
+	Enabled bool
+	UID     uint32
+	GID     uint32
+}
+
+type Config struct {
 	// Executable is the Chromium binary. Empty: discovered at first launch.
 	Executable string
 	// ProfileDir is the root directory under which per-task / per-session
 	// profiles are isolated.
 	ProfileDir string
-	Priv       ExecPrivilege
+	Priv       Executor
 	// OperatorLockTimeout bounds how long an idle operator take-over or an
 	// ask_operator hold keeps the browser before expiring automatically.
-	// Zero defaults to DefaultSharedBrowserLockTimeout (15m).
+	// Zero defaults to DefaultLockTimeout (15m).
 	OperatorLockTimeout time.Duration
+	// ProcessEnv builds the child process environment (the executor allowlist
+	// when privilege drop is on). Nil means os.Environ() semantics are the caller's problem.
+	ProcessEnv func() []string
+	// ApplyCredential runs after Env is set: credentials/HOME for the executor.
+	ApplyCredential func(cmd *exec.Cmd)
 	// IdentityUA resolves the assessment User-Agent of a task-N scope (onda 8):
 	// the shared browser carries the session face on task scopes; nil or an
 	// unknown id yields "" and the pre-onda-8 launch stays byte-identical.
@@ -87,8 +105,8 @@ type sharedBrowserConfig struct {
 	Now func() time.Time
 }
 
-// sbPage is one open tab as the server tracks it.
-type sbPage struct {
+// Page is one open tab as the server tracks it.
+type Page struct {
 	ID      string    `json:"id"`
 	URL     string    `json:"url"`
 	Title   string    `json:"title"`
@@ -118,13 +136,13 @@ func (l sbLease) activeLocked(now time.Time) bool {
 	return l.holder != "" && (now.Sub(l.last) < sharedBrowserLeaseIdle || now.Before(l.hold))
 }
 
-// SharedBrowserStatus is the state the live view shows.
-type SharedBrowserStatus struct {
+// Status is the state the live view shows.
+type Status struct {
 	Enabled      bool       `json:"enabled"`
 	Running      bool       `json:"running"`
 	Error        string     `json:"error,omitempty"`
 	ProfileScope string     `json:"profile_scope,omitempty"`
-	Tabs         []sbPage   `json:"tabs"`
+	Tabs         []Page     `json:"tabs"`
 	Viewed       string     `json:"viewed"`
 	Operator     bool       `json:"operator"` // the operator holds control
 	Agent        string     `json:"agent"`    // label of the agent run holding the lease, when active
@@ -133,11 +151,11 @@ type SharedBrowserStatus struct {
 	Height       int        `json:"height"`
 }
 
-// sharedBrowser owns the Chromium process, the DevTools connection, the
+// Browser owns the Chromium process, the DevTools connection, the
 // authenticated CDP proxy, the live-view subscribers and arbitration.
-type sharedBrowser struct {
+type Browser struct {
 	parent context.Context
-	cfg    sharedBrowserConfig
+	cfg    Config
 
 	launchMu sync.Mutex // serializes Ensure/stop
 	castMu   sync.Mutex // serializes refreshScreencast
@@ -152,8 +170,8 @@ type sharedBrowser struct {
 	identityUA   string // task assessment UA the current launch carries (onda 8)
 	lastErr      string
 
-	pages    map[string]*sbPage
-	sessions map[string]string // target id → flatten session id
+	pages    map[string]*Page
+	sessions map[string]string // target id ÔåÆ flatten session id
 	viewed   string            // target id of the page the live view shows
 	pinned   bool              // the operator picked the viewed tab; do not follow the agent
 	castSess string            // session id the screencast runs on
@@ -165,15 +183,15 @@ type sharedBrowser struct {
 	operator      bool
 	operatorSince time.Time
 	lease         sbLease
-	acks          map[string]time.Time // holder → time of its last ask_operator call
-	captcha       map[string]sbCaptcha // target id → detected human check
+	acks          map[string]time.Time // holder ÔåÆ time of its last ask_operator call
+	captcha       map[string]sbCaptcha // target id ÔåÆ detected human check
 }
 
-func newSharedBrowser(parent context.Context, cfg sharedBrowserConfig) *sharedBrowser {
-	return &sharedBrowser{
+func New(parent context.Context, cfg Config) *Browser {
+	return &Browser{
 		parent:   parent,
 		cfg:      cfg,
-		pages:    map[string]*sbPage{},
+		pages:    map[string]*Page{},
 		sessions: map[string]string{},
 		subs:     map[chan []byte]struct{}{},
 		acks:     map[string]time.Time{},
@@ -181,23 +199,23 @@ func newSharedBrowser(parent context.Context, cfg sharedBrowserConfig) *sharedBr
 	}
 }
 
-func (b *sharedBrowser) now() time.Time {
+func (b *Browser) now() time.Time {
 	if b.cfg.Now != nil {
 		return b.cfg.Now()
 	}
 	return time.Now()
 }
 
-func (b *sharedBrowser) operatorLockTimeout() time.Duration {
+func (b *Browser) operatorLockTimeout() time.Duration {
 	if b.cfg.OperatorLockTimeout > 0 {
 		return b.cfg.OperatorLockTimeout
 	}
-	return DefaultSharedBrowserLockTimeout
+	return DefaultLockTimeout
 }
 
 // operatorActiveLocked reports whether the operator currently holds control,
 // automatically expiring an idle operator lock after operatorLockTimeout().
-func (b *sharedBrowser) operatorActiveLocked(now time.Time) bool {
+func (b *Browser) operatorActiveLocked(now time.Time) bool {
 	if !b.operator {
 		return false
 	}
@@ -211,8 +229,8 @@ func (b *sharedBrowser) operatorActiveLocked(now time.Time) bool {
 }
 
 // profileDirFor returns the isolated profile directory for one task or session.
-func (b *sharedBrowser) profileDirFor(scope string) string {
-	return filepath.Join(b.cfg.ProfileDir, sanitizeProfileScope(scope))
+func (b *Browser) profileDirFor(scope string) string {
+	return filepath.Join(b.cfg.ProfileDir, SanitizeProfileScope(scope))
 }
 
 // certSPKIHash computes the base64 SHA-256 SubjectPublicKeyInfo hash of a PEM
@@ -309,7 +327,7 @@ func findChromium() (string, error) {
 //     SPKI pin (--ignore-certificate-errors-spki-list) when caSPKI is non-empty.
 //   - Never passes anti-bot stealth flags (--disable-blink-features=AutomationControlled
 //     or --user-agent HeadlessChrome rewriting). The sole --user-agent it may emit is
-//     the task's assessment identity (onda 8 D4) — engagement face, not stealth.
+//     the task's assessment identity (onda 8 D4) ÔÇö engagement face, not stealth.
 func sharedBrowserArgs(profileDir, proxy, caSPKI, goos, identityUA string) []string {
 	args := []string{
 		"--headless=new", // a container has no display; the live view uses screencasts
@@ -366,8 +384,8 @@ func identityUAForScope(scope string, lookup func(string) string) string {
 
 // Ensure starts the browser for the given isolated profile scope (task or
 // session), or restarts it when the scope, proxy, or capture CA pin changed.
-func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, holder string) error {
-	scope = sanitizeProfileScope(scope)
+func (b *Browser) Ensure(ctx context.Context, scope, proxy, caCertPath, holder string) error {
+	scope = SanitizeProfileScope(scope)
 	identityUA := identityUAForScope(scope, b.cfg.IdentityUA) // onda 8: task scopes ride the session face
 	var caSPKI string
 	if proxy != "" && caCertPath != "" {
@@ -416,7 +434,7 @@ func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, ho
 
 // IssueMCPEndpoint ensures the authenticated server-side CDP proxy is running
 // and mints a per-run bearer token endpoint for playwright-mcp.
-func (b *sharedBrowser) IssueMCPEndpoint(holder string) (endpoint string, revoke func(), err error) {
+func (b *Browser) IssueMCPEndpoint(holder string) (endpoint string, revoke func(), err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.conn == nil {
@@ -433,7 +451,7 @@ func (b *sharedBrowser) IssueMCPEndpoint(holder string) (endpoint string, revoke
 	return ep, rev, nil
 }
 
-func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI, identityUA string) error {
+func (b *Browser) launch(ctx context.Context, scope, proxy, caSPKI, identityUA string) error {
 	exe := b.cfg.Executable
 	if exe == "" {
 		var err error
@@ -448,8 +466,12 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI, identi
 
 	args := sharedBrowserArgs(profileDir, proxy, caSPKI, runtime.GOOS, identityUA)
 	cmd := exec.Command(exe, args...)
-	cmd.Env = agentProcessEnv(b.cfg.Priv)
-	applyExecCredential(cmd, b.cfg.Priv) // after Env: runs as the executor, HOME in its home
+	if b.cfg.ProcessEnv != nil {
+		cmd.Env = b.cfg.ProcessEnv()
+	}
+	if b.cfg.ApplyCredential != nil {
+		b.cfg.ApplyCredential(cmd) // depois do Env: roda como o executor, HOME na home dele
+	}
 	cmd.Stdout = nil
 	stderr, _ := cmd.StderrPipe()
 	if stderr != nil {
@@ -463,7 +485,7 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI, identi
 
 	b.mu.Lock()
 	b.cmd, b.conn, b.profileScope, b.proxy, b.caSPKI, b.identityUA = cmd, conn, scope, proxy, caSPKI, identityUA
-	b.pages = map[string]*sbPage{}
+	b.pages = map[string]*Page{}
 	b.sessions = map[string]string{}
 	b.captcha = map[string]sbCaptcha{}
 	b.viewed, b.castSess, b.pinned = "", "", false
@@ -521,7 +543,7 @@ func waitDevToolsPort(ctx context.Context, profileDir string, exited <-chan stru
 
 // watch clears the state when the browser exits or the connection drops; the next
 // agent browser call (Ensure) starts it again.
-func (b *sharedBrowser) watch(cmd *exec.Cmd, conn *cdpConn, exited <-chan struct{}) {
+func (b *Browser) watch(cmd *exec.Cmd, conn *cdpConn, exited <-chan struct{}) {
 	select {
 	case <-exited:
 	case <-conn.Done():
@@ -536,7 +558,7 @@ func (b *sharedBrowser) watch(cmd *exec.Cmd, conn *cdpConn, exited <-chan struct
 	if b.conn == conn {
 		b.conn, b.cmd = nil, nil
 		proxyToClose, b.cdpProxy = b.cdpProxy, nil
-		b.pages = map[string]*sbPage{}
+		b.pages = map[string]*Page{}
 		b.sessions = map[string]string{}
 		b.captcha = map[string]sbCaptcha{}
 		b.viewed, b.castSess = "", ""
@@ -553,7 +575,7 @@ func (b *sharedBrowser) watch(cmd *exec.Cmd, conn *cdpConn, exited <-chan struct
 	b.broadcastStatus()
 }
 
-func (b *sharedBrowser) stopLocked() {
+func (b *Browser) stopLocked() {
 	b.mu.Lock()
 	conn, cmd, prx := b.conn, b.cmd, b.cdpProxy
 	b.conn, b.cmd, b.cdpProxy = nil, nil, nil
@@ -571,14 +593,14 @@ func (b *sharedBrowser) stopLocked() {
 }
 
 // Stop closes the browser; the profile stays on disk.
-func (b *sharedBrowser) Stop() {
+func (b *Browser) Stop() {
 	b.launchMu.Lock()
 	defer b.launchMu.Unlock()
 	b.stopLocked()
 }
 
 // Running reports whether the browser is up.
-func (b *sharedBrowser) Running() bool {
+func (b *Browser) Running() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.conn != nil
@@ -593,7 +615,7 @@ type cdpTargetInfo struct {
 	URL      string `json:"url"`
 }
 
-func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage) {
+func (b *Browser) onEvent(method, sessionID string, params json.RawMessage) {
 	switch method {
 	case "Target.targetCreated", "Target.targetInfoChanged":
 		var p struct {
@@ -608,7 +630,7 @@ func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage
 		pg := b.pages[ti.TargetID]
 		follow := false
 		if pg == nil {
-			pg = &sbPage{ID: ti.TargetID, created: now, changed: now}
+			pg = &Page{ID: ti.TargetID, created: now, changed: now}
 			b.pages[ti.TargetID] = pg
 			follow = true
 		} else if pg.URL != ti.URL {
@@ -701,7 +723,7 @@ func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage
 	}
 }
 
-func (b *sharedBrowser) newestPageLocked() string {
+func (b *Browser) newestPageLocked() string {
 	best := ""
 	var bt time.Time
 	for id, p := range b.pages {
@@ -713,7 +735,7 @@ func (b *sharedBrowser) newestPageLocked() string {
 }
 
 // session attaches to a page target (flatten mode) and returns its session id.
-func (b *sharedBrowser) session(ctx context.Context, targetID string) (string, *cdpConn, error) {
+func (b *Browser) session(ctx context.Context, targetID string) (string, *cdpConn, error) {
 	b.mu.Lock()
 	conn := b.conn
 	sid := b.sessions[targetID]
@@ -744,7 +766,7 @@ func (b *sharedBrowser) session(ctx context.Context, targetID string) (string, *
 
 // Subscribe registers a live-view client. The channel gets status and frame
 // events (JSON); cancel unregisters it.
-func (b *sharedBrowser) Subscribe() (<-chan []byte, func()) {
+func (b *Browser) Subscribe() (<-chan []byte, func()) {
 	ch := make(chan []byte, 8)
 	b.mu.Lock()
 	b.subs[ch] = struct{}{}
@@ -770,7 +792,7 @@ func (b *sharedBrowser) Subscribe() (<-chan []byte, func()) {
 
 // publish sends an event to every subscriber; a slow subscriber drops frames
 // instead of stalling the browser connection.
-func (b *sharedBrowser) publish(ev []byte) {
+func (b *Browser) publish(ev []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for ch := range b.subs {
@@ -781,7 +803,7 @@ func (b *sharedBrowser) publish(ev []byte) {
 	}
 }
 
-func (b *sharedBrowser) broadcastStatus() {
+func (b *Browser) broadcastStatus() {
 	ev, err := json.Marshal(map[string]any{"type": "status", "status": b.Status()})
 	if err == nil {
 		b.publish(ev)
@@ -790,7 +812,7 @@ func (b *sharedBrowser) broadcastStatus() {
 
 // refreshScreencast runs the screencast on the viewed tab while anyone watches,
 // and stops it otherwise.
-func (b *sharedBrowser) refreshScreencast() {
+func (b *Browser) refreshScreencast() {
 	b.castMu.Lock()
 	defer b.castMu.Unlock()
 	ctx, cancel := context.WithTimeout(b.parent, 10*time.Second)
@@ -832,12 +854,12 @@ func (b *sharedBrowser) refreshScreencast() {
 }
 
 // Status is the snapshot the live view renders.
-func (b *sharedBrowser) Status() SharedBrowserStatus {
+func (b *Browser) Status() Status {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
-	st := SharedBrowserStatus{Enabled: true, Running: b.conn != nil, Error: b.lastErr, ProfileScope: b.profileScope, Viewed: b.viewed,
-		Operator: b.operatorActiveLocked(now), Width: sharedBrowserWidth, Height: sharedBrowserHeight, Tabs: []sbPage{}}
+	st := Status{Enabled: true, Running: b.conn != nil, Error: b.lastErr, ProfileScope: b.profileScope, Viewed: b.viewed,
+		Operator: b.operatorActiveLocked(now), Width: sharedBrowserWidth, Height: sharedBrowserHeight, Tabs: []Page{}}
 	for _, p := range b.pages {
 		st.Tabs = append(st.Tabs, *p)
 	}
@@ -862,7 +884,7 @@ func (b *sharedBrowser) Status() SharedBrowserStatus {
 
 // SetOperator gives control to the operator (true) or hands it back (false).
 // While the operator holds control the agent's browser tools are refused.
-func (b *sharedBrowser) SetOperator(on bool) {
+func (b *Browser) SetOperator(on bool) {
 	b.mu.Lock()
 	b.operator = on
 	if on {
@@ -876,7 +898,7 @@ func (b *sharedBrowser) SetOperator(on bool) {
 }
 
 // SelectTab shows a tab in the live view.
-func (b *sharedBrowser) SelectTab(id string) error {
+func (b *Browser) SelectTab(id string) error {
 	b.mu.Lock()
 	if _, ok := b.pages[id]; !ok {
 		b.mu.Unlock()
@@ -890,7 +912,7 @@ func (b *sharedBrowser) SelectTab(id string) error {
 }
 
 // viewedSession returns the session of the viewed tab and its last frame size.
-func (b *sharedBrowser) viewedSession(ctx context.Context) (string, *cdpConn, float64, float64, error) {
+func (b *Browser) viewedSession(ctx context.Context) (string, *cdpConn, float64, float64, error) {
 	b.mu.Lock()
 	id := b.viewed
 	w, h := b.frameW, b.frameH
@@ -905,9 +927,9 @@ func (b *sharedBrowser) viewedSession(ctx context.Context) (string, *cdpConn, fl
 	return sid, conn, w, h, err
 }
 
-// sbInput is one live-view input event. X and Y are fractions of the frame
+// InputEvent is one live-view input event. X and Y are fractions of the frame
 // (0..1), so the client does not need to know the page's CSS size.
-type sbInput struct {
+type InputEvent struct {
 	Kind       string  `json:"kind"` // mouse | wheel | key | text
 	Type       string  `json:"type"` // mousePressed|mouseReleased|mouseMoved ; keyDown|keyUp
 	X          float64 `json:"x"`
@@ -925,7 +947,7 @@ type sbInput struct {
 
 // Input forwards operator input to the viewed tab. Any input takes control: the
 // agent must not act on a page the operator is in the middle of.
-func (b *sharedBrowser) Input(ctx context.Context, events []sbInput) error {
+func (b *Browser) Input(ctx context.Context, events []InputEvent) error {
 	b.mu.Lock()
 	now := b.now()
 	wasOperator := b.operatorActiveLocked(now)
@@ -1001,7 +1023,7 @@ func (b *sharedBrowser) Input(ctx context.Context, events []sbInput) error {
 	return nil
 }
 
-func onlyMouseMoves(events []sbInput) bool {
+func onlyMouseMoves(events []InputEvent) bool {
 	for _, e := range events {
 		if e.Kind != "mouse" || e.Type != "mouseMoved" {
 			return false
@@ -1012,7 +1034,7 @@ func onlyMouseMoves(events []sbInput) bool {
 
 // Navigate runs an address-bar action on the viewed tab: a URL, back, forward,
 // reload, a new tab or closing the viewed tab.
-func (b *sharedBrowser) Navigate(ctx context.Context, action, target string) error {
+func (b *Browser) Navigate(ctx context.Context, action, target string) error {
 	b.mu.Lock()
 	conn := b.conn
 	viewed := b.viewed
@@ -1095,7 +1117,7 @@ func normalizeBrowserURL(in string) string {
 
 // AgentGate decides whether an agent run (holder) may call a browser tool now.
 // It returns "" to allow, or the refusal text the model sees.
-func (b *sharedBrowser) AgentGate(ctx context.Context, holder, label, tool string) string {
+func (b *Browser) AgentGate(ctx context.Context, holder, label, tool string) string {
 	b.mu.Lock()
 	running := b.conn != nil
 	if !running {
@@ -1130,13 +1152,13 @@ func (b *sharedBrowser) AgentGate(ctx context.Context, holder, label, tool strin
 		return "" // the operator was asked after the check appeared
 	}
 	return fmt.Sprintf("A human check (%s) is on the page %s. Do not try to solve, click through or bypass it. "+
-		"Call ask_operator now with a short question such as \"Please solve the %s in the shared browser (Function → Browser), then reply 'done'\" "+
+		"Call ask_operator now with a short question such as \"Please solve the %s in the shared browser (Function ÔåÆ Browser), then reply 'done'\" "+
 		"and attach a browser screenshot. The operator completes it in the same browser you are driving; after their reply, take a new snapshot and continue. "+
 		"Reading tools (snapshot, screenshot, console, network) still work.", kind, url, kind)
 }
 
 // AgentDone releases the lease of a finished agent run.
-func (b *sharedBrowser) AgentDone(holder string) {
+func (b *Browser) AgentDone(holder string) {
 	b.mu.Lock()
 	changed := b.lease.holder == holder && !b.now().Before(b.lease.hold)
 	if changed {
@@ -1152,7 +1174,7 @@ func (b *sharedBrowser) AgentDone(holder string) {
 
 // NoteAsk records that a run asked the operator (ask_operator), which releases the
 // CAPTCHA block for that run.
-func (b *sharedBrowser) NoteAsk(holder string) {
+func (b *Browser) NoteAsk(holder string) {
 	now := b.now()
 	b.mu.Lock()
 	for h, t := range b.acks {
@@ -1169,14 +1191,14 @@ func (b *sharedBrowser) NoteAsk(holder string) {
 }
 
 // UsedRecentlyBy reports whether holder drove the browser in the lease window.
-func (b *sharedBrowser) UsedRecentlyBy(holder string) bool {
+func (b *Browser) UsedRecentlyBy(holder string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.conn != nil && b.lease.holder == holder && b.lease.activeLocked(b.now())
 }
 
 // browserToolIsReadOnly lists the Playwright MCP tools that only observe. Anything
-// else (click, type, navigate, evaluate, run_code, file upload, …) acts on the page.
+// else (click, type, navigate, evaluate, run_code, file upload, ÔÇª) acts on the page.
 func browserToolIsReadOnly(tool string) bool {
 	name := tool
 	if i := strings.LastIndex(name, "__"); i >= 0 {
@@ -1206,7 +1228,7 @@ var captchaFrameHosts = []struct {
 }
 
 // humanCheckWording is the wording of human-verification interstitials.
-var humanCheckWording = regexp.MustCompile(`(?i)verify (that )?you('| a)re (a )?human|i('|’)?m not a robot|are you a robot|complete the security check|press (&|and) hold|checking (if the site connection is secure|your browser)|our systems have detected unusual traffic|please solve the challenge`)
+var humanCheckWording = regexp.MustCompile(`(?i)verify (that )?you('| a)re (a )?human|i('|ÔÇÖ)?m not a robot|are you a robot|complete the security check|press (&|and) hold|checking (if the site connection is secure|your browser)|our systems have detected unusual traffic|please solve the challenge`)
 
 // classifyHumanCheck names the human check a page shows, or "" for none. frames
 // are the page's frame URLs; widget is a CAPTCHA kind the DOM probe found; text is
@@ -1251,7 +1273,7 @@ const humanCheckProbe = `(() => {
 
 // captchaFor checks the open tabs for a human check and returns the first found,
 // with when it was first seen. Results are cached per tab until it navigates.
-func (b *sharedBrowser) captchaFor(ctx context.Context) (kind, url string, since time.Time) {
+func (b *Browser) captchaFor(ctx context.Context) (kind, url string, since time.Time) {
 	b.scanCaptchas(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1264,7 +1286,7 @@ func (b *sharedBrowser) captchaFor(ctx context.Context) (kind, url string, since
 }
 
 // scanCaptchas inspects every open tab once.
-func (b *sharedBrowser) scanCaptchas(ctx context.Context) {
+func (b *Browser) scanCaptchas(ctx context.Context) {
 	b.mu.Lock()
 	ids := make([]string, 0, len(b.pages))
 	urls := map[string]string{}
@@ -1295,7 +1317,7 @@ func (b *sharedBrowser) scanCaptchas(ctx context.Context) {
 	}
 }
 
-func (b *sharedBrowser) inspectTab(ctx context.Context, id, pageURL string) string {
+func (b *Browser) inspectTab(ctx context.Context, id, pageURL string) string {
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	sid, conn, err := b.session(cctx, id)
@@ -1353,7 +1375,7 @@ func collectFrameURLs(raw json.RawMessage, out []string) []string {
 
 // captchaLoop keeps the CAPTCHA banner of the live view current while someone
 // watches; agent calls scan on demand.
-func (b *sharedBrowser) captchaLoop(conn *cdpConn) {
+func (b *Browser) captchaLoop(conn *cdpConn) {
 	t := time.NewTicker(3 * time.Second)
 	defer t.Stop()
 	for {

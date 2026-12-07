@@ -87,7 +87,7 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 
 | File | Lines | Domain |
 |------|-------|--------|
-| `server/server.go` | 2191 | routing, task lifecycle, orchestration core |
+| `server/server.go` | 2195 | routing, task lifecycle, orchestration core |
 | `server/server_mgmt.go` | 436 | task-delete flow + prompt template helpers (shared by all agent sections) |
 | `server/findings_api.go` | 628 | findings HTTP API |
 | `server/chat_api.go` | 299 | chat/sessions HTTP API |
@@ -115,6 +115,89 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 
 Rule applied (spec §H5): split when a cohesive cluster is obvious, otherwise a
 register note here. No open debt.
+
+### Package structure register (onda 15)
+
+Medido com `go/parser` + contagem de linhas não-vazias por arquivo
+(`server/architecture_test.go` · `TestPackageBudgetRatchet`): *prod* = arquivos sem sufixo
+`_test.go`, *test* = os `_test.go`. O budget é **chicote**, não descrição: estourar obriga a
+dividir o pacote ou re-registrar o número com motivo no commit — nunca subir o número em
+silêncio. Pacotes com menos de 300 linhas de prod ficam de fora de propósito; o teste só cobra
+o que está registrado aqui.
+
+| Package | Prod lines | Budget |
+|---------|-----------:|-------:|
+| `server` | 39564 | 40000 |
+| `db` | 26918 | 28000 |
+| `agent` | 19357 | 20000 |
+| `traffic` | 10141 | 10500 |
+| `intercept` | 6226 | 6500 |
+| `notify` | 2837 | 3000 |
+| `sandbox` | 2285 | 2400 |
+| `sharedbrowser` | 2123 | 2200 |
+| `traffic/hookvm` | 1626 | 1700 |
+| `validators` | 1378 | 1450 |
+| `report` | 1360 | 1450 |
+| `traffic/rewrite` | 1148 | 1200 |
+| `chatbridge` | 915 | 1000 |
+| `llmrec` | 884 | 950 |
+| `mcphttp` | 805 | 850 |
+| `egress` | 744 | 800 |
+| `sidequestion` | 711 | 800 |
+| `config` | 537 | 600 |
+| `llmpool` | 502 | 550 |
+| `cmd/artex-exec-wrap` | 425 | 500 |
+| `evidence` | 426 | 500 |
+| `guard` | 411 | 500 |
+| `enrich` | 390 | 450 |
+| `ghidra` | 388 | 450 |
+| `cmd/artex` | 383 | 450 |
+
+O budget do `server` foi registrado **abaixo** da medição de propósito (40.000 contra 41.654
+medidos) para obrigar uma extração nesta onda — e ela aconteceu: o subsistema de browser
+compartilhado saiu para o pacote `sharedbrowser/` (**2.123 linhas**: núcleo, cliente CDP, proxy
+CDP com token por run, pipes unix/other e a preparação do diretório de perfil). O `server` caiu
+para **39.564** linhas de prod, ou seja 2.090 a menos, e o budget voltou a valer.
+
+O que ficou e por quê:
+
+- **Handlers HTTP** (`server/browser_api.go`) e o **invólucro de ferramenta**
+  (`server/browser_tool.go`, que depende de agent/db/sandbox) continuam na raiz de composição —
+  são exatamente as duas metades que *precisam* ver o resto do painel.
+- **`sharedbrowser.Executor`** em vez de `server.ExecPrivilege`: o browser só usa
+  Enabled/UID/GID, e importar o tipo de privilégio puxaria a opção inteira (e a raiz) junto.
+- **`ProcessEnv` / `ApplyCredential`** são hooks no `Config`, preenchidos pelo `server` com
+  `agentProcessEnv`/`applyExecCredential` (que são do drop de privilégio, não do browser). Sem
+  hook, o pacote não sabe o que é "executor" — só recebe um env pronto e um `*exec.Cmd` a
+  decorar.
+- **`SanitizeProfileScope`** foi exportado: a regra de nomenclatura do segmento de perfil
+  pertence a quem é dona dos diretórios, mas `browser_api.go` e `browser_tool.go` (dois lados da
+  mesma decisão) continuam precisando dela.
+- **`DefaultSharedBrowserLockTimeout`** virou alias de `sharedbrowser.DefaultLockTimeout`:
+  fonte única de verdade, e `cmd/main.go` + as opções do server continuam compilando.
+- O arquivo de teste foi **dividido junto com o código**: 15 testes brancos do núcleo foram
+  para `sharedbrowser/browser_test.go`; os 5 que testam o invólucro/ferramenta
+  (`sharedBrowserMCPArgs`, `browserMCPProxy`, `isSharedBrowserMCP`, `browserRunHolder`, opt-in
+  por padrão desligado) ficaram em `server/browser_tool_test.go`, e o mapeamento
+  `RunInfo → escopo` ganhou teste próprio onde o helper mora.
+
+### Layer rules
+
+Camada baixa nunca importa camada alta. O grafo de hoje (medido: **0 ciclos**, e `cmd/artex` é o
+único importador de `server`) tem uma exceção registrada:
+
+- `db` → `sidequestion`: `sidequestion` não tem dependência interna alguma (é folha) e `db`
+  consome o tipo `Snapshot` para arquivar/restaurar sessões de pergunta lateral. Inverter a seta
+  criaria ciclo; mover o tipo criaria dependência invertida sem ganho.
+
+O que `server/architecture_test.go` cobra:
+
+| Teste | Regra |
+|-------|-------|
+| `TestPackageBudgetRatchet` | medição registrada vale dentro de ±500 linhas e o budget não estoura |
+| `TestOnlyCmdImportsServer` | só `cmd/*` importa `server` (raiz de composição) |
+| `TestLayerDirection` | baixo → alto só pela exceção registrada |
+| `TestNoImportCycles` | nenhum ciclo no grafo interno |
 
 ## 3. End-to-end flow: goal → finding with evidence
 

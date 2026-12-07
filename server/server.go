@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Autumn-27/artex/sharedbrowser"
 	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -61,7 +63,7 @@ type Server struct {
 
 	// browser is the shared Chromium the operator can watch and take over
 	// (sharedbrowser.go); nil when turned off (-shared-browser=false).
-	browser                  *sharedBrowser
+	browser                  *sharedbrowser.Browser
 	sharedBrowserOn          bool
 	sharedBrowserLockTimeout time.Duration
 
@@ -315,10 +317,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			return a.TaskTimeoutWrapupMaxTurns, true
 		})
 		if s.sharedBrowserOn {
-			s.browser = newSharedBrowser(ctx, sharedBrowserConfig{
-				ProfileDir:          filepath.Join(m.dir, sharedBrowserProfileDir),
-				Priv:                s.execPriv,
+			s.browser = sharedbrowser.New(ctx, sharedbrowser.Config{
+				ProfileDir:          filepath.Join(m.dir, sharedbrowser.ProfileDirRoot),
+				Priv:                sharedbrowser.Executor{Enabled: s.execPriv.Enabled, UID: s.execPriv.UID, GID: s.execPriv.GID},
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
+				ProcessEnv:          func() []string { return agentProcessEnv(s.execPriv) },
+				ApplyCredential:     func(c *exec.Cmd) { applyExecCredential(c, s.execPriv) },
 				IdentityUA: func(taskID string) string { // onda 8 D4: live task identities, read per Ensure
 					if id, ok := m.taskUserAgents[taskID]; ok {
 						return id.UserAgent()
