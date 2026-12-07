@@ -50,7 +50,7 @@ var (
 	servicesPath = "/usr/share/nmap/nmap-services"
 )
 
-const supportedHelp = "Supported: -sT -Pn -n -6 -p <ports> -oN <file> -oX <file> --open --reason -v -T<0-5> --max-rate <n> --max-retries <n>, and IP address or host name targets."
+const supportedHelp = "Supported: -sT -Pn -n -6 -p <ports> -oN <file> -oX <file> --open --reason -v -d -T<0-5> --max-rate <n> --max-retries <n> --unprivileged, and IP address or host name targets."
 
 const bypassNote = "Do not run /usr/bin/nmap instead: the worker has no direct route, so its filtered or net-unreach results are inconclusive, not evidence."
 

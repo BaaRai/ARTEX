@@ -338,6 +338,9 @@ func TestTaskProxyScanUnsupportedOptionsRefused(t *testing.T) {
 			if code != 1 || out != "" || !strings.Contains(errOut, tc.want) {
 				t.Fatalf("%s not refused: exit %d\nstdout:\n%s\nstderr:\n%s", tc.flag, code, out, errOut)
 			}
+			if tc.flag == "-sV" && (!strings.Contains(errOut, " -d ") || !strings.Contains(errOut, " --unprivileged")) {
+				t.Fatalf("the refusal does not list -d and --unprivileged:\n%s", errOut)
+			}
 			time.Sleep(50 * time.Millisecond)
 			if a := tp.audit.String(); a != "" || len(tp.dials()) != 0 {
 				t.Fatalf("a refused option reached the proxy: audit %q dials %v", a, tp.dials())
