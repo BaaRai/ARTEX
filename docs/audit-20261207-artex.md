@@ -28,6 +28,7 @@ registrado para não regredir.
 | A8 | Checklist de spec zombie: 43 checkboxes abertos num spec da onda 2 | 🟢 | 242 marcados / 60 abertos; 43 em `2026-12-03-artex-onda2-fp-fronteira-custo.md`, 9 no rebuild, 5 no toolbelt, 3 no oracle | Marcar com evidência ou declarar superseded — checklist velho mente |
 | A9 | Estrutura do código **saudável**: 0 ciclos, um composition root, prod/test ~1:1 | 🟢 | Medido com `go/parser`: 0 ciclos; só `cmd/artex` importa `server`; server 39.564/42.323, db 26.918/22.868, agent 19.357/19.009 | Guardas novas (`server/architecture_test.go`) já impedem regressão |
 | A10 | `server/server.go` é o arquivo mais quente do repo E o maior | 🟡 | 240 alterações (churn nº 1) com 2.195 linhas | Próxima extração natural: a tabela de rotas (294 `mux.Handle`) para `server/routes.go` |
+| A11 | Cobertura mais baixa entre pacotes com statement: `sharedbrowser` **36,3%** | 🟡 | `go test ./... -cover`: cvss/quota/traffic-rewrite **100%**; server 63,2%; db 67,2%; sandbox 66,3% (sem socket docker); sharedbrowser 36,3% | Onda de testes no pacote novo — handlers e invólucro contam no `server`, mas o núcleo CDP/arbitragem merece casos próprios |
 
 ---
 
@@ -120,7 +121,28 @@ mudança também é o nº 2 em tamanho → próxima extração com retorno claro
 infraestrutura (claim FIFO de arquivo disputado em banco compartilhado), corrigido na raiz com
 `db.ClaimTaskArchiveByID` + teste dedicado de ordem.
 
-**Cobertura** (`go test ./... -cover`, mesma configuração do gate): _preencher quando o run fechar_.
+**Cobertura** (`go test ./... -count=1 -p 1 -cover`, mesma configuração do gate; executado em
+`bc52a50`+fixes). Sem número agregado de propósito: `-cover` por pacote não soma, e um total só
+sairia de `-coverprofile` + `go tool cover -func` (outro run completo). O que a medição diz:
+
+| Cobertura | Pacotes |
+|-----------|---------|
+| **100%** | `cvss`, `quota`, `traffic/rewrite` |
+| 85–95% | `egress` 94,4 · `guard` 94,1 · `llmpool` 91,2 · `archivestore` 89,8 · `chatbridge` 89,6 · `sidequestion` 89,2 · `notify` 89,1 · `report` 88,8 · `canary` 85,7 |
+| 75–85% | `validators` 83,2 · `ghidra` 81,4 · `knowledge` 81,1 · `intercept` 80,8 · `llmrec` 79,8 · `agent` 79,7 · `config` 78,8 · `mcphttp` 78,8 · `traffic` 77,6 |
+| **60–70%** | `evidence` 69,1 · `db` 67,2 · `sandbox` 66,3 (sem socket docker no host de teste) · **`server` 63,2** |
+| Fora da régua | `cmd/artex` 3,0 · `cmd/artex-exec-wrap` 38,3 · os outros `cmd/*` 0 (sem teste de `main`) · `hardening` sem statements |
+
+Leituras: (a) o pacote novo `sharedbrowser` ficou em **36,3%** — o mais baixo do repo entre os
+que têm statement, e é esperado em parte porque os *handlers* HTTP e o invólucro de ferramenta
+ficaram no `server` (contam lá); ainda assim é o candidato óbvio à próxima onda de testes. (b)
+`server` em 63,2% com 42 mil linhas de teste é o número que importa: o pacote é grande, não
+descuidado. (c) 100% em `cvss`/`quota`/`traffic/rewrite` mostra que o resto é escolha de escopo,
+não limitação de ferramenta.
+
+**Achado de método**: `traffic/hookvm` apareceu como `[build failed]` neste run porque o pacote
+foi editado **durante** a execução (const nova por build tag). Não é defeito do código — é a
+medição colidindo com a correção; o gate #14 roda a árvore fechada.
 
 **CI (`.github/workflows/ci.yml`, 6 jobs com path filter)**: gofmt sobre `git ls-files`,
 `go build`, **cross-compile darwin/arm64 + darwin/amd64 + windows/amd64**, `go vet`,
@@ -195,6 +217,7 @@ agora.
 5. **(A10)** Extrair a tabela de rotas de `server/server.go` (294 `mux.Handle`) — corta o arquivo
    mais quente do repo e continua o padrão que a onda 15 estabeleceu.
 6. **(A8)** Fechar ou declarar superseded os 60 checkboxes velhos.
+7. **(A11)** Onda de testes no `sharedbrowser` (36,3% — o mais baixo do repo entre pacotes com statement): casos para o proxy CDP tokenizado (token ruim revoga/401, holder trocando), a arbitragem de lease (`AgentGate`/`AgentDone`/`NoteAsk`) e o caminho de captcha — hoje cobertos de longe pelo e2e do sandbox, não por teste unitário do pacote.
 
 ---
 
