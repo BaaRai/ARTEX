@@ -23,12 +23,24 @@ RUN set -eux; \
     chown -R 10001:10001 /workspace /home/exec; \
     find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
+# artex-runner sets PYTHONPYCACHEPREFIX to this directory so Python never reads
+# a __pycache__ shipped inside /workspace. Prebuilding the system modules here
+# keeps imports from recompiling the stdlib on every run.
+RUN python3 -X pycache_prefix=/usr/local/lib/artex-pycache -m compileall -q -j0 \
+      "$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" /usr/lib/python3/dist-packages
+
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
 RUN chmod 0755 /usr/local/bin/artex-exec-wrap
+
+# Bundled ffuf wordlists: the agent runs in this image, not in the panel.
+COPY wordlists/ /opt/wordlists/
+RUN chmod -R a+rX /opt/wordlists
 
 USER 10001:10001
 WORKDIR /workspace
 ENV HOME=/home/exec \
     LANG=C.UTF-8 \
-    TERM=xterm
+    TERM=xterm \
+    WORDLISTS_DIR=/opt/wordlists \
+    FFUF_WORDLISTS_DIR=/opt/wordlists
 CMD ["sleep", "infinity"]

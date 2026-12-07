@@ -86,6 +86,8 @@ export type WorkersState = {
   hasLoadedOlderPage: boolean;
   loadingOlder: boolean;
   assets: IntentAsset[];
+  /** Names of the folders in the task's workspace folder (main, i<intent id>, …). */
+  dirs: string[];
 };
 
 /** Main-agent message composer. */
@@ -219,6 +221,7 @@ export function initSessionsTabState(mainId: string): SessionsTabState {
       hasLoadedOlderPage: false,
       loadingOlder: false,
       assets: [],
+      dirs: [],
     },
     composer: { input: "", attachments: [] },
     workerChat: { message: "", requestId: "" },
@@ -310,6 +313,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
           olderHasMore: false,
           hasLoadedOlderPage: false,
           assets: [],
+          dirs: [],
         },
         taskStatus: { ...state.taskStatus, sseLive: false, taskTokens: null, sessionTokens: {}, llmResolutions: null },
       };

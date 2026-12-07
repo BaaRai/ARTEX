@@ -61,3 +61,52 @@ func TestRedactEscapedAndMalformedPasswords(t *testing.T) {
 		})
 	}
 }
+
+// A userinfo without a password, a secret in the fragment, and the pgpassword,
+// passwd and auth keys are masked; host, port, database and the other
+// parameters stay readable.
+func TestRedactTokenUserinfoFragmentAndKeys(t *testing.T) {
+	exact := []struct{ name, in, want string }{
+		{"token-only userinfo", "postgres://s3cr3ttoken@db.example:5432/app?sslmode=require", "postgres://%2A%2A%2A%2A@db.example:5432/app?sslmode=require"},
+		{"plain user name", "postgres://postgres@db.example/app", "postgres://%2A%2A%2A%2A@db.example/app"},
+		{"token-only userinfo, https", "https://ghp_xxx@github.com/x", "https://%2A%2A%2A%2A@github.com/x"},
+		{"token-only userinfo, unparseable", "https://tok%zz@git.example/x", "https://****@git.example/x"},
+		{"user name kept beside a password", "postgres://u:pw@db.example/app", "postgres://u:%2A%2A%2A%2A@db.example/app"},
+		{"access_token fragment", "https://app.example/cb#access_token=abc123&token_type=bearer", "https://app.example/cb#access_token=****&token_type=bearer"},
+		{"semicolon fragment", "https://app.example/cb#a=1;access_token=abc123", "https://app.example/cb#a=1;access_token=****"},
+		{"token fragment", "postgres://db.example/app?sslmode=require#token=t0k", "postgres://db.example/app?sslmode=require#token=****"},
+		{"plain fragment", "https://app.example/docs#section-2", "https://app.example/docs#section-2"},
+		{"pgpassword keyword", "host=db.example port=5432 dbname=app pgpassword=pgsecret", "host=db.example port=5432 dbname=app pgpassword=****"},
+		{"PASSWD keyword", "host=db.example PASSWD='p w' dbname=app", "host=db.example passwd=**** dbname=app"},
+		{"auth keyword", "host=db.example auth=tok3n dbname=app", "host=db.example auth=**** dbname=app"},
+		{"no secret keyword", "host=db.example oauth_client=web dbname=app", "host=db.example oauth_client=web dbname=app"},
+	}
+	for _, tc := range exact {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Redact(tc.in); got != tc.want {
+				t.Fatalf("Redact(%q) = %q; want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+	query := []struct {
+		name, in, secret string
+		keep             []string
+	}{
+		{"PGPASSWORD query", "postgres://db.example:5432/app?PGPASSWORD=pgsecret&application_name=api", "pgsecret", []string{"db.example:5432/app", "application_name=api"}},
+		{"passwd and auth query", "postgresql://db.example/app?passwd=pw1&auth=tok2&sslmode=disable", "pw1", []string{"db.example/app", "sslmode=disable"}},
+		{"auth query", "postgresql://db.example/app?Auth=tok2", "tok2", []string{"db.example/app", "Auth="}},
+	}
+	for _, tc := range query {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Redact(tc.in)
+			if strings.Contains(got, tc.secret) {
+				t.Fatalf("Redact(%q) = %q; want %q masked", tc.in, got, tc.secret)
+			}
+			for _, k := range tc.keep {
+				if !strings.Contains(got, k) {
+					t.Fatalf("Redact(%q) = %q; want %q kept", tc.in, got, k)
+				}
+			}
+		})
+	}
+}

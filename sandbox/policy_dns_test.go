@@ -117,3 +117,94 @@ func TestCheckURLDNSDenialMessage(t *testing.T) {
 		t.Fatalf("CheckURL(lookup error) error = %q, want the underlying lookup error", err)
 	}
 }
+
+func TestCheckURLDualStackAndIPv6Policy(t *testing.T) {
+	p := dnsPolicy(t, nil, map[string][]string{
+		"dual-v4-first.allowed.example":   {"93.184.216.34", "2600:9000:2091:e400:1c:2adc:4dc0:93a1"},
+		"dual-v6-first.allowed.example":   {"2600:9000:2091:e400:1c:2adc:4dc0:93a1", "93.184.216.34"},
+		"v6-only.allowed.example":         {"2600:9000:2091:e400:1c:2adc:4dc0:93a1"},
+		"v6-multi.allowed.example":        {"2600:9000:2091:e400:1c:2adc:4dc0:93a1", "2606:2800:220:1:248:1893:25c8:1946"},
+		"badv4-goodv6.allowed.example":    {"10.0.0.7", "2600:9000:2091:e400:1c:2adc:4dc0:93a1"},
+		"ula.allowed.example":             {"93.184.216.34", "fc00::1"},
+		"linklocal.allowed.example":       {"93.184.216.34", "fe80::1"},
+		"loopback6.allowed.example":       {"93.184.216.34", "::1"},
+		"nat64.allowed.example":           {"93.184.216.34", "64:ff9b::a9fe:a9fe"},
+		"nat64-local.allowed.example":     {"93.184.216.34", "64:ff9b:1::1"},
+		"sixtofour.allowed.example":       {"93.184.216.34", "2002:a9fe:a9fe::1"},
+		"teredo.allowed.example":          {"93.184.216.34", "2001::1"},
+		"bench6.allowed.example":          {"93.184.216.34", "2001:2::1"},
+		"doc6.allowed.example":            {"93.184.216.34", "2001:db8::1"},
+		"doc6-new.allowed.example":        {"93.184.216.34", "3fff::1"},
+		"zoned6.allowed.example":          {"93.184.216.34", "2600:9000::1%eth0"},
+		"mapped-imds.allowed.example":     {"93.184.216.34", "::ffff:169.254.169.254"},
+		"mapped-loopback.allowed.example": {"93.184.216.34", "::ffff:127.0.0.1"},
+		"mapped-zoned.allowed.example":    {"93.184.216.34", "::ffff:93.184.216.34%eth0"},
+		"compat-imds.allowed.example":     {"93.184.216.34", "::169.254.169.254"},
+		"translated-imds.allowed.example": {"93.184.216.34", "::ffff:0:169.254.169.254"},
+	})
+
+	for _, host := range []string{"dual-v4-first", "dual-v6-first", "v6-only", "v6-multi"} {
+		u := "https://" + host + ".allowed.example/"
+		if err := p.CheckURL(context.Background(), u); err != nil {
+			t.Fatalf("CheckURL(%s) = %v, want allowed", u, err)
+		}
+	}
+
+	denied := []string{
+		"ula", "linklocal", "loopback6", "nat64", "nat64-local",
+		"sixtofour", "teredo", "bench6", "doc6", "doc6-new", "zoned6",
+		"mapped-imds", "mapped-loopback", "mapped-zoned", "compat-imds", "translated-imds",
+	}
+	for _, host := range denied {
+		u := "https://" + host + ".allowed.example/"
+		err := p.CheckURL(context.Background(), u)
+		if err == nil || !strings.Contains(err.Error(), "egress denied") {
+			t.Fatalf("CheckURL(%s) = %v, want denial", u, err)
+		}
+	}
+
+	// Literal public IPv6 URLs still require explicit ScopeCIDRs.
+	if err := p.CheckURL(context.Background(), "https://[2600:9000:2091:e400:1c:2adc:4dc0:93a1]/"); err == nil || !strings.Contains(err.Error(), "egress denied") {
+		t.Fatalf("CheckURL(literal public IPv6) = %v, want denial without ScopeCIDRs", err)
+	}
+
+	// ResolveAndCheck prefers IPv4 over IPv6 even when AAAA comes first,
+	// falls back to allowed IPv6 when IPv4 is absent or disallowed, and preserves
+	// the first allowed IPv6 when multiple are present.
+	if ip, err := p.ResolveAndCheck(context.Background(), "dual-v6-first.allowed.example"); err != nil || ip.String() != "93.184.216.34" {
+		t.Fatalf("ResolveAndCheck(dual-v6-first) = %v, %v; want IPv4 93.184.216.34", ip, err)
+	}
+	if ip, err := p.ResolveAndCheck(context.Background(), "v6-only.allowed.example"); err != nil || ip.String() != "2600:9000:2091:e400:1c:2adc:4dc0:93a1" {
+		t.Fatalf("ResolveAndCheck(v6-only) = %v, %v; want public IPv6 fallback", ip, err)
+	}
+	if ip, err := p.ResolveAndCheck(context.Background(), "badv4-goodv6.allowed.example"); err != nil || ip.String() != "2600:9000:2091:e400:1c:2adc:4dc0:93a1" {
+		t.Fatalf("ResolveAndCheck(badv4-goodv6) = %v, %v; want allowed IPv6 fallback", ip, err)
+	}
+	if ip, err := p.ResolveAndCheck(context.Background(), "v6-multi.allowed.example"); err != nil || ip.String() != "2600:9000:2091:e400:1c:2adc:4dc0:93a1" {
+		t.Fatalf("ResolveAndCheck(v6-multi) = %v, %v; want first public IPv6", ip, err)
+	}
+
+	// ScopeCIDRs can opt in a default-denied IPv6 prefix, but zoned addresses stay denied.
+	scoped := dnsPolicy(t, []string{"fc00::/7"}, map[string][]string{
+		"ula.allowed.example":       {"fc00::1"},
+		"ula-zoned.allowed.example": {"fc00::1%eth0"},
+	})
+	if err := scoped.CheckURL(context.Background(), "https://ula.allowed.example/"); err != nil {
+		t.Fatalf("CheckURL(scoped ULA) = %v, want allowed", err)
+	}
+	if err := scoped.CheckURL(context.Background(), "https://ula-zoned.allowed.example/"); err == nil || !strings.Contains(err.Error(), "egress denied") {
+		t.Fatalf("CheckURL(scoped zoned ULA) = %v, want denial", err)
+	}
+
+	// Never overrides both default-allowed public IPv6 and explicit ScopeCIDRs.
+	withNever := dnsPolicy(t, []string{"2600:9000::/32"}, map[string][]string{
+		"never6.allowed.example": {"2600:9000:2091:e400:1c:2adc:4dc0:93a1"},
+	})
+	withNever.Never = []netip.Prefix{netip.MustParsePrefix("2600:9000::/32")}
+	if err := withNever.CheckURL(context.Background(), "https://never6.allowed.example/"); err == nil || !strings.Contains(err.Error(), "egress denied") {
+		t.Fatalf("CheckURL(Never public IPv6) = %v, want denial", err)
+	}
+	if _, err := withNever.ResolveAndCheck(context.Background(), "never6.allowed.example"); err == nil || !strings.Contains(err.Error(), "egress denied") {
+		t.Fatalf("ResolveAndCheck(Never public IPv6) = %v, want denial", err)
+	}
+}

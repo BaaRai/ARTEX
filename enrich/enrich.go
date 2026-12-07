@@ -2,7 +2,8 @@
 // in the asset model and auto-association design doc §5: an async worker pool that
 // resolves domains (dnsx) and probes web assets (HTTP, through the recording proxy)
 // and writes the results back into the asset graph — creating IP/port nodes,
-// resolves/exposes edges, and filling attrs.dns / attrs.http. DNS is ungated; HTTP
+// resolves/exposes edges, and filling attrs.dns / attrs.http. A domain is resolved
+// only for a name the target scope of the asking call approves (lookupAllowed); HTTP
 // probing is gated by RoE (§5.2).
 package enrich
 
@@ -59,7 +60,7 @@ type job struct {
 	kind jobKind
 	id   int64           // asset id (domain for DNS, site for HTTP)
 	arg  string          // host (DNS) or url (HTTP)
-	ctx  context.Context // HTTP: carries the target scope the probe dials under
+	ctx  context.Context // carries the target scope the lookup or the probe runs under
 }
 
 // Engine owns the resolver, the proxy-routed HTTP client, and the worker pool.
@@ -305,9 +306,13 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 	}
 }
 
-// ResolveDomain enqueues a DNS resolution for a domain asset (ungated). host is the
-// FQDN. No-op for an empty engine.
-func (e *Engine) ResolveDomain(id int64, host string) { e.enqueue(job{jobDNS, id, host, nil}) }
+// ResolveDomain enqueues a DNS resolution for a domain asset. host is the FQDN.
+// ctx carries the target scope of the call that asks for the lookup: the lookup
+// runs only if that scope approves host when the job runs (see lookupAllowed).
+// No-op for an empty engine.
+func (e *Engine) ResolveDomain(ctx context.Context, id int64, host string) {
+	e.enqueue(job{jobDNS, id, host, ctx})
+}
 
 // ProbeSite enqueues an HTTP probe for a web-asset (site). rawURL is the site URL.
 // ctx carries the target scope of the call that asks for the probe: the probe
@@ -348,7 +353,11 @@ func (e *Engine) worker() {
 			}
 			switch j.kind {
 			case jobDNS:
-				e.doDNS(j.id, j.arg)
+				if err := e.lookupAllowed(j.ctx, j.arg); err != nil {
+					slog.Info("[enrich] DNS lookup refused", "host", j.arg, "err", err)
+				} else {
+					e.doDNS(j.id, j.arg)
+				}
 			case jobHTTP:
 				e.doHTTP(j.ctx, j.id, j.arg)
 			}
@@ -371,6 +380,25 @@ func (e *Engine) onCooldown(j job) bool {
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 // ---- DNS ----
+
+// lookupAllowed decides, when a DNS job is about to run, whether the panel may
+// resolve host for the call that queued it. The lookup leaves the panel through
+// its resolver, so it takes the decisions an HTTP probe of the name takes: the
+// target gate on the scope ctx carries (intercept.LookupAllowed: no scope
+// refuses, a gated scope needs the name approved) and, while ARTEX_SANDBOX is
+// required, the task's sandbox egress scope, checked on the name before
+// anything is resolved.
+func (e *Engine) lookupAllowed(ctx context.Context, host string) error {
+	if err := intercept.LookupAllowed(ctx, host); err != nil {
+		return err
+	}
+	if e.sandboxPolicy != nil {
+		if policy := e.sandboxPolicy(ctx); policy != nil && !policy.AllowsDomain(host) {
+			return fmt.Errorf("sandbox egress denied: domain %q is not in the task scope", host)
+		}
+	}
+	return nil
+}
 
 func (e *Engine) doDNS(id int64, host string) {
 	if e.resolv == nil {

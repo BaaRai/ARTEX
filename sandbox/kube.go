@@ -128,7 +128,8 @@ type KubernetesBackend struct {
 	// delete and recreate each other's pods. Entries are reference counted and
 	// removed when unused.
 	locks map[string]*kubeTaskLock
-	// never: prefixes no task scope may open (kubeNeverCIDRs, ClusterCIDRs, API server).
+	// never: prefixes no task scope may open (neverCIDRs, ClusterCIDRs, API
+	// server, NAT64 forms of ProxyDeniedCIDRs).
 	never []netip.Prefix
 }
 
@@ -139,12 +140,6 @@ var DefaultProxyDeniedCIDRs = []string{
 	"168.63.129.16/32", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
 	"224.0.0.0/4", "240.0.0.0/4",
 }
-
-// kubeNeverCIDRs are never reachable through a task's proxy, whatever its scope.
-// It includes the unspecified addresses (0.0.0.0/8, ::), which reach the proxy's
-// own host, IPv4-mapped IPv6, and link-local reached through NAT64.
-var kubeNeverCIDRs = []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "168.63.129.16/32", "100.100.100.200/32",
-	"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128", "64:ff9b::a9fe:0/112"}
 
 // kubeProbePublicAddr is dialled from the worker to prove it has no direct egress.
 // A deny probe passes only when it prints kubeProbeBlocked.
@@ -161,7 +156,8 @@ const (
 //     in a worker is bounded only by the node setting.
 //   - a dedicated task namespace with Pod Security Admission "restricted".
 //   - ResourceQuota/LimitRange and a cap on concurrent tasks for that namespace.
-//   - /tmp in the worker is a memory emptyDir without noexec.
+//   - /tmp and the writable pycache subtrees in the worker are memory emptyDirs
+//     without noexec.
 //   - the shared data volume has no per-task quota: one task can fill it.
 //   - commands of one task run concurrently in one worker and share Kill.
 func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
@@ -222,7 +218,7 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	if cfg.AuditRoot == "" {
 		cfg.AuditRoot = DefaultAuditRoot
 	}
-	never := mustParsePrefixes(kubeNeverCIDRs)
+	never := mustParsePrefixes(neverCIDRs)
 	for _, c := range cfg.ClusterCIDRs {
 		p, err := configPrefix(c)
 		if err != nil {
@@ -241,7 +237,7 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	}
 	// The proxy's public rule excepts the defaults, the configured extras and the
 	// IPv4 never-reachable ranges, skipping any already covered.
-	extra := slices.Clone(never)
+	var extra []netip.Prefix
 	for _, c := range cfg.ProxyDeniedCIDRs {
 		p, err := configPrefix(c)
 		if err != nil || !p.Addr().Is4() {
@@ -249,12 +245,7 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 		}
 		extra = append(extra, p.Masked())
 	}
-	denied := mustParsePrefixes(DefaultProxyDeniedCIDRs)
-	for _, p := range extra {
-		if p.Addr().Is4() && !slices.ContainsFunc(denied, func(d netip.Prefix) bool { return d.Bits() <= p.Bits() && d.Contains(p.Addr()) }) {
-			denied = append(denied, p)
-		}
-	}
+	never, denied := withNAT64Never(never, extra)
 	cfg.ProxyDeniedCIDRs = nil
 	for _, p := range denied {
 		cfg.ProxyDeniedCIDRs = append(cfg.ProxyDeniedCIDRs, p.String())
@@ -560,13 +551,7 @@ func (b *KubernetesBackend) basePodSpec() map[string]any {
 	return spec
 }
 
-func (b *KubernetesBackend) neverList() string {
-	out := make([]string, len(b.never))
-	for i, p := range b.never {
-		out[i] = p.String()
-	}
-	return strings.Join(out, ",")
-}
+func (b *KubernetesBackend) neverList() string { return joinPrefixes(b.never) }
 
 func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains, scopeCIDRs []string) map[string]any {
 	_, ctrSec := b.podSecurity()
@@ -622,6 +607,7 @@ func workerBaseEnv(proxyIP string) [][2]string {
 	return [][2]string{
 		{"PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
 		{"HOME", "/home/exec"}, {"LANG", "C.UTF-8"}, {"TERM", "xterm"},
+		{"PYTHONPYCACHEPREFIX", WorkerPycachePrefix}, {"PYTHONDONTWRITEBYTECODE", "1"}, {"PYTHONNOUSERSITE", "1"},
 		{"HTTP_PROXY", proxyURL}, {"HTTPS_PROXY", proxyURL}, {"ALL_PROXY", socksURL}, {"NO_PROXY", "localhost,127.0.0.1"},
 		{"http_proxy", proxyURL}, {"https_proxy", proxyURL}, {"all_proxy", socksURL}, {"no_proxy", "localhost,127.0.0.1"},
 	}
@@ -654,12 +640,21 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 			map[string]any{"name": "data", "mountPath": "/workspace", "subPath": path.Join(b.cfg.TasksSubPath, kt.taskID)},
 			map[string]any{"name": "tmp", "mountPath": "/tmp"},
 			map[string]any{"name": "home", "mountPath": "/home/exec"},
+			// Only the pycache subtrees for writable source directories are
+			// writable, as in DockerBackend; the prebuilt stdlib entries stay on
+			// the read-only rootfs.
+			map[string]any{"name": "pycache-workspace", "mountPath": WorkerPycachePrefix + "/workspace"},
+			map[string]any{"name": "pycache-tmp", "mountPath": WorkerPycachePrefix + "/tmp"},
+			map[string]any{"name": "pycache-home", "mountPath": WorkerPycachePrefix + "/home/exec"},
 		},
 	}}
 	spec["volumes"] = []any{
 		map[string]any{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": b.cfg.DataClaim}},
 		map[string]any{"name": "tmp", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "512Mi"}},
 		map[string]any{"name": "home", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "128Mi"}},
+		map[string]any{"name": "pycache-workspace", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "64Mi"}},
+		map[string]any{"name": "pycache-tmp", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "64Mi"}},
+		map[string]any{"name": "pycache-home", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "64Mi"}},
 	}
 	return map[string]any{
 		"apiVersion": "v1",
@@ -745,7 +740,11 @@ scope:
 			if n.Bits() <= sp.Bits() && n.Contains(sp.Addr()) {
 				continue scope
 			}
-			if sp.Bits() < n.Bits() && sp.Contains(n.Addr()) {
+			// The API server rejects an IPv4-mapped except (::ffff:0:0/96) under
+			// an IPv6 block ("must be a strict subset of cidr"). Mapped
+			// addresses leave the pod as IPv4, where the IPv4 rules apply, and
+			// the proxy unmaps them before its checks.
+			if sp.Bits() < n.Bits() && sp.Contains(n.Addr()) && !n.Addr().Is4In6() {
 				except = append(except, n.String())
 			}
 		}

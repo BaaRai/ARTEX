@@ -256,12 +256,13 @@ func TestCloseIdempotent(t *testing.T) {
 
 func TestResolveDomainEnqueues(t *testing.T) {
 	e := &Engine{jobs: make(chan job, 8), closed: make(chan struct{})}
-	e.ResolveDomain(1, "example.com")
+	ctx := context.Background()
+	e.ResolveDomain(ctx, 1, "example.com")
 	if len(e.jobs) != 1 {
 		t.Error("ResolveDomain should enqueue one job")
 	}
 	j := <-e.jobs
-	if j.kind != jobDNS || j.id != 1 || j.arg != "example.com" {
+	if j.kind != jobDNS || j.id != 1 || j.arg != "example.com" || j.ctx != ctx {
 		t.Errorf("unexpected job: %+v", j)
 	}
 }
@@ -411,24 +412,6 @@ func deadAssetStore(t *testing.T) *db.AssetStore {
 	t.Cleanup(func() { sqlDB.Close() })
 	d := &db.DB{DB: sqlDB}
 	return d.Assets()
-}
-
-func TestDoHTTPFullPath(t *testing.T) {
-	as := stubAssetStore(t)
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, `<html><title>Full Path</title><body>content</body></html>`)
-	}))
-	t.Cleanup(ts.Close)
-
-	e := &Engine{
-		as:     as,
-		client: ts.Client(),
-		jobs:   make(chan job, 8),
-		closed: make(chan struct{}),
-	}
-	e.doHTTP(context.Background(), 1, ts.URL)
 }
 
 func TestDoHTTPDeadDB(t *testing.T) {

@@ -59,6 +59,7 @@ export default function SystemSettingsPage() {
   const savingGlobalProxy = requests.globalProxy.pending;
   const savingWorkers = requests.workers.pending;
   const testing = requests.test.pending;
+  const testingGlobalProxy = requests.globalProxyTest.pending;
   // Pure frontend preference: bypasses /api/settings, reads and writes localStorage directly.
   const sendMode = useChatSendMode();
 
@@ -251,6 +252,23 @@ export default function SystemSettingsPage() {
       .finally(() => dispatch({ type: "request/finished", key: "globalProxy" }));
   };
 
+  // Test the proxy currently in the field (the masked placeholder means the saved one). Saves nothing.
+  const testGlobalProxy = () => {
+    dispatch({ type: "request/started", key: "globalProxyTest" });
+    api
+      .testGlobalProxy(globalProxyInput.trim())
+      .then((r) => {
+        if (!r.ok) toast.error(t("Proxy test failed: {error}", { error: r.error || t("unknown error") }));
+        else if (r.ip)
+          toast.success(
+            t("Proxy test succeeded · {latency} ms · egress IP {ip}", { latency: r.latency_ms ?? 0, ip: r.ip }),
+          );
+        else toast.success(t("Proxy test succeeded · {latency} ms", { latency: r.latency_ms ?? 0 }));
+      })
+      .catch((e) => toast.error(t("Proxy test failed: {error}", { error: (e as Error).message })))
+      .finally(() => dispatch({ type: "request/finished", key: "globalProxyTest" }));
+  };
+
   // Run a real "test" search ("test") against the CURRENT form values (backend +
   // proxy + entered key), falling back to saved values server-side. Toasts result.
   const runTest = () => {
@@ -408,6 +426,14 @@ export default function SystemSettingsPage() {
                 disabled={!loaded || savingGlobalProxy}
                 onChange={(e) => dispatch({ type: "globalProxyChanged", value: e.target.value })}
               />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={testGlobalProxy}
+                disabled={!loaded || testingGlobalProxy || !globalProxyInput.trim()}
+              >
+                {testingGlobalProxy ? t("Testing…") : t("Test connection")}
+              </Button>
               <Button type="button" onClick={saveGlobalProxy} disabled={!loaded || savingGlobalProxy}>
                 {t("Save")}
               </Button>

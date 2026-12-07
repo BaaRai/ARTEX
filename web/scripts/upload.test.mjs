@@ -17,7 +17,7 @@ const output = transpile("src/lib/api.ts");
 const helpers = { "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"), "@/lib/auth": transpile("src/lib/auth.ts") };
 const MiB = 1024 * 1024;
 
-function setup(mock = false) {
+function setup(mock = false, respond = () => ({ ok: true, json: async () => ({ attachments: [] }) })) {
   const requests = [];
   const forms = [];
   const exports = {};
@@ -51,8 +51,9 @@ function setup(mock = false) {
     },
     fetch: async (url, init) => {
       requests.push({ url, init });
-      return { ok: true, json: async () => ({ attachments: [] }) };
+      return respond(url, init);
     },
+    Blob,
   });
   vm.runInNewContext(output, sandbox(exports));
   return { api: exports.api, requests, forms };
@@ -93,4 +94,72 @@ test("mock uploads enforce the same combined limit", async () => {
   const result = await s.api.chatUpload("staging", "42", [{ name: "app.apk", size: 512 * MiB }]);
   assert.equal(result.attachments[0].size, 512 * MiB);
   assert.equal(s.requests.length, 0);
+});
+
+// A download response whose body is served chunk by chunk and records how much was read.
+function download(chunks, headers = {}) {
+  const body = { pulled: 0, cancelled: false };
+  const queue = chunks.map((n) => new Uint8Array(n).fill(7));
+  body.stream = new ReadableStream(
+    {
+      pull(controller) {
+        const next = queue.shift();
+        if (!next) return controller.close();
+        body.pulled += next.byteLength;
+        controller.enqueue(next);
+      },
+      cancel() {
+        body.cancelled = true;
+      },
+    },
+    { highWaterMark: 0 },
+  ); // pull only when the reader asks, so `pulled` counts what api.ts read
+  const response = { ok: true, status: 200, headers: new Headers(headers), body: body.stream };
+  return { body, response };
+}
+
+test("workspaceImage loads the file through the download route and types the Blob itself", async () => {
+  const { response } = download([2, 1], { "Content-Length": "3", "Content-Type": "text/html" });
+  const s = setup(false, () => response);
+  const blob = await s.api.workspaceImage("tasks/3/shot.png", "image/png", 3);
+  assert.equal(s.requests[0].url, "/api/workspace/download?path=tasks%2F3%2Fshot.png");
+  assert.equal(blob.type, "image/png");
+  assert.equal(blob.size, 3);
+});
+
+test("workspaceImage refuses a declared length over the limit without reading the body", async () => {
+  const { body, response } = download([4], { "Content-Length": String(11 * MiB) });
+  const s = setup(false, () => response);
+  assert.equal(await s.api.workspaceImage("big.png", "image/png", 10 * MiB), null);
+  assert.equal(body.pulled, 0);
+  assert.equal(body.cancelled, true);
+});
+
+test("workspaceImage stops reading a body without a length once it passes the limit", async () => {
+  const { body, response } = download([2, 2, 2, 2]);
+  const s = setup(false, () => response);
+  assert.equal(await s.api.workspaceImage("grown.png", "image/png", 3), null);
+  assert.equal(body.cancelled, true);
+  assert.equal(body.pulled, 4);
+});
+
+test("workspaceImage passes on the server's error", async () => {
+  const s = setup(false, () => ({ ok: false, status: 400, json: async () => ({ error: "invalid path" }) }));
+  await assert.rejects(s.api.workspaceImage("../x.png", "image/png", 10 * MiB), /invalid path/);
+});
+
+test("workspaceTail asks for the last bytes with a suffix range", async () => {
+  const { response } = download([2, 2], { "Content-Length": "4", "Content-Range": "bytes 96-99/100" });
+  const s = setup(false, () => ({ ...response, status: 206 }));
+  const bytes = await s.api.workspaceTail("tasks/3/big.log", 4);
+  assert.equal(s.requests[0].url, "/api/workspace/download?path=tasks%2F3%2Fbig.log");
+  assert.equal(s.requests[0].init.headers.Range, "bytes=-4");
+  assert.deepEqual([...bytes], [7, 7, 7, 7]);
+});
+
+test("workspaceTail gives up when the server ignores the range and sends the whole file", async () => {
+  const { body, response } = download([4, 4, 4], { "Content-Length": "12" });
+  const s = setup(false, () => response);
+  assert.equal(await s.api.workspaceTail("tasks/3/big.log", 4), null);
+  assert.equal(body.cancelled, true);
 });

@@ -1,4 +1,4 @@
-import { createProfileSheetState, profileSheetReducer } from "./profile-sheet.reducer.ts";
+import { createProfileSheetState, profileAffinityModes, profileSheetReducer } from "./profile-sheet.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -19,6 +19,7 @@ const form = {
   streaming: true,
   maxTokens: "0",
   maxTokensField: "none",
+  ...profileAffinityModes(),
   sessionHeaderKey: "",
   userAgent: "",
   customHeaders: "",
@@ -78,4 +79,41 @@ test("opened replaces the form and drops the model list but keeps in-flight requ
   assert.equal(s.keyHint, "sk-…1234");
   assert.deepEqual(s.models, { items: [], open: false, query: "" });
   assert.equal(s.requests.save.pending, true);
+});
+
+test("affinity changes preserve output caps and reopening resets all policy modes", () => {
+  const configured = { ...form, maxTokens: "32768", maxTokensField: "max_completion_tokens" };
+  const edited = reduce([
+    { type: "opened", form: configured, keyHint: "" },
+    { type: "formFieldChanged", patch: { sessionHeaderMode: "custom", sessionHeaderKey: "x-session-id" } },
+    { type: "formFieldChanged", patch: { sessionRecoveryMode: "off", promptCacheKeyMode: "session" } },
+  ]);
+  assert.equal(edited.form.sessionHeaderMode, "custom");
+  assert.equal(edited.form.sessionHeaderKey, "x-session-id");
+  assert.equal(edited.form.sessionRecoveryMode, "off");
+  assert.equal(edited.form.promptCacheKeyMode, "session");
+  assert.equal(edited.form.maxTokens, "32768");
+  assert.equal(edited.form.maxTokensField, "max_completion_tokens");
+  const reopened = reduce([{ type: "opened", form: { ...form }, keyHint: "new" }], edited);
+  assert.equal(reopened.form.sessionHeaderMode, "off");
+  assert.equal(reopened.form.sessionRecoveryMode, "off");
+  assert.equal(reopened.form.promptCacheKeyMode, "off");
+  assert.equal(reopened.form.sessionHeaderKey, "");
+});
+
+test("affinity requires opt-in for new and legacy profiles and preserves explicit modes", () => {
+  const off = { sessionHeaderMode: "off", sessionRecoveryMode: "off", promptCacheKeyMode: "off" };
+  for (const profile of [undefined, null, {}, { session_header_key: " " }]) {
+    assert.deepEqual(profileAffinityModes(profile), off);
+  }
+  assert.deepEqual(profileAffinityModes({ session_header_key: "X-Legacy" }), { ...off, sessionHeaderMode: "custom" });
+  assert.deepEqual(profileAffinityModes({ session_header_key: "X-Legacy", session_header_mode: "off" }), off);
+  assert.deepEqual(profileAffinityModes({ prompt_cache_key_mode: "session" }), {
+    ...off,
+    promptCacheKeyMode: "session",
+  });
+  assert.deepEqual(
+    profileAffinityModes({ session_header_mode: "auto", session_recovery_mode: "auto", prompt_cache_key_mode: "auto" }),
+    { sessionHeaderMode: "auto", sessionRecoveryMode: "auto", promptCacheKeyMode: "auto" },
+  );
 });
