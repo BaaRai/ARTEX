@@ -70,6 +70,17 @@ func TestTaskEgressNoScope(t *testing.T) {
 	if resp.ScopeError == "" {
 		t.Error("scope_error empty without a database")
 	}
+	// The raw read error (here "no database") stays in the server log: the card
+	// gets a generic label only, so no driver or backend text reaches the UI
+	// through scope_error (#1066).
+	for _, leaked := range []string{"no database", "SQLSTATE", "pq:", "connection refused", os.TempDir()} {
+		if strings.Contains(resp.ScopeError, leaked) {
+			t.Errorf("scope_error carries backend text %q: %q", leaked, resp.ScopeError)
+		}
+	}
+	if !strings.Contains(resp.ScopeError, "scope could not be read") {
+		t.Errorf("scope_error=%q, want the generic label", resp.ScopeError)
+	}
 	if len(resp.Domains) != 0 || len(resp.CIDRs) != 0 {
 		t.Errorf("scope=%v/%v, want empty", resp.Domains, resp.CIDRs)
 	}

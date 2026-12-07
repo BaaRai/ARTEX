@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -58,7 +59,10 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 	pg := s.m.PG()
 	info, scopeErr := taskSandboxRunInfoChecked(pg, s.m.dir, id)
 	if scopeErr != nil {
-		resp.ScopeError = scopeErr.Error()
+		// The raw error can carry driver text; the card only needs to know the
+		// allowlist it shows may be incomplete. The detail stays in the log.
+		log.Printf("[task egress] task %s: the scope could not be read: %v", id, scopeErr)
+		resp.ScopeError = "the task scope could not be read; the allowlist shown may be incomplete"
 	}
 	if len(info.ScopeDomains) > 0 {
 		resp.Domains = info.ScopeDomains

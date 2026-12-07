@@ -30,6 +30,7 @@ import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { intlLocale, t } from "@/i18n";
 import { api, type TaskEgressView } from "@/lib/api";
+import { egressDisplayEntries, egressEntryKey } from "@/lib/egress-entries";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
@@ -158,7 +159,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       dispatch({ type: "goalAdded" });
       await loadGoals();
     } catch (e) {
-      dispatch({ type: "request/failed", key: "goals", error: e instanceof Error ? e.message : t("Failed to add") });
+      dispatch({
+        type: "request/failed",
+        key: "goals",
+        error: e instanceof Error ? e.message : t("Failed to add"),
+      });
     } finally {
       dispatch({ type: "request/finished", key: "goals" });
     }
@@ -181,7 +186,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       cancelEditGoal();
       await loadGoals();
     } catch (e) {
-      dispatch({ type: "request/failed", key: "goals", error: e instanceof Error ? e.message : t("Failed to save") });
+      dispatch({
+        type: "request/failed",
+        key: "goals",
+        error: e instanceof Error ? e.message : t("Failed to save"),
+      });
     } finally {
       dispatch({ type: "request/finished", key: "goals" });
     }
@@ -269,7 +278,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       dispatch({ type: "scopeAdded" });
       await loadScope();
     } catch (e) {
-      dispatch({ type: "request/failed", key: "scope", error: e instanceof Error ? e.message : t("Failed to add") });
+      dispatch({
+        type: "request/failed",
+        key: "scope",
+        error: e instanceof Error ? e.message : t("Failed to add"),
+      });
     } finally {
       dispatch({ type: "request/finished", key: "scope" });
     }
@@ -436,7 +449,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               className="h-7 min-w-56 flex-1 text-sm"
               placeholder={t("Add a goal, e.g. 'gain unauthorized access with an admin account'")}
               value={goalText}
-              onChange={(e) => dispatch({ type: "goalFormChanged", patch: { text: e.target.value } })}
+              onChange={(e) =>
+                dispatch({
+                  type: "goalFormChanged",
+                  patch: { text: e.target.value },
+                })
+              }
               onKeyDown={(e) => {
                 if (e.key === "Enter") void addGoal();
               }}
@@ -446,7 +464,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               className="h-7 w-32 text-sm"
               placeholder={t("Vulnerability class (optional)")}
               value={goalVuln}
-              onChange={(e) => dispatch({ type: "goalFormChanged", patch: { vulnclass: e.target.value } })}
+              onChange={(e) =>
+                dispatch({
+                  type: "goalFormChanged",
+                  patch: { vulnclass: e.target.value },
+                })
+              }
               onKeyDown={(e) => {
                 if (e.key === "Enter") void addGoal();
               }}
@@ -466,7 +489,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     <Input
                       className="h-7 min-w-56 flex-1 text-sm"
                       value={editText}
-                      onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { text: e.target.value } })}
+                      onChange={(e) =>
+                        dispatch({
+                          type: "goalEditorChanged",
+                          patch: { text: e.target.value },
+                        })
+                      }
                       onKeyDown={(e) => {
                         if (e.key === "Enter") void saveEditGoal(g);
                         if (e.key === "Escape") cancelEditGoal();
@@ -478,7 +506,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       className="h-7 w-32 text-sm"
                       placeholder={t("Vulnerability class (optional)")}
                       value={editVuln}
-                      onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { vulnclass: e.target.value } })}
+                      onChange={(e) =>
+                        dispatch({
+                          type: "goalEditorChanged",
+                          patch: { vulnclass: e.target.value },
+                        })
+                      }
                       onKeyDown={(e) => {
                         if (e.key === "Enter") void saveEditGoal(g);
                         if (e.key === "Escape") cancelEditGoal();
@@ -566,7 +599,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               size="sm"
               value={conKind}
               onChange={(e) =>
-                dispatch({ type: "constraintFormChanged", patch: { kind: e.target.value as TaskConstraint["kind"] } })
+                dispatch({
+                  type: "constraintFormChanged",
+                  patch: { kind: e.target.value as TaskConstraint["kind"] },
+                })
               }
             >
               <NativeSelectOption value="deny">{t("Deny")}</NativeSelectOption>
@@ -576,7 +612,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               className="h-7 min-w-56 flex-1 text-sm"
               placeholder={t("One operation constraint, e.g. 'test only the current port, do not scan other ports'")}
               value={conText}
-              onChange={(e) => dispatch({ type: "constraintFormChanged", patch: { text: e.target.value } })}
+              onChange={(e) =>
+                dispatch({
+                  type: "constraintFormChanged",
+                  patch: { text: e.target.value },
+                })
+              }
               onKeyDown={(e) => {
                 if (e.key === "Enter") void addConstraint();
               }}
@@ -604,7 +645,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       onChange={(e) =>
                         dispatch({
                           type: "constraintEditorChanged",
-                          patch: { kind: e.target.value as TaskConstraint["kind"] },
+                          patch: {
+                            kind: e.target.value as TaskConstraint["kind"],
+                          },
                         })
                       }
                     >
@@ -614,7 +657,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     <Input
                       className="h-7 min-w-56 flex-1 text-sm"
                       value={editConText}
-                      onChange={(e) => dispatch({ type: "constraintEditorChanged", patch: { text: e.target.value } })}
+                      onChange={(e) =>
+                        dispatch({
+                          type: "constraintEditorChanged",
+                          patch: { text: e.target.value },
+                        })
+                      }
                       onKeyDown={(e) => {
                         if (e.key === "Enter") void saveEditConstraint(c);
                         if (e.key === "Escape") cancelEditConstraint();
@@ -701,7 +749,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 {coverage.pct != null ? Math.round(coverage.pct * 100) + "%" : "—"}
               </span>
               <span className="text-muted-foreground text-sm">
-                {t("Tested {tested} / in scope {total}", { tested: coverage.tested, total: coverage.denominator })}
+                {t("Tested {tested} / in scope {total}", {
+                  tested: coverage.tested,
+                  total: coverage.denominator,
+                })}
               </span>
             </div>
             {coverage.pct != null && <Progress value={Math.round(coverage.pct * 100)} />}
@@ -725,7 +776,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             )}
             {coverage.gaps && (
               <div className="text-xs">
-                <span className="font-medium">{t("Coverage gaps: {count}", { count: coverage.gaps.length })}</span>
+                <span className="font-medium">
+                  {t("Coverage gaps: {count}", {
+                    count: coverage.gaps.length,
+                  })}
+                </span>
                 <ul className="text-muted-foreground mt-1 list-disc pl-4">
                   {coverage.gaps.map((g, i) => (
                     <li key={i}>
@@ -746,7 +801,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             <CoinsIcon className="size-4 text-amber-500" /> {t("LLM token usage")}
             <span className="text-muted-foreground text-xs font-normal">
               {tokenTotals.calls > 0
-                ? t("(per model, {count} calls in total)", { count: tokenTotals.calls })
+                ? t("(per model, {count} calls in total)", {
+                    count: tokenTotals.calls,
+                  })
                 : t("(per model)")}
             </span>
           </CardTitle>
@@ -833,7 +890,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               size="sm"
               value={scopeKind}
               onChange={(e) =>
-                dispatch({ type: "scopeFormChanged", patch: { kind: e.target.value as TaskScopeRow["kind"] } })
+                dispatch({
+                  type: "scopeFormChanged",
+                  patch: { kind: e.target.value as TaskScopeRow["kind"] },
+                })
               }
             >
               <NativeSelectOption value="root_domain">{t("Root domain")}</NativeSelectOption>
@@ -858,7 +918,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                         : t("e.g. example.com")
               }
               value={scopeValueInput}
-              onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { value: e.target.value } })}
+              onChange={(e) =>
+                dispatch({
+                  type: "scopeFormChanged",
+                  patch: { value: e.target.value },
+                })
+              }
               onKeyDown={(e) => {
                 if (e.key === "Enter") void addScope();
               }}
@@ -938,7 +1003,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </div>
           <div>
             <div className="text-xs text-muted-foreground">
-              {t("Goals {met}/{total}", { met: task?.goals_met ?? 0, total: task?.goals_total ?? 0 })}
+              {t("Goals {met}/{total}", {
+                met: task?.goals_met ?? 0,
+                total: task?.goals_total ?? 0,
+              })}
             </div>
             <Progress value={goalsPct} className="mt-2" />
           </div>
@@ -1025,7 +1093,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             <CardTitle className="flex items-center gap-2 text-sm">
               <AlertTriangleIcon className="size-4 text-red-500" /> {t("Blocked/errored intents")}
               <span className="text-xs font-normal text-muted-foreground">
-                {t("({count} in total, re-runnable)", { count: blocked.length })}
+                {t("({count} in total, re-runnable)", {
+                  count: blocked.length,
+                })}
               </span>
             </CardTitle>
             <Button size="sm" variant="outline" disabled={rerunning.has("__all__")} onClick={() => void rerunAll()}>
@@ -1123,8 +1193,7 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
   const domains = view?.domains ?? [];
   const cidrs = view?.cidrs ?? [];
   const allowRuleCount = view?.allow_rule_count ?? 0;
-  // Newest first, whether the backend appended the entries oldest- or newest-first.
-  const recent = [...(view?.entries ?? [])].sort((a, b) => b.ts.localeCompare(a.ts)).slice(0, 10);
+  const { recent, cardTruncated } = egressDisplayEntries(view?.entries ?? []);
 
   return (
     <Card>
@@ -1158,7 +1227,9 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
           )}
           {allowRuleCount > 0 ? (
             <p className="text-muted-foreground text-xs">
-              {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
+              {t("Task allow rules also grant egress: {count}.", {
+                count: allowRuleCount,
+              })}
             </p>
           ) : null}
         </div>
@@ -1177,9 +1248,9 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
 
         {recent.length > 0 ? (
           <div className="flex flex-col gap-1">
-            {recent.map((entry) => (
+            {recent.map((entry, i) => (
               <div
-                key={`${entry.ts}-${entry.host}-${entry.port}-${entry.protocol}-${entry.bytes}`}
+                key={egressEntryKey(entry, i)}
                 className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
               >
                 <span className="min-w-0 flex-1 truncate font-mono">
@@ -1194,7 +1265,7 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
         ) : (
           <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
         )}
-        {view?.entries_truncated ? (
+        {view?.entries_truncated || cardTruncated ? (
           <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p>
         ) : null}
       </CardContent>
@@ -1202,11 +1273,27 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
   );
 }
 
-const TASK_RULE_KIND_OPTIONS: { value: AssetInterceptKind; label: string; placeholder: string }[] = [
-  { value: "exact_domain", label: t("Domain (exact)"), placeholder: "example.gov.cn" },
+const TASK_RULE_KIND_OPTIONS: {
+  value: AssetInterceptKind;
+  label: string;
+  placeholder: string;
+}[] = [
+  {
+    value: "exact_domain",
+    label: t("Domain (exact)"),
+    placeholder: "example.gov.cn",
+  },
   { value: "exact_ip", label: t("IP (exact)"), placeholder: "203.0.113.10" },
-  { value: "exact_url", label: t("URL (exact)"), placeholder: "https://example.com/login" },
-  { value: "domain_suffix", label: t("Domain (suffix)"), placeholder: "example.com" },
+  {
+    value: "exact_url",
+    label: t("URL (exact)"),
+    placeholder: "https://example.com/login",
+  },
+  {
+    value: "domain_suffix",
+    label: t("Domain (suffix)"),
+    placeholder: "example.com",
+  },
   { value: "fuzzy_domain", label: t("Domain (fuzzy)"), placeholder: ".gov.cn" },
   { value: "fuzzy_ip", label: t("IP (fuzzy)"), placeholder: "203.0.113." },
   { value: "fuzzy_url", label: t("URL (fuzzy)"), placeholder: "/admin" },
@@ -1315,7 +1402,11 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       await load();
     } catch (e) {
       if (taskIdRef.current !== taskId) return;
-      dispatch({ type: "request/failed", key: "save", error: (e as Error).message });
+      dispatch({
+        type: "request/failed",
+        key: "save",
+        error: (e as Error).message,
+      });
     } finally {
       // The pending flag is shared state, so it is always cleared: a request that belongs to the
       // previous task must not leave the next task's form disabled.
@@ -1343,7 +1434,11 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       await load();
     } catch (e) {
       if (taskIdRef.current !== taskId) return;
-      dispatch({ type: "request/failed", key: "save", error: (e as Error).message });
+      dispatch({
+        type: "request/failed",
+        key: "save",
+        error: (e as Error).message,
+      });
     } finally {
       dispatch({ type: "request/finished", key: "save" });
     }
@@ -1442,7 +1537,12 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
           <NativeSelect
             size="sm"
             value={newAction}
-            onChange={(e) => dispatch({ type: "formChanged", patch: { action: e.target.value as "block" | "allow" } })}
+            onChange={(e) =>
+              dispatch({
+                type: "formChanged",
+                patch: { action: e.target.value as "block" | "allow" },
+              })
+            }
           >
             <NativeSelectOption value="block">{t("Block")}</NativeSelectOption>
             <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
@@ -1450,7 +1550,12 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
           <NativeSelect
             size="sm"
             value={newKind}
-            onChange={(e) => dispatch({ type: "formChanged", patch: { kind: e.target.value as AssetInterceptKind } })}
+            onChange={(e) =>
+              dispatch({
+                type: "formChanged",
+                patch: { kind: e.target.value as AssetInterceptKind },
+              })
+            }
           >
             {TASK_RULE_KIND_OPTIONS.map((o) => (
               <NativeSelectOption key={o.value} value={o.value}>
@@ -1462,7 +1567,12 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             className="h-7 min-w-56 flex-1 text-sm"
             placeholder={placeholder}
             value={newPattern}
-            onChange={(e) => dispatch({ type: "formChanged", patch: { pattern: e.target.value } })}
+            onChange={(e) =>
+              dispatch({
+                type: "formChanged",
+                patch: { pattern: e.target.value },
+              })
+            }
             onKeyDown={(e) => {
               if (e.key === "Enter") void add();
             }}
@@ -1490,7 +1600,10 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     size="sm"
                     value={editAction}
                     onChange={(e) =>
-                      dispatch({ type: "editorChanged", patch: { action: e.target.value as "block" | "allow" } })
+                      dispatch({
+                        type: "editorChanged",
+                        patch: { action: e.target.value as "block" | "allow" },
+                      })
                     }
                   >
                     <NativeSelectOption value="block">{t("Block")}</NativeSelectOption>
@@ -1500,7 +1613,10 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     size="sm"
                     value={editKind}
                     onChange={(e) =>
-                      dispatch({ type: "editorChanged", patch: { kind: e.target.value as AssetInterceptKind } })
+                      dispatch({
+                        type: "editorChanged",
+                        patch: { kind: e.target.value as AssetInterceptKind },
+                      })
                     }
                   >
                     {TASK_RULE_KIND_OPTIONS.map((o) => (
@@ -1512,7 +1628,12 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                   <Input
                     className="h-7 min-w-56 flex-1 text-sm"
                     value={editPattern}
-                    onChange={(e) => dispatch({ type: "editorChanged", patch: { pattern: e.target.value } })}
+                    onChange={(e) =>
+                      dispatch({
+                        type: "editorChanged",
+                        patch: { pattern: e.target.value },
+                      })
+                    }
                     onKeyDown={(e) => {
                       if (e.key === "Enter") void saveEdit(r);
                       if (e.key === "Escape") dispatch({ type: "editCancelled" });
@@ -1524,7 +1645,12 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     className="h-7 w-36 text-sm"
                     placeholder={t("Note (optional)")}
                     value={editNote}
-                    onChange={(e) => dispatch({ type: "editorChanged", patch: { note: e.target.value } })}
+                    onChange={(e) =>
+                      dispatch({
+                        type: "editorChanged",
+                        patch: { note: e.target.value },
+                      })
+                    }
                     disabled={busy}
                   />
                   <Button
