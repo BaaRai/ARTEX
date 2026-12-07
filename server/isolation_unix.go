@@ -21,6 +21,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/traffic"
+	"github.com/jackc/pgx/v5"
 )
 
 // isolationProbeArg is the argv marker of the self-test probe:

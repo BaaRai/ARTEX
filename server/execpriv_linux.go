@@ -20,3 +20,9 @@ func setNoNewPrivileges() error {
 	}
 	return nil
 }
+
+// setNoNewPrivsFn is the indirection the executor shim calls and the nnp tests
+// swap (execpriv_nnp_linux_test.go, execpriv_shim_nnp_linux_test.go). Same seam
+// execpriv_nonlinux.go declares for the non-linux unix side: the merge kept the
+// base's file split, so the linux half needs its own declaration.
+var setNoNewPrivsFn = setNoNewPrivileges
