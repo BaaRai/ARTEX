@@ -376,7 +376,7 @@ func TestSideTaskArchiveVersions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = d.ClaimTaskArchiveJob(t.Context()); err != nil {
+			if _, err = d.ClaimTaskArchiveByID(t.Context(), job.ID); err != nil {
 				t.Fatal(err)
 			}
 			archive, err := d.SnapshotTaskArchive(task.ID)
@@ -398,7 +398,7 @@ func TestSideTaskArchiveVersions(t *testing.T) {
 			if _, err = d.QueueTaskArchiveRestore(job.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = d.ClaimTaskArchiveJob(t.Context()); err != nil {
+			if _, err = d.ClaimTaskArchiveByID(t.Context(), job.ID); err != nil {
 				t.Fatal(err)
 			}
 			archive.FormatVersion = version

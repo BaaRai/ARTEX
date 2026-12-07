@@ -190,7 +190,7 @@ func TestEvidenceHeadsArchiveRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = d.ClaimTaskArchiveJob(t.Context()); err != nil {
+			if _, err = d.ClaimTaskArchiveByID(t.Context(), archive.ID); err != nil {
 				t.Fatal(err)
 			}
 			snapshot, err := d.SnapshotTaskArchive(task.ID)
@@ -233,7 +233,7 @@ func TestEvidenceHeadsArchiveRoundTrip(t *testing.T) {
 			if _, err = d.QueueTaskArchiveRestore(archive.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = d.ClaimTaskArchiveJob(t.Context()); err != nil {
+			if _, err = d.ClaimTaskArchiveByID(t.Context(), archive.ID); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = d.RestoreTaskArchive(archive.ID, snapshot, 0); err != nil {
