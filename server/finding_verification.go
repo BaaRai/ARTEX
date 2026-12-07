@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -207,7 +208,87 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q)
 	}
+	if status, ok := proofsAreReceipt(proofs); ok {
+		return db.VerificationUnverified, "HTTP " + status + " is a receipt, not execution"
+	}
+	if bodiesAreBeacon(bodies) {
+		return db.VerificationUnverified, "a loader beacon identifies the operator, not RCE"
+	}
 	return db.VerificationVerified, ""
+}
+
+// proofsAreReceipt reports whether every proof response is only an HTTP
+// receipt (201, 202, or 204). A 200 next to a 201 is not a receipt: the 200
+// can still carry the execution evidence.
+func proofsAreReceipt(proofs []db.FindingTrafficBinding) (string, bool) {
+	if len(proofs) == 0 {
+		return "", false
+	}
+	status := 0
+	for _, p := range proofs {
+		n := responseStatus(p)
+		switch n {
+		case 201, 202, 204:
+			if status == 0 {
+				status = n
+			}
+		default:
+			return "", false
+		}
+	}
+	if status == 0 {
+		return "", false
+	}
+	return strconv.Itoa(status), true
+}
+
+func responseStatus(b db.FindingTrafficBinding) int {
+	if b.Snapshot.Status != 0 {
+		return b.Snapshot.Status
+	}
+	line, _, _ := strings.Cut(b.Snapshot.RespHead, "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return 0
+	}
+	n, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// beaconKeys are the fields a loader beacon reports about the operator.
+var beaconKeys = map[string]bool{
+	"hostname": true, "host": true, "user": true, "username": true,
+	"cwd": true, "pwd": true, "workdir": true,
+	"env": true, "env_names": true, "environment": true,
+	"parents": true, "parent": true, "ppid": true, "cmd": true,
+}
+
+// bodiesAreBeacon is true when every text body is a JSON object whose keys are
+// only beacon fields. A body with any other key, or a non-JSON body, is not.
+func bodiesAreBeacon(bodies []boundBody) bool {
+	if len(bodies) == 0 {
+		return false
+	}
+	saw := false
+	for _, bb := range bodies {
+		if bb.nonText || bb.text == "" {
+			return false
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(bb.text), &obj); err != nil || len(obj) == 0 {
+			return false
+		}
+		for k := range obj {
+			if !beaconKeys[strings.ToLower(k)] {
+				return false
+			}
+		}
+		saw = true
+	}
+	return saw
 }
 
 func quoteInBodies(nq string, bodies []boundBody) bool {
