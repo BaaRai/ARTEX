@@ -115,23 +115,21 @@ install_all() {
 }
 
 install_all
-NS0=$(readlink /proc/self/ns/net 2>/dev/null || echo unknown)
 
-# Self-heal. The sidecar shares artex's netns. If artex is RE-CREATED the shared netns
-# is torn down, and a naive watcher would keep inspecting a stale/dead namespace and
-# never protect the new one (fail open). So:
-#   - a netns change, or an iptables error (netns broken) -> exit; `restart:
-#     unless-stopped` recreates the sidecar, which re-pins to artex's current netns.
-#   - a merely flushed chain (rule absent) -> re-apply in place.
-# For a window-free guarantee, run this from artex's own entrypoint before the
-# privilege drop (see docker-compose.harden-egress.yml note).
+# Self-heal in place. While we remain in artex's (shared) netns, a flushed chain
+# (iptables -C rc=1) is re-applied. Any other iptables error means the shared netns is
+# gone — almost always because artex was RE-CREATED, which Docker handles by tearing
+# down this sidecar too; we exit non-zero so Compose recreates us re-pinned to artex's
+# new netns (docker-compose.harden-egress.yml sets depends_on ... restart: true, which
+# makes Compose restart this sidecar whenever artex is restarted/recreated).
+#
+# We deliberately do NOT compare /proc/self/ns/net against itself — the sidecar's own
+# namespace never changes under it, so that check is meaningless. The re-pin is Docker/
+# Compose's job, not ours. NOTE: a sidecar still has a startup/recreate window where
+# artex can run briefly before the rules exist. For window-free enforcement, run
+# egress-firewall.sh from artex's OWN entrypoint before the privilege drop.
 while true; do
 	sleep "$WATCH_SECS"
-	NSN=$(readlink /proc/self/ns/net 2>/dev/null || echo gone)
-	if [ "$NSN" != "$NS0" ]; then
-		echo "egress-firewall: netns changed ($NS0 -> $NSN) — exiting for restart/re-pin" >&2
-		exit 0
-	fi
 	if iptables -C OUTPUT -j "$CHAIN" 2>/dev/null; then
 		rc=0
 	else
@@ -141,7 +139,7 @@ while true; do
 		echo "egress-firewall: chain missing (flushed?) — re-applying" >&2
 		install_all
 	elif [ "$rc" -ne 0 ]; then
-		echo "egress-firewall: iptables error (rc=$rc, netns broken?) — exiting for restart" >&2
-		exit 0
+		echo "egress-firewall: iptables error (rc=$rc) — netns likely gone; exiting for recreate" >&2
+		exit 1
 	fi
 done

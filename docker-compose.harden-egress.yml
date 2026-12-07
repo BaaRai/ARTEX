@@ -27,7 +27,12 @@ services:
     cap_add:
       - NET_ADMIN
     depends_on:
-      - artex
+      artex:
+        condition: service_started
+        # Recreate/restart this sidecar whenever artex is restarted or recreated, so
+        # it re-pins to artex's current network namespace (the firewall cannot re-pin
+        # a torn-down netns itself).
+        restart: true
     environment:
       MODE: ${ARTEX_EGRESS_MODE:-detect}
       TOOL_UID: ${ARTEX_EXEC_UID:-10001}
