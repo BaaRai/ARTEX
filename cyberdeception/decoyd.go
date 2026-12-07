@@ -60,6 +60,8 @@ type sink struct {
 	seen           map[string]time.Time  // remoteIP -> last isolate, de-duped + TTL-bounded
 	seenTTL        time.Duration
 	maxSeen        int
+	sweepInterval  time.Duration
+	lastSweep      time.Time
 }
 
 func (s *sink) isTrustedProxy(ip net.IP) bool {
@@ -106,17 +108,34 @@ func (s *sink) shouldIsolate(ip string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	for k, t := range s.seen {
-		if now.Sub(t) > s.seenTTL {
-			delete(s.seen, k)
+	// Sweep expired entries periodically, not on every request.
+	if now.Sub(s.lastSweep) >= s.sweepInterval {
+		for k, t := range s.seen {
+			if now.Sub(t) > s.seenTTL {
+				delete(s.seen, k)
+			}
 		}
+		s.lastSweep = now
 	}
 	if t, ok := s.seen[ip]; ok && now.Sub(t) <= s.seenTTL {
 		return false
 	}
-	if len(s.seen) < s.maxSeen {
-		s.seen[ip] = now
+	// When full, evict the oldest entry so de-dup keeps working instead of failing
+	// open (an IP flood must not defeat the cap and turn every hit into an isolate).
+	if len(s.seen) >= s.maxSeen {
+		var oldestK string
+		var oldestT time.Time
+		first := true
+		for k, t := range s.seen {
+			if first || t.Before(oldestT) {
+				oldestK, oldestT, first = k, t, false
+			}
+		}
+		if !first {
+			delete(s.seen, oldestK)
+		}
 	}
+	s.seen[ip] = now
 	return true
 }
 
@@ -251,6 +270,7 @@ func main() {
 		seen:           make(map[string]time.Time),
 		seenTTL:        time.Hour,
 		maxSeen:        100_000,
+		sweepInterval:  time.Minute,
 	}
 
 	srv := &http.Server{

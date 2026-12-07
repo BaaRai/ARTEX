@@ -67,8 +67,11 @@ apply_family() {
 	    "$IPT" -A "$CHAIN" -j RETURN
 	    ;;
 	  enforce-allowlist)
+	    # The loopback proxy (127.0.0.1:$PROXY_PORT / [::1]) is already covered by the
+	    # `-o lo -j RETURN` rule above, so no proxy-port rule is needed here — adding one
+	    # without a loopback destination would allow the tool UID to reach ANY host on
+	    # that port (a C2 egress bypass).
 	    "$IPT" -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -m set --match-set "$SCOPESET" dst -j RETURN
-	    "$IPT" -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -p tcp --dport "$PROXY_PORT" -j RETURN
 	    "$IPT" -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -m conntrack --ctstate NEW \
 	      -j LOG --log-prefix "ARTEX-EGRESS-DROP " --log-level 4
 	    "$IPT" -A "$CHAIN" -m owner --uid-owner "$TOOL_UID" -j DROP

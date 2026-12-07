@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,9 +17,10 @@ func newTestSink(alert, isolate string) *sink {
 		client:       &http.Client{Timeout: 2 * time.Second},
 		alertWebhook: alert,
 		isolateURL:   isolate,
-		seen:         make(map[string]time.Time),
-		seenTTL:      time.Hour,
-		maxSeen:      1000,
+		seen:          make(map[string]time.Time),
+		seenTTL:       time.Hour,
+		maxSeen:       1000,
+		sweepInterval: time.Minute,
 	}
 }
 
@@ -140,6 +142,28 @@ func TestAuthorizationHeaderIsRedacted(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, "Bearer <redacted:") {
 		t.Fatalf("redaction format = %q, want scheme + fingerprint", got)
+	}
+}
+
+func TestShouldIsolateBoundedAndNoFailOpen(t *testing.T) {
+	s := newTestSink("", "")
+	s.maxSeen = 10
+	for i := 0; i < 100; i++ {
+		ip := fmt.Sprintf("198.51.100.%d", i)
+		if !s.shouldIsolate(ip) {
+			t.Fatalf("first-seen %s should isolate", ip)
+		}
+	}
+	if len(s.seen) > s.maxSeen {
+		t.Fatalf("seen map grew past cap: %d > %d", len(s.seen), s.maxSeen)
+	}
+	// A just-recorded source must still de-dupe — the cap must not fail open.
+	ip := "203.0.113.200"
+	if !s.shouldIsolate(ip) {
+		t.Fatalf("new ip should isolate once")
+	}
+	if s.shouldIsolate(ip) {
+		t.Fatalf("same ip within TTL must not isolate again (fail-open regression)")
 	}
 }
 
