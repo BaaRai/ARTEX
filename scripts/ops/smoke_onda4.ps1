@@ -29,5 +29,19 @@ foreach ($f in @('csv','sarif','html','pdf')) {
 }
 try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8787/api/tasks/12/package' -Headers @{ Authorization = "Bearer $t" } -UseBasicParsing -TimeoutSec 60; $pkg = $r.Content | ConvertFrom-Json; "task_package=HTTP$($r.StatusCode) findings=$($pkg.summary.findings_total) cvss_scored=$($pkg.summary.cvss.scored) artifacts=$($pkg.artifacts.Count)" } catch { "task_package=FALHA $($_.Exception.Message)" }
 try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8787/api/refusals/playbook?since=168h' -Headers @{ Authorization = "Bearer $t" } -UseBasicParsing -TimeoutSec 60; $pb = $r.Content | ConvertFrom-Json; "refusals_playbook=HTTP$($r.StatusCode) since=$($pb.since) entries=$($pb.entries.Count) burned=$($pb.totals.burned_tokens)" } catch { "refusals_playbook=FALHA $($_.Exception.Message)" }
-$wkTools = docker exec artex-artex-worker-1 sh -c 'command -v psql mysql redis-cli 2>&1 | tr "\n" ","' 2>&1
-"worker_clients=$wkTools"
+# POSIX `command -v` takes ONE operand — the combined form silently reported only
+# psql on 2026-12-07 (measured: `command -v psql mysql redis-cli` printed a single
+# path with rc=0), which would have shipped a false "clients missing" alarm.
+$wkTools = @()
+foreach ($tool in @('psql','mysql','redis-cli')) {
+  $p = ((docker exec artex-artex-worker-1 sh -c "command -v $tool" 2>&1 | Out-String) -replace "`n", '').Trim()
+  if (-not $p) { $p = 'MISSING' }
+  $wkTools += "$tool=$p"
+}
+"worker_clients=$($wkTools -join ' ')"
+# Producer visibility: the CVSS producer ships in the image and passes its tests,
+# but 0/102 live findings carry a vector (measured 2026-12-07) because no agent run
+# happened since onda 13. Print the ratio so "the producer works" stays a claim with
+# a number next to it instead of a vibe.
+$cvss = (docker exec artex-postgres-1 psql -U artex -d artex -tA -c "select count(*) filter (where cvss_vector is not null and cvss_vector <> '')||'/'||count(*) from findings" 2>&1 | Out-String).Trim()
+"cvss_vectors_scored=$cvss (scored/total)"
