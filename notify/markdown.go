@@ -98,7 +98,9 @@ func markdownTitle(m Message) string {
 		return "Vulnerability notification"
 	}
 	it := m.Items[0]
-	return withSeverity("[%s] %s", it.Severity, OneLine(it.Title(), 0))
+	return withSeverityEscaped("[%s] %s", it.Severity, OneLine(it.Title(), 0), func(s string) string {
+		return OneLine(s, 0)
+	})
 }
 
 // markdownBody renders the message body and returns it together with the
