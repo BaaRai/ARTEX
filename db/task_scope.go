@@ -49,16 +49,18 @@ func stripHostPort(v string) string {
 }
 
 // ipToHostCIDR turns a bare IP into its single-host CIDR (/32 or /128). "" if invalid.
+// The address is written in canonical form: an IPv4-mapped IPv6 address as its
+// IPv4 address, IPv6 in lower case and compressed. The cidr cast rejects a v4
+// prefix length on an IPv6 spelling, and one network must have one key.
 func ipToHostCIDR(ip string) string {
-	ip = strings.TrimSpace(ip)
-	p := net.ParseIP(ip)
+	p := net.ParseIP(strings.TrimSpace(ip))
 	if p == nil {
 		return ""
 	}
-	if p.To4() != nil {
-		return ip + "/32"
+	if v4 := p.To4(); v4 != nil {
+		return v4.String() + "/32"
 	}
-	return ip + "/128"
+	return p.String() + "/128"
 }
 
 // upsertTaskScope inserts one scope row idempotently (uq_task_scope). A duplicate is
@@ -252,10 +254,14 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		if v == "" {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
-		if _, _, err := net.ParseCIDR(v); err != nil {
+		_, ipnet, err := net.ParseCIDR(v)
+		if err != nil {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
-		ts.Net = v
+		// Store the network, not the value as typed: the cidr cast rejects
+		// host bits right of the mask (192.168.1.10/24), as company scope
+		// already handles it.
+		ts.Net = ipnet.String()
 	case "icp", "keyword":
 		parsed, err := ParseScopeInput(ScopeInput{Kind: kind, Value: value})
 		if err != nil {
