@@ -145,6 +145,32 @@ type EgressPolicy struct {
 
 	domainSet    map[string]struct{}
 	domainSetLen int
+	// Reload is panel-owned. The container proxy receives an immutable policy.
+	Reload func(context.Context) (*EgressPolicy, error)
+}
+
+// IsNeverAllowedIP checks the common runner hard denies without resolving a name.
+// Runner-specific networks are checked by the runtime proxy.
+func IsNeverAllowedIP(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, prefix := range neverCIDRs {
+		if netip.MustParsePrefix(prefix).Contains(addr) {
+			return true
+		}
+	}
+	if nat64WKP.Contains(addr) {
+		b := addr.As16()
+		return isDefaultDeniedAddr(netip.AddrFrom4([4]byte(b[12:])))
+	}
+	return false
+}
+
+// HostInScope checks a declaration without DNS. Runtime address checks still apply.
+func (p *EgressPolicy) HostInScope(host string) bool {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return p.ipInScopeCIDR(addr)
+	}
+	return p.domainAllowed(host)
 }
 
 // NewEgressPolicy parses comma-separated domain suffixes and IP/CIDR entries.
@@ -243,7 +269,37 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 
 // AllowsDomain reports whether host matches the scope domains, the check
 // ResolveAndCheck makes on a name before it resolves it. It resolves nothing.
-func (p *EgressPolicy) AllowsDomain(host string) bool { return p.domainAllowed(host) }
+func (p *EgressPolicy) AllowsDomain(host string) bool {
+	current, err := p.current(context.Background())
+	return err == nil && current.domainAllowed(host)
+}
+
+// Refresh only scope; preserve caller-owned transport and hard-deny constraints.
+func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
+	if p.Reload == nil {
+		return p, nil
+	}
+	fresh, err := p.Reload(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if fresh == nil {
+		return nil, errors.New("egress policy refresh returned no policy")
+	}
+	current := *fresh
+	current.Reload = nil
+	current.Never = append(append([]netip.Prefix{}, fresh.Never...), p.Never...)
+	if p.Resolver != nil {
+		current.Resolver = p.Resolver
+	}
+	if p.Dialer != nil {
+		current.Dialer = p.Dialer
+	}
+	if p.Logger != nil {
+		current.Logger = p.Logger
+	}
+	return &current, nil
+}
 
 func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	addr = addr.Unmap()
@@ -352,6 +408,13 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 // rules, and returns the pinned IP address to dial directly (zero rebinding window).
 // On dual-stack hosts it prefers an allowed IPv4 address over IPv6.
 func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.Addr, error) {
+	if p.Reload != nil {
+		current, err := p.current(ctx)
+		if err != nil {
+			return netip.Addr{}, err
+		}
+		return current.ResolveAndCheck(ctx, host)
+	}
 	h := strings.TrimSpace(host)
 	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
 	if h == "" {
@@ -450,6 +513,13 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 // pins nothing, and the connection may be made by someone else (a proxy, the
 // browser) that picks any of the answers.
 func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
+	if p.Reload != nil {
+		current, err := p.current(ctx)
+		if err != nil {
+			return err
+		}
+		return current.CheckURL(ctx, rawURL)
+	}
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return errors.New("egress denied: empty URL")
