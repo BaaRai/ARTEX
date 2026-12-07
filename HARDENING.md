@@ -101,6 +101,43 @@ Intent (two parts):
 2. Make the catastrophic deny rules a **non-deletable floor** (a built-in set that
    disable/delete cannot remove), so container hardening is not the only durable backstop.
 
+### P5 — entrypoint integration for window-free egress (replaces the sidecar)
+Anchors: `Dockerfile` (`ENTRYPOINT ["/app/start.sh"]`, ~:339; runtime apt install ~:169),
+`start.sh` (PID 1, runs as root, supervises `./artex`), `server/execpriv.go` (tools drop
+to `DefaultExecUID = 10001`, server stays root, ~:12–26).
+
+The sidecar (`docker-compose.harden-egress.yml`) has an inherent startup/recreate window
+(it shares artex's netns via `network_mode: service:artex`; a torn-down netns cannot be
+re-pinned from inside the sidecar). For a window-free guarantee, install the rules from
+artex's own entrypoint, before artex can spawn any tool. `start.sh` already runs as root,
+which is what `iptables` needs; tools later drop to uid 10001 and cannot touch the rules
+(setuid stripped, `no-new-privileges`, uid 10001 lacks `NET_ADMIN`).
+
+Steps:
+1. **Dockerfile (runtime stage):** `apt-get install -y --no-install-recommends iptables ipset`
+   and copy the script: `COPY harden/egress-firewall.sh /app/harden/egress-firewall.sh`.
+2. **`start.sh`** — before the supervise loop (after the `cd`), fail **closed**:
+   ```sh
+   if [ -n "${ARTEX_EGRESS_MODE:-}" ]; then
+     EGRESS_ONESHOT=1 MODE="$ARTEX_EGRESS_MODE" sh /app/harden/egress-firewall.sh || {
+       echo "[artex] egress firewall failed to install; refusing to start (fail closed)" >&2
+       exit 1
+     }
+   fi
+   ```
+   `egress-firewall.sh` already supports `EGRESS_ONESHOT=1` (install and return, no watch
+   loop). Because this runs before `./artex` launches, no tool can egress before the rules
+   exist, and a failed install stops the container instead of running unprotected.
+3. **docker-compose.yml (artex service):** `cap_add: [NET_RAW, NET_ADMIN]` (NET_ADMIN is
+   used only by the root entrypoint; keep `cap_drop: [ALL]` from `docker-compose.harden.yml`),
+   set `ARTEX_EGRESS_MODE=enforce-allowlist` (or `enforce-strict`), and **drop the separate
+   egress sidecar** (`docker-compose.harden-egress.yml`) — it is no longer needed.
+4. **(stronger) artex-side gate:** optionally have artex refuse to run tool execution until
+   it confirms the `ARTEX_EGRESS` chain exists in its own netns — the belt to the entrypoint's
+   braces. This is a code change in the tool-exec path (where privilege drop happens).
+
+With P5 the sidecar overlay becomes optional; keep it only for `detect`-mode observation.
+
 ## Verification
 
 ```sh

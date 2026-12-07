@@ -116,6 +116,14 @@ install_all() {
 
 install_all
 
+# One-shot mode: install the rules and return, no watch loop. This is how artex's own
+# entrypoint should call it (window-free enforcement) — rules then live with artex's
+# own netns for the container's lifetime. See HARDENING.md P5.
+if [ "${EGRESS_ONESHOT:-0}" = "1" ]; then
+	echo "egress-firewall: one-shot install complete"
+	exit 0
+fi
+
 # Self-heal in place. While we remain in artex's (shared) netns, a flushed chain
 # (iptables -C rc=1) is re-applied. Any other iptables error means the shared netns is
 # gone — almost always because artex was RE-CREATED, which Docker handles by tearing
