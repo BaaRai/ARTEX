@@ -408,6 +408,19 @@ func callMatchesArgv(w *argvWalk, argv []callWord, depth int) bool {
 			if callMatchesArgv(w, next, depth) {
 				return true
 			}
+			// Without -x/--exec, watch(1) joins its remaining arguments with
+			// spaces and runs them via sh -c, so a quoted or compound command
+			// (e.g. `watch 'rm -rf /tmp/x'` or `watch echo ok \; rm -rf /`)
+			// must also be evaluated as a nested shell command.
+			if prog == "watch" && !watchUsesExec(rest[:len(rest)-len(next)]) {
+				payload, opaque := evalPayload(next)
+				if opaque {
+					w.possible = true
+				}
+				if nestedMatches(w, payload, depth) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -2031,4 +2044,54 @@ func isAllDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+// watchUsesExec reports whether watch's stripped option slice includes -x or
+// --exec, in which case watch(1) invokes the command directly via execvp
+// instead of passing the joined arguments to sh -c.
+func watchUsesExec(opts []callWord) bool {
+	for i := 0; i < len(opts); i++ {
+		if !opts[i].Literal {
+			continue
+		}
+		v := opts[i].Value
+		if v == "--" {
+			return false
+		}
+		if v == "--exec" {
+			return true
+		}
+		if strings.HasPrefix(v, "--") {
+			name := v[2:]
+			if !strings.Contains(name, "=") && (name == "interval" || name == "equexit") {
+				i++
+			}
+			continue
+		}
+		if !strings.HasPrefix(v, "-") || len(v) < 2 {
+			continue
+		}
+		for j := 1; j < len(v); j++ {
+			c := v[j]
+			if c == 'x' {
+				return true
+			}
+			if c == 'n' || c == 'q' {
+				if j == len(v)-1 {
+					i++
+				}
+				break
+			}
+			if c == 'd' {
+				if j < len(v)-1 {
+					break
+				}
+				if i+1 < len(opts) && optAmbMayConsume("watch", opts[i+1]) {
+					i++
+				}
+				break
+			}
+		}
+	}
+	return false
 }
