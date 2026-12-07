@@ -11,6 +11,13 @@
 # Switch modes with MODE in your .env (detect | enforce-strict | enforce-allowlist).
 # See harden/egress-firewall.sh and harden/README.md for what each mode does and
 # which scanning styles each one permits.
+#
+# Fail-open note: enforcement lives in artex's netns. The script self-heals (it
+# re-applies the rules if they are flushed or the netns is reset), and the sidecar is
+# restart: unless-stopped. There is still a brief window at artex startup before the
+# first install, and on a full artex re-create the sidecar restarts a few seconds
+# behind it. For zero-window guarantees, run egress-firewall.sh from artex's own
+# entrypoint before the privilege drop instead of as a sidecar.
 
 services:
   egress-firewall:

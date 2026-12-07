@@ -167,6 +167,18 @@ func TestShouldIsolateBoundedAndNoFailOpen(t *testing.T) {
 	}
 }
 
+func TestRedactURLDropsSecrets(t *testing.T) {
+	got := redactURL("https://user:pass@hooks.example.com/services/T0/B0?token=supersecret")
+	if got != "https://hooks.example.com" {
+		t.Fatalf("redactURL = %q, want scheme://host only", got)
+	}
+	for _, bad := range []string{"pass", "token", "supersecret", "/services"} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("redactURL leaked %q: %s", bad, got)
+		}
+	}
+}
+
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)

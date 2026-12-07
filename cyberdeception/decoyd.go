@@ -17,10 +17,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -154,19 +156,34 @@ func (s *sink) record(d detection) {
 	}
 }
 
-func (s *sink) post(url string, payload any) {
+// redactURL keeps only scheme://host for logging, dropping any userinfo/path/query
+// that might carry a token.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "<url>"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func (s *sink) post(endpoint string, payload any) {
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(b))
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(b))
 	if err != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		log.Printf("deception: webhook %s failed: %v", url, err)
+		// Unwrap *url.Error so the full endpoint isn't echoed in the error text.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		log.Printf("deception: webhook %s failed: %v", redactURL(endpoint), err)
 		return
 	}
 	resp.Body.Close()
