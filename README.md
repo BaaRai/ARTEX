@@ -76,9 +76,9 @@ docker compose logs artex | grep "Setup token"
 > [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
 
 > Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
-> Registry at `ghcr.io/baarai/artex` from the next tagged release; v0.7.0 predates the publish
-> step. For pulling the prebuilt image and all other installation paths (script, binaries,
-> source, release archives), see [Installation](#installation).
+> Registry at `ghcr.io/baarai/artex`; `0.7.1` and later pull anonymously. For pulling the
+> prebuilt image and all other installation paths (script, binaries, source, release archives),
+> see [Installation](#installation).
 
 ---
 
@@ -408,14 +408,10 @@ get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) ma
 
 The release workflow publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to GitHub
 Container Registry on each `v*` tag, with tags `:latest`, `:v<version>`, and `:<version>`.
-v0.7.0 predates that step, so there is no `artex` package yet: until the next tagged release,
-use the checkout build above, and `docker-compose.ghcr.yml` and the `docker pull` below will
-fail with `denied`. GHCR packages start private; after the first publish the package visibility
-must be set to Public, and the release workflow verifies that the image pulls anonymously and
-fails the job otherwise.
+`0.7.1` is published and the `docker pull` below works without GHCR credentials; the release
+workflow verifies that every published image pulls anonymously and fails the job otherwise.
 
-Once the image is published, the standalone container requires an existing PostgreSQL database
-reachable from the container.
+The standalone container requires an existing PostgreSQL database reachable from the container.
 Set the `ARTEX_PG_*` variables below. The example uses Docker Desktop's
 `host.docker.internal` to reach PostgreSQL on the host. On native Linux Docker Engine, add
 `--add-host=host.docker.internal:host-gateway` to `docker run` for a host database, or use
@@ -448,16 +444,19 @@ its own variable. The server percent-encodes it into the connection URL, so a pa
 literal `$`. The `ARTEX_PG_*` variables take the password raw; quote it in a shell.
 
 The image includes a scanner toolchain (`nmap`, `nuclei`, `httpx`, `katana`, `ffuf`, `dalfox`,
-`sqlmap`, `ripgrep`, `curl`, `npm`, …) and built-in `/app/skills`. The GHCR Compose file below
+`sqlmap`, `ripgrep`, `curl`, `npm`, …), baked nuclei templates
+(`$NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates`), bundled ffuf wordlists
+(`$WORDLISTS_DIR=/opt/wordlists`: `common.txt`, `api.txt`, `subdomains.txt`,
+`params.txt` — see `wordlists/README.md`; bigger upstream sets via
+`wordlists/fetch-seclists.sh`) and built-in `/app/skills`. The GHCR Compose file below
 persists `./keys` and `./data`; it does not mount a host `skills/` directory, so the image's
 built-in skills are used.
 
 #### Compose stack from the prebuilt image
 
 `docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
-checkout build. The image is not published yet: v0.7.0 predates the GHCR publish step, so use the
-checkout build above until the next tagged release. Once the first image is published, download
-the file and `.env.example` once:
+checkout build. It pins `0.7.1` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
+`.env.example` once:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker-compose.ghcr.yml
@@ -473,11 +472,14 @@ docker compose -f docker-compose.ghcr.yml up -d
 Update the stack without a git checkout:
 
 ```bash
-docker compose -f docker-compose.ghcr.yml pull
+docker compose -f docker-compose.ghcr.yml --profile build-only pull
+# --profile build-only also updates artex-worker and artex-egress-proxy, which the
+# runner starts per task; a plain pull leaves the old sandbox images in place.
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-Pin a version with `ARTEX_IMAGE_TAG=v0.7.1` in `.env` (or `0.7.1`); unset uses `latest`. To use
+`ARTEX_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
+example `ARTEX_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
 custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
 volumes, which overrides the built-in `/app/skills`.
 
@@ -646,10 +648,8 @@ runtime supports it.
 needed. Create a profile with format **OpenAI**, set **Base URL** to the gateway's `/v1`
 root, paste the key, then click the **↻** button next to *Model* to load the provider's
 catalog (`GET /v1/models`) and pick a model; models the provider adds later appear on the
-next refresh. For example, [NotHoly](https://notholy.com) (offensive-security models) uses
-base URL `https://api.notholy.com/v1` with an API key from its console.
-Likewise, [Morse](https://trymorse.ai/inference) (private, uncensored open-weight models) uses
-base URL `https://inference.trymorse.ai/v1` with an API key from `https://console.trymorse.ai`.
+next refresh. For example, a gateway at `https://api.example.com/v1` uses an API key from its
+console.
 
 **Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
 exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts
@@ -1028,7 +1028,7 @@ ghcr.io/baarai/artex:latest` or a pinned `:v<version>`) and recreate the contain
 `/app/data` and `/app/keys` mounts. If you run the prebuilt Compose stack, the update is:
 
 ```bash
-docker compose -f docker-compose.ghcr.yml pull
+docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 

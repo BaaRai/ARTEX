@@ -883,6 +883,18 @@ func TestStoredExemptionOnIPLiteral(t *testing.T) {
 	}
 }
 
+// The scheme-less octal form of a loopback address raises the gate as the
+// dotted quad does: a request for 127.0.0.1:8080, not a call without a target.
+func TestGateRequestsSchemelessIPv4Form(t *testing.T) {
+	g := newGate(t)
+	for _, cmd := range []string{"curl 0177.0.0.1:8080", "curl 127.0.0.1:8080"} {
+		req := g.requests(cmd, g.check("Bash", `{"command":"`+cmd+`"}`))
+		if req.Kind != TargetIP || req.Host != "127.0.0.1" || req.Port != 8080 || g.res.total() != 0 {
+			t.Fatalf("%s: request = %+v after %d lookups, want 127.0.0.1:8080 and no lookup", cmd, req, g.res.total())
+		}
+	}
+}
+
 // An exemption derived from the configuration is never voided: an internal
 // relay for a platform service is a normal deployment. It is not resolved.
 func TestDerivedExemptionNotVoidedByPrivateAddress(t *testing.T) {

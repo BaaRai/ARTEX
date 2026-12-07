@@ -120,9 +120,8 @@ not the console afterwards.
 
 - Prebuilt binaries and release archives: see [Installation](README.md#installation) options 3 and 5.
 - Build the binary from source: see option 4 in the same section.
-- Prebuilt GHCR images: the image is published from the next tagged release. Until then,
-  `docker-compose.ghcr.yml` and `docker pull ghcr.io/baarai/artex` return `denied`; use the checkout
-  build above.
+- Prebuilt GHCR images: `0.7.1` and later are published and pull anonymously; see
+  [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
 
 ## Troubleshooting
 
@@ -204,8 +203,9 @@ does not reset an existing password.
 
 ### The GHCR image cannot be pulled
 
-The release image is not published yet. Use the checkout build in [Option 2](#option-2-docker-compose-manual)
-until the next tagged release.
+`ghcr.io/baarai/artex:0.7.1` pulls without GHCR credentials. A `denied` error means the tag is
+misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.1` or
+`latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
 
 ## Update and back up
 

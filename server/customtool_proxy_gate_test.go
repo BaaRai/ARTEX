@@ -108,22 +108,75 @@ func TestCustomHTTPOwnProxyGateOffUnchanged(t *testing.T) {
 	}
 }
 
-// ARTEX_SANDBOX=required with the gate on: the proxy is checked by the sandbox
-// egress policy only, as on c03939c1. A proxy inside the sandbox scope and
-// never approved in the gate is dialled, and no gate request opens on it.
-func TestSandboxHTTPToolGatedProxyUnchanged(t *testing.T) {
+// ARTEX_SANDBOX=required with the gate on: a proxy outside the task's egress
+// scope is refused by the sandbox before the target gate sees the call, so it
+// opens no approval request, on the proxy or on the target.
+func TestSandboxHTTPToolOutOfScopeOwnProxyOpensNoRequest(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	target, targetHits := canaryServer(t, "127.0.0.1", nil)
-	proxy, proxyHits := canaryServer(t, "127.0.0.2", nil)
+	sandboxRequired(t)
+	ctx := agent.WithSandboxRunInfo(gatedCtx(task, 0), agent.SandboxRunInfo{
+		TaskID: task.ID, ScopeCIDRs: []string{"127.0.0.1/32"},
+	})
+	for _, proxy := range []string{"http://198.51.100.7:3128", "socks5://198.51.100.7:1080"} {
+		tool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy", Kind: "http", Exec: execJSON(t, map[string]any{
+			"method": "GET", "url": target.URL + "/", "proxy": proxy,
+		})})
+		out, isErr := callTool(t, tool, ctx, `{}`, nil)
+		if !isErr || !strings.Contains(out, "sandbox http tool blocked: tool proxy") {
+			t.Fatalf("out-of-scope proxy %s: error=%v out=%q", proxy, isErr, out)
+		}
+	}
+	if n := targetRowCount(t, g.m.pg, task.ID); n != 0 {
+		t.Fatalf("out-of-scope proxy opened %d target request(s)", n)
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("target reached: hits=%d", targetHits.Load())
+	}
+}
+
+// ARTEX_SANDBOX=required with the gate on: an in-scope socks5 proxy passes the
+// sandbox scope check (which accepts web schemes only) and goes on to the gate.
+func TestSandboxHTTPToolInScopeSOCKSOwnProxyGated(t *testing.T) {
+	g := newGateServer(t)
+	on := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+	target, _ := canaryServer(t, "127.0.0.1", nil)
+	targetKey := strings.TrimPrefix(target.URL, "http://")
+	sandboxRequired(t)
+	call := func(exec map[string]any) (string, bool) {
+		tool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy", Kind: "http", Exec: execJSON(t, exec)})
+		ctx := agent.WithSandboxRunInfo(gatedCtx(task, 0), agent.SandboxRunInfo{
+			TaskID: task.ID, ScopeCIDRs: []string{"127.0.0.1/32"},
+		})
+		return callTool(t, tool, ctx, `{}`, nil)
+	}
+	direct := map[string]any{"method": "GET", "url": target.URL + "/"}
+	directTool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy", Kind: "http", Exec: execJSON(t, direct)})
+	approveTarget(t, g, task, directTool, func() (string, bool) { return call(direct) }, targetKey)
+	out, isErr := call(map[string]any{"method": "GET", "url": target.URL + "/", "proxy": "socks5://127.0.0.1:1"})
+	if !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || !strings.Contains(out, "127.0.0.1:1") {
+		t.Fatalf("in-scope socks5 proxy: error=%v out=%q", isErr, out)
+	}
+}
+
+// ARTEX_SANDBOX=required with the gate on: an in-scope proxy still needs target
+// approval. Once approved, the sandbox and target-gate checks both permit it.
+func TestSandboxHTTPToolGatesOwnProxy(t *testing.T) {
+	g := newGateServer(t)
+	on := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+	target, targetHits := canaryServer(t, "127.0.0.1", nil)
+	proxy, proxyHits := canaryServer(t, "127.0.0.1", nil)
 	targetKey := strings.TrimPrefix(target.URL, "http://")
 	proxyKey := strings.TrimPrefix(proxy.URL, "http://")
 	sandboxRequired(t)
 	call := func(exec map[string]any) (string, bool) {
 		tool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy", Kind: "http", Exec: execJSON(t, exec)})
 		ctx := agent.WithSandboxRunInfo(gatedCtx(task, 0), agent.SandboxRunInfo{
-			TaskID: task.ID, ScopeCIDRs: []string{"127.0.0.1/32", "127.0.0.2/32"},
+			TaskID: task.ID, ScopeCIDRs: []string{"127.0.0.1/32"},
 		})
 		return callTool(t, tool, ctx, `{}`, nil)
 	}
@@ -131,11 +184,22 @@ func TestSandboxHTTPToolGatedProxyUnchanged(t *testing.T) {
 	directTool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy", Kind: "http", Exec: execJSON(t, direct)})
 	approveTarget(t, g, task, directTool, func() (string, bool) { return call(direct) }, targetKey)
 	before := targetHits.Load()
-	out, isErr := call(map[string]any{"method": "GET", "url": target.URL + "/", "proxy": proxy.URL})
-	if isErr || !strings.Contains(out, "CANARY_BODY") || proxyHits.Load() != 1 || targetHits.Load() != before {
-		t.Fatalf("required mode, in-scope proxy: error=%v out=%q proxy hits=%d", isErr, out, proxyHits.Load())
+	proxied := map[string]any{"method": "GET", "url": target.URL + "/", "proxy": proxy.URL}
+	out, isErr := call(proxied)
+	if !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || !strings.Contains(out, proxyKey) {
+		t.Fatalf("required mode, unapproved in-scope proxy: error=%v out=%q", isErr, out)
 	}
-	if _, _, _, ok := openTargetRequest(t, g.m.pg, task.ID, proxyKey); ok {
-		t.Fatal("required mode opened a gate request on the proxy")
+	if proxyHits.Load() != 0 || targetHits.Load() != before {
+		t.Fatalf("unapproved proxy was reached: proxy hits=%d target hits=%d", proxyHits.Load(), targetHits.Load()-before)
+	}
+	if _, toolName, input, ok := openTargetRequest(t, g.m.pg, task.ID, proxyKey); !ok || toolName != "probe_sb_proxy" || !strings.Contains(input, proxyKey) {
+		t.Fatalf("request on the proxy: ok=%v tool=%q input=%s", ok, toolName, input)
+	}
+
+	proxyTool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy", Kind: "http", Exec: execJSON(t, proxied)})
+	approveTarget(t, g, task, proxyTool, func() (string, bool) { return call(proxied) }, proxyKey)
+	out, isErr = call(proxied)
+	if isErr || !strings.Contains(out, "CANARY_BODY") || proxyHits.Load() != 1 || targetHits.Load() != before {
+		t.Fatalf("required mode, approved in-scope proxy: error=%v out=%q proxy hits=%d", isErr, out, proxyHits.Load())
 	}
 }

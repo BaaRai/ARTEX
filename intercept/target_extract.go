@@ -17,7 +17,7 @@ const executeExtraTool = "ExecuteExtraTool"
 // tool (its input is a query), the file and session tools, and the platform's
 // domain tools, which read and write the platform's own records. Every name
 // that is not listed here is scanned, so a tool added later is gated by default.
-var noTargetTools = toolSet(
+var noTargetTools = strSet(
 	"web_search",
 	"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
 	"TodoWrite", "sleep", "TaskOutput", "TaskStop", "TaskList",
@@ -47,14 +47,6 @@ var noTargetTools = toolSet(
 	// recorded traffic
 	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages",
 )
-
-func toolSet(names ...string) map[string]bool {
-	m := make(map[string]bool, len(names))
-	for _, n := range names {
-		m[n] = true
-	}
-	return m
-}
 
 // ExtractTargets returns the network targets a tool call declares in its
 // input, normalised and without duplicates, in order of appearance.
@@ -199,6 +191,13 @@ var (
 	reURL = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.\-]*://)([^\s/?#"'<>` + "`" + `]*)[^\s"'<>` + "`" + `]*`)
 	// [IPv6] and [IPv6]:port.
 	reBracketed = regexp.MustCompile(`\[([0-9A-Fa-f:.]+(?:%[\w.\-]+)?)\](?::(\d{1,5}))?`)
+	// The bash /dev/tcp and /dev/udp paths connect to the host and port they
+	// name; the host may be any form of an IPv4 address.
+	reDevTCP = regexp.MustCompile(`(?i)/dev/(?:tcp|udp)/([\w.\-]+)/(\d{1,5})`)
+	// The other IPv4 forms inet_aton reads (127.1, 2130706433, 0x7f000001,
+	// 0177.0.0.1), with or without a port: one to four parts, checked by the
+	// parser afterwards.
+	reIPv4Forms = regexp.MustCompile(`(?i)(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}(?::\d{1,5})?`)
 	// IPv4, IPv4:port and IPv4/len.
 	reIPv4 = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2}|:\d{1,5})?`)
 	// IPv6 and IPv6/len: at least two colons, checked by the parser afterwards.
@@ -214,13 +213,53 @@ func (l *targetList) scan(s string) {
 	if s == "" {
 		return
 	}
+	var dotCount, colonCount int
+	var hasLBracket, hasRBracket, hasSlash, hasNonASCII, hasDigit bool
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			hasNonASCII = true
+		}
+		if s[i] >= '0' && s[i] <= '9' {
+			hasDigit = true
+		}
+		switch s[i] {
+		case '.':
+			dotCount++
+		case ':':
+			colonCount++
+		case '[':
+			hasLBracket = true
+		case ']':
+			hasRBracket = true
+		case '/':
+			hasSlash = true
+		}
+	}
+	canURL := colonCount > 0 && hasSlash && strings.Contains(s, "://")
+	canBracket := hasLBracket && hasRBracket
+	canIPv6 := colonCount >= 2
+	canIPv4 := dotCount >= 3
+	// The host:port pattern is case-insensitive over Unicode, so a non-ASCII
+	// letter that folds to an ASCII one (ſ for s) matches it. Any non-ASCII byte
+	// keeps that pass enabled instead of deciding from an ASCII-only substring.
+	canHostPort := colonCount > 0 && (dotCount > 0 || hasNonASCII || containsASCIIFold(s, "localhost:"))
+	// The /dev/tcp and /dev/udp paths and the other IPv4 forms have their own
+	// passes; either can be the only thing a string holds.
+	canDevTCP := hasSlash && containsASCIIFold(s, "/dev/")
+	canIPv4Forms := hasDigit && (dotCount > 0 || colonCount > 0)
+	if !canURL && !canBracket && !canIPv6 && !canIPv4 && !canHostPort && !canDevTCP && !canIPv4Forms {
+		return
+	}
 	b := []byte(s)
-	// Left context for the subscript guard below must come from the
-	// original bytes: a matched bracket is blanked as it is read, so by
-	// the time a chained subscript like `a[1][::2]` is examined, the `]`
-	// before it has been blanked and no longer proves the glue.
-	orig := make([]byte, len(b))
-	copy(orig, b)
+	var orig []byte
+	if canBracket {
+		// Left context for the subscript guard below must come from the
+		// original bytes: a matched bracket is blanked as it is read, so by
+		// the time a chained subscript like `a[1][::2]` is examined, the `]`
+		// before it has been blanked and no longer proves the glue.
+		orig = make([]byte, len(b))
+		copy(orig, b)
+	}
 	blank := func(from, to int) {
 		for i := from; i < to; i++ {
 			b[i] = ' '
@@ -233,122 +272,231 @@ func (l *targetList) scan(s string) {
 			}
 		}
 	}
-	each(reURL, func(m []int) bool {
-		scheme, found := string(b[m[2]:m[3]]), false
-		for _, host := range urlHosts(string(b[m[4]:m[5]])) {
-			// A host that is not a name ($HOST, a glob) is what the shell or the
-			// client will make of it, which the gate cannot read.
-			if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) {
-				l.add(t)
-				found = true
+	if canURL {
+		each(reURL, func(m []int) bool {
+			scheme, found := string(b[m[2]:m[3]]), false
+			for _, host := range urlHosts(string(b[m[4]:m[5]])) {
+				// A host that is not a name ($HOST, a glob) is what the shell or the
+				// client will make of it, which the gate cannot read.
+				if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) {
+					l.add(t)
+					found = true
+				}
 			}
-		}
-		if found {
-			// The whole token, path and query included, from the original string.
-			l.urls = append(l.urls, s[m[0]:m[1]])
-		}
-		// The scheme and what follows the authority are never read again. An
-		// authority that named no host is: an address written in it still counts.
-		blank(m[0], m[4])
-		blank(m[5], m[1])
-		return found
-	})
-	each(reBracketed, func(m []int) bool {
-		if m[0] > 0 && (isWord(orig[m[0]-1]) || orig[m[0]-1] == ']' || orig[m[0]-1] == ')') {
-			// Not a bracketed address: a subscript glued to an expression.
-			// A bracketed IPv6 stands at the edge of a token or follows `:`,
-			// `/` or `@` in a URL; it is never glued to a word character, and
-			// never glued to the `]` or `)` that close a subscript or a call.
-			// `d[::2][::-1]` is a Python step slice, `a[1][::2]` a chained
-			// subscript and `f()[::2]` a subscript on a call result: the
-			// brackets hold slice bounds that happen to read as a valid
-			// address. Consume the subscript, so the IPv6 rule below does not
-			// read the same bounds again.
-			blank(m[0], m[1])
-			return false
-		}
-		a, err := netip.ParseAddr(string(b[m[2]:m[3]]))
-		if err != nil {
-			return false
-		}
-		t := Target{Kind: TargetIP, Host: a.Unmap().WithZone("").String()}
-		if m[4] >= 0 {
-			t.Port = validPort(string(b[m[4]:m[5]]))
-		}
-		l.add(t)
-		return true
-	})
-	each(reIPv6, func(m []int) bool {
-		start, end := m[0], m[1]
-		if start > 0 && isWord(b[start-1]) || end < len(b) && (isWord(b[end]) || b[end] == ':') {
-			return false
-		}
-		kind, host, ok := normalizeHost(string(b[start:end]), false)
-		// "::" alone is punctuation (a slice, a scope operator), not an address.
-		if !ok || kind == TargetDomain || host == "::" {
-			return false
-		}
-		l.add(Target{Kind: kind, Host: host})
-		return true
-	})
-	each(reIPv4, func(m []int) bool {
-		start, end := m[0], m[1]
-		if start > 0 && (isWord(b[start-1]) || b[start-1] == '.') {
-			return false
-		}
-		// A port or a prefix length makes the quad a target, not a version
-		// token: a name/version component has neither.
-		if bytes.IndexAny(b[start:end], "/:") < 0 && hasVersionPrefix(b, start) {
-			return false
-		}
-		// The address alone, when what follows it is not a port or a prefix length.
-		addrEnd := start + bytes.IndexAny(b[start:end], "/:")
-		if addrEnd < start {
-			addrEnd = end
-		}
-		if !endsToken(b, end) {
-			end = addrEnd
+			if found {
+				// The whole token, path and query included, from the original string.
+				l.urls = append(l.urls, s[m[0]:m[1]])
+			}
+			// The scheme and what follows the authority are never read again. An
+			// authority that named no host is: an address written in it still counts.
+			blank(m[0], m[4])
+			blank(m[5], m[1])
+			return found
+		})
+	}
+	if canBracket {
+		each(reBracketed, func(m []int) bool {
+			if m[0] > 0 && (isWord(orig[m[0]-1]) || orig[m[0]-1] == ']' || orig[m[0]-1] == ')') {
+				// Not a bracketed address: a subscript glued to an expression.
+				// A bracketed IPv6 stands at the edge of a token or follows `:`,
+				// `/` or `@` in a URL; it is never glued to a word character, and
+				// never glued to the `]` or `)` that close a subscript or a call.
+				// `d[::2][::-1]` is a Python step slice, `a[1][::2]` a chained
+				// subscript and `f()[::2]` a subscript on a call result: the
+				// brackets hold slice bounds that happen to read as a valid
+				// address. Consume the subscript, so the IPv6 rule below does not
+				// read the same bounds again.
+				blank(m[0], m[1])
+				return false
+			}
+			a, err := netip.ParseAddr(string(b[m[2]:m[3]]))
+			if err != nil {
+				return false
+			}
+			t := Target{Kind: TargetIP, Host: a.Unmap().WithZone("").String()}
+			if m[4] >= 0 {
+				t.Port = validPort(string(b[m[4]:m[5]]))
+			}
+			l.add(t)
+			return true
+		})
+	}
+	if canDevTCP {
+		each(reDevTCP, func(m []int) bool {
+			port := validPort(string(b[m[4]:m[5]]))
+			if port == 0 {
+				return false
+			}
+			kind, host, ok := normalizeHost(string(b[m[2]:m[3]]), true)
+			if !ok || kind == TargetIP && strings.HasPrefix(host, "0.") {
+				return false
+			}
+			l.add(Target{Kind: kind, Host: host, Port: port})
+			return true
+		})
+	}
+	if canIPv6 {
+		each(reIPv6, func(m []int) bool {
+			start, end := m[0], m[1]
+			if start > 0 && isWord(b[start-1]) || end < len(b) && (isWord(b[end]) || b[end] == ':') {
+				return false
+			}
+			kind, host, ok := normalizeHost(string(b[start:end]), false)
+			// "::" alone is punctuation (a slice, a scope operator), not an address.
+			if !ok || kind == TargetDomain || host == "::" {
+				return false
+			}
+			l.add(Target{Kind: kind, Host: host})
+			return true
+		})
+	}
+	if canIPv4 {
+		each(reIPv4, func(m []int) bool {
+			start, end := m[0], m[1]
+			if start > 0 && (isWord(b[start-1]) || b[start-1] == '.') {
+				return false
+			}
+			// A port or a prefix length makes the quad a target, not a version
+			// token: a name/version component has neither.
+			if bytes.IndexAny(b[start:end], "/:") < 0 && hasVersionPrefix(b, start) {
+				return false
+			}
+			// The address alone, when what follows it is not a port or a prefix length.
+			addrEnd := start + bytes.IndexAny(b[start:end], "/:")
+			if addrEnd < start {
+				addrEnd = end
+			}
+			if !endsToken(b, end) {
+				end = addrEnd
+				if !endsToken(b, end) {
+					return false
+				}
+			}
+			a, err := netip.ParseAddr(string(b[start:addrEnd]))
+			if err != nil {
+				return false
+			}
+			t := Target{Kind: TargetIP, Host: a.String()}
+			if end > addrEnd {
+				switch suffix := string(b[addrEnd+1 : end]); b[addrEnd] {
+				case '/':
+					if p, err := netip.ParsePrefix(string(b[start:end])); err == nil {
+						t = Target{Kind: TargetCIDR, Host: p.Masked().String()}
+					}
+				case ':':
+					t.Port = validPort(suffix)
+				}
+			}
+			l.add(t)
+			return true
+		})
+	}
+	// The other forms of an IPv4 address, which a client given no scheme parses
+	// as it parses a URL host. They follow the rule for names: a form that is
+	// not four parts is a host only with a port, as name:port is, so a number,
+	// a version (1.2.3) or a file name (file.0x1) is not read. Four parts are an
+	// address with or without a port, as a dotted quad is. A form in 0.0.0.0/8
+	// is not read: no client connects there, and 8080:80, 12:30 or a slice
+	// bound a[1:3] read that way.
+	if canIPv4Forms {
+		each(reIPv4Forms, func(m []int) bool {
+			start, end := m[0], m[1]
+			if start > 0 {
+				switch prev := b[start-1]; {
+				case isWord(prev), prev == '.', prev == ':', prev == '\\':
+					return false
+				case prev == '-':
+					// A name-version token (app-1.2.3.4) is not an address; a shell
+					// expansion (${x-127.1:8080}) is. A name that starts at shell
+					// punctuation is not a version prefix, which is the same guard
+					// the dotted-quad rule uses.
+					if hasVersionPrefix(b, start) {
+						return false
+					}
+				case prev == '/':
+					// //host is a protocol-relative URL; a single / starts a path.
+					// A /dev/tcp path is read by its own rule above.
+					if start < 2 || b[start-2] != '/' {
+						return false
+					}
+				}
+			}
+			if !endsToken(b, end) || end < len(b) && b[end] == ':' {
+				return false
+			}
+			host, port, hasPort := strings.Cut(string(b[start:end]), ":")
+			if !hasPort && strings.Count(host, ".") != 3 {
+				return false
+			}
+			kind, addr, ok := normalizeHost(host, true)
+			if !ok || kind != TargetIP || strings.HasPrefix(addr, "0.") {
+				return false
+			}
+			t := Target{Kind: TargetIP, Host: addr}
+			if hasPort {
+				if t.Port = validPort(port); t.Port == 0 {
+					return false
+				}
+			}
+			l.add(t)
+			return true
+		})
+	}
+	if canHostPort {
+		each(reHostPort, func(m []int) bool {
+			start, end := m[0], m[1]
+			// Not the tail of a longer word, a path or an address, and not the head of
+			// a version number (name:1.25).
+			if start > 0 && (isWord(b[start-1]) || strings.IndexByte(`.-/\`, b[start-1]) >= 0) {
+				return false
+			}
 			if !endsToken(b, end) {
 				return false
 			}
+			host, port, _ := strings.Cut(string(b[start:end]), ":")
+			n := validPort(port)
+			_, host, ok := normalizeHost(host, false)
+			if n == 0 || !ok {
+				return false
+			}
+			l.add(Target{Kind: TargetDomain, Host: host, Port: n})
+			return true
+		})
+	}
+}
+
+// containsASCIIFold reports whether s contains needle (which must be lowercase ASCII)
+// ignoring ASCII letter case, with zero allocations.
+func containsASCIIFold(s, needle string) bool {
+	if len(needle) == 0 || len(s) < len(needle) {
+		return false
+	}
+	first := needle[0]
+	limit := len(s) - len(needle)
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
 		}
-		a, err := netip.ParseAddr(string(b[start:addrEnd]))
-		if err != nil {
-			return false
+		if c != first {
+			continue
 		}
-		t := Target{Kind: TargetIP, Host: a.String()}
-		if end > addrEnd {
-			switch suffix := string(b[addrEnd+1 : end]); b[addrEnd] {
-			case '/':
-				if p, err := netip.ParsePrefix(string(b[start:end])); err == nil {
-					t = Target{Kind: TargetCIDR, Host: p.Masked().String()}
-				}
-			case ':':
-				t.Port = validPort(suffix)
+		match := true
+		for j := 1; j < len(needle); j++ {
+			cj := s[i+j]
+			if cj >= 'A' && cj <= 'Z' {
+				cj += 'a' - 'A'
+			}
+			if cj != needle[j] {
+				match = false
+				break
 			}
 		}
-		l.add(t)
-		return true
-	})
-	each(reHostPort, func(m []int) bool {
-		start, end := m[0], m[1]
-		// Not the tail of a longer word, a path or an address, and not the head of
-		// a version number (name:1.25).
-		if start > 0 && (isWord(b[start-1]) || strings.IndexByte(`.-/\`, b[start-1]) >= 0) {
-			return false
+		if match {
+			return true
 		}
-		if !endsToken(b, end) {
-			return false
-		}
-		host, port, _ := strings.Cut(string(b[start:end]), ":")
-		n := validPort(port)
-		_, host, ok := normalizeHost(host, false)
-		if n == 0 || !ok {
-			return false
-		}
-		l.add(Target{Kind: TargetDomain, Host: host, Port: n})
-		return true
-	})
+	}
+	return false
 }
 
 // endsToken reports whether the token that ends before b[i] really ends there:
