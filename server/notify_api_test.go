@@ -1280,3 +1280,42 @@ func TestNotifyRenderFailureKeepsToken(t *testing.T) {
 		t.Fatalf("the next finding was not sent on the next tick (sent %d in total) — failed renders used tokens", hook.count())
 	}
 }
+
+// TestNotifyDigestIdleTicksKeepToken verifies that ticks where a digest batch
+// is not yet due return their unused token so the batch sends immediately once
+// it becomes due instead of waiting for a 60/rate refill.
+func TestNotifyDigestIdleTicksKeepToken(t *testing.T) {
+	f := newNotifyFixture(t)
+	hook := newFakeWebhook(t)
+	chID := f.createChannel(t, map[string]any{
+		"name":         "digest idle token",
+		"kind":         notify.KindDingTalk,
+		"mode":         db.NotifyModeDigest,
+		"rate_per_min": 1,
+		"config":       map[string]any{"webhook": hook.URL},
+	})
+	ctx := context.Background()
+	ch := f.channel(t, chID)
+	t0 := time.Now()
+	tick := func(i int) {
+		t.Helper()
+		if _, _, err := f.pg.FanOutPendingEvents(ctx, 500); err != nil {
+			t.Fatalf("fan-out failed: %v", err)
+		}
+		f.n.stepChannel(ctx, ch, "", t0.Add(time.Duration(i)*notifyTick))
+	}
+
+	f.record(t, "digest idle finding", "high")
+	for i := range 5 {
+		tick(i)
+	}
+	if hook.count() != 0 {
+		t.Fatalf("batch sent before it was due (%d messages)", hook.count())
+	}
+
+	f.agePendingBatch(t, chID)
+	tick(5)
+	if hook.count() != 1 {
+		t.Fatalf("due digest did not send immediately after non-due ticks (sent %d) — non-due ticks drained the token", hook.count())
+	}
+}

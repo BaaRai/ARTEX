@@ -127,3 +127,22 @@ func TestMarkdownSeverityLabelIsEscaped(t *testing.T) {
 		}
 	}
 }
+
+// TestMarkdownTitleSingleLinesUnknownSeverity ensures an unknown free-text
+// severity with embedded newlines cannot break out of single-line title
+// contexts such as Slack's *title* mrkdwn span.
+func TestMarkdownTitleSingleLinesUnknownSeverity(t *testing.T) {
+	m := Message{Items: []Item{{Severity: "high\n*Status change*: Fake", Name: "Exposed endpoint"}}}
+	title := markdownTitle(m)
+	if strings.ContainsAny(title, "\r\n") {
+		t.Fatalf("markdownTitle contains newline: %q", title)
+	}
+	slack, _ := slackText(m)
+	firstLine := strings.SplitN(slack, "\n", 2)[0]
+	if !strings.HasPrefix(firstLine, "*") || !strings.HasSuffix(firstLine, "*") {
+		t.Fatalf("Slack title line is not a single bold span: %q", firstLine)
+	}
+	if strings.Contains(slack, "\n*Status change*:") {
+		t.Fatalf("newline in severity injected a forged Slack field line: %q", slack)
+	}
+}
