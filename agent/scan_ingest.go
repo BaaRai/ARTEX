@@ -224,8 +224,84 @@ func nmapWebScheme(name, tunnel string) string {
 	return ""
 }
 
+const (
+	nmapMaxPortCount     = 65535
+	nmapSummaryReasonMax = 4
+	nmapRawReasonMax     = 16
+	nmapRawReasonMaxLen  = 64
+)
+
+// nmapUnreachReasons maps canonical and extrareasons-plural nmap unreachability
+// reasons to canonical singular tokens. Only these prove the scan did not reach
+// the target.
+var nmapUnreachReasons = map[string]string{
+	"net-unreach":       "net-unreach",
+	"net-unreaches":     "net-unreach",
+	"host-unreach":      "host-unreach",
+	"host-unreaches":    "host-unreach",
+	"proto-unreach":     "proto-unreach",
+	"proto-unreaches":   "proto-unreach",
+	"admin-prohibited":  "admin-prohibited",
+	"admin-prohibiteds": "admin-prohibited",
+	"net-prohibited":    "net-prohibited",
+	"net-prohibiteds":   "net-prohibited",
+	"host-prohibited":   "host-prohibited",
+	"host-prohibiteds":  "host-prohibited",
+	"comm-prohibited":   "comm-prohibited",
+	"comm-prohibiteds":  "comm-prohibited",
+	"no-route":          "no-route",
+	"no-routes":         "no-route",
+}
+
+// nmapFilteredReasons maps other known nmap filtered reasons (not proof of
+// unreachability) to canonical singular tokens.
+var nmapFilteredReasons = map[string]string{
+	"no-response":   "no-response",
+	"no-responses":  "no-response",
+	"ttl-exceeded":  "ttl-exceeded",
+	"ttl-exceededs": "ttl-exceeded",
+}
+
 func isFilteredNmapState(state string) bool {
 	return state == "filtered" || state == "open|filtered"
+}
+
+func isReachedNmapState(state string) bool {
+	return state == "closed" || state == "unfiltered"
+}
+
+func classifyNmapFilteredReason(raw string) (string, bool) {
+	key := strings.ToLower(strings.TrimSpace(raw))
+	if canon, ok := nmapUnreachReasons[key]; ok {
+		return canon, true
+	}
+	if canon, ok := nmapFilteredReasons[key]; ok {
+		return canon, false
+	}
+	return "", false
+}
+
+func clampNmapAdd(cur, add int) int {
+	if add <= 0 {
+		return cur
+	}
+	if add > nmapMaxPortCount {
+		add = nmapMaxPortCount
+	}
+	if cur > nmapMaxPortCount-add {
+		return nmapMaxPortCount
+	}
+	return cur + add
+}
+
+func formatNmapReasons(reasons []string) string {
+	if len(reasons) == 0 {
+		return ""
+	}
+	if len(reasons) <= nmapSummaryReasonMax {
+		return ": " + strings.Join(reasons, ", ")
+	}
+	return fmt.Sprintf(": %s and %d more", strings.Join(reasons[:nmapSummaryReasonMax], ", "), len(reasons)-nmapSummaryReasonMax)
 }
 
 func (s *scanIngest) addNmapHost(h nmapHost) {
@@ -255,19 +331,53 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 	var open []db.PortService
 	var list []string
 	var ports []map[string]any
-	filteredCount := 0
+	seenPorts := map[struct {
+		proto string
+		port  int
+	}]bool{}
+	filteredCount, reachedCount, unreachCount := 0, 0, 0
 	reasonSet := map[string]struct{}{}
+	rawReasonSet := map[string]struct{}{}
+	recordFilteredReason := func(raw string, count int) {
+		if canon, unreach := classifyNmapFilteredReason(raw); canon != "" {
+			reasonSet[canon] = struct{}{}
+			if unreach {
+				unreachCount = clampNmapAdd(unreachCount, count)
+			}
+			return
+		}
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		if runes := []rune(trimmed); len(runes) > nmapRawReasonMaxLen {
+			trimmed = string(runes[:nmapRawReasonMaxLen])
+		}
+		if _, exists := rawReasonSet[trimmed]; !exists && len(rawReasonSet) < nmapRawReasonMax {
+			rawReasonSet[trimmed] = struct{}{}
+		}
+	}
 	for _, p := range h.Ports {
 		port, err := strconv.Atoi(p.ID)
 		if err != nil || port <= 0 || port > 65535 ||
 			(p.Proto != "tcp" && p.Proto != "udp" && p.Proto != "sctp") {
 			continue
 		}
+		pk := struct {
+			proto string
+			port  int
+		}{p.Proto, port}
+		if seenPorts[pk] {
+			continue
+		}
+		seenPorts[pk] = true
+		if isReachedNmapState(p.State.State) {
+			reachedCount = clampNmapAdd(reachedCount, 1)
+			continue
+		}
 		if isFilteredNmapState(p.State.State) {
-			filteredCount++
-			if r := bbotToken(p.State.Reason); r != "" {
-				reasonSet[r] = struct{}{}
-			}
+			filteredCount = clampNmapAdd(filteredCount, 1)
+			recordFilteredReason(p.State.Reason, 1)
 			continue
 		}
 		if p.State.State != "open" {
@@ -294,14 +404,22 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		}
 	}
 	for _, ep := range h.ExtraPorts {
-		if !isFilteredNmapState(ep.State) || ep.Count <= 0 {
+		if ep.Count <= 0 {
 			continue
 		}
-		filteredCount += ep.Count
+		if isReachedNmapState(ep.State) {
+			reachedCount = clampNmapAdd(reachedCount, ep.Count)
+			continue
+		}
+		if !isFilteredNmapState(ep.State) {
+			continue
+		}
+		filteredCount = clampNmapAdd(filteredCount, ep.Count)
 		for _, er := range ep.Reasons {
-			if r := bbotToken(er.Reason); r != "" {
-				reasonSet[r] = struct{}{}
+			if er.Count <= 0 {
+				continue
 			}
+			recordFilteredReason(er.Reason, er.Count)
 		}
 	}
 	var reasons []string
@@ -309,23 +427,28 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		reasons = append(reasons, r)
 	}
 	sort.Strings(reasons)
+	var rawReasons []string
+	for r := range rawReasonSet {
+		rawReasons = append(rawReasons, r)
+	}
+	sort.Strings(rawReasons)
 	if filteredCount > 0 {
 		detail["filtered_ports"] = filteredCount
 		if len(reasons) > 0 {
 			detail["filtered_reasons"] = reasons
 		}
-	}
-	s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: ip, BoundDomains: bound, OpenPorts: open})
-	var summary string
-	if len(list) == 0 && filteredCount > 0 {
-		detail["inconclusive"] = true
-		reasonSuffix := ""
-		if len(reasons) > 0 {
-			reasonSuffix = ": " + strings.Join(reasons, ", ")
+		if len(rawReasons) > 0 {
+			detail["raw_filtered_reasons"] = rawReasons
 		}
+	}
+	inconclusive := len(list) == 0 && reachedCount == 0 && unreachCount > 0
+	var summary string
+	if inconclusive {
+		reasonSuffix := formatNmapReasons(reasons)
 		s.note("hosts", fmt.Sprintf("%s (scan inconclusive: 0 open ports, %d filtered%s)", ip, filteredCount, reasonSuffix))
 		summary = fmt.Sprintf("nmap: host %s scan inconclusive (0 open ports; %d filtered%s)", ip, filteredCount, reasonSuffix)
 	} else {
+		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: ip, BoundDomains: bound, OpenPorts: open})
 		s.note("hosts", fmt.Sprintf("%s (%d open ports)", ip, len(list)))
 		shown := list
 		if len(shown) > 50 {
