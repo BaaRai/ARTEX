@@ -325,6 +325,15 @@ func (e *Engine) enqueue(j job) {
 	if e == nil || id0(j.id) || j.arg == "" {
 		return
 	}
+	if j.ctx != nil {
+		// The job runs after the call that queued it, usually a tool call of a
+		// worker run whose context is cancelled as soon as the run ends. Keep
+		// the values (the target scope, the task sandbox) and drop the
+		// cancellation, or a job still in the queue when the run ends fails
+		// on a cancelled context and is then held off by the cooldown. The
+		// probe stays bounded by httpTimeout.
+		j.ctx = context.WithoutCancel(j.ctx)
+	}
 	select {
 	case e.jobs <- j:
 	default: // queue full → drop (best-effort enrichment)
