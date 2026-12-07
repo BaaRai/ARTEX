@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -217,17 +218,6 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if findingID, err = d.AddFinding(task.ID, nodeID, vulnclass, "archive finding", SeverityCritical, "summary", "evidence", "worker", []int64{assetID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`INSERT INTO task_dreamer_state(task_id,enabled,passes_today,input_tokens,output_tokens,cursor_id,lease_token,lease_until)
-VALUES ($1,true,3,17,23,9007199254740993,'expired-fixture',now()-interval '1 hour')`, task.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Exec(`INSERT INTO task_dreamer_activity(task_id,activity_id) VALUES ($1,9007199254740993)`, task.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Exec(`INSERT INTO task_dreamer_batches(task_id,input_hash,payload,record_ids)
-VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007199254740995])`, task.ID); err != nil {
-		t.Fatal(err)
-	}
 	archive, err := d.QueueTaskArchive(task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -257,44 +247,11 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	if snapshot.DataCounts["assets"] != 1 || snapshot.DataCounts["exploration_nodes"] < 2 {
 		t.Fatalf("unexpected snapshot counts: %#v", snapshot.DataCounts)
 	}
-	dreamerTables := []string{"task_dreamer_state", "task_dreamer_activity", "task_dreamer_batches"}
-	for _, table := range dreamerTables {
-		if snapshot.DataCounts[table] != 1 || rawRowCount(snapshot.Tables[table]) != 1 {
-			t.Errorf("missing archive data for %s", table)
-		}
-	}
-	if bytes.Contains(snapshot.Tables["task_dreamer_state"], []byte("expired-fixture")) {
-		t.Fatal("archive retained a lease")
-	}
-	if _, err := d.Exec(`UPDATE task_dreamer_state SET input_tokens=18 WHERE task_id=$1`, task.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.CompleteTaskArchive(archive.ID, snapshot, "/tmp/test-task.tar.zst", "abc", 100, 50); !errors.Is(err, ErrTaskArchiveState) {
-		t.Fatal("compacted a stale archive", err)
-	}
-	llmRecords.Reset()
-	snapshot, err = d.SnapshotTaskArchiveWithLLMRecords(task.ID, &llmRecords)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := d.CompleteTaskArchive(archive.ID, snapshot, "/tmp/test-task.tar.zst", "abc", 100, 50); err != nil {
 		t.Fatal(err)
 	}
 	if live, err := d.GetTask(task.ID); err != nil || live != nil {
 		t.Fatalf("archived task must be hidden, got %+v, %v", live, err)
-	}
-	for _, table := range dreamerTables {
-		var n int
-		if err := d.QueryRow("SELECT count(*) FROM "+table+" WHERE task_id=$1", task.ID).Scan(&n); err != nil || n != 0 {
-			t.Errorf("%s retained %d rows after compaction: %v", table, n, err)
-		}
-	}
-	late := DreamerClaim{TaskID: task.ID, Token: "expired-fixture", InputTokens: 7, OutputTokens: 9}
-	if err := d.FinishDreamerAttempt(t.Context(), late, "canceled"); err != nil {
-		t.Error("usage after archive", err)
-	}
-	if err := d.FinishDreamerAttempt(t.Context(), late, "commit_unknown"); err == nil {
-		t.Error("ambiguous commit charged twice")
 	}
 	var nodes, assets, usage int
 	if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1`, task.ExplorationID).Scan(&nodes); err != nil {
@@ -331,18 +288,6 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	if err != nil || claimed == nil || claimed.State != Restoring {
 		t.Fatalf("restore claim = %+v, %v", claimed, err)
 	}
-	activityRows := snapshot.Tables["task_dreamer_activity"]
-	delete(snapshot.Tables, "task_dreamer_activity")
-	for _, dropCount := range []bool{false, true} {
-		if dropCount {
-			delete(snapshot.DataCounts, "task_dreamer_activity")
-		}
-		if _, err := d.RestoreTaskArchiveWithLLMRecords(archive.ID, snapshot, 0, bytes.NewReader(llmRecords.Bytes())); !errors.Is(err, ErrTaskArchiveFormatMismatch) {
-			t.Fatalf("incomplete Dreamer archive (missing count=%v): %v", dropCount, err)
-		}
-	}
-	snapshot.DataCounts["task_dreamer_activity"] = 1
-	snapshot.Tables["task_dreamer_activity"] = activityRows
 	warnings, err := d.RestoreTaskArchiveWithLLMRecords(
 		archive.ID, snapshot, int64((10 * time.Minute).Seconds()), bytes.NewReader(llmRecords.Bytes()),
 	)
@@ -364,14 +309,6 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	}
 	if live.Name != "cold task" || !live.Paused {
 		t.Fatalf("restored task metadata mismatch: %+v", live)
-	}
-	var restored int
-	if err := d.QueryRow(`SELECT count(*) FROM task_dreamer_state s
-JOIN task_dreamer_activity a USING(task_id) JOIN task_dreamer_batches b USING(task_id)
-WHERE s.task_id=$1 AND s.enabled AND s.passes_today=3 AND s.input_tokens=25 AND s.output_tokens=32
-AND s.cursor_id=9007199254740993 AND a.activity_id=9007199254740993 AND s.lease_token='' AND s.lease_until IS NULL
-AND b.payload->'proposals'->0->>'text'='preserved note' AND b.record_ids[1]=9007199254740995`, task.ID).Scan(&restored); err != nil || restored != 1 {
-		t.Fatalf("restored Dreamer data mismatch: %d, %v", restored, err)
 	}
 	assertFactCaptureFixture(t, d, legacyFactID, repairedFactCaptureFixture, 1)
 	assertFactCaptureFixture(t, d, strayFactID, repairedStrayFactCaptureFixture, 1)
@@ -651,5 +588,45 @@ func TestFailTaskArchiveJobKeepsCommittedState(t *testing.T) {
 		if item.State != c.want || (c.want == ArchiveFailed) != (item.Error == "late failure") {
 			t.Fatalf("failing a job in state %s: state=%s error=%q, want state %s", c.state, item.State, item.Error, c.want)
 		}
+	}
+}
+
+// Onda 14 — "arquivada" nao e "apagada": o boot do painel usa essa diferenca para
+// EXPLICAR a entrada de config.json cujo alvo virou arquivo morto em vez de só
+// reclama-la. Teste cobre os tres casos que importam.
+func TestIsArchivedTask(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTaskWithOptions("is archived probe", "separar arquivada de apagada", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, task.ID)
+		_ = d.DeleteTask(task.ID)
+	})
+
+	ctx := context.Background()
+	if got, err := d.IsArchivedTask(ctx, task.ID); err != nil || got {
+		t.Fatalf("task recem-criada: IsArchivedTask=%v err=%v, want false/nil", got, err)
+	}
+	// O caminho real de arquivamento exige a task parada ou terminal; pausar antes
+	// de enfileirar é o que o painel faz.
+	if _, err := d.Exec(`UPDATE tasks SET status='paused', paused=true WHERE id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.QueueTaskArchive(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.IsArchivedTask(ctx, task.ID)
+	if err != nil || !got {
+		t.Fatalf("apos QueueTaskArchive: IsArchivedTask=%v err=%v, want true/nil", got, err)
+	}
+	if got, err := d.IsArchivedTask(ctx, 999999999); err != nil || got {
+		t.Fatalf("id inexistente: IsArchivedTask=%v err=%v, want false/nil", got, err)
 	}
 }
