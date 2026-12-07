@@ -4,7 +4,7 @@
  * This script scans the /styles/presets directory for CSS files containing theme definitions.
  * It extracts `label:`, `value:`, and primary color definitions (`--primary`) for both light and dark modes.
  * These primary colors are used to visually represent each theme in the UI (e.g., colored dots or theme previews).
- * Default theme colors are fetched from /app/globals.css.
+ * The base Ink theme colors are fetched from /app/globals.css.
  * All extracted metadata is injected into a marked section of the /lib/preferences/theme.ts file.
  *
  * Usage:
@@ -31,7 +31,7 @@ const outputPath = path.resolve(__dirname, "../lib/preferences/theme.ts");
 const files = fs.readdirSync(presetDir).filter((file) => file.endsWith(".css"));
 
 if (files.length === 0) {
-  console.warn("⚠️ No preset CSS files found. Only default preset will be included.");
+  console.warn("⚠️ No preset CSS files found. Only the base Ink preset will be included.");
 }
 
 const presets = files.map((file) => {
@@ -88,8 +88,8 @@ const defaultPrimary = {
   dark: defaultDarkPrimaryMatch?.[1]?.trim() ?? "",
 };
 
-// The base theme in globals.css is Ink; "ink" is its value, and a stored
-// "default" from older builds falls back to the same base styles.
+// The base theme in globals.css is Ink. Older builds stored it as "default";
+// theme-boot.tsx rewrites that value to "ink" before the store reads it.
 presets.unshift({ label: "Ink", value: "ink", primary: defaultPrimary });
 
 const generatedBlock = `// --- generated:themePresets:start ---

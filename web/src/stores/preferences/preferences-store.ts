@@ -26,10 +26,15 @@ export type PreferencesState = {
   setIsSynced: (val: boolean) => void;
 };
 
+// Before the provider reads the DOM, resolve the default mode the same way the
+// boot script does for a first visit; "system" cannot be known here, so it
+// falls back to dark, the Ink default.
+const DEFAULT_RESOLVED_THEME_MODE: ResolvedThemeMode = PREFERENCE_DEFAULTS.theme_mode === "light" ? "light" : "dark";
+
 export const createPreferencesStore = (init?: Partial<PreferencesState>) =>
   createStore<PreferencesState>()((set) => ({
     themeMode: init?.themeMode ?? PREFERENCE_DEFAULTS.theme_mode,
-    resolvedThemeMode: init?.resolvedThemeMode ?? "light",
+    resolvedThemeMode: init?.resolvedThemeMode ?? DEFAULT_RESOLVED_THEME_MODE,
     themePreset: init?.themePreset ?? PREFERENCE_DEFAULTS.theme_preset,
     font: init?.font ?? PREFERENCE_DEFAULTS.font,
     contentLayout: init?.contentLayout ?? PREFERENCE_DEFAULTS.content_layout,

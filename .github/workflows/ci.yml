@@ -228,6 +228,7 @@ jobs:
       - run: npm run test:format
       - run: npm run test:http-href
       - run: npm run test:markdown
+      - run: npm run test:theme
       - run: npm run build:static
 
   python:

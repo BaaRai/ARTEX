@@ -58,11 +58,14 @@
    preset is selected, so there is no separate ink.css. The boot script rewrites
    a stored "default" from older builds to "ink". Background, sidebar, panels
    and cards share one colour per mode and borders separate them. Dark is a
-   neutral grey scale (#121212 ground, no blue tint); modals, popovers and menus
-   use the same ground and are lifted by their border and shadow. Cards carry no
-   shadow. Text tokens meet WCAG 2.1 AA (4.5:1) and border, input and ring meet
-   3:1 against the background. With --radius 0.625rem, cards, panels and dialogs
-   (rounded-xl) land on 14px. */
+   neutral grey scale (#121212 ground, no blue tint). Popovers and menus are
+   white (#ffffff) in light mode and share the #121212 ground in dark mode;
+   in both they are lifted by their border and shadow. Cards carry no shadow.
+   Text tokens, including destructive text on its /10-/30 tints, meet WCAG 2.1
+   AA (4.5:1); border, input, ring, chart colours and the switch track meet 3:1
+   (SC 1.4.11). src/app/theme-contrast.test.mjs checks all of these, with
+   alpha surfaces composited over the background. With --radius 0.625rem,
+   cards, panels and dialogs (rounded-xl) land on 14px. */
 :root {
   --radius: 0.625rem;
   --background: #cccccc;
@@ -79,16 +82,16 @@
   --muted-foreground: #525258;
   --accent: #e6e6e1;
   --accent-foreground: #0a0a0b;
-  --destructive: #a11d1d;
+  --destructive: #7a1414;
   --destructive-foreground: #ffffff;
   --border: #6e6e74;
   --input: #6e6e74;
   --ring: #55555b;
-  --chart-1: #3f74c4;
-  --chart-2: #2f9a65;
-  --chart-3: #b8901a;
-  --chart-4: #db7a26;
-  --chart-5: #d63e3e;
+  --chart-1: #2f5ea3;
+  --chart-2: #1f6f47;
+  --chart-3: #7a5a00;
+  --chart-4: #9a4a10;
+  --chart-5: #a32323;
   --sidebar: #cccccc;
   --sidebar-foreground: #2a2a2d;
   --sidebar-primary: #0a0a0b;
@@ -126,9 +129,9 @@
   --muted-foreground: #9e9e9e;
   --accent: #242424;
   --accent-foreground: #ffffff;
-  --destructive: #eb5757;
+  --destructive: #ff9090;
   --destructive-foreground: #121212;
-  --border: #2a2a2a;
+  --border: #636363;
   --input: #6b6b6b;
   --ring: #7a7a7a;
   --chart-1: #6e9cdf;
@@ -142,7 +145,7 @@
   --sidebar-primary-foreground: #121212;
   --sidebar-accent: #1f1f1f;
   --sidebar-accent-foreground: #ffffff;
-  --sidebar-border: #242424;
+  --sidebar-border: #636363;
   --sidebar-ring: #7a7a7a;
   --shadow-2xs: 0 0 #0000;
   --shadow-xs: 0 0 #0000;
