@@ -33,7 +33,7 @@ numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
 | `canary` | Per-task canary tokens proving finding text came from the target itself |
 | `chatbridge` | Inbound chat-app integration (Telegram first); outbound stays in `notify` |
 | `config` | Config file + env resolution (`Path`, `Load`, `PostgresDSN`, `SkillDir`, `KeyDir`, `Redact`); env wins over file |
-| `cvss` | Pure-Go CVSS v3.1 base-score calculator (constants transcribed from the FIRST calculator JS); feeds the findings API and reports |
+| `cvss` | Pure-Go CVSS v3.1 calculator: base score (`Analyze`) plus the environmental dimension of spec §7.3 (`env.go`: `AnalyzeEnvironmental`, MISS cap 0.915, changed-scope impact with the revision-1 linear `MISS × 0.9731` factor and double Roundup, `HasEnvironmentalMetrics`); constants transcribed from the FIRST calculator JS; feeds the findings API (base + derived `cvss_env_score`) and reports |
 | `db` | All persistence: idempotent `schema.sql` on boot + numbered migrations (`db/migrations/`); asset + exploration graphs; AES-256-GCM sealed secrets (`secrets.go`); cost ledger; intercept rules/pending/decisions; skills visibility seeding |
 | `egress` | Noise governor for platform-owned HTTP to targets: per-host token buckets, jitter, concurrency caps, 429/503 backoff, bot-checkpoint detection; default profile is strict passthrough |
 | `enrich` | Engine-side asset auto-completion: resolution (dnsx) and web-probing pools |
@@ -87,34 +87,119 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 
 | File | Lines | Domain |
 |------|-------|--------|
-| `server/server.go` | 2185 | routing, task lifecycle, orchestration core |
+| `server/server.go` | 2195 | routing, task lifecycle, orchestration core |
 | `server/server_mgmt.go` | 436 | task-delete flow + prompt template helpers (shared by all agent sections) |
 | `server/findings_api.go` | 628 | findings HTTP API |
-| `server/chat_api.go` | 300 | chat/sessions HTTP API |
+| `server/chat_api.go` | 299 | chat/sessions HTTP API |
 | `server/settings_api.go` | 476 | app settings + runtime toggles |
 | `server/traffic_api.go` | 353 | traffic capture HTTP API |
-| `server/activity_api.go` | 500 | activity / worker-log HTTP API |
+| `server/activity_api.go` | 499 | activity / worker-log HTTP API |
 | `server/llm_config.go` | 710 | LLM config handlers + profile load/save/apply internals + provider cache |
-| `server/agent_admin_api.go` | 858 | agent, tool & MCP admin handlers |
-| `server/skills_api.go` | 982 | skills filesystem API + visibility endpoints |
-| `server/profile_model_api.go` | 894 | LLM profile admin + SSRF-safe model URL guard |
+| `server/agent_admin_api.go` | 857 | agent, tool & MCP admin handlers |
+| `server/skills_api.go` | 981 | skills filesystem API + visibility endpoints |
+| `server/profile_model_api.go` | 893 | LLM profile admin + SSRF-safe model URL guard |
 | `agent/tools_overview.go` | 715 | graph & related-task overview data builders |
-| `agent/tools.go` | 2379 | ToolSet + per-tool builder closures |
+| `agent/tools.go` | 2401 | ToolSet + per-tool builder closures |
 
 **Documented exceptions** (reviewed during H5, intentionally NOT split — not open debt):
 
 - `traffic/traffic.go` (~2908): one cohesive engine — proxy wiring, request
   recording, blob spill and search/pagination SQL all interlock through shared
   receiver state; no self-contained domain cluster inside.
-- `db/exploration.go` (~2466): one cohesive store — the `ExplorationStore`
+- `db/exploration.go` (~2465): one cohesive store - the `ExplorationStore`
   method set is a single CRUD interface over one table family.
-- `agent/tools.go` (~2379 post-split): each tool is a self-contained builder
+- `agent/tools.go` (~2401 post-split): each tool is a self-contained builder
   closure over shared `needExploration`/`jsonResult` plumbing; tool "families"
   are 3–6 tiny tools each, so per-family files would fragment rather than
   clarify. Revisit only if one family grows past ~500 lines.
 
 Rule applied (spec §H5): split when a cohesive cluster is obvious, otherwise a
 register note here. No open debt.
+
+### Package structure register (onda 15)
+
+Medido com `go/parser` + contagem de linhas não-vazias por arquivo
+(`server/architecture_test.go` · `TestPackageBudgetRatchet`): *prod* = arquivos sem sufixo
+`_test.go`, *test* = os `_test.go`. O budget é **chicote**, não descrição: estourar obriga a
+dividir o pacote ou re-registrar o número com motivo no commit — nunca subir o número em
+silêncio. Pacotes com menos de 300 linhas de prod ficam de fora de propósito; o teste só cobra
+o que está registrado aqui.
+
+| Package | Prod lines | Budget |
+|---------|-----------:|-------:|
+| `server` | 41925 | 43000 |
+| `db` | 28750 | 29500 |
+| `agent` | 20098 | 20500 |
+| `traffic` | 10141 | 10500 |
+| `intercept` | 8292 | 8500 |
+| `notify` | 3042 | 3500 |
+| `sandbox` | 4494 | 5000 |
+| `sharedbrowser` | 2123 | 2200 |
+| `traffic/hookvm` | 1626 | 1700 |
+| `validators` | 1378 | 1450 |
+| `report` | 1360 | 1450 |
+| `traffic/rewrite` | 1148 | 1200 |
+| `chatbridge` | 1061 | 1500 |
+| `llmrec` | 884 | 950 |
+| `mcphttp` | 805 | 850 |
+| `egress` | 744 | 800 |
+| `sidequestion` | 711 | 800 |
+| `config` | 711 | 1000 |
+| `llmpool` | 502 | 550 |
+| `cmd/artex-exec-wrap` | 425 | 500 |
+| `evidence` | 426 | 500 |
+| `guard` | 411 | 500 |
+| `enrich` | 473 | 500 |
+| `ghidra` | 388 | 450 |
+| `cmd/artex` | 383 | 450 |
+
+O budget do `server` foi registrado **abaixo** da medição de propósito (40.000 contra 41.654
+medidos) para obrigar uma extração nesta onda — e ela aconteceu: o subsistema de browser
+compartilhado saiu para o pacote `sharedbrowser/` (**2.123 linhas**: núcleo, cliente CDP, proxy
+CDP com token por run, pipes unix/other e a preparação do diretório de perfil). O `server` caiu
+para **39.564** linhas de prod, ou seja 2.090 a menos, e o budget voltou a valer.
+
+O que ficou e por quê:
+
+- **Handlers HTTP** (`server/browser_api.go`) e o **invólucro de ferramenta**
+  (`server/browser_tool.go`, que depende de agent/db/sandbox) continuam na raiz de composição —
+  são exatamente as duas metades que *precisam* ver o resto do painel.
+- **`sharedbrowser.Executor`** em vez de `server.ExecPrivilege`: o browser só usa
+  Enabled/UID/GID, e importar o tipo de privilégio puxaria a opção inteira (e a raiz) junto.
+- **`ProcessEnv` / `ApplyCredential`** são hooks no `Config`, preenchidos pelo `server` com
+  `agentProcessEnv`/`applyExecCredential` (que são do drop de privilégio, não do browser). Sem
+  hook, o pacote não sabe o que é "executor" — só recebe um env pronto e um `*exec.Cmd` a
+  decorar.
+- **`SanitizeProfileScope`** foi exportado: a regra de nomenclatura do segmento de perfil
+  pertence a quem é dona dos diretórios, mas `browser_api.go` e `browser_tool.go` (dois lados da
+  mesma decisão) continuam precisando dela.
+- **`DefaultSharedBrowserLockTimeout`** virou alias de `sharedbrowser.DefaultLockTimeout`:
+  fonte única de verdade, e `cmd/main.go` + as opções do server continuam compilando.
+- O arquivo de teste foi **dividido junto com o código**: 15 testes brancos do núcleo foram
+  para `sharedbrowser/browser_test.go`; os 5 que testam o invólucro/ferramenta
+  (`sharedBrowserMCPArgs`, `browserMCPProxy`, `isSharedBrowserMCP`, `browserRunHolder`, opt-in
+  por padrão desligado) ficaram em `server/browser_tool_test.go`, e o mapeamento
+  `RunInfo → escopo` ganhou teste próprio onde o helper mora.
+
+### Layer rules
+
+Camada baixa nunca importa camada alta. O grafo de hoje (medido: **0 ciclos**, e `cmd/artex` é o
+único importador de `server`) tem uma exceção registrada:
+
+- `db` → `sidequestion`: `sidequestion` não tem dependência interna alguma (é folha) e `db`
+  consome o tipo `Snapshot` para arquivar/restaurar sessões de pergunta lateral. Inverter a seta
+  criaria ciclo; mover o tipo criaria dependência invertida sem ganho.
+
+O que `server/architecture_test.go` cobra:
+
+| Teste | Regra |
+|-------|-------|
+| `TestPackageBudgetRatchet` | medição registrada vale dentro de ±500 linhas e o budget não estoura |
+| `TestOnlyCmdImportsServer` | só `cmd/*` importa `server` (raiz de composição) |
+| `TestLayerDirection` | baixo → alto só pela exceção registrada |
+| `TestNoImportCycles` | nenhum ciclo no grafo interno |
+
+<!-- recontado em 2026-12-07 depois do merge de origin/main --> Política de budget: próximo múltiplo de 500 acima de 1,02 × a medição; tolerância de drift do ratchet é 500 linhas.
 
 ## 3. End-to-end flow: goal → finding with evidence
 
@@ -133,8 +218,11 @@ register note here. No open debt.
 6. **Tools and traffic.** Shell and HTTP/WebFetch calls go through the recording proxy
    and the egress governor. Platform-owned HTTP clients use `intercept.PinnedDialer`
    and `intercept.RedirectCheck`, so a redirect or a direct retry is re-checked at
-   dial time. When a proxy is in the path the gate records the pin as name-only: the
-   proxy makes the outbound connection, so no IP binding can be claimed.
+   dial time. When a call's traffic goes through a proxy, the gate checks its pins by
+   name only: the proxy makes the outbound connection, so no IP binding can be claimed.
+   This is decided per check, never stored on the pin: a connection the platform opens
+   itself (`PinnedDialer`: the target fingerprint, asset enrichment, an http tool without
+   a proxy) always goes to the addresses it compared, whatever proxy is set.
 7. **Findings.** `addFinding` (`agent/tools.go`) records severity, class, confidence and
    asset references; `db/findings.go` dedups and keeps the status workflow. Evidence is
    linked to captured traffic (`traffic/evidence.go`, `db/finding_traffic.go`).
@@ -160,7 +248,7 @@ register note here. No open debt.
 | --- | --- |
 | Tool output → model | Norma's untrusted-output boundary: nonce-tagged markers around tool results. On by default; `ARTEX_UNTRUSTED_BOUNDARY=0` disables it. See `agent/untrusted_boundary.go` |
 | Command → host | Allow rules match one Bash simple command with the exact prefix: a pipeline, redirection, wrapper (`env`, `sudo`, `xargs`, `find -exec`, a shell `-c`), substitution or expansion does not inherit an allow. Deny and ask rules also inspect every simple command inside wrappers, lists and pipelines. `ArgvPrefixOf` derives the human-readable prefix |
-| URL → network | Target gate + `PinnedDialer` + `RedirectCheck`: scope decisions are re-made against a fresh DNS lookup at dial time, and without a proxy the client connects only to the addresses it compared; with a proxy the pin is name-only |
+| URL → network | Target gate + `PinnedDialer` + `RedirectCheck`: scope decisions are re-made against a fresh DNS lookup at dial time, and a client that dials the target itself connects only to the addresses it compared; traffic that goes through a proxy is checked by name only |
 | Secrets → disk/log | `db/secrets.go` seals API keys, proxy credentials, MCP env, task credentials and captured auth headers with AES-256-GCM, nonce per value, AAD `table.column`. JWT keys live in `KeyDir()`, never in the browsable data dir. The boot snapshot logs only `config.Redact(dsn)` |
 | Approval → audit | Every decision records the approver, source and decision. For decisions made in the panel or through the API, the approver is the user name of the request's principal (`requestPrincipal` in `server/principal.go`). The chat bridge records the chat app and the user's id in it. Turbo decisions record `turbo` as the deciding actor and no approver; history is queryable through `/api/intercept/history` and `/api/intercept/history/{id}` (with `/execution` for the audit detail). `/api/tasks/{id}/intercept-rules` manages rules, not history |
 

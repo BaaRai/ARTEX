@@ -22,7 +22,7 @@ func openScratch(t *testing.T, suffix string) (string, *DB) {
 }
 
 // rerunUsersMigration removes the 0029 marker and opens dsn again, so Open
-// runs 0029_users.sql a second time over the existing tables.
+// runs 0036_users.sql a second time over the existing tables.
 func rerunUsersMigration(t *testing.T, d *DB, dsn string) *DB {
 	t.Helper()
 	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 29`); err != nil {
