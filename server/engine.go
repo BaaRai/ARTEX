@@ -1589,6 +1589,10 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		return true
 	}
 	if errors.Is(err, agent.ErrFailLoopDetected) || errors.Is(workCause, agent.ErrFailLoopDetected) {
+		// Cancel with the handoff cause like the sweep and poll loops above, so
+		// the run's teardown reads the same reason everywhere; the deferred
+		// workCancel(nil) below must not be the one to stop this run.
+		workCancel(agent.AbortOperatorHandoff)
 		var ferr *agent.FailLoopError
 		if !errors.As(err, &ferr) {
 			errors.As(workCause, &ferr)
