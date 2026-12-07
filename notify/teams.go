@@ -203,7 +203,11 @@ func teamsCard(m Message) (map[string]any, int) {
 			body = append(body, teamsBlock(run))
 		}
 	} else {
-		body = append(body, teamsTitle(markdownTitle(m)))
+		title := teamsTitle(markdownTitle(m))
+		// The title holds the finding's name, which is untrusted and
+		// uncapped, so the size guard may shorten it too.
+		values = append(values, title["inlines"].([]any)[0].(map[string]any))
+		body = append(body, title)
 		if len(m.Items) > 0 {
 			kept = 1
 			it := m.Items[0]
@@ -249,6 +253,9 @@ func teamsShrink(card map[string]any, values []map[string]any) {
 			}
 		}
 		if longest == nil || n <= 1 {
+			// Every shortenable run is down to one character; what is left is
+			// fixed wording, far below the budget. Sending is still safe: a
+			// card Teams rejects fails permanently and visibly.
 			return
 		}
 		longest["text"] = TruncateRunes(longest["text"].(string), n/2)

@@ -386,3 +386,17 @@ func TestTeamsSingleMessageStaysWithinLimit(t *testing.T) {
 		t.Fatalf("the detail button should survive the cut, got %v", acts)
 	}
 }
+
+func TestTeamsSingleMessageCutsALongTitle(t *testing.T) {
+	// Finding names come from targets and model output; a pathological one
+	// must be cut like any other field, not push the card past 28 KB.
+	m := singleMsg()
+	m.Items[0].Name = strings.Repeat("<", 30000)
+	card, kept, size := teamsRoundTrip(t, m)
+	if kept != 1 || size > 28*1024 {
+		t.Fatalf("kept = %d, payload = %d bytes; want 1 and at most 28 KB", kept, size)
+	}
+	if acts := teamsActions(card); len(acts) != 1 {
+		t.Fatalf("the detail button should survive the cut, got %v", acts)
+	}
+}
