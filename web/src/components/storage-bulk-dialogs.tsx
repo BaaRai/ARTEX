@@ -105,8 +105,8 @@ export function StorageTransferDialog({
 
   return (
     <Dialog open={open} onOpenChange={(v) => !busy && onOpenChange(v)}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
+      <DialogContent className="overflow-hidden sm:max-w-lg">
+        <DialogHeader className="min-w-0">
           <DialogTitle className="flex items-center gap-2">
             {isToS3 ? (
               <CloudUploadIcon className="size-4 text-sky-500" />
@@ -129,8 +129,8 @@ export function StorageTransferDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3 py-1">
-          <div className="space-y-1.5">
+        <div className="min-w-0 space-y-3 py-1">
+          <div className="min-w-0 space-y-1.5">
             <Label htmlFor="transfer-dest">{t("Destination folder (optional)")}</Label>
             <Input
               id="transfer-dest"
@@ -140,15 +140,17 @@ export function StorageTransferDialog({
               disabled={busy}
             />
           </div>
-          <div className="max-h-36 space-y-1 overflow-auto rounded-md border bg-muted/20 p-2 font-mono text-xs">
+          <div className="max-h-36 min-w-0 space-y-1 overflow-x-hidden overflow-y-auto rounded-md border bg-muted/20 p-2 font-mono text-xs">
             {selectedEntries.map((e) => (
-              <div key={e.path} className="flex items-center gap-1.5 truncate">
+              <div key={e.path} className="flex min-w-0 items-start gap-1.5">
                 {e.dir ? (
-                  <FolderIcon className="size-3.5 shrink-0 text-blue-500" />
+                  <FolderIcon className="mt-0.5 size-3.5 shrink-0 text-blue-500" />
                 ) : (
-                  <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <FileIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                 )}
-                <span className="truncate">{e.path}</span>
+                <span className="min-w-0 flex-1 break-all" title={e.path}>
+                  {e.path}
+                </span>
               </div>
             ))}
           </div>
@@ -185,8 +187,8 @@ export function StorageBulkDeleteDialog({
 
   return (
     <Dialog open={open} onOpenChange={(v) => !busy && onOpenChange(v)}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
+      <DialogContent className="overflow-hidden sm:max-w-lg">
+        <DialogHeader className="min-w-0">
           <DialogTitle className="flex items-center gap-2 text-destructive">
             <AlertTriangleIcon className="size-4" />
             {t("Confirm permanent deletion")}
@@ -206,15 +208,17 @@ export function StorageBulkDeleteDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-44 space-y-1 overflow-auto rounded-md border border-destructive/20 bg-destructive/5 p-2 font-mono text-xs">
+        <div className="max-h-44 min-w-0 space-y-1 overflow-x-hidden overflow-y-auto rounded-md border border-destructive/20 bg-destructive/5 p-2 font-mono text-xs">
           {selectedEntries.map((e) => (
-            <div key={e.path} className="flex items-center gap-1.5 truncate">
+            <div key={e.path} className="flex min-w-0 items-start gap-1.5">
               {e.dir ? (
-                <FolderIcon className="size-3.5 shrink-0 text-blue-500" />
+                <FolderIcon className="mt-0.5 size-3.5 shrink-0 text-blue-500" />
               ) : (
-                <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <FileIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
               )}
-              <span className="truncate">{e.path}</span>
+              <span className="min-w-0 flex-1 break-all" title={e.path}>
+                {e.path}
+              </span>
             </div>
           ))}
         </div>
