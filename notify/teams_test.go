@@ -59,7 +59,10 @@ func TestTeamsValidate(t *testing.T) {
 		"http://default0123abcd.d1.environment.api.powerplatform.com" + teamsGoodPath + teamsTestQuery,
 		"https://evil.com" + teamsGoodPath + teamsTestQuery,
 		"https://x.environment.api.powerplatform.com.evil.com" + teamsGoodPath + teamsTestQuery,
-		"https://environment.api.powerplatform.com" + teamsGoodPath + teamsTestQuery, // no environment label
+		"https://environment.api.powerplatform.com" + teamsGoodPath + teamsTestQuery,      // no environment label
+		"https://..environment.api.powerplatform.com" + teamsGoodPath + teamsTestQuery,    // empty leading label
+		"https://a..environment.api.powerplatform.com" + teamsGoodPath + teamsTestQuery,   // empty trailing label
+		"https://a..b.environment.api.powerplatform.com" + teamsGoodPath + teamsTestQuery, // empty middle label
 		"https://user@default0123abcd.d1.environment.api.powerplatform.com" + teamsGoodPath + teamsTestQuery,
 		teamsGoodHost + "/powerautomate/automations/direct/work flows/0123abcd/triggers/manual/paths/invoke" + teamsTestQuery,
 		"not a url XXXX",
@@ -398,5 +401,49 @@ func TestTeamsSingleMessageCutsALongTitle(t *testing.T) {
 	}
 	if acts := teamsActions(card); len(acts) != 1 {
 		t.Fatalf("the detail button should survive the cut, got %v", acts)
+	}
+}
+
+func TestTeamsDigestCutsOversizedFirstItem(t *testing.T) {
+	// Even when the very first digest entry exceeds the 24 KB budget on its
+	// own, the digest keeps that entry (kept == 1) and teamsShrink trims it
+	// under Teams' 28 KB limit while keeping valid UTF-8 and the footer button.
+	m := batchMsg(3)
+	m.Items[0].Name = strings.Repeat("<", 30000)
+	card, kept, size := teamsRoundTrip(t, m)
+	if kept != 1 || size > 28*1024 {
+		t.Fatalf("kept = %d, payload = %d bytes; want 1 and at most 28 KB", kept, size)
+	}
+	for _, r := range teamsTextRuns(card) {
+		if !utf8.ValidString(r) {
+			t.Fatalf("text run is not valid UTF-8: %q", r)
+		}
+	}
+	if acts := teamsActions(card); len(acts) != 1 || acts[0]["title"] != "View all on the platform" {
+		t.Fatalf("digest footer button should survive the cut, got %v", acts)
+	}
+}
+
+func TestTeamsTransportErrorRedactsSecret(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	hook := teamsTestURL(t, srv)
+	srv.Close()
+	_, err := (teamsChannel{}).Send(context.Background(), map[string]any{"webhook": hook}, singleMsg())
+	if err == nil || IsPermanent(err) {
+		t.Fatalf("closed server: err = %v, permanent = %v; want retryable error", err, IsPermanent(err))
+	}
+	if strings.Contains(err.Error(), "XXXX") {
+		t.Fatalf("transport error leaks the webhook secret: %v", err)
+	}
+}
+
+func TestTeamsOmitsWhitespaceOnlyVulnClass(t *testing.T) {
+	m := singleMsg()
+	m.Items[0].VulnClass = "  \n\t  "
+	card, _, _ := teamsRoundTrip(t, m)
+	for _, r := range teamsTextRuns(card) {
+		if r == "Type: " {
+			t.Fatalf("whitespace-only VulnClass should not emit an empty Type field: %q", teamsTextRuns(card))
+		}
 	}
 }
