@@ -75,10 +75,6 @@ export default function MCPPage() {
       .join("\n");
   }
 
-  function openAdd() {
-    dispatch({ type: "newServerOpened" });
-  }
-
   function openEdit(s: MCPServer) {
     dispatch({
       type: "editServerOpened",
@@ -356,7 +352,7 @@ export default function MCPPage() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <button
           type="button"
-          onClick={openAdd}
+          onClick={() => dispatch({ type: "newServerOpened" })}
           className="text-foreground/70 border-foreground/70 hover:bg-muted/60 hover:shadow-sm flex min-h-[116px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed transition"
         >
           <PlusIcon className="size-6" />

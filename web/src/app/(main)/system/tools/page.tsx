@@ -145,9 +145,6 @@ function ToolEditor({
   const { description, bound, enabled, rows } = state.form;
   const saving = state.requests.save.pending;
 
-  const setRow = (i: number, patch: Partial<ParamRow>) => dispatch({ type: "rowChanged", index: i, patch });
-  const toggleAgent = (k: string) => dispatch({ type: "agentToggled", agent: k });
-
   async function save() {
     dispatch({ type: "request/started", key: "save" });
     try {
@@ -209,7 +206,7 @@ function ToolEditor({
                     aria-label={ag.name}
                     checked={bound.includes(ag.key)}
                     disabled={trafficGated}
-                    onCheckedChange={() => toggleAgent(ag.key)}
+                    onCheckedChange={() => dispatch({ type: "agentToggled", agent: ag.key })}
                   />
                   {ag.name}
                   <span className="text-muted-foreground font-mono text-xs">{ag.key}</span>
@@ -273,7 +270,7 @@ function ToolEditor({
                   <Input
                     className="text-xs"
                     value={r.description}
-                    onChange={(e) => setRow(i, { description: e.target.value })}
+                    onChange={(e) => dispatch({ type: "rowChanged", index: i, patch: { description: e.target.value } })}
                   />
                 </div>
                 <div className="grid gap-1">
@@ -283,7 +280,7 @@ function ToolEditor({
                     placeholder={r.scalar ? t("(empty = no default)") : t("scalars only")}
                     disabled={!r.scalar}
                     value={r.defaultStr}
-                    onChange={(e) => setRow(i, { defaultStr: e.target.value })}
+                    onChange={(e) => dispatch({ type: "rowChanged", index: i, patch: { defaultStr: e.target.value } })}
                   />
                 </div>
               </div>
@@ -399,8 +396,6 @@ export default function ToolsPage() {
   const customTools = tools.filter((t) => !t.system && matchTool(t));
   const allSystemCount = tools.filter((t) => t.system).length;
   const allCustomCount = tools.filter((t) => !t.system).length;
-  // clicking a built-in tool opens the binding drawer; a custom tool opens its full editor.
-  const openTool = (t: Tool) => dispatch({ type: "toolOpened", tool: t });
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
@@ -453,7 +448,7 @@ export default function ToolsPage() {
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {systemTools.map((t) => (
-                    <ToolGridCard key={t.key} tool={t} onClick={() => openTool(t)} />
+                    <ToolGridCard key={t.key} tool={t} onClick={() => dispatch({ type: "toolOpened", tool: t })} />
                   ))}
                 </div>
               )}
@@ -494,7 +489,7 @@ export default function ToolsPage() {
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {customTools.map((t) => (
-                    <ToolGridCard key={t.key} tool={t} onClick={() => openTool(t)} />
+                    <ToolGridCard key={t.key} tool={t} onClick={() => dispatch({ type: "toolOpened", tool: t })} />
                   ))}
                 </div>
               )}
@@ -565,8 +560,6 @@ function CustomToolDialog({
     if (!edit) return;
     dispatch({ type: "editLoaded", edit });
   }, [edit]);
-
-  const toggleAgent = (k: string) => dispatch({ type: "agentToggled", agent: k });
 
   function buildExec(): Record<string, unknown> {
     if (kind === "shell") return {};
@@ -859,7 +852,7 @@ function CustomToolDialog({
                   <Checkbox
                     aria-label={a.name}
                     checked={bound.includes(a.key)}
-                    onCheckedChange={() => toggleAgent(a.key)}
+                    onCheckedChange={() => dispatch({ type: "agentToggled", agent: a.key })}
                   />
                   {a.name}
                   <span className="text-muted-foreground font-mono text-xs">{a.key}</span>

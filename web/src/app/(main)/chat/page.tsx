@@ -1241,10 +1241,6 @@ export default function ChatPage() {
     else dispatch({ type: "selection/cleared" });
   }
 
-  function exitSelectionMode() {
-    dispatch({ type: "selectionModeExited" });
-  }
-
   const del = React.useCallback(
     async (id: number) => {
       try {
@@ -1390,7 +1386,7 @@ export default function ChatPage() {
                       {t("Delete")}
                     </Button>
                   )}
-                  <Button size="sm" variant="ghost" onClick={exitSelectionMode}>
+                  <Button size="sm" variant="ghost" onClick={() => dispatch({ type: "selectionModeExited" })}>
                     {t("Done")}
                   </Button>
                 </div>
