@@ -2,8 +2,10 @@
 // in the asset model and auto-association design doc §5: an async worker pool that
 // resolves domains (dnsx) and probes web assets (HTTP, through the recording proxy)
 // and writes the results back into the asset graph — creating IP/port nodes,
-// resolves/exposes edges, and filling attrs.dns / attrs.http. DNS is ungated; HTTP
-// probing is gated by RoE (§5.2).
+// resolves/exposes edges, and filling attrs.dns / attrs.http. Both jobs are gated
+// at trigger time: the HTTP probe dials under the target scope carried by its
+// context, and a DNS job is only enqueued for a name the target gate has already
+// approved (GateDomainLookup, #1025).
 package enrich
 
 import (
@@ -305,8 +307,10 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 	}
 }
 
-// ResolveDomain enqueues a DNS resolution for a domain asset (ungated). host is the
-// FQDN. No-op for an empty engine.
+// ResolveDomain enqueues a DNS resolution for a domain asset. The caller gates
+// the name at trigger time (intercept.GateDomainLookup): only a name the target
+// gate has approved may be looked up from the panel. host is the FQDN. No-op for
+// an empty engine.
 func (e *Engine) ResolveDomain(id int64, host string) { e.enqueue(job{jobDNS, id, host, nil}) }
 
 // ProbeSite enqueues an HTTP probe for a web-asset (site). rawURL is the site URL.

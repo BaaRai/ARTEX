@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -139,9 +140,16 @@ func insertAssetsRuleLoadFailure(err error) (actool.Result, bool) {
 // service has nothing to resolve or probe on its own.
 //
 // The trigger is best-effort by design: the engine dedups by cooldown, drops the
-// job when its queue is full, resolves DNS ungated and gates the HTTP probe on
-// the target scope carried by ctx (a probe without a scope dials nothing). A nil
-// engine — no manager, or a tool set built outside a worker run — is a no-op.
+// job when its queue is full, and gates the HTTP probe on the target scope
+// carried by ctx (a probe without a scope dials nothing). A nil engine — no
+// manager, or a tool set built outside a worker run — is a no-op.
+//
+// The DNS resolve is gated the same way at trigger time (#1025): the lookup
+// leaves from the panel's resolver, so the labels of the name are an exfil
+// channel, and a name the target gate has not approved — by a pin, an exemption
+// or the task's egress grants — is dropped here rather than resolved. The gate
+// is checked inside the tool call, where the scope lives; the async job only
+// ever receives a name the gate has already cleared.
 func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, item assetInputItem) {
 	if t.enrich == nil || id <= 0 {
 		return
@@ -149,6 +157,10 @@ func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, i
 	switch typ {
 	case "root_domain", "subdomain":
 		if host := strings.TrimSpace(item.Domain); host != "" {
+			if res := intercept.GateDomainLookup(ctx, "insert_assets", host); res.Code != "" {
+				slog.Warn("[insert_assets] DNS enrichment dropped by the target gate", "host", host, "code", res.Code, "reason", res.Reason)
+				return
+			}
 			t.enrich.ResolveDomain(id, host)
 		}
 	case "service":

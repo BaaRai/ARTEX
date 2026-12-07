@@ -117,6 +117,42 @@ func gateRendered(ctx context.Context, scope TargetScope, toolName string, input
 	return res
 }
 
+// GateDomainLookup is the target gate for a background DNS lookup of a name an
+// agent tool has just declared (the DNS enrichment of insert_assets, #1025).
+// The lookup leaves from the panel's resolver, so the labels of the name are an
+// exfil channel like any other connection: a name nothing approves must not be
+// looked up. The decision is the gate's usual one — asset block rules first,
+// then exemptions, egress grants and pins — but it never raises an approval
+// request and never waits: enrichment is a background courtesy, so a name
+// nothing approves is dropped rather than asked for. Only a name that something
+// already approved is resolved (by the check, and once more by the enrich
+// engine's job). The result is empty when the lookup may run; any code means
+// the lookup was dropped and nothing was resolved. With the gate off, or with
+// no scope in ctx, it returns at once.
+func GateDomainLookup(ctx context.Context, toolName, host string) TargetResult {
+	scope, on := renderedScope(ctx)
+	if !on {
+		return TargetResult{}
+	}
+	input := renderedInput("domain", host)
+	t, ok := NormalizeTarget(host)
+	if !ok {
+		return undeterminedTarget(ctx, scope, toolName, input, "the domain to resolve could not be read")
+	}
+	if scope.Interceptor == nil {
+		return TargetResult{Code: TargetGateUnavailable, Host: t.Host, Port: t.Port,
+			Reason: "the session's target scope carries no gate"}
+	}
+	c := &targetCheck{i: scope.Interceptor, ctx: WithCall(ctx, toolName, input), scope: scope, tool: toolName, input: input}
+	unpinned, res := c.run([]Target{t})
+	if res.Code == "" && len(unpinned) > 0 {
+		r := unpinned[0]
+		res = TargetResult{Code: TargetApprovalPending, Host: r.Host, Port: r.Port,
+			Reason: "the domain is not covered by an approval, an exemption or the task scope, so its DNS lookup was dropped"}
+	}
+	return res
+}
+
 // undeterminedTarget blocks a call whose target cannot be read, and logs the
 // block as a decided row.
 func undeterminedTarget(ctx context.Context, scope TargetScope, toolName string, input []byte, reason string) TargetResult {

@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"testing"
+
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // fakeEnrich records the triggers the tool layer hands to the enrichment engine.
@@ -75,6 +77,40 @@ func TestInsertAssetsTriggersEnrichment(t *testing.T) {
 				t.Fatalf("probed %v, want no HTTP probe", enr.probed)
 			}
 		})
+	}
+}
+
+// The DNS trigger is gated at trigger time (#1025): with the target gate on, a
+// name the gate does not cover is dropped before the engine sees it, and with
+// the gate off (or no scope in the call context) the job is enqueued as before.
+// The gate decision itself is pinned in intercept (TestGateDomainLookup); this
+// pins the wiring at the tool layer.
+func TestInsertAssetsDNSPromptGated(t *testing.T) {
+	enr := &fakeEnrich{}
+	ts := NewToolSet(nil, "worker")
+	ts.SetEnrich(enr)
+	item := assetInputItem{Domain: "exfil.never-approved.example"}
+
+	// No scope in ctx: the gate is not consulted, the job is enqueued.
+	ts.triggerEnrichment(context.Background(), "subdomain", 7, item)
+	if len(enr.resolved) != 1 {
+		t.Fatalf("resolved %v with no scope in ctx, want the job enqueued", enr.resolved)
+	}
+
+	// A gated scope that carries no gate fails closed: the job is dropped.
+	enr.resolved = nil
+	gated := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7", Enabled: func() bool { return true }})
+	ts.triggerEnrichment(gated, "subdomain", 7, item)
+	if len(enr.resolved) != 0 {
+		t.Fatalf("resolved %v under a gated scope without a gate, want the job dropped", enr.resolved)
+	}
+
+	// A scope whose gate is off behaves like no scope at all.
+	enr.resolved = nil
+	off := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7", Enabled: func() bool { return false }})
+	ts.triggerEnrichment(off, "subdomain", 7, item)
+	if len(enr.resolved) != 1 {
+		t.Fatalf("resolved %v with the gate off, want the job enqueued", enr.resolved)
 	}
 }
 
