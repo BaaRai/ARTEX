@@ -87,7 +87,7 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 
 | File | Lines | Domain |
 |------|-------|--------|
-| `server/server.go` | 2189 | routing, task lifecycle, orchestration core |
+| `server/server.go` | 2191 | routing, task lifecycle, orchestration core |
 | `server/server_mgmt.go` | 436 | task-delete flow + prompt template helpers (shared by all agent sections) |
 | `server/findings_api.go` | 628 | findings HTTP API |
 | `server/chat_api.go` | 299 | chat/sessions HTTP API |

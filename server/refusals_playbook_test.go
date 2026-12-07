@@ -28,8 +28,13 @@ func TestRefusalPlaybookAdvice(t *testing.T) {
 	}
 
 	const marker = "artex_t14_playbook"
+	// As linhas nascem com 48h e a consulta usa since=96h de propósito:
+	// TestRefusalsStatsEndpoint conta o corpus INTEIRO da janela de 24h sem filtro
+	// por marcador, então qualquer seed compartilhado vira contagem dele (medido:
+	// meu bio inflava o dele para 3/3). Janela deslocada mantém os dois testes
+	// donos do próprio número.
 	seed := func(body, status string, inTokens, cacheWrite int64) {
-		if _, err := m.pg.ExecContext(ctx, `INSERT INTO llm_records (ts, model, profile_name, task_id, input_tokens, cache_write, status, response_body) VALUES (now(),'claude-test','p',$1,$2,$3,$4,$5)`, marker, inTokens, cacheWrite, status, body); err != nil {
+		if _, err := m.pg.ExecContext(ctx, `INSERT INTO llm_records (ts, model, profile_name, task_id, input_tokens, cache_write, status, response_body) VALUES (now() - interval '48 hours','claude-test','p',$1,$2,$3,$4,$5)`, marker, inTokens, cacheWrite, status, body); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -51,7 +56,7 @@ func TestRefusalPlaybookAdvice(t *testing.T) {
 		return rec
 	}
 
-	rec := get("/api/refusals/playbook?since=24h")
+	rec := get("/api/refusals/playbook?since=96h")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("playbook status=%d body=%s", rec.Code, rec.Body.String())
 	}
