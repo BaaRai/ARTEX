@@ -1329,7 +1329,7 @@ ORDER BY ts DESC LIMIT 8`, fromTS, toTS, arg)
 			if gerr != nil {
 				continue
 			}
-			if strings.Contains(resp, line) || t.decodedResponseContains(cand, line) {
+			if strings.Contains(resp, line) || t.decodedResponseContains(cand, line) || t.spilledResponseContains(cand, line) {
 				return cand, true, nil
 			}
 		}
@@ -1343,6 +1343,26 @@ ORDER BY ts DESC LIMIT 8`, fromTS, toTS, arg)
 func (t *Traffic) decodedResponseContains(id, line string) bool {
 	_, dec, ok := t.decodedResponse(id)
 	return ok && strings.Contains(string(dec), line)
+}
+
+// spilledResponseContains reports whether the spilled body of a response
+// contains line, within the first maxIndexBody bytes the index covers. Get
+// returns only the inline preview of a body that went to the blob store, so a
+// line past the preview is found by the index but missed by the check on Get.
+// A compressed body holds encoded bytes here; decodedResponseContains covers it.
+func (t *Traffic) spilledResponseContains(id, line string) bool {
+	var respBlob sql.NullString
+	if err := t.db.QueryRow(`SELECT resp_blob FROM exchange_bodies WHERE id=?`, id).Scan(&respBlob); err != nil ||
+		!respBlob.Valid || respBlob.String == "" {
+		return false
+	}
+	f, _, err := t.Blob(respBlob.String)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	body, err := io.ReadAll(io.LimitReader(f, maxIndexBody))
+	return err == nil && bytes.Contains(body, []byte(line))
 }
 
 // decodedResponse returns the stored head and the decoded body of a compressed
