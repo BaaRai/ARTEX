@@ -296,6 +296,12 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 			if err != nil {
 				return nil, fmt.Errorf("sandbox enrich blocked: %w", err)
 			}
+			// Record the real hostname this already-validated address stands
+			// for, exactly as the WebFetch/http-tool sandbox dialers do (see
+			// agent/sandbox.go), so the target gate pins and checks this
+			// connection by the hostname an operator approves, not by the
+			// resolved IP alone.
+			ctx = intercept.WithSandboxIdentity(ctx, host, ip)
 			return gate(ctx, network, net.JoinHostPort(ip.String(), portStr))
 		},
 	}
