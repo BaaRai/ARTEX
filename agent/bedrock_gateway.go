@@ -766,7 +766,7 @@ func chatCompletionToSSE(raw []byte) (string, bool, error) {
 	if err := c.write(raw); err != nil {
 		return "", true, err
 	}
-	if err := c.finish(""); err != nil {
+	if err := c.finish(c.stop); err != nil {
 		return "", true, err
 	}
 	return b.String(), true, nil
@@ -807,7 +807,11 @@ type chatChunkWriter struct {
 	finished bool
 	input    int
 	output   int
-	tools    map[int]*chatToolState
+	// stop is the mapped finish_reason. The message is finished only at the
+	// end of the stream: OpenAI-style streams send usage in a last chunk with
+	// no choices, after the finish_reason chunk.
+	stop  string
+	tools map[int]*chatToolState
 }
 
 type chatToolState struct {
@@ -843,7 +847,7 @@ func (c *chatChunkWriter) write(payload []byte) error {
 		return err
 	}
 	if ch.FinishReason != "" {
-		return c.finish(mapFinishReason(ch.FinishReason))
+		c.stop = mapFinishReason(ch.FinishReason)
 	}
 	return nil
 }
@@ -964,11 +968,14 @@ func (c *chatChunkWriter) finish(stop string) error {
 	return writeSSE(c.w, "message_stop", map[string]string{"type": "message_stop"})
 }
 
+// close finishes the message at the end of the stream, with the finish reason
+// and the last usage seen. A stream that produced nothing, not even a finish
+// reason, writes nothing.
 func (c *chatChunkWriter) close() error {
-	if c.finished || !c.started {
+	if c.finished || (!c.started && c.stop == "") {
 		return nil
 	}
-	return c.finish("end_turn")
+	return c.finish(c.stop)
 }
 
 func mustURLPath(raw string) string { u, _ := url.Parse(raw); return u.Path }
