@@ -2,17 +2,29 @@
 
 import * as React from "react";
 
-import { DownloadIcon, WrapTextIcon } from "lucide-react";
+import {
+  BookOpenIcon,
+  BracesIcon,
+  CheckIcon,
+  CodeIcon,
+  CopyIcon,
+  DownloadIcon,
+  ImageOff,
+  WrapTextIcon,
+} from "lucide-react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 
-import { JsonBody, MarkupBody } from "@/components/http-code-block";
-import { Markdown } from "@/components/markdown";
+import { sameOriginImageSrc } from "@/components/markdown";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
-import { cn } from "@/lib/utils";
+import { httpHref } from "@/lib/http-href";
+import { cn, copyText } from "@/lib/utils";
 
 import {
   canHighlight,
@@ -21,6 +33,15 @@ import {
   TAIL_PREVIEW_BYTES,
   type WorkspacePreviewKind,
 } from "../_state/file-preview";
+import {
+  detectSyntaxLanguage,
+  SYNTAX_TOKEN_CLASSES,
+  type SyntaxLanguage,
+  syntaxLanguageFromFence,
+  syntaxLanguageLabel,
+  tokenizeLine,
+  tryPrettyJson,
+} from "../_state/syntax-highlight";
 
 function downloadFile(path: string) {
   api
@@ -50,10 +71,19 @@ export function WorkspaceNoPreview({ path, message }: { path: string; message: s
   );
 }
 
-function HighlightedLine({ line, kind }: { line: string; kind: WorkspacePreviewKind }) {
-  if (kind === "json") return <JsonBody body={line} />;
-  if (kind === "markup") return <MarkupBody body={line} />;
-  return line;
+function HighlightedLine({ line, lang }: { line: string; lang: SyntaxLanguage }) {
+  if (lang === "plain" || !line) return line;
+  const tokens = tokenizeLine(line, lang);
+  return tokens.map((tok, idx) =>
+    tok.kind === "plain" ? (
+      tok.text
+    ) : (
+      // biome-ignore lint/suspicious/noArrayIndexKey: token order within a static line is fixed.
+      <span key={idx} className={SYNTAX_TOKEN_CLASSES[tok.kind]}>
+        {tok.text}
+      </span>
+    ),
+  );
 }
 
 function splitLines(content: string): string[] {
@@ -73,16 +103,36 @@ function splitLines(content: string): string[] {
 export function WorkspaceTextPreview({
   content,
   kind,
+  path,
   tail,
 }: {
   content: string;
   kind: WorkspacePreviewKind;
+  path?: string;
   tail?: { shown: number; total: number };
 }) {
   const [wrap, setWrap] = React.useState(true);
+  const [prettyJson, setPrettyJson] = React.useState(true);
   const scrollRef = React.useRef<HTMLDivElement>(null);
-  const rich = !tail && canHighlight(content);
+
+  const lang = React.useMemo<SyntaxLanguage>(() => {
+    const detected = detectSyntaxLanguage(path);
+    if (detected !== "plain") return detected;
+    if (kind === "json") return "json";
+    if (kind === "markup") return "html";
+    return "plain";
+  }, [path, kind]);
+
+  const formattedJson = React.useMemo(() => {
+    if (tail || lang !== "json" || !canHighlight(content)) return null;
+    const pretty = tryPrettyJson(content);
+    return pretty && pretty !== content.trim() ? pretty : null;
+  }, [content, lang, tail]);
+
+  const displayContent = prettyJson && formattedJson ? formattedJson : content;
+  const rich = !tail && canHighlight(displayContent);
   const atEnd = tail !== undefined;
+  const langLabel = syntaxLanguageLabel(lang);
 
   React.useEffect(() => {
     const el = scrollRef.current;
@@ -90,11 +140,7 @@ export function WorkspaceTextPreview({
   }, [atEnd]);
 
   if (kind === "markdown" && rich) {
-    return (
-      <div className="min-h-0 flex-1 overflow-auto p-4">
-        <Markdown text={content} />
-      </div>
-    );
+    return <WorkspaceMarkdownPreview content={content} />;
   }
 
   const wrapLabel = wrap ? t("Disable word wrap") : t("Enable word wrap");
@@ -112,7 +158,29 @@ export function WorkspaceTextPreview({
         </p>
       )}
       <div className="relative min-h-0 flex-1">
-        <div className="absolute top-2 right-5 z-10 rounded-md border bg-background/95 p-0.5 shadow-xs">
+        <div className="absolute top-2 right-5 z-10 flex items-center gap-1 rounded-md border bg-background/95 p-0.5 shadow-xs">
+          {langLabel && (
+            <Badge variant="secondary" className="px-1.5 py-0 font-mono text-[10px]">
+              {langLabel}
+            </Badge>
+          )}
+          {formattedJson && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant={prettyJson ? "secondary" : "ghost"}
+                  size="icon-xs"
+                  aria-label={t("Format JSON")}
+                  aria-pressed={prettyJson}
+                  onClick={() => setPrettyJson((current) => !current)}
+                >
+                  <BracesIcon />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t("Format JSON")}</TooltipContent>
+            </Tooltip>
+          )}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -131,7 +199,7 @@ export function WorkspaceTextPreview({
         </div>
         <div ref={scrollRef} className="absolute inset-0 overflow-auto py-2 font-mono text-xs">
           {rich ? (
-            splitLines(content).map((line, index) => (
+            splitLines(displayContent).map((line, index) => (
               <div
                 // biome-ignore lint/suspicious/noArrayIndexKey: a line of a file is identified by its line number.
                 key={index}
@@ -139,15 +207,170 @@ export function WorkspaceTextPreview({
                 className="grid min-w-0 grid-cols-[3rem_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:bg-background before:px-2 before:text-right before:text-muted-foreground/60 before:content-[attr(data-line)]"
               >
                 <code className={cn("min-h-[1lh] min-w-0 pr-12 pl-3 [tab-size:4]", whitespace)}>
-                  <HighlightedLine line={line} kind={kind} />
+                  <HighlightedLine line={line} lang={lang} />
                 </code>
               </div>
             ))
           ) : (
-            <pre className={cn("pr-12 pl-4 leading-relaxed [tab-size:4]", whitespace)}>{content}</pre>
+            <pre className={cn("pr-12 pl-4 leading-relaxed [tab-size:4]", whitespace)}>{displayContent}</pre>
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+function MarkdownCodeBlock({ code, language }: { code: string; language: string }) {
+  const [copied, setCopied] = React.useState(false);
+  const lang = syntaxLanguageFromFence(language);
+  const label = syntaxLanguageLabel(lang) || language.replace(/^language-/, "");
+  const lines = React.useMemo(() => splitLines(code), [code]);
+
+  const handleCopy = () => {
+    void copyText(code).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    });
+  };
+
+  return (
+    <div className="my-3 overflow-hidden rounded-lg border bg-muted/40">
+      <div className="flex items-center justify-between border-b bg-muted/60 px-3 py-1.5 text-xs">
+        <span className="font-mono text-[11px] text-muted-foreground">{label || "code"}</span>
+        <Button type="button" variant="ghost" size="xs" className="h-6 px-2 text-[11px]" onClick={handleCopy}>
+          {copied ? <CheckIcon className="size-3 text-emerald-500" /> : <CopyIcon className="size-3" />}
+          {copied ? t("Copied") : t("Copy")}
+        </Button>
+      </div>
+      <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed [tab-size:4]">
+        <code>
+          {lines.map((line, index) => (
+            <div
+              // biome-ignore lint/suspicious/noArrayIndexKey: static line index inside a code block.
+              key={index}
+              className="min-h-[1lh]"
+            >
+              <HighlightedLine line={line} lang={lang} />
+            </div>
+          ))}
+        </code>
+      </pre>
+    </div>
+  );
+}
+
+const markdownComponents: Components = {
+  h1: ({ node, ...p }) => (
+    <h1 className="mt-6 mb-3 border-b pb-2 font-bold text-2xl tracking-tight first:mt-0" {...p} />
+  ),
+  h2: ({ node, ...p }) => <h2 className="mt-5 mb-2.5 border-b pb-1.5 font-semibold text-xl tracking-tight" {...p} />,
+  h3: ({ node, ...p }) => <h3 className="mt-4 mb-2 font-semibold text-base" {...p} />,
+  h4: ({ node, ...p }) => <h4 className="mt-3 mb-1.5 font-semibold text-sm text-foreground/90" {...p} />,
+  p: ({ node, ...p }) => <p className="my-2.5 leading-7" {...p} />,
+  ul: ({ node, ...p }) => <ul className="my-2.5 list-disc space-y-1 pl-6" {...p} />,
+  ol: ({ node, ...p }) => <ol className="my-2.5 list-decimal space-y-1 pl-6" {...p} />,
+  li: ({ node, ...p }) => <li className="leading-relaxed" {...p} />,
+  strong: ({ node, ...p }) => <strong className="font-semibold text-foreground" {...p} />,
+  a: ({ node, ...p }) => (
+    <a
+      className="font-medium text-primary underline underline-offset-4 hover:opacity-80"
+      target="_blank"
+      rel="noreferrer"
+      {...p}
+    />
+  ),
+  hr: () => <hr className="my-5 border-border" />,
+  blockquote: ({ node, ...p }) => (
+    <blockquote
+      className="my-3 rounded-r-md border-primary/40 border-l-4 bg-muted/40 px-4 py-2 text-muted-foreground italic"
+      {...p}
+    />
+  ),
+  pre: ({ node, children }) => {
+    const child = React.Children.only(children);
+    if (React.isValidElement<{ className?: string; children?: React.ReactNode }>(child)) {
+      const cls = child.props.className ?? "";
+      const raw = typeof child.props.children === "string" ? child.props.children : String(child.props.children ?? "");
+      return <MarkdownCodeBlock code={raw} language={cls} />;
+    }
+    return <pre className="my-3 overflow-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs">{children}</pre>;
+  },
+  code: ({ node, className, children, ...rest }) => (
+    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em] text-foreground" {...rest}>
+      {children}
+    </code>
+  ),
+  table: ({ node, ...p }) => (
+    <div className="my-3 overflow-x-auto rounded-md border">
+      <table className="w-full border-collapse text-left text-xs" {...p} />
+    </div>
+  ),
+  thead: ({ node, ...p }) => <thead className="bg-muted/60" {...p} />,
+  tr: ({ node, ...p }) => <tr className="border-b last:border-b-0 hover:bg-muted/30" {...p} />,
+  th: ({ node, ...p }) => <th className="border-r px-3 py-2 font-semibold last:border-r-0" {...p} />,
+  td: ({ node, ...p }) => <td className="border-r px-3 py-2 align-top last:border-r-0" {...p} />,
+  img: ({ node, src, alt, ...p }) => {
+    const raw = typeof src === "string" ? src : undefined;
+    const safe = sameOriginImageSrc(raw, typeof window === "undefined" ? undefined : window.location.origin);
+    if (safe) {
+      // biome-ignore lint/performance/noImgElement: same-origin API content, not a static asset next/image could optimize.
+      return <img {...p} src={safe} alt={alt} className="my-3 max-w-full rounded-md border" />;
+    }
+    const href = httpHref(raw);
+    const label = (
+      <>
+        <ImageOff className="mr-1 inline size-3.5 align-text-bottom" aria-hidden="true" />
+        {alt}
+        {alt && raw ? " " : null}
+        {raw ? <span className="break-all font-mono text-xs">{raw}</span> : null}
+      </>
+    );
+    return href ? (
+      <a className="text-primary underline underline-offset-2" href={href} target="_blank" rel="noreferrer">
+        {label}
+      </a>
+    ) : (
+      <span className="text-muted-foreground">{label}</span>
+    );
+  },
+};
+
+/**
+ * Rich document preview for Markdown files: GitHub-style typography, GFM
+ * tables, syntax-highlighted fenced code blocks with copy buttons, and a
+ * toggle to switch to raw Markdown source.
+ */
+export function WorkspaceMarkdownPreview({ content }: { content: string }) {
+  const [raw, setRaw] = React.useState(false);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center justify-between gap-2 border-b bg-muted/20 px-3 py-1.5 text-xs">
+        <Badge variant="secondary" className="px-1.5 py-0 font-mono text-[10px]">
+          Markdown
+        </Badge>
+        <div className="flex items-center gap-1">
+          <Button type="button" variant={raw ? "ghost" : "secondary"} size="xs" onClick={() => setRaw(false)}>
+            <BookOpenIcon className="size-3.5" /> {t("Preview")}
+          </Button>
+          <Button type="button" variant={raw ? "secondary" : "ghost"} size="xs" onClick={() => setRaw(true)}>
+            <CodeIcon className="size-3.5" /> {t("Raw")}
+          </Button>
+        </div>
+      </div>
+
+      {raw ? (
+        <WorkspaceTextPreview content={content} kind="text" />
+      ) : (
+        <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
+          <article className="mx-auto max-w-3xl text-sm">
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+              {content}
+            </ReactMarkdown>
+          </article>
+        </div>
+      )}
     </div>
   );
 }
