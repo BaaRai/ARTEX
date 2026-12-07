@@ -229,7 +229,7 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if err != nil || bytes.Contains(encoded, []byte(`"storage"`)) {
 		t.Fatalf("unknown storage must be omitted from JSON: %s, %v", encoded, err)
 	}
-	claimed, err := d.ClaimTaskArchiveJob(t.Context())
+	claimed, err := d.ClaimTaskArchiveByID(t.Context(), archive.ID)
 	if err != nil || claimed == nil || claimed.ID != archive.ID || claimed.State != Archiving {
 		t.Fatalf("claim = %+v, %v", claimed, err)
 	}
@@ -284,7 +284,7 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if _, err := d.QueueTaskArchiveRestore(archive.ID); err != nil {
 		t.Fatal(err)
 	}
-	claimed, err = d.ClaimTaskArchiveJob(t.Context())
+	claimed, err = d.ClaimTaskArchiveByID(t.Context(), archive.ID)
 	if err != nil || claimed == nil || claimed.State != Restoring {
 		t.Fatalf("restore claim = %+v, %v", claimed, err)
 	}
@@ -628,5 +628,66 @@ func TestIsArchivedTask(t *testing.T) {
 	}
 	if got, err := d.IsArchivedTask(ctx, 999999999); err != nil || got {
 		t.Fatalf("id inexistente: IsArchivedTask=%v err=%v, want false/nil", got, err)
+	}
+}
+
+// TestClaimTaskArchiveJobIsFIFO holds the property the archive worker depends on:
+// claims come out oldest-first ACROSS tasks. Everything else in the package claims by
+// id, because tests share one database and some call t.Parallel() — measured on gate
+// #12, where a FIFO-only claim made db/TestEvidenceHeadsArchiveRoundTrip fail even
+// with packages serialized (-p 1). This is now the single place FIFO is proven, and
+// it tolerates third-party rows in the queue by asserting relative order only.
+func TestClaimTaskArchiveJobIsFIFO(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	var owned []*Task
+	for _, desc := range []string{"fifo-old", "fifo-new"} {
+		task, cerr := d.CreateTask(desc, "goal", nil, 0, 0)
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+		if perr := d.SetPaused(task.ID, true); perr != nil {
+			t.Fatal(perr)
+		}
+		if _, qerr := d.QueueTaskArchive(task.ID); qerr != nil {
+			t.Fatal(qerr)
+		}
+		owned = append(owned, task)
+	}
+	old, fresh := owned[0].ID, owned[1].ID
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM task_archives WHERE task_id = ANY($1)`, []int64{old, fresh})
+		_ = d.DeleteTask(old)
+		_ = d.DeleteTask(fresh)
+	})
+
+	// Drena a fila inteira em vez de parar em dois: o banco dos testes é o MESMO
+	// `artex` do painel e sobra linha queued de outras suítes — a propriedade aqui é
+	// ordem relativa entre as DUAS minhas, não "as duas primeiras da fila".
+	seen := []int64{}
+	for i := 0; i < 12; i++ {
+		item, cerr := d.ClaimTaskArchiveJob(t.Context())
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+		if item == nil {
+			break
+		}
+		seen = append(seen, item.TaskID)
+	}
+	posOf := func(id int64) int {
+		for i, v := range seen {
+			if v == id {
+				return i
+			}
+		}
+		return -1
+	}
+	if posOf(old) < 0 || posOf(fresh) < 0 || posOf(old) > posOf(fresh) {
+		t.Fatalf("claims vieram %v — want task %d antes de task %d", seen, old, fresh)
 	}
 }

@@ -520,7 +520,7 @@ func archiveTargetTask(t *testing.T, d *DB, taskID int64) (int64, *TaskArchiveSn
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM task_archives WHERE id=$1`, archive.ID) })
-	if claimed, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || claimed == nil || claimed.ID != archive.ID {
+	if claimed, err := d.ClaimTaskArchiveByID(t.Context(), archive.ID); err != nil || claimed == nil || claimed.ID != archive.ID {
 		t.Fatalf("archive claim = %+v, %v", claimed, err)
 	}
 	var llmRecords bytes.Buffer
@@ -546,7 +546,7 @@ func TestArchiveStubDeleteRevokesPins(t *testing.T) {
 	if _, err := d.QueueTaskArchiveDelete(archiveID); err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || claimed == nil || claimed.State != Deleting {
+	if claimed, err := d.ClaimTaskArchiveByID(t.Context(), archiveID); err != nil || claimed == nil || claimed.State != Deleting {
 		t.Fatalf("delete claim = %+v, %v", claimed, err)
 	}
 	if err := d.DeleteTaskArchiveStub(archiveID); err != nil {
@@ -576,7 +576,7 @@ func TestArchiveRestoreKeepsPinsAndFlag(t *testing.T) {
 	if _, err := d.QueueTaskArchiveRestore(archiveID); err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || claimed == nil || claimed.State != Restoring {
+	if claimed, err := d.ClaimTaskArchiveByID(t.Context(), archiveID); err != nil || claimed == nil || claimed.State != Restoring {
 		t.Fatalf("restore claim = %+v, %v", claimed, err)
 	}
 	if _, err := d.RestoreTaskArchiveWithLLMRecords(archiveID, snapshot, 0, bytes.NewReader(llmRecords.Bytes())); err != nil {

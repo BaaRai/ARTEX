@@ -388,6 +388,34 @@ func (d *DB) RecoverTaskArchiveJobs() error {
 	return err
 }
 
+// archiveActiveState maps a queued state to the state its claim activates. One map,
+// two claim paths — otherwise the transitions drift apart silently.
+var archiveActiveState = map[string]string{
+	ArchiveQueued: Archiving,
+	RestoreQueued: Restoring,
+	DeleteQueued:  Deleting,
+}
+
+// activateTaskArchive moves ONE specific row from a queued state to its active state
+// and returns it. The UPDATE re-checks the state it read (`AND state=$3`), so a row
+// another worker already touched fails loudly instead of being re-activated.
+func activateTaskArchive(ctx context.Context, tx *sql.Tx, id int64) (*TaskArchive, error) {
+	var queued string
+	if err := tx.QueryRowContext(ctx, `SELECT state FROM task_archives WHERE id=$1 FOR UPDATE`, id).Scan(&queued); err != nil {
+		return nil, err
+	}
+	active, ok := archiveActiveState[queued]
+	if !ok {
+		return nil, fmt.Errorf("%w: archive %d is %q, want a queued state", ErrTaskArchiveState, id, queued)
+	}
+	item, err := scanTaskArchive(tx.QueryRowContext(ctx, `UPDATE task_archives
+SET state=$2,phase='starting',progress=1,error='' WHERE id=$1 AND state=$3 RETURNING `+taskArchiveCols, id, active, queued))
+	if err != nil {
+		return nil, err
+	}
+	return item, nil
+}
+
 // ClaimTaskArchiveJob claims one persistent FIFO item for the single archive
 // worker. It returns nil when the queue is empty.
 func (d *DB) ClaimTaskArchiveJob(ctx context.Context) (*TaskArchive, error) {
@@ -397,19 +425,36 @@ func (d *DB) ClaimTaskArchiveJob(ctx context.Context) (*TaskArchive, error) {
 	}
 	defer tx.Rollback() //nolint:errcheck
 	var id int64
-	var queuedState string
-	err = tx.QueryRowContext(ctx, `SELECT id,state FROM task_archives
+	err = tx.QueryRowContext(ctx, `SELECT id FROM task_archives
 WHERE state IN ('archive_queued','restore_queued','delete_queued')
-ORDER BY requested_at,id FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&id, &queuedState)
+ORDER BY requested_at,id FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	active := map[string]string{ArchiveQueued: Archiving, RestoreQueued: Restoring, DeleteQueued: Deleting}[queuedState]
-	item, err := scanTaskArchive(tx.QueryRowContext(ctx, `UPDATE task_archives
-SET state=$2,phase='starting',progress=1,error='' WHERE id=$1 RETURNING `+taskArchiveCols, id, active))
+	item, err := activateTaskArchive(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	return item, tx.Commit()
+}
+
+// ClaimTaskArchiveByID activates the item with THIS id instead of the oldest one in
+// the table. It exists because tests share one database and some call t.Parallel():
+// with a FIFO-only claim two tests steal each other's rows and fail with
+// "archive snapshot identity/state mismatch" (measured on gate #12 in
+// db/TestEvidenceHeadsArchiveRoundTrip, with every package already serialized by
+// -p 1). The production worker keeps using ClaimTaskArchiveJob; the ordering
+// property is proven once, in TestClaimTaskArchiveJobIsFIFO.
+func (d *DB) ClaimTaskArchiveByID(ctx context.Context, id int64) (*TaskArchive, error) {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	item, err := activateTaskArchive(ctx, tx, id)
 	if err != nil {
 		return nil, err
 	}
