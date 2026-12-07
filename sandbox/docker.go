@@ -11,9 +11,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,8 +186,8 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 		return 0, err
 	}
+	var proxies []string
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	for _, c := range list {
 		if c.Labels[LabelManagedBy] != ManagedByRunner {
 			continue
@@ -203,10 +205,21 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		case ComponentWorker:
 			tc.workerID = c.ID
 		case ComponentProxy:
+			// Its scope and never-list are not known here, and a runner update
+			// may have changed them: remove it. ensureTask starts a new one at
+			// the task's next command. It stays tracked in case removal fails.
 			tc.proxyID = c.ID
+			proxies = append(proxies, c.ID)
 		}
 	}
-	return len(b.tasks), nil
+	n := len(b.tasks)
+	b.mu.Unlock()
+	for _, id := range proxies {
+		if err := b.removeContainer(ctx, id); err != nil {
+			log.Printf("[runner] recover: %v", err)
+		}
+	}
+	return n, nil
 }
 
 func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal bool, taskID string) error {
@@ -256,6 +269,64 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 		return fmt.Errorf("create network %s: HTTP %d: %s", name, cresp.StatusCode, string(raw))
 	}
 	return nil
+}
+
+// proxyNeverList is the ARTEX_NEVER_CIDRS of a task's proxy: neverCIDRs, the
+// subnets of the egress network and of the task network, the gateway of every
+// bridge network (an address of the Docker host), and the NAT64 forms of the
+// denied IPv4 ranges. Every task's proxy is on the egress network and accepts
+// any client that reaches it, so no scope may open it. Networks created later
+// are not on the list, nor are the host's other addresses.
+func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (string, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks", nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("list networks: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var nets []struct {
+		Name, Driver string
+		IPAM         struct {
+			Config []struct{ Subnet, Gateway string }
+		}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&nets); err != nil {
+		return "", fmt.Errorf("list networks: %w", err)
+	}
+	never := mustParsePrefixes(neverCIDRs)
+	add := func(p netip.Prefix) {
+		if !slices.ContainsFunc(never, func(q netip.Prefix) bool { return q.Bits() <= p.Bits() && q.Contains(p.Addr()) }) {
+			never = append(never, p)
+		}
+	}
+	egress := false
+	for _, n := range nets {
+		for _, c := range n.IPAM.Config {
+			if (n.Name == b.cfg.EgressNet || n.Name == taskNet) && c.Subnet != "" {
+				p, err := netip.ParsePrefix(c.Subnet)
+				if err != nil {
+					return "", fmt.Errorf("network %s: subnet %q: %w", n.Name, c.Subnet, err)
+				}
+				add(p.Masked())
+				egress = egress || n.Name == b.cfg.EgressNet
+			}
+			if n.Driver == "bridge" && c.Gateway != "" {
+				a, err := netip.ParseAddr(c.Gateway)
+				if err != nil {
+					return "", fmt.Errorf("network %s: gateway %q: %w", n.Name, c.Gateway, err)
+				}
+				add(netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+			}
+		}
+	}
+	if !egress {
+		return "", fmt.Errorf("network %s: no subnet found", b.cfg.EgressNet)
+	}
+	never, _ = withNAT64Never(never, nil)
+	return joinPrefixes(never), nil
 }
 
 func (b *DockerBackend) connectNetwork(ctx context.Context, netName, containerID string) error {
@@ -625,7 +696,13 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 
 	// Recreate proxy if missing or scope changed.
 	if tc.proxyID == "" || tc.scopeHash != sh {
+		// The old proxy goes first: it must not outlive a failed replacement.
 		b.removeContainer(ctx, proxyName)
+		tc.proxyID = ""
+		never, err := b.proxyNeverList(ctx, netName)
+		if err != nil {
+			return nil, err
+		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
@@ -636,6 +713,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
 				fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
 				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
+				"ARTEX_NEVER_CIDRS=" + never,
 			},
 			"Labels": map[string]string{
 				LabelTask:      taskID,
@@ -696,6 +774,9 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"HOME=/home/exec",
 				"LANG=C.UTF-8",
 				"TERM=xterm",
+				"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix,
+				"PYTHONDONTWRITEBYTECODE=1",
+				"PYTHONNOUSERSITE=1",
 				"HTTP_PROXY=" + proxyURL,
 				"HTTPS_PROXY=" + proxyURL,
 				"ALL_PROXY=" + socksURL,
@@ -717,9 +798,15 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"PidsLimit":      int64(512),
 				"Memory":         int64(2 << 30),
 				"NanoCpus":       int64(2_000_000_000),
+				// The pycache prefix mirrors absolute source paths. Only the subtrees for
+				// writable source directories are writable, so py_compile still works and
+				// the prebuilt stdlib entries stay on the read-only rootfs.
 				"Tmpfs": map[string]string{
-					"/tmp":       "rw,noexec,nosuid,size=512m",
-					"/home/exec": fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					"/tmp":                             "rw,noexec,nosuid,size=512m",
+					"/home/exec":                       fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/workspace": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
 				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
 				"NetworkMode": netName,

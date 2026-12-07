@@ -93,6 +93,15 @@ jobs:
           GOOS=darwin  GOARCH=amd64 go build ./...
           GOOS=windows GOARCH=amd64 go build ./...
       - run: go vet ./...
+      - name: root permission migration regressions
+        # These tests otherwise skip under the ordinary non-root Go test job.
+        run: |
+          root_test_dir=$(mktemp -d)
+          chmod 755 "$root_test_dir"
+          trap 'sudo rm -rf "$root_test_dir"' EXIT
+          go test -race -c -o "$root_test_dir/server.test" ./server
+          sudo env -u ARTEX_PG_DSN "$root_test_dir/server.test" -test.v \
+            -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown)'
       - name: online index scripts
         # Apply and roll back scripts/sql on a database built here from
         # db/schema.sql and db/migrations. The job-level artextest database
@@ -223,6 +232,7 @@ jobs:
       - run: npm run test:bash
       - run: npm run test:openai-compatible
       - run: npm run test:reducers
+      - run: npm run test:scope-approval
       - run: npm run test:activity-merge
       - run: npm run test:chat-mentions
       - run: npm run test:format
