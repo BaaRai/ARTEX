@@ -1,0 +1,169 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
+)
+
+// rebindingDNS is the resolver of the sandbox egress policy in these tests. It
+// answers approved for name until rebindAfter more lookups have been made (a
+// negative rebindAfter never rebinds), then rebound. With gateToo, the lookup
+// that first answers rebound also makes the target gate's resolver answer it,
+// as a name changing for every resolver at once would.
+type rebindingDNS struct {
+	mu                      sync.Mutex
+	name, approved, rebound string
+	rebindAfter             int
+	gate                    *countingResolver
+	gateToo                 bool
+}
+
+func (d *rebindingDNS) lookup(_ context.Context, host string) ([]netip.Addr, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if host != d.name {
+		return nil, errors.New("lookup " + host + ": no such host")
+	}
+	if d.rebindAfter != 0 {
+		if d.rebindAfter > 0 {
+			d.rebindAfter--
+		}
+		return []netip.Addr{netip.MustParseAddr(d.approved)}, nil
+	}
+	if d.gateToo {
+		d.gate.set(host, d.rebound)
+	}
+	return []netip.Addr{netip.MustParseAddr(d.rebound)}, nil
+}
+
+func (d *rebindingDNS) rebindAfterLookups(n int, gateToo bool) {
+	d.mu.Lock()
+	d.rebindAfter, d.gateToo = n, gateToo
+	d.mu.Unlock()
+}
+
+// proxyCanary counts the requests it receives on addr and answers each one.
+func proxyCanary(t *testing.T, addr string) (*atomic.Int32, string) {
+	t.Helper()
+	hits := new(atomic.Int32)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("CANARY_BODY"))
+	}))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("listen %s: %v", addr, err)
+	}
+	srv.Listener = ln
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return hits, ln.Addr().String()
+}
+
+// ARTEX_SANDBOX=required with the gate on: the approved proxy of a custom HTTP
+// tool is dialled at the address its approval pinned. The proxy name answers
+// the pinned address when the sandbox checks the proxy and when the gate
+// approves it, and another address when the sandbox dialer resolves it again
+// for the connection. An in-scope rebound address is not dialled, whether the
+// gate's own lookup still answers the pinned address or answers the rebound one
+// too; an address outside the scope or default-denied stays refused by the
+// sandbox; a name that keeps its pinned address connects. A tool without its
+// own proxy reaches its approved target as before.
+func TestSandboxHTTPToolOwnProxyDialPinnedToApprovedAddress(t *testing.T) {
+	const (
+		name     = "proxy.example.com"
+		approved = "127.0.0.2"
+	)
+	for _, tc := range []struct {
+		name    string
+		rebound string // the address the sandbox dialer resolves at the dial
+		gateToo bool   // the gate's resolver answers rebound at the dial too
+		listen  bool   // a listener waits on rebound to see a misdirected dial
+		want    string // "" when the call connects to the approved address
+	}{
+		{"name keeps the approved address", approved, false, false, ""},
+		{"in-scope rebound, gate lookup still pinned", "127.0.0.3", false, true, "TARGET_RESOLVE_FAILED"},
+		{"in-scope rebound seen by the gate too", "127.0.0.3", true, true, "TARGET_APPROVAL_PENDING"},
+		{"rebound outside the scope", "127.0.0.4", false, true, "egress denied"},
+		{"rebound to a default-denied address", "169.254.169.254", false, false, "egress denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGateServer(t)
+			on := true
+			task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+			target, targetHits := canaryServer(t, "127.0.0.1", nil)
+			targetKey := strings.TrimPrefix(target.URL, "http://")
+			approvedHits, approvedAddr := proxyCanary(t, approved+":0")
+			_, port, _ := net.SplitHostPort(approvedAddr)
+			reboundHits := new(atomic.Int32)
+			if tc.listen {
+				reboundHits, _ = proxyCanary(t, net.JoinHostPort(tc.rebound, port))
+			}
+			proxyKey := name + ":" + port
+			gateDNS := &countingResolver{answers: map[string][]string{name: {approved}}}
+			g.m.interceptor.SetResolver(gateDNS)
+			dns := &rebindingDNS{name: name, approved: approved, rebound: tc.rebound, rebindAfter: -1, gate: gateDNS}
+			sandboxRequired(t)
+			ctx := sandbox.WithResolver(agent.WithSandboxRunInfo(gatedCtx(task, 0), agent.SandboxRunInfo{
+				TaskID: task.ID, ScopeDomains: []string{"example.com"},
+				ScopeCIDRs: []string{"127.0.0.1/32", approved + "/32", "127.0.0.3/32"},
+			}), dns.lookup)
+			call := func(exec map[string]any) (string, bool) {
+				tool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy_pin", Kind: "http", Exec: execJSON(t, exec)})
+				return callTool(t, tool, ctx, `{}`, nil)
+			}
+			direct := map[string]any{"method": "GET", "url": target.URL + "/"}
+			proxied := map[string]any{"method": "GET", "url": target.URL + "/", "proxy": "http://" + proxyKey}
+			directTool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy_pin", Kind: "http", Exec: execJSON(t, direct)})
+			proxyTool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy_pin", Kind: "http", Exec: execJSON(t, proxied)})
+
+			approveTarget(t, g, task, directTool, func() (string, bool) { return call(direct) }, targetKey)
+			if out, isErr := call(direct); isErr || !strings.Contains(out, "CANARY_BODY") || targetHits.Load() != 1 {
+				t.Fatalf("tool without its own proxy: error=%v out=%q target hits=%d", isErr, out, targetHits.Load())
+			}
+			approveTarget(t, g, task, proxyTool, func() (string, bool) { return call(proxied) }, proxyKey)
+			portN, _ := strconv.Atoi(port)
+			pins, err := g.m.pg.ActiveTargetPins(taskRef(t, task), name, portN)
+			if err != nil || len(pins) != 1 || len(pins[0].PinnedIPs) != 1 || pins[0].PinnedIPs[0] != approved {
+				t.Fatalf("proxy pin: %+v, %v", pins, err)
+			}
+			if out, isErr := call(proxied); isErr || !strings.Contains(out, "CANARY_BODY") || approvedHits.Load() != 1 {
+				t.Fatalf("approved proxy: error=%v out=%q approved hits=%d", isErr, out, approvedHits.Load())
+			}
+
+			// The sandbox's scope check of the proxy in runHTTPTool still sees
+			// the approved address; the lookup of the dial sees the rebound one.
+			dns.rebindAfterLookups(1, tc.gateToo)
+			beforeApproved := approvedHits.Load()
+			out, isErr := call(proxied)
+			if tc.want == "" {
+				if isErr || !strings.Contains(out, "CANARY_BODY") || approvedHits.Load() != beforeApproved+1 {
+					t.Fatalf("approved address at the dial: error=%v out=%q approved hits=%d", isErr, out, approvedHits.Load()-beforeApproved)
+				}
+				return
+			}
+			if n := reboundHits.Load(); n != 0 {
+				t.Fatalf("the rebound address %s received %d request(s): error=%v out=%q", tc.rebound, n, isErr, out)
+			}
+			if !isErr || !strings.Contains(out, tc.want) {
+				t.Fatalf("rebound proxy: error=%v out=%q, want %s", isErr, out, tc.want)
+			}
+			if n := approvedHits.Load() - beforeApproved; n != 0 {
+				t.Fatalf("the approved address received %d request(s) after the refusal", n)
+			}
+		})
+	}
+}

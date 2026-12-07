@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,22 +41,33 @@ var baseDial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Seco
 // endpoint) dials as before, and so does every client while the gate is off.
 func PinnedDialer(toolName string, scoped bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		scope, ok := TargetScopeFromContext(ctx)
-		switch {
-		case !ok && scoped:
-			return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the target scope of the session did not reach the connection"}
-		case !ok:
-			return baseDial(ctx, network, addr)
-		case scope.Enabled == nil || !scope.Enabled():
-			if scope.Interceptor != nil {
-				return scope.Interceptor.baseDialer()(ctx, network, addr)
-			}
-			return baseDial(ctx, network, addr)
-		case scope.Interceptor == nil:
-			return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the session's target scope carries no gate"}
-		}
-		return scope.Interceptor.dialTarget(ctx, scope, toolName, network, addr)
+		return pinnedDial(ctx, toolName, scoped, network, addr, "")
 	}
+}
+
+// pinnedDial decides one connection to addr for PinnedDialer. at, when not
+// empty, is the only address the connection may be opened to
+// (PinnedDialerDirectAt): every path that would dial addr dials at instead.
+func pinnedDial(ctx context.Context, toolName string, scoped bool, network, addr, at string) (net.Conn, error) {
+	open := addr
+	if at != "" {
+		open = at
+	}
+	scope, ok := TargetScopeFromContext(ctx)
+	switch {
+	case !ok && scoped:
+		return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the target scope of the session did not reach the connection"}
+	case !ok:
+		return baseDial(ctx, network, open)
+	case scope.Enabled == nil || !scope.Enabled():
+		if scope.Interceptor != nil {
+			return scope.Interceptor.baseDialer()(ctx, network, open)
+		}
+		return baseDial(ctx, network, open)
+	case scope.Interceptor == nil:
+		return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the session's target scope carries no gate"}
+	}
+	return scope.Interceptor.dialTarget(ctx, scope, toolName, network, addr, at)
 }
 
 // PinnedDialerDirect is PinnedDialer for a connection ARTEX opens itself to a
@@ -66,6 +78,24 @@ func PinnedDialerDirect(toolName string) func(ctx context.Context, network, addr
 	dial := PinnedDialer(toolName, true)
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return dial(WithDirectHop(ctx), network, addr)
+	}
+}
+
+// PinnedDialerDirectAt is PinnedDialerDirect for a named hop that another
+// layer resolved first: in ARTEX_SANDBOX=required the task's egress policy
+// resolves the name of a custom HTTP tool's own proxy and allows one address,
+// at (that IP and the port of addr). The gate decides on addr, the name, as
+// PinnedDialerDirect does, and the connection is opened to at and nowhere
+// else: under a pin, a grant or a stored exemption at must be one of the
+// addresses the decision compared, or the connection fails closed. A name that
+// answers another address between the approval and the dial is not dialled,
+// even when the other layer allows that address.
+func PinnedDialerDirectAt(toolName string) func(ctx context.Context, network, addr, at string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr, at string) (net.Conn, error) {
+		if at == "" {
+			return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "no address was allowed for the connection"}
+		}
+		return pinnedDial(WithDirectHop(ctx), toolName, true, network, addr, at)
 	}
 }
 
@@ -92,7 +122,16 @@ func (i *Interceptor) baseDialer() func(ctx context.Context, network, addr strin
 // Every other cover (a stored exemption that holds, a pin that holds every
 // address of the lookup, a grant) dials the addresses the lookup compared and
 // nothing else; an address outside them fails closed.
-func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolName, network, addr string) (net.Conn, error) {
+//
+// at, when not empty, is the one address another layer allowed for addr
+// (PinnedDialerDirectAt): it is what a derived exemption or a gate switched
+// off dials instead of addr, and any other cover dials it only if it is one of
+// the addresses the lookup compared.
+func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolName, network, addr, at string) (net.Conn, error) {
+	open := addr
+	if at != "" {
+		open = at
+	}
 	input, _ := json.Marshal(map[string]string{"dial": addr})
 	ctx = WithCall(ctx, toolName, input)
 	t, err := addrTarget(network, addr)
@@ -114,7 +153,7 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 		res = i.RequestTargets(ctx, scope, toolName, input, unpinned, nil)
 		if res.Code == "" {
 			// The gate was switched off meanwhile (#804): dial as with the gate off.
-			return i.baseDialer()(ctx, network, addr)
+			return i.baseDialer()(ctx, network, open)
 		}
 		if res.Code == TargetApprovalPending {
 			res.Reason = notCovered(unpinned[0], scope)
@@ -123,13 +162,37 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 	}
 	switch ct := c.checked[0]; ct.cover {
 	case coverDerived:
-		return i.baseDialer()(ctx, network, addr)
+		return i.baseDialer()(ctx, network, open)
 	default:
 		// coverScope lands here too: the grant covers the name, but the
 		// connection is still bound to the addresses the decision compared,
 		// as for an address-pinned cover.
-		return i.dialAddrs(ctx, network, ct.ips, t.Port)
+		if at == "" {
+			return i.dialAddrs(ctx, network, ct.ips, t.Port)
+		}
+		ip, ok := comparedAddr(at, t.Port, ct.ips)
+		if !ok {
+			return nil, &dialError{code: TargetResolveFailed, target: t.String(), reason: fmt.Sprintf(
+				"the address allowed for the connection, %s, is not one of the addresses the gate compared (%s): the name answered another address between the two lookups",
+				at, strings.Join(ct.ips, ", "))}
+		}
+		return i.dialAddrs(ctx, network, []string{ip}, t.Port)
 	}
+}
+
+// comparedAddr returns the IP of at, an IP literal and a port, when the port is
+// port and the IP is one of ips (canonical, as canonicalIPs writes them).
+func comparedAddr(at string, port int, ips []string) (string, bool) {
+	host, p, err := net.SplitHostPort(at)
+	if err != nil || validPort(p) != port {
+		return "", false
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return "", false
+	}
+	ip := a.Unmap().WithZone("").String()
+	return ip, slices.Contains(ips, ip)
 }
 
 // addrTarget reads the address net/http dials, host:port with the host in
@@ -240,7 +303,7 @@ func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net
 		return baseDial(ctx, network, addr)
 	}
 	if scope, ok := TargetScopeFromContext(ctx); ok && scope.Enabled != nil && scope.Enabled() {
-		return i.dialTarget(ctx, scope, "socks5", network, addr)
+		return i.dialTarget(ctx, scope, "socks5", network, addr, "")
 	}
 	t, err := addrTarget(network, addr)
 	if err != nil {
