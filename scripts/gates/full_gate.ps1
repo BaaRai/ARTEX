@@ -30,6 +30,10 @@
 #     packages removes the class instead of papering over one test; the same leg
 #     also prints the FAILING test names up front — `tail -60` of a grep hid them
 #     twice (gates #9 and #10 both lost the culprit to the window).
+#   - SKIPS counted next to PASS/FAIL (audit A4, 2026-12-07): the suite carries 104 t.Skip
+#     sites, all environment-gated (postgres DSN, root, hard link, python3, FTS5 driver). A
+#     green gate used to say nothing about HOW MUCH actually ran, so both legs now print the
+#     skip count — an uncounted skip is indistinguishable from a missing test.
 $ErrorActionPreference = 'Stop'
 $repo = if ($env:ARTEX_REPO) { $env:ARTEX_REPO } else { Split-Path (Split-Path $PSScriptRoot) -Parent }
 # Go image pin: single source of truth in scripts/pins/go-image.txt (guarded by
@@ -61,12 +65,12 @@ function Invoke-GateLeg {
 
 Invoke-GateLeg -Name 'buildvet' -Cmd 'go build ./... && echo BUILD_OK && go vet ./... && echo VET_OK'
 
-Invoke-GateLeg -Name 'alltests' -Cmd 'go test ./... -count=1 -timeout 45m -p 1 > /tmp/at.log 2>&1; rc=$?; echo "--- failing tests ---"; grep -E "^(--- FAIL|    --- FAIL|FAIL[[:space:]])" /tmp/at.log | head -30; echo "--- first failure context ---"; grep -A8 -- "^--- FAIL" /tmp/at.log | head -60; grep -E "^(ok  |FAIL)" /tmp/at.log | tail -30; echo ALLTESTS_RC=$rc; tail -2 /tmp/at.log; exit $rc'
+Invoke-GateLeg -Name 'alltests' -Cmd 'go test ./... -count=1 -timeout 45m -p 1 > /tmp/at.log 2>&1; rc=$?; echo "--- failing tests ---"; grep -E "^(--- FAIL|    --- FAIL|FAIL[[:space:]])" /tmp/at.log | head -30; echo "--- first failure context ---"; grep -A8 -- "^--- FAIL" /tmp/at.log | head -60; grep -E "^(ok  |FAIL)" /tmp/at.log | tail -30; echo SKIPPED_TESTS=$(grep -cE "^(--- SKIP|    --- SKIP)" /tmp/at.log); echo ALLTESTS_RC=$rc; tail -2 /tmp/at.log; exit $rc'
 
 # Live sandbox e2e leg (real artex-worker:local containers via the Docker socket).
 docker network ls --format '{{.Name}}' | Where-Object { $_ -like 'artex-test*' } | ForEach-Object { [void](docker network rm $_) }
 [void](docker volume rm $vol 2>$null)
-$e2ecmd = 'go test ./sandbox/ -count=1 -timeout 30m -v > LOGPATH/e.log 2>&1; rc=$?; echo RC=$rc; echo PASSES=$(grep -cE "^--- PASS" LOGPATH/e.log); grep -B2 -A8 -- "^--- FAIL" LOGPATH/e.log | head -80; tail -2 LOGPATH/e.log; exit $rc'.Replace('LOGPATH', $volData)
+$e2ecmd = 'go test ./sandbox/ -count=1 -timeout 30m -v > LOGPATH/e.log 2>&1; rc=$?; echo RC=$rc; echo PASSES=$(grep -cE "^--- PASS" LOGPATH/e.log); echo SKIPS=$(grep -cE "^--- SKIP|^    --- SKIP" LOGPATH/e.log); grep -B2 -A8 -- "^--- FAIL" LOGPATH/e.log | head -80; tail -2 LOGPATH/e.log; exit $rc'.Replace('LOGPATH', $volData)
 Invoke-GateLeg -Name 'sandboxe2e' -Cmd $e2ecmd `
     -ExtraEnv @('ARTEX_SANDBOX_DOCKER_TEST=1', "TMPDIR=$volData") `
     -ExtraMounts @('//var/run/docker.sock:/var/run/docker.sock', "${vol}:$volData")

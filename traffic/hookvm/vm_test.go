@@ -301,8 +301,12 @@ func OnRequest(req *Request) error {
 					t.Fatalf("err = %v, want ErrMemoryLimit", err)
 				}
 				// The limit must stop the run before the result is built, not after.
-				if got := after.TotalAlloc - before.TotalAlloc; got > 16<<20 {
-					t.Fatalf("the run allocated %d MiB under a 1 MiB budget", got>>20)
+				// O teto é absoluto de propósito (é a propriedade), mas escala com o
+				// detector de corrida: medido 71–72 MiB sob -race contra ≤16 MiB sem —
+				// ver alloc_budget_race.go.
+				ceiling := uint64(16<<20) * uint64(raceAllocAllowance)
+				if got := after.TotalAlloc - before.TotalAlloc; got > ceiling {
+					t.Fatalf("the run allocated %d MiB under a 1 MiB budget (ceiling %d MiB)", got>>20, ceiling>>20)
 				}
 			})
 		}
