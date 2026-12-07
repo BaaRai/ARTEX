@@ -936,6 +936,8 @@
   "Export failed: {error}": "Dışa aktarma başarısız: {error}",
   "Export findings": "Bulguları dışa aktar",
   "Export format": "Dışa aktarma biçimi",
+  "Self-contained HTML page (no JS, one .html file)": "Kendiliğinden içerikli HTML sayfası (JS yok, tek .html dosyası)",
+  "PDF report (A4 portrait)": "PDF raporu (A4 dikey)",
   "Export HAR": "HAR dışa aktar",
   "Export scope": "Dışa aktarma kapsamı",
   "Export the {count} selected items": "Seçili {count} öğeyi dışa aktar",

@@ -818,3 +818,16 @@ func jsonInt64(value any) (int64, bool) {
 		return 0, false
 	}
 }
+
+// IsArchivedTask answers "esta task foi arquivada?" — a pergunta que separa um
+// id apagado de um id que o operador arquivou de propósito. Sem ela, todo boot
+// reclama de uma entrada de config.json cujo alvo virou arquivo morto e o
+// operador não tem como saber se a entrada é lixo ou memória de uma caixa
+// antiga (medido: as tasks 9/10/11 vivem em task_archives).
+func (d *DB) IsArchivedTask(ctx context.Context, taskID int64) (bool, error) {
+	var n int
+	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM task_archives WHERE task_id=$1`, taskID).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}

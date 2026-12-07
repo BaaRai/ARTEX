@@ -85,7 +85,10 @@ export const EMPTY_STATS: FindingStats = {
 
 export type FindingSort = "severity" | "time";
 export type ExportScope = "filtered" | "all" | "selected";
-export type ExportFormat = "md-single" | "md-zip" | "csv" | "json";
+// Espelho EXATO da união de server/findings_api.go (findingsExport): o diálogo só
+// oferece o que o backend sabe gerar, e os três que faltavam (sarif/html/pdf)
+// existiam no servidor desde a onda 5 sem rota na tela.
+export type ExportFormat = "md-single" | "md-zip" | "csv" | "json" | "sarif" | "html" | "pdf";
 
 /** Finding filters shared by every view. */
 export type FindingsFilters = {

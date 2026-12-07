@@ -1451,6 +1451,20 @@ export default function FindingsPage() {
                 <label htmlFor="export-format-json" className="flex items-center gap-2 text-sm">
                   <RadioGroupItem id="export-format-json" value="json" /> JSON (.json)
                 </label>
+                {/* Os três formatos abaixo existem no servidor desde a onda 5
+                    (server/findings_api.go); faltava só a rota na tela. SARIF é o
+                    que o GitHub/DefectDoze consome, HTML é o entregável autocontido
+                    e PDF é o que vai impresso pro cliente. */}
+                <label htmlFor="export-format-sarif" className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem id="export-format-sarif" value="sarif" /> SARIF 2.1.0 (.sarif.json)
+                </label>
+                <label htmlFor="export-format-html" className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem id="export-format-html" value="html" />{" "}
+                  {t("Self-contained HTML page (no JS, one .html file)")}
+                </label>
+                <label htmlFor="export-format-pdf" className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem id="export-format-pdf" value="pdf" /> {t("PDF report (A4 portrait)")}
+                </label>
               </RadioGroup>
             </div>
           </div>

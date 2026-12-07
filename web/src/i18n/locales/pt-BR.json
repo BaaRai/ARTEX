@@ -936,6 +936,8 @@
   "Export failed: {error}": "Falha na exportação: {error}",
   "Export findings": "Exportar achados",
   "Export format": "Formato de exportação",
+  "Self-contained HTML page (no JS, one .html file)": "Página HTML autocontida (sem JS, um arquivo .html)",
+  "PDF report (A4 portrait)": "Relatório em PDF (A4 retrato)",
   "Export HAR": "Exportar HAR",
   "Export scope": "Escopo da exportação",
   "Export the {count} selected items": "Exportar os {count} itens selecionados",

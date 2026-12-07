@@ -451,7 +451,15 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			return nil, fmt.Errorf("check task_user_agents task ID %s: %w", taskID, err)
 		}
 		if task == nil {
-			log.Printf("[config] task_user_agents task ID %s is unavailable, ignoring its entry", taskID)
+			// "arquivada" e "apagada" pedem reações diferentes do operador: a
+			// primeira é memória de uma caixa antiga (a entrada pode continuar lá),
+			// a segunda é lixo. task_archives separa as duas (medido: tasks 9/10/11).
+			archived, aerr := pg.IsArchivedTask(context.Background(), id)
+			if aerr != nil || archived {
+				log.Printf("[config] task_user_agents task ID %s is ARCHIVED (task_archives); ignoring its entry — delete it from config.json when you no longer need the note", taskID)
+			} else {
+				log.Printf("[config] task_user_agents task ID %s is unavailable, ignoring its entry", taskID)
+			}
 			delete(cfg.TaskUserAgents, taskID)
 		}
 	}

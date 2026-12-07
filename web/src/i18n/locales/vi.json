@@ -936,6 +936,8 @@
   "Export failed: {error}": "Xuất thất bại: {error}",
   "Export findings": "Xuất phát hiện",
   "Export format": "Định dạng xuất",
+  "Self-contained HTML page (no JS, one .html file)": "Trang HTML tự chứa (không JS, một tệp .html)",
+  "PDF report (A4 portrait)": "Báo cáo PDF (A4 dọc)",
   "Export HAR": "Xuất HAR",
   "Export scope": "Phạm vi xuất",
   "Export the {count} selected items": "Xuất {count} mục đã chọn",

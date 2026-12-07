@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -587,5 +588,45 @@ func TestFailTaskArchiveJobKeepsCommittedState(t *testing.T) {
 		if item.State != c.want || (c.want == ArchiveFailed) != (item.Error == "late failure") {
 			t.Fatalf("failing a job in state %s: state=%s error=%q, want state %s", c.state, item.State, item.Error, c.want)
 		}
+	}
+}
+
+// Onda 14 — "arquivada" nao e "apagada": o boot do painel usa essa diferenca para
+// EXPLICAR a entrada de config.json cujo alvo virou arquivo morto em vez de só
+// reclama-la. Teste cobre os tres casos que importam.
+func TestIsArchivedTask(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTaskWithOptions("is archived probe", "separar arquivada de apagada", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, task.ID)
+		_ = d.DeleteTask(task.ID)
+	})
+
+	ctx := context.Background()
+	if got, err := d.IsArchivedTask(ctx, task.ID); err != nil || got {
+		t.Fatalf("task recem-criada: IsArchivedTask=%v err=%v, want false/nil", got, err)
+	}
+	// O caminho real de arquivamento exige a task parada ou terminal; pausar antes
+	// de enfileirar é o que o painel faz.
+	if _, err := d.Exec(`UPDATE tasks SET status='paused', paused=true WHERE id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.QueueTaskArchive(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.IsArchivedTask(ctx, task.ID)
+	if err != nil || !got {
+		t.Fatalf("apos QueueTaskArchive: IsArchivedTask=%v err=%v, want true/nil", got, err)
+	}
+	if got, err := d.IsArchivedTask(ctx, 999999999); err != nil || got {
+		t.Fatalf("id inexistente: IsArchivedTask=%v err=%v, want false/nil", got, err)
 	}
 }
