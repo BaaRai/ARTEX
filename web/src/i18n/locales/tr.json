@@ -2861,5 +2861,12 @@
   "decisions from egress.jsonl": "egress.jsonl içindeki kararlar",
   "The per-task audit file is not being written yet.": "Görev denetim dosyası henüz yazılmıyor.",
   "No decisions recorded yet.": "Henüz karar kaydedilmedi.",
-  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor."
+  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor.",
+  "Empty file": "Boş dosya",
+  "{rows} rows · {cols} columns": "{rows} satır · {cols} sütun",
+  "Showing first {shown} rows. Switch to Raw or download to see all rows.": "İlk {shown} satır gösteriliyor. Tüm satırları görmek için Ham görünüme geçin veya indirin.",
+  "No readable text found in this document.": "Bu belgede okunabilir metin bulunamadı.",
+  "Legacy Office file · extracted readable text. Download for full formatting.": "Eski Office dosyası · okunabilir metin çıkarıldı. Tam biçimlendirme için indirin.",
+  "This document could not be displayed.": "Bu belge görüntülenemedi.",
+  "Slide {num}": "Slayt {num}"
 }

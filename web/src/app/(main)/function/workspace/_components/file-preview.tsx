@@ -2,11 +2,12 @@
 
 import * as React from "react";
 
-import { DownloadIcon, WrapTextIcon } from "lucide-react";
+import { BookOpenIcon, CodeIcon, DownloadIcon, TableIcon, WrapTextIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { JsonBody, MarkupBody } from "@/components/http-code-block";
 import { Markdown } from "@/components/markdown";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
@@ -18,9 +19,26 @@ import {
   canHighlight,
   decodeTail,
   IMAGE_PREVIEW_MAX_BYTES,
+  isWorkspaceHtml,
+  OFFICE_PREVIEW_MAX_BYTES,
   TAIL_PREVIEW_BYTES,
   type WorkspacePreviewKind,
+  workspaceFileExtension,
 } from "../_state/file-preview";
+import {
+  extractLegacyOfficeText,
+  type OfficeDocBlock,
+  type OfficeDocument,
+  type OfficePresentation,
+  type OfficeSpreadsheet,
+  type OfficeTextRun,
+  parseDocx,
+  parseOds,
+  parseOdt,
+  parsePptx,
+  parseRtf,
+  parseXlsx,
+} from "../_state/office-preview";
 
 function downloadFile(path: string) {
   api
@@ -73,10 +91,12 @@ function splitLines(content: string): string[] {
 export function WorkspaceTextPreview({
   content,
   kind,
+  path,
   tail,
 }: {
   content: string;
   kind: WorkspacePreviewKind;
+  path?: string;
   tail?: { shown: number; total: number };
 }) {
   const [wrap, setWrap] = React.useState(true);
@@ -88,6 +108,14 @@ export function WorkspaceTextPreview({
     const el = scrollRef.current;
     if (atEnd && el) el.scrollTop = el.scrollHeight;
   }, [atEnd]);
+
+  if (kind === "rtf" && !tail) {
+    return <WorkspaceRtfPreview content={content} />;
+  }
+
+  if (isWorkspaceHtml(path) && !tail) {
+    return <WorkspaceHtmlPreview content={content} path={path ?? "document.html"} />;
+  }
 
   if (kind === "markdown" && rich) {
     return (
@@ -257,6 +285,445 @@ export function WorkspaceTailPreview({ path, size }: { path: string; size: numbe
   return (
     <>
       <WorkspaceTextPreview content={state.text} kind="text" tail={{ shown: state.shown, total: size }} />
+      <DownloadBar path={path} />
+    </>
+  );
+}
+
+/**
+ * Sandboxed HTML/HTM renderer (`sandbox=""` blocks all scripts, same-origin
+ * access, forms, and popups) with a quick toggle to syntax-highlighted source.
+ */
+export function WorkspaceHtmlPreview({ content, path }: { content: string; path: string }) {
+  const [raw, setRaw] = React.useState(false);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center justify-between gap-2 border-b bg-muted/20 px-3 py-1.5 text-xs">
+        <Badge variant="secondary" className="px-1.5 py-0 font-mono text-[10px]">
+          HTML
+        </Badge>
+        <div className="flex items-center gap-1">
+          <Button type="button" variant={raw ? "ghost" : "secondary"} size="xs" onClick={() => setRaw(false)}>
+            <BookOpenIcon className="size-3.5" /> {t("Preview")}
+          </Button>
+          <Button type="button" variant={raw ? "secondary" : "ghost"} size="xs" onClick={() => setRaw(true)}>
+            <CodeIcon className="size-3.5" /> {t("Raw")}
+          </Button>
+        </div>
+      </div>
+
+      {raw ? (
+        <WorkspaceTextPreview content={content} kind="markup" />
+      ) : (
+        <iframe
+          srcDoc={content}
+          sandbox=""
+          title={path.split("/").pop() ?? path}
+          className="min-h-0 w-full flex-1 border-0 bg-white"
+        />
+      )}
+    </div>
+  );
+}
+
+function OfficeRuns({ runs }: { runs: OfficeTextRun[] }) {
+  return runs.map((run, idx) => (
+    <span
+      // biome-ignore lint/suspicious/noArrayIndexKey: static run order inside a parsed paragraph.
+      key={idx}
+      className={cn(run.bold && "font-semibold", run.italic && "italic", run.underline && "underline")}
+    >
+      {run.text}
+    </span>
+  ));
+}
+
+function OfficeDocumentBody({ doc }: { doc: OfficeDocument }) {
+  if (doc.blocks.length === 0) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-8 text-muted-foreground text-sm">
+        {t("No readable text found in this document.")}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {doc.legacyNote && (
+        <p className="border-b bg-muted/20 px-4 py-2 text-muted-foreground text-xs">
+          {t("Legacy Office file · extracted readable text. Download for full formatting.")}
+        </p>
+      )}
+      <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
+        <article className="mx-auto max-w-3xl space-y-2.5 text-sm">
+          {doc.blocks.map((block: OfficeDocBlock, idx: number) => {
+            if (block.type === "heading") {
+              const cls =
+                block.level === 1
+                  ? "mt-6 mb-3 border-b pb-2 font-bold text-2xl tracking-tight first:mt-0"
+                  : block.level === 2
+                    ? "mt-5 mb-2 border-b pb-1.5 font-semibold text-xl tracking-tight"
+                    : block.level === 3
+                      ? "mt-4 mb-1.5 font-semibold text-base"
+                      : "mt-3 mb-1 font-semibold text-sm";
+              return (
+                // biome-ignore lint/suspicious/noArrayIndexKey: static block order in parsed document.
+                <div key={idx} className={cls}>
+                  {block.text}
+                </div>
+              );
+            }
+            if (block.type === "list_item") {
+              return (
+                // biome-ignore lint/suspicious/noArrayIndexKey: static block order in parsed document.
+                <div key={idx} className="flex gap-2 pl-4 leading-relaxed">
+                  <span className="select-none text-muted-foreground">•</span>
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap">
+                    <OfficeRuns runs={block.runs} />
+                  </span>
+                </div>
+              );
+            }
+            if (block.type === "table") {
+              return (
+                // biome-ignore lint/suspicious/noArrayIndexKey: static block order in parsed document.
+                <div key={idx} className="my-3 overflow-x-auto rounded-md border">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <tbody>
+                      {block.rows.map((row, rIdx) => (
+                        <tr
+                          // biome-ignore lint/suspicious/noArrayIndexKey: static row index in parsed table.
+                          key={rIdx}
+                          className={cn("border-b last:border-b-0", rIdx === 0 && "bg-muted/60 font-semibold")}
+                        >
+                          {row.map((cell, cIdx) => (
+                            <td
+                              // biome-ignore lint/suspicious/noArrayIndexKey: static cell index in parsed table.
+                              key={cIdx}
+                              className="border-r px-3 py-1.5 align-top whitespace-pre-wrap last:border-r-0"
+                            >
+                              {cell}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            }
+            return (
+              // biome-ignore lint/suspicious/noArrayIndexKey: static block order in parsed document.
+              <p key={idx} className="whitespace-pre-wrap leading-7">
+                <OfficeRuns runs={block.runs} />
+              </p>
+            );
+          })}
+        </article>
+      </div>
+    </div>
+  );
+}
+
+/** Rich Text Format (.rtf) preview with a toggle to raw RTF source. */
+export function WorkspaceRtfPreview({ content }: { content: string }) {
+  const [raw, setRaw] = React.useState(false);
+  const parsed = React.useMemo(() => parseRtf(content), [content]);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center justify-between gap-2 border-b bg-muted/20 px-3 py-1.5 text-xs">
+        <Badge variant="secondary" className="px-1.5 py-0 font-mono text-[10px]">
+          RTF
+        </Badge>
+        <div className="flex items-center gap-1">
+          <Button type="button" variant={raw ? "ghost" : "secondary"} size="xs" onClick={() => setRaw(false)}>
+            <BookOpenIcon className="size-3.5" /> {t("Preview")}
+          </Button>
+          <Button type="button" variant={raw ? "secondary" : "ghost"} size="xs" onClick={() => setRaw(true)}>
+            <CodeIcon className="size-3.5" /> {t("Raw")}
+          </Button>
+        </div>
+      </div>
+      {raw ? <WorkspaceTextPreview content={content} kind="text" /> : <OfficeDocumentBody doc={parsed} />}
+    </div>
+  );
+}
+
+type SpreadsheetState =
+  | { status: "loading" }
+  | { status: "ready"; data: OfficeSpreadsheet }
+  | { status: "too_large" }
+  | { status: "failed"; error: string };
+
+/** Interactive multi-sheet viewer for Excel (.xlsx) and LibreOffice Calc (.ods) files. */
+export function WorkspaceSpreadsheetPreview({ path, size, type }: { path: string; size: number; type: string }) {
+  const tooLarge = size > OFFICE_PREVIEW_MAX_BYTES;
+  const [state, setState] = React.useState<SpreadsheetState>(
+    tooLarge ? { status: "too_large" } : { status: "loading" },
+  );
+  const [sheetIdx, setSheetIdx] = React.useState(0);
+
+  React.useEffect(() => {
+    if (tooLarge) return;
+    const controller = new AbortController();
+    api
+      .workspaceBlob(path, type, OFFICE_PREVIEW_MAX_BYTES, controller.signal)
+      .then(async (blob) => {
+        if (controller.signal.aborted) return;
+        if (!blob) {
+          setState({ status: "too_large" });
+          return;
+        }
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const ext = workspaceFileExtension(path);
+        const data = ext === "ods" ? await parseOds(bytes) : await parseXlsx(bytes);
+        if (!controller.signal.aborted) {
+          setSheetIdx(0);
+          setState({ status: "ready", data });
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setState({ status: "failed", error: (err as Error).message || t("This document could not be displayed.") });
+        }
+      });
+    return () => controller.abort();
+  }, [path, type, tooLarge]);
+
+  if (state.status === "loading") {
+    return <div className="flex flex-1 items-center justify-center text-muted-foreground text-sm">{t("Loading…")}</div>;
+  }
+  if (state.status === "too_large") {
+    return <WorkspaceNoPreview path={path} message={t("File too large for online preview/editing.")} />;
+  }
+  if (state.status === "failed") {
+    return <WorkspaceNoPreview path={path} message={t("Preview failed: {error}", { error: state.error })} />;
+  }
+
+  const sheet = state.data.sheets[sheetIdx] ?? state.data.sheets[0];
+  if (!sheet) {
+    return (
+      <>
+        <div className="flex flex-1 items-center justify-center p-8 text-muted-foreground text-sm">
+          {t("Empty file")}
+        </div>
+        <DownloadBar path={path} />
+      </>
+    );
+  }
+
+  const headers = sheet.rows[0] ?? [];
+  const dataRows = sheet.rows.slice(1);
+  return (
+    <>
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-3 py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1">
+            {state.data.sheets.map((s, idx) => (
+              <Button
+                // biome-ignore lint/suspicious/noArrayIndexKey: sheet tab order is fixed per workbook.
+                key={`${s.name}-${idx}`}
+                type="button"
+                variant={idx === sheetIdx ? "secondary" : "ghost"}
+                size="xs"
+                onClick={() => setSheetIdx(idx)}
+              >
+                <TableIcon className="size-3" /> {s.name}
+              </Button>
+            ))}
+          </div>
+          <span className="text-muted-foreground">
+            {t("{rows} rows · {cols} columns", { rows: dataRows.length, cols: sheet.totalColumns })}
+          </span>
+        </div>
+        {sheet.truncated && (
+          <p className="border-b px-3 py-1.5 text-muted-foreground text-xs">
+            {t("Showing first {shown} rows. Switch to Raw or download to see all rows.", {
+              shown: sheet.rows.length,
+            })}
+          </p>
+        )}
+        <div className="min-h-0 flex-1 overflow-auto">
+          <table className="w-full border-collapse text-left font-mono text-xs">
+            <thead className="sticky top-0 z-10 bg-muted/95 backdrop-blur-xs">
+              <tr className="border-b">
+                <th className="w-10 border-r px-2 py-1.5 text-right font-normal text-muted-foreground">#</th>
+                {Array.from({ length: sheet.totalColumns }, (_, colIdx) => (
+                  <th
+                    // biome-ignore lint/suspicious/noArrayIndexKey: column index identifies a spreadsheet column.
+                    key={colIdx}
+                    className="max-w-[280px] truncate border-r px-2.5 py-1.5 font-semibold last:border-r-0"
+                    title={headers[colIdx] ?? ""}
+                  >
+                    {headers[colIdx] || `Col ${colIdx + 1}`}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {dataRows.map((row, rowIdx) => (
+                <tr
+                  // biome-ignore lint/suspicious/noArrayIndexKey: row index identifies a spreadsheet row.
+                  key={rowIdx}
+                  className="border-b transition-colors hover:bg-muted/40"
+                >
+                  <td className="select-none border-r px-2 py-1 text-right text-muted-foreground/70">{rowIdx + 1}</td>
+                  {Array.from({ length: sheet.totalColumns }, (_, colIdx) => {
+                    const cell = row[colIdx] ?? "";
+                    return (
+                      <td
+                        // biome-ignore lint/suspicious/noArrayIndexKey: column index identifies a spreadsheet cell.
+                        key={colIdx}
+                        className="max-w-[320px] truncate border-r px-2.5 py-1 last:border-r-0"
+                        title={cell}
+                      >
+                        {cell}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <DownloadBar path={path} />
+    </>
+  );
+}
+
+type DocumentState =
+  | { status: "loading" }
+  | { status: "ready"; doc: OfficeDocument }
+  | { status: "too_large" }
+  | { status: "failed"; error: string };
+
+/** Inline viewer for Word (.docx, .doc), LibreOffice Writer (.odt), and legacy Office (.xls, .ppt) files. */
+export function WorkspaceDocumentPreview({ path, size, type }: { path: string; size: number; type: string }) {
+  const tooLarge = size > OFFICE_PREVIEW_MAX_BYTES;
+  const [state, setState] = React.useState<DocumentState>(tooLarge ? { status: "too_large" } : { status: "loading" });
+
+  React.useEffect(() => {
+    if (tooLarge) return;
+    const controller = new AbortController();
+    api
+      .workspaceBlob(path, type, OFFICE_PREVIEW_MAX_BYTES, controller.signal)
+      .then(async (blob) => {
+        if (controller.signal.aborted) return;
+        if (!blob) {
+          setState({ status: "too_large" });
+          return;
+        }
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const ext = workspaceFileExtension(path);
+        let doc: OfficeDocument;
+        if (ext === "docx") doc = await parseDocx(bytes);
+        else if (ext === "odt") doc = await parseOdt(bytes);
+        else doc = extractLegacyOfficeText(bytes);
+        if (!controller.signal.aborted) setState({ status: "ready", doc });
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setState({ status: "failed", error: (err as Error).message || t("This document could not be displayed.") });
+        }
+      });
+    return () => controller.abort();
+  }, [path, type, tooLarge]);
+
+  if (state.status === "loading") {
+    return <div className="flex flex-1 items-center justify-center text-muted-foreground text-sm">{t("Loading…")}</div>;
+  }
+  if (state.status === "too_large") {
+    return <WorkspaceNoPreview path={path} message={t("File too large for online preview/editing.")} />;
+  }
+  if (state.status === "failed") {
+    return <WorkspaceNoPreview path={path} message={t("Preview failed: {error}", { error: state.error })} />;
+  }
+  return (
+    <>
+      <OfficeDocumentBody doc={state.doc} />
+      <DownloadBar path={path} />
+    </>
+  );
+}
+
+type PresentationState =
+  | { status: "loading" }
+  | { status: "ready"; data: OfficePresentation }
+  | { status: "too_large" }
+  | { status: "failed"; error: string };
+
+/** Slide-card preview for PowerPoint (.pptx) decks. */
+export function WorkspacePresentationPreview({ path, size, type }: { path: string; size: number; type: string }) {
+  const tooLarge = size > OFFICE_PREVIEW_MAX_BYTES;
+  const [state, setState] = React.useState<PresentationState>(
+    tooLarge ? { status: "too_large" } : { status: "loading" },
+  );
+
+  React.useEffect(() => {
+    if (tooLarge) return;
+    const controller = new AbortController();
+    api
+      .workspaceBlob(path, type, OFFICE_PREVIEW_MAX_BYTES, controller.signal)
+      .then(async (blob) => {
+        if (controller.signal.aborted) return;
+        if (!blob) {
+          setState({ status: "too_large" });
+          return;
+        }
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const data = await parsePptx(bytes);
+        if (!controller.signal.aborted) setState({ status: "ready", data });
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setState({ status: "failed", error: (err as Error).message || t("This document could not be displayed.") });
+        }
+      });
+    return () => controller.abort();
+  }, [path, type, tooLarge]);
+
+  if (state.status === "loading") {
+    return <div className="flex flex-1 items-center justify-center text-muted-foreground text-sm">{t("Loading…")}</div>;
+  }
+  if (state.status === "too_large") {
+    return <WorkspaceNoPreview path={path} message={t("File too large for online preview/editing.")} />;
+  }
+  if (state.status === "failed") {
+    return <WorkspaceNoPreview path={path} message={t("Preview failed: {error}", { error: state.error })} />;
+  }
+  return (
+    <>
+      <div className="min-h-0 flex-1 space-y-4 overflow-auto bg-muted/20 p-5">
+        {state.data.slides.length === 0 ? (
+          <div className="flex flex-1 items-center justify-center p-8 text-muted-foreground text-sm">
+            {t("No readable text found in this document.")}
+          </div>
+        ) : (
+          state.data.slides.map((slide) => (
+            <section key={slide.index} className="mx-auto max-w-2xl rounded-lg border bg-card p-5 shadow-xs">
+              <div className="mb-2 flex items-center justify-between border-b pb-2">
+                <span className="font-semibold text-base">{slide.title || t("Slide {num}", { num: slide.index })}</span>
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  {t("Slide {num}", { num: slide.index })}
+                </Badge>
+              </div>
+              {slide.paragraphs.length > 0 && (
+                <ul className="space-y-1.5 text-sm">
+                  {slide.paragraphs.map((p, idx) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: static paragraph order inside slide.
+                    <li key={idx} className="leading-relaxed text-foreground/90">
+                      {p}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ))
+        )}
+      </div>
       <DownloadBar path={path} />
     </>
   );
