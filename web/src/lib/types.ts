@@ -1204,6 +1204,8 @@ export interface LLMProfile {
   thinking_type?: string;
   // Thinking effort: ""=not sent (default) | "low"/"medium"/"high"/"xhigh"/"max"
   reasoning_effort?: string;
+  // OpenAI Responses API access_programs.cyber selection.
+  cyber_access_program?: "" | "standard" | "daybreak_blue" | "daybreak_red";
   is_default: boolean;
   // Pool order: the larger, the earlier chosen. The active profile is always chain head, regardless of this value.
   priority?: number;

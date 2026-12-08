@@ -641,20 +641,21 @@ func agentDTOs(in []*db.Agent) []AgentDTO {
 
 type LLMProfileDTO struct {
 	llmpolicy.Options
-	ID              string  `json:"id"`
-	Name            string  `json:"name"`
-	Format          string  `json:"format"`
-	BaseURL         string  `json:"base_url,omitempty"`
-	Proxy           string  `json:"proxy,omitempty"` // masked: the placeholder when set
-	ProxySet        bool    `json:"proxy_set"`
-	Model           string  `json:"model"`
-	APIKeyHint      string  `json:"api_key_hint,omitempty"`
-	RatePerSecond   float64 `json:"rate_per_second"`
-	RatePerMinute   float64 `json:"rate_per_minute"`
-	ContextWindowK  int     `json:"context_window_k"`
-	ThinkingType    string  `json:"thinking_type"`
-	ReasoningEffort string  `json:"reasoning_effort"`
-	IsDefault       bool    `json:"is_default"`
+	ID                 string  `json:"id"`
+	Name               string  `json:"name"`
+	Format             string  `json:"format"`
+	BaseURL            string  `json:"base_url,omitempty"`
+	Proxy              string  `json:"proxy,omitempty"` // masked: the placeholder when set
+	ProxySet           bool    `json:"proxy_set"`
+	Model              string  `json:"model"`
+	APIKeyHint         string  `json:"api_key_hint,omitempty"`
+	RatePerSecond      float64 `json:"rate_per_second"`
+	RatePerMinute      float64 `json:"rate_per_minute"`
+	ContextWindowK     int     `json:"context_window_k"`
+	ThinkingType       string  `json:"thinking_type"`
+	ReasoningEffort    string  `json:"reasoning_effort"`
+	CyberAccessProgram string  `json:"cyber_access_program"`
+	IsDefault          bool    `json:"is_default"`
 	// Pooling (failover) parameters: higher priority is picked first (the active
 	// profile is always the chain head); pool_exclude=true excludes it as a failover target, though agents/tasks can still bind it explicitly.
 	Priority    int  `json:"priority"`
@@ -686,30 +687,31 @@ type LLMProfileDTO struct {
 
 func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 	return LLMProfileDTO{
-		ID:               i64s(p.ID),
-		Name:             p.Name,
-		Format:           p.Format,
-		BaseURL:          p.BaseURL,
-		Proxy:            maskedSecret(p.Proxy),
-		ProxySet:         p.Proxy != "",
-		Model:            p.Model,
-		APIKeyHint:       p.APIKeyHint,
-		RatePerSecond:    p.RatePerSecond,
-		RatePerMinute:    p.RatePerMinute,
-		ContextWindowK:   p.ContextWindowK,
-		ThinkingType:     p.ThinkingType,
-		ReasoningEffort:  p.ReasoningEffort,
-		IsDefault:        p.IsDefault,
-		Priority:         p.Priority,
-		PoolExclude:      p.PoolExclude,
-		Streaming:        p.Streaming,
-		MaxTokens:        p.MaxTokens,
-		MaxTokensField:   p.MaxTokensField,
-		SessionHeaderKey: p.SessionHeaderKey,
-		UserAgent:        p.UserAgent,
-		CustomHeadersSet: p.CustomHeaders != "",
-		Options:          p.Options,
-		Retry:            p.Retry,
+		ID:                 i64s(p.ID),
+		Name:               p.Name,
+		Format:             p.Format,
+		BaseURL:            p.BaseURL,
+		Proxy:              maskedSecret(p.Proxy),
+		ProxySet:           p.Proxy != "",
+		Model:              p.Model,
+		APIKeyHint:         p.APIKeyHint,
+		RatePerSecond:      p.RatePerSecond,
+		RatePerMinute:      p.RatePerMinute,
+		ContextWindowK:     p.ContextWindowK,
+		ThinkingType:       p.ThinkingType,
+		ReasoningEffort:    p.ReasoningEffort,
+		CyberAccessProgram: p.CyberAccessProgram,
+		IsDefault:          p.IsDefault,
+		Priority:           p.Priority,
+		PoolExclude:        p.PoolExclude,
+		Streaming:          p.Streaming,
+		MaxTokens:          p.MaxTokens,
+		MaxTokensField:     p.MaxTokensField,
+		SessionHeaderKey:   p.SessionHeaderKey,
+		UserAgent:          p.UserAgent,
+		CustomHeadersSet:   p.CustomHeaders != "",
+		Options:            p.Options,
+		Retry:              p.Retry,
 
 		PriceInputPerM:      p.PriceInputPerM,
 		PriceOutputPerM:     p.PriceOutputPerM,

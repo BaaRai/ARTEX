@@ -72,6 +72,12 @@ const MAX_TOKENS_FIELDS: { value: string; label: string }[] = [
   { value: NONE, label: t("max_tokens (default)") },
   { value: "max_completion_tokens", label: "max_completion_tokens" },
 ];
+const CYBER_ACCESS_PROGRAMS: { value: string; label: string }[] = [
+  { value: NONE, label: t("Not sent (provider default)") },
+  { value: "standard", label: t("Standard safeguards") },
+  { value: "daybreak_blue", label: "Daybreak Blue" },
+  { value: "daybreak_red", label: "Daybreak Red" },
+];
 // The other formats hard-code their field names, so the option is meaningless for them; the hint texts spell this out.
 const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
   openai: t(
@@ -373,6 +379,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     streaming: profile?.streaming ?? true,
     maxTokens: String(profile?.max_tokens ?? 0),
     maxTokensField: fromStore(profile?.max_tokens_field),
+    cyberAccessProgram: fromStore(profile?.cyber_access_program),
     ...profileAffinityModes(profile),
     sessionHeaderKey: profile?.session_header_key ?? "",
     userAgent: profile?.user_agent ?? "",
@@ -417,6 +424,7 @@ function ProfileSheet({
     streaming,
     maxTokens,
     maxTokensField,
+    cyberAccessProgram,
     sessionHeaderMode,
     sessionRecoveryMode,
     promptCacheKeyMode,
@@ -489,6 +497,7 @@ function ProfileSheet({
         customHeaders,
         // Test with the output-cap key the profile would actually send (OpenAI reasoning models reject max_tokens).
         format === "openai" ? toStore(maxTokensField) : "",
+        format === "openai-responses" ? toStore(cyberAccessProgram) : "",
         {
           session_header_mode: sessionHeaderMode,
           session_recovery_mode: sessionRecoveryMode,
@@ -559,6 +568,7 @@ function ProfileSheet({
         // The field-name switch only matters for openai (Chat Completions); every other format falls back to the default,
         // and the backend re-applies the same normalization; this just keeps the UI from sending contradictory values.
         max_tokens_field: format === "openai" ? toStore(maxTokensField) : "",
+        cyber_access_program: format === "openai-responses" ? toStore(cyberAccessProgram) : "",
         session_header_key: sessionHeaderKey.trim(),
         user_agent: userAgent.trim(),
         custom_headers: format === "bedrock-gateway" ? customHeaders : "",
@@ -1015,6 +1025,33 @@ function ProfileSheet({
                 aria-label={t("Streaming output")}
               />
             </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+            <div className="grid gap-0.5">
+              <Label className="text-sm">{t("Cyber access program")}</Label>
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "OpenAI Responses API only. Daybreak requires approval for the API organization and project; selecting it does not grant access.",
+                )}
+              </p>
+            </div>
+            <Select
+              value={format === "openai-responses" ? cyberAccessProgram : NONE}
+              onValueChange={(v) => setField({ cyberAccessProgram: v })}
+              disabled={format !== "openai-responses"}
+            >
+              <SelectTrigger className="w-52 shrink-0">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {CYBER_ACCESS_PROGRAMS.map((o) => (
+                  <SelectItem key={o.value} value={o.value}>
+                    {o.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           <div className="grid gap-3 rounded-lg border p-3">

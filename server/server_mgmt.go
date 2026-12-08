@@ -2146,6 +2146,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		CustomHeaders       string  `json:"custom_headers"`
 		ClearCustomHeaders  bool    `json:"clear_custom_headers"`
 		Streaming           *bool   `json:"streaming"`
+		CyberAccessProgram  *string `json:"cyber_access_program"`
 		// Prices shadow the embedded fields so an omitted one keeps the stored
 		// value instead of resetting it to 0 (every save rewrites all four).
 		PriceInputPerM      *float64 `json:"price_input_per_m"`
@@ -2171,6 +2172,11 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 404, "LLM profile not found")
 			return
 		}
+	}
+	if body.CyberAccessProgram != nil {
+		p.CyberAccessProgram = *body.CyberAccessProgram
+	} else if stored != nil {
+		p.CyberAccessProgram = stored.CyberAccessProgram
 	}
 	key, opts, affinityErr := resolveAffinityInput(affinityInput{body.SessionHeaderKey, body.SessionHeaderMode, body.SessionRecoveryMode, body.PromptCacheKeyMode}, stored)
 	if affinityErr != nil {
@@ -2259,6 +2265,13 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	price(body.PriceCacheWritePerM, &p.PriceCacheWritePerM, old.PriceCacheWritePerM)
 	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
+	}
+	p.CyberAccessProgram = strings.ToLower(strings.TrimSpace(p.CyberAccessProgram))
+	if p.Format != "openai-responses" {
+		p.CyberAccessProgram = ""
+	} else if p.CyberAccessProgram != "" && p.CyberAccessProgram != "standard" && p.CyberAccessProgram != "daybreak_blue" && p.CyberAccessProgram != "daybreak_red" {
+		writeErr(w, 400, "cyber_access_program must be standard, daybreak_blue, daybreak_red, or empty")
+		return
 	}
 	// Custom User-Agent: trim and reject control characters / over-long values so a
 	// bad value can never inject a header or bloat every request. "" = no override.
