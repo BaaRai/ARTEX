@@ -26,6 +26,16 @@ import (
 //   - transcripts: conv-*.jsonl untouched for ARTEX_RETENTION_TRANSCRIPT_DAYS
 //     (default 90) — an appended transcript refreshes mtime, so a live or
 //     resumed conversation never loses its file;
+//   - audit A2 (2026-12-07), the four tables that grew without a ceiling:
+//     activity (ARTEX_RETENTION_ACTIVITY_DAYS, default 30),
+//     conversation_activities (ARTEX_RETENTION_CONVERSATION_ACTIVITIES_DAYS,
+//     default 30), decision_ledger (ARTEX_RETENTION_DECISION_LEDGER_DAYS,
+//     default 180 — it is the money-trail, kept long) and
+//     side_question_sessions (ARTEX_RETENTION_SIDE_QUESTION_DAYS, default 45)
+//     whose created_at only exists since migration 0037 — old rows age from
+//     the deploy forward. Side-question pruning is lifecycle-aware: a session
+//     whose task is still alive (any status but done/timeout) survives however
+//     old it is, because it is working memory of a run that can resume;
 //   - ANALYZE after the database prunes so the planner sees the new reality.
 //
 // Every knob accepts 0 to disable that source. The job runs once at boot and
@@ -33,12 +43,16 @@ import (
 // construction — pruning the same window twice deletes nothing the second time.
 
 type Retention struct {
-	pg             *db.DB
-	transcriptsDir string
-	llmDays        int
-	interceptDays  int
-	transcriptDays int
-	interval       time.Duration
+	pg                       *db.DB
+	transcriptsDir           string
+	llmDays                  int
+	interceptDays            int
+	transcriptDays           int
+	activityDays             int
+	conversationActivityDays int
+	decisionLedgerDays       int
+	sideQuestionDays         int
+	interval                 time.Duration
 }
 
 func envRetentionInt(name string, def int) int {
@@ -53,12 +67,16 @@ func envRetentionInt(name string, def int) int {
 
 func newRetention(pg *db.DB, dataDir string) *Retention {
 	return &Retention{
-		pg:             pg,
-		transcriptsDir: filepath.Join(dataDir, "transcripts"),
-		llmDays:        envRetentionInt("ARTEX_RETENTION_LLM_DAYS", 14),
-		interceptDays:  envRetentionInt("ARTEX_RETENTION_INTERCEPT_DAYS", 30),
-		transcriptDays: envRetentionInt("ARTEX_RETENTION_TRANSCRIPT_DAYS", 90),
-		interval:       time.Duration(envRetentionInt("ARTEX_RETENTION_INTERVAL_HOURS", 24)) * time.Hour,
+		pg:                       pg,
+		transcriptsDir:           filepath.Join(dataDir, "transcripts"),
+		llmDays:                  envRetentionInt("ARTEX_RETENTION_LLM_DAYS", 14),
+		interceptDays:            envRetentionInt("ARTEX_RETENTION_INTERCEPT_DAYS", 30),
+		transcriptDays:           envRetentionInt("ARTEX_RETENTION_TRANSCRIPT_DAYS", 90),
+		activityDays:             envRetentionInt("ARTEX_RETENTION_ACTIVITY_DAYS", 30),
+		conversationActivityDays: envRetentionInt("ARTEX_RETENTION_CONVERSATION_ACTIVITIES_DAYS", 30),
+		decisionLedgerDays:       envRetentionInt("ARTEX_RETENTION_DECISION_LEDGER_DAYS", 180),
+		sideQuestionDays:         envRetentionInt("ARTEX_RETENTION_SIDE_QUESTION_DAYS", 45),
+		interval:                 time.Duration(envRetentionInt("ARTEX_RETENTION_INTERVAL_HOURS", 24)) * time.Hour,
 	}
 }
 
@@ -76,8 +94,9 @@ func (r *Retention) Run(ctx context.Context) {
 	case err != nil:
 		log.Printf("[retention] boot prune failed: %v", err)
 	default:
-		log.Printf("[retention] boot prune: llm_records=%d intercept_pending=%d transcripts=%d",
-			counts["llm_records"], counts["intercept_pending"], counts["transcripts"])
+		log.Printf("[retention] boot prune: llm_records=%d intercept_pending=%d activity=%d conversation_activities=%d decision_ledger=%d side_question_sessions=%d transcripts=%d",
+			counts["llm_records"], counts["intercept_pending"], counts["activity"], counts["conversation_activities"],
+			counts["decision_ledger"], counts["side_question_sessions"], counts["transcripts"])
 	}
 	if r.interval <= 0 {
 		return
@@ -129,6 +148,55 @@ WHERE status <> 'pending'
 		out["intercept_pending"] = affected(res)
 		deletedSource = true
 	}
+	// Audit A2: the four tables that grew without a ceiling. Time-windowed on
+	// created_at (side_question_sessions only got one in migration 0037).
+	if r.activityDays > 0 {
+		res, err := r.pg.ExecContext(ctx, `
+DELETE FROM activity
+WHERE created_at < NOW() - ($1 || ' days')::interval`, strconv.Itoa(r.activityDays))
+		if err != nil {
+			return out, fmt.Errorf("activity: %w", err)
+		}
+		out["activity"] = affected(res)
+		deletedSource = true
+	}
+	if r.conversationActivityDays > 0 {
+		res, err := r.pg.ExecContext(ctx, `
+DELETE FROM conversation_activities
+WHERE created_at < NOW() - ($1 || ' days')::interval`, strconv.Itoa(r.conversationActivityDays))
+		if err != nil {
+			return out, fmt.Errorf("conversation_activities: %w", err)
+		}
+		out["conversation_activities"] = affected(res)
+		deletedSource = true
+	}
+	if r.decisionLedgerDays > 0 {
+		res, err := r.pg.ExecContext(ctx, `
+DELETE FROM decision_ledger
+WHERE created_at < NOW() - ($1 || ' days')::interval`, strconv.Itoa(r.decisionLedgerDays))
+		if err != nil {
+			return out, fmt.Errorf("decision_ledger: %w", err)
+		}
+		out["decision_ledger"] = affected(res)
+		deletedSource = true
+	}
+	if r.sideQuestionDays > 0 {
+		// Lifecycle-aware: sessions of a task that can still run or resume
+		// (status other than done/timeout, including paused) are working
+		// memory and survive; task-less sessions and terminal-task sessions
+		// age out. side_question_requests cascade with the session FK.
+		res, err := r.pg.ExecContext(ctx, `
+DELETE FROM side_question_sessions s
+WHERE s.created_at < NOW() - ($1 || ' days')::interval
+  AND (s.task_id IS NULL OR EXISTS (
+        SELECT 1 FROM tasks t
+        WHERE t.id = s.task_id AND t.status IN ('done','timeout')))`, strconv.Itoa(r.sideQuestionDays))
+		if err != nil {
+			return out, fmt.Errorf("side_question_sessions: %w", err)
+		}
+		out["side_question_sessions"] = affected(res)
+		deletedSource = true
+	}
 	if r.transcriptDays > 0 {
 		n, err := r.pruneTranscripts(time.Now().AddDate(0, 0, -r.transcriptDays))
 		if err != nil {
@@ -137,11 +205,10 @@ WHERE status <> 'pending'
 		out["transcripts"] = n
 	}
 	if deletedSource || out["llm_records"]+out["intercept_pending"] > 0 {
-		if _, err := r.pg.ExecContext(ctx, `ANALYZE llm_records`); err != nil {
-			log.Printf("[retention] ANALYZE llm_records failed: %v", err)
-		}
-		if _, err := r.pg.ExecContext(ctx, `ANALYZE intercept_pending`); err != nil {
-			log.Printf("[retention] ANALYZE intercept_pending failed: %v", err)
+		for _, tbl := range []string{"llm_records", "intercept_pending", "activity", "conversation_activities", "decision_ledger", "side_question_sessions"} {
+			if _, err := r.pg.ExecContext(ctx, `ANALYZE `+tbl); err != nil {
+				log.Printf("[retention] ANALYZE %s failed: %v", tbl, err)
+			}
 		}
 	}
 	return out, nil
