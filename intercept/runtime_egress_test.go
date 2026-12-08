@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -121,5 +122,46 @@ func TestRuntimeEgressConversationUsesClassicScan(t *testing.T) {
 	requests, res := g.ic.CheckTargets(ctx, g.scope, "Bash", []byte(`{"command":"curl http://198.51.100.7/"}`))
 	if res.Code != "" || len(requests) != 1 || requests[0].Reason != "no_pin" {
 		t.Fatalf("conversation skipped target scan: %+v %+v", requests, res)
+	}
+}
+
+func TestRuntimeEgressSkipsOwnTaskProxy(t *testing.T) {
+	g := newGate(t)
+	ctx := WithRuntimeEgress(g.ctx())
+	// An enabled rule keeps the classic scan on for sandboxed Bash.
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
+	check := func(ctx context.Context, command string) ([]TargetRequest, TargetResult) {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		return g.ic.CheckTargets(ctx, g.scope, "Bash", input)
+	}
+	for _, command := range []string{
+		`curl -x http://artex-egress-7:3128 https://example.com/`,
+		`ALL_PROXY=socks5h://artex-egress-7:1080 curl https://example.com/`,
+	} {
+		reqs, res := check(ctx, command)
+		if res.Code != "" || len(reqs) != 1 || reqs[0].Host != "example.com" {
+			t.Fatalf("%s: requests=%+v result=%+v, want only example.com requested", command, reqs, res)
+		}
+	}
+	// Another task's proxy, another port, or a call outside the sandbox is a target.
+	for _, tc := range []struct {
+		ctx     context.Context
+		command string
+		host    string
+		port    int
+	}{
+		{ctx, `curl -x http://artex-egress-8:3128 https://example.com/`, "artex-egress-8", 3128},
+		{ctx, `curl http://artex-egress-7:8080/`, "artex-egress-7", 8080},
+		{g.ctx(), `curl -x http://artex-egress-7:3128 https://example.com/`, "artex-egress-7", 3128},
+	} {
+		reqs, res := check(tc.ctx, tc.command)
+		if res.Code != "" || !hasRequest(reqs, TargetRequest{Host: tc.host, Port: tc.port}) {
+			t.Fatalf("%s: requests=%+v result=%+v, want %s:%d requested", tc.command, reqs, res, tc.host, tc.port)
+		}
+	}
+	// A block rule still applies to the proxy name.
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "artex-egress-7"}}
+	if _, res := check(ctx, `curl -x http://artex-egress-7:3128 https://example.com/`); res.Code != TargetRuleBlocked {
+		t.Fatalf("block rule on the proxy lost: %+v", res)
 	}
 }

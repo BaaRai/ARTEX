@@ -1,6 +1,12 @@
 package intercept
 
-import "context"
+import (
+	"context"
+	"strconv"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
+)
 
 type runtimeEgressKey struct{}
 
@@ -57,4 +63,18 @@ func (i *Interceptor) runtimeEgressMayOwnCall(ctx context.Context, scope TargetS
 		}
 	}
 	return true, TargetResult{}
+}
+
+// ownEgressProxyKeys lists the task's own egress proxy, on its HTTP and SOCKS
+// ports, for a call the sandbox runs. The worker reaches the network only
+// through that proxy, which applies the task's egress policy itself, so it is
+// infrastructure and never a target to approve: the panel cannot even resolve
+// its name, which exists only on the task network.
+func ownEgressProxyKeys(ctx context.Context, ref db.TargetScopeRef) []string {
+	enabled, _ := ctx.Value(runtimeEgressKey{}).(bool)
+	if !enabled || ref.TaskID <= 0 {
+		return nil
+	}
+	host := sandbox.ProxyContainerName(strconv.FormatInt(ref.TaskID, 10))
+	return []string{db.TargetKey(host, sandbox.DefaultProxyPort), db.TargetKey(host, sandbox.DefaultSocksPort)}
 }

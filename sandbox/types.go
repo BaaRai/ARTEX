@@ -58,6 +58,10 @@ const (
 	WorkerPycachePrefix = "/usr/local/lib/artex-pycache"
 )
 
+// ProxyContainerName is the Docker name of a task's egress proxy: the host the
+// worker's HTTP_PROXY and ALL_PROXY point at on the task network.
+func ProxyContainerName(taskID string) string { return "artex-egress-" + taskID }
+
 // Typed client / runner errors.
 var (
 	ErrRunnerUnavailable = errors.New("sandbox runner unavailable")
