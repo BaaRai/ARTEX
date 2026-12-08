@@ -46,11 +46,14 @@ func TestSandboxPreparedSharedBrowserMCPIsNarrowlyAllowlisted(t *testing.T) {
 	withSandboxRequired(t)
 	ctx := t.Context()
 	prepared := &db.MCPServer{
-		Name: "browser", Transport: "stdio", Command: "missing-playwright-mcp",
+		Name: "browser", Transport: "stdio", Command: filepath.Join(t.TempDir(), "playwright-mcp"),
 		Args: json.RawMessage(`["--cdp-endpoint","ws://127.0.0.1:9222/cdp/test-token/devtools/browser"]`),
 	}
 	if !isPreparedSharedBrowserMCP(prepared) {
 		t.Fatal("prepared loopback shared-browser MCP was not recognized")
+	}
+	if _, err := connectMCP(ctx, prepared, ExecPrivilege{}); err == nil || !strings.Contains(err.Error(), "task-scoped stdio MCP requires task context") {
+		t.Fatalf("generic stdio dispatch bypassed the sandbox runner: %v", err)
 	}
 	for name, row := range map[string]*db.MCPServer{
 		"ordinary stdio": {Name: "other", Transport: "stdio", Command: "playwright-mcp", Args: prepared.Args},
