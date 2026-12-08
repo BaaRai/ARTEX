@@ -141,7 +141,7 @@ func PrepareConfigUpdate(kind string, stored, incoming map[string]any) (map[stri
 	// an early return, and placing it later would cover only the "address
 	// changed" path (the first version got exactly this wrong, and the test
 	// caught it right away).
-	if err := rejectMaskedInContainers(incoming, secrets); err != nil {
+	if err := RejectMaskedInContainers(incoming, secrets); err != nil {
 		return nil, err
 	}
 
@@ -185,7 +185,7 @@ func PrepareConfigUpdate(kind string, stored, incoming map[string]any) (map[stri
 	return MergeConfig(stored, incoming), nil
 }
 
-// rejectMaskedInContainers rejects submissions that embed the masking sentinel
+// RejectMaskedInContainers rejects submissions that embed the masking sentinel
 // inside non-string structures.
 //
 // The masking mechanism rests on the premise that "the whole value is a string".
@@ -193,7 +193,7 @@ func PrepareConfigUpdate(kind string, stored, incoming map[string]any) (map[stri
 // the string "__masked__") or submitted as a whole; stuffing the sentinel inside
 // the object can neither express "keep unchanged" nor avoid being stored as a
 // real value.
-func rejectMaskedInContainers(incoming map[string]any, secretKeys []string) error {
+func RejectMaskedInContainers(incoming map[string]any, secretKeys []string) error {
 	for _, key := range secretKeys {
 		raw, present := incoming[key]
 		if !present {

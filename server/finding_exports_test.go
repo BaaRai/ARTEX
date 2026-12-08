@@ -29,6 +29,9 @@ func TestFindingExportConfigValidation(t *testing.T) {
 		`{"url":"https://example.test","headers":{"Host":"example.test"}}`,
 		`{"url":"https://example.test","headers":{"Content-Length":"0"}}`,
 		`{"url":"https://example.test","headers":{"X-Test":12}}`,
+		`{"url":"https://example.test","headers":"__masked__"}`,
+		`{"url":"https://example.test","headers":{"Authorization":"__masked__"}}`,
+		`{"url":"https://example.test","headers":{"Authorization":"Bearer __masked__:…SECRET"}}`,
 		`{"url":"https://example.test","body_template":"{{"}`,
 		`{"URL":"https://example.test","Headers":{"Authorization":"Bearer TEST_ONLY"}}`,
 		`{"url":"https://example.test","Headers":{"Authorization":"Bearer TEST_ONLY"}}`,
@@ -47,14 +50,109 @@ func TestFindingExportConfigValidation(t *testing.T) {
 	}
 }
 
-func TestFindingExportServiceMaskRejectsNonCanonicalKeys(t *testing.T) {
+func TestFindingExportServiceMasksLegacyKeys(t *testing.T) {
 	for _, raw := range []string{
 		`{"URL":"https://example.test/TEST_URL_SECRET","Headers":{"Authorization":"Bearer TEST_HEADER_SECRET"}}`,
-		`{"url":"https://example.test/TEST_URL_SECRET","headers":{"Authorization":"Bearer TEST_HEADER_SECRET"},"extra":"TEST_SECRET"}`,
+		`{"url":"https://example.test/TEST_URL_SECRET","headers":{"Authorization":"Bearer TEST_HEADER_SECRET"},"extra":"TEST_EXTRA_SECRET"}`,
 	} {
-		if service, err := maskedFindingExportService(&db.FindingExportService{Config: json.RawMessage(raw)}); err == nil || service != nil {
-			t.Fatal("returned a non-canonical stored configuration")
+		stored := &db.FindingExportService{ID: 1, Name: "legacy", Config: json.RawMessage(raw)}
+		service, err := maskedFindingExportService(stored)
+		if err != nil {
+			t.Fatal(err)
 		}
+		var cfg map[string]any
+		if json.Unmarshal(service.Config, &cfg) != nil || len(cfg) != 4 || cfg["method"] != "POST" || cfg["headers"] != notify.MaskedPrefix || cfg["url"] != notify.MaskedValue("https://example.test/TEST_URL_SECRET") {
+			t.Fatalf("legacy config was not canonicalized and masked: %s", service.Config)
+		}
+		if strings.Contains(string(service.Config), "TEST_HEADER_SECRET") || strings.Contains(string(service.Config), "TEST_EXTRA_SECRET") || string(stored.Config) != raw {
+			t.Fatal("masking exposed a secret or modified the stored configuration")
+		}
+	}
+}
+
+func TestFindingExportLegacyServiceManagement(t *testing.T) {
+	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	s, finding, request := trafficEvidenceServer(t)
+	calls := 0
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != "PUT" || r.Header.Get("Authorization") != "Bearer TEST_HEADER_SECRET" {
+			t.Error("legacy export lost its method or credentials")
+		}
+		w.WriteHeader(204)
+	}))
+	defer receiver.Close()
+	const template = `{"legacy":true,"findings":{{json .Findings}}}`
+	legacyConfig, _ := json.Marshal(map[string]any{
+		"URL": receiver.URL, "Method": "PUT", "Headers": map[string]string{"Authorization": "Bearer TEST_HEADER_SECRET"},
+		"Body_Template": template, "extra": "TEST_EXTRA_SECRET",
+	})
+	healthyInput, _ := json.Marshal(map[string]any{"name": "healthy", "config": findingExportConfig{URL: receiver.URL}})
+	healthyResponse := request("POST", "/api/finding-export-services", string(healthyInput))
+	var healthy db.FindingExportService
+	if healthyResponse.Code != 200 || json.Unmarshal(healthyResponse.Body.Bytes(), &healthy) != nil || healthy.ID <= 0 {
+		t.Fatalf("could not create a healthy service: %d", healthyResponse.Code)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteFindingExportService(context.Background(), healthy.ID) })
+	for _, mode := range []string{"masked", "replacement"} {
+		t.Run(mode, func(t *testing.T) {
+			id, err := s.m.pg.SaveFindingExportService(t.Context(), &db.FindingExportService{Name: mode, Config: legacyConfig})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.m.pg.DeleteFindingExportService(context.Background(), id) })
+			w := request("GET", "/api/finding-export-services", "")
+			var services []db.FindingExportService
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &services) != nil || strings.Contains(w.Body.String(), receiver.URL) || strings.Contains(w.Body.String(), "TEST_HEADER_SECRET") || strings.Contains(w.Body.String(), "TEST_EXTRA_SECRET") {
+				t.Fatalf("legacy row broke the list or leaked credentials: %d %s", w.Code, w.Body.String())
+			}
+			var masked json.RawMessage
+			var foundHealthy bool
+			for _, service := range services {
+				if service.ID == id {
+					masked = service.Config
+				}
+				if service.ID == healthy.ID {
+					foundHealthy = true
+				}
+			}
+			if masked == nil || !foundHealthy {
+				t.Fatal("a legacy or healthy service disappeared from the list")
+			}
+			path := fmt.Sprintf("/api/finding-export-services/%d", id)
+			if w := request("PUT", path, `{"name":"unsafe change","config":{"url":"https://other.example.test","headers":"__masked__"}}`); w.Code != 400 {
+				t.Fatalf("legacy destination changed with retained credentials: %d", w.Code)
+			}
+			w = request("POST", fmt.Sprintf("/api/exploration/findings/export?scope=selected&ids=%d", finding.FindingID), fmt.Sprintf(`{"service_id":%d}`, id))
+			if w.Code != 200 {
+				t.Fatalf("legacy service could not export: %d %s", w.Code, w.Body.String())
+			}
+			stored, err := s.m.pg.FindingExportServiceByID(t.Context(), id)
+			if err != nil || string(stored.Config) != string(legacyConfig) {
+				t.Fatalf("reading or rejecting an update rewrote the old configuration: %v", err)
+			}
+			update := fmt.Sprintf(`{"name":"renamed","config":%s}`, masked)
+			wantURL, wantAuth := receiver.URL, "Bearer TEST_HEADER_SECRET"
+			if mode == "replacement" {
+				wantURL, wantAuth = receiver.URL+"/replacement", "Bearer REPLACEMENT"
+				config, _ := json.Marshal(findingExportConfig{URL: wantURL, Method: "PUT", Headers: map[string]string{"Authorization": wantAuth}, BodyTemplate: template})
+				update = fmt.Sprintf(`{"name":"repaired","config":%s}`, config)
+			}
+			if w := request("PUT", path, update); w.Code != 200 {
+				t.Fatalf("could not update a legacy service: %d %s", w.Code, w.Body.String())
+			}
+			stored, err = s.m.pg.FindingExportServiceByID(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := decodeFindingExportConfig(stored.Config)
+			if err != nil || cfg.URL != wantURL || cfg.Method != "PUT" || cfg.Headers["Authorization"] != wantAuth || cfg.BodyTemplate != template {
+				t.Fatalf("legacy update lost the configured values: %v", err)
+			}
+		})
+	}
+	if calls != 2 {
+		t.Fatalf("legacy exports sent %d requests, want 2", calls)
 	}
 }
 
@@ -222,6 +320,8 @@ func TestFindingExportServicesAndReports(t *testing.T) {
 			{"URL": "https://other.example.test/receive", "headers": notify.MaskedPrefix},
 			{"url": cfg["url"], "Headers": map[string]string{"Authorization": "Bearer REPLACEMENT"}},
 			{"url": cfg["url"], "extra": notify.MaskedPrefix},
+			{"url": cfg["url"], "headers": map[string]string{"Authorization": notify.MaskedPrefix}},
+			{"url": cfg["url"], "headers": map[string]string{"Authorization": "Bearer " + notify.MaskedValue("TEST_HEADER_SECRET")}},
 		} {
 			input, _ := json.Marshal(map[string]any{"name": name, "config": config})
 			for _, method := range []string{"POST", "PUT"} {

@@ -105,12 +105,17 @@ success fields inside the receiver's response are not interpreted.
 Service configurations are encrypted at rest with ARTEX's existing secret key.
 Configuration keys are case-sensitive: only `url`, `method`, `headers` and
 `body_template` are accepted.
+Previously saved mixed-case keys are normalized when read, before masking and
+destination checks, without rewriting the stored configuration. Saving an edit
+persists the standard keys. Other legacy keys are excluded from API responses.
 API responses mask URLs and headers. When editing, keep masked values unchanged
 to preserve the stored credentials, or enter replacements. Changing the URL
 requires re-entering the headers (use `{}` when no credentials are needed), so
 old credentials cannot silently be forwarded to a new receiver. Put credentials
 in request headers rather than the body template, which remains visible in the
-editor. Existing notification channels and configuration are independent.
+editor. Masking placeholders are accepted only for an entire saved field when
+editing; they cannot be embedded inside header names or values on create or
+update. Existing notification channels and configuration are independent.
 
 Delivery uses the existing notification HTTP guard: intranet services are
 supported, loopback/link-local targets require the existing

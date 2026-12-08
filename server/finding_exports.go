@@ -59,6 +59,9 @@ func decodeFindingExportConfig(raw json.RawMessage) (findingExportConfig, error)
 	if err := validateFindingExportConfigKeys(fields); err != nil {
 		return cfg, err
 	}
+	if err := notify.RejectMaskedInContainers(fields, []string{"url", "headers"}); err != nil {
+		return cfg, err
+	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return cfg, errors.New("invalid export service configuration")
 	}
@@ -86,12 +89,25 @@ func decodeFindingExportConfig(raw json.RawMessage) (findingExportConfig, error)
 	return cfg, nil
 }
 
+func canonicalStoredFindingExportConfig(raw json.RawMessage) (json.RawMessage, error) {
+	// Older saves accepted case-insensitive keys; normalize before masking or merging.
+	var cfg findingExportConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, errors.New("invalid stored export service")
+	}
+	if cfg.Method == "" {
+		cfg.Method = http.MethodPost
+	}
+	return json.Marshal(cfg)
+}
+
 func maskedFindingExportService(service *db.FindingExportService) (*db.FindingExportService, error) {
-	var cfg map[string]any
-	if err := json.Unmarshal(service.Config, &cfg); err != nil {
+	canonical, err := canonicalStoredFindingExportConfig(service.Config)
+	if err != nil {
 		return nil, err
 	}
-	if err := validateFindingExportConfigKeys(cfg); err != nil {
+	var cfg map[string]any
+	if err := json.Unmarshal(canonical, &cfg); err != nil {
 		return nil, err
 	}
 	raw, err := json.Marshal(notify.MaskConfig(notify.KindWebhook, cfg))
@@ -146,8 +162,13 @@ func (s *Server) saveFindingExportService(w http.ResponseWriter, r *http.Request
 			findingExportServiceError(w, err)
 			return
 		}
+		canonical, err := canonicalStoredFindingExportConfig(stored.Config)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 		var config map[string]any
-		if err := json.Unmarshal(stored.Config, &config); err != nil || validateFindingExportConfigKeys(config) != nil {
+		if err := json.Unmarshal(canonical, &config); err != nil {
 			writeErr(w, 500, "invalid stored export service")
 			return
 		}
@@ -341,7 +362,12 @@ func (s *Server) exportFindingsToService(w http.ResponseWriter, r *http.Request)
 		findingExportServiceError(w, err)
 		return
 	}
-	cfg, err := decodeFindingExportConfig(service.Config)
+	canonical, err := canonicalStoredFindingExportConfig(service.Config)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	cfg, err := decodeFindingExportConfig(canonical)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
