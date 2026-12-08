@@ -50,6 +50,7 @@ type taskContainers struct {
 	taskID    string
 	workerID  string
 	proxyID   string
+	proxyAddr string // the proxy's address on netName
 	netName   string
 	scopeHash string
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
@@ -668,7 +669,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	taskID := tc.taskID
 	netName := b.cfg.TaskNetPrefix + taskID
 	tc.netName = netName
-	proxyName := "artex-egress-" + taskID
+	proxyName := ProxyName(taskID)
 	workerName := "artex-worker-" + taskID
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs)
 
@@ -676,7 +677,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		proxyOK := tc.proxyID != "" && b.startContainer(ctx, tc.proxyID) == nil
 		if !proxyOK && tc.proxyID != "" {
 			b.removeContainer(ctx, tc.proxyID)
-			tc.proxyID = ""
+			tc.proxyID, tc.proxyAddr = "", ""
 		}
 		if proxyOK {
 			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
@@ -715,7 +716,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	if tc.proxyID == "" || tc.scopeHash != sh {
 		// The old proxy goes first: it must not outlive a failed replacement.
 		b.removeContainer(ctx, proxyName)
-		tc.proxyID = ""
+		tc.proxyID, tc.proxyAddr = "", ""
 		never, err := b.proxyNeverList(ctx, netName)
 		if err != nil {
 			return nil, err
@@ -766,6 +767,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 			return nil, err
 		}
 		tc.proxyID = pid
+		tc.proxyAddr = b.containerAddr(ctx, pid, netName)
 		tc.scopeHash = sh
 	}
 
@@ -867,12 +869,39 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	}
 	tc.cleanupMu.Lock()
 	workerID := tc.workerID
+	proxyHosts := []string{ProxyName(taskID)}
+	if tc.proxyAddr != "" {
+		proxyHosts = append(proxyHosts, tc.proxyAddr)
+	}
 	tc.cleanupMu.Unlock()
 	if workerID == "" {
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
 	}
 
-	return b.execContainer(ctx, workerID, req, func(ctx context.Context) error { return b.removeExecWorker(ctx, tc, workerID) })
+	resp, err := b.execContainer(ctx, workerID, req, func(ctx context.Context) error { return b.removeExecWorker(ctx, tc, workerID) })
+	resp.ProxyHosts = proxyHosts
+	return resp, err
+}
+
+// containerAddr returns the address of a container on a network, or "" when
+// the inspect fails: the address only labels the proxy for the panel.
+func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) string {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var info struct {
+		NetworkSettings struct {
+			Networks map[string]struct {
+				IPAddress string `json:"IPAddress"`
+			} `json:"Networks"`
+		} `json:"NetworkSettings"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&info) != nil {
+		return ""
+	}
+	return info.NetworkSettings.Networks[netName].IPAddress
 }
 
 func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error) (ExecResponse, error) {

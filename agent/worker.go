@@ -596,7 +596,7 @@ func writeIntentAutoScope(as *db.AssetStore, taskID int64, assets []*db.Asset, c
 		if a == nil {
 			continue
 		}
-		_ = as.AddAutoScope(taskID, a.Type, a.Domain, a.URL, a.IP)
+		_ = as.AddAutoScope(taskID, a.Type, notSandboxProxy(taskID, a.Domain), notSandboxProxy(taskID, a.URL), notSandboxProxy(taskID, a.IP))
 	}
 }
 
