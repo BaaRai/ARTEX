@@ -19,6 +19,7 @@ const (
 	EnvProxyImage    = "ARTEX_EGRESS_PROXY_IMAGE"
 	EnvWorkspaceRoot = "ARTEX_WORKSPACE_ROOT"
 	EnvAuditRoot     = "ARTEX_AUDIT_ROOT"
+	EnvSkillRoot     = "ARTEX_SKILL_ROOT"
 	EnvTaskNetPrefix = "ARTEX_TASK_NET_PREFIX"
 	EnvEgressNet     = "ARTEX_EGRESS_NET"
 	EnvRunnerBackend = "ARTEX_RUNNER_BACKEND"
@@ -32,6 +33,7 @@ const (
 	DefaultProxyImage    = "artex-egress-proxy:local"
 	DefaultWorkspaceRoot = "/app/data/tasks"
 	DefaultAuditRoot     = "/app/data/egress-audit"
+	DefaultSkillRoot     = "/app/skills"
 	DefaultTaskNetPrefix = "artex-task-"
 	DefaultEgressNet     = "egress-net"
 

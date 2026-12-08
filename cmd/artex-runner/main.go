@@ -50,6 +50,7 @@ func parseDNSList(v string) []string {
 func buildBackend() (sandbox.Backend, error) {
 	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
 	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
+	skillRoot := envOr(sandbox.EnvSkillRoot, sandbox.DefaultSkillRoot)
 	workerImage := envOr(sandbox.EnvWorkerImage, sandbox.DefaultWorkerImage)
 	proxyImage := envOr(sandbox.EnvProxyImage, sandbox.DefaultProxyImage)
 
@@ -68,6 +69,8 @@ func buildBackend() (sandbox.Backend, error) {
 			HostWorkspaceRoot: envOr("ARTEX_HOST_WORKSPACE_ROOT", wsRoot),
 			AuditRoot:         auditRoot,
 			HostAuditRoot:     envOr("ARTEX_HOST_AUDIT_ROOT", auditRoot),
+			SkillRoot:         skillRoot,
+			HostSkillRoot:     envOr("ARTEX_HOST_SKILL_ROOT", skillRoot),
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),

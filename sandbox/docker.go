@@ -32,7 +32,15 @@ type DockerConfig struct {
 	HostWorkspaceRoot string // host path used in Docker bind mounts (defaults to WorkspaceRoot)
 	AuditRoot         string // proxy-only egress audit log dir (never mounted into worker)
 	HostAuditRoot     string // host path used in Docker bind mounts for AuditRoot
-	TaskNetPrefix     string // default artex-task-
+	// SkillRoot is the runner-side path where the skills tree is mounted
+	// (default /app/skills); HostSkillRoot is the host path used to bind that
+	// tree read-only into every worker at /app/skills, so file-shipping skills
+	// (api-recon's spider/wordlist, etc.) are reachable from the worker shell.
+	// Empty SkillRoot disables the mount. HostSkillRoot defaults to SkillRoot and
+	// is auto-resolved from the runner's own mounts when left relative.
+	SkillRoot     string
+	HostSkillRoot string
+	TaskNetPrefix string // default artex-task-
 	EgressNet         string // default egress-net
 	// TaskDNS overrides the DNS servers of the egress proxy. The worker does
 	// not resolve names, so it keeps no DNS configuration. Empty keeps
@@ -611,6 +619,50 @@ func (b *DockerBackend) hostTaskDir(ctx context.Context, taskID string) string {
 	return filepath.Join(b.resolveHostWorkspaceRoot(ctx), taskID)
 }
 
+// resolveHostSkillRoot returns the host path that backs the skills tree, used to
+// bind it read-only into workers. Mirrors resolveHostWorkspaceRoot: an absolute
+// override wins; otherwise the runner inspects its own mounts to find the host
+// source backing SkillRoot (/app/skills). Empty SkillRoot disables the mount.
+func (b *DockerBackend) resolveHostSkillRoot(ctx context.Context) string {
+	if b.cfg.SkillRoot == "" {
+		return ""
+	}
+	if filepath.IsAbs(b.cfg.HostSkillRoot) && b.cfg.HostSkillRoot != b.cfg.SkillRoot {
+		return b.cfg.HostSkillRoot
+	}
+	hostname, err := os.Hostname()
+	if err == nil && hostname != "" {
+		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
+		if err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var info struct {
+					Mounts []struct {
+						Source      string `json:"Source"`
+						Destination string `json:"Destination"`
+					} `json:"Mounts"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&info) == nil {
+					cleanSkill := filepath.Clean(b.cfg.SkillRoot)
+					for _, m := range info.Mounts {
+						if filepath.Clean(m.Destination) == cleanSkill && m.Source != "" {
+							b.cfg.HostSkillRoot = m.Source
+							return m.Source
+						}
+					}
+				}
+			}
+		}
+	}
+	if b.cfg.HostSkillRoot != "" {
+		if abs, err := filepath.Abs(b.cfg.HostSkillRoot); err == nil {
+			return abs
+		}
+		return b.cfg.HostSkillRoot
+	}
+	return ""
+}
+
 func (b *DockerBackend) localTaskDir(taskID string) string {
 	return filepath.Join(b.cfg.WorkspaceRoot, taskID)
 }
@@ -764,6 +816,13 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		b.removeContainer(ctx, workerName)
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
+		// The per-task workspace is always mounted rw; the skills tree is mounted
+		// read-only at /app/skills when configured, so file-shipping skills can be
+		// copied from there into the workspace (never written back).
+		workerBinds := []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"}
+		if skillSrc := b.resolveHostSkillRoot(ctx); skillSrc != "" {
+			workerBinds = append(workerBinds, skillSrc+":"+DefaultSkillRoot+":ro")
+		}
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
@@ -808,7 +867,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
-				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+				"Binds":       workerBinds,
 				"NetworkMode": netName,
 			},
 		}

@@ -40,6 +40,44 @@ services:
       - keys:/app/keys
       - skills:/app/skills
 
+  # The panel writes each task's per-intent run directories (tasks/<id>/main,
+  # tasks/<id>/i<n>) into the Docker-managed `data` volume above. The runner and
+  # the disposable worker containers it spawns must read and write that SAME
+  # storage, or the worker's /workspace (bound from the runner's host-workspace
+  # root) is empty and the agent's shell fails with a missing /workspace cwd.
+  # The base file points the runner at host binds (./data/tasks,
+  # ./data/egress-audit) that are a DIFFERENT, empty location on Docker Desktop,
+  # so override them here to the same named volume (matched by target path).
+  artex-runner:
+    volumes:
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - type: volume
+        source: data
+        target: /app/data/tasks
+        volume:
+          subpath: tasks
+      - type: volume
+        source: data
+        target: /app/data/egress-audit
+        volume:
+          subpath: egress-audit
+      # Same split applies to skills: the panel reads them from the `skills`
+      # named volume, so the runner must bind that same volume into workers.
+      - skills:/app/skills:ro
+    environment:
+      # A subpath volume mount reports its Source as the volume ROOT (without the
+      # subpath), so the runner's host-path auto-detection cannot derive the
+      # correct worker bind source. Pin it explicitly to the volume's in-VM path
+      # so each worker binds <volume>/tasks/<id> -> /workspace and the proxy binds
+      # the matching audit dir. Depends on the compose project name being `artex`
+      # (volume `artex_data`); adjust if you run with a different project name.
+      ARTEX_HOST_WORKSPACE_ROOT: /var/lib/docker/volumes/artex_data/_data/tasks
+      ARTEX_HOST_AUDIT_ROOT: /var/lib/docker/volumes/artex_data/_data/egress-audit
+      # /app/skills is the whole `skills` volume (no subpath), so its reported
+      # mount Source is already correct and auto-detection would also work; pin it
+      # explicitly for parity with the roots above.
+      ARTEX_HOST_SKILL_ROOT: /var/lib/docker/volumes/artex_skills/_data
+
 volumes:
   data:
   keys:
