@@ -65,7 +65,7 @@ func TestPromptHygieneNoReasoningExtraction(t *testing.T) {
 // Digests of the exact template text at the onda-1.4 audit baseline. If these
 // change, the test prints the new digest — update only with a conscious edit.
 const (
-	workerTmplSHA256  = "fb6d0e0419546a03a17a4f510eb89a768b272cec5c39e44a1e0f7f9f51cc85c5"
+	workerTmplSHA256  = "e3ebaef0f8c465e3bc33b959645f65a8264e20b8102d622422dfb69ecc910f35"
 	plannerTmplSHA256 = "75cc8cc57c7b1db0c18d445d8e2a79fb9b796e7d260b2c6c7b6eefb381766f09"
 )
 

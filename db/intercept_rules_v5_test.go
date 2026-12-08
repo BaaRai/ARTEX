@@ -17,14 +17,14 @@ func TestMoneyWriteAskRuleSeeded(t *testing.T) {
 
 	// The flag gate would make every run after the first a no-op; clear it so
 	// the seed actually executes here.
-	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v5'`); err != nil {
+	if _, err := d.Exec(`DELETE FROM settings WHERE key IN ('intercept_default_rules_v5', 'money_write_rule_seeded')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.seedDefaultInterceptRulesV5(); err != nil {
+	if err := d.seedBuiltInMoneyRule(); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	// Idempotence: a second run must not duplicate the row.
-	if err := d.seedDefaultInterceptRulesV5(); err != nil {
+	if err := d.seedBuiltInMoneyRule(); err != nil {
 		t.Fatalf("re-seed: %v", err)
 	}
 
@@ -53,10 +53,10 @@ func TestMoneyWriteAskRuleSeeded(t *testing.T) {
 	if _, err := d.Exec(`UPDATE intercept_rules SET pattern='operator-edited' WHERE name=$1`, name); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v5'`); err != nil {
+	if _, err := d.Exec(`DELETE FROM settings WHERE key IN ('intercept_default_rules_v5', 'money_write_rule_seeded')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.seedDefaultInterceptRulesV5(); err != nil {
+	if err := d.seedBuiltInMoneyRule(); err != nil {
 		t.Fatalf("seed after edit: %v", err)
 	}
 	if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&pattern); err != nil {
@@ -84,10 +84,10 @@ func TestMoneyWriteRuleBootSync(t *testing.T) {
 	defer d.Close()
 
 	// Make sure the built-in row exists to be synced.
-	if _, err := d.Exec(`DELETE FROM settings WHERE key IN ('intercept_default_rules_v5', $1)`, moneyPatternStampKey); err != nil {
+	if _, err := d.Exec(`DELETE FROM settings WHERE key IN ('intercept_default_rules_v5', 'money_write_rule_seeded', $1)`, moneyPatternStampKey); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.seedDefaultInterceptRulesV5(); err != nil {
+	if err := d.seedBuiltInMoneyRule(); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
@@ -160,7 +160,7 @@ func TestMoneyWriteRuleBootSync(t *testing.T) {
 	if _, err := d.Exec(`DELETE FROM settings WHERE key=$1`, moneyPatternStampKey); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.seedDefaultInterceptRulesV5(); err != nil {
+	if err := d.seedBuiltInMoneyRule(); err != nil {
 		t.Fatalf("re-seed: %v", err)
 	}
 	if err := d.syncBuiltInMoneyRule(); err != nil {

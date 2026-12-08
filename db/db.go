@@ -368,6 +368,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV5(); err != nil {
 		return fmt.Errorf("seed intercept rules v5: %w", err)
 	}
+	if err := d.seedBuiltInMoneyRule(); err != nil {
+		return fmt.Errorf("seed intercept money-write rule: %w", err)
+	}
 	if err := d.syncBuiltInMoneyRule(); err != nil {
 		return fmt.Errorf("sync intercept money-write rule: %w", err)
 	}
@@ -997,6 +1000,30 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 // moneyPatternStampKey records which vocabulary the built-in row was last known
 // to carry, so the sync can distinguish a shipped row from an operator's edit.
 const moneyPatternStampKey = "intercept_money_write_pattern"
+
+// seedBuiltInMoneyRule insere o ask-gate de escrita de dinheiro (onda 7 T4) como
+// regra [built-in] comum: insert-if-absent POR NOME, prioridade 75 (abaixo dos denies
+// destrutivo/exfil 80/100). Era corpo da seedDefaultInterceptRulesV5; o merge trouxe a
+// V5 do base (regra "pipe into a shell") e esta regra ficou sem seeder, então nenhuma
+// instalação nova recebia a linha. Chave de setting própria porque a V5 do base usa
+// intercept_default_rules_v5.
+func (d *DB) seedBuiltInMoneyRule() error {
+	if v, _, _ := d.GetSetting("money_write_rule_seeded"); v == "done" {
+		return nil
+	}
+	const name = MoneyWriteRuleName
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 75, 'tool_input', 'regex', $2, 'ask', $3, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+		name,
+		MoneyWritePattern,
+		MoneyWriteRuleMessage,
+	); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("money_write_rule_seeded", "done")
+}
 
 // syncBuiltInMoneyRule re-points an already-seeded built-in rule at the current
 // MoneyWritePattern (onda 13). The v5 seed inserts BY NAME only and is gated by
