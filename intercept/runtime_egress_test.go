@@ -1,8 +1,10 @@
 package intercept
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -121,5 +123,57 @@ func TestRuntimeEgressConversationUsesClassicScan(t *testing.T) {
 	requests, res := g.ic.CheckTargets(ctx, g.scope, "Bash", []byte(`{"command":"curl http://198.51.100.7/"}`))
 	if res.Code != "" || len(requests) != 1 || requests[0].Reason != "no_pin" {
 		t.Fatalf("conversation skipped target scan: %+v %+v", requests, res)
+	}
+}
+
+// A sandboxed call of a task may name that task's own egress proxy on its
+// proxy ports without an approval; the real target is still gated.
+func TestRuntimeEgressExemptsOwnProxyPorts(t *testing.T) {
+	g := newGate(t)
+	sandboxed := WithRuntimeEgress(g.ctx())
+	// An enabled rule keeps the target scan on for sandboxed Bash.
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
+	check := func(ctx context.Context, command string) ([]TargetRequest, TargetResult) {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		return g.ic.CheckTargets(ctx, g.scope, "Bash", input)
+	}
+	for _, command := range []string{
+		`curl -x http://artex-egress-7:3128 https://app.example.com/`,
+		`ALL_PROXY=socks5h://ARTEX-EGRESS-7:1080 curl https://app.example.com/`,
+		`exec 3<>/dev/tcp/artex-egress-7/3128; curl https://app.example.com/`,
+	} {
+		reqs, res := check(sandboxed, command)
+		if res.Code != "" || len(reqs) != 1 || reqs[0].Host != "app.example.com" {
+			t.Fatalf("%s: requests=%+v result=%+v, want only app.example.com", command, reqs, res)
+		}
+	}
+	if reqs, res := check(sandboxed, `bash -c 'cat < /dev/null > /dev/tcp/artex-egress-7/3128'`); res.Code != "" || len(reqs) != 0 {
+		t.Fatalf("proxy-only command: requests=%+v result=%+v, want a pass", reqs, res)
+	}
+	if !strings.Contains(strings.Join(g.store.outcomes(), " "), "allowed/exempt") {
+		t.Fatalf("rows = %v, want the exempt pass logged", g.store.outcomes())
+	}
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		command string
+		port    int
+		host    string
+	}{
+		{"another task's proxy", sandboxed, `curl -x http://artex-egress-8:3128 https://app.example.com/`, 3128, "artex-egress-8"},
+		{"another port", sandboxed, `curl http://artex-egress-7:8080/`, 8080, "artex-egress-7"},
+		{"unsandboxed call", g.ctx(), `curl -x http://artex-egress-7:3128 https://app.example.com/`, 3128, "artex-egress-7"},
+	} {
+		reqs, res := check(tc.ctx, tc.command)
+		if res.Code != "" || !hasRequest(reqs, TargetRequest{Host: tc.host, Port: tc.port}) {
+			t.Fatalf("%s: requests=%+v result=%+v, want %s:%d requested", tc.name, reqs, res, tc.host, tc.port)
+		}
+	}
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "artex-egress-7"}}
+	if _, res := check(sandboxed, `curl -x http://artex-egress-7:3128 https://app.example.com/`); res.Code != TargetRuleBlocked {
+		t.Fatalf("block rule on the proxy: %+v, want %s", res, TargetRuleBlocked)
+	}
+	if res := GateRenderedCommand(sandboxed, "probe", `curl -x http://artex-egress-7:3128 https://app.example.com/`); res.Code != TargetRuleBlocked {
+		t.Fatalf("rendered command, block rule on the proxy: %+v, want %s", res, TargetRuleBlocked)
 	}
 }

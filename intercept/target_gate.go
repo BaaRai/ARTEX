@@ -285,6 +285,9 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the exemption list could not be read: "+err.Error())
 	}
+	for _, key := range ownProxyExemptions(c.ctx, c.ref) {
+		ex.derived[key] = true
+	}
 	grants, err := i.targets.EgressGrants(c.ref)
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the egress grants could not be read: "+err.Error())
