@@ -96,3 +96,74 @@ func TestSidecarCreatedOnPanelNetworkWhenCaptureChainSet(t *testing.T) {
 		t.Fatalf("worker create carries no CA trust env/bind; creates=%d", len(f.creates))
 	}
 }
+
+// Production shape: compose sends ARTEX_HOST_WORKSPACE_ROOT as the RELATIVE
+// "./data/tasks" (env vars are not translated by compose), and the runner runs
+// INSIDE its container where that relative path resolves against the container
+// CWD — where data/traffic is not mounted. The old captureCADirHost stat'd the
+// unresolved path, got "", and silently dropped the whole CA wiring: worker-24
+// came up without /artex-ca and every curl died with
+// "(77) error setting certificate file". The resolver that hostTaskDir uses
+// (inspect own container mounts -> absolute HOST source) must feed the CA dir
+// too.
+func TestWorkerCATrustResolvedViaContainerMountInspect(t *testing.T) {
+	f := &fakeDocker{}
+	sock := filepath.Join(fakeSockDir(t), "docker.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostName, _ := os.Hostname()
+	tmp := t.TempDir()
+	wsRoot := filepath.Join(tmp, "data", "tasks") // absolute HOST path (what the mount reports)
+	caDir := filepath.Join(tmp, "data", "traffic", "_ca")
+	for _, d := range []string{wsRoot, caDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(caDir, "full-ca-bundle.pem"), []byte("-----BEGIN CERTIFICATE-----\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/networks" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(dockerNets))
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/containers/"+hostName+"/json" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"Mounts":[{"Source":"` + strings.ReplaceAll(wsRoot, `\`, `\\`) + `","Destination":"/app/data/tasks"}]}`))
+			return
+		}
+		f.ServeHTTP(w, r)
+	})
+	srv := &http.Server{Handler: handler}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = ln.Close()
+	})
+
+	b := NewDockerBackend(DockerConfig{
+		SocketPath:        sock,
+		MainNet:           "panel-net",
+		CaptureUpstream:   "artex:8788",
+		EgressNet:         "egress-net",
+		HostWorkspaceRoot: "./data/tasks", // relative, exactly what compose exports
+		WorkspaceRoot:     "/app/data/tasks",
+	})
+
+	_, _ = b.ensureTask(context.Background(), "12", []string{"kingss.bet"}, nil)
+
+	trust := false
+	for _, body := range f.creates {
+		if strings.Contains(body, "SSL_CERT_FILE=/artex-ca/full-ca-bundle.pem") && strings.Contains(body, ":/artex-ca:ro") {
+			trust = true
+		}
+	}
+	if !trust {
+		t.Fatalf("relative HostWorkspaceRoot lost the CA wiring (mount inspect not consulted); creates=%d calls=%v", len(f.creates), f.calls)
+	}
+}
