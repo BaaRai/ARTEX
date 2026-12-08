@@ -68,18 +68,38 @@ func TestMetricsEndpoint(t *testing.T) {
 	}
 	// Um TYPE por NOME de métrica emitido (auditoria 08/12 B1): as famílias
 	// antigas passavam com um único TYPE genérico enquanto as amostras usavam
-	// outros nomes — promtool estrito leria tudo como untyped.
-	for _, name := range []string{
+	// outros nomes — promtool estrito leria tudo como untyped. Famílias cuja
+	// fonte não existe no harness (goals/intents exigem task.Store; o canário
+	// sobe Server sem store) não têm nem amostra nem TYPE — a asserção vira
+	// condicional: emitiu amostra, exige o TYPE do nome.
+	guaranteed := []string{
 		"artex_build_info", "artex_db_table_bytes",
 		"artex_refusals_24h", "artex_refusals_24h_terminal", "artex_refusals_24h_burned_tokens",
 		"artex_llm_calls", "artex_llm_input_tokens", "artex_llm_output_tokens",
 		"artex_llm_est_cost_usd", "artex_llm_priced",
-		"artex_intercept_pending", "artex_intercept_pending_total",
-		"artex_task_intents_running", "artex_task_goals_met", "artex_task_goals_total",
+		"artex_intercept_pending_total",
 		"artex_engine_active_llm_calls", "artex_engine_paused",
-	} {
+	}
+	conditional := []string{"artex_task_intents_running", "artex_task_goals_met", "artex_task_goals_total"}
+	typeOnly := []string{"artex_intercept_pending"} // família vazia é promtext válido: sem pendências, o TYPE declara e nada amostra
+	for _, name := range typeOnly {
 		if !strings.Contains(body, "# TYPE "+name+" ") {
 			t.Errorf("metric %q emitted without its own TYPE line\nbody:\n%s", name, body)
+		}
+	}
+	for _, name := range guaranteed {
+		if !strings.Contains(body, name+"{") && !strings.Contains(body, name+" ") {
+			t.Errorf("metric %q emitted without any sample\nbody:\n%s", name, body)
+		}
+		if !strings.Contains(body, "# TYPE "+name+" ") {
+			t.Errorf("metric %q emitted without its own TYPE line\nbody:\n%s", name, body)
+		}
+	}
+	for _, name := range conditional {
+		hasSample := strings.Contains(body, name+"{")
+		hasType := strings.Contains(body, "# TYPE "+name+" ")
+		if hasSample != hasType {
+			t.Errorf("metric %q: sample=%v TYPE=%v must agree\nbody:\n%s", name, hasSample, hasType, body)
 		}
 	}
 	// Merge (auditoria 08/12 M2): mesmo lane×model semeado duas vezes dá UMA
@@ -130,7 +150,7 @@ func TestMetricsLLMPricedAndMerged(t *testing.T) {
 	seedRec := func(profile string) {
 		if _, err := pg.ExecContext(ctx,
 			`INSERT INTO llm_records (ts, worker, model, profile_name, task_id, session_id, input_tokens, output_tokens, cache_write, status, response_body, raw_response)
-			 VALUES ($1,'planner','claude-x',$2,$3,'exp3-planner',1000,0,0,'ok','')`,
+			 VALUES ($1,'planner','claude-x',$2,$3,'exp3-planner',1000,0,0,'ok','','')`,
 			time.Now().UTC().Truncate(time.Microsecond), profile, idStr); err != nil {
 			t.Fatalf("seed %s: %v", profile, err)
 		}
