@@ -20,6 +20,10 @@ export function scopeApprovalTarget(row: TaskScopeRow): { kind: TaskScopeRow["ki
     case "subdomain":
       return row.domain ? { kind: row.kind, value: row.domain } : null;
     case "ip":
+      // An ip row's net is a host network (a.b.c.d/32, v6/128). Send the bare address:
+      // POST /api/tasks/{id}/scope files any value with a mask as kind=cidr, so the
+      // net would add a second, approved cidr row and leave this one pending.
+      return row.net ? { kind: row.kind, value: row.net.split("/")[0] } : null;
     case "cidr":
       return row.net ? { kind: row.kind, value: row.net } : null;
     default:

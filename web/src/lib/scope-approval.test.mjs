@@ -58,6 +58,36 @@ test("only kinds that can open egress map to an approval target", () => {
   }
 });
 
+test("an ip row is approved by its bare address, as the API returns its net with a prefix length", () => {
+  assert.deepEqual(scopeApprovalTarget(row({ kind: "ip", net: "192.0.2.9/32" })), { kind: "ip", value: "192.0.2.9" });
+  assert.deepEqual(scopeApprovalTarget(row({ kind: "ip", net: "2001:db8::1/128" })), {
+    kind: "ip",
+    value: "2001:db8::1",
+  });
+  assert.deepEqual(scopeApprovalTarget(row({ kind: "cidr", net: "192.0.2.0/24" })), {
+    kind: "cidr",
+    value: "192.0.2.0/24",
+  });
+});
+
+test("an approved ip row of this task clears the same pending ip row", () => {
+  assert.deepEqual(
+    pendingScopeApprovals(
+      [
+        row({ id: 1, task_id: 7, kind: "ip", net: "192.0.2.9/32", approved_by_operator: true }),
+        row({ id: 2, task_id: 3, kind: "ip", net: "192.0.2.9/32" }),
+      ],
+      "7",
+    ),
+    [],
+  );
+  const pending = pendingScopeApprovals([row({ kind: "ip", net: "192.0.2.9/32" })], "7");
+  assert.deepEqual(
+    pending.map((p) => ({ key: p.key, value: p.value, label: p.label })),
+    [{ key: "ip:192.0.2.9", value: "192.0.2.9", label: "192.0.2.9/32" }],
+  );
+});
+
 test("a company row without a positive id is skipped", () => {
   assert.equal(scopeApprovalTarget(row({ kind: "company" })), null);
   assert.equal(scopeApprovalTarget(row({ kind: "company", company_id: 0 })), null);
