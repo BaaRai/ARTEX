@@ -1119,6 +1119,47 @@ func captureUpstreamEnv(upstream string) string {
 	return "ARTEX_CAPTURE_UPSTREAM=" + strings.TrimSpace(upstream)
 }
 
+// captureCADirHost derives the HOST path of the panel's mitmproxy CA directory
+// from the workspace root (compose layout puts <host>/data/traffic/_ca right
+// next to <host>/data/tasks). Returns "" when the chain is off or the bundle
+// is not there yet — the worker then keeps plain system-CAS behaviour.
+//
+// Two lenses, because the runner outlives its own filesystem assumptions:
+//   - the RESOLVED host root (mount inspect) feeds the path that goes into the
+//     worker bind — the Docker daemon resolves that side on the host;
+//   - the existence check runs against the CONTAINER mirror
+//     (<WorkspaceRoot>/../traffic/_ca): inside the runner container the resolved
+//     host path is e.g. "C:\Users\...\data\tasks" — a Windows path os.Stat cannot
+//     see — while ./data/traffic is mounted read-only at /app/data/traffic.
+// Measured failure this fixes: relative ARTEX_HOST_WORKSPACE_ROOT + no traffic
+// mount => silent "" => worker-24 born without /artex-ca => every curl died on
+// "(77) error setting certificate file".
+func (b *DockerBackend) captureCADirHost(ctx context.Context) string {
+	if strings.TrimSpace(b.cfg.MainNet) == "" || strings.TrimSpace(b.cfg.CaptureUpstream) == "" {
+		return ""
+	}
+	root := b.resolveHostWorkspaceRoot(ctx)
+	if strings.TrimSpace(root) == "" {
+		return ""
+	}
+	// The resolved host path can be WINDOWS-shaped ("C:\Users\...\data\tasks")
+	// while this process runs on Linux, where filepath only splits on "/":
+	// Dir("C:\a\b") == "." and the join silently degraded to the RELATIVE
+	// "traffic/_ca", which dockerd rejected as a volume name. Normalize before
+	// touching it — forward-slash Windows paths are valid bind sources.
+	rootFs := strings.ReplaceAll(root, `\`, `/`)
+	dir := filepath.Join(filepath.Dir(strings.TrimRight(rootFs, `/`)), "traffic", "_ca")
+	if st, err := os.Stat(dir); err == nil && st.IsDir() {
+		return dir
+	}
+	if mirror := strings.TrimSpace(b.cfg.WorkspaceRoot); mirror != "" {
+		mirrorDir := filepath.Join(filepath.Dir(strings.TrimRight(mirror, `/\`)), "traffic", "_ca")
+		if st, err := os.Stat(mirrorDir); err == nil && st.IsDir() {
+			return dir // bind by HOST path; the mirror only proved existence
+		}
+	}
+	return ""
+
 func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*taskContainers, error) {
 	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)
 }
@@ -1383,6 +1424,41 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		}
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
+<<<<<<< HEAD
+=======
+		workerEnv := []string{
+			"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+			"HOME=/home/exec",
+			"LANG=C.UTF-8",
+			"TERM=xterm",
+			"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix,
+			"PYTHONDONTWRITEBYTECODE=1",
+			"PYTHONNOUSERSITE=1",
+			"HTTP_PROXY=" + proxyURL,
+			"HTTPS_PROXY=" + proxyURL,
+			"ALL_PROXY=" + socksURL,
+			"NO_PROXY=localhost,127.0.0.1",
+			"http_proxy=" + proxyURL,
+			"https_proxy=" + proxyURL,
+			"all_proxy=" + socksURL,
+			"no_proxy=localhost,127.0.0.1",
+		}
+		workerBinds := []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"}
+		// O6 capture chain: the parent MITM proxy RE-SIGNS every TLS session,
+		// so the toolchain inside the worker must trust the panel CA bundle or
+		// every HTTPS call dies on verification (measured: curl 60 without it).
+		if caDir := b.captureCADirHost(ctx); caDir != "" {
+			workerBinds = append(workerBinds, caDir+":/artex-ca:ro")
+			workerEnv = append(workerEnv,
+				"SSL_CERT_FILE=/artex-ca/full-ca-bundle.pem",
+				"CURL_CA_BUNDLE=/artex-ca/full-ca-bundle.pem",
+				"REQUESTS_CA_BUNDLE=/artex-ca/full-ca-bundle.pem",
+				"NODE_EXTRA_CA_CERTS=/artex-ca/mitmproxy-ca-cert.pem",
+			)
+		} else if strings.TrimSpace(b.cfg.CaptureUpstream) != "" {
+			log.Printf("[runner] capture chain on but %s not found; worker keeps system CAs (re-signed TLS may fail verification)", b.cfg.HostWorkspaceRoot)
+		}
+>>>>>>> fb750a41 (fix(sandbox): CA do worker morria em path Windows dentro do runner Linux — resolver de mount-inspect + lente dupla (host p/ bind, espelho de container p/ stat) + normalizacao de separador + mount ./data/traffic:ro nos 2 composes; teste novo cobre root relativo)
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
