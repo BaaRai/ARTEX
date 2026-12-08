@@ -81,6 +81,7 @@ type Client struct {
 	legacySSE    bool
 	messageURL   string
 	streamBody   io.ReadCloser
+	streamCtx    context.Context
 	streamCancel context.CancelFunc
 	streamDone   chan struct{}
 	legacyMu     sync.Mutex
@@ -263,6 +264,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		legacySSE:    true,
 		messageURL:   endpoint,
 		streamBody:   resp.Body,
+		streamCtx:    streamCtx,
 		streamCancel: cancel,
 		streamDone:   make(chan struct{}),
 		pending:      make(map[int]chan *rpcResponse),
@@ -655,6 +657,17 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	c.legacyMu.Lock()
 	defer c.legacyMu.Unlock()
 
+	select {
+	case <-c.streamDone:
+		select {
+		case err := <-c.streamErr:
+			return nil, fmt.Errorf("mcp sse stream: %w", err)
+		default:
+			return nil, errors.New("mcp sse stream closed")
+		}
+	default:
+	}
+
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -671,7 +684,13 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 			c.pendingMu.Unlock()
 		}()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.messageURL, bytes.NewReader(data))
+	postCtx, postCancel := context.WithCancel(ctx)
+	defer postCancel()
+	if c.streamCtx != nil {
+		stopPost := context.AfterFunc(c.streamCtx, postCancel)
+		defer stopPost()
+	}
+	req, err := http.NewRequestWithContext(postCtx, http.MethodPost, c.messageURL, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
@@ -695,7 +714,24 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	case response := <-responseCh:
 		return response, nil
 	case err := <-c.streamErr:
+		select {
+		case response := <-responseCh:
+			return response, nil
+		default:
+		}
 		return nil, fmt.Errorf("mcp sse stream: %w", err)
+	case <-c.streamDone:
+		select {
+		case response := <-responseCh:
+			return response, nil
+		default:
+		}
+		select {
+		case err := <-c.streamErr:
+			return nil, fmt.Errorf("mcp sse stream: %w", err)
+		default:
+			return nil, errors.New("mcp sse stream closed")
+		}
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
