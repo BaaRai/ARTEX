@@ -32,7 +32,7 @@ func toolbeltSeeds() []toolbeltBin {
 		{"sshpass", "non-interactive ssh/scp password auth (sshpass -p SECRET ssh ...) — the password rides argv, mind ps on shared hosts"},
 		{"node", "Node.js v22.23.4 (pinned tarball+sha256) JavaScript runtime for agent-generated scripts"},
 		{"npm", "npm bundled with the pinned Node — global installs land under /usr/local/lib/node_modules"},
-		{"playwright-cli", "Playwright CLI 0.1.22 with chromium preinstalled — drive SPAs post-login through Bash (`playwright-cli open --browser=chromium <url>`, then goto/click/snapshot); the CLI default channel 'chrome' is NOT in the image, ALWAYS pass --browser=chromium there; browsers cached at PLAYWRIGHT_BROWSERS_PATH"},
+		{"playwright-cli", "Playwright CLI 0.1.25 with chromium preinstalled — drive SPAs post-login through Bash (`playwright-cli open --browser=chromium <url>`, then goto/click/snapshot); the CLI default channel 'chrome' is NOT in the image, ALWAYS pass --browser=chromium there; browsers cached at PLAYWRIGHT_BROWSERS_PATH"},
 		// Onda 14 / E9: read-only clients as the NON-HTTP evidence channel. A money,
 		// wallet, queue or ledger finding is proven by querying the datastore; without
 		// these bins the only proof left was HTTP (the audit named this exact gap).

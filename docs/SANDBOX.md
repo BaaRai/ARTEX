@@ -47,7 +47,7 @@ sqlmap @ 1.9.9, plus bbot with preinstalled deps and the pinned pip packages).
 
 Onda 10 (2026-12-06) added the **toolbelt stage**: `hydra`, `john`, `hashcat`,
 `ncrack`, `sshpass` via apt, plus pinned node v22.23.4 (tarball+sha256, same
-pin as the main image), `@playwright/cli` 0.1.22 + `playwright` 1.64.1 with
+pin as the main image), `@playwright/cli` 0.1.25 + `playwright` 1.65.1 with
 chromium preinstalled (`PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright`,
 reachable by the executor through `/root` 0711). SPA post-login now runs
 INSIDE the sandbox via Bash — stdio MCP is skipped under required sandbox, so
