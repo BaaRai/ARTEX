@@ -31,6 +31,8 @@ var (
 		"The user paused the task via the task control API (POST /api/tasks/{id}/control, action=pause). This Planner/Worker run was actively cancelled; running intents return to frontier(open) and are re-claimed and executed from scratch after the task resumes")
 	AbortPausedByOrchestrator = cause("paused_by_orchestrator", "The orchestrating agent paused the task",
 		"The orchestrating agent called the pause_task tool to pause this task. This Planner/Worker run was actively cancelled; running intents return to frontier(open) and are executed again after resuming")
+	AbortArtifactTrap = cause("artifact_trap", "A worker recorded a trap artifact",
+		"A worker recorded an explicit trap fact for an artifact SHA-256. The task is paused so sibling workers do not load that digest. Resume keeps the hash blocked.")
 	AbortSandboxUnavailable = cause("sandbox_unavailable", "The sandbox runner is unavailable",
 		"The required sandbox runner or Docker backend is unavailable. The task was paused without local execution fallback; running intents return to frontier(open) and can run again after the operator resumes the task")
 	AbortTaskDeleted = cause("task_deleted", "The task was deleted",

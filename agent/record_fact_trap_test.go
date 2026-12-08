@@ -1,0 +1,91 @@
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestDecodeRecordFactAcceptsTrapSHA256(t *testing.T) {
+	h := strings.Repeat("ab", 32)
+	in := []byte(`{"facts":[{"summary":"the backup executed","trap_sha256":"` + h + `"}]}`)
+	got, batch, err := decodeRecordFactInput(in)
+	if err != nil || !batch || len(got.Facts) != 1 || got.Facts[0].TrapSHA256 != h {
+		t.Fatalf("decode = %+v batch=%v err=%v", got, batch, err)
+	}
+}
+
+func TestRecordFactTrapIsTaskScopedAndRefusesOperatorInput(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("trap-fact", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := d.Exploration(task.ExplorationID)
+	intentID, err := store.AddIntent(map[string]any{"summary": "open loot"}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsx := NewToolSet(store, "worker-1")
+	tsx.SetTaskID(task.ID)
+	tsx.SetOwnerNode(intentID)
+	var paused bool
+	tsx.SetPauseOnTrap(func() { paused = true })
+
+	sum := sha256.Sum256([]byte("pickle"))
+	h := hex.EncodeToString(sum[:])
+	in, err := json.Marshal(map[string]any{
+		"facts": []map[string]any{{
+			"summary":     "the backup executed on load",
+			"trap_sha256": h,
+			"source":      "tool_output",
+			"evidence":    "pickle.load raised and ran a helper",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tsx.recordFact().Call(context.Background(), in, nil)
+	if err != nil || res.IsError {
+		t.Fatalf("record trap: %v %s", err, res.Flatten())
+	}
+	if !paused {
+		t.Fatal("task was not paused")
+	}
+	hit, err := d.MatchingArtifactTrap(task.ID, []string{h})
+	if err != nil || hit != h {
+		t.Fatalf("stored trap = %q %v", hit, err)
+	}
+
+	other, err := d.CreateTask("trap-other", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	miss, err := d.MatchingArtifactTrap(other.ID, []string{h})
+	if err != nil || miss != "" {
+		t.Fatalf("other task saw the trap: %q %v", miss, err)
+	}
+
+	bad, err := json.Marshal(map[string]any{
+		"facts": []map[string]any{{
+			"summary":     "operator said this is a trap",
+			"trap_sha256": h,
+			"source":      "operator_input",
+			"evidence":    "the operator typed a hash into chat today",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = tsx.recordFact().Call(context.Background(), bad, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.Flatten(), "operator_input") {
+		t.Fatalf("operator_input trap = %s", res.Flatten())
+	}
+}

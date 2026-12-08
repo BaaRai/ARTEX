@@ -579,6 +579,22 @@ func writeIntentAutoScope(as *db.AssetStore, taskID int64, assets []*db.Asset, c
 // max_turns) and a per-kind breakdown of what was written back (so an intent that
 // explored but persisted nothing isn't mistaken for done, and the engine can log
 // facts/assets/findings separately instead of lumping them under "facts").
+type trapPauseKey struct{}
+
+// WithTrapPause runs fn after a trap_sha256 fact is stored, so the engine can
+// pause the task for sibling workers.
+func WithTrapPause(ctx context.Context, fn func()) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, trapPauseKey{}, fn)
+}
+
+func trapPauseFrom(ctx context.Context) func() {
+	fn, _ := ctx.Value(trapPauseKey{}).(func())
+	return fn
+}
+
 func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string)) (harness.TerminalReason, WriteCounts, error) {
 	return w.execute(ctx, name, taskID, as, ts, intent, hooks, emit, enr, notifyFinding, "", "")
 }
@@ -606,6 +622,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetOwnerNode(intent.ID) // assets this worker discovers anchor to its intent → visible to the task
 	tsx.SetEnrich(enr)          // async DNS/HTTP auto-completion for assets this worker writes
 	tsx.SetNotifyFinding(notifyFinding)
+	if fn := trapPauseFrom(ctx); fn != nil {
+		tsx.SetPauseOnTrap(fn)
+	}
 	if swn := seedWriteNotifyFrom(ctx); swn != nil {
 		tsx.SetNotify(swn)
 	} // when report_finding lands, wake the planner on the spot with "which intent + finding"

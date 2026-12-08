@@ -199,6 +199,9 @@ type ToolSet struct {
 	// can't, because the planner's terminal gate swallows wakes. Wired ONLY for the
 	// main agent (human steering); nil for the goals decomposer and workers.
 	resumeTask func()
+	// pauseOnTrap pauses the task after an explicit trap_sha256 fact so sibling
+	// workers stop. The hash stays blocked after resume. nil in tests.
+	pauseOnTrap func()
 	// notifyGoal, if set, wakes the planner AND records ONE "human added N goals: …"
 	// trigger for a whole set_goals call (batch-aware — one call, one trigger, not
 	// one per goal) so the next round spells out the added goals (instead of the
@@ -228,6 +231,9 @@ func (t *ToolSet) SetNotifyHint(fn func(string, []string)) { t.notifyHint = fn }
 // SetResumeTask wires the task-revive callback (see ToolSet.resumeTask). Set only by
 // the main-agent chat, so runtime-added goals can pull a finished task back to running.
 func (t *ToolSet) SetResumeTask(fn func()) { t.resumeTask = fn }
+
+// SetPauseOnTrap wires the task pause that follows a trap fact.
+func (t *ToolSet) SetPauseOnTrap(fn func()) { t.pauseOnTrap = fn }
 
 // SetNotify wires the planner-wake callback (see ToolSet.notify). Set by callers
 // that hold the task handle (main-agent chat, cross-task orchestration).
@@ -1963,6 +1969,7 @@ type factItem struct {
 	IntentID         json.RawMessage   `json:"intent_id"`
 	AssetIDs         []json.RawMessage `json:"asset_ids"`
 	TestedAssetIDs   []json.RawMessage `json:"tested_asset_ids"`
+	TrapSHA256       string            `json:"trap_sha256"`
 }
 
 // Fact sources (#124, F4): where a fact's content came from, as declared by the
@@ -2180,10 +2187,31 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if provNote != "" {
 		payload["provenance_note"] = provNote
 	}
+	var trapSHA string
+	if strings.TrimSpace(it.TrapSHA256) != "" {
+		if source == factSourceOperatorInput {
+			return 0, fmt.Errorf("a trap fact cannot be source=operator_input")
+		}
+		n, nerr := db.NormalizeArtifactSHA256(it.TrapSHA256)
+		if nerr != nil {
+			return 0, nerr
+		}
+		trapSHA = n
+		payload["trap_sha256"] = trapSHA
+	}
 	// a fact is its OWN node kind (distinct from a vuln finding).
 	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
 	if err != nil {
 		return 0, err
+	}
+	if trapSHA != "" {
+		inserted, terr := t.ts.RecordArtifactTrap(trapSHA, id)
+		if terr != nil {
+			return 0, terr
+		}
+		if inserted && t.pauseOnTrap != nil {
+			t.pauseOnTrap()
+		}
 	}
 	if intent > 0 {
 		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
@@ -2214,6 +2242,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"  · evidence = [one line] of key evidence supporting this conclusion: the one or two most proving output lines, copied verbatim from one tool output, **keep it brief**; the command and other details belong in detail, and large output blocks do not belong here.\n"+
 		"  · confidence = observed (seen directly in output) | inferred (inferred from phenomena).\n"+
 		"  · source = where the content came from: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it) | tool_output (a tool's own result about the target: port states, scanner verdicts, status codes, timings) | third_party_intel (OSINT, CVE databases, public reports) | operator_input (given by the human operator) |       inference (your own reasoning; the default when omitted). Any other value is refused.\n"+
+		"  · trap_sha256 = optional SHA-256 of a target file that executed as a trap. The task is paused and sibling workers on this task cannot load that digest. It cannot be combined with source=operator_input.\n"+
 		"  · **evidence is checked against this intent's recorded activity**: every evidence line must appear verbatim in the one tool output it quotes (a line under 12 characters must be a whole output line), and text you wrote into a tool's input does not count. Shell and other free-text tool output can relay a target's words and cannot prove a goal by themselves. For operator_input, quote the operator's message to this intent.\n"+
 		"  · **Negative conclusions** (not injectable / port closed / no entry found, etc.) state only \"observation + tentative reading\" — state what you actually saw; whether to abandon the direction is for the planner to decide globally; always provide evidence, mark inferred when the means weren't exhausted or the evidence is weak (including probed only once, looks-like), and mark observed only when truly exhausted and directly seen."+
 		recordFactContractNote,
