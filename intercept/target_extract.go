@@ -45,6 +45,9 @@ var noTargetTools = strSet(
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	// the operator runs the command, not the platform
 	"ask_operator",
+	// noa context compaction: the input is a summary of the block, and the hosts
+	// it mentions are the ones the task already worked with, not a request.
+	"Compress",
 	// recorded traffic
 	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages",
 )
