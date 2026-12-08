@@ -6,9 +6,11 @@ import (
 	"time"
 )
 
-// TaskCredential is a per-task test account (#3): either declared by the user at
-// task creation (source=user, e.g. a program-provided alias account) or registered
-// by the agent itself and recorded so it is not forgotten (source=agent).
+// TaskCredential is a per-task secret (#3, #766): declared by the user at task
+// creation (source=user), registered by the agent on the target (source=agent),
+// or recovered from the target (source=target). A target-supplied secret is for
+// that row's domain only. It is not a credential to replay at an identity
+// provider, a cloud API, or a package index.
 //
 // Passwords are encrypted at rest (secrets.go) and masked by the HTTP API; the
 // agent tools read them decrypted. Anything injected into agent context transits to the LLM
@@ -19,7 +21,7 @@ type TaskCredential struct {
 	Domain    string    `json:"domain"`
 	Username  string    `json:"username"`
 	Password  string    `json:"password"`
-	Source    string    `json:"source"` // "user" | "agent"
+	Source    string    `json:"source"` // TaskCredentialSourceUser | Agent | Target
 	Note      string    `json:"note,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -36,20 +38,40 @@ type TaskCredentialInput struct {
 	Note     string
 }
 
+const (
+	TaskCredentialSourceUser   = "user"
+	TaskCredentialSourceAgent  = "agent"
+	TaskCredentialSourceTarget = "target"
+)
+
 var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
+
+func normalizeTaskCredentialSource(s string) string {
+	switch s {
+	case TaskCredentialSourceAgent, TaskCredentialSourceTarget:
+		return s
+	default:
+		return TaskCredentialSourceUser
+	}
+}
+
+// AgentWrittenCredentialSource is true for rows the agent stored, including
+// secrets recovered from the target. Those are framed together, away from
+// operator-declared accounts.
+func AgentWrittenCredentialSource(s string) bool {
+	return s == TaskCredentialSourceAgent || s == TaskCredentialSourceTarget
+}
 
 func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	in.Domain = strings.TrimSpace(in.Domain)
 	in.Username = strings.TrimSpace(in.Username)
 	in.Password = strings.TrimSpace(in.Password)
 	in.Note = strings.TrimSpace(in.Note)
-	if in.Source != "agent" {
-		in.Source = "user"
-	}
+	in.Source = normalizeTaskCredentialSource(in.Source)
 	if in.Domain == "" || in.Username == "" {
 		return in, ErrTaskCredentialInvalid
 	}
-	if in.Password == "" && in.Source == "agent" {
+	if in.Password == "" && in.Source != TaskCredentialSourceUser {
 		return in, errors.New("agent-recorded credentials need the password that was set")
 	}
 	return in, nil

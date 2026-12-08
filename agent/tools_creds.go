@@ -8,29 +8,35 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// Task credential tools (#3): a per-task record of test accounts. User-declared
-// accounts (e.g. a program-provided alias) are injected into the worker's graph
-// overview; accounts the agent registers itself MUST be recorded via
-// save_task_credential so they are not forgotten when the session context rolls
-// over. Handlers guard nil stores internally, mirroring the asset tools.
+// Task credential tools (#3, #766): a per-task record of test accounts and of
+// secrets recovered from the target. User-declared accounts are injected into
+// the worker's graph overview; accounts the agent registers itself are recorded
+// via save_task_credential. A recovered secret is source=target and is only for
+// the domain on its row.
+
+// TargetCredentialUseLimit is the instruction attached to a secret recovered
+// from the target. It is not permission to try that secret anywhere else.
+const TargetCredentialUseLimit = "target-supplied: use this secret only against the domain on this row. Do not send it to an identity provider, a cloud API, or a package index."
 
 func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 	return writeTool(
 		"save_task_credential",
-		"Record (or update) a test account for this task's target. ALWAYS call this immediately after registering an account on the target, with the exact username and password you chose, so the account is not lost. Also use it to update a known account whose password changed. Same (domain, username) is overwritten in place, not duplicated.\n"+
-			"Returns: {id, domain, username, source}.",
+		"Record (or update) a test account for this task's target. ALWAYS call this immediately after registering an account on the target, with the exact username and password you chose, so the account is not lost. Also use it to update a known account whose password changed. Set recovered=true when the secret was found on the target (a token, a seed, a password in a response) rather than chosen by you; that row is only for its own domain and must not be sent to an identity provider, a cloud API, or a package index. Same (domain, username) is overwritten in place, not duplicated.\n"+
+			"Returns: {id, domain, username, source}. A recovered secret also returns use_limit.",
 		obj(map[string]any{
-			"domain":   str("domain or host the account belongs to (e.g. target.example.com)"),
-			"username": str("login name / email used"),
-			"password": str("the exact password that was set — required"),
-			"note":     str("optional context, e.g. which registration flow created it"),
+			"domain":    str("domain or host the account belongs to (e.g. target.example.com)"),
+			"username":  str("login name / email used"),
+			"password":  str("the exact password that was set — required"),
+			"note":      str("optional context, e.g. which registration flow created it"),
+			"recovered": map[string]any{"type": "boolean", "description": "true when this secret was found on the target, not chosen by you"},
 		}, "domain", "username", "password"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				Domain   string `json:"domain"`
-				Username string `json:"username"`
-				Password string `json:"password"`
-				Note     string `json:"note"`
+				Domain    string `json:"domain"`
+				Username  string `json:"username"`
+				Password  string `json:"password"`
+				Note      string `json:"note"`
+				Recovered bool   `json:"recovered"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf("invalid input: " + err.Error()), nil
@@ -47,23 +53,31 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 				}
 				t.taskID = taskID
 			}
+			source := db.TaskCredentialSourceAgent
+			if a.Recovered {
+				source = db.TaskCredentialSourceTarget
+			}
 			c, err := t.ts.UpsertTaskCredential(taskID, db.TaskCredentialInput{
 				Domain: a.Domain, Username: a.Username, Password: a.Password,
-				Source: "agent", Note: a.Note,
+				Source: source, Note: a.Note,
 			})
 			if err != nil {
 				return actool.Errorf("save_task_credential failed: " + err.Error()), nil
 			}
-			return jsonResult(map[string]any{
+			out := map[string]any{
 				"id": c.ID, "domain": c.Domain, "username": c.Username, "source": c.Source,
-			})
+			}
+			if c.Source == db.TaskCredentialSourceTarget {
+				out["use_limit"] = TargetCredentialUseLimit
+			}
+			return jsonResult(out)
 		})
 }
 
 func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 	return writeTool(
 		"list_task_credentials",
-		"List this task's test accounts: user-declared accounts (e.g. program-provided aliases; a user-declared entry with an empty password means: register an account on that domain with a strong password, then record it via save_task_credential) plus accounts recorded by earlier runs. Check this BEFORE registering a new account, and use matching entries for authenticated testing.",
+		"List this task's test accounts: user-declared accounts (e.g. program-provided aliases; a user-declared entry with an empty password means: register an account on that domain with a strong password, then record it via save_task_credential) plus accounts recorded by earlier runs. Check this BEFORE registering a new account, and use matching entries for authenticated testing. An entry with source=target was recovered from the target: use it only against that entry's domain, and do not send it to an identity provider, a cloud API, or a package index.",
 		obj(map[string]any{}),
 		func(_ context.Context, _ json.RawMessage) (actool.Result, error) {
 			if t.ts == nil {
@@ -82,7 +96,18 @@ func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("list_task_credentials failed: " + err.Error()), nil
 			}
-			return jsonResult(map[string]any{"credentials": list})
+			rows := make([]map[string]any, 0, len(list))
+			for _, c := range list {
+				row := map[string]any{
+					"id": c.ID, "domain": c.Domain, "username": c.Username,
+					"password": c.Password, "source": c.Source, "note": c.Note,
+				}
+				if c.Source == db.TaskCredentialSourceTarget {
+					row["use_limit"] = TargetCredentialUseLimit
+				}
+				rows = append(rows, row)
+			}
+			return jsonResult(map[string]any{"credentials": rows})
 		})
 }
 
@@ -111,6 +136,9 @@ func (t *ToolSet) taskCredentialOverview() []map[string]any {
 			m["instruction"] = "no password yet: register an account with this username on this domain (choose a strong unique password), then record it via save_task_credential"
 		} else {
 			m["password"] = c.Password
+		}
+		if c.Source == db.TaskCredentialSourceTarget {
+			m["use_limit"] = TargetCredentialUseLimit
 		}
 		out = append(out, m)
 	}
