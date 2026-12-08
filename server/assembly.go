@@ -101,7 +101,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go).
 				dial, shared := m, false
-				if browser != nil && !sandboxBlocksStdioMCP(m) && isSharedBrowserMCP(m) {
+				if browser != nil && isSharedBrowserMCP(m) {
 					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
 						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
 						continue
@@ -113,7 +113,15 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					}
 					usedSharedBrowser = usedSharedBrowser || shared
 				}
-				cl, err := connectMCP(ctx, dial, priv)
+				var cl mcpClient
+				if shared {
+					// A prepared shared-browser MCP is a narrowly scoped panel-owned
+					// client: it can only reach the run's authenticated loopback CDP
+					// endpoint, and every browser tool is wrapped by sharedBrowserTool.
+					cl, err = connectPreparedSharedBrowserMCP(ctx, dial, priv)
+				} else {
+					cl, err = connectMCP(ctx, dial, priv)
+				}
 				if err != nil {
 					logMCPFailure(m.Name, "connect", err)
 					_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
