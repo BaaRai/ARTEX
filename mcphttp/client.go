@@ -210,8 +210,12 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	}
 	hc := &http.Client{CheckRedirect: redirectPolicy(base), Transport: mcpTransport(insecure)} // the SSE stream is intentionally long-lived.
 	streamCtx, cancel := context.WithCancel(context.Background())
+	// Honor ctx during the initial GET /sse + endpoint handshake without
+	// tying the long-lived SSE stream lifetime to the handshake context.
+	stopHandshake := context.AfterFunc(ctx, cancel)
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
 	if err != nil {
+		stopHandshake()
 		cancel()
 		return nil, err
 	}
@@ -221,20 +225,35 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
+		stopHandshake()
 		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		defer resp.Body.Close()
+		snippet := readSnippet(resp.Body)
+		resp.Body.Close()
+		stopHandshake()
 		cancel()
-		return nil, fmt.Errorf("mcp sse http %d: %s", resp.StatusCode, readSnippet(resp.Body))
+		return nil, fmt.Errorf("mcp sse http %d: %s", resp.StatusCode, snippet)
 	}
 	reader := bufio.NewReader(resp.Body)
 	endpoint, err := readSSEEndpoint(reader, base)
 	if err != nil {
 		resp.Body.Close()
+		stopHandshake()
 		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
+	}
+	if !stopHandshake() {
+		resp.Body.Close()
+		cancel()
+		return nil, ctx.Err()
 	}
 	c := &Client{
 		server:       server,
