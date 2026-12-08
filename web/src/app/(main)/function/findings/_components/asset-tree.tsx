@@ -339,7 +339,7 @@ function AssetTreeRow({
         "group flex items-center gap-1 rounded-md pr-1 text-sm",
         selected ? "bg-accent" : "hover:bg-accent/50",
       )}
-      style={{ paddingLeft: `${node.depth * 10}px` }}
+      style={{ paddingLeft: `${node.depth * 12}px` }}
     >
       {hasChildren ? (
         <button
