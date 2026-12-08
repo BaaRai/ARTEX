@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -32,7 +34,7 @@ func TestWaiveGoalSettlesOpenGoalAndKeepsRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := task.Store.WaiveGoal(gid, "work complete; evidence lives in facts 9525/9526 and finding 9528"); err != nil {
+	if err := task.Store.WaiveGoal(gid, "work complete; evidence lives in facts 9525/9526 and finding 9528", "ops@example.com"); err != nil {
 		t.Fatalf("WaiveGoal: %v", err)
 	}
 	node, err := task.Store.GetNode(gid)
@@ -57,6 +59,16 @@ func TestWaiveGoalSettlesOpenGoalAndKeepsRecord(t *testing.T) {
 	}
 	if r, _ := p["waiver_reason"].(string); r != "work complete; evidence lives in facts 9525/9526 and finding 9528" {
 		t.Fatalf("waiver reason not recorded: %v", p)
+	}
+	// The sign-off must name who settled the goal and when, not only that some
+	// operator did: the completion trail has to survive an audit.
+	if w, _ := p["waived_by"].(string); w != "ops@example.com" {
+		t.Fatalf("waiver must record the operator identity, got %v", p["waived_by"])
+	}
+	if at, _ := p["waived_at"].(string); at == "" {
+		t.Fatalf("waiver must record the sign-off time, got %v", p)
+	} else if _, err := time.Parse(time.RFC3339, at); err != nil {
+		t.Fatalf("waived_at is not RFC3339: %q (%v)", at, err)
 	}
 	// Settled: HasOpenGoal must now report none, so the task can complete.
 	open, err := task.Store.HasOpenGoal()
@@ -90,10 +102,10 @@ func TestWaiveGoalOnlyOpenGoals(t *testing.T) {
 	if err := task.Store.SetNodeState(gid, "met"); err != nil {
 		t.Fatal(err)
 	}
-	if err := task.Store.WaiveGoal(gid, "already met, cannot waive"); err == nil {
+	if err := task.Store.WaiveGoal(gid, "already met, cannot waive", ""); err == nil {
 		t.Fatal("waiving a met goal must fail")
 	}
-	if err := task.Store.WaiveGoal(gid+9999, "no such goal"); err == nil {
+	if err := task.Store.WaiveGoal(gid+9999, "no such goal", ""); err == nil {
 		t.Fatal("waiving a nonexistent goal must fail")
 	}
 	// A fact node id must not be waivable as a goal.
@@ -101,7 +113,7 @@ func TestWaiveGoalOnlyOpenGoals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := task.Store.WaiveGoal(fid, "not a goal"); err == nil {
+	if err := task.Store.WaiveGoal(fid, "not a goal", ""); err == nil {
 		t.Fatal("waiving a fact node must fail")
 	}
 	// Open → abandoned works, and a second waiver of the abandoned goal fails.
@@ -109,10 +121,10 @@ func TestWaiveGoalOnlyOpenGoals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := task.Store.WaiveGoal(gid2, "settled by operator review"); err != nil {
+	if err := task.Store.WaiveGoal(gid2, "settled by operator review", ""); err != nil {
 		t.Fatalf("waiving an open goal must succeed: %v", err)
 	}
-	if err := task.Store.WaiveGoal(gid2, "waive again"); err == nil {
+	if err := task.Store.WaiveGoal(gid2, "waive again", ""); err == nil {
 		t.Fatal("waiving an already-abandoned goal must fail")
 	}
 }
@@ -161,6 +173,14 @@ func TestEditGoalWaiverRequest(t *testing.T) {
 	if rec := send(`{"state":"abandoned"}`); rec.Code != 400 {
 		t.Fatalf("waiver without reason: code=%d body=%s", rec.Code, rec.Body.String())
 	}
+	// The reason is copied into the planner prompt, so it is bounded...
+	if rec := send(fmt.Sprintf(`{"state":"abandoned","reason":%q}`, strings.Repeat("a", maxWaiverReasonRunes+1))); rec.Code != 400 {
+		t.Fatalf("over-long waiver reason: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// ...and printable: control characters (here ESC) are refused with a 400.
+	if rec := send(`{"state":"abandoned","reason":"done\u001b[31m"}`); rec.Code != 400 {
+		t.Fatalf("control characters in waiver reason: code=%d body=%s", rec.Code, rec.Body.String())
+	}
 	// Mixing waiver with a text edit → 400.
 	if rec := send(`{"state":"abandoned","reason":"ok","text":"new text"}`); rec.Code != 400 {
 		t.Fatalf("waiver with text edit: code=%d body=%s", rec.Code, rec.Body.String())
@@ -179,7 +199,10 @@ func TestEditGoalWaiverRequest(t *testing.T) {
 		t.Fatalf("valid waiver: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var got struct {
-		State string `json:"state"`
+		State        string `json:"state"`
+		WaiverReason string `json:"waiver_reason"`
+		WaivedAt     string `json:"waived_at"`
+		WaivedByOp   bool   `json:"waived_by_operator"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
@@ -187,9 +210,36 @@ func TestEditGoalWaiverRequest(t *testing.T) {
 	if got.State != "abandoned" {
 		t.Fatalf("waived goal state = %q, want abandoned", got.State)
 	}
+	// The API must expose the sign-off it recorded, not only its effect on the
+	// goal state: reason, marker and time travel back in the DTO.
+	if got.WaiverReason != "evidence lives in fact 9547" || !got.WaivedByOp {
+		t.Fatalf("waiver not visible in the DTO: %+v", got)
+	}
+	if _, err := time.Parse(time.RFC3339, got.WaivedAt); err != nil {
+		t.Fatalf("waived_at missing or not RFC3339 in DTO: %q (%v)", got.WaivedAt, err)
+	}
 	// Second waiver of the now-abandoned goal → 409.
 	if rec := send(`{"state":"abandoned","reason":"again"}`); rec.Code != 409 {
 		t.Fatalf("double waiver: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// A plain text edit of the waived goal must be refused: the update replaces
+	// the whole payload, so allowing it would erase who waived it, when and why.
+	if rec := send(`{"text":"rewritten goal"}`); rec.Code != 409 {
+		t.Fatalf("editing a waived goal: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	node, err := task.Store.GetNode(gid)
+	if err != nil || node == nil {
+		t.Fatalf("goal gone after refused edit: %v %v", node, err)
+	}
+	var after map[string]any
+	if err := json.Unmarshal(node.Payload, &after); err != nil {
+		t.Fatal(err)
+	}
+	if after["waiver_reason"] != "evidence lives in fact 9547" || after["waived_at"] == nil {
+		t.Fatalf("the refused edit must leave the sign-off untouched, payload %v", after)
+	}
+	if after["text"] != "residual surface sweep" {
+		t.Fatalf("the refused edit must leave the goal text untouched, payload %v", after)
 	}
 	// The waiver queued a goal_waived trigger to wake the planner.
 	task.trigMu.Lock()
@@ -201,5 +251,44 @@ func TestEditGoalWaiverRequest(t *testing.T) {
 	task.trigMu.Unlock()
 	if pending == 0 || kind != "goal_waived" {
 		t.Fatalf("expected a pending goal_waived trigger after waiver, got %d pending (first kind %q)", pending, kind)
+	}
+}
+
+// TestUpdateGoalPayloadRefusesSettledGoal verifies the store-level guard behind
+// the handler check: payload updates are scoped to open goals, so a request that
+// races the handler's state check cannot erase a recorded sign-off.
+func TestUpdateGoalPayloadRefusesSettledGoal(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	task, err := m.CreateTaskWithOptions("waiver edit guard test", "Keep a settled goal's sign-off", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+
+	gid, err := task.Store.AddGoal(map[string]any{"text": "original goal text"}, "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := task.Store.WaiveGoal(gid, "settled by review", "ops@example.com"); err != nil {
+		t.Fatalf("WaiveGoal: %v", err)
+	}
+	if err := task.Store.UpdateGoalPayload(gid, "rewritten", ""); err == nil {
+		t.Fatal("updating the payload of a settled goal must fail")
+	}
+	node, err := task.Store.GetNode(gid)
+	if err != nil || node == nil {
+		t.Fatalf("goal gone: %v %v", node, err)
+	}
+	var p map[string]any
+	if err := json.Unmarshal(node.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	if p["text"] != "original goal text" || p["waiver_reason"] != "settled by review" || p["waived_by"] != "ops@example.com" {
+		t.Fatalf("the refused store update must leave the payload untouched, got %v", p)
 	}
 }
