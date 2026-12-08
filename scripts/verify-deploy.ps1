@@ -52,6 +52,25 @@ if ($runImg -eq $tagImg) {
   "runner_image_parity=DRIFT running=$runImg tagged=$tagImg (fix: docker compose up -d --no-deps --force-recreate artex-runner)"
 }
 
+# 7c) Egress-guard image parity (auditoria runtime 08/12, A2): o guard roda por
+#     10 h com imagem ÓRFÃ (container segurava imgid que já não tinha tag) e a
+#     tag atual era pré-fix do merge — o passo 7 só olhava o runner e o passo 6
+#     só lia logs. Linux-only: sem container, a checagem é informativa.
+$guardContainer = docker ps -a --filter name=artex-egress-guard-1 --format '{{.Names}}'
+if ($guardContainer) {
+  $gRunImg = docker inspect artex-egress-guard-1 --format '{{.Image}}'
+  $gTagImg = docker image inspect artex-egress-guard:local --format '{{.Id}}' 2>$null
+  if (-not $gTagImg) {
+    "egress_guard_parity=NO_TAG (docker compose -f docker-compose.yml -f docker-compose.egress.yml build egress-guard)"
+  } elseif ($gRunImg -eq $gTagImg) {
+    "egress_guard_parity=OK"
+  } else {
+    "egress_guard_parity=DRIFT running=$gRunImg tagged=$gTagImg (fix: docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d --no-deps --force-recreate egress-guard)"
+  }
+} else {
+  "egress_guard_parity=SKIP (container ausente — overlay Linux-only)"
+}
+
 # 7b) Freshness baseline (H1): the deployed image must be built FROM THIS deploy —
 #     its Created time must be at/after the baseline deploy.ps1 wrote (sha + ts)
 #     before building. An older image means cache reuse of a pre-deploy build.
