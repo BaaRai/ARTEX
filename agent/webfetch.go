@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"net"
+	"net/netip"
 	"net/url"
 
 	"github.com/Autumn-27/artex/egress"
@@ -40,7 +42,7 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 			}
 			return SandboxEgressPolicy(ctx)
 		}
-		dialer = sandboxScopeDialContextDynamic("WebFetch", policyFn, dialer)
+		dialer = sandboxScopeDialContextDynamic("WebFetch", policyFn, dialer, RecordingProxyExemptAddr(proxy, caCert))
 		checkRedirect = sandboxRedirectCheckDynamic(policyFn, checkRedirect)
 		disableDirect = true
 	}
@@ -56,6 +58,33 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 // egressGovernor resolves the governor of a WebFetch call, once per call so a
 // changed noise profile applies to the next call; a test may pin it.
 var egressGovernor = egress.Current
+
+// RecordingProxyExemptAddr returns the host:port of the built-in recording
+// proxy to exempt from the sandbox scope dialer, or "" when proxy is not the
+// recorder. The recorder is identified by its CA: only the recording MITM
+// hands agents a CA to trust and listens on loopback, while a user-configured
+// or global proxy carries no CA and stays scope-checked as a target would.
+// Exempting the recorder's own endpoint lets a sandboxed WebFetch reach the
+// proxy that records it; the request's URL and every redirect hop remain
+// checked against the task policy before the proxy is asked.
+func RecordingProxyExemptAddr(proxy, caCert string) string {
+	if proxy == "" || caCert == "" {
+		return ""
+	}
+	u, err := url.Parse(proxy)
+	if err != nil || u.Host == "" || u.User != nil {
+		return ""
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err != nil || !ip.Unmap().IsLoopback() {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		port = "80"
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
 
 // governedFetch runs each WebFetch call as one send under the egress governor
 // (off by default; then the call runs unchanged). Under a noise profile it

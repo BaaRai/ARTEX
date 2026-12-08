@@ -276,11 +276,33 @@ func sandboxScopeDialContext(policy *sandbox.EgressPolicy, baseDial func(ctx con
 // SandboxScopeDialContext is the WebFetch sandbox dialer for another panel tool
 // that connects out from the panel process; label names the tool in a refusal.
 func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return sandboxScopeDialContextDynamic(label, func(context.Context) *sandbox.EgressPolicy { return policy }, baseDial)
+	return SandboxScopeDialContextExempt(label, policy, baseDial, "")
 }
 
-func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context) *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+// SandboxScopeDialContextExempt is SandboxScopeDialContext with one exact
+// host:port exempt from the policy check: the built-in recording proxy
+// (see RecordingProxyExemptAddr). The exemption is the proxy connection only —
+// the target URL and every redirect hop are still checked against the task
+// policy — and an address must match it exactly, so it opens nothing but the
+// recorder's endpoint. A user-configured or global proxy never matches.
+func SandboxScopeDialContextExempt(label string, policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error), exemptAddr string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return sandboxScopeDialContextDynamic(label, func(context.Context) *sandbox.EgressPolicy { return policy }, baseDial, exemptAddr)
+}
+
+func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context) *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error), exemptAddr string) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		// The panel's recording proxy is the platform's own endpoint, not a
+		// target: with capture on, a sandboxed WebFetch masks its traffic here,
+		// and the policy would refuse the loopback dial before the proxy could
+		// record it. The target itself is still scope-checked (URL and every
+		// redirect hop), so this exemption widens nothing beyond the recorder.
+		if exemptAddr != "" && strings.EqualFold(addr, exemptAddr) {
+			if baseDial != nil {
+				return baseDial(ctx, network, addr)
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		}
 		var policy *sandbox.EgressPolicy
 		if policyFn != nil {
 			policy = policyFn(ctx)
