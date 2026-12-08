@@ -94,13 +94,17 @@ Existing custom templates remain unchanged. A template using `.Findings`
 continues to render a flat list; use `.Groups` to render the grouped structure.
 
 Syntax is checked when saving; rendering and JSON validity are checked against
-the selected findings before sending. Adapt the template to the receiver's
-schema, including any severity mapping or required fields. Application-level
+the selected findings before sending. Rendered API request bodies are limited
+to 16 MiB; export fewer findings or simplify the template if this is exceeded.
+Adapt the template to the receiver's schema, including any severity mapping or
+required fields. Application-level
 success fields inside the receiver's response are not interpreted.
 
 ## Credentials and delivery
 
 Service configurations are encrypted at rest with ARTEX's existing secret key.
+Configuration keys are case-sensitive: only `url`, `method`, `headers` and
+`body_template` are accepted.
 API responses mask URLs and headers. When editing, keep masked values unchanged
 to preserve the stored credentials, or enter replacements. Changing the URL
 requires re-entering the headers (use `{}` when no credentials are needed), so
@@ -119,6 +123,7 @@ Authenticated API routes:
 - `GET /api/finding-export-services` lists masked service configurations.
 - `POST /api/finding-export-services` creates a service with `{name, config}`.
 - `PUT /api/finding-export-services/{id}` updates a service with `{name, config}`.
+- `DELETE /api/finding-export-services/{id}` removes a saved service.
 - `POST /api/exploration/findings/export?scope=selected&ids=42` sends to the saved
   service specified by `{"service_id": 1}` and returns `{count, status}`.
 

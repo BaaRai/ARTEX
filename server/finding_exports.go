@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +27,17 @@ type findingExportConfig struct {
 	BodyTemplate string            `json:"body_template"`
 }
 
+func validateFindingExportConfigKeys(cfg map[string]any) error {
+	for key := range cfg {
+		switch key {
+		case "url", "method", "headers", "body_template":
+		default:
+			return errors.New("export service configuration only accepts url, method, headers and body_template")
+		}
+	}
+	return nil
+}
+
 func parseFindingExportTemplate(raw string) (*template.Template, error) {
 	if strings.TrimSpace(raw) == "" {
 		raw = `{"source":"artex","count":{{.Count}},{{if eq .GroupBy "asset"}}"groups":{{json .Groups}}{{else}}"findings":{{json .Findings}}{{end}}}`
@@ -42,6 +52,13 @@ func parseFindingExportTemplate(raw string) (*template.Template, error) {
 
 func decodeFindingExportConfig(raw json.RawMessage) (findingExportConfig, error) {
 	var cfg findingExportConfig
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return cfg, errors.New("invalid export service configuration")
+	}
+	if err := validateFindingExportConfigKeys(fields); err != nil {
+		return cfg, err
+	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return cfg, errors.New("invalid export service configuration")
 	}
@@ -74,6 +91,9 @@ func maskedFindingExportService(service *db.FindingExportService) (*db.FindingEx
 	if err := json.Unmarshal(service.Config, &cfg); err != nil {
 		return nil, err
 	}
+	if err := validateFindingExportConfigKeys(cfg); err != nil {
+		return nil, err
+	}
 	raw, err := json.Marshal(notify.MaskConfig(notify.KindWebhook, cfg))
 	return &db.FindingExportService{ID: service.ID, Name: service.Name, Config: raw}, err
 }
@@ -104,6 +124,10 @@ func (s *Server) saveFindingExportService(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, "invalid export service request")
 		return
 	}
+	if err := validateFindingExportConfigKeys(req.Config); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" || len(name) > 200 {
 		writeErr(w, 400, "export service name is required and must be at most 200 bytes")
@@ -123,7 +147,7 @@ func (s *Server) saveFindingExportService(w http.ResponseWriter, r *http.Request
 			return
 		}
 		var config map[string]any
-		if err := json.Unmarshal(stored.Config, &config); err != nil {
+		if err := json.Unmarshal(stored.Config, &config); err != nil || validateFindingExportConfigKeys(config) != nil {
 			writeErr(w, 500, "invalid stored export service")
 			return
 		}
@@ -134,8 +158,12 @@ func (s *Server) saveFindingExportService(w http.ResponseWriter, r *http.Request
 		}
 	}
 	raw, err := json.Marshal(req.Config)
+	var cfg findingExportConfig
 	if err == nil {
-		_, err = decodeFindingExportConfig(raw)
+		cfg, err = decodeFindingExportConfig(raw)
+	}
+	if err == nil {
+		raw, err = json.Marshal(cfg)
 	}
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -153,6 +181,19 @@ func (s *Server) saveFindingExportService(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, 200, masked)
+}
+
+func (s *Server) deleteFindingExportService(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathInt(r, "id")
+	if !ok || id <= 0 {
+		writeErr(w, 400, "bad export service id")
+		return
+	}
+	if err := s.m.pg.DeleteFindingExportService(r.Context(), id); err != nil {
+		findingExportServiceError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 func findingExportServiceError(w http.ResponseWriter, err error) {
@@ -211,12 +252,27 @@ func (s *Server) findingExportDTOs(findings []*db.DBFinding) []FindingDTO {
 	return out
 }
 
+const maxFindingExportBodyBytes = 16 << 20
+
+var errFindingExportTooLarge = errors.New("export body exceeds 16 MiB; export fewer findings or simplify the template")
+
+type findingExportBuffer struct {
+	buffer bytes.Buffer
+}
+
+func (b *findingExportBuffer) Write(p []byte) (int, error) {
+	if len(p) > maxFindingExportBodyBytes-b.buffer.Len() {
+		return 0, errFindingExportTooLarge
+	}
+	return b.buffer.Write(p)
+}
+
 func renderFindingExport(cfg findingExportConfig, findings []FindingDTO, groupBy string) ([]byte, error) {
 	tpl, err := parseFindingExportTemplate(cfg.BodyTemplate)
 	if err != nil {
 		return nil, errors.New("invalid export body template")
 	}
-	var body bytes.Buffer
+	var body findingExportBuffer
 	var groups []findingExportGroup
 	if groupBy == "asset" {
 		groups = groupFindingExports(findings)
@@ -227,12 +283,15 @@ func renderFindingExport(cfg findingExportConfig, findings []FindingDTO, groupBy
 		GroupBy  string
 		Groups   []findingExportGroup
 	}{len(findings), findings, groupBy, groups}); err != nil {
+		if errors.Is(err, errFindingExportTooLarge) {
+			return nil, errFindingExportTooLarge
+		}
 		return nil, errors.New("export template could not be rendered; check template field names")
 	}
-	if !json.Valid(body.Bytes()) {
+	if !json.Valid(body.buffer.Bytes()) {
 		return nil, errors.New("export template must produce valid JSON; use the json helper to escape values")
 	}
-	return body.Bytes(), nil
+	return body.buffer.Bytes(), nil
 }
 
 func sendFindingExport(ctx context.Context, cfg findingExportConfig, body []byte) (int, error) {
@@ -300,13 +359,7 @@ func (s *Server) exportFindingsToService(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "no findings to export")
 		return
 	}
-	stage, err := os.MkdirTemp("", "artex-finding-export-")
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	defer os.RemoveAll(stage)
-	if err := s.evidenceStore().StageFindingsExport(r.Context(), findings, stage, false); err != nil {
+	if err := s.evidenceStore().StageFindingsExport(r.Context(), findings, "", false); err != nil {
 		evidenceError(w, err)
 		return
 	}

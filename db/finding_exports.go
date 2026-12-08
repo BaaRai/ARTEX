@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 )
 
@@ -55,4 +56,16 @@ func (d *DB) SaveFindingExportService(ctx context.Context, service *FindingExpor
 		err = d.QueryRowContext(ctx, `UPDATE finding_export_services SET name=$2, config=$3 WHERE id=$1 RETURNING id`, service.ID, service.Name, config).Scan(&id)
 	}
 	return id, err
+}
+
+func (d *DB) DeleteFindingExportService(ctx context.Context, id int64) error {
+	result, err := d.ExecContext(ctx, `DELETE FROM finding_export_services WHERE id=$1`, id)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err == nil && rows == 0 {
+		return sql.ErrNoRows
+	}
+	return err
 }

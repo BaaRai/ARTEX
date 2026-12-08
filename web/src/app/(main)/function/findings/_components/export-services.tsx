@@ -140,7 +140,7 @@ export function FindingExportServices({
             <Button
               variant="outline"
               onClick={() => edit(services.find((service) => service.id === value) ?? null)}
-              disabled={busy}
+              disabled={busy || !loaded || !services.some((service) => service.id === value)}
             >
               {t("Edit")}
             </Button>

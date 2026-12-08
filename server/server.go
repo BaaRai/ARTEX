@@ -940,6 +940,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/finding-export-services", perm.Authenticated, s.listFindingExportServices)
 	s.handle(mux, "POST /api/finding-export-services", perm.Authenticated, s.saveFindingExportService)
 	s.handle(mux, "PUT /api/finding-export-services/{id}", perm.Authenticated, s.saveFindingExportService)
+	s.handle(mux, "DELETE /api/finding-export-services/{id}", perm.Authenticated, s.deleteFindingExportService)
 	s.registerFindingTraffic(mux)
 	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.getFinding)
 	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
@@ -2671,12 +2672,15 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stage, err := os.MkdirTemp("", "artex-finding-export-")
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
+	var stage string
+	if format == "md-zip" {
+		stage, err = os.MkdirTemp("", "artex-finding-export-")
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		defer os.RemoveAll(stage)
 	}
-	defer os.RemoveAll(stage)
 	if err = s.evidenceStore().StageFindingsExport(r.Context(), fs, stage, format == "md-zip"); err != nil {
 		evidenceError(w, err)
 		return

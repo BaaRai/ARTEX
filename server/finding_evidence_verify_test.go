@@ -16,6 +16,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence/exportverify"
+	"github.com/Autumn-27/artex/report"
 )
 
 // These tests hold evidence/exportverify to the real export writer. They need
@@ -68,7 +69,7 @@ func syntheticExport(t *testing.T, mutate func(findings []*db.DBFinding)) string
 		mutate(findings)
 	}
 	path := filepath.Join(t.TempDir(), "findings.zip")
-	if err := buildFindingsEvidenceZip(path, findings, stage, time.Now()); err != nil {
+	if err := buildFindingsEvidenceZip(path, findings, stage, time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -199,6 +200,45 @@ func TestFindingsZipVerifiesOffline(t *testing.T) {
 	if res.Outcome != exportverify.OutcomeNoBoundTraffic || res.BindingsChecked != 0 || res.Pin != exportverify.PinMatched {
 		t.Fatalf("report-only export: %+v", res)
 	}
+}
+
+func TestFindingsGroupedZipVerifiesOffline(t *testing.T) {
+	stage := t.TempDir()
+	finding := &db.DBFinding{ID: 7, Name: "Grouped finding", Severity: "high"}
+	finding.TrafficBindings = []db.FindingTrafficBinding{
+		syntheticBinding(t, stage, 7, 11, "POST / HTTP/1.1", "HTTP/1.1 200 OK", []byte("request"), []byte("response\x00\xff")),
+		syntheticBinding(t, stage, 7, 12, "GET /empty HTTP/1.1", "", nil, nil),
+	}
+	findings := []*db.DBFinding{finding, {ID: 8, Name: "Unassigned report", Severity: "low"}}
+	groups := []report.FindingAssetGroup{
+		{ID: "10", Type: "service", Label: "../same.test", Findings: findings[:1]},
+		{ID: "20", Type: "service", Label: "../same.test", Findings: findings[:1]},
+		{Label: "Unassigned", Findings: findings[1:]},
+	}
+	path := filepath.Join(t.TempDir(), "grouped.zip")
+	if err := buildFindingsEvidenceZip(path, findings, stage, time.Now(), groups); err != nil {
+		t.Fatal(err)
+	}
+	res := exportverify.VerifyFile(path, fileSHA256(t, path), exportverify.DefaultLimits())
+	if res.Outcome != exportverify.OutcomePass || res.Pin != exportverify.PinMatched || res.BindingsChecked != 4 || res.BindingsConsistent != 4 || res.IdentityNotRecomputed != 0 || res.OtherEntries != 3 {
+		t.Fatalf("grouped export lost duplicated asset evidence or the unassigned report: %+v", res)
+	}
+	archive, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	for _, file := range archive.File {
+		if strings.HasSuffix(file.Name, "/11/response.bin") {
+			altered := rebuildExport(t, path, file.Name, []byte("response\x00\xfe"))
+			res := exportverify.VerifyFile(altered, "", exportverify.DefaultLimits())
+			if res.Outcome != exportverify.OutcomeFail || len(res.Failures) != 1 || res.Failures[0].Check != "raw-body-sha256" || res.Failures[0].FindingID != "7" || res.Failures[0].BindingID != "11" {
+				t.Fatalf("grouped export accepted a changed body: %+v", res)
+			}
+			return
+		}
+	}
+	t.Fatal("grouped export has no response body")
 }
 
 // The verifier links no database code, so it restates the snapshot identity.

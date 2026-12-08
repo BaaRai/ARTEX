@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,6 +30,12 @@ func TestFindingExportConfigValidation(t *testing.T) {
 		`{"url":"https://example.test","headers":{"Content-Length":"0"}}`,
 		`{"url":"https://example.test","headers":{"X-Test":12}}`,
 		`{"url":"https://example.test","body_template":"{{"}`,
+		`{"URL":"https://example.test","Headers":{"Authorization":"Bearer TEST_ONLY"}}`,
+		`{"url":"https://example.test","Headers":{"Authorization":"Bearer TEST_ONLY"}}`,
+		`{"url":"https://example.test","Method":"POST"}`,
+		`{"url":"https://example.test","Body_Template":"{}"}`,
+		`{"url":"https://example.test","unknown":"value"}`,
+		`{"url":"https://example.test","URL":"https://other.example.test"}`,
 	} {
 		if _, err := decodeFindingExportConfig(json.RawMessage(raw)); err == nil {
 			t.Errorf("accepted invalid config: %s", raw)
@@ -36,6 +44,17 @@ func TestFindingExportConfigValidation(t *testing.T) {
 	cfg, err := decodeFindingExportConfig(json.RawMessage(`{"url":"http://10.0.0.10/api/findings","headers":{"Authorization":"Bearer TEST_ONLY"}}`))
 	if err != nil || cfg.Method != http.MethodPost {
 		t.Fatalf("intranet endpoint/default method: %+v %v", cfg, err)
+	}
+}
+
+func TestFindingExportServiceMaskRejectsNonCanonicalKeys(t *testing.T) {
+	for _, raw := range []string{
+		`{"URL":"https://example.test/TEST_URL_SECRET","Headers":{"Authorization":"Bearer TEST_HEADER_SECRET"}}`,
+		`{"url":"https://example.test/TEST_URL_SECRET","headers":{"Authorization":"Bearer TEST_HEADER_SECRET"},"extra":"TEST_SECRET"}`,
+	} {
+		if service, err := maskedFindingExportService(&db.FindingExportService{Config: json.RawMessage(raw)}); err == nil || service != nil {
+			t.Fatal("returned a non-canonical stored configuration")
+		}
 	}
 }
 
@@ -62,6 +81,23 @@ func TestFindingExportTemplates(t *testing.T) {
 		if _, err := renderFindingExport(findingExportConfig{BodyTemplate: raw}, findings, ""); err == nil {
 			t.Errorf("accepted invalid template %q", raw)
 		}
+	}
+}
+
+func TestFindingExportTemplateSizeLimit(t *testing.T) {
+	// Each finding is small; the template expands it past the output limit.
+	findings := make([]FindingDTO, 257)
+	for i := range findings {
+		findings[i].Name = strings.Repeat("x", 64<<10)
+	}
+	cfg := findingExportConfig{BodyTemplate: `"{{range .Findings}}{{.Name}}{{end}}"`}
+	if body, err := renderFindingExport(cfg, findings, ""); !errors.Is(err, errFindingExportTooLarge) || body != nil {
+		t.Fatalf("oversized template: bytes=%d err=%v", len(body), err)
+	}
+	findings = findings[:1]
+	findings[0].Name = strings.Repeat("x", maxFindingExportBodyBytes-2)
+	if body, err := renderFindingExport(cfg, findings, ""); err != nil || len(body) != maxFindingExportBodyBytes {
+		t.Fatalf("template at limit: bytes=%d err=%v", len(body), err)
 	}
 }
 
@@ -143,6 +179,8 @@ func TestFindingExportServicesAndReports(t *testing.T) {
 		w.WriteHeader(201)
 	}))
 	defer receiver.Close()
+	// Metadata-only exports must work without a writable temporary directory.
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 	var serviceIDs []int64
 	t.Cleanup(func() {
 		for _, id := range serviceIDs {
@@ -157,6 +195,14 @@ func TestFindingExportServicesAndReports(t *testing.T) {
 			t.Fatalf("save/mask: %d %s", w.Code, w.Body.String())
 		}
 		serviceIDs = append(serviceIDs, saved.ID)
+		stored, err := s.m.pg.FindingExportServiceByID(t.Context(), saved.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var canonical map[string]any
+		if json.Unmarshal(stored.Config, &canonical) != nil || len(canonical) != 4 || canonical["method"] != "POST" || canonical["body_template"] != "" {
+			t.Fatalf("saved configuration is not canonical: %s", stored.Config)
+		}
 		var atRest string
 		if err := s.m.pg.QueryRow(`SELECT config::text FROM finding_export_services WHERE id=$1`, saved.ID).Scan(&atRest); err != nil || !strings.Contains(atRest, "__artex_enc") || strings.Contains(atRest, "TEST_ONLY") {
 			t.Fatalf("config not encrypted: %v", err)
@@ -172,10 +218,36 @@ func TestFindingExportServicesAndReports(t *testing.T) {
 		if w := request("PUT", fmt.Sprintf("/api/finding-export-services/%d", saved.ID), string(changed)); w.Code != 400 {
 			t.Fatal("destination changed while retaining masked credentials")
 		}
+		for _, config := range []map[string]any{
+			{"URL": "https://other.example.test/receive", "headers": notify.MaskedPrefix},
+			{"url": cfg["url"], "Headers": map[string]string{"Authorization": "Bearer REPLACEMENT"}},
+			{"url": cfg["url"], "extra": notify.MaskedPrefix},
+		} {
+			input, _ := json.Marshal(map[string]any{"name": name, "config": config})
+			for _, method := range []string{"POST", "PUT"} {
+				path := "/api/finding-export-services"
+				if method == "PUT" {
+					path += fmt.Sprintf("/%d", saved.ID)
+				}
+				if w := request(method, path, string(input)); w.Code != 400 || strings.Contains(w.Body.String(), "Bearer") {
+					t.Fatalf("accepted invalid config or leaked credentials: %s %d %s", method, w.Code, w.Body.String())
+				}
+			}
+		}
+		after, err := s.m.pg.FindingExportServiceByID(t.Context(), saved.ID)
+		if err != nil || string(after.Config) != string(stored.Config) {
+			t.Fatalf("rejected updates changed stored credentials: %v", err)
+		}
 	}
 	w := request("GET", "/api/finding-export-services", "")
 	if w.Code != 200 || strings.Contains(w.Body.String(), "TEST_ONLY") || strings.Contains(w.Body.String(), receiver.URL) {
 		t.Fatalf("list leaked credentials: %d", w.Code)
+	}
+	for _, format := range []string{"json", "csv", "md-single"} {
+		w := request("GET", fmt.Sprintf("/api/exploration/findings/export?scope=selected&ids=%d&format=%s", finding.FindingID, format), "")
+		if w.Code != 200 {
+			t.Fatalf("metadata-only %s export required a temp dir: %d %s", format, w.Code, w.Body.String())
+		}
 	}
 	for _, scope := range []string{fmt.Sprintf("scope=selected&ids=%d,%d", finding.FindingID, finding.FindingID), "scope=filtered&q=__no_such_finding__"} {
 		w := request("POST", "/api/exploration/findings/export?"+scope, fmt.Sprintf(`{"service_id":%d}`, serviceIDs[0]))
@@ -199,6 +271,28 @@ func TestFindingExportServicesAndReports(t *testing.T) {
 		s.Handler().ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(`{}`)))
 		if w.Code != 401 {
 			t.Errorf("unauthenticated %s: %d", path, w.Code)
+		}
+	}
+	for _, id := range serviceIDs {
+		path := fmt.Sprintf("/api/finding-export-services/%d", id)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest("DELETE", path, nil))
+		if w.Code != 401 {
+			t.Fatalf("unauthenticated delete: %d", w.Code)
+		}
+		if w := request("DELETE", path, ""); w.Code != 200 {
+			t.Fatalf("delete: %d %s", w.Code, w.Body.String())
+		}
+		if w := request("DELETE", path, ""); w.Code != 404 {
+			t.Fatalf("delete missing service: %d", w.Code)
+		}
+		if w := request("POST", "/api/exploration/findings/export?scope=all", fmt.Sprintf(`{"service_id":%d}`, id)); w.Code != 404 {
+			t.Fatalf("deleted service can still be used: %d", w.Code)
+		}
+	}
+	for _, id := range []string{"bad", "0", "-1"} {
+		if w := request("DELETE", "/api/finding-export-services/"+id, ""); w.Code != 400 {
+			t.Fatalf("delete invalid id %s: %d", id, w.Code)
 		}
 	}
 }
