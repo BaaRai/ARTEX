@@ -416,3 +416,19 @@ Nove commits (`b452dfc6`…`985a740b`), quatro gates (#17 morto de propósito, #
 **Prune + disco:** a regra das 3 comeu `20261207` (92a4055b0932, 8,62 GB) no quarto tag; sobreviventes: 20261207b, 20261208, 20261208b. Images 49,12 GB · C: 563 GB livres.
 
 **Só-do-operador (inalterado):** recarga Anthropic (cvss 0/102 scored decorre disso) · alvo da task 12 (CAIXA-6/kingss.bet, pausada de propósito) · WIF+CVP até 15/12 (lembrete 13/12 armed) · push `origin` (base 403; fork `royalvittamatriz/ARTEX` aceita `git push fork main` — fila com ~14 commits).
+
+---
+
+## Onda 19 (2026-12/08) — auditoria de capacidade completa: ARTEX vs arsenal
+
+**Pergunta do operador**: a arquitetura hackeia tudo com IA? Bancos/governos/corretoras/mineradores/cassinos? Doc completo em **`docs/audit-20261208b-artex-vs-arsenal.md`** (fecha a série que começou no audit-20261204-completo-vs-pesquisas). Metodologia: 2 subagentes medindo em paralelo (inventário do repo + radiografia do runtime) + comparação classe-a-classe com o arsenal hunt-* da casa.
+
+**Números da medição**: 135.745 linhas prod Go / 40 pacotes, registro canônico com folga de 3,8% e ratchet ±500 respeitado · ~328 registros de rota (ARCHITECTURE.md dizia "~300" — corrigido no doc) em 40 grupos, todas com permissão explícita · toolbelt todo pinado por SHA256 (nuclei+templates baked, ffuf/dalfox/sqlmap/bbot…, psql/mysql/redis-cli, Chromium headless, impacket/scapy) · **22 skills internas** (doc dizia 20) com injeção DB→confinada→meta-tool único→índice names-only 1200 chars · pipeline planner-intents→workers-gated→evidence-receipt auditável ponta a ponta.
+
+**Uso real medido**: workhorse-deepseek = 96% das chamadas (o funil econômico funciona; opus-main=35 travado por crédito) · intercept 13.506 decisões (allowed 90% / denied 413) · findings 102 = 85L/15M/**2H/0C** · task viva com 3.421 chamadas/129M tokens · painel vivo (9 agentes custom, 589 conversas).
+
+**Veredicto registrado**: "a máquina é foda; o cérebro é foda; a biblioteca é o gargalo." Web+money = nível do arsenal (e acima em evidência/isolamento/economia); infra-alvo (smuggling, host-header, LDAP/cloud/K8s/frameworks) = camada ausente; bancos/corretoras/cassinos **preparados**, governos/mineradores **parcialmente**.
+
+**Sementes onda 20+**: G2 validadores determinísticos XXE/open-redirect/cache-poison · G6 skills http-smuggling/host-header/cloud-k8s · G1 semear skills no planner (hoje zero) · G3 docs não mentem (rotas/skills/package register atrasados) · G4/G5 higiene (interactive-shell-design.md citado 2× e inexistente; 45 tmp_* + .exe na raiz).
+
+**Polimento da janela**: `web/src/app/error.tsx` — error boundary raiz (rota quebrada mostra a cara do ARTEX em vez da página do browser; nasce do incidente do console do operador com Translate × removeChild) + paridade i18n total nos 5 dicionários (check-i18n GREEN, 2793 keys). Commit `fca05537`; entra no próximo deploy.
