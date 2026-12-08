@@ -44,24 +44,32 @@ func TestNormalizeExtraBindRejections(t *testing.T) {
 	}{
 		{"one field", "/a"},
 		{"too many fields", "/a:/b:ro:extra"},
-		{"relative host", "rel:/b"},
+		{"relative host", "rel:/workspace/kb"},
 		{"relative container", "/srv/x:rel"},
-		{"root host", "/:/b"},
+		{"root host", "/:/workspace/kb"},
 		{"root container", "/srv/x:/"},
-		{"unknown mode", "/srv/x:/b:badmode"},
-		{"empty mode", "/srv/x:/b:"},
-		{"writable rw refused", "/srv/x:/app/x:rw"},
-		{"container /workspace", "/srv/x:/workspace"},
-		{"container under /workspace", "/srv/x:/workspace/sub"},
+		{"unknown mode", "/srv/x:/workspace/kb:badmode"},
+		{"empty mode", "/srv/x:/workspace/kb:"},
+		{"writable rw refused", "/srv/x:/workspace/kb:rw"},
+		// The container target must sit strictly under /workspace: /workspace itself
+		// and every path outside it (the exec wrap, the read-only rootfs, the tmpfs
+		// the worker owns) is refused.
+		{"container /workspace exact", "/srv/x:/workspace"},
 		{"container /usr/local/bin", "/srv/x:/usr/local/bin"},
 		{"container under /usr/local/bin", "/srv/x:/usr/local/bin/artex-exec-wrap"},
-		{"container ancestor /usr/local", "/srv/x:/usr/local"},
+		{"container /etc", "/srv/x:/etc"},
+		{"container /bin", "/srv/x:/bin"},
+		{"container /sbin", "/srv/x:/sbin"},
+		{"container /usr/bin", "/srv/x:/usr/bin"},
+		{"container /lib", "/srv/x:/lib"},
+		{"container pycache", "/srv/x:/usr/local/lib/artex-pycache"},
 		{"container /tmp", "/srv/x:/tmp"},
 		{"container /home/exec", "/srv/x:/home/exec"},
-		{"socket by name", "/srv/app.sock:/app/x"},
-		{"socket by name .socket", "/srv/app.socket:/app/x"},
-		{"socket by name uppercase", "/srv/app.SOCK:/app/x"},
-		{"outside allowlist", "/other/kb:/app/kb"},
+		{"container outside workspace", "/srv/x:/opt/kb"},
+		{"socket by name", "/srv/app.sock:/workspace/kb"},
+		{"socket by name .socket", "/srv/app.socket:/workspace/kb"},
+		{"socket by name uppercase", "/srv/app.SOCK:/workspace/kb"},
+		{"outside allowlist", "/other/kb:/workspace/kb"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,7 +86,7 @@ func TestNormalizeExtraBindRejections(t *testing.T) {
 
 func TestNormalizeExtraBindDefaultDeny(t *testing.T) {
 	// A well-formed, otherwise-safe entry is refused when no root is allowlisted.
-	spec, reason := normalizeExtraBind("/srv/kb:/app/kb", testPolicy())
+	spec, reason := normalizeExtraBind("/srv/kb:/workspace/kb", testPolicy())
 	if reason == "" || spec != "" {
 		t.Fatalf("empty allowlist must refuse: got spec %q reason %q", spec, reason)
 	}
@@ -91,7 +99,7 @@ func TestNormalizeExtraBindRootNotMounted(t *testing.T) {
 		allowRootsInRunner: map[string]string{},
 		refusedHostRoots:   append([]string(nil), staticRefusedHostRoots...),
 	}
-	spec, reason := normalizeExtraBind("/srv/kb/docs:/app/kb", pol)
+	spec, reason := normalizeExtraBind("/srv/kb/docs:/workspace/kb", pol)
 	if reason == "" || spec != "" {
 		t.Fatalf("un-mounted root must refuse: got spec %q reason %q", spec, reason)
 	}
@@ -180,11 +188,11 @@ func TestExtraBindRealDirAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec, reason := normalizeExtraBind(kb+":/app/kb", testPolicy(root))
+	spec, reason := normalizeExtraBind(kb+":/workspace/kb", testPolicy(root))
 	if reason != "" {
 		t.Fatalf("a real dir under the root must be allowed, got refused: %s", reason)
 	}
-	if want := realKB + ":/app/kb:ro"; spec != want {
+	if want := realKB + ":/workspace/kb:ro"; spec != want {
 		t.Fatalf("got spec %q, want %q (resolved, read-only)", spec, want)
 	}
 }
@@ -200,7 +208,7 @@ func TestExtraBindRealSocketRefused(t *testing.T) {
 		t.Skipf("cannot create unix socket: %v", err)
 	}
 	defer ln.Close()
-	spec, reason := normalizeExtraBind(sock+":/app/x", testPolicy(root))
+	spec, reason := normalizeExtraBind(sock+":/workspace/x", testPolicy(root))
 	if reason == "" || spec != "" {
 		t.Fatalf("a real unix socket must be refused, got spec %q reason %q", spec, reason)
 	}
@@ -221,11 +229,11 @@ func TestExtraBindSymlinkWithinRootAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec, reason := normalizeExtraBind(link+":/app/x", testPolicy(root))
+	spec, reason := normalizeExtraBind(link+":/workspace/x", testPolicy(root))
 	if reason != "" {
 		t.Fatalf("an in-root symlink must be allowed (resolved), got refused: %s", reason)
 	}
-	if want := realTarget + ":/app/x:ro"; spec != want {
+	if want := realTarget + ":/workspace/x:ro"; spec != want {
 		t.Fatalf("got spec %q, want %q (symlink resolved to its target)", spec, want)
 	}
 }
@@ -244,7 +252,7 @@ func TestExtraBindSymlinkEscapesRootRefused(t *testing.T) {
 	if err := os.Symlink(outside, escape); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
-	spec, reason := normalizeExtraBind(escape+":/app/x", testPolicy(root))
+	spec, reason := normalizeExtraBind(escape+":/workspace/x", testPolicy(root))
 	if reason == "" || spec != "" {
 		t.Fatalf("a symlink leaving the allowlisted root must be refused, got spec %q reason %q", spec, reason)
 	}
@@ -268,7 +276,7 @@ func TestExtraBindSymlinkIntoRefusedRootRefused(t *testing.T) {
 	if err := os.Symlink(keys, link); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
-	spec, reason := normalizeExtraBind(link+":/app/x", pol)
+	spec, reason := normalizeExtraBind(link+":/workspace/x", pol)
 	if reason == "" || spec != "" {
 		t.Fatalf("a bind resolving into a refused dir must be refused, got spec %q reason %q", spec, reason)
 	}
@@ -285,9 +293,9 @@ func TestFilterExtraBindsMix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := kb + ":/app/kb, bogus, /var/run/docker.sock:/d, /etc:/app/etc, /other/x:/app/y"
+	raw := kb + ":/workspace/kb, bogus, /var/run/docker.sock:/workspace/d, /etc:/workspace/etc, /other/x:/workspace/y"
 	got := filterExtraBinds(splitBindEntries(raw), testPolicy(root))
-	want := []string{realKB + ":/app/kb:ro"}
+	want := []string{realKB + ":/workspace/kb:ro"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v, want %#v (only the allowed real dir survives)", got, want)
 	}

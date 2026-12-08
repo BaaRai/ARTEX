@@ -30,8 +30,10 @@ import (
 //   - the resolved source may not be a socket/device/named pipe, and may not land
 //     in the Docker socket, the device and kernel trees, /etc, /root or ARTEX's own
 //     data, keys, tasks and audit directories (nor an ancestor of any of these);
-//   - the container target may not overlap /workspace or /usr/local/bin (the exec
-//     wrap), may not be /tmp or /home/exec, and may not be /.
+//   - the container target must sit strictly under /workspace (the per-task
+//     workspace); every other path -- the exec wrap at /usr/local/bin, the
+//     read-only rootfs, the kernel trees and the /tmp and /home/exec tmpfs -- is
+//     refused, so an extra bind cannot shadow a system path or the entrypoint.
 //
 // Because the leaf is fully symlink-resolved before it is emitted, the daemon has
 // no link left to follow at mount time. Invalid entries are dropped with a log line
@@ -61,16 +63,14 @@ var staticRefusedHostRoots = []string{
 	"/root",
 }
 
-// protectedContainerTrees are mount targets whose whole subtree (and ancestors) an
-// extra bind may never take over: /workspace (the per-task workspace) and
-// /usr/local/bin (holds artex-exec-wrap, the worker's init and exec entrypoint),
-// plus the two tmpfs mounts the worker spec owns.
-var protectedContainerTrees = []string{
-	"/workspace",
-	"/usr/local/bin",
-	"/tmp",
-	"/home/exec",
-}
+// workerWorkspace is the only container subtree an extra bind may target: the
+// per-task /workspace mount. Everything else in the worker is off limits -- the
+// exec wrap at /usr/local/bin, the read-only rootfs (/etc, /bin, /usr, /lib, ...),
+// the kernel pseudo-filesystems, and the /tmp and /home/exec tmpfs the worker spec
+// owns -- so an extra bind can never shadow a system path or the worker's own
+// entrypoint. Confining it to /workspace mirrors validate.go, which already pins
+// the exec workdir to /workspace.
+const workerWorkspace = "/workspace"
 
 // extraBindPolicy is the validated-against state for one spawn: the operator
 // allowlist (canonicalized, longest root first), the subset of those roots the
@@ -171,10 +171,12 @@ func normalizeExtraBind(entry string, p extraBindPolicy) (spec, reason string) {
 		return "", "mounting / is not allowed"
 	}
 
-	// Container target: never shadow the workspace, the exec-wrap tree, or a tmpfs
-	// the worker spec owns (whole subtree and ancestors).
-	if tree, ok := pathOverlaps(container, protectedContainerTrees); ok {
-		return "", fmt.Sprintf("container path %s overlaps the protected %s tree", container, tree)
+	// Container target: an extra bind may only land strictly under the per-task
+	// /workspace mount. Refuse /workspace itself (it would shadow the whole task
+	// workspace) and anything outside it (system paths, the exec wrap, the tmpfs
+	// mounts, /).
+	if container == workerWorkspace || !bindWithin(workerWorkspace, container) {
+		return "", fmt.Sprintf("container path %s must sit strictly under %s", container, workerWorkspace)
 	}
 
 	// Cheap name check before touching the filesystem.
@@ -260,8 +262,8 @@ func underAllowRoot(host string, roots []string) (string, bool) {
 
 // pathOverlaps returns the first root in roots that p overlaps -- equals, sits
 // under, or is a parent of -- and whether any did. The parent case keeps an
-// ancestor of a refused root refused (mounting /var to reach /var/lib/docker) and
-// an ancestor of a protected container tree refused (/usr/local over /usr/local/bin).
+// ancestor of a refused host root refused, so mounting /var to reach
+// /var/lib/docker or /var/run/docker.sock is caught too.
 func pathOverlaps(p string, roots []string) (string, bool) {
 	p = filepath.Clean(p)
 	for _, root := range roots {
