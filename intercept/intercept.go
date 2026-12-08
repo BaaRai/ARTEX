@@ -93,6 +93,14 @@ func taskEmitFromCtx(ctx context.Context) func(db.Activity) {
 	return f
 }
 
+// EmitTaskActivity writes an activity on the task stream when the call carries
+// one. A context without a task emit drops the activity.
+func EmitTaskActivity(ctx context.Context, a db.Activity) {
+	if emit := taskEmitFromCtx(ctx); emit != nil {
+		emit(a)
+	}
+}
+
 // targetScopeCtxKey is a separate unexported key type for the target-gate scope.
 type targetScopeCtxKey struct{}
 

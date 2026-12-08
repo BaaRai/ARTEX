@@ -322,14 +322,13 @@ func neutralizeNested(gitDir, name string, seen map[string]bool) (removed []stri
 
 // NeutralizeHost strips repositories the host command can see: the working
 // directory, a `cd` target, and each `git` / `git -C` invocation in command.
-func NeutralizeHost(workdir, command string, environ []string) error {
+func NeutralizeHost(workdir, command string, environ []string) (removed []string, hooks bool, err error) {
 	seen := map[string]bool{}
-	var first error
 	add := func(dir string, args []string) {
-		g, err := FindGitDir(dir, args, environ)
-		if err != nil {
-			if first == nil {
-				first = err
+		g, ferr := FindGitDir(dir, args, environ)
+		if ferr != nil {
+			if err == nil {
+				err = ferr
 			}
 			return
 		}
@@ -337,9 +336,15 @@ func NeutralizeHost(workdir, command string, environ []string) error {
 			return
 		}
 		seen[g] = true
-		if _, _, err := NeutralizeDir(g); err != nil && first == nil {
-			first = err
+		r, h, nerr := NeutralizeDir(g)
+		if nerr != nil {
+			if err == nil {
+				err = nerr
+			}
+			return
 		}
+		removed = append(removed, r...)
+		hooks = hooks || h
 	}
 	if workdir != "" {
 		add(workdir, nil)
@@ -347,7 +352,7 @@ func NeutralizeHost(workdir, command string, environ []string) error {
 	if strings.TrimSpace(command) != "" {
 		walkBashGit(workdir, command, add)
 	}
-	return first
+	return removed, hooks, err
 }
 
 func walkBashGit(workdir, command string, add func(dir string, args []string)) {
