@@ -33,6 +33,12 @@ type TaskScope struct {
 	Reason             string `json:"reason,omitempty"`
 	Expanded           bool   `json:"expanded,omitempty"`
 	ApprovedByOperator bool   `json:"approved_by_operator"`
+	// DecisionSource names who decided this row is in scope: "" (coverage-only),
+	// human, rule, model or system. DecidedBy carries the finer detail (an
+	// operator subject, or a policy label). Mirrors intercept_pending so an
+	// approval is attributable rather than a bare boolean.
+	DecisionSource string `json:"decision_source,omitempty"`
+	DecidedBy      string `json:"decided_by,omitempty"`
 }
 
 // stripHostPort drops a trailing :port from a host:port / ip:port / [ipv6]:port
@@ -94,11 +100,16 @@ ON CONFLICT DO NOTHING`
 		// Operator-only path may promote an existing unapproved coverage row to
 		// approved_by_operator=true (and clear expanded). Agent/auto paths never
 		// enter this branch and always use ON CONFLICT DO NOTHING with false.
+		// decision_source/decided_by record who decided (human, rule, model,
+		// system) so a policy approval is never mistaken for a human click.
 		query = `
-INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
-VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true)
+INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator, decision_source, decided_by, decided_at)
+VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true,$9,$10,now())
 ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
-DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE`
+DO UPDATE SET approved_by_operator = TRUE, source = EXCLUDED.source, expanded = FALSE,
+              decision_source = COALESCE(NULLIF(EXCLUDED.decision_source,''), task_scope.decision_source),
+              decided_by = COALESCE(NULLIF(EXCLUDED.decided_by,''), task_scope.decided_by),
+              decided_at = now()`
 	}
 	var (
 		result sql.Result
@@ -106,9 +117,9 @@ DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE`
 	)
 	if ts.ApprovedByOperator {
 		if s.tx != nil {
-			result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason)
+			result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason, ts.DecisionSource, ts.DecidedBy)
 		} else {
-			result, err = s.db.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason)
+			result, err = s.db.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason, ts.DecisionSource, ts.DecidedBy)
 		}
 	} else if s.tx != nil {
 		result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason, ts.Expanded, false)
@@ -173,16 +184,26 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 // at task creation). AddAgentScope and AddAutoScope always leave it false.
 // The task_scope row and a company grant's egress snapshot commit together.
 func (s *AssetStore) AddOperatorScope(taskID int64, kind, value, reason string) (TaskScope, error) {
+	return s.AddOperatorScopeBy(taskID, kind, value, reason, ScopeDecisionHuman, "")
+}
+
+// AddOperatorScopeBy records an operator-approved row together with the decider
+// that produced it. decidedBy should identify the operator (a JWT subject) and
+// may be empty; decisionSource defaults to human when blank.
+func (s *AssetStore) AddOperatorScopeBy(taskID int64, kind, value, reason, decisionSource, decidedBy string) (TaskScope, error) {
+	if decisionSource == "" {
+		decisionSource = ScopeDecisionHuman
+	}
 	if s.tx != nil {
-		return s.addScopeInternal(taskID, kind, value, reason, "manual", true)
+		return s.addScopeInternalDecided(taskID, kind, value, reason, "manual", true, decisionSource, decidedBy)
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, err
+		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true, DecisionSource: decisionSource, DecidedBy: decidedBy}, err
 	}
 	defer tx.Rollback() //nolint:errcheck
 	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
-	ts, err := scoped.addScopeInternal(taskID, kind, value, reason, "manual", true)
+	ts, err := scoped.addScopeInternalDecided(taskID, kind, value, reason, "manual", true, decisionSource, decidedBy)
 	if err != nil {
 		return ts, err
 	}
@@ -197,10 +218,14 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 }
 
 func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source string, approvedByOperator bool) (TaskScope, error) {
+	return s.addScopeInternalDecided(taskID, kind, value, reason, source, approvedByOperator, "", "")
+}
+
+func (s *AssetStore) addScopeInternalDecided(taskID int64, kind, value, reason, source string, approvedByOperator bool, decisionSource, decidedBy string) (TaskScope, error) {
 	if source == "" {
 		source = "agent"
 	}
-	ts := TaskScope{TaskID: taskID, Kind: kind, Source: source, Reason: reason, ApprovedByOperator: approvedByOperator}
+	ts := TaskScope{TaskID: taskID, Kind: kind, Source: source, Reason: reason, ApprovedByOperator: approvedByOperator, DecisionSource: decisionSource, DecidedBy: decidedBy}
 	if taskID <= 0 {
 		return ts, fmt.Errorf("task_id is required")
 	}
@@ -279,6 +304,29 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			expanded = true
 		}
 		ts.Expanded = expanded
+	}
+	// A deterministic policy may approve a row the task's own goal already
+	// names, so the operator does not have to click through a target they
+	// already wrote down. It runs only for agent/auto additions: an operator
+	// approve sets approvedByOperator directly, and the rule must never
+	// promote over an explicit human decision. The verdict is recorded in
+	// decision_source/decided_by so a policy grant stays distinguishable from
+	// a human one.
+	if !approvedByOperator && source != "manual" {
+		policy, err := s.db.evaluateTaskGoalScopePolicy(taskID, ts)
+		if err != nil {
+			return ts, fmt.Errorf("evaluate task scope policy: %w", err)
+		}
+		if policy.Approve {
+			ts.ApprovedByOperator = true
+			ts.DecisionSource = policy.Source
+			ts.DecidedBy = policy.DecidedBy
+			if policy.Reason != "" {
+				ts.Reason = policy.Reason
+			}
+			// A policy-approved target is scope, not an expansion of it.
+			ts.Expanded = false
+		}
 	}
 	if err := s.upsertTaskScope(ts); err != nil {
 		return ts, err

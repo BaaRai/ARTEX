@@ -2461,12 +2461,31 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	ts, err := as.AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
+	// Record who approved it. The scope proxy spec is immutable once a task's
+	// containers exist, so a grant only takes effect after they are rebuilt.
+	ts, err := as.AddOperatorScopeBy(taskID, body.Kind, body.Value, body.Reason, db.ScopeDecisionHuman, s.approver(r))
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	s.refreshSandboxAfterScopeChange(t.ID)
 	writeJSON(w, 200, ts)
+}
+
+// refreshSandboxAfterScopeChange drops a task's sandbox containers so the next
+// tool call rebuilds them from the current scope. The egress proxy bakes its
+// allowlist into the container at creation, so without this an approval stays
+// invisible to the running proxy and the operator sees a stale 403. Best
+// effort: a failure only means the change applies on the next natural rebuild.
+func (s *Server) refreshSandboxAfterScopeChange(taskID string) {
+	if s.sandboxClient == nil || taskID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := s.sandboxClient.Delete(ctx, taskID); err != nil {
+		log.Printf("[sandbox] task %s scope changed but sandbox refresh failed: %v", taskID, err)
+	}
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
@@ -2495,6 +2514,9 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "scope row not found")
 		return
 	}
+	// Narrowing must take effect too: the proxy still holds the old allowlist
+	// until its container is rebuilt from the new scope.
+	s.refreshSandboxAfterScopeChange(t.ID)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

@@ -1,0 +1,10 @@
+# Reproducible patch layer: the panel binary from this checkout on top of the
+# last good image. The full Dockerfile builds Playwright + Next.js stages that
+# get SIGKILLed on this machine (Docker VM has ~3.8 GB RAM); this layer needs
+# neither, so it completes in seconds.
+#
+#   go build -trimpath -o .deploy/artex-panel ./cmd/artex
+#   docker build -f Dockerfile.patch -t artex:local .
+FROM artex:local
+COPY .deploy/artex-panel /app/artex
+RUN chmod 755 /app/artex && /app/artex -h >/dev/null 2>&1 || true
