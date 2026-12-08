@@ -135,7 +135,7 @@ func TestRunnerHTTPAuthAndEndpoints(t *testing.T) {
 
 	cl := NewClient(srv.URL, "super-runner-tok")
 	h, err := cl.Health(context.Background())
-	if err != nil || !h.OK || !h.Docker || h.Version != "test-v1" || h.Workers != 0 {
+	if err != nil || !h.OK || !h.Docker || h.Version != "test-v1" || h.Workers != 0 || h.Backend != "docker" {
 		t.Fatalf("health = %+v err=%v", h, err)
 	}
 
@@ -178,6 +178,15 @@ func TestRunnerHTTPAuthAndEndpoints(t *testing.T) {
 	fb.mu.Unlock()
 	if _, err := cl.Health(context.Background()); !errors.Is(err, ErrDockerUnavailable) {
 		t.Fatalf("health when docker down = %v, want ErrDockerUnavailable (409)", err)
+	}
+}
+
+func TestRunnerBackendName(t *testing.T) {
+	if got := (&RunnerServer{backend: newFakeBackend()}).backendName(); got != "docker" {
+		t.Fatalf("fake backend name = %q, want docker", got)
+	}
+	if got := (&RunnerServer{backend: &KubernetesBackend{}}).backendName(); got != "kubernetes" {
+		t.Fatalf("kubernetes backend name = %q, want kubernetes", got)
 	}
 }
 

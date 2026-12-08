@@ -1037,6 +1037,24 @@ export interface TrafficHost {
   count: number;
 }
 
+// ---- System diagnostics ----
+// One prerequisite of a task; `detail` is the server's factual string, `hint`
+// is a translation code ("" or a known code) the UI maps to a sentence.
+export type DiagnosticsStatus = "ok" | "warn" | "error" | "skip";
+
+export interface DiagnosticsCheck {
+  id: string;
+  status: DiagnosticsStatus;
+  detail: string;
+  hint?: string;
+}
+
+export interface DiagnosticsView {
+  ok: boolean; // no check is "error"
+  checks: DiagnosticsCheck[];
+  build: { version: string; commit: string };
+}
+
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;

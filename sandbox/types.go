@@ -108,8 +108,11 @@ type DeleteResponse struct {
 
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
-	OK      bool   `json:"ok"`
-	Docker  bool   `json:"docker"`
+	OK     bool `json:"ok"`
+	Docker bool `json:"docker"`
+	// Backend names the lifecycle backend behind Docker: "docker" or
+	// "kubernetes". Empty from an older runner means Docker.
+	Backend string `json:"backend,omitempty"`
 	Workers int    `json:"workers"`
 	Version string `json:"version"`
 }

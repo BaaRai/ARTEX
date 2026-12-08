@@ -82,6 +82,7 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	resp := HealthResponse{
 		OK:      dockerOK,
 		Docker:  dockerOK,
+		Backend: rs.backendName(),
 		Workers: workers,
 		Version: rs.version,
 	}
@@ -90,6 +91,18 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, resp)
+}
+
+// backendName labels the health response. Docker is the default (and what the
+// unit-test fake reports); the Kubernetes backend names itself so the panel can
+// word a failed ping correctly.
+func (rs *RunnerServer) backendName() string {
+	switch rs.backend.(type) {
+	case *KubernetesBackend:
+		return "kubernetes"
+	default:
+		return "docker"
+	}
 }
 
 func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
