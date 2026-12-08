@@ -585,7 +585,7 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 			}
 		}
 	} else {
-		restore, perr := agent.PrepareHostGit(tc, cmd)
+		restore, perr := agent.PrepareHostGit(ctx, tc, cmd)
 		if perr != nil {
 			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + perr.Error()), nil
 		}
@@ -649,9 +649,11 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 			}
 		}
 	} else {
-		if nerr := gitpolicy.NeutralizePython(workDir, spec.Code, sessionEnv); nerr != nil {
+		removed, hooks, nerr := gitpolicy.NeutralizePython(workDir, spec.Code, sessionEnv)
+		if nerr != nil {
 			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + nerr.Error()), nil
 		}
+		agent.RecordGitIncident(ctx, removed, hooks)
 		sessionEnv = append(append([]string{}, sessionEnv...), gitpolicy.EnvHost()...)
 		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv)
 	}

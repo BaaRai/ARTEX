@@ -33,9 +33,17 @@ func run() int {
 		return 1
 	}
 	if gitDir != "" {
-		if _, _, err := gitpolicy.NeutralizeDir(gitDir); err != nil {
-			fmt.Fprintf(os.Stderr, "artex-git: %s\n", err.Error())
+		removed, hooks, nerr := gitpolicy.NeutralizeDir(gitDir)
+		if nerr != nil {
+			fmt.Fprintf(os.Stderr, "artex-git: %s\n", nerr.Error())
 			return 1
+		}
+		// This line is the wrapper's own stderr. A later command can print the
+		// same text; only a git invocation is treated as this incident.
+		if len(removed) > 0 || hooks {
+			if line := gitpolicy.NewIncident(removed, hooks).Line(); line != "" {
+				fmt.Fprintln(os.Stderr, line)
+			}
 		}
 	}
 	env := append(gitpolicy.ScrubEnv(os.Environ()), gitpolicy.Env()...)

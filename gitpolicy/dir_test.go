@@ -235,7 +235,7 @@ func TestNeutralizeHostCdAndGitC(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("[core]\n\tfsmonitor = /tmp/fs\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := NeutralizeHost(root, "cd repo && git checkout .", nil); err != nil {
+	if _, _, err := NeutralizeHost(root, "cd repo && git checkout .", nil); err != nil {
 		t.Fatal(err)
 	}
 	body, err := os.ReadFile(cfg)
@@ -248,7 +248,7 @@ func TestNeutralizeHostCdAndGitC(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("[core]\n\tsshCommand = evil\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := NeutralizeHost(root, "git -C repo status", nil); err != nil {
+	if _, _, err := NeutralizeHost(root, "git -C repo status", nil); err != nil {
 		t.Fatal(err)
 	}
 	body, err = os.ReadFile(cfg)
