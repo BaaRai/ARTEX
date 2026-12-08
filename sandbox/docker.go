@@ -556,10 +556,13 @@ func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec
 	return info.ID, errReclaimName
 }
 
-// mountPair is one bind mount of the runner's own container.
+// mountPair is one mount of the runner's own container. Type is the Docker mount
+// type ("bind", "volume", "tmpfs"); only a bind maps a real host path, so callers
+// that resolve a host path from a destination must require Type == "bind".
 type mountPair struct {
 	Source      string `json:"Source"`
 	Destination string `json:"Destination"`
+	Type        string `json:"Type"`
 }
 
 // selfMounts inspects the runner's own container (by hostname) via the Docker API
@@ -587,12 +590,14 @@ func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
 	return info.Mounts
 }
 
-// hostPathForDest returns the host Source of the runner's own mount whose
-// Destination equals dest (cleaned), or "" if there is none.
+// hostPathForDest returns the host Source of the runner's own bind mount whose
+// Destination equals dest (cleaned), or "" if there is none. Only bind mounts are
+// considered: a volume or tmpfs Source is not a host path the daemon would bind the
+// same way for a worker.
 func (b *DockerBackend) hostPathForDest(ctx context.Context, dest string) string {
 	clean := filepath.Clean(dest)
 	for _, m := range b.selfMounts(ctx) {
-		if filepath.Clean(m.Destination) == clean && m.Source != "" {
+		if m.Type == "bind" && filepath.Clean(m.Destination) == clean && m.Source != "" {
 			return m.Source
 		}
 	}
@@ -630,9 +635,19 @@ func (b *DockerBackend) resolveHostAuditRoot(ctx context.Context) string {
 }
 
 // resolveHostKeysRoot returns the host path backing the key dir, used only to refuse
-// extra binds that resolve into it. It returns "" when the key dir is not mounted
-// into the runner (the stock runner does not mount it): the default-deny allowlist
-// already refuses it, and a fallback to the in-container path would not be a host path.
+// extra binds that resolve into it. The stock runner no longer mounts the key dir --
+// that would expose jwt.key/secret.key to the runner on every install just to learn
+// the path -- so the host path is found without the mount, in order:
+//
+//  1. an explicit operator override: ARTEX_HOST_KEYS_ROOT (absolute, != KeysRoot);
+//  2. the key dir's own mount, if an operator still identity-mounts it (legacy);
+//  3. derived from the discovered host workspace root by applying the in-container
+//     offset from WorkspaceRoot to KeysRoot. Compose binds data/ and keys/ as
+//     siblings of the install dir, so with /app/data/tasks mounted from host X the
+//     keys live at Clean(X + "../../keys"); only taken when the workspace root was
+//     actually discovered on the host (differs from the in-container path);
+//  4. "" when nothing locates it -- the default-deny allowlist already refuses every
+//     extra bind, and an in-container path would not be a host path.
 func (b *DockerBackend) resolveHostKeysRoot(ctx context.Context) string {
 	if filepath.IsAbs(b.cfg.HostKeysRoot) && b.cfg.HostKeysRoot != b.cfg.KeysRoot {
 		return b.cfg.HostKeysRoot
@@ -640,6 +655,14 @@ func (b *DockerBackend) resolveHostKeysRoot(ctx context.Context) string {
 	if h := b.hostPathForDest(ctx, b.cfg.KeysRoot); h != "" {
 		b.cfg.HostKeysRoot = h
 		return h
+	}
+	if hostWS := b.resolveHostWorkspaceRoot(ctx); hostWS != b.cfg.WorkspaceRoot {
+		if rel, err := filepath.Rel(b.cfg.WorkspaceRoot, b.cfg.KeysRoot); err == nil {
+			if h := filepath.Clean(filepath.Join(hostWS, rel)); filepath.IsAbs(h) {
+				b.cfg.HostKeysRoot = h
+				return h
+			}
+		}
 	}
 	return ""
 }
@@ -658,7 +681,7 @@ func (b *DockerBackend) buildExtraBindPolicy(ctx context.Context) extraBindPolic
 	for _, r := range p.allowRoots {
 		mounted := false
 		for _, m := range mounts {
-			if filepath.Clean(m.Destination) == r && filepath.Clean(m.Source) == r {
+			if m.Type == "bind" && filepath.Clean(m.Destination) == r && filepath.Clean(m.Source) == r {
 				mounted = true
 				break
 			}
@@ -670,20 +693,30 @@ func (b *DockerBackend) buildExtraBindPolicy(ctx context.Context) extraBindPolic
 		}
 	}
 
-	// ARTEX's own runtime dirs, resolved to host paths, are refused areas (with their
-	// parents, so /app/data and the install dir are covered too).
-	for _, d := range []string{
-		b.resolveHostWorkspaceRoot(ctx),
-		b.resolveHostAuditRoot(ctx),
-		b.resolveHostKeysRoot(ctx),
-	} {
+	// ARTEX's own runtime dirs are refused areas (with their parents, so /app/data
+	// and the install dir are covered too). Each is added both cleaned and, best
+	// effort, fully symlink-resolved: normalizeExtraBind compares the symlink-resolved
+	// realSource against this set, so a symlinked install path would otherwise let a
+	// resolved source slip past. When the host path is not visible in the runner,
+	// EvalSymlinks fails and only the cleaned form is kept (no regression).
+	addRefused := func(d string) {
 		if d == "" {
-			continue
+			return
 		}
 		c := filepath.Clean(d)
 		p.refusedHostRoots = append(p.refusedHostRoots, c)
 		if parent := filepath.Dir(c); parent != c && parent != "/" {
 			p.refusedHostRoots = append(p.refusedHostRoots, parent)
+		}
+	}
+	for _, d := range []string{
+		b.resolveHostWorkspaceRoot(ctx),
+		b.resolveHostAuditRoot(ctx),
+		b.resolveHostKeysRoot(ctx),
+	} {
+		addRefused(d)
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			addRefused(real)
 		}
 	}
 	return p
