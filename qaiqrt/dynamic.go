@@ -14,6 +14,7 @@ import (
 )
 
 type DynamicOptions struct {
+	Mode            string              `json:"mode,omitempty"`
 	Periods         int                 `json:"periods"`
 	PeriodLabel     string              `json:"period_label"`
 	BudgetPerPeriod float64             `json:"budget_per_period"`
@@ -336,6 +337,85 @@ func decodeDynamicPlan(selected []string, cands []Candidate, opts DynamicOptions
 	return DynamicPlan{Periods: plans}
 }
 
+func saDynamicPlan(variables []string, bits []int, cands []Candidate, opts DynamicOptions) DynamicPlan {
+	var active []string
+	for i, b := range bits {
+		if b == 1 && i < len(variables) {
+			active = append(active, variables[i])
+		}
+	}
+	preferred := map[string]int{}
+	for _, v := range active {
+		if strings.HasPrefix(v, "s:") {
+			continue
+		}
+		parts := strings.Split(v, ":")
+		if len(parts) != 2 {
+			continue
+		}
+		ci, err1 := strconv.Atoi(parts[0])
+		t, err2 := strconv.Atoi(parts[1])
+		if err1 != nil || err2 != nil || ci < 0 || ci >= len(cands) || t < 0 || t >= opts.Periods {
+			continue
+		}
+		key := cands[ci].Key
+		if prev, ok := preferred[key]; !ok || t < prev {
+			preferred[key] = t
+		}
+	}
+	plans := map[string][]string{}
+	remaining := append([]Candidate(nil), cands...)
+	assigned := map[string]bool{}
+	budget := int(math.Round(opts.BudgetPerPeriod))
+	hints := opts.WaveHints
+	prereq := opts.Precedence
+	for t := 0; t < opts.Periods && len(remaining) > 0; t++ {
+		ordered := append([]Candidate(nil), remaining...)
+		sort.SliceStable(ordered, func(i, j int) bool {
+			pi, oki := preferred[ordered[i].Key]
+			pj, okj := preferred[ordered[j].Key]
+			di := oki && pi <= t
+			dj := okj && pj <= t
+			if di != dj {
+				return di
+			}
+			vi := dynamicBenefit(ordered[i], t, opts, hints[ordered[i].Key]) - ordered[i].Cost
+			vj := dynamicBenefit(ordered[j], t, opts, hints[ordered[j].Key]) - ordered[j].Cost
+			if vi != vj {
+				return vi > vj
+			}
+			return ordered[i].Key < ordered[j].Key
+		})
+		spent := 0
+		var next []Candidate
+		for _, c := range ordered {
+			ready := true
+			for _, req := range prereq[c.Key] {
+				if !assigned[req] {
+					ready = false
+					break
+				}
+			}
+			cost := int(math.Ceil(c.Cost))
+			if cost < 1 {
+				cost = 1
+			}
+			if !ready || (budget > 0 && spent+cost > budget) {
+				next = append(next, c)
+				continue
+			}
+			plans[periodKey(t)] = append(plans[periodKey(t)], c.Key)
+			assigned[c.Key] = true
+			spent += cost
+		}
+		remaining = next
+	}
+	for _, c := range remaining {
+		plans[periodKey(opts.Periods-1)] = append(plans[periodKey(opts.Periods-1)], c.Key)
+	}
+	return DynamicPlan{Periods: plans}
+}
+
 func greedyDynamicPlan(cands []Candidate, opts DynamicOptions) DynamicPlan {
 	plans := map[string][]string{}
 	remaining := append([]Candidate(nil), cands...)
@@ -411,7 +491,19 @@ func (e *Engine) OptimizeDynamic(ctx context.Context, g *Graph, run *RunResult, 
 	res.Problem, _ = json.Marshal(problem)
 	var plan DynamicPlan
 	var warning string
-	if e.QAI != nil {
+	var saEnergy *float64
+	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
+	if mode == "sa" || mode == "anneal" || mode == "simulated-annealing" {
+		opts.Mode = "sa"
+		res.Options.Mode = "sa"
+		vars := variableNames(problem)
+		qMat, _ := problem["Q"].(map[string]float64)
+		bits, energy := SolveQUBOSimulatedAnnealing(qMat, len(vars), SAOptions{})
+		plan = saDynamicPlan(vars, bits, cands, opts)
+		res.Solver = "local-sa-dynamic"
+		res.Backend = "simulated-annealing"
+		saEnergy = &energy
+	} else if e.QAI != nil {
 		program, _ := json.Marshal(problem)
 		job, err := e.QAI.Submit(ctx, opts.Vendor, qai.Request{
 			Kind: qai.JobQUBO, Program: string(program), Backend: opts.Backend,
@@ -487,6 +579,9 @@ func (e *Engine) OptimizeDynamic(ctx context.Context, g *Graph, run *RunResult, 
 		"migrated":       float64(len(res.Entries)),
 		"remaining_risk": round2(remainingRisk),
 		"periods":        float64(opts.Periods),
+	}
+	if saEnergy != nil {
+		res.Score["qubo_energy"] = round2(*saEnergy)
 	}
 	res.Periods = plan.Periods
 	return e.saveDynamic(res)

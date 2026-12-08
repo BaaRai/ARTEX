@@ -211,9 +211,12 @@ a scoped dependency graph and prioritizes harvest-now, decrypt-later migration p
 
 An observation carries a `kind` (`certificate`, `tls`, `jwt`, `signature`, `config`), raw `text`,
 target/source labels, asset IDs, traffic IDs, finding IDs and exploration node IDs. `qaiqrt_build`
-detects RSA/ECDH/ECDSA, legacy TLS suites, JWT `alg` values, SHA-1/MD5, AES-128/3DES, X.509 chains
-and config directives. Each detected primitive becomes an algorithm node scored from PQC severity,
-quantum impact, exposure and retention; evidence references stay attached to every node and edge.
+uses structured parsers (`crypto/x509` for PEM/DER certificates and chains, base64url JWT header
+decoding, and nginx/Apache/HAProxy TLS directive parsing that ignores `#` comments and negated
+exclusions like `!3DES`/`!MD5`) alongside PQC rules to detect RSA/ECDH/ECDSA, legacy TLS suites,
+JWT `alg` values, SHA-1/MD5, AES-128/3DES and X.509 chains. Each detected primitive becomes an
+algorithm node scored from PQC severity, quantum impact, exposure and retention; evidence
+references stay attached to every node and edge.
 
 When `mirror=true`, the graph is also written into the task exploration graph as confirmed fact
 nodes with `qrt_*` payload markers and `qrt_*` edges, so the existing attack graph shows the same
@@ -227,6 +230,9 @@ lineage and planner can use it as fact/finding ancestry.
   scoped assets. Submitted through `qai_optimize` to an annealing-capable provider.
 - QAOA mode: generates a small illustrative OpenQASM 3 ansatz and submits it through the circuit
   path; sampled bitstrings select candidates.
+- `sa` mode: runs a deterministic multi-start Simulated Annealing QUBO solver locally in Go
+  (`local-sa-qubo` / `local-sa-dynamic`), improving over greedy selection when candidates share
+  assets or precedence constraints without requiring an external QPU.
 - If no provider is configured or the backend returns no usable sample, a deterministic greedy QUBO
   fallback runs locally. The run records `solver`, `vendor`, `backend` and a warning, so local
   results are never presented as hardware results.
@@ -264,11 +270,12 @@ graph can be exported as a CycloneDX-shaped CBOM following arXiv:2503.19531; see
 
 ### Limitations
 
-- The QRT extractor is regex/PQC-rule based, not a full X.509/TLS handshake parser. Feed it the
-  captured text you already have; use real parsers upstream if you need certificate-chain validation.
-- The QAOA ansatz is illustrative, not a problem-encoded circuit. Use QUBO mode for real annealing
-  backends.
-- Local greedy fallback is deterministic and auditable, but it is not a quantum result.
+- The QRT extractor uses structured X.509/JWT/TLS directive parsers plus regex/PQC rules, not a
+  full live TLS handshake parser. Feed it PEM/DER certificates, JWTs, server configs or captured
+  text you already have.
+- The QAOA ansatz is illustrative, not a problem-encoded circuit. Use `qubo` (remote annealing) or
+  `sa` (local Simulated Annealing) for real QUBO optimization.
+- Local Simulated Annealing and greedy fallback are classical solvers, not quantum hardware results.
 
 ## QUARTEX-QDT: crypto decryption twin
 

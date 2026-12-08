@@ -46,6 +46,7 @@ func BuildGraph(taskID int64, observations []Observation, scope []int64) *Graph 
 		}
 		obsKey := nodeKey(NodeEvidence, label, o.Source, o.Target)
 		obsNode := ensureNode(g, obsKey, NodeEvidence, label)
+		se := parseObservationStructured(o)
 		obsNode.Payload = map[string]any{
 			"observation_kind": o.Kind,
 			"target":           o.Target,
@@ -54,6 +55,15 @@ func BuildGraph(taskID int64, observations []Observation, scope []int64) *Graph 
 			"sensitivity":      o.Sensitivity,
 			"public":           o.Public,
 			"long_lived":       o.LongLived,
+		}
+		if len(se.Certs) > 0 {
+			obsNode.Payload["parsed_certs"] = se.Certs
+		}
+		if len(se.JWTs) > 0 {
+			obsNode.Payload["parsed_jwts"] = se.JWTs
+		}
+		if len(se.TLS) > 0 {
+			obsNode.Payload["parsed_tls"] = se.TLS
 		}
 		obsNode.Evidence = appendUniqueRefs(obsNode.Evidence, refs)
 		obsNode.AssetIDs = unionInt64(obsNode.AssetIDs, o.AssetIDs)
@@ -88,7 +98,7 @@ func BuildGraph(taskID int64, observations []Observation, scope []int64) *Graph 
 				Evidence: []EvidenceRef{{Kind: "exploration_node", Value: fmt.Sprint(n)}},
 			})
 		}
-		issues := collectIssues(o)
+		issues := collectIssues(o, se)
 		for _, iss := range issues {
 			algKey := nodeKey(NodeAlgorithm, iss.ID)
 			alg := ensureNode(g, algKey, NodeAlgorithm, iss.Algorithm)
@@ -186,7 +196,7 @@ func finalizeGraph(g *Graph) {
 	})
 }
 
-func collectIssues(o Observation) []PQCEntry {
+func collectIssues(o Observation, se structuredEvidence) []PQCEntry {
 	seen := map[string]bool{}
 	var out []PQCEntry
 	add := func(e PQCEntry) {
@@ -196,6 +206,7 @@ func collectIssues(o Observation) []PQCEntry {
 		seen[e.ID] = true
 		out = append(out, e)
 	}
+	collectStructuredIssues(o, se, add)
 	convert := func(issues []qai.CryptoIssue) {
 		for _, i := range issues {
 			add(PQCEntry{
@@ -205,32 +216,33 @@ func collectIssues(o Observation) []PQCEntry {
 			})
 		}
 	}
-	convert(qai.AssessPQC(o.Text))
-	for _, suite := range tlsSuiteRE.FindAllString(o.Text, -1) {
+	sanitized := sanitizeForFallbackPQC(o.Text)
+	convert(qai.AssessPQC(sanitized))
+	for _, suite := range tlsSuiteRE.FindAllString(sanitized, -1) {
 		upper := strings.ToUpper(suite)
 		if strings.Contains(upper, "RSA") {
-			add(syntheticIssue("rsa", o.Text))
+			add(syntheticIssue("rsa", sanitized))
 		}
 		if strings.Contains(upper, "ECDHE") || strings.Contains(upper, "ECDSA") {
-			add(syntheticIssue("ecdsa", o.Text))
+			add(syntheticIssue("ecdsa", sanitized))
 		}
 		if strings.Contains(upper, "AES_128") {
-			add(syntheticIssue("aes128", o.Text))
+			add(syntheticIssue("aes128", sanitized))
 		}
 		if strings.Contains(upper, "3DES") || strings.Contains(upper, "DES_CBC3") {
-			add(syntheticIssue("3des", o.Text))
+			add(syntheticIssue("3des", sanitized))
 		}
 	}
-	for _, alg := range jwtAlgRE.FindAllStringSubmatch(o.Text, -1) {
+	for _, alg := range jwtAlgRE.FindAllStringSubmatch(sanitized, -1) {
 		if len(alg) < 2 {
 			continue
 		}
 		switch strings.ToUpper(alg[1]) {
 		case "RS256", "RS512", "ES256", "ES512", "PS256", "PS512":
-			add(syntheticIssue("rs256", o.Text))
+			add(syntheticIssue("rs256", sanitized))
 		}
 	}
-	for _, sig := range certSigRE.FindAllStringSubmatch(o.Text, -1) {
+	for _, sig := range certSigRE.FindAllStringSubmatch(sanitized, -1) {
 		if len(sig) < 2 {
 			continue
 		}
@@ -244,10 +256,10 @@ func collectIssues(o Observation) []PQCEntry {
 			add(syntheticIssue("sha1", sig[1]))
 		}
 	}
-	if certKeyRE.MatchString(o.Text) {
-		add(syntheticIssue("x509", o.Text))
+	if certKeyRE.MatchString(sanitized) {
+		add(syntheticIssue("x509", sanitized))
 	}
-	for _, line := range configLineRE.FindAllStringSubmatch(o.Text, -1) {
+	for _, line := range configLineRE.FindAllStringSubmatch(sanitized, -1) {
 		if len(line) < 3 {
 			continue
 		}

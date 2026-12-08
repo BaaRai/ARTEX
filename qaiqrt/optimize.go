@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"sort"
 	"strconv"
 	"strings"
@@ -127,9 +129,13 @@ func (e *Engine) Optimize(ctx context.Context, g *Graph, opts OptimizeOptions) (
 	if opts.Mode == "" {
 		opts.Mode = "qubo"
 	}
-	opts.Mode = strings.ToLower(opts.Mode)
-	if opts.Mode != "qubo" && opts.Mode != "qaoa" {
-		return nil, fmt.Errorf("unknown optimization mode %q (qubo|qaoa)", opts.Mode)
+	opts.Mode = strings.ToLower(strings.TrimSpace(opts.Mode))
+	switch opts.Mode {
+	case "sa", "anneal", "simulated-annealing":
+		opts.Mode = "sa"
+	case "qubo", "qaoa":
+	default:
+		return nil, fmt.Errorf("unknown optimization mode %q (qubo|qaoa|sa)", opts.Mode)
 	}
 	cands := BuildCandidates(g, opts.MaxCandidates)
 	res := &RunResult{
@@ -149,8 +155,25 @@ func (e *Engine) Optimize(ctx context.Context, g *Graph, opts OptimizeOptions) (
 		solver   string
 		warning  string
 		selected []string
+		saEnergy *float64
 	)
-	if opts.Mode == "qaoa" {
+	if opts.Mode == "sa" {
+		qubo := BuildQUBO(cands, opts.Penalty)
+		problem = qubo
+		qMat, _ := qubo["Q"].(map[string]float64)
+		bits, energy := SolveQUBOSimulatedAnnealing(qMat, len(cands), SAOptions{})
+		for i, b := range bits {
+			if b == 1 && i < len(cands) {
+				selected = append(selected, cands[i].Key)
+			}
+		}
+		if opts.Budget > 0 && len(selected) > opts.Budget {
+			selected = trimSelectedByScore(selected, cands, opts.Budget)
+		}
+		solver = "local-sa-qubo"
+		backend = "simulated-annealing"
+		saEnergy = &energy
+	} else if opts.Mode == "qaoa" {
 		program := BuildQAOA(len(cands), 0)
 		problem = map[string]any{"program": program, "candidates": candidateKeys(cands), "ansatz": "toy-qaoa"}
 		if e.QAI != nil {
@@ -204,7 +227,7 @@ func (e *Engine) Optimize(ctx context.Context, g *Graph, opts OptimizeOptions) (
 			warning = "QUARTEX engine is not configured"
 		}
 	}
-	if len(selected) == 0 {
+	if len(selected) == 0 && opts.Mode != "sa" {
 		selected = greedySelection(cands, opts.Budget)
 		if solver == "" {
 			solver = "local-greedy-qubo"
@@ -234,6 +257,9 @@ func (e *Engine) Optimize(ctx context.Context, g *Graph, opts OptimizeOptions) (
 	res.Solver = solver
 	res.Warning = warning
 	res.Score = scoreRun(res.Candidates)
+	if saEnergy != nil {
+		res.Score["qubo_energy"] = round2(*saEnergy)
+	}
 	return res, nil
 }
 
@@ -330,6 +356,156 @@ func byCandidateKey(cands []Candidate, key string) bool {
 		}
 	}
 	return false
+}
+
+// SAOptions configures the local Simulated Annealing QUBO solver.
+type SAOptions struct {
+	Steps     int
+	Restarts  int
+	StartTemp float64
+	EndTemp   float64
+	Seed      int64
+}
+
+type quboTerm struct {
+	j int
+	w float64
+}
+
+// SolveQUBOSimulatedAnnealing minimizes x^T Q x over x in {0,1}^n using
+// multi-start simulated annealing with geometric cooling and O(deg) delta updates.
+func SolveQUBOSimulatedAnnealing(q map[string]float64, n int, opts SAOptions) ([]int, float64) {
+	if n <= 0 {
+		return nil, 0
+	}
+	diag := make([]float64, n)
+	adj := make([][]quboTerm, n)
+	maxCoeff := 1.0
+	for k, w := range q {
+		if w == 0 {
+			continue
+		}
+		parts := strings.Split(k, ",")
+		if len(parts) != 2 {
+			continue
+		}
+		i, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+		j, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err1 != nil || err2 != nil || i < 0 || i >= n || j < 0 || j >= n {
+			continue
+		}
+		if math.Abs(w) > maxCoeff {
+			maxCoeff = math.Abs(w)
+		}
+		if i == j {
+			diag[i] += w
+		} else {
+			adj[i] = append(adj[i], quboTerm{j: j, w: w})
+			adj[j] = append(adj[j], quboTerm{j: i, w: w})
+		}
+	}
+	steps := opts.Steps
+	if steps <= 0 {
+		steps = maxInt(2000, n*250)
+		if steps > 25000 {
+			steps = 25000
+		}
+	}
+	restarts := opts.Restarts
+	if restarts <= 0 {
+		restarts = 4
+	}
+	tStart := opts.StartTemp
+	if tStart <= 0 {
+		tStart = math.Max(10.0, maxCoeff*2)
+	}
+	tEnd := opts.EndTemp
+	if tEnd <= 0 {
+		tEnd = 0.01
+	}
+	seed := opts.Seed
+	if seed == 0 {
+		seed = 42
+	}
+	rng := rand.New(rand.NewPCG(uint64(seed), uint64(seed)^0x9e3779b97f4a7c15))
+	cool := math.Pow(tEnd/tStart, 1.0/float64(steps))
+
+	bestX := make([]int, n)
+	bestE := math.Inf(1)
+	x := make([]int, n)
+	for r := 0; r < restarts; r++ {
+		for i := 0; i < n; i++ {
+			if r == 0 {
+				x[i] = 0
+			} else {
+				x[i] = rng.IntN(2)
+			}
+		}
+		energy := evalQUBOEnergy(diag, adj, x)
+		if energy < bestE {
+			bestE = energy
+			copy(bestX, x)
+		}
+		temp := tStart
+		for s := 0; s < steps; s++ {
+			k := rng.IntN(n)
+			sign := 1.0
+			if x[k] == 1 {
+				sign = -1.0
+			}
+			coupling := 0.0
+			for _, term := range adj[k] {
+				if x[term.j] == 1 {
+					coupling += term.w
+				}
+			}
+			delta := sign * (diag[k] + coupling)
+			if delta <= 0 || rng.Float64() < math.Exp(-delta/temp) {
+				x[k] ^= 1
+				energy += delta
+				if energy < bestE {
+					bestE = energy
+					copy(bestX, x)
+				}
+			}
+			temp *= cool
+		}
+	}
+	return bestX, bestE
+}
+
+func evalQUBOEnergy(diag []float64, adj [][]quboTerm, x []int) float64 {
+	var e float64
+	for i, xi := range x {
+		if xi == 0 {
+			continue
+		}
+		e += diag[i]
+		for _, term := range adj[i] {
+			if term.j > i && x[term.j] == 1 {
+				e += term.w
+			}
+		}
+	}
+	return e
+}
+
+func trimSelectedByScore(selected []string, cands []Candidate, budget int) []string {
+	byKey := make(map[string]float64, len(cands))
+	for _, c := range cands {
+		byKey[c.Key] = c.Score
+	}
+	out := append([]string(nil), selected...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if byKey[out[i]] != byKey[out[j]] {
+			return byKey[out[i]] > byKey[out[j]]
+		}
+		return out[i] < out[j]
+	})
+	if len(out) > budget {
+		out = out[:budget]
+	}
+	return out
 }
 
 func greedySelection(cands []Candidate, budget int) []string {
