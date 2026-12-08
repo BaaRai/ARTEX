@@ -141,12 +141,11 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	return res
 }
 
-// toolAuditCommand is the shell-command surface for the audit log: Bash,
-// shell_open and Monitor's command, shell_send's text, hex and paste, one per
-// line in the order they are typed. Other tools record an empty command.
+// toolAuditCommand is the shell-command surface for the audit log: Bash and
+// shell_open's command, shell_send's text. Other tools record an empty command.
 func toolAuditCommand(ev hook.Event) string {
 	switch ev.ToolName {
-	case "Bash", "shell_open", "Monitor":
+	case "Bash", "shell_open":
 		var in struct {
 			Command string `json:"command"`
 		}
@@ -154,18 +153,14 @@ func toolAuditCommand(ev hook.Event) string {
 		return in.Command
 	case "shell_send":
 		var in struct {
-			Text  string   `json:"text"`
-			Paste string   `json:"paste"`
-			Hex   []string `json:"hex"`
+			Text  string `json:"text"`
+			Paste string `json:"paste"`
 		}
 		_ = json.Unmarshal(ev.Input, &in)
-		var typed []string
-		for _, s := range []string{in.Text, intercept.DecodeShellHex(in.Hex), in.Paste} {
-			if s != "" {
-				typed = append(typed, s)
-			}
+		if in.Text != "" {
+			return in.Text
 		}
-		return strings.Join(typed, "\n")
+		return in.Paste
 	}
 	return ""
 }
@@ -265,13 +260,21 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if rules {
 		if dec, ok := g.interceptor.Match(ev.ToolName, ev.Input); ok {
 			d.consider(dec, ev.ToolName, ev.Input, true)
-		} else if !d.ok && !intercept.ToolOwnsFallbackJudge(ev.ToolName) {
-			// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
-			// or unwired, keep current behavior and allow. Tools that own their
-			// permission review (path_access) skip this generic judge: their
-			// implementation decides after validating the request.
-			dec, _ := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
-			d.consider(dec, ev.ToolName, ev.Input, true)
+		} else if !d.ok {
+			// No rule matched. A configured approval threshold decides first: calls
+			// below it are allowed without review; calls at or above it go to the
+			// model fallback judge (if enabled) or to human approval.
+			if thr := g.interceptor.RiskThreshold(); thr > 0 {
+				risk := intercept.ScoreRisk(ev.ToolName, ev.Input)
+				d.consider(riskThresholdDecision(risk, thr, func() (intercept.Decision, bool) {
+					return g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
+				}), ev.ToolName, ev.Input, true)
+			} else {
+				// No threshold: ask the LLM fallback judge (if enabled); when it is
+				// off or unwired, keep current behavior and allow.
+				dec, _ := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
+				d.consider(dec, ev.ToolName, ev.Input, true)
+			}
 		}
 	}
 	dec := d.dec
@@ -280,6 +283,11 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, d.tool, d.input, "denied")
 		return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
 	}
+	// The risk floor above decides only the command-interception fallback. The
+	// target gate below runs whatever that decision was: a call naming an
+	// unapproved target still opens a human approval, and scope rows an agent
+	// writes stay approved_by_operator=false until the operator approves them.
+	// No threshold or judge decision can widen the effective scope.
 	var unpinned []intercept.TargetRequest
 	if gated {
 		var res intercept.TargetResult
@@ -319,6 +327,28 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		}
 	}
 	return hook.Result{}
+}
+
+// riskThresholdDecision applies the configured risk floor to a call that matched
+// no interception rule. Below the floor the call is allowed without review and
+// the judge is not consulted. At or above it the model fallback decision stands
+// when the judge produced one; without a judge the call asks for human approval.
+func riskThresholdDecision(risk intercept.RiskReport, threshold int, judge func() (intercept.Decision, bool)) intercept.Decision {
+	if risk.Score < threshold {
+		return intercept.Decision{
+			Action:  "allow",
+			Message: fmt.Sprintf("risk %d below approval threshold %d (%s)", risk.Score, threshold, risk.Level),
+		}
+	}
+	if judge != nil {
+		if dec, judged := judge(); judged {
+			return dec
+		}
+	}
+	return intercept.Decision{
+		Action:  "ask",
+		Message: fmt.Sprintf("risk %d at or above approval threshold %d (%s)", risk.Score, threshold, risk.Level),
+	}
 }
 
 // actionRank orders a rule action by how restrictive it is.
