@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -77,6 +78,9 @@ type DockerBackend struct {
 	http  *http.Client
 	mu    sync.Mutex
 	tasks map[string]*taskContainers
+	// engineKnown/podman record which engine answered /_ping.
+	engineKnown atomic.Bool
+	podman      atomic.Bool
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -156,7 +160,22 @@ func (b *DockerBackend) Ping(ctx context.Context) error {
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("%w: ping HTTP %d", ErrDockerUnavailable, resp.StatusCode)
 	}
+	b.podman.Store(resp.Header.Get("Libpod-Api-Version") != "")
+	b.engineKnown.Store(true)
 	return nil
+}
+
+// tmpfsOwner returns the tmpfs options that give the worker user ownership.
+// Podman rejects Docker's uid=/gid= tmpfs options ("unknown mount option");
+// its U option chowns the tmpfs to the container user (WorkerUID:WorkerGID).
+func (b *DockerBackend) tmpfsOwner(ctx context.Context) string {
+	if !b.engineKnown.Load() {
+		_ = b.Ping(ctx) // unreachable engine: the create right after reports the real error
+	}
+	if b.podman.Load() {
+		return "U"
+	}
+	return fmt.Sprintf("uid=%d,gid=%d", WorkerUID, WorkerGID)
 }
 
 // WorkerCount returns the number of tracked task workers.
@@ -781,6 +800,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		b.removeContainer(ctx, workerName)
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
+		owner := b.tmpfsOwner(ctx)
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
@@ -820,10 +840,10 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				// the prebuilt stdlib entries stay on the read-only rootfs.
 				"Tmpfs": map[string]string{
 					"/tmp":                             "rw,noexec,nosuid,size=512m",
-					"/home/exec":                       fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/workspace": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					"/home/exec":                       "rw,nosuid,size=128m," + owner + ",mode=0700",
+					WorkerPycachePrefix + "/workspace": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
+					WorkerPycachePrefix + "/tmp":       "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
+					WorkerPycachePrefix + "/home/exec": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
 				},
 				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
 				"NetworkMode": netName,
