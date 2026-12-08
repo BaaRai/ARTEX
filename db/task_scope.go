@@ -245,15 +245,26 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		v := value
 		if !strings.Contains(v, "/") {
 			v = ipToHostCIDR(stripHostPort(v))
-			ts.Kind = "ip"
-		} else {
-			ts.Kind = "cidr"
 		}
 		if v == "" {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
-		if _, _, err := net.ParseCIDR(v); err != nil {
+		_, ipnet, err := net.ParseCIDR(v)
+		if err != nil {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
+		}
+		// Classify by prefix length, not by the presence of "/": a single-host
+		// prefix (/32 or /128) is kind "ip", anything wider is "cidr". The agent
+		// path stores a single host as kind "ip" (ipToHostCIDR always adds /32),
+		// so an operator approving that same host — which arrives here as
+		// "147.0.0.1/32" and would otherwise be misclassified as "cidr" — must
+		// land on the same kind, or the upsert's ON CONFLICT (which keys on kind)
+		// inserts a duplicate instead of promoting the pending row, and the
+		// scope-approval banner never clears.
+		if ones, bits := ipnet.Mask.Size(); ones == bits {
+			ts.Kind = "ip"
+		} else {
+			ts.Kind = "cidr"
 		}
 		ts.Net = v
 	case "icp", "keyword":
