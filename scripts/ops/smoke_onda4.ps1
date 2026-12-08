@@ -1,6 +1,10 @@
 # Onda-4 post-deploy smoke: apply the config.json mount (deploy raced ahead of
 # the compose edit), verify identity loads, then refusals/stats + runner parity
 # + worker-image freshness.
+# NOME HISTÓRICO: este é a suíte ÚNICA de smoke do painel vivo — carrega blocos
+# das ondas 4, 14 e 17 (marcados "--- onda N ---" no corpo). O filename âncora
+# numa onda cuja substância já saiu; rename é decisão do operador (referência
+# viva no ledger: docs/audit-20261206-pos-onda10.md:293).
 # 2026-12-07 (onda 14): += os quatro artefatos de export na rota viva, o manifesto
 # do pacote-do-cliente, o refusal playbook e a presença dos clientes de banco no
 # worker — tudo medido no painel depois do deploy #6.
