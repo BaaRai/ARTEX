@@ -102,40 +102,27 @@ func configLines(in string) []string {
 	return lines
 }
 
-// splitSectionsOnLine splits `[core] a=1 [filter "x"] smudge=y` into one
-// piece per section so a second header on the same line is not a key.
+// splitSectionsOnLine splits consecutive headers on one line (`[core] [filter "x"]`).
+// A `[` after a key=value is part of the value; git does not start a section there.
 func splitSectionsOnLine(line string) []string {
 	t := strings.TrimRight(line, "\r")
 	var parts []string
-	start := 0
-	inQ := false
-	esc := false
-	for i := 0; i < len(t); i++ {
-		c := t[i]
-		if inQ {
-			if esc {
-				esc = false
-				continue
-			}
-			if c == '\\' {
-				esc = true
-				continue
-			}
-			if c == '"' {
-				inQ = false
-			}
+	rest := t
+	for rest != "" {
+		header, after, _, _, ok := parseSectionLine(rest)
+		if !ok {
+			parts = append(parts, rest)
+			break
+		}
+		after = strings.TrimSpace(after)
+		if strings.HasPrefix(after, "[") {
+			parts = append(parts, header)
+			rest = after
 			continue
 		}
-		if c == '"' {
-			inQ = true
-			continue
-		}
-		if c == '[' && i > start && strings.Contains(t[start:i], "]") {
-			parts = append(parts, t[start:i])
-			start = i
-		}
+		parts = append(parts, rest)
+		break
 	}
-	parts = append(parts, t[start:])
 	return parts
 }
 
