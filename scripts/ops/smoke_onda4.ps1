@@ -45,3 +45,11 @@ foreach ($tool in @('psql','mysql','redis-cli')) {
 # a number next to it instead of a vibe.
 $cvss = (docker exec artex-postgres-1 psql -U artex -d artex -tA -c "select count(*) filter (where cvss_vector is not null and cvss_vector <> '')||'/'||count(*) from findings" 2>&1 | Out-String).Trim()
 "cvss_vectors_scored=$cvss (scored/total)"
+# 2026-12-08 (onda 17): o endpoint de métricas vivo (ADR-004), a linha de boot
+# prune com as janelas novas (A2) e a restart policy do worker (ela era a causa
+# do Exited(255) permanente após restart de daemon).
+"--- onda 17 ---"
+try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8787/api/metrics' -Headers @{ Authorization = "Bearer $t" } -UseBasicParsing -TimeoutSec 60; $ln = $r.Content -split "`n"; $fams = @($ln | Where-Object { $_ -like '# TYPE *' }).Count; $samp = @($ln | Where-Object { $_ -notmatch '^#' -and $_ -ne '' }).Count; "metrics=HTTP$($r.StatusCode) families=$fams samples=$samp" } catch { "metrics=FALHA $($_.Exception.Message)" }
+docker logs artex-artex-1 --since 40m 2>&1 | Select-String '\[retention\] boot prune' | Select-Object -Last 1 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(230, $_.Line.Length)) }
+$wRestart = (docker inspect artex-artex-worker-1 --format '{{.HostConfig.RestartPolicy.Name}}' 2>&1 | Out-String).Trim()
+"worker_restart_policy=$wRestart"
