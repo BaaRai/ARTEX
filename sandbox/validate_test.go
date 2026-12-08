@@ -11,7 +11,8 @@ func TestValidateEnvRefusesReservedNames(t *testing.T) {
 		"SSL_CERT_FILE", "curl_ca_bundle", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "node_extra_ca_certs",
 		"LD_PRELOAD", "LD_LIBRARY_PATH", "ld_audit", "BASH_ENV", "env", "GCONV_PATH", "PythonPath",
 		"SHELLOPTS", "PS4", "NODE_OPTIONS", "PERL5OPT", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_EXEC_PATH",
-		"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_GLOBAL", "GLIBC_TUNABLES"} {
+		"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_GLOBAL",
+		"GIT_ASKPASS", "GIT_EDITOR", "GIT_TEMPLATE_DIR", "GLIBC_TUNABLES"} {
 		if err := ValidateEnv(map[string]string{k: "x"}); !errors.Is(err, ErrBadRequest) {
 			t.Errorf("ValidateEnv(%s) = %v", k, err)
 		}

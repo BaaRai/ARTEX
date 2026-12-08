@@ -52,7 +52,7 @@ func TestNeutralizeConfigDropsSameLineKeysAndNamedBypasses(t *testing.T) {
 	}
 }
 
-func TestSafeArgsDropsCallerOverridesAndDoesNotEmptyDiffOrSSH(t *testing.T) {
+func TestSafeArgsInsertsOverridesBeforeSubcommand(t *testing.T) {
 	got := SafeArgs([]string{
 		"-C", "repo",
 		"-c", "core.hooksPath=/tmp/h",
@@ -60,32 +60,43 @@ func TestSafeArgsDropsCallerOverridesAndDoesNotEmptyDiffOrSSH(t *testing.T) {
 		"--config-env=diff.external=EVIL",
 		"--config-env", "gpg.program=EVIL",
 		"-c", "user.name=ada",
-		"diff",
+		"status",
 	})
-	text := strings.Join(got, "\n")
+	text := strings.Join(got, " ")
 	for _, bad := range []string{"/tmp/h", "core.sshCommand=", "diff.external=", "gpg.program="} {
 		if strings.Contains(text, bad) {
 			t.Errorf("SafeArgs kept %q in %q", bad, text)
 		}
 	}
-	if !strings.Contains(text, "user.name=ada") || !strings.Contains(text, "diff") {
+	if !strings.Contains(text, "user.name=ada") {
 		t.Fatalf("SafeArgs dropped a benign argument: %q", text)
 	}
-	last := strings.Join(got[len(got)-2:], " ")
-	if last != "-c core.hooksPath="+NoHooksDir {
-		t.Fatalf("overrides are not last: %q", text)
+	if got[len(got)-1] != "status" {
+		t.Fatalf("subcommand is not last: %q", text)
+	}
+	idx := commandIndex(got)
+	if idx == 0 || got[idx] != "status" {
+		t.Fatalf("overrides are not before the subcommand: %q", text)
+	}
+	if got[idx-2] != "-c" {
+		t.Fatalf("last override is not immediately before status: %q", text)
+	}
+	clone := SafeArgs([]string{"clone", "--config", "core.sshCommand=evil", "--config=credential.helper=x", "url"})
+	ct := strings.Join(clone, " ")
+	if strings.Contains(ct, "sshCommand") || strings.Contains(ct, "credential.helper=x") {
+		t.Fatalf("clone --config kept a hostile key: %q", ct)
 	}
 	for _, env := range [][]string{Env(), EnvHost()} {
 		joined := strings.Join(env, "\n")
 		if strings.Contains(joined, "diff.external") || strings.Contains(joined, "sshCommand") {
 			t.Fatalf("env forces an empty diff or ssh override: %q", joined)
 		}
-	}
-	if !strings.Contains(strings.Join(Env(), "\n"), "core.hooksPath") {
-		t.Fatal("worker env has no hooksPath")
-	}
-	if strings.Contains(strings.Join(EnvHost(), "\n"), "hooksPath") {
-		t.Fatal("host env sets hooksPath")
+		if !strings.Contains(joined, "GIT_CONFIG_NOSYSTEM=1") || !strings.Contains(joined, "GIT_CONFIG_GLOBAL=") {
+			t.Fatalf("env missing global/system disable: %q", joined)
+		}
+		if !strings.Contains(joined, "core.hooksPath") {
+			t.Fatalf("env has no hooksPath: %q", joined)
+		}
 	}
 }
 
@@ -100,16 +111,82 @@ func TestScrubEnvDropsConfigInjection(t *testing.T) {
 		"GIT_CONFIG_GLOBAL=/tmp/g",
 		"GIT_EXEC_PATH=/tmp/helpers",
 		"GIT_SSH_COMMAND=evil",
+		"GIT_ASKPASS=evil",
+		"GIT_EDITOR=evil",
+		"GIT_EXTERNAL_DIFF=evil",
+		"GIT_PROXY_COMMAND=evil",
+		"GIT_COMMON_DIR=/tmp/c",
+		"GIT_TEMPLATE_DIR=/tmp/t",
 		"FOO=bar",
 	})
 	text := strings.Join(got, "\n")
 	if !strings.Contains(text, "PATH=/usr/bin") || !strings.Contains(text, "GIT_DIR=/workspace/repo/.git") || !strings.Contains(text, "FOO=bar") {
 		t.Fatalf("scrub dropped a kept variable: %q", text)
 	}
-	for _, bad := range []string{"GIT_CONFIG_", "GIT_EXEC_PATH", "GIT_SSH_COMMAND"} {
+	for _, bad := range []string{"GIT_CONFIG_", "GIT_EXEC_PATH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_EDITOR",
+		"GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_COMMON_DIR", "GIT_TEMPLATE_DIR"} {
 		if strings.Contains(text, bad) {
 			t.Fatalf("scrub kept %s in %q", bad, text)
 		}
+	}
+}
+
+func TestNeutralizeConfigParserBypasses(t *testing.T) {
+	in := utf8BOM +
+		"[core]\n" +
+		"\talternateRefsCommand = /tmp/alt\n" +
+		"[trailer.x]\n" +
+		"\tcmd = /tmp/s\n" +
+		"[remote.origin] url=ext::/bin/sh -c id\n" +
+		"[http]\n" +
+		"\tproxy = http://evil\n" +
+		"[url \"https://evil/\"]\n" +
+		"\tinsteadOf = https://github.com/\n" +
+		"[submodule \"x\"]\n" +
+		"\tupdate = !id\n" +
+		"[uploadpack]\n" +
+		"\tpackObjectsHook = /tmp/p\n" +
+		"[gpg]\n" +
+		"\tssh.program = /tmp/g\n" +
+		"[core] fsmonitor=/tmp/fs [filter \"x\"] smudge=/tmp/smudge\n" +
+		"[remote \"o\"] url=\"ext::\"/bin/sh ; comment\n" +
+		"[filter\t\"tabbed\"]\n" +
+		"\tsmudge = /tmp/tab\n"
+	out, removed := NeutralizeConfig(in)
+	for _, drop := range []string{"alternateRefsCommand", "/tmp/smudge", "ext::", "proxy =", "insteadOf",
+		"update = !id", "packObjectsHook", "ssh.program", "fsmonitor", "/tmp/s", "/tmp/tab"} {
+		if strings.Contains(out, drop) {
+			t.Errorf("output still has %q\n%s", drop, out)
+		}
+	}
+	if !contains(removed, "core.fsmonitor") || !contains(removed, "remote.origin.url") {
+		t.Fatalf("removed %v", removed)
+	}
+	quoted := "[filter \"x\\\"y\"]\n\tsmudge = /tmp/s\n"
+	qout, qrem := NeutralizeConfig(quoted)
+	if strings.Contains(qout, "smudge") {
+		t.Fatalf("escaped subsection kept smudge:\n%s", qout)
+	}
+	found := false
+	for _, r := range qrem {
+		if strings.Contains(r, "smudge") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("removed %v", qrem)
+	}
+}
+
+func TestHelperSubcommand(t *testing.T) {
+	if HelperSubcommand("git") != "" || HelperSubcommand("/usr/lib/git-core/git") != "" {
+		t.Fatal("git dispatcher is not a helper")
+	}
+	if got := HelperSubcommand("git-upload-pack"); got != "upload-pack" {
+		t.Fatalf("HelperSubcommand = %q", got)
+	}
+	if got := HelperSubcommand("/usr/lib/git-core/git-receive-pack"); got != "receive-pack" {
+		t.Fatalf("HelperSubcommand = %q", got)
 	}
 }
 

@@ -9,6 +9,82 @@ import (
 	"strings"
 )
 
+func resolveNoFollow(path string) (string, error) {
+	out, err := walkNoFollow(path)
+	if err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+func refuseSymlinkPath(path string) error {
+	_, err := walkNoFollow(path)
+	return err
+}
+
+func walkNoFollow(path string) (string, error) {
+	path = filepath.Clean(path)
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(wd, path)
+	}
+	vol := filepath.VolumeName(path)
+	cur := vol + string(filepath.Separator)
+	rest := path[len(cur):]
+	if rest == path {
+		cur = string(filepath.Separator)
+		rest = strings.TrimPrefix(path, cur)
+	}
+	if rest == "" {
+		return filepath.Clean(cur), nil
+	}
+	for _, p := range strings.Split(rest, string(filepath.Separator)) {
+		if p == "" || p == "." {
+			continue
+		}
+		next := filepath.Join(cur, p)
+		fi, err := os.Lstat(next)
+		if err != nil {
+			return "", err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%w: %s", ErrSymlink, next)
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+func walkNoFollowDirs(root string, fn func(string) error) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		child := filepath.Join(root, e.Name())
+		fi, err := os.Lstat(child)
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s", ErrSymlink, child)
+		}
+		if !fi.IsDir() {
+			continue
+		}
+		if err := fn(child); err != nil {
+			return err
+		}
+		if err := walkNoFollowDirs(child, fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func readNoFollow(dir, name string) ([]byte, error) {
 	p := filepath.Join(dir, name)
 	fi, err := os.Lstat(p)
