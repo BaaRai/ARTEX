@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"mime"
 	"net"
@@ -34,7 +33,6 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
-	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
 )
@@ -271,13 +269,10 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	if s.sandboxClient != nil && s.sandboxMode == sandbox.ModeRequired {
-		dctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		_, derr := s.sandboxClient.Delete(dctx, id)
-		cancel()
-		if derr != nil && !errors.Is(derr, sandbox.ErrNotFound) {
-			log.Printf("[sandbox] delete task %s container resources: %v", id, derr)
-		}
+	if err := s.releaseTaskSandbox(r.Context(), id); err != nil {
+		slog.Warn("[task-delete] sandbox cleanup failed", "task_id", id, "err", err)
+		writeErr(w, http.StatusServiceUnavailable, "sandbox cleanup failed; retry task deletion when the runner is available")
+		return
 	}
 	result, err := s.m.DeleteTask(id, opts)
 	if err != nil {

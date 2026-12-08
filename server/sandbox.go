@@ -77,6 +77,25 @@ func (s *Server) checkSandboxReady(ctx context.Context) error {
 	return nil
 }
 
+// Kill stops commands but keeps the worker's bind/subPath mount and proxy alive.
+// Directory staging needs Delete to finish first; an uncertain cleanup must
+// leave the task files untouched so the operation can be retried.
+func (s *Server) releaseTaskSandbox(ctx context.Context, taskID string) error {
+	if s.sandboxMode != sandbox.ModeRequired {
+		return nil
+	}
+	if s.sandboxClient == nil {
+		return fmt.Errorf("release task %s sandbox: %w", taskID, sandbox.ErrRunnerUnavailable)
+	}
+	// Kubernetes cleanup waits for both worker and proxy Pod deletion.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if _, err := s.sandboxClient.Delete(ctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+		return fmt.Errorf("release task %s sandbox: %w", taskID, err)
+	}
+	return nil
+}
+
 // taskSandboxRunInfo builds the per-task sandbox metadata (including scope
 // domains and CIDRs for the per-task egress proxy) from PostgreSQL.
 func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo {
