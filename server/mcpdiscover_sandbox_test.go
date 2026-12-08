@@ -56,10 +56,10 @@ func TestSandboxPreparedSharedBrowserMCPIsNarrowlyAllowlisted(t *testing.T) {
 		t.Fatalf("generic stdio dispatch bypassed the sandbox runner: %v", err)
 	}
 	for name, row := range map[string]*db.MCPServer{
-		"ordinary stdio": {Name: "other", Transport: "stdio", Command: "playwright-mcp", Args: prepared.Args},
+		"ordinary stdio":     {Name: "other", Transport: "stdio", Command: "playwright-mcp", Args: prepared.Args},
 		"unprepared browser": {Name: "browser", Transport: "stdio", Command: "playwright-mcp", Args: json.RawMessage(`[]`)},
-		"remote CDP": {Name: "browser", Transport: "stdio", Command: "playwright-mcp", Args: json.RawMessage(`["--cdp-endpoint","ws://example.com:9222/cdp/token/devtools/browser"]`)},
-		"wrong path": {Name: "browser", Transport: "stdio", Command: "playwright-mcp", Args: json.RawMessage(`["--cdp-endpoint","ws://127.0.0.1:9222/devtools/browser"]`)},
+		"remote CDP":         {Name: "browser", Transport: "stdio", Command: "playwright-mcp", Args: json.RawMessage(`["--cdp-endpoint","ws://example.com:9222/cdp/token/devtools/browser"]`)},
+		"wrong path":         {Name: "browser", Transport: "stdio", Command: "playwright-mcp", Args: json.RawMessage(`["--cdp-endpoint","ws://127.0.0.1:9222/devtools/browser"]`)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if isPreparedSharedBrowserMCP(row) {
