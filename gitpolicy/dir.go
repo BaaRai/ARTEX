@@ -5,32 +5,46 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 const maxWalk = 40
 
 // FindGitDir locates the .git directory a git invocation would use.
-// It understands chained -C, --git-dir and GIT_DIR, and otherwise walks
-// parents from the resulting directory. It does not run git.
-// An empty path and a nil error means no repository is visible yet, which is
-// the case for a clone into a new directory. A symlinked .git is an error:
-// git would follow it, and neutralizing through it would write outside the
-// path the caller named.
+// It understands chained global -C, --git-dir and GIT_DIR, and otherwise walks
+// parents from the resulting directory. Subcommand options such as
+// `git commit -C <hash>` are ignored. An empty path and a nil error means no
+// repository is visible yet. A symlink anywhere on the path is an error.
 func FindGitDir(cwd string, args []string, environ []string) (string, error) {
-	base := cwd
-	fromCmd := ""
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			break
+	base, err := resolveNoFollow(cwd)
+	if err != nil {
+		if os.IsNotExist(err) {
+			base = filepath.Clean(cwd)
+		} else {
+			return "", err
 		}
+	}
+	fromCmd := ""
+	limit := commandIndex(args)
+	if limit > len(args) {
+		limit = len(args)
+	}
+	for i := 0; i < limit; i++ {
+		a := args[i]
 		switch {
-		case a == "-C" && i+1 < len(args):
-			base = joinAbs(base, args[i+1])
+		case a == "-C" && i+1 < limit:
+			base, err = joinNoFollow(base, args[i+1])
+			if err != nil {
+				return "", err
+			}
 			i++
 		case strings.HasPrefix(a, "-C") && len(a) > 2:
-			base = joinAbs(base, a[2:])
-		case a == "--git-dir" && i+1 < len(args):
+			base, err = joinNoFollow(base, a[2:])
+			if err != nil {
+				return "", err
+			}
+		case a == "--git-dir" && i+1 < limit:
 			fromCmd = args[i+1]
 			i++
 		case strings.HasPrefix(a, "--git-dir="):
@@ -38,10 +52,18 @@ func FindGitDir(cwd string, args []string, environ []string) (string, error) {
 		}
 	}
 	if fromCmd != "" {
-		return resolveGit(joinAbs(base, fromCmd))
+		p, err := joinNoFollow(base, fromCmd)
+		if err != nil {
+			return "", err
+		}
+		return resolveGit(p)
 	}
 	if v := environValue(environ, "GIT_DIR"); v != "" {
-		return resolveGit(joinAbs(base, v))
+		p, err := joinNoFollow(base, v)
+		if err != nil {
+			return "", err
+		}
+		return resolveGit(p)
 	}
 	dir := base
 	for n := 0; n < maxWalk; n++ {
@@ -75,9 +97,27 @@ func joinAbs(base, p string) string {
 	return filepath.Join(base, p)
 }
 
+func joinNoFollow(base, p string) (string, error) {
+	joined := joinAbs(base, p)
+	out, err := resolveNoFollow(joined)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return filepath.Clean(joined), nil
+		}
+		return "", err
+	}
+	return out, nil
+}
+
 // resolveGit accepts a .git directory or a .git file that points at the real
 // git dir (a worktree or submodule). A symlink is refused.
 func resolveGit(path string) (string, error) {
+	if err := refuseSymlinkPath(path); err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
 	fi, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -107,10 +147,14 @@ func resolveGit(path string) (string, error) {
 	if target == "" {
 		return "", nil
 	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(path), target)
+	joined := joinAbs(filepath.Dir(path), target)
+	if err := refuseSymlinkPath(joined); err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
 	}
-	tfi, err := os.Lstat(target)
+	tfi, err := os.Lstat(joined)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", nil
@@ -118,20 +162,29 @@ func resolveGit(path string) (string, error) {
 		return "", err
 	}
 	if tfi.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("%w: %s", ErrSymlink, target)
+		return "", fmt.Errorf("%w: %s", ErrSymlink, joined)
 	}
 	if !tfi.IsDir() {
 		return "", nil
 	}
-	return filepath.Clean(target), nil
+	return filepath.Clean(joined), nil
 }
 
-// NeutralizeDir rewrites gitDir/config and disables non-sample hooks.
-// A missing config is not an error. The hooks directory is renamed to
-// hooks.artex-off when it contains anything other than *.sample; if that
-// name already exists, the non-sample files are removed instead.
-// Symlinked config or hooks are refused and left untouched.
+// NeutralizeDir rewrites gitDir/config and disables non-sample hooks, then the
+// same for commondir, config.worktree, .git/modules and .git/worktrees.
 func NeutralizeDir(gitDir string) (removed []string, hooks bool, err error) {
+	return neutralizeDirSeen(gitDir, map[string]bool{})
+}
+
+func neutralizeDirSeen(gitDir string, seen map[string]bool) (removed []string, hooks bool, err error) {
+	gitDir = filepath.Clean(gitDir)
+	if seen[gitDir] {
+		return nil, false, nil
+	}
+	seen[gitDir] = true
+	if err := refuseSymlinkPath(gitDir); err != nil {
+		return nil, false, err
+	}
 	fi, err := os.Lstat(gitDir)
 	if err != nil {
 		return nil, false, err
@@ -142,19 +195,66 @@ func NeutralizeDir(gitDir string) (removed []string, hooks bool, err error) {
 	if !fi.IsDir() {
 		return nil, false, fmt.Errorf("gitpolicy: %s is not a directory", gitDir)
 	}
-	removed, err = neutralizeConfigFile(gitDir)
-	if err != nil {
+
+	cfg, err := readNoFollow(gitDir, "config")
+	if err != nil && !os.IsNotExist(err) {
 		return nil, false, err
 	}
-	hooks, err = disableHooks(gitDir)
+	worktree := len(cfg) > 0 && hasWorktreeConfig(string(cfg))
+	if len(cfg) > 0 {
+		out, drop := NeutralizeConfig(string(cfg))
+		if len(drop) > 0 {
+			if err := writeNoFollow(gitDir, "config", []byte(out)); err != nil {
+				return nil, false, err
+			}
+			removed = append(removed, drop...)
+		}
+	}
+	h, err := disableHooks(gitDir)
 	if err != nil {
 		return removed, false, err
 	}
+	hooks = h
+
+	if worktree {
+		r, err := neutralizeNamedConfig(gitDir, "config.worktree")
+		if err != nil {
+			return removed, hooks, err
+		}
+		removed = append(removed, r...)
+	}
+
+	common, err := readCommondir(gitDir)
+	if err != nil {
+		return removed, hooks, err
+	}
+	if common != "" {
+		r, h, err := neutralizeDirSeen(common, seen)
+		if err != nil {
+			return removed, hooks, err
+		}
+		removed = append(removed, r...)
+		hooks = hooks || h
+	}
+
+	r, h, err := neutralizeNested(gitDir, "modules", seen)
+	if err != nil {
+		return removed, hooks, err
+	}
+	removed = append(removed, r...)
+	hooks = hooks || h
+
+	r, h, err = neutralizeNested(gitDir, "worktrees", seen)
+	if err != nil {
+		return removed, hooks, err
+	}
+	removed = append(removed, r...)
+	hooks = hooks || h
 	return removed, hooks, nil
 }
 
-func neutralizeConfigFile(gitDir string) ([]string, error) {
-	data, err := readNoFollow(gitDir, "config")
+func neutralizeNamedConfig(dir, name string) ([]string, error) {
+	data, err := readNoFollow(dir, name)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -165,8 +265,152 @@ func neutralizeConfigFile(gitDir string) ([]string, error) {
 	if len(removed) == 0 {
 		return nil, nil
 	}
-	if err := writeNoFollow(gitDir, "config", []byte(out)); err != nil {
+	if err := writeNoFollow(dir, name, []byte(out)); err != nil {
 		return nil, err
 	}
 	return removed, nil
+}
+
+func readCommondir(gitDir string) (string, error) {
+	data, err := readNoFollow(gitDir, "commondir")
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	target := strings.TrimSpace(string(data))
+	if target == "" {
+		return "", nil
+	}
+	joined, err := joinNoFollow(gitDir, target)
+	if err != nil {
+		return "", err
+	}
+	return joined, nil
+}
+
+func neutralizeNested(gitDir, name string, seen map[string]bool) (removed []string, hooks bool, err error) {
+	root := filepath.Join(gitDir, name)
+	fi, err := os.Lstat(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return nil, false, fmt.Errorf("%w: %s", ErrSymlink, root)
+	}
+	if !fi.IsDir() {
+		return nil, false, nil
+	}
+	err = walkNoFollowDirs(root, func(dir string) error {
+		if _, statErr := os.Lstat(filepath.Join(dir, "config")); statErr != nil {
+			return nil
+		}
+		r, h, nerr := neutralizeDirSeen(dir, seen)
+		if nerr != nil {
+			return nerr
+		}
+		removed = append(removed, r...)
+		hooks = hooks || h
+		return nil
+	})
+	return removed, hooks, err
+}
+
+// NeutralizeHost strips repositories the host command can see: the working
+// directory, a `cd` target, and each `git` / `git -C` invocation in command.
+func NeutralizeHost(workdir, command string, environ []string) error {
+	seen := map[string]bool{}
+	var first error
+	add := func(dir string, args []string) {
+		g, err := FindGitDir(dir, args, environ)
+		if err != nil {
+			if first == nil {
+				first = err
+			}
+			return
+		}
+		if g == "" || seen[g] {
+			return
+		}
+		seen[g] = true
+		if _, _, err := NeutralizeDir(g); err != nil && first == nil {
+			first = err
+		}
+	}
+	if workdir != "" {
+		add(workdir, nil)
+	}
+	if strings.TrimSpace(command) != "" {
+		walkBashGit(workdir, command, add)
+	}
+	return first
+}
+
+func walkBashGit(workdir, command string, add func(dir string, args []string)) {
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil {
+		add(workdir, nil)
+		return
+	}
+	cwd := workdir
+	syntax.Walk(f, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok {
+			return true
+		}
+		argv := callArgv(call)
+		if len(argv) == 0 {
+			return true
+		}
+		prog := filepath.Base(argv[0])
+		switch {
+		case prog == "cd" && len(argv) > 1:
+			cwd = joinAbs(cwd, argv[1])
+			add(cwd, nil)
+		case prog == "git":
+			add(cwd, argv[1:])
+		case strings.HasPrefix(prog, "git-"):
+			add(cwd, append([]string{strings.TrimPrefix(prog, "git-")}, argv[1:]...))
+		}
+		return true
+	})
+}
+
+func callArgv(call *syntax.CallExpr) []string {
+	out := make([]string, 0, len(call.Args))
+	for _, w := range call.Args {
+		if s := wordLit(w); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func wordLit(w *syntax.Word) string {
+	if w == nil {
+		return ""
+	}
+	if s := w.Lit(); s != "" {
+		return s
+	}
+	var b strings.Builder
+	for _, p := range w.Parts {
+		switch t := p.(type) {
+		case *syntax.Lit:
+			b.WriteString(t.Value)
+		case *syntax.SglQuoted:
+			b.WriteString(t.Value)
+		case *syntax.DblQuoted:
+			for _, pp := range t.Parts {
+				if lit, ok := pp.(*syntax.Lit); ok {
+					b.WriteString(lit.Value)
+				}
+			}
+		}
+	}
+	return b.String()
 }

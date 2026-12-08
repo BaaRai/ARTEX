@@ -135,12 +135,11 @@ func neutralizeCwdGit() error {
 	if err != nil {
 		return err
 	}
-	gitDir, err := gitpolicy.FindGitDir(cwd, nil, os.Environ())
-	if err != nil || gitDir == "" {
-		return err
+	command := ""
+	if len(os.Args) >= 6 && os.Args[2] == "--" && os.Args[3] == "bash" && os.Args[4] == "-c" {
+		command = os.Args[5]
 	}
-	_, _, err = gitpolicy.NeutralizeDir(gitDir)
-	return err
+	return gitpolicy.NeutralizeHost(cwd, command, os.Environ())
 }
 
 func terminateGroup(pgid int, waitCh <-chan error, grace time.Duration) {

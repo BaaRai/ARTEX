@@ -175,18 +175,16 @@ type sandboxBashTool struct {
 
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	if !SandboxRequired() {
-		// The worker image is not on this path. Strip a repository that is already
-		// on disk and pass the same git overrides the worker container gets, except
-		// hooksPath, which exists only in that image.
-		if tc != nil {
-			if tc.WorkingDir != "" {
-				if err := neutralizeWorkdirGit(tc.WorkingDir); err != nil {
-					return actool.Errorf("Error: git config in the working directory could not be neutralized: " + err.Error()), nil
-				}
-			}
-			prev := tc.Env
-			tc.Env = append(append([]string{}, prev...), gitpolicy.EnvHost()...)
-			defer func() { tc.Env = prev }()
+		var in struct {
+			Command string `json:"command"`
+		}
+		_ = json.Unmarshal(input, &in)
+		restore, err := PrepareHostGit(tc, in.Command)
+		if err != nil {
+			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + err.Error()), nil
+		}
+		if restore != nil {
+			defer restore()
 		}
 		return t.CoreTool.Call(ctx, input, tc)
 	}
@@ -219,13 +217,55 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 	return formatSandboxExecResult(resp, tc), nil
 }
 
-func neutralizeWorkdirGit(dir string) error {
-	gitDir, err := gitpolicy.FindGitDir(dir, nil, nil)
-	if err != nil || gitDir == "" {
-		return err
+// PrepareHostGit strips hostile git config the host command can reach and
+// appends EnvHost. restore puts tc.Env back; call it after the command returns.
+func PrepareHostGit(tc *actool.ToolContext, command string) (restore func(), err error) {
+	workdir, environ := "", []string(nil)
+	restore = func() {}
+	if tc != nil {
+		workdir = tc.WorkingDir
+		environ = tc.Env
+		prev := tc.Env
+		tc.Env = append(append([]string{}, prev...), gitpolicy.EnvHost()...)
+		restore = func() { tc.Env = prev }
 	}
-	_, _, err = gitpolicy.NeutralizeDir(gitDir)
-	return err
+	if err := gitpolicy.NeutralizeHost(workdir, command, environ); err != nil {
+		restore()
+		return nil, err
+	}
+	return restore, nil
+}
+
+// WrapHostGitTools injects host-side git neutralization into interactive shell
+// tools, which do not go through Bash.
+func WrapHostGitTools(tools []actool.CoreTool) []actool.CoreTool {
+	out := make([]actool.CoreTool, len(tools))
+	for i, t := range tools {
+		name := t.Name()
+		if name == "shell_open" || name == "shell_exec" {
+			out[i] = &hostGitTool{CoreTool: t}
+			continue
+		}
+		out[i] = t
+	}
+	return out
+}
+
+type hostGitTool struct{ actool.CoreTool }
+
+func (t *hostGitTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	var in struct {
+		Command string `json:"command"`
+	}
+	_ = json.Unmarshal(input, &in)
+	restore, err := PrepareHostGit(tc, in.Command)
+	if err != nil {
+		return actool.Errorf("Error: git config in the working directory could not be neutralized: " + err.Error()), nil
+	}
+	if restore != nil {
+		defer restore()
+	}
+	return t.CoreTool.Call(ctx, input, tc)
 }
 
 func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {

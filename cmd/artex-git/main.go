@@ -9,7 +9,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"syscall"
 
 	"github.com/Autumn-27/artex/gitpolicy"
@@ -25,6 +24,9 @@ func run() int {
 		cwd = "/"
 	}
 	args := os.Args[1:]
+	if helper := gitpolicy.HelperSubcommand(os.Args[0]); helper != "" {
+		args = append([]string{helper}, args...)
+	}
 	gitDir, err := gitpolicy.FindGitDir(cwd, args, os.Environ())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "artex-git: %s\n", err.Error())
@@ -38,22 +40,10 @@ func run() int {
 	}
 	env := append(gitpolicy.ScrubEnv(os.Environ()), gitpolicy.Env()...)
 	env = append(env, "GIT_EXEC_PATH="+gitpolicy.ExecPath)
-	argv := append([]string{gitArgv0()}, gitpolicy.SafeArgs(args)...)
+	argv := append([]string{"git"}, gitpolicy.SafeArgs(args)...)
 	if err := syscall.Exec(gitpolicy.RealGit, argv, env); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 127
 	}
 	return 0
-}
-
-// gitArgv0 keeps git's basename dispatch. The wrapper's own names run as git;
-// a helper invoked through a symlink (git-upload-pack) keeps that name.
-func gitArgv0() string {
-	base := filepath.Base(os.Args[0])
-	switch base {
-	case "", ".", "artex-git", "git-real":
-		return "git"
-	default:
-		return base
-	}
 }

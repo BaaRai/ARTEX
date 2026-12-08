@@ -380,7 +380,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		// an older DB had interactive_shell=true. See docs/interactive-shell-design.md §14.2.
 		if agentKey != "auto" && agentKey != "mainagent" && !actool.InteractiveShellDisabled() && !agent.SandboxRequired() {
 			if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil && a.InteractiveShell {
-				out = append(out, actool.ShellSessionTools()...)
+				out = append(out, agent.WrapHostGitTools(actool.ShellSessionTools())...)
 				for i, t := range out {
 					if t.Name() == "Bash" {
 						out[i] = agent.DecorateTool(t, t.Description()+bashInteractiveShellNote, t.InputSchema())

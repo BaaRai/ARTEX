@@ -348,6 +348,29 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 	}
 }
 
+func TestWorkerBaseEnvGitOverridesMatchAdmissionOrder(t *testing.T) {
+	env := workerBaseEnv("127.0.0.1")
+	var names []string
+	for _, kv := range env {
+		names = append(names, kv[0])
+	}
+	idx := slices.Index(names, "GIT_EXEC_PATH")
+	if idx < 1 || names[idx-1] != "PYTHONNOUSERSITE" {
+		t.Fatalf("GIT_EXEC_PATH is not after PYTHONNOUSERSITE: %v", names)
+	}
+	if names[idx+1] != "HTTP_PROXY" {
+		t.Fatalf("HTTP_PROXY is not after GIT_EXEC_PATH: %v", names)
+	}
+	got := names[slices.Index(names, "GIT_CONFIG_NOSYSTEM"):]
+	want := []string{"GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT",
+		"GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1",
+		"GIT_CONFIG_KEY_2", "GIT_CONFIG_VALUE_2", "GIT_CONFIG_KEY_3", "GIT_CONFIG_VALUE_3",
+		"GIT_CONFIG_KEY_4", "GIT_CONFIG_VALUE_4"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("git env order = %v, want %v", got, want)
+	}
+}
+
 func TestKubeWorkerPythonBytecodeEnvAndPycacheMounts(t *testing.T) {
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
