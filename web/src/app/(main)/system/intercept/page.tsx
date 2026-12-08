@@ -438,6 +438,91 @@ function JudgeCard() {
   );
 }
 
+// ---- approval threshold card ----
+
+// RiskThresholdCard configures the deterministic approval floor for calls that
+// match no interception rule. It is global and takes effect on the next tool
+// call, without an agent rebuild.
+function RiskThresholdCard() {
+  const [threshold, setThreshold] = React.useState(0);
+  const [loaded, setLoaded] = React.useState(false);
+  const [saving, setSaving] = React.useState(false);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    api
+      .settings()
+      .then((s) => {
+        if (!cancelled) setThreshold(s.intercept_risk_threshold ?? 0);
+      })
+      .catch((e) => toast.error(t("Failed to load the approval threshold: {error}", { error: (e as Error).message })))
+      .finally(() => {
+        if (!cancelled) setLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function save() {
+    setSaving(true);
+    try {
+      await api.setSettings({ intercept_risk_threshold: threshold });
+      toast.success(t("Approval threshold saved"));
+    } catch (e) {
+      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const off = threshold === 0;
+  let band = t("Off");
+  if (!off) {
+    if (threshold <= 29) band = t("low and above (score {threshold})", { threshold });
+    else if (threshold <= 69) band = t("medium and above (score {threshold})", { threshold });
+    else band = t("high only (score {threshold})", { threshold });
+  }
+
+  return (
+    <Card>
+      <CardContent className="p-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium">{t("Approval threshold")}</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {t(
+                "Deterministic risk floor for tool calls that match no interception rule. Below the threshold the call is allowed without review; at or above it, the model fallback judge reviews it, or a human approves it when the judge is off. 0 disables the threshold.",
+              )}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-end gap-2">
+            <Field label={t("Minimum risk score (0-100)")}>
+              <Input
+                type="number"
+                min={0}
+                max={100}
+                step={1}
+                value={threshold}
+                disabled={!loaded || saving}
+                onChange={(e) => setThreshold(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                className="w-28 tabular-nums"
+              />
+            </Field>
+            <Button size="sm" onClick={save} disabled={!loaded || saving}>
+              {saving ? t("Saving…") : t("Save")}
+            </Button>
+          </div>
+        </div>
+        <p className="mt-3 text-[11px] text-muted-foreground">
+          {t("Risk bands: low <30 · medium 30-69 · high ≥70. Current review floor: {band}", { band })}
+          {off && ` ${t("Unmatched calls keep today's behavior.")}`}
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
 // ---- page ----
 
 export default function InterceptPage() {
@@ -750,7 +835,10 @@ export default function InterceptPage() {
 
         {/* ---- tab: model config ---- */}
         <TabsContent value="judge" className="mt-4">
-          <JudgeCard />
+          <div className="space-y-4">
+            <RiskThresholdCard />
+            <JudgeCard />
+          </div>
         </TabsContent>
       </Tabs>
 

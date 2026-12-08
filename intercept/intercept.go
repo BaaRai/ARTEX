@@ -387,6 +387,10 @@ type Interceptor struct {
 	pending      *pendingManager
 	reviewer     Reviewer  // nil = freeform LLM fallback judge not wired
 	completer    Completer // nil = closed-question judge not wired
+	// riskThreshold is the approval floor for calls that match no interception
+	// rule: below it the call is allowed without review, at or above it the
+	// fallback judge (or human approval) reviews it. 0 = off, today's behavior.
+	riskThreshold int
 	// upstreamProxy reports whether target traffic leaves through an upstream
 	// egress proxy (nil = no). Injected by the server layer.
 	upstreamProxy func() bool
@@ -425,6 +429,28 @@ func (i *Interceptor) SetToolProxyCheck(f func(string) bool) {
 	i.mu.Lock()
 	i.toolProxy = f
 	i.mu.Unlock()
+}
+
+// SetRiskThreshold sets the risk score at or above which a tool call that
+// matched no interception rule must be reviewed. 0 disables the threshold.
+// Values outside 0..100 are clamped.
+func (i *Interceptor) SetRiskThreshold(v int) {
+	if v < 0 {
+		v = 0
+	}
+	if v > riskMax {
+		v = riskMax
+	}
+	i.mu.Lock()
+	i.riskThreshold = v
+	i.mu.Unlock()
+}
+
+// RiskThreshold reports the configured approval threshold (0 = off).
+func (i *Interceptor) RiskThreshold() int {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.riskThreshold
 }
 
 // SetReviewer installs the LLM fallback judge callback. Passing nil disables it.

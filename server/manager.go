@@ -385,6 +385,11 @@ const (
 	// (0..1, empty = 0.5). Confidence on true duplicates moves with the question's
 	// width, so this is a knob rather than a constant.
 	settingTriageMinConfidence = "triage_min_confidence"
+	// settingInterceptRiskThreshold is the approval floor for tool calls that match
+	// no interception rule (0..100, empty or 0 = off). Calls scoring below it are
+	// allowed without review; calls at or above it go to the fallback judge or to
+	// human approval. See guard.approvalThresholdDecision.
+	settingInterceptRiskThreshold = "intercept_risk_threshold"
 	// defaultWebSearchBackend is used when web search is on but no backend was picked.
 	defaultWebSearchBackend = "ddgs"
 	// deepSeekWebSearchBackend borrows the active LLM profile instead of its own
