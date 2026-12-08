@@ -589,7 +589,9 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 // TestDockerBackendWorkerPythonBytecodeEnv pins the worker env that keeps Python
 // from loading a __pycache__ shipped in /workspace.
 func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "docker.sock")
+	// fakeSockDir, e não t.TempDir() cru: o nome deste teste já empurra o caminho
+	// do socket para 110 bytes e sockaddr_un.sun_path tem 108 (EINVAL no Listen).
+	sock := filepath.Join(fakeSockDir(t), "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
