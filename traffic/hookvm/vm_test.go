@@ -534,3 +534,71 @@ func OnRequest(req *Request) error {
 		t.Fatalf("X-Eq = %q, want FTFTT", got)
 	}
 }
+
+func TestJSONMarshalChecksSizeBeforeEncoding(t *testing.T) {
+	const imports = "package hook\nimport (\"encoding/json\"; \"strconv\"; \"strings\")\n"
+	req := func() *Request {
+		return &Request{
+			Body:    bytes.Repeat([]byte("a"), 32<<10),
+			Headers: map[string][]string{"X-Big": {strings.Repeat("b", 1024)}},
+		}
+	}
+	for name, body := range map[string]string{
+		"shared slice": `var a any = strings.Repeat("a", 32)
+	for i := 0; i < 20; i++ { a = []any{a, a} }`,
+		"shared map": `var a any = strings.Repeat("a", 32)
+	for i := 0; i < 20; i++ { a = map[string]any{"x": a, "y": a} }`,
+		"shared nils": `var a any = make([]any, 1000)
+	for i := 0; i < 12; i++ { a = []any{a, a} }`,
+		"shared request": `var a any = req
+	for i := 0; i < 12; i++ { a = []any{a, a} }`,
+		"shared error": `_, err := strconv.Atoi(strings.Repeat("x", 16384))
+	var a any = err
+	for i := 0; i < 12; i++ { a = []any{a, a} }`,
+		"cycle": `a := []any{nil}
+	a[0] = a`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			prog, err := Compile("request", imports+"func OnRequest(req *Request) error {\n\t"+body+
+				"\n\t_, _ = json.Marshal(a)\n\treturn nil\n}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			err = prog.RunRequest(context.Background(), req(), RunOptions{MaxMemory: 64 << 10})
+			runtime.ReadMemStats(&after)
+			if !errors.Is(err, ErrMemoryLimit) {
+				t.Fatalf("err = %v, want ErrMemoryLimit", err)
+			}
+			if got := after.TotalAlloc - before.TotalAlloc; got > 4<<20 {
+				t.Fatalf("allocated %d bytes under a 64 KiB limit", got)
+			}
+		})
+	}
+}
+
+func TestJSONMarshalStillFitsBudget(t *testing.T) {
+	// The size check must not charge twice: a 20 KiB string plus its
+	// 20 KiB of JSON fit in 48 KiB. Nesting 200 deep is fine too.
+	prog, err := Compile("request", `package hook
+import ("encoding/json"; "strings")
+func OnRequest(req *Request) error {
+	var a any = strings.Repeat("a", 20480)
+	for i := 0; i < 200; i++ { a = []any{a} }
+	raw, err := json.Marshal(a)
+	if err != nil { return err }
+	req.Body = raw
+	return nil
+}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &Request{}
+	if err := prog.RunRequest(context.Background(), req, RunOptions{MaxMemory: 48 << 10}); err != nil {
+		t.Fatal(err)
+	}
+	if want := 20480 + 2 + 400; len(req.Body) != want {
+		t.Fatalf("body = %d bytes, want %d", len(req.Body), want)
+	}
+}

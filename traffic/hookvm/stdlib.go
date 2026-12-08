@@ -9,12 +9,16 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
 const regexpCompileCost = 32 << 10
+
+// maxJSONDepth matches the nesting limit of json.Unmarshal.
+const maxJSONDepth = 10000
 
 func (e *vm) checkRepeat(elemLen, cnt int64) int {
 	if cnt < 0 {
@@ -135,6 +139,7 @@ func (e *vm) callPkg(pkg, fn string, args []any) any {
 	case "encoding/json":
 		need(1)
 		if fn == "Marshal" {
+			e.checkJSONSize(args[0])
 			raw, err := json.Marshal(args[0])
 			if err == nil {
 				e.alloc(int64(len(raw)))
@@ -281,4 +286,60 @@ func (e *vm) callPkg(pkg, fn string, args []any) any {
 	}
 	e.failf("unsupported stdlib call %s.%s", pkg, fn)
 	return nil
+}
+
+// checkJSONSize fails when the JSON form of v cannot fit in the remaining
+// budget. It runs before json.Marshal, which cannot be cancelled and writes a
+// shared value once per reference: a = []any{a, a} doubles the output each time.
+// It only counts bytes the output is sure to have, so a value that fits passes.
+func (e *vm) checkJSONSize(v any) {
+	left := e.memLimit - e.memUsed
+	take := func(n int) {
+		if left -= int64(n); left < 0 {
+			e.fail(ErrMemoryLimit)
+		}
+	}
+	var walk func(rv reflect.Value, depth int)
+	walk = func(rv reflect.Value, depth int) {
+		if depth > maxJSONDepth {
+			e.fail(ErrMemoryLimit)
+		}
+		if k := rv.Kind(); (k == reflect.Pointer || k == reflect.Interface) && !rv.IsNil() {
+			walk(rv.Elem(), depth+1)
+			return
+		}
+		take(1) // every value takes at least one byte
+		switch rv.Kind() {
+		case reflect.String:
+			take(rv.Len())
+		case reflect.Slice:
+			if rv.Type().Elem().Kind() == reflect.Uint8 {
+				take(base64.StdEncoding.EncodedLen(rv.Len()))
+				return
+			}
+			e.checkTime()
+			for i := range rv.Len() {
+				walk(rv.Index(i), depth+1)
+			}
+		case reflect.Map:
+			e.checkTime()
+			for it := rv.MapRange(); it.Next(); {
+				walk(it.Key(), depth+1)
+				walk(it.Value(), depth+1)
+			}
+		case reflect.Struct:
+			for i := range rv.NumField() {
+				if rv.Type().Field(i).IsExported() {
+					walk(rv.Field(i), depth+1)
+				}
+			}
+		}
+	}
+	walk(reflect.ValueOf(v), 0)
+}
+
+func (e *vm) checkTime() {
+	if e.ctx.Err() != nil {
+		e.fail(ErrTimeout)
+	}
 }
