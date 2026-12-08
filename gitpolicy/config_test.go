@@ -81,9 +81,9 @@ func TestSafeArgsInsertsOverridesBeforeSubcommand(t *testing.T) {
 	if got[idx-2] != "-c" {
 		t.Fatalf("last override is not immediately before status: %q", text)
 	}
-	clone := SafeArgs([]string{"clone", "--config", "core.sshCommand=evil", "--config=credential.helper=x", "url"})
+	clone := SafeArgs([]string{"clone", "--config", "core.sshCommand=evil", "--config=credential.helper=x", "--config", "remote.origin.url=ext::/bin/sh", "url"})
 	ct := strings.Join(clone, " ")
-	if strings.Contains(ct, "sshCommand") || strings.Contains(ct, "credential.helper=x") {
+	if strings.Contains(ct, "sshCommand") || strings.Contains(ct, "credential.helper=x") || strings.Contains(ct, "ext::") {
 		t.Fatalf("clone --config kept a hostile key: %q", ct)
 	}
 	for _, env := range [][]string{Env(), EnvHost()} {
