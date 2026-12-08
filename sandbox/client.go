@@ -36,20 +36,39 @@ func NewClient(baseURL, token string) *Client {
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out any) error {
+	status, respRaw, err := c.do(ctx, method, path, reqBody)
+	if err != nil {
+		return err
+	}
+	if status >= 400 {
+		return runnerStatusError(status, respRaw)
+	}
+	if out != nil && len(respRaw) > 0 {
+		if err := json.Unmarshal(respRaw, out); err != nil {
+			return fmt.Errorf("decode runner response: %w", err)
+		}
+	}
+	return nil
+}
+
+// do performs one runner request and returns the HTTP status and body. It maps
+// transport failures to ErrRunnerUnavailable but leaves error statuses to the
+// caller, so Health can read the backend label from a 409.
+func (c *Client) do(ctx context.Context, method, path string, reqBody any) (int, []byte, error) {
 	if c == nil || c.baseURL == "" {
-		return fmt.Errorf("%w: runner URL is empty", ErrRunnerUnavailable)
+		return 0, nil, fmt.Errorf("%w: runner URL is empty", ErrRunnerUnavailable)
 	}
 	var body io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
 		if err != nil {
-			return err
+			return 0, nil, err
 		}
 		body = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -60,9 +79,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("runner request canceled: %w", ctx.Err())
+			return 0, nil, fmt.Errorf("runner request canceled: %w", ctx.Err())
 		}
-		return fmt.Errorf("%w: %v", ErrRunnerUnavailable, err)
+		return 0, nil, fmt.Errorf("%w: %v", ErrRunnerUnavailable, err)
 	}
 	defer resp.Body.Close()
 
@@ -70,38 +89,50 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 	respRaw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("runner response canceled: %w", ctx.Err())
+			return 0, nil, fmt.Errorf("runner response canceled: %w", ctx.Err())
 		}
-		return fmt.Errorf("%w: read response: %v", ErrRunnerUnavailable, err)
+		return 0, nil, fmt.Errorf("%w: read response: %v", ErrRunnerUnavailable, err)
 	}
-	if resp.StatusCode >= 400 {
-		msg := strings.TrimSpace(string(respRaw))
-		switch resp.StatusCode {
-		case http.StatusBadRequest:
-			return fmt.Errorf("%w: %s", ErrBadRequest, msg)
-		case http.StatusUnauthorized:
-			return fmt.Errorf("%w: %s", ErrUnauthorized, msg)
-		case http.StatusNotFound:
-			return fmt.Errorf("%w: %s", ErrNotFound, msg)
-		case http.StatusConflict:
-			return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
-		default:
-			return fmt.Errorf("%w: HTTP %d: %s", ErrRunnerUnavailable, resp.StatusCode, msg)
-		}
-	}
-	if out != nil && len(respRaw) > 0 {
-		if err := json.Unmarshal(respRaw, out); err != nil {
-			return fmt.Errorf("decode runner response: %w", err)
-		}
-	}
-	return nil
+	return resp.StatusCode, respRaw, nil
 }
 
-// Health calls GET /v1/health.
+func runnerStatusError(status int, respRaw []byte) error {
+	msg := strings.TrimSpace(string(respRaw))
+	switch status {
+	case http.StatusBadRequest:
+		return fmt.Errorf("%w: %s", ErrBadRequest, msg)
+	case http.StatusUnauthorized:
+		return fmt.Errorf("%w: %s", ErrUnauthorized, msg)
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: %s", ErrNotFound, msg)
+	case http.StatusConflict:
+		return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
+	default:
+		return fmt.Errorf("%w: HTTP %d: %s", ErrRunnerUnavailable, status, msg)
+	}
+}
+
+// Health calls GET /v1/health. A failed ping is a 409 that still carries the
+// health body (backend, workers, version), so decode it before mapping the
+// status: the panel needs the backend name to word the failure correctly.
 func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
+	status, respRaw, err := c.do(ctx, http.MethodGet, "/v1/health", nil)
+	if err != nil {
+		return HealthResponse{}, err
+	}
 	var out HealthResponse
-	err := c.doJSON(ctx, http.MethodGet, "/v1/health", nil, &out)
-	return out, err
+	if len(respRaw) > 0 {
+		if derr := json.Unmarshal(respRaw, &out); derr != nil {
+			if status >= 400 {
+				return HealthResponse{}, runnerStatusError(status, respRaw)
+			}
+			return HealthResponse{}, fmt.Errorf("decode runner response: %w", derr)
+		}
+	}
+	if status >= 400 {
+		return out, runnerStatusError(status, respRaw)
+	}
+	return out, nil
 }
 
 // Exec calls POST /v1/tasks/{id}/exec.

@@ -82,7 +82,7 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	resp := HealthResponse{
 		OK:      dockerOK,
 		Docker:  dockerOK,
-		Backend: rs.backendName(),
+		Backend: backendName(rs.backend),
 		Workers: workers,
 		Version: rs.version,
 	}
@@ -93,16 +93,19 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeRunnerJSON(w, http.StatusOK, resp)
 }
 
-// backendName labels the health response. Docker is the default (and what the
-// unit-test fake reports); the Kubernetes backend names itself so the panel can
-// word a failed ping correctly.
-func (rs *RunnerServer) backendName() string {
-	switch rs.backend.(type) {
-	case *KubernetesBackend:
-		return "kubernetes"
-	default:
-		return "docker"
+// namedBackend lets a lifecycle backend name itself for /v1/health. Backends
+// that do not implement it are Docker, the historical default.
+type namedBackend interface {
+	BackendName() string
+}
+
+func backendName(b Backend) string {
+	if nb, ok := b.(namedBackend); ok {
+		if name := strings.TrimSpace(nb.BackendName()); name != "" {
+			return name
+		}
 	}
+	return "docker"
 }
 
 func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {

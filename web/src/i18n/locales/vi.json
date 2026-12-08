@@ -2861,13 +2861,13 @@
   "decisions from egress.jsonl": "quyết định từ egress.jsonl",
   "The per-task audit file is not being written yet.": "Tệp kiểm toán của nhiệm vụ chưa được ghi.",
   "No decisions recorded yet.": "Chưa ghi nhận quyết định nào.",
-  "Older entries are not shown.": "Các mục cũ hơn không được hiển thị.",
   "(coverage scope, not enforced, {count} in total)": "(phạm vi bao phủ, không bắt buộc áp dụng, tổng cộng {count} mục)",
   "ARTEX_RUNNER_TOKEN must match the runner's token.": "ARTEX_RUNNER_TOKEN phải khớp với token của runner.",
   "All checks passed.": "Mọi kiểm tra đều đạt.",
   "At-rest key": "Khóa lưu trữ",
   "Build": "Bản dựng",
   "Build {version} ({commit})": "Bản dựng {version} ({commit})",
+  "Check the runner's Kubernetes API access (service account, network policy) and restart artex-runner.": "Kiểm tra quyền truy cập API Kubernetes của runner (tài khoản dịch vụ, chính sách mạng) và khởi động lại artex-runner.",
   "Checks needing attention: {count}.": "Số kiểm tra cần xử lý: {count}.",
   "Checks the pieces a task needs: database, sandbox, LLM, keys and storage.": "Kiểm tra những thành phần một tác vụ cần: cơ sở dữ liệu, sandbox, LLM, khóa và lưu trữ.",
   "Data directory": "Thư mục dữ liệu",
@@ -2889,5 +2889,6 @@
   "Start artex-runner (docker compose up -d artex-runner) and check ARTEX_RUNNER_URL from the panel.": "Khởi động artex-runner (docker compose up -d artex-runner) và kiểm tra ARTEX_RUNNER_URL từ bảng điều khiển.",
   "System diagnostics": "Chẩn đoán hệ thống",
   "System → LLM: add a profile and make it active (or set the LLM env), then start the task.": "Hệ thống → LLM: thêm một hồ sơ và đặt làm hoạt động (hoặc đặt biến môi trường LLM), rồi bắt đầu tác vụ.",
-  "Warning": "Cảnh báo"
+  "Warning": "Cảnh báo",
+  "Older entries are not shown.": "Các mục cũ hơn không được hiển thị."
 }

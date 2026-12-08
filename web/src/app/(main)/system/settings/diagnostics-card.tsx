@@ -69,6 +69,8 @@ function hintText(code: string) {
       return t("Start artex-runner (docker compose up -d artex-runner) and check ARTEX_RUNNER_URL from the panel.");
     case "fix_docker_socket":
       return t("Mount the Docker socket into artex-runner and check the runner user can access it.");
+    case "check_kubernetes_api":
+      return t("Check the runner's Kubernetes API access (service account, network policy) and restart artex-runner.");
     case "check_runner_token":
       return t("ARTEX_RUNNER_TOKEN must match the runner's token.");
     case "configure_llm":

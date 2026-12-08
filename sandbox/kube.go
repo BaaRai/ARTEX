@@ -402,6 +402,9 @@ func (b *KubernetesBackend) Ping(ctx context.Context) error {
 	return err
 }
 
+// BackendName labels /v1/health responses.
+func (b *KubernetesBackend) BackendName() string { return "kubernetes" }
+
 // WorkerCount returns the number of tracked tasks.
 func (b *KubernetesBackend) WorkerCount() int {
 	b.mu.Lock()

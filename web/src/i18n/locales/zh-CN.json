@@ -2861,13 +2861,13 @@
   "decisions from egress.jsonl": "egress.jsonl 中的决策",
   "The per-task audit file is not being written yet.": "任务的审计文件尚未写入。",
   "No decisions recorded yet.": "尚未记录任何决策。",
-  "Older entries are not shown.": "更早的条目未显示。",
   "(coverage scope, not enforced, {count} in total)": "（覆盖范围，不强制执行，共 {count} 项）",
   "ARTEX_RUNNER_TOKEN must match the runner's token.": "ARTEX_RUNNER_TOKEN 必须与 runner 的令牌一致。",
   "All checks passed.": "所有检查均已通过。",
   "At-rest key": "静态密钥",
   "Build": "构建",
   "Build {version} ({commit})": "构建 {version}（{commit}）",
+  "Check the runner's Kubernetes API access (service account, network policy) and restart artex-runner.": "检查 runner 对 Kubernetes API 的访问（服务账号、网络策略），然后重启 artex-runner。",
   "Checks needing attention: {count}.": "需要处理的检查：{count} 项。",
   "Checks the pieces a task needs: database, sandbox, LLM, keys and storage.": "检查任务所需的关键环节：数据库、沙箱、LLM、密钥与存储。",
   "Data directory": "数据目录",
@@ -2889,5 +2889,6 @@
   "Start artex-runner (docker compose up -d artex-runner) and check ARTEX_RUNNER_URL from the panel.": "启动 artex-runner（docker compose up -d artex-runner），并在面板中检查 ARTEX_RUNNER_URL。",
   "System diagnostics": "系统诊断",
   "System → LLM: add a profile and make it active (or set the LLM env), then start the task.": "系统 → LLM：添加一个配置并将其设为启用（或设置 LLM 环境变量），然后启动任务。",
-  "Warning": "警告"
+  "Warning": "警告",
+  "Older entries are not shown.": "更早的条目未显示。"
 }

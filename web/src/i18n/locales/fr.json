@@ -2861,13 +2861,13 @@
   "decisions from egress.jsonl": "décisions issues de egress.jsonl",
   "The per-task audit file is not being written yet.": "Le fichier d'audit de la tâche n'est pas encore écrit.",
   "No decisions recorded yet.": "Aucune décision enregistrée pour l'instant.",
-  "Older entries are not shown.": "Les entrées plus anciennes ne sont pas affichées.",
   "(coverage scope, not enforced, {count} in total)": "(scope de couverture, non appliqué, {count} au total)",
   "ARTEX_RUNNER_TOKEN must match the runner's token.": "ARTEX_RUNNER_TOKEN doit correspondre au jeton du runner.",
   "All checks passed.": "Tous les contrôles ont réussi.",
   "At-rest key": "Clé de chiffrement au repos",
   "Build": "Version",
   "Build {version} ({commit})": "Version {version} ({commit})",
+  "Check the runner's Kubernetes API access (service account, network policy) and restart artex-runner.": "Vérifiez l'accès du runner à l'API Kubernetes (compte de service, politique réseau) et redémarrez artex-runner.",
   "Checks needing attention: {count}.": "Contrôles demandant votre attention : {count}.",
   "Checks the pieces a task needs: database, sandbox, LLM, keys and storage.": "Vérifie les éléments dont une tâche a besoin : base de données, bac à sable, LLM, clés et stockage.",
   "Data directory": "Répertoire de données",
@@ -2889,5 +2889,6 @@
   "Start artex-runner (docker compose up -d artex-runner) and check ARTEX_RUNNER_URL from the panel.": "Démarrez artex-runner (docker compose up -d artex-runner) et vérifiez ARTEX_RUNNER_URL depuis le panneau.",
   "System diagnostics": "Diagnostic système",
   "System → LLM: add a profile and make it active (or set the LLM env), then start the task.": "Système → LLM : ajoutez un profil et activez-le (ou définissez les variables LLM), puis lancez la tâche.",
-  "Warning": "Avertissement"
+  "Warning": "Avertissement",
+  "Older entries are not shown.": "Les entrées plus anciennes ne sont pas affichées."
 }

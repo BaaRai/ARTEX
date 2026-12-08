@@ -97,6 +97,9 @@ func (s *Server) diagDatabase(ctx context.Context) diagnosticCheck {
 	return diagCheck("database", diagError, "PostgreSQL is not reachable", "configure_postgres")
 }
 
+// sandboxOff reports the degraded local-execution mode. An empty mode means
+// required: ModeFromEnv maps unset/empty to ModeRequired before the server sees
+// it, so only an explicit "off" turns the sandbox off.
 func (s *Server) sandboxOff() bool {
 	return s.sandboxMode == sandbox.ModeOff
 }
@@ -125,12 +128,14 @@ func (s *Server) diagSandboxRunner(ctx context.Context) diagnosticCheck {
 	switch {
 	case errors.Is(err, sandbox.ErrUnauthorized):
 		return diagCheck("sandbox_runner", diagError, "runner rejected the token", "check_runner_token")
+	case errors.Is(err, sandbox.ErrDockerUnavailable) && backend == "kubernetes":
+		return diagCheck("sandbox_runner", diagError, "runner cannot reach the Kubernetes API", "check_kubernetes_api")
 	case errors.Is(err, sandbox.ErrDockerUnavailable):
 		return diagCheck("sandbox_runner", diagError, "runner cannot reach the Docker socket", "fix_docker_socket")
 	case err != nil:
 		return diagCheck("sandbox_runner", diagError, "runner unreachable", "start_runner")
 	case !h.Docker && backend == "kubernetes":
-		return diagCheck("sandbox_runner", diagError, "runner cannot reach the Kubernetes API", "")
+		return diagCheck("sandbox_runner", diagError, "runner cannot reach the Kubernetes API", "check_kubernetes_api")
 	case !h.Docker:
 		return diagCheck("sandbox_runner", diagError, "runner cannot reach the Docker socket", "fix_docker_socket")
 	case !h.OK:
@@ -218,6 +223,9 @@ func (p *diagnosticsProbeCache) check(ctx context.Context, dir string) bool {
 
 	done := make(chan struct{})
 	p.pending, p.dir = done, dir
+	// A new probe starts: the previous verdict belongs to the old directory (or
+	// an expired probe), so a concurrent caller must wait instead of reading it.
+	p.checked, p.writable = time.Time{}, false
 	p.mu.Unlock()
 
 	err := diagnosticsProbe(dir)
