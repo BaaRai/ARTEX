@@ -63,7 +63,7 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Retention: activity | `ARTEX_RETENTION_ACTIVITY_DAYS` (default 30): age after which exploration activity rows are pruned; 0 disables | `server/retention.go` |
 | Retention: conversation_activities | `ARTEX_RETENTION_CONVERSATION_ACTIVITIES_DAYS` (default 30): same window for conversation activity rows; 0 disables | `server/retention.go` |
 | Retention: decision_ledger | `ARTEX_RETENTION_DECISION_LEDGER_DAYS` (default 180): the money-trail, kept long; 0 disables | `server/retention.go` |
-| Retention: side_question_sessions | `ARTEX_RETENTION_SIDE_QUESTION_DAYS` (default 45): prunes task-less sessions and sessions of terminal tasks (`done`/`timeout`); sessions of an alive task survive however old, because they are resumable working memory. `created_at` exists since migration 0037 — pre-existing rows age from the deploy forward, so the first prune of old history bites only after a full window; 0 disables | `server/retention.go` |
+| Retention: side_question_sessions | `ARTEX_RETENTION_SIDE_QUESTION_DAYS` (default 45): prunes task-less sessions and sessions of terminal tasks (`done`/`timeout`); sessions of an alive task survive however old, because they are resumable working memory — deliberately INCLUDING `failed` tasks (a failed run revives through a human goal) and archived-while-running stubs (archiving keeps the row in `tasks` until hard-delete; a restore resumes it). `created_at` exists since migration 0037 — pre-existing rows age from the deploy forward, so the first prune of old history bites only after a full window; 0 disables | `server/retention.go` |
 | Retention: cadence | `ARTEX_RETENTION_INTERVAL_HOURS` (default 24): ticker period of the prune job; 0 keeps the one-shot boot prune and disables ticking | `server/retention.go` |
 
 Agent profiles, providers, notifications and other runtime settings live in the database
@@ -86,6 +86,8 @@ gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
 Back up the key directory as well: without it, JWTs cannot be verified and sealed
 secrets cannot be decrypted. Keep it outside the database backup but under the same
 access controls.
+
+**Restore drill** (cadência mensal; último em **2026-12-08**): `backups/artex-db-20261206T161118Z.sql.gz` (3,66 GB) → banco scratch vazio via `gunzip -c | psql -v ON_ERROR_STOP=1 -q` — **exit 0 em 4.715 s (~79 min)**. Conferência contra o vivo: `tasks` 10 = 10 ✓, `decision_ledger` 7.380 ≤ 7.644 (o vivo cresceu desde o dump), `llm_records` 65.382 ≥ 38.816 (a retenção podou o vivo depois), `schema_migrations` 32 ≤ 36, 74 tabelas ≤ 78, DB 7,23 GB. O primeiro drill do dia morreu no ~90% do COPY por engano do operador de plantão (sessão ativa confundida com resíduo); o número acima é do rerun completo. Manter a cadência viva até dois drills consecutivos limpos antes de relaxar.
 
 Schema migrations are forward-only (`db/migrations/`, rules in `db/db.go`): there are
 no down migrations. An older binary refuses to start against a database that has a

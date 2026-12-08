@@ -35,7 +35,10 @@ import (
 //     whose created_at only exists since migration 0037 — old rows age from
 //     the deploy forward. Side-question pruning is lifecycle-aware: a session
 //     whose task is still alive (any status but done/timeout) survives however
-//     old it is, because it is working memory of a run that can resume;
+//     old it is, because it is working memory of a run that can resume — that
+//     deliberately INCLUDES 'failed' tasks (a failed run revives through a
+//     human goal, goals_api) and archived-while-running stubs (archiving keeps
+//     the row in tasks until hard-delete; a restore resumes it);
 //   - ANALYZE after the database prunes so the planner sees the new reality.
 //
 // Every knob accepts 0 to disable that source. The job runs once at boot and
@@ -120,11 +123,13 @@ func (r *Retention) Run(ctx context.Context) {
 // next tick retries; deletion is idempotent).
 func (r *Retention) PruneOnce(ctx context.Context) (map[string]int, error) {
 	out := map[string]int{}
-	// deletedSource tracks that a DELETE actually ran, independent of the count:
-	// pgx can report RowsAffected = -1 ("unknown") on a large prune, and the
-	// planner must not keep stale statistics just because the driver stayed
-	// quiet about how many rows went.
-	deletedSource := false
+	// pruned tracks which SQL sources actually ran their DELETE, independent of
+	// the count: pgx can report RowsAffected = -1 ("unknown") on a large prune,
+	// and the planner must not keep stale statistics just because the driver
+	// stayed quiet about how many rows went. ANALYZE then touches ONLY those
+	// tables (audit 08/12, B4: the previous form analyzed all six every tick,
+	// burning planner time on disabled or untouched sources).
+	pruned := map[string]bool{}
 	if r.llmDays > 0 {
 		res, err := r.pg.ExecContext(ctx, `
 DELETE FROM llm_records
@@ -135,7 +140,7 @@ WHERE ts < NOW() - ($1 || ' days')::interval
 			return out, fmt.Errorf("llm_records: %w", err)
 		}
 		out["llm_records"] = affected(res)
-		deletedSource = true
+		pruned["llm_records"] = true
 	}
 	if r.interceptDays > 0 {
 		res, err := r.pg.ExecContext(ctx, `
@@ -146,7 +151,7 @@ WHERE status <> 'pending'
 			return out, fmt.Errorf("intercept_pending: %w", err)
 		}
 		out["intercept_pending"] = affected(res)
-		deletedSource = true
+		pruned["intercept_pending"] = true
 	}
 	// Audit A2: the four tables that grew without a ceiling. Time-windowed on
 	// created_at (side_question_sessions only got one in migration 0037).
@@ -158,7 +163,7 @@ WHERE created_at < NOW() - ($1 || ' days')::interval`, strconv.Itoa(r.activityDa
 			return out, fmt.Errorf("activity: %w", err)
 		}
 		out["activity"] = affected(res)
-		deletedSource = true
+		pruned["activity"] = true
 	}
 	if r.conversationActivityDays > 0 {
 		res, err := r.pg.ExecContext(ctx, `
@@ -168,7 +173,7 @@ WHERE created_at < NOW() - ($1 || ' days')::interval`, strconv.Itoa(r.conversati
 			return out, fmt.Errorf("conversation_activities: %w", err)
 		}
 		out["conversation_activities"] = affected(res)
-		deletedSource = true
+		pruned["conversation_activities"] = true
 	}
 	if r.decisionLedgerDays > 0 {
 		res, err := r.pg.ExecContext(ctx, `
@@ -178,13 +183,18 @@ WHERE created_at < NOW() - ($1 || ' days')::interval`, strconv.Itoa(r.decisionLe
 			return out, fmt.Errorf("decision_ledger: %w", err)
 		}
 		out["decision_ledger"] = affected(res)
-		deletedSource = true
+		pruned["decision_ledger"] = true
 	}
 	if r.sideQuestionDays > 0 {
 		// Lifecycle-aware: sessions of a task that can still run or resume
-		// (status other than done/timeout, including paused) are working
-		// memory and survive; task-less sessions and terminal-task sessions
-		// age out. side_question_requests cascade with the session FK.
+		// (status other than done/timeout — including paused AND 'failed',
+		// which revives through a human goal, so its sessions are working
+		// memory too; audit 08/12, B3) survive however old they are. An
+		// archived-while-running task keeps its stub in tasks until
+		// hard-delete, so its sessions survive as well — a restore resumes
+		// them, and the hard-delete releases via the FK CASCADE (B2).
+		// Task-less sessions and done/timeout-task sessions age out.
+		// side_question_requests cascade with the session FK.
 		res, err := r.pg.ExecContext(ctx, `
 DELETE FROM side_question_sessions s
 WHERE s.created_at < NOW() - ($1 || ' days')::interval
@@ -195,7 +205,7 @@ WHERE s.created_at < NOW() - ($1 || ' days')::interval
 			return out, fmt.Errorf("side_question_sessions: %w", err)
 		}
 		out["side_question_sessions"] = affected(res)
-		deletedSource = true
+		pruned["side_question_sessions"] = true
 	}
 	if r.transcriptDays > 0 {
 		n, err := r.pruneTranscripts(time.Now().AddDate(0, 0, -r.transcriptDays))
@@ -204,8 +214,11 @@ WHERE s.created_at < NOW() - ($1 || ' days')::interval
 		}
 		out["transcripts"] = n
 	}
-	if deletedSource || out["llm_records"]+out["intercept_pending"] > 0 {
+	if len(pruned) > 0 {
 		for _, tbl := range []string{"llm_records", "intercept_pending", "activity", "conversation_activities", "decision_ledger", "side_question_sessions"} {
+			if !pruned[tbl] {
+				continue
+			}
 			if _, err := r.pg.ExecContext(ctx, `ANALYZE `+tbl); err != nil {
 				log.Printf("[retention] ANALYZE %s failed: %v", tbl, err)
 			}

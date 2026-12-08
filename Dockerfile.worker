@@ -241,8 +241,15 @@ RUN set -eux; \
 
 # artex-runner sets PYTHONPYCACHEPREFIX to this directory so Python never reads
 # a __pycache__ shipped inside /workspace. Prebuilding the system modules here
-# keeps imports from recompiling the stdlib on every run.
-RUN python3 -X pycache_prefix=/usr/local/lib/artex-pycache -m compileall -q -j0 \
+# keeps imports from recompiling the stdlib on every run. TWO flags earned the
+# hard way (08/12): -f is mandatory because the base image ships ~129 in-tree
+# __pycache__ directories and compileall treats a fresh in-tree pyc as
+# up-to-date — without it those modules never land in the prefix (json
+# included) and the containment e2e reads STDLIB_CACHED=False. And there is NO
+# -j0: the parallel workers trip over the read-only in-tree __pycache__ dirs
+# (PermissionError, rc=1, partial tree of 75 files measured); serial completes
+# all 1331 stdlib files plus dist-packages.
+RUN python3 -X pycache_prefix=/usr/local/lib/artex-pycache -m compileall -q -f \
       "$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" /usr/lib/python3/dist-packages
 
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap

@@ -189,6 +189,12 @@ func TestRetentionPruneOnceA2Tables(t *testing.T) {
 	doneTask := seedID(`INSERT INTO tasks(name, description, goal, exploration_id, status) VALUES ('a2-done', 'a2', 'a2', $1, 'done') RETURNING id`, expDone)
 	expAlive := seedID(`INSERT INTO explorations(goal) VALUES ('a2 alive task') RETURNING id`)
 	aliveTask := seedID(`INSERT INTO tasks(name, description, goal, exploration_id, status, paused) VALUES ('a2-alive', 'a2', 'a2', $1, 'created', true) RETURNING id`, expAlive)
+	// 'failed' NÃO é terminal na retenção de propósito: task failed revive por
+	// goal humano (goals_api), então a memória de trabalho dela também sobrevive
+	// (auditoria 08/12, B3 — o teste pina o caso que um leitor futuro poderia
+	// "consertar" para db.IsTerminal e comer a memória de trabalho).
+	expFailed := seedID(`INSERT INTO explorations(goal) VALUES ('a2 failed task') RETURNING id`)
+	failedTask := seedID(`INSERT INTO tasks(name, description, goal, exploration_id, status) VALUES ('a2-failed', 'a2', 'a2', $1, 'failed') RETURNING id`, expFailed)
 
 	mustExec(t, ctx, m, `INSERT INTO activity(exploration_id, summary, created_at) VALUES ($1, 'a2-act-old', NOW() - INTERVAL '60 days')`, expID)
 	mustExec(t, ctx, m, `INSERT INTO activity(exploration_id, summary, created_at) VALUES ($1, 'a2-act-fresh', NOW())`, expID)
@@ -202,6 +208,7 @@ func TestRetentionPruneOnceA2Tables(t *testing.T) {
 	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, task_id, exploration_id, created_at) VALUES ('a2-sq-done-old', 1, 1, '{}'::jsonb, $1, $2, NOW() - INTERVAL '60 days')`, doneTask, expDone)
 	mustExec(t, ctx, m, `INSERT INTO side_question_requests(id, session_key, generation, client_id, question, status, model, snapshot_at) VALUES ('a2-req-cascade', 'a2-sq-done-old', 0, 'c1', 'q', 'running', '{}'::jsonb, NOW())`)
 	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, task_id, exploration_id, created_at) VALUES ('a2-sq-alive-old', 1, 1, '{}'::jsonb, $1, $2, NOW() - INTERVAL '60 days')`, aliveTask, expAlive)
+	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, task_id, exploration_id, created_at) VALUES ('a2-sq-failed-old', 1, 1, '{}'::jsonb, $1, $2, NOW() - INTERVAL '60 days')`, failedTask, expFailed)
 	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, conversation_id, created_at) VALUES ('a2-sq-notask-old', 1, 1, '{}'::jsonb, $1, NOW() - INTERVAL '60 days')`, convID)
 	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, task_id, exploration_id, created_at) VALUES ('a2-sq-done-fresh', 1, 1, '{}'::jsonb, $1, $2, NOW())`, doneTask, expDone)
 
@@ -250,6 +257,9 @@ func TestRetentionPruneOnceA2Tables(t *testing.T) {
 	}
 	if countWhere(`side_question_sessions`, `session_key = 'a2-sq-alive-old'`) != 1 {
 		t.Fatal("side question of a paused (alive) task was pruned — working memory lost")
+	}
+	if countWhere(`side_question_sessions`, `session_key = 'a2-sq-failed-old'`) != 1 {
+		t.Fatal("side question of a FAILED task was pruned — it revives through a human goal")
 	}
 	if countWhere(`side_question_sessions`, `session_key = 'a2-sq-done-old'`) != 0 {
 		t.Fatal("side question of a done task survived the 45-day window")

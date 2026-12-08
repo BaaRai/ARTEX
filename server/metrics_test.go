@@ -66,11 +66,26 @@ func TestMetricsEndpoint(t *testing.T) {
 			t.Errorf("missing series %q\nbody:\n%s", want, body)
 		}
 	}
-	// Cada família com amostras precisa do par HELP/TYPE antes das amostras.
-	for _, fam := range []string{"artex_build_info", "artex_db_table_bytes", "artex_refusals_24h", "artex_llm", "artex_engine"} {
-		if !strings.Contains(body, "# TYPE "+fam+" ") && !strings.Contains(body, "# TYPE "+fam+"\n") {
-			t.Errorf("family %q emitted without its TYPE line", fam)
+	// Um TYPE por NOME de métrica emitido (auditoria 08/12 B1): as famílias
+	// antigas passavam com um único TYPE genérico enquanto as amostras usavam
+	// outros nomes — promtool estrito leria tudo como untyped.
+	for _, name := range []string{
+		"artex_build_info", "artex_db_table_bytes",
+		"artex_refusals_24h", "artex_refusals_24h_terminal", "artex_refusals_24h_burned_tokens",
+		"artex_llm_calls", "artex_llm_input_tokens", "artex_llm_output_tokens",
+		"artex_llm_est_cost_usd", "artex_llm_priced",
+		"artex_intercept_pending", "artex_intercept_pending_total",
+		"artex_task_intents_running", "artex_task_goals_met", "artex_task_goals_total",
+		"artex_engine_active_llm_calls", "artex_engine_paused",
+	} {
+		if !strings.Contains(body, "# TYPE "+name+" ") {
+			t.Errorf("metric %q emitted without its own TYPE line\nbody:\n%s", name, body)
 		}
+	}
+	// Merge (auditoria 08/12 M2): mesmo lane×model semeado duas vezes dá UMA
+	// série por label set — contagem exata de ocorrências, não Contains.
+	if n := strings.Count(body, `artex_llm_calls{task="`+idStr+`"`); n != 1 {
+		t.Errorf("artex_llm_calls lines for the task = %d, want exactly 1 (merged)\nbody:\n%s", n, body)
 	}
 
 	// Degradação: sem task ativa as famílias escopadas somem — o scrape global
@@ -86,5 +101,85 @@ func TestMetricsEndpoint(t *testing.T) {
 	}
 	if !strings.Contains(rec2.Body.String(), "artex_build_info{") {
 		t.Error("global family missing with no active task")
+	}
+}
+
+// Auditoria 08/12 (M1/M2): a série de custo honra o contrato do cost-ledger —
+// grupo com perfil removido/não-preçado lê "unpriced" (priced=0, custo é piso
+// inferior), nunca zero falso de "grátis"; e dois perfis de preço para o MESMO
+// lane×model colapsam numa única série (labels somados).
+func TestMetricsLLMPricedAndMerged(t *testing.T) {
+	pg, task, s := testCanaryServer(t)
+	idStr := strconv.FormatInt(task.ID, 10)
+	if !s.m.SetActive(idStr) {
+		t.Fatal("SetActive failed on the canary task")
+	}
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_, _ = pg.Exec(`DELETE FROM llm_records WHERE task_id=$1`, idStr)
+		_, _ = pg.Exec(`DELETE FROM llm_profiles WHERE name='p-metrics-a'`)
+	})
+
+	// Perfil precificado: 1000 USD por 1M de input tokens, o resto zero —
+	// os quatro preços preenchidos é o que mantém o grupo "priced".
+	if _, err := pg.ExecContext(ctx,
+		`INSERT INTO llm_profiles(name, format, model, price_input_per_m, price_output_per_m, price_cache_read_per_m, price_cache_write_per_m)
+		 VALUES ('p-metrics-a','openai','claude-x',1000,0,0,0)`); err != nil {
+		t.Fatalf("profile seed: %v", err)
+	}
+	seedRec := func(profile string) {
+		if _, err := pg.ExecContext(ctx,
+			`INSERT INTO llm_records (ts, worker, model, profile_name, task_id, session_id, input_tokens, output_tokens, cache_write, status, response_body, raw_response)
+			 VALUES ($1,'planner','claude-x',$2,$3,'exp3-planner',1000,0,0,'ok','')`,
+			time.Now().UTC().Truncate(time.Microsecond), profile, idStr); err != nil {
+			t.Fatalf("seed %s: %v", profile, err)
+		}
+	}
+	seedRec("p-metrics-a") // priced   → 1000/1e6*1000 = 1 USD
+	seedRec("p-metrics-a") // priced   → mais 1 USD
+	seedRec("p-metrics")   // PERFIL REMOVIDO → unpriced (LEFT JOIN sem match)
+
+	scrape := func() string {
+		rec := httptest.NewRecorder()
+		s.metrics(rec, httptest.NewRequest(http.MethodGet, "/api/metrics", nil).WithContext(ctx))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("code = %d", rec.Code)
+		}
+		return rec.Body.String()
+	}
+	labels := `task="` + idStr + `",lane="planner",model="claude-x"`
+
+	body := scrape()
+	// Merge: 3 chamadas / 3000 tokens INPUT num ÚNICO label set.
+	if !strings.Contains(body, "artex_llm_calls{"+labels+"} 3") {
+		t.Errorf("merged calls wrong\nbody:\n%s", body)
+	}
+	if !strings.Contains(body, "artex_llm_input_tokens{"+labels+"} 3000") {
+		t.Errorf("merged input tokens wrong\nbody:\n%s", body)
+	}
+	if n := strings.Count(body, "artex_llm_calls{"+labels); n != 1 {
+		t.Errorf("calls series count = %d, want 1\nbody:\n%s", n, body)
+	}
+	// Custo = só a parcela precificada (2 USD) + priced=0 dizendo que é piso.
+	if !strings.Contains(body, "artex_llm_est_cost_usd{"+labels+"} 2\n") {
+		t.Errorf("partial cost wrong (want 2)\nbody:\n%s", body)
+	}
+	if !strings.Contains(body, "artex_llm_priced{"+labels+"} 0\n") {
+		t.Errorf("priced flag should be 0 with an unpriced profile\nbody:\n%s", body)
+	}
+
+	// Fase 2: some a linha não-preçada → tudo vira precificado, priced=1.
+	if _, err := pg.ExecContext(ctx, `DELETE FROM llm_records WHERE task_id=$1 AND profile_name='p-metrics'`, idStr); err != nil {
+		t.Fatalf("phase-2 delete: %v", err)
+	}
+	body = scrape()
+	if !strings.Contains(body, "artex_llm_calls{"+labels+"} 2") {
+		t.Errorf("phase-2 calls wrong\nbody:\n%s", body)
+	}
+	if !strings.Contains(body, "artex_llm_est_cost_usd{"+labels+"} 2\n") {
+		t.Errorf("phase-2 cost wrong\nbody:\n%s", body)
+	}
+	if !strings.Contains(body, "artex_llm_priced{"+labels+"} 1\n") {
+		t.Errorf("phase-2 priced flag should be 1\nbody:\n%s", body)
 	}
 }

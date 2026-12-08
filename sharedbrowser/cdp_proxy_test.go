@@ -81,8 +81,11 @@ func TestCDPProxyHTTPSemantics(t *testing.T) {
 		t.Errorf("Browser = %v", version["Browser"])
 	}
 	wsURL, _ := version["webSocketDebuggerUrl"].(string)
-	if !strings.Contains(wsURL, tok1) {
-		t.Errorf("webSocketDebuggerUrl %q does not carry the caller token", wsURL)
+	if want := "/cdp/" + tok1 + "/devtools/browser"; !strings.HasSuffix(wsURL, want) {
+		t.Errorf("webSocketDebuggerUrl %q does not end in the caller token path %q", wsURL, want)
+	}
+	if strings.Contains(wsURL, tok2) {
+		t.Errorf("webSocketDebuggerUrl %q leaks the foreign holder token", wsURL)
 	}
 
 	// 2) Holder trocado enquanto o lease é do i1: 403 na camada HTTP (o token é
@@ -120,6 +123,12 @@ func TestCDPProxyHTTPSemantics(t *testing.T) {
 	revoke1()
 	if resp := get("/cdp/"+tok1+"/json/version", nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("revoked owner = %d, want 401", resp.StatusCode)
+	}
+	// O lease de i1 só morre no AgentDone abaixo: entre a revogação e ele, i2
+	// segue 403 (auth ok, lease de outro holder) — o que o comentário acima
+	// alegava sem assert nunca existiu (auditoria 08/12, C3).
+	if resp := get("/cdp/"+tok2+"/json/version", nil); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("i2 after owner revoke = %d, want 403 (lease still held)", resp.StatusCode)
 	}
 
 	// 7) Browser parado: token válido e lease solto (AgentDone libera o run),
