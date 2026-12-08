@@ -154,3 +154,122 @@ func TestEnvRetentionIntKnob(t *testing.T) {
 		}
 	}
 }
+
+// Audit A2 (2026-12-07): as quatro tabelas que cresciam sem teto agora têm
+// janela por tabela. Provas: linha velha poda, fresca sobrevive, segunda
+// passada é no-op — e a poda de side_question_sessions é life-cycle aware:
+// sessão de task viva (status ≠ done/timeout) sobrevive por mais velha que
+// seja, porque é memória de trabalho de uma run que pode retomar.
+// As contagens do mapa não são cravadas de propósito: o banco é partilhado
+// entre testes do pacote e resíduos de outras suítes não são desta semeadura.
+func TestRetentionPruneOnceA2Tables(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	ctx := context.Background()
+
+	seedID := func(q string, args ...any) int64 {
+		t.Helper()
+		var id int64
+		if err := m.pg.QueryRowContext(ctx, q, args...).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	expID := seedID(`INSERT INTO explorations(goal) VALUES ('a2 fixture') RETURNING id`)
+	convID := seedID(`INSERT INTO conversations(agent_key) VALUES ('a2-fixture') RETURNING id`)
+	// tasks_exploration_id_key é UNIQUE: cada task precisa da própria exploração.
+	// O CHECK de side_question_sessions exige um dos dois formatos: task-scoped
+	// (task_id E exploration_id preenchidos, conversation_id NULL) ou
+	// conversation-scoped (só conversation_id).
+	expDone := seedID(`INSERT INTO explorations(goal) VALUES ('a2 done task') RETURNING id`)
+	doneTask := seedID(`INSERT INTO tasks(name, description, goal, exploration_id, status) VALUES ('a2-done', 'a2', 'a2', $1, 'done') RETURNING id`, expDone)
+	expAlive := seedID(`INSERT INTO explorations(goal) VALUES ('a2 alive task') RETURNING id`)
+	aliveTask := seedID(`INSERT INTO tasks(name, description, goal, exploration_id, status, paused) VALUES ('a2-alive', 'a2', 'a2', $1, 'created', true) RETURNING id`, expAlive)
+
+	mustExec(t, ctx, m, `INSERT INTO activity(exploration_id, summary, created_at) VALUES ($1, 'a2-act-old', NOW() - INTERVAL '60 days')`, expID)
+	mustExec(t, ctx, m, `INSERT INTO activity(exploration_id, summary, created_at) VALUES ($1, 'a2-act-fresh', NOW())`, expID)
+	mustExec(t, ctx, m, `INSERT INTO conversation_activities(conversation_id, summary, created_at) VALUES ($1, 'a2-ca-old', NOW() - INTERVAL '60 days')`, convID)
+	mustExec(t, ctx, m, `INSERT INTO conversation_activities(conversation_id, summary, created_at) VALUES ($1, 'a2-ca-fresh', NOW())`, convID)
+	mustExec(t, ctx, m, `INSERT INTO decision_ledger(pending_id, status, reason, created_at) VALUES (1, 'allowed', 'a2-ledger-old', NOW() - INTERVAL '60 days')`)
+	mustExec(t, ctx, m, `INSERT INTO decision_ledger(pending_id, status, reason, created_at) VALUES (1, 'allowed', 'a2-ledger-fresh', NOW())`)
+	// side_question_sessions: velha+task terminal (poda), velha+task viva (fica),
+	// velha sem task (poda), fresca+task terminal (fica). A request cascata junto
+	// da sessão podada (FK ON DELETE CASCADE).
+	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, task_id, exploration_id, created_at) VALUES ('a2-sq-done-old', 1, 1, '{}'::jsonb, $1, $2, NOW() - INTERVAL '60 days')`, doneTask, expDone)
+	mustExec(t, ctx, m, `INSERT INTO side_question_requests(id, session_key, generation, client_id, question, status, model, snapshot_at) VALUES ('a2-req-cascade', 'a2-sq-done-old', 0, 'c1', 'q', 'running', '{}'::jsonb, NOW())`)
+	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, task_id, exploration_id, created_at) VALUES ('a2-sq-alive-old', 1, 1, '{}'::jsonb, $1, $2, NOW() - INTERVAL '60 days')`, aliveTask, expAlive)
+	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, conversation_id, created_at) VALUES ('a2-sq-notask-old', 1, 1, '{}'::jsonb, $1, NOW() - INTERVAL '60 days')`, convID)
+	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, task_id, exploration_id, created_at) VALUES ('a2-sq-done-fresh', 1, 1, '{}'::jsonb, $1, $2, NOW())`, doneTask, expDone)
+
+	t.Setenv("ARTEX_RETENTION_ACTIVITY_DAYS", "30")
+	t.Setenv("ARTEX_RETENTION_CONVERSATION_ACTIVITIES_DAYS", "30")
+	t.Setenv("ARTEX_RETENTION_DECISION_LEDGER_DAYS", "45")
+	t.Setenv("ARTEX_RETENTION_SIDE_QUESTION_DAYS", "45")
+	r := newRetention(m.pg, t.TempDir())
+
+	out, err := r.PruneOnce(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"activity", "conversation_activities", "decision_ledger", "side_question_sessions"} {
+		if _, ok := out[k]; !ok {
+			t.Fatalf("prune output missing key %q: %#v", k, out)
+		}
+	}
+
+	countWhere := func(table, where string, args ...any) int {
+		t.Helper()
+		var n int
+		q := `SELECT count(*) FROM ` + table + ` WHERE ` + where
+		if err := m.pg.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := countWhere(`activity`, `summary IN ('a2-act-old','a2-act-fresh')`); n != 1 {
+		t.Fatalf("activity markers: want only the fresh row left, got %d", n)
+	}
+	if countWhere(`activity`, `summary = 'a2-act-old'`) != 0 {
+		t.Fatal("old activity survived the 30-day window")
+	}
+	if countWhere(`conversation_activities`, `summary = 'a2-ca-old'`) != 0 {
+		t.Fatal("old conversation_activities survived the 30-day window")
+	}
+	if countWhere(`conversation_activities`, `summary = 'a2-ca-fresh'`) != 1 {
+		t.Fatal("fresh conversation_activities was pruned")
+	}
+	if countWhere(`decision_ledger`, `reason = 'a2-ledger-old'`) != 0 {
+		t.Fatal("old decision_ledger row survived the 45-day window")
+	}
+	if countWhere(`decision_ledger`, `reason = 'a2-ledger-fresh'`) != 1 {
+		t.Fatal("fresh decision_ledger row was pruned")
+	}
+	if countWhere(`side_question_sessions`, `session_key = 'a2-sq-alive-old'`) != 1 {
+		t.Fatal("side question of a paused (alive) task was pruned — working memory lost")
+	}
+	if countWhere(`side_question_sessions`, `session_key = 'a2-sq-done-old'`) != 0 {
+		t.Fatal("side question of a done task survived the 45-day window")
+	}
+	if countWhere(`side_question_requests`, `session_key = 'a2-sq-done-old'`) != 0 {
+		t.Fatal("requests of a pruned session did not cascade")
+	}
+	if countWhere(`side_question_sessions`, `session_key = 'a2-sq-notask-old'`) != 0 {
+		t.Fatal("old conversation-scoped side question survived")
+	}
+	if countWhere(`side_question_sessions`, `session_key = 'a2-sq-done-fresh'`) != 1 {
+		t.Fatal("fresh side question of a done task was pruned")
+	}
+
+	// Segunda passada: no-op (as marcas sobreviventes continuam as mesmas).
+	before := countWhere(`side_question_sessions`, `session_key LIKE 'a2-sq-%'`)
+	if _, err := r.PruneOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := countWhere(`side_question_sessions`, `session_key LIKE 'a2-sq-%'`); after != before {
+		t.Fatalf("second prune was not a no-op: before=%d after=%d", before, after)
+	}
+}
