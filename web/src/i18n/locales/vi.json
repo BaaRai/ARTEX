@@ -2861,5 +2861,21 @@
   "decisions from egress.jsonl": "quyết định từ egress.jsonl",
   "The per-task audit file is not being written yet.": "Tệp kiểm toán của nhiệm vụ chưa được ghi.",
   "No decisions recorded yet.": "Chưa ghi nhận quyết định nào.",
-  "Older entries are not shown.": "Các mục cũ hơn không được hiển thị."
+  "Older entries are not shown.": "Các mục cũ hơn không được hiển thị.",
+  "Server URL": "URL máy chủ",
+  "Leave empty for ntfy.sh; fill in your own server when self-hosting": "Để trống để dùng ntfy.sh; điền máy chủ của bạn nếu tự triển khai",
+  "Topic": "Chủ đề",
+  "Subscribe to this topic in the ntfy app. On a public server, anyone who knows the name can read it: pick a hard-to-guess one": "Đăng ký chủ đề này trong ứng dụng ntfy. Trên máy chủ công khai, ai biết tên đều có thể đọc: hãy chọn tên khó đoán",
+  "Access token": "Mã truy cập",
+  "Optional; takes precedence over username/password": "Tùy chọn; được ưu tiên hơn tên người dùng/mật khẩu",
+  "Automatic (by severity)": "Tự động (theo mức độ nghiêm trọng)",
+  "1 · Min": "1 · Thấp nhất",
+  "2 · Low": "2 · Thấp",
+  "3 · Default": "3 · Mặc định",
+  "4 · High": "4 · Cao",
+  "5 · Urgent": "5 · Khẩn cấp",
+  "Task progress": "Tiến độ tác vụ",
+  "Off (findings only)": "Tắt (chỉ lỗ hổng)",
+  "Milestones: task running / finished": "Mốc: tác vụ đang chạy / kết thúc",
+  "Verbose: milestones + every finished intent": "Chi tiết: các mốc + mỗi ý định hoàn tất"
 }

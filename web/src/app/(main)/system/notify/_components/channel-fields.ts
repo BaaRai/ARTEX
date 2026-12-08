@@ -14,6 +14,7 @@ export const KIND_LABEL: Record<string, string> = {
   telegram: "Telegram",
   email: t("Email"),
   slack: "Slack",
+  ntfy: "ntfy",
 };
 
 // Config field definitions per channel.
@@ -120,6 +121,56 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
       kind: "text",
       placeholder: "https://api.telegram.org",
       help: t("Leave empty for the official URL; fill in when proxying a self-hosted Bot API"),
+    },
+  ],
+  ntfy: [
+    {
+      key: "server_url",
+      label: t("Server URL"),
+      kind: "text",
+      placeholder: "https://ntfy.sh",
+      help: t("Leave empty for ntfy.sh; fill in your own server when self-hosting"),
+    },
+    {
+      key: "topic",
+      label: t("Topic"),
+      kind: "text",
+      placeholder: "artex-alerts-x7k2",
+      help: t(
+        "Subscribe to this topic in the ntfy app. On a public server, anyone who knows the name can read it: pick a hard-to-guess one",
+      ),
+    },
+    {
+      key: "token",
+      label: t("Access token"),
+      kind: "password",
+      placeholder: "tk_...",
+      help: t("Optional; takes precedence over username/password"),
+    },
+    { key: "username", label: t("Username"), kind: "text" },
+    { key: "password", label: t("Password"), kind: "password" },
+    {
+      key: "priority",
+      label: t("Priority"),
+      kind: "select",
+      options: [
+        { value: "auto", label: t("Automatic (by severity)") },
+        { value: "1", label: t("1 · Min") },
+        { value: "2", label: t("2 · Low") },
+        { value: "3", label: t("3 · Default") },
+        { value: "4", label: t("4 · High") },
+        { value: "5", label: t("5 · Urgent") },
+      ],
+    },
+    {
+      key: "task_progress",
+      label: t("Task progress"),
+      kind: "select",
+      options: [
+        { value: "off", label: t("Off (findings only)") },
+        { value: "milestones", label: t("Milestones: task running / finished") },
+        { value: "verbose", label: t("Verbose: milestones + every finished intent") },
+      ],
     },
   ],
   email: [
