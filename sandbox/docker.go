@@ -921,6 +921,19 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	// Give the HTTP start stream a small buffer over timeout_ms (5s SIGKILL grace + 5s slack).
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond+12*time.Second)
 	defer cancel()
+	interrupted := func(err error, res ExecResponse) (ExecResponse, error) {
+		// Only our execution deadline is a tool timeout. Check before cleanup,
+		// which may outlive the deadline after an unrelated transport failure.
+		timedOut := errors.Is(execCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+		if cleanupErr := cleanup(ctx); cleanupErr != nil || !timedOut || ctx.Err() != nil {
+			return ExecResponse{}, errors.Join(err, cleanupErr)
+		}
+		// Successful removal proves the command cannot continue running.
+		res.ExitCode = 124
+		res.TimedOut = true
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res, nil
+	}
 
 	execStart := time.Now()
 	startResp, err := b.dockerDo(execCtx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
@@ -928,7 +941,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		"Tty":    false,
 	})
 	if err != nil {
-		return ExecResponse{}, errors.Join(err, cleanup(ctx))
+		return interrupted(err, ExecResponse{})
 	}
 	defer startResp.Body.Close()
 	if startResp.StatusCode >= 300 {
@@ -937,7 +950,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 
 	stdout, stderr, truncated, streamErr := demuxDockerStream(startResp.Body, MaxOutputBytes)
 	if err := errors.Join(streamErr, execCtx.Err()); err != nil {
-		return ExecResponse{}, errors.Join(err, cleanup(ctx))
+		return interrupted(err, ExecResponse{Stdout: stdout, Stderr: stderr, Truncated: truncated})
 	}
 
 	ic, cancelInspect := cleanupContext(ctx)
