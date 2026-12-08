@@ -44,7 +44,7 @@ func TestSandboxCustomToolResolvesScopePerHopAndDial(t *testing.T) {
 	tr := sandboxHTTPTransport(&http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
 		baseDialed = true
 		return nil, errors.New("base dial reached")
-	}}, resolve, nil)
+	}}, resolve, nil, "")
 	_, err = tr.DialContext(context.Background(), "tcp", "127.0.0.1:80")
 	if err == nil || !strings.Contains(err.Error(), "egress denied") {
 		t.Fatalf("dial after revocation = %v, want egress denied", err)

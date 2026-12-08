@@ -832,7 +832,12 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		if _, scoped := intercept.TargetScopeFromContext(ctx); scoped && toolProxy.own != "" {
 			proxyDial = intercept.PinnedDialerDirectAt(key)
 		}
-		tr = sandboxHTTPTransport(tr, policyFn, proxyDial)
+		// The built-in recording proxy is the platform's own endpoint, not a
+		// target: refusing its dial from the sandbox scope check would fail the
+		// call before the proxy could record it. The URL and every redirect hop
+		// are still checked against the task policy (see sandboxHTTPTransport).
+		exempt := agent.RecordingProxyExemptAddr(toolProxy.url, toolProxy.caFile)
+		tr = sandboxHTTPTransport(tr, policyFn, proxyDial, exempt)
 	}
 	if tr != nil {
 		base = tr
@@ -1017,7 +1022,12 @@ func sandboxRedirectCheck(policy func(context.Context) *sandbox.EgressPolicy, ch
 // the decision compared, so a name that answers another in-scope address after
 // the approval is not dialled. A derived exemption does not compare: it dials
 // the address the sandbox dialer allowed.
-func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sandbox.EgressPolicy, proxyDial func(ctx context.Context, network, addr, at string) (net.Conn, error)) *http.Transport {
+//
+// exemptAddr, when set, is the built-in recording proxy's exact host:port
+// (agent.RecordingProxyExemptAddr): its dial skips the policy check so the
+// proxy that records the call stays reachable from the panel. The tool URL and
+// every redirect hop remain policy-checked, and no other address matches.
+func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sandbox.EgressPolicy, proxyDial func(ctx context.Context, network, addr, at string) (net.Conn, error), exemptAddr string) *http.Transport {
 	if tr == nil {
 		base, ok := http.DefaultTransport.(*http.Transport)
 		if !ok {
@@ -1029,6 +1039,13 @@ func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sand
 	tr.DisableKeepAlives = true
 	baseDial := tr.DialContext
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if exemptAddr != "" && strings.EqualFold(addr, exemptAddr) {
+			if baseDial != nil {
+				return baseDial(ctx, network, addr)
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		}
 		pol := policy(ctx)
 		if pol == nil {
 			return nil, errors.New("sandbox http tool blocked: missing task egress policy")

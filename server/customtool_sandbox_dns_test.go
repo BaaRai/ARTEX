@@ -93,7 +93,7 @@ func TestSandboxHTTPTransportKeepAlivesOff(t *testing.T) {
 		{"recording proxy via the global proxy", context.Background(), httpExec{URL: direct, UseRecordingProxy: true}},
 	} {
 		base, _ := s.httpToolTransport(c.ctx, "probe", s.chooseHTTPToolProxy(c.spec))
-		tr := sandboxHTTPTransport(base, func(context.Context) *sandbox.EgressPolicy { return policy }, nil)
+		tr := sandboxHTTPTransport(base, func(context.Context) *sandbox.EgressPolicy { return policy }, nil, "")
 		if tr == nil || tr.DialContext == nil {
 			t.Fatalf("%s: transport %+v, want one with the sandbox dialer", c.name, tr)
 		}
