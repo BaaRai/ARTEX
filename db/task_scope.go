@@ -67,6 +67,7 @@ func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 	if ts.TaskID <= 0 || ts.Kind == "" {
 		return false, nil
 	}
+	ts.Kind = hostPrefixKind(ts.Kind, ts.Net)
 	var domainVal, netVal, companyVal, valueVal any
 	if ts.Domain != "" {
 		domainVal = ts.Domain
@@ -247,7 +248,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			v = ipToHostCIDR(stripHostPort(v))
 			ts.Kind = "ip"
 		} else {
-			ts.Kind = "cidr"
+			ts.Kind = hostPrefixKind("cidr", v)
 		}
 		if v == "" {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
@@ -876,4 +877,19 @@ ORDER BY t.id LIMIT $`+limPos+` OFFSET $`+offPos, pageArgs...)
 		out = append(out, a)
 	}
 	return out, total, rows.Err()
+}
+
+// hostPrefixKind stores a full-length prefix (/32, /128) as kind ip, so the same
+// host always hits one uq_task_scope_v2 key: an operator approval of an agent ip
+// row (sent back as x/32) promotes that row instead of adding a cidr twin.
+func hostPrefixKind(kind, cidr string) string {
+	if kind != "cidr" {
+		return kind
+	}
+	if _, n, err := net.ParseCIDR(cidr); err == nil {
+		if ones, bits := n.Mask.Size(); ones == bits {
+			return "ip"
+		}
+	}
+	return kind
 }
