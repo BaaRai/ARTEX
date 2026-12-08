@@ -7,7 +7,7 @@ import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -366,19 +366,19 @@ export default function MCPPage() {
               if (e.target instanceof Element && e.target.closest("[data-card-click-ignore]")) return;
               openEdit(s);
             }}
-            className="hover:border-primary/60 cursor-pointer gap-3 transition hover:shadow-sm"
+            className="min-w-0 cursor-pointer gap-3 transition hover:border-primary/60 hover:shadow-sm"
           >
-            <CardHeader>
-              <div className="flex items-center gap-2">
-                <ServerIcon className="text-muted-foreground size-4 shrink-0" />
-                <CardTitle className="truncate text-base">{s.name}</CardTitle>
-                <Badge variant="outline" className="uppercase" lang="en">
+            <CardHeader className="items-center">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <ServerIcon className="size-4 shrink-0 text-muted-foreground" />
+                <CardTitle className="min-w-0 max-w-full truncate text-base">{s.name}</CardTitle>
+                <Badge variant="outline" className="min-w-0 max-w-full shrink uppercase" lang="en">
                   {s.transport}
                 </Badge>
                 {s.last_connect_ok === false ? (
                   <Badge
                     variant="destructive"
-                    className="max-w-55 truncate font-normal"
+                    className="min-w-0 max-w-full shrink truncate font-normal"
                     title={s.last_connect_err ?? t("connect failed")}
                   >
                     {t("down: {error}", {
@@ -386,23 +386,26 @@ export default function MCPPage() {
                     })}
                   </Badge>
                 ) : s.last_connect_ok === true ? (
-                  <Badge variant="secondary" className="font-normal">
+                  <Badge variant="secondary" className="min-w-0 max-w-full shrink truncate font-normal">
                     {t("ok {time}", {
                       time: s.last_connect_at ? new Date(s.last_connect_at).toLocaleTimeString(intlLocale) : "",
                     })}
                   </Badge>
                 ) : (
-                  <Badge variant="outline" className="text-muted-foreground font-normal">
+                  <Badge
+                    variant="outline"
+                    className="min-w-0 max-w-full shrink truncate font-normal text-muted-foreground"
+                  >
                     {t("not connected yet")}
                   </Badge>
                 )}
-                <div className="ml-auto flex items-center gap-2" data-card-click-ignore>
-                  <Switch checked={s.enabled} onCheckedChange={() => toggleEnabled(s)} aria-label={t("Enable")} />
-                  <Button size="icon" variant="outline" aria-label={t("Delete")} onClick={() => removeServer(s)}>
-                    <Trash2Icon className="text-destructive" />
-                  </Button>
-                </div>
               </div>
+              <CardAction className="flex items-center gap-2" data-card-click-ignore>
+                <Switch checked={s.enabled} onCheckedChange={() => toggleEnabled(s)} aria-label={t("Enable")} />
+                <Button size="icon" variant="outline" aria-label={t("Delete")} onClick={() => removeServer(s)}>
+                  <Trash2Icon className="text-destructive" />
+                </Button>
+              </CardAction>
             </CardHeader>
             <CardContent className="grid gap-3">
               <p className="text-muted-foreground text-sm">
