@@ -122,6 +122,22 @@ obrigatória.
 
 ---
 
+## Adendo (2026-12/08, posterior): sementes executadas na onda 18
+
+| Item | Status | Prova medida |
+|---|---|---|
+| S1 watchdogs vivos | **executada** | recreate verbatim ×3; fires reais: ram 11:50 `OK free=4.22 GB`, mailhog 11:46, ollama 11:36 `PROGRESS age=16.2min -> reset`. `resume` provadamente NÃO re-autoriza ação shell (obs 0008); conversão p/ ações `code` fica bloqueada (catálogo Code Mode sem tool shell) |
+| S2 healthcheck | **executada** | compose artex (+runner já tinha); `/api/health` sem token/banco, start_period 180s; deploy #9 `(health: starting)` → `(healthy)` |
+| S3 política de imagens | **executada** | OPS §7 regras a-d; 5 órfãs podadas (~0,56 GB); reclaimable 19,7 GB reclassificado = profundidade de rollback + cache de gate (não-lixo) |
+| S4 rename smoke | **executada** | `smoke_painel.ps1` (git mv, 93%); smoke #9 rodou pelo caminho novo |
+| S5 testes arbitragem | **executada** | 3 testes/5 casos c/ `Config.Now` injetável, zero sleep; SB RC=0 `-count=3`; cobertura: server 65,3%, db 67,7%, sandbox 79,1%, SB 37,6% |
+| B4/A2 índices | **executada** | migration 0038; decision_ledger 98,96→**0,067 ms**, side_question_sessions 5,45→**0,031 ms** (Index Only Scan); asserção pg_indexes no teste de retenção |
+| C1 (watchdog) | **fechada** pela S1 | — |
+
+Números de fechamento: gate #21 FULL_GATE_GREEN (PASSES=89, 3166 s) · deploy #9 tag 20261208b (boot quente 7,9 s vs frio 56,6 s) · verify 9 exit 0 (incl. paridades×2 alinhadas via force-recreate — a 7c se provou no primeiro uso) · smoke tudo HTTP200 (pdf 10.739 B) · known-goods 20261207 podada (regra das 3).
+
+---
+
 *Relatório consolidado pelas três cadeiras (docs, código, runtime) + medições próprias de
-fechamento. Ledger da onda: `docs/audit-20261206-pos-onda10.md` §Onda 17. Auditorias
+fechamento. Ledger da onda: `docs/audit-20261206-pos-onda10.md` §Ondas 17 e 18. Auditorias
 anteriores: `audit-20261207-artex.md` (achados A1–A11) e o ledger desde a onda 12.*
