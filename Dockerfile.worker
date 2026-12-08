@@ -43,6 +43,11 @@ RUN chmod 0755 /usr/local/bin/nmap
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 
+# Same path as the panel image's default skill dir: skill prompts name
+# /app/skills paths, and Bash runs here in sandbox mode.
+COPY skills/ /app/skills/
+RUN chmod -R a+rX /app/skills
+
 USER 10001:10001
 WORKDIR /workspace
 ENV HOME=/home/exec \
