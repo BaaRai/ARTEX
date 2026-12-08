@@ -3,8 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/url"
+	"fmt"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
