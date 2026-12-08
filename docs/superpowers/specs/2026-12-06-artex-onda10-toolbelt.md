@@ -52,14 +52,14 @@ katana/ffuf/dalfox/sqlmap) + bbot, mas:
 
 ## Critérios de aceite
 
-- [ ] `sandbox/docker_e2e_test.go` verifica hydra/john/hashcat/ncrack/sshpass/
-      playwright-cli dentro do container worker (comandos + versões).
-- [ ] Seed idempotente: segunda boot não duplica rows; `SetToolResolve` entrega
-      a nota nas tools do worker; teste cobre.
-- [ ] Skill playwright-cli visível ao worker sem clique.
-- [ ] Docs sem contradição de números; audit item 4 referenciado como fechado.
-- [ ] FULL_GATE_GREEN + deploy (imagem worker reconstruída → parity runner/worker)
-      + reviewer SHIP.
+- [x] `sandbox/docker_e2e_test.go` verifica hydra/john/hashcat/ncrack/sshpass/
+      playwright-cli dentro do container worker (comandos + versões). (feito: 2bd034e9 — docker_e2e_test.go:101-117 assera os 6 bins + playwright-cli open)
+- [x] Seed idempotente: segunda boot não duplica rows; `SetToolResolve` entrega
+      a nota nas tools do worker; teste cobre. (feito: fd0ec9b1 — seedToolbelt idempotente bound worker chamado no wiring (server/assembly.go:327); nota via canal shell-hints (assembly.go:389); surfacing coberto em tools_wire_test.go)
+- [x] Skill playwright-cli visível ao worker sem clique. (feito: 5f4fe1c6 — builtinSkillVisibility["playwright-cli"]={"pentest","worker"} em db/db.go + pin em skill_visibility_test.go)
+- [x] Docs sem contradição de números; audit item 4 referenciado como fechado. (feito: d2ddf94d + 3a08a85a — SANDBOX.md contrato 2 GiB/2 CPU, bin-identity-flags.md c/ os bins novos, audit-20261205 item 4 "Fechado pela onda 10")
+- [x] FULL_GATE_GREEN + deploy (imagem worker reconstruída → parity runner/worker)
+      + reviewer SHIP. (feito: Task 5 do plano fechada — gate/deploy/verify/smoke; rulings do reviewer resolvidos no fix pass cba3430a; onda 10 no main)
 
 ## Riscos
 

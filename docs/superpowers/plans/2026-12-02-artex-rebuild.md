@@ -63,15 +63,15 @@ Arquivos: `db/migrations/0027_decision_ledger.sql` (novo), `db/decision_ledger.g
 
 ## Checklist de verificação pós-deploy
 
-- [ ] `docker ps`: artex-artex-1, postgres, runner, **egress-guard**, mailhog, ollama Up
-- [ ] Logs do artex: migration 0027 aplicada; banner SECURITY POSTURE ausente ou só target-gate; sandbox connected
-- [ ] Login ARTEx OK (token novo salvo)
-- [ ] Task 9: `status=running`, `paused=false`, `in_flight>0`, max node do grafo crescendo
-- [ ] Egress: deepseek 200 dentro do painel; host fora do scope bloqueado
-- [ ] `GET /api/intercept/decisions` responde (200, lista — pode estar vazia até 1ª decisão)
-- [ ] Decisão de intercept real (proxima ask pendente) aparece no ledger
-- [ ] Mailhog watchdog rodou pelo menos 1 tick (log)
-- [ ] Simular desync opcional: `docker restart artex-runner` → task 9 pausa e AUTO-RESUME em ≤~30s sem intervenção (observar activity logs)
+- [ ] `docker ps`: artex-artex-1, postgres, runner, **egress-guard**, mailhog, ollama Up (superseded: roster mudou nas ondas seguintes — mailhog/ollama saíram do compose base e o egress-guard vive só no overlay opt-in; stack viva coberta pelos verify-deploy das ondas)
+- [x] Logs do artex: migration 0027 aplicada; banner SECURITY POSTURE ausente ou só target-gate; sandbox connected (feito: 0027_decision_ledger.sql no tree; aplicada ao vivo — decisions_ledger HTTP200 count=5 no verify-da-onda-5; warning falso de egress sanado — OPS §10)
+- [x] Login ARTEx OK (token novo salvo) (feito: login é perna do verify-deploy §§1–9 — registrado OK no ledger da onda 5)
+- [ ] Task 9: `status=running`, `paused=false`, `in_flight>0`, max node do grafo crescendo (superseded: snapshot pontual de 02/12 — task 9 seguiu viva nas ondas 4–13 e hoje está ARCHIVED em task_archives)
+- [x] Egress: deepseek 200 dentro do painel; host fora do scope bloqueado (feito: EGRESS_MODE=enforce no .env; verify-deploy mediu LLM ok / fora-do-scope 000 / fleet 200 no deploy #4 — OPS §10)
+- [x] `GET /api/intercept/decisions` responde (200, lista — pode estar vazia até 1ª decisão) (feito: handler server/intercept.go; HTTP200 count=5 no verify-da-onda-5)
+- [x] Decisão de intercept real (proxima ask pendente) aparece no ledger (feito: decisões reais gravadas — count=5 no verify-da-onda-5; 1º caso no log de execução acima: intercept 17303 system-deny)
+- [x] Mailhog watchdog rodou pelo menos 1 tick (log) (feito: tick registrado no log de execução acima — "tick manual OK up1=True total1=6", automação aut_2369881c4001…)
+- [ ] Simular desync opcional: `docker restart artex-runner` → task 9 pausa e AUTO-RESUME em ≤~30s sem intervenção (observar activity logs) (superseded: drill opcional nunca executado/registrado — auto-resume no engine desde 31b7a4a com testes; t9-watch curou os desyncs do intervalo)
 
 ## Rollback
 

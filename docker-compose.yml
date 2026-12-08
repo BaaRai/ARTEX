@@ -186,6 +186,11 @@ services:
       dockerfile: Dockerfile.worker
     image: artex-worker:local
     profiles: ["build-only"]
+    # O worker é o container de longa duração do engine: sem restart policy ele
+    # ficava Exited(255) para sempre depois de um restart do daemon Docker
+    # (observado em 08/12 02:41Z — os demais serviços voltaram, este não).
+    # unless-stopped = paridade com artex/artex-runner/egress.
+    restart: unless-stopped
 
   artex-egress-proxy:
     build:

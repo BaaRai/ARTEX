@@ -87,7 +87,8 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 
 | File | Lines | Domain |
 |------|-------|--------|
-| `server/server.go` | 2865 | routing, task lifecycle, orchestration core |
+| `server/server.go` | 2506 | task lifecycle, orchestration core |
+| `server/routes.go` | 421 | tabela de rotas apiRoutes (registro perm-aware — movida byte-exato de server.go na onda 17/A10) |
 | `server/server_mgmt.go` | 762 | task-delete flow + prompt template helpers (shared by all agent sections) |
 | `server/findings_api.go` | 628 | findings HTTP API |
 | `server/chat_api.go` | 299 | chat/sessions HTTP API |
@@ -127,7 +128,7 @@ o que está registrado aqui.
 
 | Package | Prod lines | Budget |
 |---------|-----------:|-------:|
-| `server` | 41925 | 43000 |
+| `server` | 42176 | 43000 |
 | `db` | 28750 | 29500 |
 | `agent` | 20098 | 20500 |
 | `traffic` | 10141 | 10500 |
@@ -261,6 +262,11 @@ O que `server/architecture_test.go` cobra:
   addresses.
 - **ADR-003 — AES-GCM with per-column AAD.** Sealed values are bound to their table and
   column (and settings to their key), so a ciphertext cannot be moved to another field.
+- **ADR-004 — Métricas são promtext à mão, sem scraper.** `GET /api/metrics`
+  (`server/metrics.go`) expõe ~10 famílias agregando apenas queries que já existiam; o
+  compose não tem container Prometheus, então o consumidor até lá é curl/OPS. Zero dep
+  nova: `client_golang` não está no go.mod, e um registry que ninguém scrapeia é dead
+  code. Falha de uma query derruba só a própria família (logada), nunca o scrape todo.
 
 ## 7. Where to look next
 

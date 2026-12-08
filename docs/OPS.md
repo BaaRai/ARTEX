@@ -60,6 +60,10 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Retention: llm_records | `ARTEX_RETENTION_LLM_DAYS` (default 14): age after which metadata-only rows (every payload column NULL) are pruned by the panel's own ticker; 0 disables | `server/retention.go` |
 | Retention: intercept_pending | `ARTEX_RETENTION_INTERCEPT_DAYS` (default 30): age after which decided rows are pruned; pending rows never are; 0 disables | `server/retention.go` |
 | Retention: transcripts | `ARTEX_RETENTION_TRANSCRIPT_DAYS` (default 90): age of the last write after which `conv-*.jsonl` files are removed; an appended transcript refreshes mtime; 0 disables | `server/retention.go` |
+| Retention: activity | `ARTEX_RETENTION_ACTIVITY_DAYS` (default 30): age after which exploration activity rows are pruned; 0 disables | `server/retention.go` |
+| Retention: conversation_activities | `ARTEX_RETENTION_CONVERSATION_ACTIVITIES_DAYS` (default 30): same window for conversation activity rows; 0 disables | `server/retention.go` |
+| Retention: decision_ledger | `ARTEX_RETENTION_DECISION_LEDGER_DAYS` (default 180): the money-trail, kept long; 0 disables | `server/retention.go` |
+| Retention: side_question_sessions | `ARTEX_RETENTION_SIDE_QUESTION_DAYS` (default 45): prunes task-less sessions and sessions of terminal tasks (`done`/`timeout`); sessions of an alive task survive however old, because they are resumable working memory. `created_at` exists since migration 0037 — pre-existing rows age from the deploy forward, so the first prune of old history bites only after a full window; 0 disables | `server/retention.go` |
 | Retention: cadence | `ARTEX_RETENTION_INTERVAL_HOURS` (default 24): ticker period of the prune job; 0 keeps the one-shot boot prune and disables ticking | `server/retention.go` |
 
 Agent profiles, providers, notifications and other runtime settings live in the database
@@ -111,6 +115,9 @@ Plan a short maintenance window for either rotation.
 ## 5. Diagnostics and local verification
 
 - `GET /api/health` — liveness, build version and provider health.
+- `GET /api/metrics` — prometheus-text escrito à mão (ADR-004): build info, tamanho das
+  tabelas sob retenção, refusals de 24h e fila/custo/engine da task ativa. Consumidor até
+  existir scraper: `curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/metrics`.
 - `GET /api/logs`, `GET /api/logs/stream` — live backend log sink; the UI shows it under
   **System → Logs**. The startup snapshot line is here too.
 - `scripts/verify.sh` — reproduces the CI checks locally (gofmt, build, vet, tests,

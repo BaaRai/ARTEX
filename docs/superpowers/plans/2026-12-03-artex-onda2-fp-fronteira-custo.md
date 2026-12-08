@@ -49,9 +49,9 @@
 - Produces: `canary.Generate() string` (formato `axc-` + 16 hex de `crypto/rand`); `canary.Comment(token) string` (<!-- axc-… -->); `canary.Contains(text, token) bool`; `canary.HookSource(token) string` (programa hookvm, fase response, token embutido — source é selado como segredo pelo CRUD existente). `db.EnsureTaskCanary(ctx, taskID int64) (token string, created bool, err error)`; `db.TaskCanaryToken(ctx, taskID) (string, bool, error)`; coluna `findings.canary_matched`.
 - Consumes: `db.CreateTrafficTamperHook`/`ToggleTrafficTamperHook`/`UpdateTrafficTamperHook` (`db/traffic_tamper_hooks.go:189,253,219`); hookvm `Compile("response", src)` para o teste de compilação.
 
-- [ ] **Step 1: Escrita dos testes falhando** — `canary/canary_test.go`: formato `^axc-[0-9a-f]{16}$`; 10k gerações únicas; `Contains` true/false; `Comment` contém o token; `hookvm.Compile("response", canary.HookSource(tok))` err==nil. E `db/task_canaries_test.go` (PG): `EnsureTaskCanary` 2× → mesmo token, `created=false` na 2ª; duas tasks → tokens distintos; hook existe `enabled=true`, `phase='response'`, matchers content-type html; `RecordFinding` com token no summary → `canary_matched=true`; sem token → false; finding que cita token de OUTRA task → false.
-- [ ] **Step 2: Rodar e observar FAIL** (filtros: `TestCanary`, `TestTaskCanary`).
-- [ ] **Step 3: Implementar.** Migration 0028 (idempotente, pattern dos siblings):
+- [x] **Step 1: Escrita dos testes falhando** — `canary/canary_test.go`: formato `^axc-[0-9a-f]{16}$`; 10k gerações únicas; `Contains` true/false; `Comment` contém o token; `hookvm.Compile("response", canary.HookSource(tok))` err==nil. E `db/task_canaries_test.go` (PG): `EnsureTaskCanary` 2× → mesmo token, `created=false` na 2ª; duas tasks → tokens distintos; hook existe `enabled=true`, `phase='response'`, matchers content-type html; `RecordFinding` com token no summary → `canary_matched=true`; sem token → false; finding que cita token de OUTRA task → false. (onda 2 T1 · commit 5df3be5)
+- [x] **Step 2: Rodar e observar FAIL** (filtros: `TestCanary`, `TestTaskCanary`). (onda 2 T1 · commit 5df3be5)
+- [x] **Step 3: Implementar.** Migration 0028 (idempotente, pattern dos siblings): (onda 2 T1 · commit 5df3be5)
   ```sql
   CREATE TABLE IF NOT EXISTS task_canaries (
       task_id    BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
@@ -93,8 +93,8 @@
   }
   ```
   `EnsureTaskCanary`: INSERT `ON CONFLICT DO NOTHING` + SELECT; se criado → `CreateTrafficTamperHook` → `ToggleTrafficTamperHook(enabled)` → atualizar `hook_id` (falha em qualquer passo → remover hook/row, retornar erro). Em `RecordFinding` (`db/finding_traffic.go:471`): após o insert, `TaskCanaryToken(task)` e `Contains` em name+summary+evidence+report → `UPDATE findings SET canary_matched=true` (mesmo fluxo tx). Start de task: na função que chama `s.wireTaskLessons(t, wk, pl)` (`server/task_llm.go:920`) chamar `EnsureTaskCanary` best-effort (log `[canary] task <id> planted|existing|off`, erro não bloqueia a run; off se `ARTEX_CANARY_TOKENS=0`).
-- [ ] **Step 4: Rodar e observar PASS** (mesmos filtros + `go build ./...`).
-- [ ] **Step 5: Commit** `feat(canary): per-task canary tokens planted via tamper hook + finding mark (onda 2.1)`.
+- [x] **Step 4: Rodar e observar PASS** (mesmos filtros + `go build ./...`). (onda 2 T1 · commit 5df3be5)
+- [x] **Step 5: Commit** `feat(canary): per-task canary tokens planted via tamper hook + finding mark (onda 2.1)`. (onda 2 T1 · commit 5df3be5)
 
 ### Task 2 — 2.1 Canaries: rotação por task + teste de não-vazamento + export
 
@@ -109,11 +109,11 @@
 - Produces: `db.RotateTaskCanary(ctx, taskID) (token string, err error)` (novo token, `UpdateTrafficTamperHook` bumping versão preservando `enabled`, atualiza row); resposta JSON `{task_id, token}`.
 - Consumes: Task 1.
 
-- [ ] **Step 1: Testes falhando.** (a) `RotateTaskCanary` → token novo ≠ anterior, hook na versão+1 ainda enabled, match continua valendo (finding novo cita token novo → true; token antigo → false). (b) Não-vazamento: harness de montagem de prompt do worker (pattern de `agent/worker_cache_prefix_test.go:198`) com goal SEM o token → `req.System` + todas as messages NÃO contêm o token; idem montagem do planner (pattern de `agent/planner.go` testes de `plannerSystem`). (c) Export JSON contém `canary_matched`.
-- [ ] **Step 2: Observar FAIL.**
-- [ ] **Step 3: Implementar** rota + rotate + DTO/md.
-- [ ] **Step 4: PASS.**
-- [ ] **Step 5: Commit** `feat(canary): rotation endpoint, prompt non-leak test, export field (onda 2.1)`.
+- [x] **Step 1: Testes falhando.** (a) `RotateTaskCanary` → token novo ≠ anterior, hook na versão+1 ainda enabled, match continua valendo (finding novo cita token novo → true; token antigo → false). (b) Não-vazamento: harness de montagem de prompt do worker (pattern de `agent/worker_cache_prefix_test.go:198`) com goal SEM o token → `req.System` + todas as messages NÃO contêm o token; idem montagem do planner (pattern de `agent/planner.go` testes de `plannerSystem`). (c) Export JSON contém `canary_matched`. (onda 2 T2 · commit 0a87574)
+- [x] **Step 2: Observar FAIL.** (onda 2 T2 · commit 0a87574)
+- [x] **Step 3: Implementar** rota + rotate + DTO/md. (onda 2 T2 · commit 0a87574)
+- [x] **Step 4: PASS.** (onda 2 T2 · commit 0a87574)
+- [x] **Step 5: Commit** `feat(canary): rotation endpoint, prompt non-leak test, export field (onda 2.1)`. (onda 2 T2 · commit 0a87574)
 
 ### Task 3 — 2.4 Validators determinísticos: framework + clean-replay + classe SQLi
 
@@ -160,15 +160,15 @@ Regras pinadas:
 - `CleanReplay`: resends o request original; antes de comparar, descarta headers voláteis dos dois lados (`Date`, `Set-Cookie`, `Content-Length`, `Transfer-Encoding`, `Connection`); compara status + sha256 do body (igual exato); mismatch → `stable=false` + nota curta (delta de tamanho/primeiro byte divergente).
 - `ValidateSQLi`: clean-replay primeiro; depois até **6 probes** (teto duro), 3s cada, budget total 20s: `'` e `"` injetados em cada query-param (e nos 2 primeiros campos de form-urlencoded, se aplicável) + variante booleana `x' OR '1'='1` num param. Sinais de `confirmed`: erro-SQL na resposta (`(?i)(SQLSTATE\[|ORA-\d{5}|Unclosed quotation mark|syntax error at or near|You have an error in your SQL)`) OU mudança de status OU delta de corpo além das variações voláteis entre baseline/probe. Baseline estável + zero reação em todos os probes → `refuted` (limitação documentada: SQLi cega pode passar — retester avalia risco). Timeout/erro de rede → `inconclusive`.
 
-- [ ] **Step 1: Testes falhando** em `fixtures_test.go`/`sqli_test.go` com alvo fake `httptest`:
+- [x] **Step 1: Testes falhando** em `fixtures_test.go`/`sqli_test.go` com alvo fake `httptest`: (onda 2 T3 · commit c91ebec)
   - `/search?q=` **TP**: corpo lista linhas `RESULT_ROWS`; `q=x'` aciona texto `SQLSTATE[42000]`; variante booleana muda contagem → `confirmed`, `Stable=true`.
   - `/reflect?q=` **FP**: ecoa a query estável, sem assinatura SQL → `refuted`.
   - **edge**: endpoint com sleep 5s → `inconclusive` (timeout).
   - Teto: assert ≤ 6 requests recebidos pelo alvo no caso TP.
-- [ ] **Step 2: Observar FAIL.**
-- [ ] **Step 3: Implementar** framework + `ValidateSQLi`. `client.go` traz `DirectClient(proxyURL string) Client` (http.Client com transport de proxy — usado na Task 4 apontando p/ recording proxy `:8788`; unit tests usam client direto).
-- [ ] **Step 4: PASS.**
-- [ ] **Step 5: Commit** `feat(validators): deterministic probe framework, clean replay, SQLi class (onda 2.4)`.
+- [x] **Step 2: Observar FAIL.** (onda 2 T3 · commit c91ebec)
+- [x] **Step 3: Implementar** framework + `ValidateSQLi`. `client.go` traz `DirectClient(proxyURL string) Client` (http.Client com transport de proxy — usado na Task 4 apontando p/ recording proxy `:8788`; unit tests usam client direto). (onda 2 T3 · commit c91ebec)
+- [x] **Step 4: PASS.** (onda 2 T3 · commit c91ebec)
+- [x] **Step 5: Commit** `feat(validators): deterministic probe framework, clean replay, SQLi class (onda 2.4)`. (onda 2 T3 · commit c91ebec)
 
 ### Task 4 — 2.4 Validators: XSS/SSTI/path-traversal/SSRF + gate de confirm + pre-check no retest
 
@@ -212,11 +212,11 @@ Regras pinadas:
 - **Gate**: em `SetFindingStatus` (e wrappers), se alvo == `confirmed` E `MatchClass(f.vulnclass)` ok E `!HasPassingValidation` E sem `db.WithOperatorOverride(ctx)` → erro `ErrFindingNeedsValidation` (server mapeia 409 com a classe no texto). Caminho automático = conclusão do retest (`db/notification.go:661` região); caminhos HTTP manuais levam override (humano sempre confirma).
 - **Pre-check** (`RunDeterministicPrecheck`): sem binding de tráfego → grava `inconclusive` detail `no bound traffic`; método original ≠ GET/HEAD → grava `inconclusive` detail `non-idempotent replay skipped` (ZERO requests enviados); senão `CleanReplay` + probe da classe. Resultado gravado em `finding_validations` e pré-fixado no prompt inicial do retester: `DETERMINISTIC PRECHECK: outcome=…, stable=…, evidence: …` (o retester é o risk-gate, não re-valida).
 
-- [ ] **Step 1: Testes falhando.** Fixtures por classe (TP/FP/edge × 4 = 12 subtests); matriz `MatchClass` (~15 strings: "SQL Injection", "sql injection on /search", "XSS", "Cross-Site Scripting (Reflected)", "SSTI", "Server-Side Template Injection", "Path Traversal", "Directory traversal", "LFI", "SSRF", "IDOR"→false, "CSRF"→false); gate PG: `confirmed` sem row → `ErrFindingNeedsValidation`; com row `confirmed` → ok; com row `inconclusive` → ok; com row `refuted` → bloqueado; com `WithOperatorOverride` → ok; pre-check: POST → 0 requests no client fake e row `inconclusive`.
-- [ ] **Step 2: Observar FAIL.**
-- [ ] **Step 3: Implementar** (classe por classe, gate, pre-check).
-- [ ] **Step 4: PASS** (filtros `TestValidate`, `TestMatchClass`, `TestGate`, `TestPrecheck` + `./validators/ ./db/ -run 'Finding'`).
-- [ ] **Step 5: Commit** `feat(validators): xss/ssti/traversal/ssrf probes + confirmed gate + retest pre-check (onda 2.4)`.
+- [x] **Step 1: Testes falhando.** Fixtures por classe (TP/FP/edge × 4 = 12 subtests); matriz `MatchClass` (~15 strings: "SQL Injection", "sql injection on /search", "XSS", "Cross-Site Scripting (Reflected)", "SSTI", "Server-Side Template Injection", "Path Traversal", "Directory traversal", "LFI", "SSRF", "IDOR"→false, "CSRF"→false); gate PG: `confirmed` sem row → `ErrFindingNeedsValidation`; com row `confirmed` → ok; com row `inconclusive` → ok; com row `refuted` → bloqueado; com `WithOperatorOverride` → ok; pre-check: POST → 0 requests no client fake e row `inconclusive`. (onda 2 T4 · commit 229a43e)
+- [x] **Step 2: Observar FAIL.** (onda 2 T4 · commit 229a43e)
+- [x] **Step 3: Implementar** (classe por classe, gate, pre-check). (onda 2 T4 · commit 229a43e)
+- [x] **Step 4: PASS** (filtros `TestValidate`, `TestMatchClass`, `TestGate`, `TestPrecheck` + `./validators/ ./db/ -run 'Finding'`). (onda 2 T4 · commit 229a43e)
+- [x] **Step 5: Commit** `feat(validators): xss/ssti/traversal/ssrf probes + confirmed gate + retest pre-check (onda 2.4)`. (onda 2 T4 · commit 229a43e)
 
 ### Task 5 — 2.2 Re-tier: tabela de roteamento por categoria + ledger de custo por chamada
 
@@ -247,11 +247,11 @@ Regras pinadas:
 
 SQL núcleo (`cost_ledger.go`): `SELECT lr.worker AS lane, lr.model, count(*), coalesce(sum(...)) … , p.price_input_per_m::float8 … FROM llm_records lr LEFT JOIN llm_profiles p ON p.name = lr.profile_name WHERE lr.task_id = $1 AND lr.ts >= $2 GROUP BY lane, model, prices ORDER BY lane, model`. Custo em Go: `tokens/1e6 * price` (preço NULL → 0 + `Priced=false`; LEFT JOIN captura perfil apagado). Resposta do endpoint: `{rows:[CostRow], advice:[{category, tier}]}` (advice = `TierFor` para cada categoria de `step_category`).
 
-- [ ] **Step 1: Testes falhando.** `TierFor` golden (tabela completa: 3 categorias × claude/não-claude); PG: perfis fixture com preços conhecidos (ex.: in 0.30 / out 1.20 / cr 0.006 / cw 0.03 por M) + rows de `llm_records` (lanes `worker`/`planner`/`judge`, task alheia de fora, row antes de `since` de fora) → totais e `EstCostUSD` exatos (tolerância 1e-9); perfil sem preço → `Priced=false`, sem NaN; endpoint: 200 + shape, task inexistente → 200 vazio.
-- [ ] **Step 2: Observar FAIL.**
-- [ ] **Step 3: Implementar.**
-- [ ] **Step 4: PASS.**
-- [ ] **Step 5: Commit** `feat(cost): step-category tier table + per-call cost ledger endpoint (onda 2.2)`.
+- [x] **Step 1: Testes falhando.** `TierFor` golden (tabela completa: 3 categorias × claude/não-claude); PG: perfis fixture com preços conhecidos (ex.: in 0.30 / out 1.20 / cr 0.006 / cw 0.03 por M) + rows de `llm_records` (lanes `worker`/`planner`/`judge`, task alheia de fora, row antes de `since` de fora) → totais e `EstCostUSD` exatos (tolerância 1e-9); perfil sem preço → `Priced=false`, sem NaN; endpoint: 200 + shape, task inexistente → 200 vazio. (onda 2 T5 · commit daabf2d)
+- [x] **Step 2: Observar FAIL.** (onda 2 T5 · commit daabf2d)
+- [x] **Step 3: Implementar.** (onda 2 T5 · commit daabf2d)
+- [x] **Step 4: PASS.** (onda 2 T5 · commit daabf2d)
+- [x] **Step 5: Commit** `feat(cost): step-category tier table + per-call cost ledger endpoint (onda 2.2)`. (onda 2 T5 · commit daabf2d)
 
 ### Task 6 — 2.3 Tokens-per-cell: agregação por célula + relatório por task
 
@@ -274,11 +274,11 @@ SQL núcleo (`cost_ledger.go`): `SELECT lr.worker AS lane, lr.model, count(*), c
   ```
 Atribuição EXATA (sem janela temporal): o `session_id` do `llm_records` carrega o intent — regex `^exp\d+-worker-i(\d+)$` → intent `$1`; `^exp\d+-planner$` → `planning`; `^exp\d+-main(-s\d+)?$` → `main`; `^exp\d+-goals$` → `goals`; `^exp\d+-compactor$` → `compaction`; resto → valor da coluna `worker` (ex.: `judge`). Custo como na Task 5 (mesma JOIN; extrair helper compartilhado se duplicar). `Findings`: `SELECT node_id::text, count(*) FROM findings WHERE task_id=$2::bigint AND node_id IS NOT NULL GROUP BY 1` mesclado em Go (cell `intent N` ↔ node_id N; intents apagados mantêm linha órfã, documentado).
 
-- [ ] **Step 1: Testes falhando** (grafo sintético): rows de `llm_records` p/ `exp7-worker-i5` (3 calls com tokens distintos), `exp7-planner`, `exp7-main-s2`, `exp7-goals`, lane `judge`, 1 sessão desconhecida; finding com `node_id=5`. Assert: célula `intent 5` soma exata dos 3 calls + `Findings=1`; buckets `planning`/`main`/`goals`/`judge` corretos; **consistência**: `sum(Calls)` == `count(*)` de `llm_records` da task (qualquer sessão nova cai em algum bucket); `format=md` retorna tabela ordenada por custo desc contendo a linha do intent 5.
-- [ ] **Step 2: Observar FAIL.**
-- [ ] **Step 3: Implementar.**
-- [ ] **Step 4: PASS.**
-- [ ] **Step 5: Commit** `feat(cost): tokens-per-cell aggregation + per-task report endpoint (onda 2.3)`.
+- [x] **Step 1: Testes falhando** (grafo sintético): rows de `llm_records` p/ `exp7-worker-i5` (3 calls com tokens distintos), `exp7-planner`, `exp7-main-s2`, `exp7-goals`, lane `judge`, 1 sessão desconhecida; finding com `node_id=5`. Assert: célula `intent 5` soma exata dos 3 calls + `Findings=1`; buckets `planning`/`main`/`goals`/`judge` corretos; **consistência**: `sum(Calls)` == `count(*)` de `llm_records` da task (qualquer sessão nova cai em algum bucket); `format=md` retorna tabela ordenada por custo desc contendo a linha do intent 5. (onda 2 T6 · commit c707245)
+- [x] **Step 2: Observar FAIL.** (onda 2 T6 · commit c707245)
+- [x] **Step 3: Implementar.** (onda 2 T6 · commit c707245)
+- [x] **Step 4: PASS.** (onda 2 T6 · commit c707245)
+- [x] **Step 5: Commit** `feat(cost): tokens-per-cell aggregation + per-task report endpoint (onda 2.3)`. (onda 2 T6 · commit c707245)
 
 ### Task 7 — 2.5 Skill `sso-idp` (SAML/OIDC) + seed de visibilidade
 
@@ -292,11 +292,11 @@ Atribuição EXATA (sem janela temporal): o `session_id` do `llm_records` carreg
 **Interfaces:**
 - Consumes: seed existente `seedBuiltinSkillVisibility` (`db/db.go:425` — insert-if-absent, toggle-off do usuário nunca ressurge).
 
-- [ ] **Step 1: Testes falhando.** PG: após boot do DB de teste, rows `enabled=true` p/ `pentest` e `worker`; nenhum outro papel habilitado por default. Snapshot: montar prompt do worker (harness de `agent/worker_cache_prefix_test.go`) → bloco de skills visíveis lista `sso-idp`; prompt do planner/auto NÃO lista montagem real do índice de skills: `SkillIndexBlock(names)` em `agent/deferred.go:45`, tests de referência `agent/skill_index_test.go` e `agent/deferred_test.go` — o nome da skill entra nesse `names` via visibilidade do papel.
-- [ ] **Step 2: Observar FAIL.**
-- [ ] **Step 3: Implementar** (arquivo + seed).
-- [ ] **Step 4: PASS.**
-- [ ] **Step 5: Commit** `feat(skills): sso-idp SAML/OIDC runbook + visibility seed (onda 2.5)`.
+- [x] **Step 1: Testes falhando.** PG: após boot do DB de teste, rows `enabled=true` p/ `pentest` e `worker`; nenhum outro papel habilitado por default. Snapshot: montar prompt do worker (harness de `agent/worker_cache_prefix_test.go`) → bloco de skills visíveis lista `sso-idp`; prompt do planner/auto NÃO lista montagem real do índice de skills: `SkillIndexBlock(names)` em `agent/deferred.go:45`, tests de referência `agent/skill_index_test.go` e `agent/deferred_test.go` — o nome da skill entra nesse `names` via visibilidade do papel. (onda 2 T7 · commit 5c161e1)
+- [x] **Step 2: Observar FAIL.** (onda 2 T7 · commit 5c161e1)
+- [x] **Step 3: Implementar** (arquivo + seed). (onda 2 T7 · commit 5c161e1)
+- [x] **Step 4: PASS.** (onda 2 T7 · commit 5c161e1)
+- [x] **Step 5: Commit** `feat(skills): sso-idp SAML/OIDC runbook + visibility seed (onda 2.5)`. (onda 2 T7 · commit 5c161e1)
 
 ### Task 8 — Worker-image split + gates + deploy
 
@@ -318,14 +318,14 @@ Receita (copiar dos pins exatos, sem inventar versão):
 **Interfaces:**
 - Consumes: runner contract (§4) — inalterado; `DefaultWorkerImage=artex-worker:local` (`sandbox/types.go:27`) — inalterado.
 
-- [ ] **Step 1: Testes/verificação falhando primeiro** — build da worker image local (`docker build -f Dockerfile.worker -t artex-worker:local .`) e smoke: `docker run --rm artex-worker:local sh -c 'nuclei -version && bbot --version && sqlmap --version && /usr/local/bin/artex-exec-wrap --help'` (antes: nuclei ausente → FAIL esperado documentado).
-- [ ] **Step 2: Reescrever o Dockerfile.worker** por receita acima.
-- [ ] **Step 3: Rebuild + smoke PASS**; rodar `./sandbox/` com `ARTEX_SANDBOX_DOCKER_TEST=1` (e2e cria worker real com a imagem nova).
-- [ ] **Step 4: Gates** — narrow (pacotes tocados na onda) → **gate full** (`full_gate.ps1`, 30m) GREEN.
-- [ ] **Step 5: Commit de onda** `feat: onda 2 — canary tokens, deterministic validators, cost accounting, sso runbook, full worker image`.
-- [ ] **Step 6: Deploy** `scripts\deploy.ps1 -SkipMerge` → `scripts\verify-deploy.ps1` → tag `artex:local-known-good-<AAAAmmdd>`.
-- [ ] **Step 7: Preços dos profiles (delta 6 da auditoria — custo mensurável em USD)** — criar `scripts/sql/onda2_prices.sql`: `UPDATE llm_profiles SET price_input_per_m=0.30, price_output_per_m=1.20, price_cache_read_per_m=0.006 WHERE model='deepseek-flash';` (âncora confirmada na spec §5 decisão #2 — V4.1 Flash, lista oficial ≈ revendedor) + preços vigentes de `claude-sonnet-4-6`/`claude-opus-4-8` somente se houver âncora na pesquisa da sessão (senão manter 0; o ledger reporta `priced=false`, já coberto pela Review Focus 5). Aplicar: `docker exec -i artex-postgres-1 psql -U artex -d artex < scripts/sql/onda2_prices.sql` e validar `GET /api/tasks/9/cost-ledger` com linhas deepseek `priced=true` e custo > 0.
-- [ ] **Step 8: Ops** — retomar task 9: `POST /api/tasks/9/control {"control":"resume_planning"}` depois `{"control":"resume"}`; confirmar plantio de canary (`[canary] task 9 planted` no log) e deixar t9-watch v6 observando.
+- [x] **Step 1: Testes/verificação falhando primeiro** — build da worker image local (`docker build -f Dockerfile.worker -t artex-worker:local .`) e smoke: `docker run --rm artex-worker:local sh -c 'nuclei -version && bbot --version && sqlmap --version && /usr/local/bin/artex-exec-wrap --help'` (antes: nuclei ausente → FAIL esperado documentado). (onda 2 T8 · commit f5c6128)
+- [x] **Step 2: Reescrever o Dockerfile.worker** por receita acima. (onda 2 T8 · commit f5c6128)
+- [x] **Step 3: Rebuild + smoke PASS**; rodar `./sandbox/` com `ARTEX_SANDBOX_DOCKER_TEST=1` (e2e cria worker real com a imagem nova). (onda 2 T8 · commit f5c6128)
+- [x] **Step 4: Gates** — narrow (pacotes tocados na onda) → **gate full** (`full_gate.ps1`, 30m) GREEN. (onda 2 T8 · commit f5c6128)
+- [x] **Step 5: Commit de onda** `feat: onda 2 — canary tokens, deterministic validators, cost accounting, sso runbook, full worker image`. (onda 2 T8 · commit f5c6128)
+- [x] **Step 6: Deploy** `scripts\deploy.ps1 -SkipMerge` → `scripts\verify-deploy.ps1` → tag `artex:local-known-good-<AAAAmmdd>`. (onda 2 T8 · commit f5c6128)
+- [x] **Step 7: Preços dos profiles (delta 6 da auditoria — custo mensurável em USD)** — criar `scripts/sql/onda2_prices.sql`: `UPDATE llm_profiles SET price_input_per_m=0.30, price_output_per_m=1.20, price_cache_read_per_m=0.006 WHERE model='deepseek-flash';` (âncora confirmada na spec §5 decisão #2 — V4.1 Flash, lista oficial ≈ revendedor) + preços vigentes de `claude-sonnet-4-6`/`claude-opus-4-8` somente se houver âncora na pesquisa da sessão (senão manter 0; o ledger reporta `priced=false`, já coberto pela Review Focus 5). Aplicar: `docker exec -i artex-postgres-1 psql -U artex -d artex < scripts/sql/onda2_prices.sql` e validar `GET /api/tasks/9/cost-ledger` com linhas deepseek `priced=true` e custo > 0. (onda 2 T8 · commit f5c6128; sql no tree + preços live desde ops-notes 02/12 P1-C)
+- [x] **Step 8: Ops** — retomar task 9: `POST /api/tasks/9/control {"control":"resume_planning"}` depois `{"control":"resume"}`; confirmar plantio de canary (`[canary] task 9 planted` no log) e deixar t9-watch v6 observando. (onda 2 T8 · commit f5c6128; plantio best-effort em server/lessons.go wireTaskCanary, task 9 retomada nas ondas 4+)
 
 ## Ledger
 

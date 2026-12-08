@@ -134,9 +134,9 @@
 
 - [x] **Step 1:** `quick_bv.ps1` (build ./... + vet pacotes tocados: agent server egress db llmpool llmrec intercept) → depois **FULL_GATE_GREEN** (`full_gate.ps1`; sem escrita `.go` durante). — GREEN 04/12: buildvet exit=0 (751s) · alltests RC=0 todos os pacotes (server 652s, traffic 325s) · sandboxe2e RC=0 PASSES=24 (78s). Bump Norma v0.4.14 incluso: zip semeado offline no cache (host READ-only no BaaRai/*) com prefixo repo-case + `tidy -e` (node_modules estoura o scan); go.sum ok; BUILD_OK/VET_OK pós-bump nos 6 pacotes da onda.
 - [x] **Step 2:** wave commit desta task (checkboxes + ledger abaixo preenchidos).
-- [ ] **Step 3:** `deploy.ps1 -SkipMerge` → `verify-deploy.ps1` §§1-9 + paridade runner → tag `artex:local-known-good-20261204` (retag).
-- [ ] **Step 4:** smoke em prod: (a) `GET /api/refusals/stats` responde (200, contagens coerentes com verify-deploy); (b) noise snapshot traz contadores novos; (c) após o primeiro `met` real de qualquer task (ou força-se via chat steer), linha `[oracle]` no log; (d) lane `oracle` aparece em `GET /api/tasks/{id}/cells` quando usada; (e) task 9 sobrevive ao restart (engine recupera no boot) com TAREFA+bundle rebuildados.
-- [ ] **Step 5:** ledger + checkboxes; pendência registrada se drost-benchmarks checkout seguir ausente (bench não toca nesta onda).
+- [x] **Step 3:** `deploy.ps1 -SkipMerge` → `verify-deploy.ps1` §§1-9 + paridade runner → tag `artex:local-known-good-20261204` (retag). (feito: deploy/parity carriedos pelo wave da onda 4 — DONE_DEPLOY 02:02 UTC, freshness baseline 415c9eb ⊃ f8d0cb2, tag known-good-20261204 retagged; fechamento de T7 registrado em d17235db)
+- [x] **Step 4:** smoke em prod: (a) `GET /api/refusals/stats` responde (200, contagens coerentes com verify-deploy); (b) noise snapshot traz contadores novos; (c) após o primeiro `met` real de qualquer task (ou força-se via chat steer), linha `[oracle]` no log; (d) lane `oracle` aparece em `GET /api/tasks/{id}/cells` quando usada; (e) task 9 sobrevive ao restart (engine recupera no boot) com TAREFA+bundle rebuildados. (feito: refusals/stats HTTP200 + noise snapshot pós-restart + task 9 recuperada no boot — smoke do ledger da onda 4; lane oracle em cells via db/cell_costs.go cellReOracle)
+- [x] **Step 5:** ledger + checkboxes; pendência registrada se drost-benchmarks checkout seguir ausente (bench não toca nesta onda). (feito: ledger com hashes reais fechado em d17235db; drost-benchmarks seguia ausente — pendência registrada no ledger da onda 5)
 
 ## Ledger
 
