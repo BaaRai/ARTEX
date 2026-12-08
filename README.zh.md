@@ -27,7 +27,7 @@
 - **Go Provider + Node.js Sidecar**：`agent/claude_bridge*.go` 拉起 `sidecar/claude-bridge`，通过 stdio JSON Lines 通信（[协议 v4](sidecar/claude-bridge/PROTOCOL.md)）。单个 Sidecar 进程管理全部会话，每个活跃会话对应一个 Claude Code CLI 进程。
 - **会话复用与缓存保持**：ARTEX 每次调用都会重发完整对话历史，而 SDK 会话是有状态的。Provider 会记录每个会话已消费的消息摘要，常规轮次只增量转发新增的用户消息或工具结果，从而保住 Prompt Cache。当发生上下文压缩、工具集变更、任务恢复或会话失步时，自动新建会话并将历史以转录文本形式重放。
 - **仅暴露 ARTEX 工具**：宿主工具通过进程内 MCP Server（`mcp__artex__<name>`）注册给 CLI，CLI 自带的内置工具会被清空并按名称拉黑。模型发起工具调用后请求保持挂起，交由 ARTEX 按原有沙箱和审批流程执行完毕后再回填结果。
-- **额度挂起与自动续跑**：CLI 上报的限流事件会在当前限制窗口达到 90%、额度耗尽或开始计入付费额外用量时挂起该订阅凭据。正在进行的轮次跑完后，Worker 在干净的轮次边界暂停，Planner 与任务超时计时同步冻结；待窗口重置后任务自动恢复，不会切到按量计费的 API 配置。
+- **额度挂起与自动续跑**：CLI 上报的限流事件会在任一限制窗口（五小时、每周或单模型）达到 90%、额度耗尽或开始计入付费额外用量时挂起该订阅凭据。正在进行的轮次跑完后，Worker 在干净的轮次边界暂停，Planner 与任务超时计时同步冻结；待窗口重置后任务自动恢复，不会切到按量计费的 API 配置。
 - **拒答回退**：当某一轮输出因模型安全限制以 `refusal` 结束时，该对话会在同一订阅下切换至 `claude-opus-5`，基于 ARTEX 保存的干净历史（不含被拒回复）重建会话继续执行。
 - **订阅用量面板**：控制台仪表盘直接利用每次 Claude 响应附带的限流报告，展示各订阅凭据的 5 小时、每周及分模型窗口使用率与重置时间，不额外发请求消耗额度。
 
@@ -61,7 +61,7 @@ docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 
 1. 打开 `http://localhost:8787`，输入日志中的 Setup Token 并设置控制台密码。
 2. 在有浏览器的机器上运行 `claude setup-token`，复制输出的令牌。
-3. 进入 **System → LLM Profiles → New**，格式选择 **Claude OAuth**，将令牌粘贴至 `CLAUDE_CODE_OAUTH_TOKEN`。
+3. 在侧栏打开 **LLM**，进入 **Model profiles → Create**，格式选择 **Claude OAuth**，将令牌粘贴至 `CLAUDE_CODE_OAUTH_TOKEN`。
 4. 点击 **Test connection** 测试连通性，将配置激活或绑定到对应角色后即可开始任务。
 
 若从源码直接运行，需先编译一次 Sidecar（`cd sidecar/claude-bridge && npm ci && npm run build`，需 Node.js 22+），其余步骤见 [INSTALL.md](INSTALL.md)。桥接层详细说明见 [docs/claude-oauth.md](docs/claude-oauth.md)。

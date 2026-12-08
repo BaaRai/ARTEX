@@ -8,7 +8,7 @@ ARTEX is self-hosted. The primary deployment method is Docker Compose, which bui
 | --- | --- | --- |
 | **Docker Compose (Manual)** | Docker Engine 24+ or Docker Desktop, Compose v2, Buildx | Linux, Windows, and macOS deployments with full control over overlays |
 | **Interactive Script (`./install.sh`)** | Native Linux with Docker + Compose v2 | Quick guided setup on a Linux host |
-| **Source Build** | Go 1.26+, Node.js 22+, PostgreSQL 16 (plus Claude Code CLI for `claude-oauth`) | Development or environments where the control panel runs outside Docker |
+| **Source Build** | Go 1.26+, Node.js 22+, PostgreSQL 16 (the sidecar's `npm ci` installs the Claude Code binary for `claude-oauth`) | Development or environments where the control panel runs outside Docker |
 
 ---
 
@@ -17,7 +17,7 @@ ARTEX is self-hosted. The primary deployment method is Docker Compose, which bui
 - **Container engine**: Docker Engine 24+ with the **Compose v2** and **Buildx** plugins (Docker Desktop on Windows and macOS bundles both). Builds fail with `failed to parse platform` if Buildx is missing.
   - *Rootless Podman*: Supported when its Docker-compatible Unix socket is reachable. `artex-runner` always connects to `/var/run/docker.sock` inside its container, mapped from `ARTEX_DOCKER_SOCK` on the host (`install.sh` and `update.sh` detect rootless Podman via `podman info` and record the path in `.env`). Task networking, cgroup limits, and port publishing under rootless Podman remain experimental.
 - **Database**: PostgreSQL 16 (started automatically in Docker Compose deployments; required externally for standalone binary runs).
-- **LLM credentials**: Either a Claude subscription token generated with `claude setup-token` (entered in the web UI after startup) or an Anthropic / OpenAI-compatible API key.
+- **LLM credentials**: Either a Claude subscription token generated with `claude setup-token` (on any machine with Claude Code and a browser; entered in the web UI after startup) or an Anthropic / OpenAI-compatible API key (in the web UI, or as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` in `.env`).
 - **Host ports**: `8787` (web console) and `8788` (traffic recording proxy) free on `127.0.0.1`.
 
 ---
@@ -105,7 +105,7 @@ Select **`1) All-Docker install`**, then grab your setup token with `docker comp
 
 ## Option 3: Building from Source
 
-Running the `artex` binary directly on the host requires **Go 1.26+**, **Node.js 22+**, an accessible **PostgreSQL 16** instance, and (if using `claude-oauth`) `node` and the Claude Agent SDK's platform binary dependencies.
+Running the `artex` binary directly on the host requires **Go 1.26+**, **Node.js 22+**, an accessible **PostgreSQL 16** instance, and (if using `claude-oauth`) `node` on `PATH`. The Claude Code binary comes from the Agent SDK's platform package (`@anthropic-ai/claude-agent-sdk-<os>-<arch>`), which the sidecar's `npm ci` installs; no host Claude Code install is needed at runtime.
 
 1. **Compile the `claude-bridge` sidecar**:
 
@@ -116,7 +116,7 @@ Running the `artex` binary directly on the host requires **Go 1.26+**, **Node.js
    cd ../..
    ```
 
-   ARTEX automatically locates `sidecar/claude-bridge/dist/main.js` relative to the binary or working directory.
+   ARTEX automatically locates `sidecar/claude-bridge/dist/main.js` relative to the binary or working directory. `install.sh`'s "Run locally" mode and `update.sh` do not build the sidecar; without this step `claude-oauth` fails with `sidecar not found`.
 
 2. **Build the frontend and embedded Go binary**:
 
@@ -126,16 +126,18 @@ Running the `artex` binary directly on the host requires **Go 1.26+**, **Node.js
    CGO_ENABLED=0 go build -tags embedui -trimpath -o artex ./cmd/artex
    ```
 
-   For systemd service units and production host configuration, see [docs/local-systemd-deployment.md](docs/local-systemd-deployment.md).
+3. **Configure and run**: copy `config.example.json` to `config.json` (or set `ARTEX_PG_DSN`), then start `./artex`. A standalone binary defaults to `ARTEX_SANDBOX=required` and refuses to run tasks unless it can reach an `artex-runner` (`ARTEX_RUNNER_URL`, `ARTEX_RUNNER_TOKEN`); `ARTEX_SANDBOX=off` runs without a sandbox in degraded mode.
+
+   For config.json details, degraded mode, systemd service units and production host configuration, see [docs/local-systemd-deployment.md](docs/local-systemd-deployment.md).
 
 ---
 
 ## Configuring a Claude Subscription Profile (`claude-oauth`)
 
 1. Run `claude setup-token` on any machine with a browser and copy the printed OAuth token.
-2. In the ARTEX web UI, navigate to **System → LLM Profiles → New** and set **Format** to **Claude OAuth**.
+2. In the ARTEX web UI, open **LLM** in the sidebar (AI & Tools), go to **Model profiles → Create**, and set **Format** to **Claude OAuth**.
 3. Paste the token into `CLAUDE_CODE_OAUTH_TOKEN`.
-4. Leave Model and Effort at their defaults (`opus` and `high`) or customize them, click **Test connection** to verify with a live call, save the profile, and bind it to your planner and worker roles.
+4. Leave Model and Effort at their defaults (`opus` and `high`) or customize them, click **Test connection** to verify with a live call, save the profile, then click **Set as active** on its card (new profiles are not activated automatically) or bind it to specific agents.
 
 See [docs/claude-oauth.md](docs/claude-oauth.md) for quota hold behavior, usage tracking, and refusal fallback details.
 
@@ -149,7 +151,7 @@ By default, ARTEX binds `127.0.0.1:8787`. To access an instance running on a rem
 ssh -L 8787:127.0.0.1:8787 user@server
 ```
 
-Then browse to `http://localhost:8787` locally. If you explicitly need to listen on external interfaces, set `ARTEX_BIND_ADDR=0.0.0.0` in `.env` and recreate the container (`docker compose up -d artex`), placing the service behind a firewall or authenticated reverse proxy. The one-time setup token only guards initial account creation.
+Then browse to `http://localhost:8787` locally. If you explicitly need to listen on external interfaces, set `ARTEX_BIND_ADDR=0.0.0.0` in `.env` and recreate the container (`docker compose up -d artex`, adding the `-f` pair on Docker Desktop), placing the service behind a firewall or authenticated reverse proxy. The one-time setup token only guards initial account creation.
 
 ---
 
@@ -168,13 +170,15 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
 ```
 
+Source builds: re-run `npm ci && npm run build` in `sidecar/claude-bridge` after pulling, then rebuild the binary.
+
 ### Backups
 
 Back up three items together (see [docs/OPS.md](docs/OPS.md) for full operational procedures):
 
 1. The PostgreSQL database (`pg_dump`).
-2. `./data` (or the `artex_data` named volume on Docker Desktop).
-3. `./keys/secret.key` (or `ARTEX_SECRET_KEY` / the `artex_keys` volume). Encrypted credentials—including `claude-oauth` tokens and API keys—cannot be decrypted from a database dump without `secret.key`.
+2. `./data` (on Docker Desktop: the `<project>_data` volume, e.g. `artex-claude-bughunter_data`, plus the `./data/tasks` and `./data/egress-audit` bind mounts the runner still uses).
+3. `./keys/` (`secret.key` and `jwt.key`; or `ARTEX_SECRET_KEY` / the `<project>_keys` volume on Docker Desktop). Encrypted credentials—including `claude-oauth` tokens and API keys—cannot be decrypted from a database dump without `secret.key`.
 
 ---
 
@@ -201,7 +205,7 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 
 ### `no usable Claude token (401)` or sidecar errors
 
-- Verify that you pasted a `claude setup-token` value directly into the profile's `CLAUDE_CODE_OAUTH_TOKEN` field in **System → LLM Profiles** and saved it. Environment variables and host `claude` logins are intentionally ignored.
+- Verify that you pasted a `claude setup-token` value directly into the profile's `CLAUDE_CODE_OAUTH_TOKEN` field on its **LLM → Model profiles** card and saved it. Environment variables and host `claude` logins are intentionally ignored.
 - On a local source build (non-Docker), make sure `node` (v22+) is on `PATH` and `sidecar/claude-bridge/dist/main.js` has been compiled via `npm ci && npm run build`.
 
 ### SELinux denies access to `./data`, `./keys`, or `./skills`
@@ -224,7 +228,7 @@ Install the Buildx plugin for your platform:
 
 ### `fork/exec /usr/bin/bash: no such file or directory`
 
-The Bash execution tool invokes `/usr/bin/bash`. In minimal custom environments where only `/bin/bash` or `/bin/sh` exists, install `bash` (`apt-get install -y bash` or `apk add bash`) or symlink `ln -s /bin/bash /usr/bin/bash` as root, then restart ARTEX. The repository's Dockerfiles already include `/usr/bin/bash`.
+The Bash execution tool runs `bash` from `PATH`. In minimal custom environments where only `/bin/bash` or `/bin/sh` exists, install `bash` (`apt-get install -y bash` or `apk add bash`) or symlink `ln -s /bin/bash /usr/bin/bash` as root, then restart ARTEX. The repository's Dockerfiles already include `/usr/bin/bash`.
 
 ### Version badge in the UI says `dev`
 
@@ -242,4 +246,4 @@ Re-read it from container logs if first-run setup has not been completed yet:
 docker compose logs artex | grep -i "setup token"
 ```
 
-Once `/setup` has been completed, log in with your console password instead (restarting containers does not reset an existing password; use `./reset-password.sh` if needed).
+Once `/setup` has been completed, log in with your console password instead (restarting containers does not reset an existing password; use `./reset-password.sh -m docker`, then `docker compose restart artex`, if needed).

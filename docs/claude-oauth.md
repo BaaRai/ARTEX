@@ -2,7 +2,7 @@
 
 The `claude-oauth` LLM provider runs ARTEX's planner, workers, main agent, chat, and helper calls on a personal Claude subscription token (`claude setup-token`) rather than a pay-per-token API key. Under the hood, ARTEX communicates with a lightweight Node.js sidecar (`sidecar/claude-bridge`) that drives the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) and the unmodified Claude Code CLI binary. Everything above the model layer—tool execution, container sandboxing, scope enforcement, approval gates, goals, budgets, and context compaction—operates identically to any other LLM format.
 
-> **Review Anthropic's terms before using subscription authentication.** Anthropic's documentation states that OAuth subscription login is intended for interactive use of Claude Code and first-party Anthropic applications, instructs developers building on the Agent SDK to use API keys, and prohibits third parties from offering `claude.ai` login or routing multi-user traffic through subscription credentials. It does not explicitly authorize a single operator running self-hosted automation on their own subscription. Read Anthropic's [legal and compliance documentation](https://code.claude.com/docs/en/legal-and-compliance) and your plan's terms of service before deciding; Anthropic may enforce usage restrictions without notice. If in doubt, configure a standard API-key profile instead.
+> **Review Anthropic's terms before using subscription authentication.** Anthropic's documentation says subscription (OAuth) login is designed to support ordinary use of Claude Code and other native Anthropic applications, tells developers building on the Agent SDK to use API keys, and does not allow third parties to offer Claude.ai login or to route requests through subscription credentials on behalf of their users. It does not say whether one operator running their own subscription through the Agent SDK in self-hosted software is allowed. Read Anthropic's [legal and compliance documentation](https://code.claude.com/docs/en/legal-and-compliance) and your plan's terms before deciding; Anthropic may enforce these restrictions without prior notice. If in doubt, configure a standard API-key profile instead.
 
 ---
 
@@ -17,7 +17,7 @@ ARTEX enforces strict credential isolation for subscription tokens:
 - **UI-only storage**: Tokens exist only inside encrypted LLM profiles in the database. There is no server-wide token setting and no environment-variable configuration path. A profile with an empty token fails immediately with `no usable Claude token (401)` before launching the sidecar.
 - **No host login inheritance**: ARTEX never reads an existing `claude` login from the host machine or container filesystem.
 - **Environment scrubbing**: Any `CLAUDE_CODE_OAUTH_TOKEN` present in the ARTEX server's startup environment is ignored and stripped alongside other startup secrets so agent shells, custom tools, and MCP servers cannot inherit it.
-- **Per-session CLI isolation**: The Node.js sidecar itself runs with a clean environment. Each session receives its token inside the `open` command over stdio, and every spawned Claude Code CLI process executes inside a private, empty configuration directory (`0700`) that is deleted on exit.
+- **CLI isolation**: The sidecar inherits no token: secret-looking variables are stripped from its environment, and each session's token travels inside its `open` command over stdio. Every Claude Code CLI runs with a private, empty config directory (`0700`, one per sidecar process, removed when the sidecar exits) and an empty temporary working directory of its own, removed when the session closes.
 
 ### 2. Build or Verify the Sidecar
 
@@ -30,17 +30,17 @@ ARTEX enforces strict credential isolation for subscription tokens:
   npm run build
   ```
 
-  At runtime, ARTEX searches for `claude-bridge/` or `sidecar/claude-bridge/` next to the `artex` binary or inside the current working directory and launches `dist/main.js` using `node` from `PATH`.
+  At runtime, ARTEX looks for `claude-bridge/`, `sidecar/claude-bridge/` or `../sidecar/claude-bridge/` next to the `artex` binary, then `sidecar/claude-bridge/` or `../sidecar/claude-bridge/` under the current working directory, and launches `dist/main.js` using `node` from `PATH`.
 
 ### 3. Create and Bind the Profile
 
-1. Open **System → LLM Profiles → New** and select **Claude OAuth** as the format.
-2. Paste your token into `CLAUDE_CODE_OAUTH_TOKEN`. This field is write-only; leaving it blank when editing an existing profile preserves the saved token.
+1. Open **LLM** in the sidebar (AI & Tools), go to **Model profiles → Create**, and select **Claude OAuth** as the format.
+2. Paste your token into `CLAUDE_CODE_OAUTH_TOKEN`. This field is write-only; leaving it blank when editing an existing profile preserves the saved token, unless you change the proxy, which requires entering the token again.
 3. Choose a model and reasoning effort:
    - **Defaults**: Model defaults to `opus` (the CLI alias for the latest Opus release) and reasoning effort defaults to `high` for every bound role. You can override either with a specific model ID or CLI alias (`sonnet`, `haiku`) and any supported effort level (`low`, `medium`, `high`, `xhigh`, `max`).
-   - **Model discovery**: The model picker queries the Anthropic Models API (`GET /v1/models` routed through the profile's proxy, if configured) and falls back to Claude Code's built-in `/model` list if the API request returns nothing.
+   - **Model discovery**: The model picker queries the Anthropic Models API (`GET /v1/models` routed through the profile's proxy, if configured) and falls back to Claude Code's built-in `/model` list if that request fails or returns nothing.
    - **Thinking**: Setting Thinking to *Enabled* configures adaptive thinking with summarized display; *Disabled* turns thinking off.
-4. Click **Test connection** to run a live inference check, then bind the profile to your planner, worker, and agent roles.
+4. Click **Test connection** to run a live inference check, then click **Set as active** on the profile card (new profiles are not activated automatically), or bind it to specific agents or a task's profile chain.
 
 ### 4. Profile Pinning and Runtime Defaults
 
@@ -49,26 +49,26 @@ Subscription profiles are **pinned**: work assigned to a `claude-oauth` profile 
 Fixed runtime parameters:
 
 - **Session lifecycle**: Idle SDK sessions close after 30 minutes. The sidecar process stops automatically after 30 minutes with no active sessions or calls.
-- **Concurrency cap**: Each sidecar maintains at most 16 live CLI sessions. Opening an additional session evicts the least-recently-used idle session.
-- **Quota stop threshold**: New turns pause when the limiting usage window reaches 90% utilization.
+- **Concurrency cap**: Each sidecar keeps up to 16 live CLI sessions. Opening another one evicts the least-recently-used idle session; busy sessions are never evicted, so the count can briefly exceed 16.
+- **Quota stop threshold**: New turns pause when any limiting usage window (five-hour, weekly or per-model) reaches 90%.
 - **Refusal fallback**: Turns halted by model safeguards switch that conversation to `claude-opus-5`.
-- **Proxy handling**: Profile proxies must use `http://` or `https://` and apply strictly to that session's CLI API traffic. Inherited `HTTP_PROXY` / `HTTPS_PROXY` environment variables are ignored.
+- **Proxy handling**: Profile proxies must use `http://` or `https://`; the proxy is set as `HTTP(S)_PROXY` for that session's CLI process and is also used for the model list. Inherited `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` are ignored.
 
-> **Stretching subscription quota**: Running `opus` at `high` effort across every role consumes five-hour and weekly windows fastest. When running many parallel workers, consider binding the worker role (or a task's worker profile) to a second `claude-oauth` profile configured with `sonnet`, keeping the planner and main agent on `opus`.
+> **Stretching subscription quota**: Running `opus` at `high` effort across every role consumes five-hour and weekly windows fastest. When running many parallel workers, consider binding the worker agent (or a task's profile chain) to a second `claude-oauth` profile configured with `sonnet`, keeping the planner and main agent on `opus`.
 
 ---
 
 ## Quota Exhaustion, Holds, and Automatic Resume
 
-Claude Code emits a rate-limit status event whenever subscription window utilization shifts—reporting whether the currently limiting window (five-hour, seven-day, or model-specific weekly) is healthy, past a warning mark, or exhausted, along with its reset timestamp and overage status.
+Claude Code emits a rate-limit status event whenever a window's state changes—reporting whether the currently limiting window (five-hour, seven-day, or model-specific weekly) is healthy, past a warning mark, or exhausted, along with its reset timestamp and overage status.
 
 ARTEX places a **credential-level hold** on a token whenever any of the following conditions occurs (profiles backed by a different OAuth token continue running normally):
 
 1. **Window exhausted**: The limiting window reports status `rejected` or fails a turn with `quota_exhausted`.
-2. **90% threshold reached**: Reported utilization of the limiting window reaches or exceeds `0.90`. Bare warning events that carry no numeric utilization value are ignored, since server-side warning thresholds are undocumented and can fire well before a weekly window is depleted.
+2. **90% threshold reached**: The larger of the window's reported `utilization` and `surpassed_threshold` reaches `0.90`. Bare warning events that carry no numeric utilization value are ignored, since server-side warning thresholds are undocumented and can fire well before a weekly window is depleted.
 3. **Paid extra usage detected**: The response indicates paid overage billing is active (`is_using_overage`, `overage_in_use`, or `rate_limit_type == "overage"`).
 
-When a hold engages, any turn currently streaming finishes normally. Subsequent model calls on that token reject immediately inside ARTEX without contacting the sidecar or Anthropic's API. The hold remains active until `resets_at + 1 minute` (or for 30 minutes if no reset timestamp was supplied, after which the next call serves as a zero-cost probe).
+When a hold engages, any turn currently streaming finishes normally. Subsequent model calls on that token reject immediately inside ARTEX without contacting the sidecar or Anthropic's API. The hold remains active until `resets_at + 1 minute` (or for 30 minutes if no reset timestamp was supplied or it is already in the past, after which the next call serves as the probe). When holds overlap, the later one wins, so a five-hour reset does not lift a weekly hold.
 
 ### Task Behavior During a Quota Hold
 
@@ -84,7 +84,7 @@ A quota hold acts as a clean checkpoint rather than an execution error:
 
 Task wait states are stored in PostgreSQL (`task_llm_waits`) and survive server restarts. While waiting, the task's LLM status badge displays **Subscription limit · resumes `<time>`** and records wait/resume transitions in the activity feed. Once the reset time passes, the scheduler automatically lifts the wait, reopens all `llm_quota_exhausted` intents, and resumes execution.
 
-To resume manually ahead of schedule (for example, after upgrading your Claude subscription tier), open the task's LLM settings and click **Save**: this clears the hold and reopens blocked intents immediately. If the window is still exhausted, the first call will re-establish the wait; if the hold was triggered by paid extra usage, manual resumption allows subsequent calls to proceed on extra usage.
+To resume manually ahead of schedule (for example, after upgrading your Claude subscription tier), open the task's LLM settings and click **Save**: if the task was waiting, this clears the hold on that token (freeing every profile and task that uses it) and reopens blocked intents immediately. If the window is still exhausted, the first call will re-establish the wait; if the hold was triggered by paid extra usage, manual resumption allows subsequent calls to proceed on extra usage.
 
 Ordinary transient HTTP 429 rate limits (unrelated to window exhaustion) and transient API or local bridge failures do not trigger a quota hold; they execute bounded retries on the same profile as usual.
 
@@ -93,7 +93,7 @@ Ordinary transient HTTP 429 rate limits (unrelated to window exhaustion) and tra
 The dashboard's **Claude subscription usage** panel displays the latest window metrics observed for each active token: utilization percentage, time remaining until reset, and observation timestamp. These figures come passively from rate-limit events attached to normal model responses—the panel never polls Anthropic on its own and consumes zero quota.
 
 - Tokens are labeled by the `claude-oauth` profile names that use them; raw tokens are never logged or returned by the API.
-- Five-hour and seven-day windows always appear (showing *No data yet* prior to the first Claude call after startup); model-specific weekly and extra-usage windows appear once reported by the CLI.
+- Readings start empty at server startup; the panel fills in after the first Claude call. Once a token has reported anything, its five-hour and seven-day windows are always listed (*No data yet* until a report for that window arrives); model-specific weekly and extra-usage windows appear once reported by the CLI. `utilization` is a 0–1 fraction, `null` when no figure was reported or the window has since reset.
 - Because the CLI emits events on state changes rather than every turn, timestamps may be several minutes old. Windows whose `resets_at` timestamp has already passed display as reset. Rows at or above 90% are highlighted, and held tokens display **Paused until `<time>`**.
 
 Any authenticated user can query the backing endpoint at `GET /api/llm/claude-usage`:
@@ -134,7 +134,7 @@ Any authenticated user can query the backing endpoint at `GET /api/llm/claude-us
 
 ## Safeguard Refusal Fallback
 
-When model safeguards halt a response mid-turn (`stop_reason: "refusal"`), ARTEX discards the refused turn rather than passing it upstream as an assistant reply. The provider switches that conversation to `claude-opus-5` within the same profile and subscription, preserving all other profile settings (effort, thinking, tools, and system prompt) and rebuilding the session from ARTEX's clean conversation history.
+When model safeguards halt a response mid-turn (`stop_reason: "refusal"`), ARTEX discards the refused turn rather than passing it upstream as an assistant reply. The provider switches that conversation to `claude-opus-5` within the same profile and subscription, preserving all other profile settings (effort, thinking, tools, and system prompt) and rebuilding the session from ARTEX's clean conversation history. The fallback runs on the same subscription and counts against the same limits, including the weekly Opus window.
 
 - **Transparent vs. retried switch**: If no content blocks had been streamed to the caller before the refusal arrived, the provider rebuilds the session on `claude-opus-5` and retries immediately inside the same call. If partial text had already streamed, the call returns a retryable error, and ARTEX's task router or worker error handler reissues the turn on `claude-opus-5`.
 - **Session stickiness**: Once switched, that conversation remains on `claude-opus-5` until its session expires after 30 minutes of inactivity (or until the ARTEX server restarts). Other concurrent conversations on the same profile stay on the profile's primary model.

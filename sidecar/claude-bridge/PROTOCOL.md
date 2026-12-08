@@ -31,8 +31,8 @@ The Go host checks `protocol` and refuses to run against any other version. When
 Every spawned Claude Code CLI process authenticates solely with the `oauth_token` (`claude setup-token`, scope `user:inference`) supplied in the command payload:
 
 1. **No ambient fallback**: `open` and `models` commands without a non-empty `oauth_token` are rejected immediately before any CLI process starts.
-2. **Environment scrubbing**: Inherited authentication, endpoint, and proxy variables (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, custom base URLs, `HTTP_PROXY`, `HTTPS_PROXY`, `CLAUDE_CODE_REFUSAL_FALLBACK_CATCH_ALL`, etc.) are stripped from the child CLI environment. Only the session's `oauth_token` is injected as `CLAUDE_CODE_OAUTH_TOKEN` for that child process.
-3. **Private config directories**: Each CLI process runs with dedicated, empty configuration directories (`CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR`, created with mode `0700`) and an isolated temporary working directory. All temporary directories are deleted when the session closes.
+2. **Environment scrubbing**: Inherited credential, endpoint, proxy and behaviour-switch variables (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, custom base URLs, `HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY`, `MCP_TOOL_TIMEOUT`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `CLAUDE_CODE_REFUSAL_FALLBACK_CATCH_ALL`, etc.), all `ARTEX_*` variables and parent Claude Code session markers (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, …) are stripped from the child CLI environment. (The Go host has already removed secret-looking variables before starting the sidecar.) Only the session's `oauth_token` is injected as `CLAUDE_CODE_OAUTH_TOKEN` for that child process.
+3. **Private config directory**: Every CLI runs with a private config directory (`CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR`: one directory, created empty with mode `0700` at sidecar startup, shared by that sidecar's CLIs and removed when the sidecar exits). Each session also gets its own empty temporary working directory, removed when the session closes.
 4. **Redaction**: Tokens are never written to `stderr` or echoed in any `stdout` event.
 
 ---
@@ -107,7 +107,7 @@ Advances an idle session by one turn.
 
 A `continue` payload must match one of two shapes depending on how the previous turn ended:
 
-1. **After a turn with tool calls**: `tool_results` must supply results for the exact set of `tool_use_ids` reported in the preceding `turn_done` (order does not matter). If extra `prompt` text blocks are also supplied (for example, host reminders or injected skill instructions), they are appended in order to the final tool result block because the CLI provides no separate user-message slot mid-tool-round.
+1. **After a turn with tool calls**: `tool_results` must supply results for the exact set of `tool_use_ids` reported in the preceding `turn_done` (order does not matter). If extra `prompt` text blocks are also supplied (for example, host reminders or injected skill instructions), they are appended, in order, to the result of the turn's last tool call (block order of `tool_use_ids`, not array order; only `text` blocks are kept) because the CLI provides no separate user-message slot mid-tool-round.
 2. **After a turn without tool calls**: `prompt` only (a new user message), with `tool_results` omitted.
 
 Any other payload shape fails the turn with `turn_error` (`bad_request`) and closes the session.
@@ -118,7 +118,7 @@ Any other payload shape fails the turn with `turn_error` (`bad_request`) and clo
 {"type": "interrupt", "session": "s1"}
 ```
 
-Aborts the active turn via the SDK's `interrupt()` call (with a bounded timeout), emits `turn_error` (`interrupted`), and closes the session. Interrupted sessions are never reused because host and CLI histories are no longer guaranteed to match.
+Emits `turn_error` (`interrupted`) if a turn is active, aborts it via the SDK's `interrupt()` call (waiting at most 3 seconds), and closes the session; an idle session is simply closed. `interrupt` for an unknown session is ignored. Interrupted sessions are never reused because host and CLI histories are no longer guaranteed to match.
 
 ### `close`
 
@@ -126,7 +126,7 @@ Aborts the active turn via the SDK's `interrupt()` call (with a bounded timeout)
 {"type": "close", "session": "s1"}
 ```
 
-Terminates the session immediately. Any parked MCP tool handlers return an error to unblock the CLI before the child process is stopped and its temporary directories are removed.
+Terminates the session immediately. Any parked MCP tool handlers return an error to unblock the CLI before the child process is stopped and the session's working directory is removed. `close` for an unknown session is ignored.
 
 ### `models`
 
@@ -144,7 +144,7 @@ Queries the list of models exposed by Claude Code's `/model` catalog for a crede
 ```
 
 - `oauth_token` is required; omitting it yields an `error` event carrying the same `id` and `kind: "bad_request"`.
-- The sidecar opens a short-lived SDK `query()` whose prompt generator never yields a user message (no tools, no external settings, clean environment, empty temporary directory), reads `supportedModels()` and `accountInfo()`, and tears down the query within a 30-second timeout. No model inference call is billed.
+- The sidecar opens a short-lived SDK `query()` whose prompt generator never yields a user message (no tools, no external settings, clean environment, empty temporary directory), reads `supportedModels()` and `accountInfo()`, and tears down the query within a 30-second timeout (a timeout returns `error` with kind `unknown`). No model request is made.
 - Replies with either a `models` event or an `error` event (`kind: "auth"` if the CLI reports no valid login state).
 - Note: Claude Code returns its built-in catalog without remotely verifying the token, and `user:inference`-scoped `setup-token` credentials only see the standard CLI model catalog. A real inference request (the console's **Test connection** button) is still required to confirm that a token is valid.
 
@@ -154,7 +154,7 @@ Queries the list of models exposed by Claude Code's `/model` catalog for a crede
 {"type": "shutdown"}
 ```
 
-Closes all live sessions, removes all temporary directories, and exits the sidecar process.
+Closes all live sessions (removing their working directories) and exits the sidecar process, which removes the shared config directory.
 
 ---
 
@@ -199,7 +199,7 @@ Forwards Anthropic Messages API streaming events for the active turn in native o
 3. `message_delta` (stop reason and cumulative output usage)
 4. `message_stop`
 
-Events are forwarded unchanged except on `tool_use` `content_block_start` frames, where the sidecar strips the `mcp__artex__` prefix and restores any characters the CLI normalized to `_` (`[^A-Za-z0-9_-]`) back to the exact host tool name.
+The refused turn's `message_delta`/`message_stop`, `ping` and unknown events, and subagent events (any `parent_tool_use_id`) are not forwarded. The rest are forwarded unchanged except `tool_use` `content_block_start` frames, where the sidecar strips the `mcp__artex__` prefix and restores any characters the CLI normalized to `_` (`[^A-Za-z0-9_-]`) back to the exact host tool name.
 
 ### `turn_done`
 
@@ -215,7 +215,7 @@ Events are forwarded unchanged except on `tool_use` `content_block_start` frames
 
 Emitted immediately after `message_stop` for normal completions. (Turns whose `message_delta` carries `stop_reason: "refusal"` never emit `turn_done`; they emit `turn_error` with `kind: "refusal"` instead.)
 
-After `turn_done`, the session is idle. When `tool_use_ids` is non-empty, the sidecar's in-process MCP handlers are parked waiting for results, and the next command on this session must be a `continue` supplying matching `tool_results`.
+After `turn_done`, the session is idle. When `tool_use_ids` is non-empty, the CLI is waiting for those results: each handler is either parked or not yet invoked (results that arrive before their handler runs are held and returned when it fires), and the next command on this session must be a `continue` supplying matching `tool_results`.
 
 ### `rate_limit`
 
@@ -235,7 +235,7 @@ After `turn_done`, the session is idle. When `tool_use_ids` is non-empty, the si
 }
 ```
 
-Relays every SDK `rate_limit_event` (emitted by the CLI when subscription window state changes). Recognized `SDKRateLimitInfo` fields are type-checked and converted to `snake_case`; any field omitted by the CLI is omitted here:
+Relays every SDK `rate_limit_event` (emitted by the CLI when subscription window state changes). Recognized `SDKRateLimitInfo` fields are type-checked, scrubbed and converted to `snake_case`; `status` is required (no event is sent without it), and any other field omitted by the CLI is omitted here:
 
 - `status`: `"allowed"` | `"allowed_warning"` | `"rejected"` (for the currently limiting window)
 - `resets_at`: Window reset timestamp in Unix seconds
@@ -243,7 +243,7 @@ Relays every SDK `rate_limit_event` (emitted by the CLI when subscription window
 - `utilization`, `surpassed_threshold`: Fractions in `0..1`
 - `is_using_overage`, `overage_in_use`, `overage_status`: Extra-usage billing indicators
 
-`turn` is included when a host turn is currently active. The sidecar takes no action on `rate_limit` events; quota hold decisions belong entirely to the Go host.
+`turn` is included when a host turn is currently active. The sidecar takes no action on `rate_limit` events; quota hold decisions belong entirely to the Go host. The host holds the login when `utilization` or `surpassed_threshold` reaches 0.9 on an `allowed`/`allowed_warning` window, when `status` is `rejected`, or when overage is in use (`is_using_overage`, `overage_in_use`, or `rate_limit_type == "overage"`). A hold blocks new turns and lets running ones finish.
 
 ### `turn_error`
 
@@ -266,7 +266,7 @@ Indicates that the turn failed. Unless the session had already ended, a `session
 
 | `kind` | `status` | Meaning and Host Behavior |
 | --- | --- | --- |
-| `quota_exhausted` | `402` | Subscription window or extra-usage budget depleted (`rejected` rate-limit status, CLI limit error text, or `billing_error`). Host holds all sessions sharing that token until `resets_at`. |
+| `quota_exhausted` | `402` | Subscription window or extra-usage budget depleted (`rejected` rate-limit status, CLI limit error text, or `billing_error`). Host starts no new turn on any session using that token; calls fail with a 402 that is pinned to the profile and parked by the task router until `resets_at` + 1 minute (30 minutes if the reset time is unknown). |
 | `rate_limited` | `429` | Transient API rate limit not resolved by CLI internal retries. Retried on the same profile without holding quota. |
 | `overloaded` | `529` | Anthropic API temporarily overloaded. |
 | `server` | `500` | Upstream API server error. |
@@ -275,7 +275,7 @@ Indicates that the turn failed. Unless the session had already ended, a `session
 | `prompt_too_long` | `413` | Prompt exceeds the model's context window. |
 | `model_not_found` | `404` | Requested model ID or alias is unknown or unavailable to the account. |
 | `max_output_tokens` | `400` | Response exceeded the configured output token cap. |
-| `bad_request` | `400` | Protocol violation by the host (e.g., missing `oauth_token` or malformed `continue`). |
+| `bad_request` | `400` | Protocol violation by the host (e.g., missing `oauth_token`, duplicate session id, empty `open` prompt, tool names that collide after `[^A-Za-z0-9_-]` → `_` normalization, or a malformed `continue`). The host retries a `bad_request` on `continue` locally like a local failure. |
 | `refusal` | *(none)* | Model safeguards stopped generation (`stop_reason: "refusal"`). Includes optional `category` from `stop_details.category` (e.g., `"cyber"`). Refused `message_delta`/`message_stop` frames are suppressed, the session closes, and the host switches that conversation to its refusal fallback model (`claude-opus-5`). |
 | `desync` | *(none)* | CLI state diverged from host-driven turns (see [Desync Detection](#desync-detection-and-local-faults)). |
 | `interrupted` | *(none)* | Turn stopped in response to a host `interrupt` command. |
@@ -290,7 +290,7 @@ Indicates that the turn failed. Unless the session had already ended, a `session
 {"type": "session_closed", "session": "s1", "reason": "desync: ..."}
 ```
 
-Confirms that session `s1` has terminated and been cleaned up (due to host `close`, turn failure, desync, or CLI exit). Any subsequent command referencing `s1` receives `turn_error` with `kind: "session_ended"`.
+Confirms that session `s1` has terminated and been cleaned up (due to host `close`, turn failure, desync, or CLI exit). A later `continue` for `s1` receives `turn_error` with `kind: "session_ended"`; `interrupt`/`close` for it are ignored, and `open` with that id starts a new session. A duplicate `open` for a live id gets `bad_request` and does not close the existing session.
 
 ### `models`
 
@@ -334,9 +334,10 @@ Reports an unparseable or undispatchable command (`{"type":"error","session":"s1
 
 ## Desync Detection and Local Faults
 
-Because the Go host is stateless across calls and reuses an SDK session only when its message digest chain matches, the sidecar guarantees that a live session never accumulates turns or tool executions that the host did not initiate. The sidecar immediately aborts and closes a session with `kind: "desync"` if any of the following occurs:
+Because the host resends its whole history on every call and reuses an SDK session only when its history digests and options match (and the sidecar has not restarted), the sidecar guarantees that a live session never accumulates turns or tool executions that the host did not initiate. The sidecar immediately aborts and closes a session with `kind: "desync"` if any of the following occurs:
 
 - A `message_start` event arrives when no host turn is open (for instance, if the CLI timed out a parked MCP handler and resumed generating on its own).
+- An API error frame or an unstreamed response arrives outside a host turn.
 - The CLI emits a `tool_result` that was not supplied by the host.
 - The CLI aborts a parked tool handler without a corresponding host `interrupt`.
 - An MCP tool invocation arrives that does not belong to the active assistant message or cannot be correlated to a streamed `tool_use` block. (Handlers correlate calls via `_meta["claudecode/toolUseId"]`, falling back to `(tool name, canonical JSON arguments)` against streamed blocks if metadata is absent.)
