@@ -212,6 +212,25 @@ func TestRetentionPruneOnceA2Tables(t *testing.T) {
 	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, conversation_id, created_at) VALUES ('a2-sq-notask-old', 1, 1, '{}'::jsonb, $1, NOW() - INTERVAL '60 days')`, convID)
 	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, task_id, exploration_id, created_at) VALUES ('a2-sq-done-fresh', 1, 1, '{}'::jsonb, $1, $2, NOW())`, doneTask, expDone)
 
+	// Onda 18 (B4): as janelas de retenção varrem created_at em quatro tabelas —
+	// os índices próprios existem desde a migration 0038; sem eles a poda diária
+	// era seq scan nas quatro (EXPLAIN medido no ledger, seção Onda 18).
+	for _, idx := range []string{
+		"idx_activity_created_at",
+		"idx_conversation_activities_created_at",
+		"idx_decision_ledger_created_at",
+		"idx_side_question_sessions_created_at",
+	} {
+		var n int
+		if err := m.pg.QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND indexname=$1`, idx).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Fatalf("index %q missing (migration 0038 should have created it)", idx)
+		}
+	}
+
 	t.Setenv("ARTEX_RETENTION_ACTIVITY_DAYS", "30")
 	t.Setenv("ARTEX_RETENTION_CONVERSATION_ACTIVITIES_DAYS", "30")
 	t.Setenv("ARTEX_RETENTION_DECISION_LEDGER_DAYS", "45")

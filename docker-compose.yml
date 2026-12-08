@@ -140,6 +140,17 @@ services:
       - ./skills:/app/skills
     logging: *default-logging
     restart: unless-stopped
+    healthcheck:
+      # Onda 18 (semente nº 2 da auditoria de 08/12): o painel era o único
+      # serviço do stack sem sonda — o verify julgava estabilidade por log/
+      # restarts/API. /api/health responde {"ok":true} SEM token e sem tocar o
+      # banco (server.go health()), então a sonda é barata; start_period cobre o
+      # boot frio documentado na OPS §10 (walk de run-dirs ~60 s + margem).
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8787/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 180s
 
   artex-runner:
     build:

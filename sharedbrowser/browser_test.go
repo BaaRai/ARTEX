@@ -390,6 +390,117 @@ func TestCaptchaBlocksActingToolsUntilAsked(t *testing.T) {
 	}
 }
 
+// Onda 18 (semente nº 5 da auditoria de 08/12): arestas da arbitragem que
+// ficavam sem caso próprio — UsedRecentlyBy, AgentDone de quem NÃO é o dono,
+// gate com o browser parado, ordem ack×captcha e a expiração de 6 h dos acks.
+// O relógio injetável (Config.Now) tira toda a dependência de sleep.
+func TestLeaseArbitrationEdges(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("UsedRecentlyBy reflete o lease vivo", func(t *testing.T) {
+		b := fakeRunning()
+		if b.UsedRecentlyBy("t1/i1") {
+			t.Fatal("ninguém dirigiu ainda — recently-by deve ser falso")
+		}
+		if r := b.AgentGate(ctx, "t1/i1", "task 1 · intent 1", "browser_click"); r != "" {
+			t.Fatalf("primeira run assume o lease: %s", r)
+		}
+		if !b.UsedRecentlyBy("t1/i1") {
+			t.Fatal("dono do lease ativo deve reported recently-used")
+		}
+		if b.UsedRecentlyBy("t1/i2") {
+			t.Fatal("quem só assistiu não é recently-used")
+		}
+		b.AgentDone("t1/i1")
+		if b.UsedRecentlyBy("t1/i1") {
+			t.Fatal("lease liberado deve desligar o recently-used")
+		}
+	})
+
+	t.Run("AgentDone de quem não é o dono não libera", func(t *testing.T) {
+		b := fakeRunning()
+		if r := b.AgentGate(ctx, "t1/i1", "task 1 · intent 1", "browser_click"); r != "" {
+			t.Fatalf("i1 assume o lease: %s", r)
+		}
+		b.AgentDone("t1/i2") // estranho nunca passou pelo gate — nada muda
+		if r := b.AgentGate(ctx, "t1/i3", "task 2 · intent 1", "browser_click"); !strings.Contains(r, "in use") {
+			t.Fatalf("i3 ainda deve ver o browser ocupado por i1, got %q", r)
+		}
+		b.AgentDone("t1/i1")
+		if r := b.AgentGate(ctx, "t1/i3", "task 2 · intent 1", "browser_click"); r != "" {
+			t.Fatalf("dono liberando passa o browser adiante: %s", r)
+		}
+	})
+
+	t.Run("gate deixa tudo passar com o browser parado", func(t *testing.T) {
+		b := fakeRunning()
+		b.mu.Lock()
+		savedConn := b.conn
+		b.conn = nil
+		b.mu.Unlock()
+		defer func() {
+			b.mu.Lock()
+			b.conn = savedConn
+			b.mu.Unlock()
+		}()
+		if r := b.AgentGate(ctx, "t1/i1", "x", "browser_navigate"); r != "" {
+			t.Fatalf("sem browser rodando o gate é permissivo (conn nil), got %q", r)
+		}
+	})
+}
+
+// O ack de ask_operator só desbloqueia se for POSTERIOR ao aparecimento do
+// check — pedido feito antes do captcha existir não conta (since é o marco).
+func TestCaptchaAckOrdering(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	b := fakeRunningWithConfig(Config{Now: func() time.Time { return now }})
+
+	b.NoteAsk("t1/i1") // ack às 12:00
+	now = now.Add(time.Minute)
+	b.captcha["tab1"] = sbCaptcha{Kind: "reCAPTCHA", URL: "https://a.example/", Since: now} // check nasce às 12:01
+	if r := b.AgentGate(ctx, "t1/i1", "x", "browser_click"); !strings.Contains(r, "reCAPTCHA") {
+		t.Fatalf("ack mais velho que o check NÃO pode desbloquear, got %q", r)
+	}
+	now = now.Add(time.Second)
+	b.NoteAsk("t1/i1") // ack novo às 12:02
+	if r := b.AgentGate(ctx, "t1/i1", "x", "browser_click"); r != "" {
+		t.Fatalf("ack posterior ao check libera a ação: %s", r)
+	}
+}
+
+// O NoteAsk faz varredura: acks com mais de 6 h morrem na próxima chamada —
+// memória de trabalho que não pode viver para sempre.
+func TestNoteAskAcksExpireAfterSixHours(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	b := fakeRunningWithConfig(Config{Now: func() time.Time { return now }})
+
+	b.NoteAsk("t1/i1") // ack às 12:00
+	now = now.Add(6*time.Hour + time.Second)
+	b.NoteAsk("t1/i9") // qualquer NoteAsk dispara a limpeza
+	b.mu.Lock()
+	_, stale := b.acks["t1/i1"]
+	fresh := b.acks["t1/i9"]
+	b.mu.Unlock()
+	if stale {
+		t.Fatal("ack de 6h+1s deveria ter sido podado pela varredura")
+	}
+	if fresh.IsZero() {
+		t.Fatal("ack novo deveria sobreviver à própria varredura")
+	}
+	// E o ack morto não desbloqueia mais ninguém: captcha vivo + holder antigo
+	// volta a ser barrado mesmo com o holder “conhecido”. O hold nascido do
+	// NoteAsk do i9 só MORRE no expiry — AgentDone respeita o hold (semântica
+	// pinada por TestAskOperatorHoldsTheBrowser) — então o relógio caminha até
+	// depois dele antes de testar o captcha; senão quem barra é o lease.
+	now = now.Add(b.operatorLockTimeout() + time.Second)
+	b.captcha["tab1"] = sbCaptcha{Kind: "hCaptcha", URL: "https://a.example/", Since: now.Add(-time.Minute)}
+	if r := b.AgentGate(ctx, "t1/i1", "x", "browser_click"); !strings.Contains(r, "hCaptcha") {
+		t.Fatalf("sem ack vivo o check volta a barrar, got %q", r)
+	}
+}
+
 // TestPrepareSharedBrowserProfileDirRefusesSymlink verifies that preparing an
 // isolated profile refuses symlinks at root or scope (preventing symlink/TOCTOU
 // chown or unlink redirection into sensitive directories like /app/keys) and
