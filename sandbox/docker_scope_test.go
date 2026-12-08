@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -67,6 +68,9 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 			}
 		case "POST /containers/proxy-1/start", "POST /containers/proxy-2/start", "POST /containers/proxy-3/start", "POST /containers/worker-1/start":
 			w.WriteHeader(http.StatusNoContent)
+		case "GET /containers/proxy-1/json", "GET /containers/proxy-2/json", "GET /containers/proxy-3/json":
+			n := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/containers/proxy-"), "/json")
+			fmt.Fprintf(w, `{"NetworkSettings":{"Networks":{"artex-task-6":{"IPAddress":"172.29.0.%s"},"egress-net":{"IPAddress":"172.18.0.9"}}}}`, n)
 		case "POST /containers/worker-1/exec":
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 		case "POST /exec/exec-1/start":
@@ -105,8 +109,13 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 		t.Fatalf("Exec #2: %v", err)
 	}
 	// 3. Scope revoked: proxy is deleted and recreated with empty ARTEX_SCOPE_DOMAINS.
-	if _, err := b.Exec(ctx, "6", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000}); err != nil {
+	resp, err := b.Exec(ctx, "6", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000})
+	if err != nil {
 		t.Fatalf("Exec #3: %v", err)
+	}
+	// The panel learns the recreated proxy's name and task-network address.
+	if want := []string{"artex-egress-6", "172.29.0.3"}; !slices.Equal(resp.ProxyHosts, want) {
+		t.Fatalf("ProxyHosts = %q, want %q", resp.ProxyHosts, want)
 	}
 
 	mu.Lock()
