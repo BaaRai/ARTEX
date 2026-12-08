@@ -93,6 +93,23 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	return out, nil
 }
 
+// mcpContainerEnv is the environment of a task's MCP container. The egress
+// proxy is exported as HTTP(S)_PROXY only: ALL_PROXY is curl's spelling of a
+// SOCKS5 default (socks5h), and a client that reads it for every scheme breaks
+// on it. Chromium takes all_proxy in preference to HTTP_PROXY and cannot parse
+// the `socks5h` scheme, so every navigation in the shared browser failed with
+// net::ERR_EMPTY_RESPONSE. An MCP server that needs SOCKS sets it in its
+// administrator profile.
+func mcpContainerEnv(proxy string) []string {
+	env := []string{
+		"HOME=/home/exec", "LANG=C.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1",
+	}
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+		env = append(env, key+"=http://"+proxy+":3128")
+	}
+	return append(env, "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1")
+}
 func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name string, m *mcpContainer, p MCPProfile, epoch uint64) (string, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
@@ -117,14 +134,7 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 		m.id = ""
 	}
 	proxy := "artex-egress-" + tc.taskID
-	env := []string{
-		"HOME=/home/exec", "LANG=C.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-		"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1",
-	}
-	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
-		env = append(env, key+"=http://"+proxy+":3128")
-	}
-	env = append(env, "ALL_PROXY=socks5h://"+proxy+":1080", "all_proxy=socks5h://"+proxy+":1080", "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1")
+	env := mcpContainerEnv(proxy)
 	// The bridge applies only the administrator's explicit process environment.
 	containerName := mcpContainerName(tc.taskID, name)
 	id, err := b.createContainer(ctx, containerName, map[string]any{
