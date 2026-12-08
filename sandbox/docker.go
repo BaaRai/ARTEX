@@ -1159,6 +1159,7 @@ func (b *DockerBackend) captureCADirHost(ctx context.Context) string {
 		}
 	}
 	return ""
+	}
 
 func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*taskContainers, error) {
 	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)
@@ -1424,8 +1425,6 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		}
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
-<<<<<<< HEAD
-=======
 		workerEnv := []string{
 			"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 			"HOME=/home/exec",
@@ -1458,7 +1457,6 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		} else if strings.TrimSpace(b.cfg.CaptureUpstream) != "" {
 			log.Printf("[runner] capture chain on but %s not found; worker keeps system CAs (re-signed TLS may fail verification)", b.cfg.HostWorkspaceRoot)
 		}
->>>>>>> fb750a41 (fix(sandbox): CA do worker morria em path Windows dentro do runner Linux — resolver de mount-inspect + lente dupla (host p/ bind, espelho de container p/ stat) + normalizacao de separador + mount ./data/traffic:ro nos 2 composes; teste novo cobre root relativo)
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
