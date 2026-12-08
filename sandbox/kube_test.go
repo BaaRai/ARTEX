@@ -362,10 +362,11 @@ func TestWorkerBaseEnvGitOverridesMatchAdmissionOrder(t *testing.T) {
 		t.Fatalf("HTTP_PROXY is not after GIT_EXEC_PATH: %v", names)
 	}
 	got := names[slices.Index(names, "GIT_CONFIG_NOSYSTEM"):]
-	want := []string{"GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT",
-		"GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1",
-		"GIT_CONFIG_KEY_2", "GIT_CONFIG_VALUE_2", "GIT_CONFIG_KEY_3", "GIT_CONFIG_VALUE_3",
-		"GIT_CONFIG_KEY_4", "GIT_CONFIG_VALUE_4"}
+	var want []string
+	for _, kv := range gitpolicy.Env() {
+		k, _, _ := strings.Cut(kv, "=")
+		want = append(want, k)
+	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("git env order = %v, want %v", got, want)
 	}
