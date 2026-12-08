@@ -54,6 +54,7 @@ import type {
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
+  GlobalSearchResponse,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -578,6 +579,23 @@ export const api = {
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
+
+  // ---- global search (tasks, workers, workspace files/folders) ----
+  globalSearch: async (query: string, signal?: AbortSignal): Promise<GlobalSearchResponse> => {
+    const q = query.trim();
+    if (!q || MOCK) return { query: q, tasks: [], workers: [], files: [], indexing: false };
+    const r = await apiFetch(`/search?q=${encodeURIComponent(q)}`, { signal });
+    if (!r.ok) throw new Error(await errorMessage(r, `HTTP ${r.status}`));
+    const data = (await r.json()) as Partial<GlobalSearchResponse>;
+    return {
+      query: data.query ?? q,
+      tasks: arr(data.tasks),
+      workers: arr(data.workers),
+      files: arr(data.files),
+      indexing: Boolean(data.indexing),
+      workers_error: Boolean(data.workers_error),
+    };
+  },
 
   // ---- workspace file manager (workDir) ----
   workspaceList: (path = "") => get<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`),

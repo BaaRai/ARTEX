@@ -552,7 +552,12 @@ function TaskDetailInner() {
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
-          <SessionsTab taskId={id} taskPaused={task?.status === "paused"} pendingIntercepts={pendingSummary.agents} />
+          <SessionsTab
+            taskId={id}
+            taskPaused={task?.status === "paused"}
+            pendingIntercepts={pendingSummary.agents}
+            initialWorkerId={searchParams.get("worker") ?? ""}
+          />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
           <OverviewTab taskId={id} />

@@ -29,6 +29,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
+import { updateQuery } from "@/lib/navigation";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -58,6 +59,7 @@ function sheetView(file: WorkspaceFile): "image" | "text" | "tail" | "none" {
 
 export default function WorkspacePage() {
   const [urlPath, setUrlPath] = useQueryState("path", "");
+  const [urlFile] = useQueryState("file", "");
   const [state, dispatch] = React.useReducer(workspacePageReducer, urlPath, (initialPath) => ({
     ...initialWorkspacePageState,
     path: initialPath,
@@ -115,17 +117,27 @@ export default function WorkspacePage() {
     return acc;
   }, [path]);
 
-  const openFile = (e: WorkspaceEntry) => {
+  const openFilePath = React.useCallback((filePath: string, sizeHint?: number) => {
     // An image skips /workspace/read, which would read up to 2 MiB only to report it as binary.
-    if (workspaceImageType(e.path)) {
-      dispatch({ type: "fileOpened", file: { path: e.path, size: e.size, binary: true } });
+    if (workspaceImageType(filePath)) {
+      dispatch({ type: "fileOpened", file: { path: filePath, size: sizeHint ?? 0, binary: true } });
       return;
     }
     api
-      .workspaceRead(e.path)
+      .workspaceRead(filePath)
       .then((f) => dispatch({ type: "fileOpened", file: f }))
       .catch((err) => toast.error(t("Failed to open file: {error}", { error: (err as Error).message })));
+  }, []);
+
+  const openFile = (e: WorkspaceEntry) => {
+    openFilePath(e.path, e.size);
   };
+
+  React.useEffect(() => {
+    if (!urlFile) return;
+    openFilePath(urlFile);
+    updateQuery({ file: null }, "replace");
+  }, [urlFile, openFilePath]);
 
   const saveFile = () => {
     if (!edit) return;
