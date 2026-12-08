@@ -193,9 +193,13 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		if hostTools != nil {
 			ht, deferredBinds := hostTools()
 			extra = append(extra, ht...)
+			noSandbox := agent.SandboxContextMissing(ctx)
 			for name, boundAgents := range deferredBinds {
 				if !contains(boundAgents, a.Key) {
 					continue // only defer names this agent is actually bound to
+				}
+				if noSandbox {
+					continue // ToolResolve withholds custom tools without a task sandbox
 				}
 				allNames = append(allNames, name)       // schema withheld from the prompt
 				globalNames = append(globalNames, name) // advertised in the deferred block
@@ -315,6 +319,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			byKey[t.Key] = t
 		}
 		runInfo := agent.RunInfoFrom(ctx)
+		noSandbox := agent.SandboxContextMissing(ctx)
 		resolve := func(t actool.CoreTool, row *db.Tool) actool.CoreTool {
 			var schema map[string]any
 			if len(row.Schema) > 0 {
@@ -332,6 +337,9 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			}
 			if !row.Enabled || !contains(row.Agents, agentKey) {
 				continue // disabled globally or not bound to this agent → drop
+			}
+			if noSandbox && (row.Kind == "command" || row.Kind == "script" || row.Kind == "http") {
+				continue // custom tools run in, or under the egress policy of, a task sandbox
 			}
 			out = append(out, resolve(t, row))
 		}
