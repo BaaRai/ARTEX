@@ -1804,6 +1804,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
+		"verifies_finding_id":  idp("optional: the standalone finding_id (list_task_findings' finding_id field, NOT a node id) that this run RE-VERIFIES. When set, no new finding is created — the verified traffic_refs are bound to that existing finding, which is how a re-prova / re-check attaches fresh proof to a known vulnerability instead of registering a duplicate. The finding must belong to this task, and traffic_refs must carry the verified IDs. Do not set it when reporting a genuinely new defect."),
 	}, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
@@ -1814,6 +1815,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			AssetIDs                                     []json.RawMessage `json:"asset_ids"`
 			TrafficRefs                                  []db.TrafficRef   `json:"traffic_refs"`
 			EvidenceHintID                               json.RawMessage   `json:"evidence_hint_id"`
+			VerifiesFindingID                            json.RawMessage   `json:"verifies_finding_id"`
 		}
 		if err := json.Unmarshal(in, &a); err != nil {
 			return actool.Errorf(err.Error()), nil
@@ -1852,6 +1854,46 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
+		// Re-verification of a known finding: never mint a new finding — attach the
+		// freshly verified traffic to the one named. This is the deterministic path a
+		// re-prova uses, so the proof lands on the ORIGINAL finding regardless of
+		// whether fuzzy dedup would have recognized a re-worded candidate (which it
+		// often cannot: a re-run re-derives different asset ids and re-words the class).
+		if vid := pid(a.VerifiesFindingID); vid > 0 {
+			nodeID, ok := t.findingInTask(vid)
+			if !ok {
+				return actool.Errorf(fmt.Sprintf("verifies_finding_id %d is not a finding in this task; pass the finding_id from list_task_findings (its finding_id field, not a node id), or omit it to register a new finding.", vid)), nil
+			}
+			if !findingTrafficBindingEnabled() {
+				return actool.Errorf(fmt.Sprintf("verifies_finding_id %d was set but automatic traffic binding is OFF on this server, so no traffic can be attached here; bind manually on the findings page, or omit verifies_finding_id.", vid)), nil
+			}
+			if len(refs) == 0 {
+				return actool.Errorf(fmt.Sprintf("verifies_finding_id %d was set but no traffic_refs were provided; a re-verification must carry the verified proof traffic to bind. Pass traffic_refs (search and verify them first), or omit verifies_finding_id.", vid)), nil
+			}
+			binder := t.findingTrafficBinder()
+			if binder == nil {
+				return actool.Errorf("traffic evidence store unavailable; nothing was bound and no finding was created"), nil
+			}
+			traffic, err := binder.Bind(ctx, vid, refs)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			stripTrafficBodies(traffic)
+			if t.notify != nil {
+				t.notify()
+			}
+			res := map[string]any{
+				"finding_id":      vid,
+				"finding_node_id": nodeID,
+				"evidence_status": "bound_to_existing",
+				"traffic":         traffic,
+				"note": fmt.Sprintf("Re-verification: bound %d traffic ref(s) to existing finding_id %d (exploration node %d); no new finding was created and its report is marked pending update. "+
+					"To raise it to verified, call update_finding_report (finding_id takes the NODE id %d) with poe_level and evidence_quotes read verbatim from the bound proof via get_finding_traffic.",
+					len(traffic.Bindings), vid, nodeID, nodeID),
+			}
+			raw, _ := json.Marshal(res)
+			return actool.Text(fmt.Sprintf("re-verification bound to finding_id %d (node %d)\n%s", vid, nodeID, raw)), nil
+		}
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
@@ -1877,8 +1919,17 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					dup.Fingerprint, dup.FindingID, dup.NodeID, dup.NodeID),
 			}
+			lead := fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again", dup.FindingID, dup.NodeID, dup.Fingerprint)
+			if traffic, bound := t.extendExistingFinding(ctx, dup.FindingID, refs); bound {
+				res["evidence_status"] = "bound_to_existing"
+				res["traffic"] = traffic
+				res["note"] = fmt.Sprintf("Deterministic fingerprint (%s) matched already registered finding_id %d (exploration node %d), so no new finding was created and this run's %d verified traffic ref(s) were bound to it (its report is now pending update). "+
+					"To raise it to verified, call update_finding_report with finding_id=%d (the NODE id) plus poe_level and evidence_quotes read verbatim from the bound proof.",
+					dup.Fingerprint, dup.FindingID, dup.NodeID, len(traffic.Bindings), dup.NodeID)
+				lead = fmt.Sprintf("finding matched existing finding_id %d (node %d) — bound %d traffic ref(s) to it instead of registering a duplicate", dup.FindingID, dup.NodeID, len(traffic.Bindings))
+			}
 			raw, _ := json.Marshal(res)
-			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
+			return actool.Text(fmt.Sprintf("%s\n%s", lead, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
 			res := map[string]any{
 				"duplicate_of_finding_id":      ans.DuplicateOf,
@@ -1890,8 +1941,17 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					ans.DuplicateOf, ans.DuplicateOfNode, ans.DuplicateOfNode),
 			}
+			lead := fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence)
+			if traffic, bound := t.extendExistingFinding(ctx, ans.DuplicateOf, refs); bound {
+				res["evidence_status"] = "bound_to_existing"
+				res["traffic"] = traffic
+				res["note"] = fmt.Sprintf("Triage matched this finding to already registered finding_id %d (exploration node %d), so no new finding was created and this run's %d verified traffic ref(s) were bound to it (its report is now pending update). "+
+					"To raise it to verified, call update_finding_report with finding_id=%d (the NODE id) plus poe_level and evidence_quotes read verbatim from the bound proof.",
+					ans.DuplicateOf, ans.DuplicateOfNode, len(traffic.Bindings), ans.DuplicateOfNode)
+				lead = fmt.Sprintf("finding matched to existing finding_id %d (node %d) — bound %d traffic ref(s) to it instead of registering a duplicate", ans.DuplicateOf, ans.DuplicateOfNode, len(traffic.Bindings))
+			}
 			raw, _ := json.Marshal(res)
-			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
+			return actool.Text(fmt.Sprintf("%s\n%s", lead, raw)), nil
 		}
 		var recorded *db.RecordedFinding
 		if t.findingRecorder != nil {

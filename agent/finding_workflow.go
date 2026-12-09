@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 
 	"github.com/Autumn-27/artex/db"
@@ -252,6 +254,74 @@ func (t *ToolSet) findingRefsFromHint(hintID int64, explicit []db.TrafficRef) ([
 		return nil, err
 	}
 	return db.NormalizeTrafficRefs(append(append([]db.TrafficRef{}, explicit...), payload.Refs...))
+}
+
+// findingTrafficBinder returns the host evidence store's bind-to-existing path
+// when the injected recorder provides it (the real *evidence.Store does; test
+// recorders that implement only Record do not), else nil.
+func (t *ToolSet) findingTrafficBinder() FindingTrafficBinder {
+	if b, ok := t.findingRecorder.(FindingTrafficBinder); ok {
+		return b
+	}
+	return nil
+}
+
+// findingInTask resolves a standalone finding_id to its exploration node id when
+// the finding belongs to THIS task, so a re-verification cannot bind fresh
+// traffic onto another task's finding. It enriches the task's own finding nodes
+// and matches the resolved finding_id — no ID guessing; (0,false) when absent.
+func (t *ToolSet) findingInTask(findingID int64) (nodeID int64, ok bool) {
+	if t.ts == nil || findingID <= 0 {
+		return 0, false
+	}
+	nodes, err := t.ts.ListByKind(db.KindFinding, 500)
+	if err != nil {
+		return 0, false
+	}
+	if err := t.ts.PopulateFindingTrafficIDs(nodes); err != nil {
+		return 0, false
+	}
+	for _, n := range nodes {
+		if n != nil && n.FindingID == findingID {
+			return n.ID, true
+		}
+	}
+	return 0, false
+}
+
+// extendExistingFinding attaches the verified refs a re-verification carried to
+// the finding it re-proves, via the same bind path as bind_finding_traffic
+// (idempotent: ON CONFLICT DO NOTHING). Returns the bound traffic and true when
+// a bind was attempted and succeeded; (nil,false) when binding is off, no refs,
+// no binder, or the bind failed (the caller then falls back to its plain reply).
+func (t *ToolSet) extendExistingFinding(ctx context.Context, findingID int64, refs []db.TrafficRef) (*db.FindingTraffic, bool) {
+	if findingID <= 0 || len(refs) == 0 || !findingTrafficBindingEnabled() {
+		return nil, false
+	}
+	binder := t.findingTrafficBinder()
+	if binder == nil {
+		return nil, false
+	}
+	traffic, err := binder.Bind(ctx, findingID, refs)
+	if err != nil {
+		slog.Warn("[finding] carry-over bind to existing finding failed", "finding", findingID, "err", err)
+		return nil, false
+	}
+	stripTrafficBodies(traffic)
+	return traffic, true
+}
+
+// stripTrafficBodies clears the head blocks before a binding goes back to the
+// model: report_finding's first line keeps the node-ID contract, and the bodies
+// are read separately via get_finding_traffic.
+func stripTrafficBodies(traffic *db.FindingTraffic) {
+	if traffic == nil {
+		return
+	}
+	for i := range traffic.Bindings {
+		traffic.Bindings[i].Snapshot.ReqHead = ""
+		traffic.Bindings[i].Snapshot.RespHead = ""
+	}
 }
 
 // findingVerificationGuidance tells the report writer how to declare proof

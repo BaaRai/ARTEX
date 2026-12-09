@@ -232,6 +232,23 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	if len(toolErrors) > 0 {
 		detail += " Tool failures: " + strings.Join(toolErrors, "; ")
 	}
+	// Make a stall actionable: name the in-scope assets that are still untested so
+	// the operator reading the needs_attention reason, and the planner's own retry
+	// round (which receives this text as a recovery trigger), can target real
+	// uncovered surface instead of re-proposing duplicates of already-done work.
+	if !tools.coverageDisabled && tools.as != nil && tools.taskID > 0 {
+		if untested, total, uerr := tools.as.ListUntestedAssets(tools.taskID, explorationID(ts), "", 8, 0); uerr == nil && total > 0 {
+			labels := make([]string, 0, len(untested))
+			for _, a := range untested {
+				labels = append(labels, a.Type+":"+a.Label)
+			}
+			detail += fmt.Sprintf(" %d in-scope asset(s) still untested", total)
+			if len(labels) > 0 {
+				detail += " (e.g. " + strings.Join(labels, ", ") + ")"
+			}
+			detail += "; dispatch a deep intent against uncovered surface before parking, or report_planning_wait if genuinely blocked."
+		}
+	}
 	if refused {
 		detail = "provider refused the request; do not automatically retry. " + detail
 	}
