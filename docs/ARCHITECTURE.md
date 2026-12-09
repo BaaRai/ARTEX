@@ -74,6 +74,17 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
 8. **Completion.** `prove_goal` marks a goal met; the last met goal completes the task.
    `goal_met` is deliberately unbound by default because it bypasses per-goal proof.
 
+### Traffic retention
+
+Recorded exchanges can outgrow the disk; bound finding evidence cannot. The
+`traffic_retention_days` setting (System → Settings, `0` = keep forever, the default)
+drives an hourly server-side sweep and an on-demand
+`POST /api/traffic/retention/run` ("Prune now"). The sweep calls
+`traffic.DeleteOlderThan(cutoff)` (`server/traffic_retention.go`), which reuses the
+staged host-tree deletion, blob GC and incremental index reclamation of the manual
+deletes. Evidence snapshots live in the evidence store and are untouched, so findings
+keep their receipts after the raw capture is gone.
+
 ## 4. Execution control
 
 - **Per-task context:** pause/cancel/kill attach a named cause via

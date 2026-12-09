@@ -50,6 +50,8 @@ export type SettingsRequest =
   | "globalProxy"
   | "globalProxyTest"
   | "workers"
+  | "retention"
+  | "prune"
   | "test";
 
 export type SystemSettingsPageState = {
@@ -60,6 +62,8 @@ export type SystemSettingsPageState = {
   apiKeys: Record<ApiKeyProvider, ApiKeyField>;
   globalProxy: string;
   runtime: RuntimeSettings;
+  /** Traffic retention in days, as typed; "0" keeps traffic forever. */
+  trafficRetention: string;
   requests: Requests<SettingsRequest>;
 };
 
@@ -72,6 +76,7 @@ export type SystemSettingsPageAction =
   | { type: "apiKeyInputChanged"; provider: ApiKeyProvider; input: string }
   | { type: "apiKeySaved"; provider: ApiKeyProvider; settings: Settings }
   | { type: "globalProxyChanged"; value: string }
+  | { type: "retentionChanged"; value: string }
   | { type: "runtimeChanged"; patch: Partial<RuntimeSettings> };
 
 export const initialSystemSettingsPageState: SystemSettingsPageState = {
@@ -91,6 +96,7 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
   },
   globalProxy: "",
   runtime: { pythonInterpreter: "", workers: "3" },
+  trafficRetention: "0",
   requests: createRequests<SettingsRequest>([
     "save",
     "braveKey",
@@ -100,6 +106,8 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     "globalProxy",
     "globalProxyTest",
     "workers",
+    "retention",
+    "prune",
     "test",
   ]),
 };
@@ -135,6 +143,7 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
   next = setApiKey(next, "tavily", { set: !!s.tavily_key_set });
   next = setApiKey(next, "keenable", { set: !!s.keenable_key_set });
   next = setSlice(next, "globalProxy", s.global_proxy ?? "");
+  next = setSlice(next, "trafficRetention", String(s.traffic_retention_days ?? 0));
   return setSlice(
     next,
     "runtime",
@@ -158,6 +167,8 @@ export function systemSettingsPageReducer(
       return setSlice(state, "switches", mergePatch(state.switches, { [action.key]: action.value }));
     case "webSearchChanged":
       return setSlice(state, "webSearch", mergePatch(state.webSearch, action.patch));
+    case "retentionChanged":
+      return setSlice(state, "trafficRetention", action.value);
     case "apiKeyInputChanged":
       return setApiKey(state, action.provider, { input: action.input });
     case "apiKeySaved":
