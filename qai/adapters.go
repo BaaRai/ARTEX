@@ -378,7 +378,7 @@ func (a *Adapter) Submit(ctx context.Context, client *Client, cfg ProviderConfig
 	if _, err := client.Do(ctx, "POST", path, payload, &raw); err != nil {
 		return nil, nil, err
 	}
-	extID := deepString(raw, "id", "job_id", "jobId", "task_id", "taskId", "task_arn", "arn", "name", "operation")
+	extID := deepString(raw, "id", "job_id", "jobId", "task_id", "taskId", "quantumTaskArn", "task_arn", "arn", "name", "operation")
 	if extID == "" {
 		// A synchronous response is still a valid result: there is no job to poll.
 		res := resultFrom(raw)
@@ -473,11 +473,12 @@ func resultFrom(raw map[string]any) Result {
 			res.State = StateFailed
 		}
 	}
-	if counts := deepValueAny(raw, "counts", "histogram", "measurement_counts", "measurementCounts"); counts != nil {
+	if counts := deepValueAny(raw, "counts", "histogram", "measurement_counts", "measurementCounts", "measurementProbabilities", "quasi_dists"); counts != nil {
 		if m, ok := normalizeCounts(counts); ok {
 			res.Counts = m
 		}
 	}
+	extractNativeVendorResults(raw, &res)
 	if text := deepString(raw, "text", "output", "answer"); text != "" {
 		res.Text = text
 	}
@@ -541,6 +542,148 @@ func normalizeCounts(v any) (map[string]int, bool) {
 		}
 	}
 	return out, true
+}
+
+func extractNativeVendorResults(raw map[string]any, res *Result) {
+	if res == nil || len(raw) == 0 {
+		return
+	}
+	// D-Wave Leap SAPI: {"answer": {"solutions": [[0,1,1]], "energies": [-8.0], "num_occurrences": [100]}}
+	if ans, ok := deepValue(raw, "answer").(map[string]any); ok {
+		if sols, ok := ans["solutions"].([]any); ok && len(sols) > 0 {
+			occs, _ := ans["num_occurrences"].([]any)
+			if energies, ok := ans["energies"].([]any); ok {
+				res.Values["energies"] = energies
+			}
+			counts := map[string]int{}
+			for i, row := range sols {
+				vec, ok := row.([]any)
+				if !ok || len(vec) == 0 {
+					continue
+				}
+				var sb strings.Builder
+				for _, bit := range vec {
+					switch v := bit.(type) {
+					case float64:
+						if int(v) != 0 {
+							sb.WriteByte('1')
+						} else {
+							sb.WriteByte('0')
+						}
+					case int:
+						if v != 0 {
+							sb.WriteByte('1')
+						} else {
+							sb.WriteByte('0')
+						}
+					}
+				}
+				occ := 1
+				if i < len(occs) {
+					if f, ok := occs[i].(float64); ok && int(f) > 0 {
+						occ = int(f)
+					} else if iv, ok := occs[i].(int); ok && iv > 0 {
+						occ = iv
+					}
+				}
+				counts[sb.String()] += occ
+			}
+			if len(counts) > 0 && res.Counts == nil {
+				res.Counts = counts
+				res.Values["bitstring"] = topBitstring(counts)
+			}
+		}
+	}
+
+	// IBM Qiskit Runtime Sampler V2: {"results": [{"data": {"meas": {"samples": ["0x0", "0x3"]}}}]}
+	if res.Counts == nil {
+		if results, ok := deepValue(raw, "results").([]any); ok && len(results) > 0 {
+			if first, ok := results[0].(map[string]any); ok {
+				if data, ok := first["data"].(map[string]any); ok {
+					for _, reg := range data {
+						regMap, ok := reg.(map[string]any)
+						if !ok {
+							continue
+						}
+						if samples, ok := regMap["samples"].([]any); ok && len(samples) > 0 {
+							if counts := countsFromSampleStrings(samples); len(counts) > 0 {
+								res.Counts = counts
+								res.Values["bitstring"] = topBitstring(counts)
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func countsFromSampleStrings(samples []any) map[string]int {
+	rawStrs := make([]string, 0, len(samples))
+	maxHexBits := 0
+	allHex := true
+	for _, s := range samples {
+		str, ok := s.(string)
+		if !ok || strings.TrimSpace(str) == "" {
+			continue
+		}
+		str = strings.TrimSpace(str)
+		rawStrs = append(rawStrs, str)
+		if strings.HasPrefix(str, "0x") || strings.HasPrefix(str, "0X") {
+			if val, err := parseUintBits(str[2:]); err == nil {
+				if b := bitLen(val); b > maxHexBits {
+					maxHexBits = b
+				}
+				continue
+			}
+		}
+		allHex = false
+	}
+	if len(rawStrs) == 0 {
+		return nil
+	}
+	if maxHexBits < 2 {
+		maxHexBits = 2
+	}
+	counts := map[string]int{}
+	for _, str := range rawStrs {
+		if allHex && (strings.HasPrefix(str, "0x") || strings.HasPrefix(str, "0X")) {
+			if val, err := parseUintBits(str[2:]); err == nil {
+				counts[formatUintBits(val, maxHexBits)]++
+				continue
+			}
+		}
+		counts[str]++
+	}
+	return counts
+}
+
+func parseUintBits(hexStr string) (uint64, error) {
+	var v uint64
+	_, err := fmt.Sscanf(hexStr, "%x", &v)
+	return v, err
+}
+
+func bitLen(v uint64) int {
+	n := 0
+	for v > 0 {
+		n++
+		v >>= 1
+	}
+	return n
+}
+
+func formatUintBits(v uint64, width int) string {
+	buf := make([]byte, width)
+	for i := 0; i < width; i++ {
+		if (v & (1 << i)) != 0 {
+			buf[width-1-i] = '1'
+		} else {
+			buf[width-1-i] = '0'
+		}
+	}
+	return string(buf)
 }
 
 func marshalRaw(v any) json.RawMessage {

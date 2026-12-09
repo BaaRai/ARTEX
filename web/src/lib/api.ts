@@ -86,6 +86,7 @@ import type {
   QAIStatus,
   QAITestPreset,
   QAITestPresetResult,
+  QAITLSProbeResult,
   QAIToolMeta,
   QAIVendor,
   QDTInput,
@@ -1644,6 +1645,8 @@ export const api = {
     post<{ ok: boolean; provider_id: number; vendor: string; base_url: string }>("/qai/sdks/autoconfigure", {}),
   qaiPresets: () => get<{ presets: QAITestPreset[] }>("/qai/presets"),
   qaiRunPreset: (id: string) => post<QAITestPresetResult>("/qai/presets/run", { id }),
+  qaiTLSProbe: (target: string, insecure_skip_verify = false) =>
+    post<QAITLSProbeResult>("/qai/tls-probe", { target, insecure_skip_verify }),
 
   // ---- QUARTEX-QRT ----
   qrtGraphs: (task?: string) => get<{ graphs: QRTGraphSummary[] }>(`/qrt/graphs${tq(task)}`),
@@ -1652,7 +1655,7 @@ export const api = {
   qrtOptimize: (body: {
     task_id: number;
     graph_id: number;
-    mode?: "qubo" | "qaoa";
+    mode?: "sa" | "qubo" | "qaoa";
     vendor?: string;
     backend?: string;
     shots?: number;
@@ -1705,6 +1708,7 @@ export const api = {
     discount?: number;
     penalty?: number;
     max_candidates?: number;
+    mode?: "sa" | "qubo";
     vendor?: string;
     backend?: string;
     shots?: number;

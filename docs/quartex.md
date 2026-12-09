@@ -22,7 +22,8 @@ randomness, and for assessing whether a target's cryptography survives Shor/Grov
 | HTTP client | `qai/client.go` | Bearer/API-key/OAuth2/Azure/AWS SigV4 auth, proxy, timeouts, `status <code>:` errors |
 | Vendor adapters | `qai/adapters.go` | Vendor-specific wire payloads + REST paths + normalized submit/poll/cancel/random envelopes |
 | Local simulator | `qai/simulator.go` | In-process OpenQASM 3 statevector simulator, SA QUBO solver, and local QRNG (`local://in-process`) |
-| SDK & test lab | `qai/sdk.go` | Allowlisted SDK catalog/installer + automated PQC/ML-KEM/ML-DSA/Hybrid/X25519MLKEM768/HNDL test presets |
+| SDK & test lab | `qai/sdk.go` | Allowlisted SDK installer in `~/.artex/qai-venv` + 6 automated PQC/quantum test presets |
+| TLS PQC probe | `qai/tls_probe.go` | Active TLS 1.3 `X25519MLKEM768` handshake check for authorized targets |
 | Engine | `qai/engine.go` | Provider selection, capability checks, job lifecycle, in-memory/store ledger |
 | LLM backend | `qai/provider.go` | `FormatQuantum` / `format=quantum` implements the `llm.Provider` contract |
 | PQC analysis | `qai/pqc.go` | 14 detectors + NIST migration checklist |
@@ -124,6 +125,7 @@ All routes require the normal ARTEX bearer token.
 | POST | `/api/qai/sdks/autoconfigure` | Auto-configure and activate the in-process local simulator |
 | GET | `/api/qai/presets` | List built-in PQC and quantum test presets |
 | POST | `/api/qai/presets/run` | Run an automated PQC preset scan and local simulator check |
+| POST | `/api/qai/tls-probe` | Active TLS 1.3 `X25519MLKEM768` hybrid key-exchange probe |
 | GET | `/api/qai/jobs` | Recent jobs |
 | GET | `/api/qai/jobs/{id}` | One job |
 | POST | `/api/qai/jobs/{id}/cancel` | Cancel a job (if the vendor exposes a cancel endpoint) |
@@ -276,12 +278,11 @@ graph can be exported as a CycloneDX-shaped CBOM following arXiv:2503.19531; see
 
 ### Limitations
 
-- The QRT extractor uses structured X.509/JWT/TLS directive parsers plus regex/PQC rules, not a
-  full live TLS handshake parser. Feed it PEM/DER certificates, JWTs, server configs or captured
-  text you already have.
-- The QAOA ansatz is illustrative, not a problem-encoded circuit. Use `qubo` (remote annealing) or
-  `sa` (local Simulated Annealing) for real QUBO optimization.
-- Local Simulated Annealing and greedy fallback are classical solvers, not quantum hardware results.
+- `qaiqrt/parse.go` runs real `crypto/x509`, JWT header, and TLS directive parsing on captured evidence, while `POST /api/qai/tls-probe` (`ProbeTLSPQC`) tests live endpoints for TLS 1.3 `X25519MLKEM768` negotiation.
+- `qaiqrt.BuildQAOAFromQUBO` encodes linear (`rz`) and quadratic (`cx; rz; cx`) Ising terms directly from the QUBO matrix with fixed p=1 angles (`gamma = pi/4`, `beta = pi/8`). Prefer `mode: "sa"` (default in the QRT Task UI) for real QUBO and Dynamic Waves decision quality.
+- Local Simulated Annealing and in-process simulation are classical solvers, not quantum hardware results.
+- SDK installs from the UI target `~/.artex/qai-venv` (override with `ARTEX_QAI_VENV`) to avoid system PEP 668 errors.
+- Wire fixtures are validated in tests for `ibm-quantum`, `aws-braket`, and `dwave`; other cloud vendors should use a local/cloud gateway until tested against live tenant credentials.
 
 ## QUARTEX-QDT: crypto decryption twin
 
@@ -324,3 +325,11 @@ hints. Runs are persisted with their objective, schedule, budget usage and Markd
 - Half-life is a transparent heuristic over captured evidence, not a cryptanalytic complexity proof.
 - QDT does not automatically read retention policies; supply `default_retention_years` or per-rule /
   per-asset `retention` values from your data inventory.
+
+## Upstream PR split guide (`BaaRai/ARTEX`)
+
+To respect the upstream ~2,500-line / 15-file review guideline from PR #731 and resolve migration conflicts with `upstream/main`:
+
+1. **PR 3A — Core QAI & Local Simulator (`qai/` + unit tests)**: `vendors.go`, `config.go`, `client.go`, `adapters.go`, `simulator.go`, `pqc.go`, `tls_probe.go`, `sdk.go`, `engine.go`.
+2. **PR 3B — Crypto Graph, CBOM, QDT & Solvers (`qaiqrt/` + unit tests)**: `parse.go`, `build.go`, `cbom.go`, `optimize.go`, `qdt.go`, `dynamic.go`, `report.go`.
+3. **PR 3C — Persistence, HTTP API & Web UI**: renumbered migrations above `upstream/main` `HEAD`, `db/quartex*.go`, `server/quartex*.go`, `server/server.go`, and `web/src/...`.

@@ -120,6 +120,14 @@ func (c *Client) authorize(ctx context.Context, req *http.Request, body []byte) 
 		req.Header.Set("Authorization", "Bearer "+tok)
 	case AuthAzureToken, AuthBearer:
 		req.Header.Set("Authorization", "Bearer "+c.cfg.Credential())
+		if c.cfg.Vendor == "ibm-quantum" {
+			req.Header.Set("IBM-API-Version", firstNonEmpty(c.cfg.Option("api_version"), "2024-09-01"))
+			if crn := c.cfg.Option("service_crn"); crn != "" {
+				req.Header.Set("Service-CRN", crn)
+			}
+		} else if c.cfg.Vendor == "dwave" {
+			req.Header.Set("X-Auth-Token", c.cfg.Credential())
+		}
 	case AuthAPIKey:
 		keyHeader := firstNonEmpty(c.cfg.Option("api_key_header"), "X-API-Key")
 		req.Header.Set(keyHeader, c.cfg.Credential())

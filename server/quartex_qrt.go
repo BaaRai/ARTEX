@@ -578,6 +578,7 @@ func (s *Server) pgQRTDynamicCreate(w http.ResponseWriter, r *http.Request) {
 		Discount        float64             `json:"discount"`
 		Penalty         float64             `json:"penalty"`
 		MaxCandidates   int                 `json:"max_candidates"`
+		Mode            string              `json:"mode"`
 		Vendor          string              `json:"vendor"`
 		Backend         string              `json:"backend"`
 		Shots           int                 `json:"shots"`
@@ -613,7 +614,7 @@ func (s *Server) pgQRTDynamicCreate(w http.ResponseWriter, r *http.Request) {
 		Periods: req.Periods, PeriodLabel: req.PeriodLabel,
 		BudgetPerPeriod: req.BudgetPerPeriod, RiskGrowth: req.RiskGrowth,
 		Discount: req.Discount, Penalty: req.Penalty, MaxCandidates: req.MaxCandidates,
-		Vendor: req.Vendor, Backend: req.Backend, Shots: req.Shots,
+		Mode: req.Mode, Vendor: req.Vendor, Backend: req.Backend, Shots: req.Shots,
 		Precedence: req.Precedence,
 	})
 	if err != nil {

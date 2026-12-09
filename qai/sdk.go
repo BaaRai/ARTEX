@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -27,8 +30,9 @@ type SDKSpec struct {
 // SDKStatus adds runtime installation status to SDKSpec.
 type SDKStatus struct {
 	SDKSpec
-	Installed       bool `json:"installed"`
-	PythonAvailable bool `json:"python_available"`
+	Installed       bool   `json:"installed"`
+	PythonAvailable bool   `json:"python_available"`
+	VenvPath        string `json:"venv_path,omitempty"`
 }
 
 // SDKInstallResult reports the outcome of installing an allowlisted SDK.
@@ -37,6 +41,7 @@ type SDKInstallResult struct {
 	OK                 bool   `json:"ok"`
 	Output             string `json:"output,omitempty"`
 	Error              string `json:"error,omitempty"`
+	VenvPath           string `json:"venv_path,omitempty"`
 	ProviderConfigured bool   `json:"provider_configured"`
 	ProviderID         int64  `json:"provider_id,omitempty"`
 	RequiresCredential bool   `json:"requires_credential,omitempty"`
@@ -85,7 +90,7 @@ var sdkCatalog = []SDKSpec{
 		Description:      "IBM Qiskit SDK, Qiskit Aer simulator, and IBM Quantum Runtime client.",
 		Packages:         []string{"qiskit", "qiskit-aer", "qiskit-ibm-runtime"},
 		ImportCheck:      "qiskit_aer",
-		InstallCmd:       "python3 -m pip install --user qiskit qiskit-aer qiskit-ibm-runtime",
+		InstallCmd:       "~/.artex/qai-venv/bin/pip install qiskit qiskit-aer qiskit-ibm-runtime",
 		AutoConfigVendor: "qiskit-aer",
 		AutoConfigURL:    "local://in-process",
 	},
@@ -97,7 +102,7 @@ var sdkCatalog = []SDKSpec{
 		Description:      "NVIDIA CUDA-Q quantum acceleration SDK and local GPU simulator.",
 		Packages:         []string{"cudaq"},
 		ImportCheck:      "cudaq",
-		InstallCmd:       "python3 -m pip install --user cudaq",
+		InstallCmd:       "~/.artex/qai-venv/bin/pip install cudaq",
 		AutoConfigVendor: "nvidia-quantum",
 		AutoConfigURL:    "local://in-process",
 	},
@@ -109,7 +114,7 @@ var sdkCatalog = []SDKSpec{
 		Description:      "AWS Braket Python SDK for circuit execution and annealing tasks.",
 		Packages:         []string{"amazon-braket-sdk"},
 		ImportCheck:      "braket",
-		InstallCmd:       "python3 -m pip install --user amazon-braket-sdk",
+		InstallCmd:       "~/.artex/qai-venv/bin/pip install amazon-braket-sdk",
 		AutoConfigVendor: "aws-braket",
 	},
 	{
@@ -120,7 +125,7 @@ var sdkCatalog = []SDKSpec{
 		Description:      "Microsoft Azure Quantum SDK for Q#, IonQ, Quantinuum, and QIO targets.",
 		Packages:         []string{"azure-quantum"},
 		ImportCheck:      "azure.quantum",
-		InstallCmd:       "python3 -m pip install --user azure-quantum",
+		InstallCmd:       "~/.artex/qai-venv/bin/pip install azure-quantum",
 		AutoConfigVendor: "azure-quantum",
 	},
 	{
@@ -131,7 +136,7 @@ var sdkCatalog = []SDKSpec{
 		Description:      "D-Wave Ocean tools for QUBO and Ising annealing via Leap.",
 		Packages:         []string{"dwave-ocean-sdk"},
 		ImportCheck:      "dwave.system",
-		InstallCmd:       "python3 -m pip install --user dwave-ocean-sdk",
+		InstallCmd:       "~/.artex/qai-venv/bin/pip install dwave-ocean-sdk",
 		AutoConfigVendor: "dwave",
 	},
 	{
@@ -142,7 +147,7 @@ var sdkCatalog = []SDKSpec{
 		Description:      "PennyLane differentiable quantum programming and photonic SDK.",
 		Packages:         []string{"pennylane"},
 		ImportCheck:      "pennylane",
-		InstallCmd:       "python3 -m pip install --user pennylane",
+		InstallCmd:       "~/.artex/qai-venv/bin/pip install pennylane",
 		AutoConfigVendor: "xanadu",
 	},
 	{
@@ -153,7 +158,7 @@ var sdkCatalog = []SDKSpec{
 		Description: "Python bindings for ML-KEM, ML-DSA, and hybrid post-quantum primitives.",
 		Packages:    []string{"liboqs-python"},
 		ImportCheck: "oqs",
-		InstallCmd:  "python3 -m pip install --user liboqs-python",
+		InstallCmd:  "~/.artex/qai-venv/bin/pip install liboqs-python",
 	},
 }
 
@@ -177,10 +182,36 @@ func sdkByID(id string) (SDKSpec, bool) {
 	return SDKSpec{}, false
 }
 
+func qaiVenvDir() string {
+	if raw := strings.TrimSpace(os.Getenv("ARTEX_QAI_VENV")); raw != "" {
+		return raw
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return filepath.Join(os.TempDir(), "artex-qai-venv")
+	}
+	return filepath.Join(home, ".artex", "qai-venv")
+}
+
+func qaiVenvPython(venvDir string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(venvDir, "Scripts", "python.exe")
+	}
+	return filepath.Join(venvDir, "bin", "python")
+}
+
 // DetectSDKStatus inspects whether Python and each allowlisted SDK are installed.
+// It prefers ARTEX's isolated virtualenv (~/.artex/qai-venv) and falls back to python3 on PATH.
 func DetectSDKStatus(ctx context.Context) []SDKStatus {
-	_, pyErr := exec.LookPath("python3")
-	pyAvail := pyErr == nil
+	venvDir := qaiVenvDir()
+	venvPy := qaiVenvPython(venvDir)
+	pyCmd := ""
+	if info, err := os.Stat(venvPy); err == nil && !info.IsDir() {
+		pyCmd = venvPy
+	} else if _, pyErr := exec.LookPath("python3"); pyErr == nil {
+		pyCmd = "python3"
+	}
+	pyAvail := pyCmd != ""
 	found := map[string]bool{}
 
 	if pyAvail {
@@ -196,7 +227,7 @@ for m in mods:
     except Exception:
         out[m] = False
 print(json.dumps(out))`
-		outBytes, err := exec.CommandContext(tctx, "python3", "-c", probe).Output()
+		outBytes, err := exec.CommandContext(tctx, pyCmd, "-c", probe).Output()
 		if err == nil {
 			_ = json.Unmarshal(outBytes, &found)
 		}
@@ -211,51 +242,73 @@ print(json.dumps(out))`
 			SDKSpec:         cp,
 			Installed:       installed,
 			PythonAvailable: pyAvail,
+			VenvPath:        venvDir,
 		})
 	}
 	return res
 }
 
-// InstallSDK installs one allowlisted SDK via `python3 -m pip install --user`.
+// InstallSDK installs one allowlisted SDK inside an isolated ARTEX virtualenv
+// (~/.artex/qai-venv or ARTEX_QAI_VENV) to avoid system PEP 668 conflicts.
 func InstallSDK(ctx context.Context, id string) (*SDKInstallResult, error) {
 	spec, ok := sdkByID(id)
 	if !ok {
 		return nil, fmt.Errorf("unknown SDK id %q", id)
 	}
+	venvDir := qaiVenvDir()
 	if spec.BuiltIn {
 		return &SDKInstallResult{
-			ID:     spec.ID,
-			OK:     true,
-			Output: "Built-in in-process QUARTEX simulator is ready.",
+			ID:       spec.ID,
+			OK:       true,
+			VenvPath: venvDir,
+			Output:   "Built-in in-process QUARTEX simulator is ready.",
 		}, nil
 	}
 	if _, err := exec.LookPath("python3"); err != nil {
 		return &SDKInstallResult{
-			ID:    spec.ID,
-			OK:    false,
-			Error: "python3 is not available on PATH",
+			ID:       spec.ID,
+			OK:       false,
+			VenvPath: venvDir,
+			Error:    "python3 is not available on PATH",
 		}, nil
 	}
 	tctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	args := append([]string{"-m", "pip", "install", "--user"}, spec.Packages...)
-	out, err := exec.CommandContext(tctx, "python3", args...).CombinedOutput()
+	venvPy := qaiVenvPython(venvDir)
+	if _, err := os.Stat(venvPy); err != nil {
+		if mkErr := os.MkdirAll(filepath.Dir(venvDir), 0o755); mkErr != nil {
+			return &SDKInstallResult{ID: spec.ID, OK: false, VenvPath: venvDir, Error: mkErr.Error()}, nil
+		}
+		if out, venvErr := exec.CommandContext(tctx, "python3", "-m", "venv", venvDir).CombinedOutput(); venvErr != nil {
+			return &SDKInstallResult{
+				ID:       spec.ID,
+				OK:       false,
+				VenvPath: venvDir,
+				Output:   strings.TrimSpace(string(out)),
+				Error:    "create venv: " + venvErr.Error(),
+			}, nil
+		}
+	}
+	args := append([]string{"-m", "pip", "install"}, spec.Packages...)
+	out, err := exec.CommandContext(tctx, venvPy, args...).CombinedOutput()
 	outStr := strings.TrimSpace(string(out))
 	if len(outStr) > 4096 {
 		outStr = outStr[len(outStr)-4096:]
 	}
 	if err != nil {
 		return &SDKInstallResult{
-			ID:     spec.ID,
-			OK:     false,
-			Output: outStr,
-			Error:  err.Error(),
+			ID:       spec.ID,
+			OK:       false,
+			VenvPath: venvDir,
+			Output:   outStr,
+			Error:    err.Error(),
 		}, nil
 	}
 	return &SDKInstallResult{
-		ID:     spec.ID,
-		OK:     true,
-		Output: outStr,
+		ID:       spec.ID,
+		OK:       true,
+		VenvPath: venvDir,
+		Output:   outStr,
 	}, nil
 }
 

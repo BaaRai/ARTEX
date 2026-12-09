@@ -34,7 +34,7 @@ export function QRTab({ taskId }: { taskId: string }) {
   const [graph, setGraph] = React.useState<QRTGraph | null>(null);
   const [run, setRun] = React.useState<QRTRun | null>(null);
   const [report, setReport] = React.useState("");
-  const [mode, setMode] = React.useState<"qubo" | "qaoa">("qubo");
+  const [mode, setMode] = React.useState<"sa" | "qubo" | "qaoa">("sa");
   const [budget, setBudget] = React.useState("3");
   const [vendor, setVendor] = React.useState("");
   const [retention, setRetention] = React.useState("7");
@@ -217,6 +217,7 @@ export function QRTab({ taskId }: { taskId: string }) {
         budget_per_period: Number(dynBudget) || 0,
         risk_growth: Number(dynRisk) || 0.12,
         discount: Number(dynDiscount) || 0,
+        mode: "sa",
       });
       setDynamicRun(res.dynamic_run);
       setDynamicReport("");
@@ -311,8 +312,9 @@ export function QRTab({ taskId }: { taskId: string }) {
                 id="qrt-mode"
                 className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
                 value={mode}
-                onChange={(e) => setMode(e.target.value as "qubo" | "qaoa")}
+                onChange={(e) => setMode(e.target.value as "sa" | "qubo" | "qaoa")}
               >
+                <option value="sa">Simulated Annealing (local, recommended)</option>
                 <option value="qubo">QUBO / annealing</option>
                 <option value="qaoa">QAOA / gate-based</option>
               </select>

@@ -2121,6 +2121,21 @@ export interface QAITestPresetResult {
   finding_note: string;
 }
 
+export interface QAITLSProbeResult {
+  target: string;
+  reachable: boolean;
+  tls_version?: string;
+  cipher_suite?: string;
+  key_exchange_group?: string;
+  hybrid_pqc: boolean;
+  post_quantum_ready: boolean;
+  cert_algorithm?: string;
+  cert_key_bits?: number;
+  cert_not_after?: string;
+  verdict: string;
+  error?: string;
+}
+
 // ---- QUARTEX-QRT (crypto graph + quantum migration) ----
 export interface QRTEvidenceRef {
   kind: string;

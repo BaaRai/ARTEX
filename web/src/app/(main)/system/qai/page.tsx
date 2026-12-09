@@ -37,6 +37,7 @@ import type {
   QAIStatus,
   QAITestPreset,
   QAITestPresetResult,
+  QAITLSProbeResult,
   QAIVendor,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -112,6 +113,9 @@ export default function QUARTEXPage() {
   const [sdks, setSdks] = React.useState<QAISDKStatus[]>([]);
   const [presets, setPresets] = React.useState<QAITestPreset[]>([]);
   const [presetResult, setPresetResult] = React.useState<QAITestPresetResult | null>(null);
+  const [tlsTarget, setTlsTarget] = React.useState("");
+  const [tlsInsecure, setTlsInsecure] = React.useState(false);
+  const [tlsResult, setTlsResult] = React.useState<QAITLSProbeResult | null>(null);
   const [activeTab, setActiveTab] = React.useState("providers");
   const [busy, setBusy] = React.useState(false);
 
@@ -302,6 +306,18 @@ export default function QUARTEXPage() {
     setPqcText(preset.sample);
     setActiveTab("pqc");
     toast.success(t("Preset loaded into Post-quantum scanner"));
+  };
+
+  const runTLSProbe = async () => {
+    setBusy(true);
+    try {
+      const r = await api.qaiTLSProbe(tlsTarget, tlsInsecure);
+      setTlsResult(r);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t("TLS probe failed"));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -527,6 +543,66 @@ export default function QUARTEXPage() {
               <Button onClick={() => void autoConfigureLocal()} disabled={busy}>
                 <ZapIcon className="size-4" /> {t("Auto-configure Local Simulator")}
               </Button>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>{t("Live TLS 1.3 X25519MLKEM768 Probe")}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="min-w-64 flex-1 space-y-1">
+                  <Label htmlFor="tls-probe-target">{t("Target host or URL")}</Label>
+                  <Input
+                    id="tls-probe-target"
+                    value={tlsTarget}
+                    placeholder="example.com:443"
+                    onChange={(e) => setTlsTarget(e.target.value)}
+                  />
+                </div>
+                <div className="flex items-center gap-2 rounded-md border px-3 py-2">
+                  <Switch id="tls-probe-insecure" checked={tlsInsecure} onCheckedChange={setTlsInsecure} />
+                  <Label htmlFor="tls-probe-insecure">{t("Allow self-signed certificate")}</Label>
+                </div>
+                <Button onClick={() => void runTLSProbe()} disabled={busy || !tlsTarget.trim()}>
+                  <ZapIcon className="size-4" /> {t("Probe TLS")}
+                </Button>
+              </div>
+              {tlsResult ? (
+                <div className="space-y-2 rounded-md border p-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge
+                      variant="outline"
+                      className={tlsResult.post_quantum_ready ? "text-emerald-500" : "text-amber-500"}
+                    >
+                      {tlsResult.post_quantum_ready ? t("Post-quantum ready") : t("Classical only")}
+                    </Badge>
+                    {tlsResult.tls_version ? (
+                      <Badge variant="secondary">
+                        {t("TLS Version")}: {tlsResult.tls_version}
+                      </Badge>
+                    ) : null}
+                    {tlsResult.key_exchange_group ? (
+                      <Badge variant="outline">
+                        {t("Key Exchange")}: {tlsResult.key_exchange_group}
+                      </Badge>
+                    ) : null}
+                    {tlsResult.cert_algorithm ? (
+                      <Badge variant="outline">
+                        {t("Certificate")}: {tlsResult.cert_algorithm} {tlsResult.cert_key_bits || ""}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <div className="text-sm">{tlsResult.verdict}</div>
+                  {tlsResult.cipher_suite ? (
+                    <div className="text-muted-foreground font-mono">
+                      {t("Cipher Suite")}: {tlsResult.cipher_suite}
+                    </div>
+                  ) : null}
+                  {tlsResult.error ? <div className="text-red-500">{tlsResult.error}</div> : null}
+                </div>
+              ) : null}
             </CardContent>
           </Card>
 

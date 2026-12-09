@@ -417,6 +417,20 @@ func (s *Server) pgQAIRunPreset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, res)
 }
 
+func (s *Server) pgQAITLSProbe(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Target             string `json:"target"`
+		InsecureSkipVerify bool   `json:"insecure_skip_verify"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	writeJSON(w, 200, qai.ProbeTLSPQC(ctx, body.Target, body.InsecureSkipVerify))
+}
+
 // seedQAITools registers the QUARTEX tools in the editable tools catalog with
 // default bindings. The first-insert-only semantics of SeedTool preserve any
 // operator edits across upgrades; RefreshToolDefaults handles explicit resets.
