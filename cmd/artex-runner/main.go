@@ -53,8 +53,19 @@ func buildBackend() (sandbox.Backend, error) {
 	workerImage := envOr(sandbox.EnvWorkerImage, sandbox.DefaultWorkerImage)
 	proxyImage := envOr(sandbox.EnvProxyImage, sandbox.DefaultProxyImage)
 
+	// A bad upstream stops the runner: tasks must never fall back to a direct
+	// egress the operator meant to route through a tunnel.
+	upstream := strings.TrimSpace(os.Getenv(sandbox.EnvEgressUpstream))
+	if upstream != "" {
+		if _, err := sandbox.ParseUpstreamProxy(upstream); err != nil {
+			return nil, fmt.Errorf("%s: %w", sandbox.EnvEgressUpstream, err)
+		}
+	}
 	switch kind := strings.ToLower(envOr(sandbox.EnvRunnerBackend, sandbox.BackendDocker)); kind {
 	case sandbox.BackendDocker:
+		if upstream != "" {
+			log.Printf("[runner] egress upstream proxy %s", sandbox.RedactProxyURL(upstream))
+		}
 		sock := envOr("DOCKER_SOCK", "/var/run/docker.sock")
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
 			sock = strings.TrimPrefix(dh, "unix://")
@@ -71,8 +82,12 @@ func buildBackend() (sandbox.Backend, error) {
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
+			EgressUpstream:    upstream,
 		}), nil
 	case sandbox.BackendKubernetes:
+		if upstream != "" {
+			return nil, fmt.Errorf("%s is not supported by the kubernetes backend (the proxy pod's NetworkPolicy would block it); unset it or use the docker backend", sandbox.EnvEgressUpstream)
+		}
 		cfg, err := sandbox.KubeConfigFromEnv()
 		if err != nil {
 			return nil, err

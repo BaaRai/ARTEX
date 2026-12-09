@@ -38,6 +38,44 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    `ARTEX_TASK_DNS` can pin the proxy's resolver; the worker never resolves
    names. Logs one JSON line per connection to `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
 
+## Routing worker traffic through an upstream proxy (SSH tunnel, VPN gateway)
+
+The **global proxy** in Settings applies to the panel's own traffic: the
+recording proxy, `WebFetch`, the HTTP tool and the browser MCP. It does **not**
+apply to commands in a task worker. A worker reaches the network only through
+its task's egress proxy, which dials targets directly, so with
+`ARTEX_SANDBOX=required` (the default) `curl`, `nmap`, Python and every other
+Bash command leave from the host's own address. The Settings connection test
+checks the panel path only.
+
+To send worker traffic through a tunnel or gateway, set on the **runner**:
+
+```bash
+ARTEX_EGRESS_UPSTREAM_PROXY=socks5://host.docker.internal:1080   # or http://host:3128
+```
+
+- Accepted: `socks5://`, `socks5h://` and `http://` (CONNECT), with optional
+  `user:pass@`. `https://` proxies are refused.
+- Every task's egress proxy then connects through it. The scope check, never-list,
+  DNS pinning and audit log run first and are unchanged. The proxy resolves a
+  name itself and asks the upstream to connect to the pinned address.
+- **Fail closed.** If the upstream cannot be reached, the connection is refused
+  (HTTP `502`, SOCKS5 reply `0x01`, audit decision `error`) and is never retried
+  directly. A tunnel that was not started means no worker egress, not a leak of
+  the real source address. An unparsable value stops the runner and the proxy.
+- The value is passed to the egress proxy container (visible to whoever can
+  inspect it on the Docker host, not to the worker) and is never logged with its
+  credentials. Proxy containers are recreated when the runner restarts, so restart
+  the runner after changing it.
+- The egress proxy runs in a container: `127.0.0.1` is the container itself. Reach
+  a tunnel on the host through `host.docker.internal` (Docker Desktop) or the host's
+  address on `egress-net`, and bind `ssh -D` to an address the container can reach
+  (`-D 0.0.0.0:1080` or the bridge address, not only `127.0.0.1`). Binding a SOCKS
+  port on a non-loopback address exposes it to that network: restrict it with a
+  firewall.
+- Not supported on the Kubernetes backend: the runner refuses to start with it set.
+- Not a global-proxy sync: the Settings value and this variable are independent.
+
 ## Running with the sandbox
 
 The runner, worker and proxy are part of `docker-compose.yml` and

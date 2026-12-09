@@ -44,6 +44,15 @@ func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.handlePlainHTTP(w, r)
 }
 
+// dialErrorStatus is the HTTP status of a refused dial: 502 when the upstream
+// proxy is down (nothing was denied), 403 for every other refusal.
+func dialErrorStatus(err error) int {
+	if errors.Is(err, ErrUpstreamUnavailable) {
+		return http.StatusBadGateway
+	}
+	return http.StatusForbidden
+}
+
 func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
 	if strings.Contains(raw, ":") {
 		h, ps, err := net.SplitHostPort(raw)
@@ -66,7 +75,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	up, addr, err := p.Policy.DialPinned(r.Context(), host, port, "https-connect")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusForbidden)
+		http.Error(w, err.Error(), dialErrorStatus(err))
 		return
 	}
 	defer up.Close()
@@ -103,7 +112,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	up, addr, err := p.Policy.DialPinned(r.Context(), host, port, "http")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusForbidden)
+		http.Error(w, err.Error(), dialErrorStatus(err))
 		return
 	}
 	defer up.Close()
@@ -221,8 +230,11 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 
 	up, addr, err := p.Policy.DialPinned(ctx, host, port, "socks5")
 	if err != nil {
-		// 0x02 = connection not allowed by ruleset
-		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		rep := byte(0x02) // connection not allowed by ruleset
+		if errors.Is(err, ErrUpstreamUnavailable) {
+			rep = 0x01 // general failure: the upstream proxy is down, not the target refused
+		}
+		_, _ = c.Write([]byte{0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
 	defer up.Close()

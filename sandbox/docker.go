@@ -41,6 +41,11 @@ type DockerConfig struct {
 	// upstream, per-request DNS overhead can exceed the egress proxy's
 	// resolve budget; explicit servers keep it low.
 	TaskDNS []string
+	// EgressUpstream is a proxy URL every task's egress proxy connects through
+	// (ARTEX_EGRESS_UPSTREAM_PROXY). Empty keeps the direct dial. A proxy
+	// container is recreated when the runner restarts, so a changed value
+	// reaches every task's next command.
+	EgressUpstream string
 }
 
 type taskContainers struct {
@@ -730,6 +735,12 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"NetworkMode":    netName,
 				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
 			},
+		}
+		// Omit the variable when unset so the serialized spec stays byte-identical
+		// to the pre-feature form for deployments without an upstream proxy.
+		if b.cfg.EgressUpstream != "" {
+			env := proxySpec["Env"].([]string)
+			proxySpec["Env"] = append(env, EnvEgressUpstream+"="+b.cfg.EgressUpstream)
 		}
 		// Omit "Dns" when unset so the serialized spec stays byte-identical
 		// to the pre-feature form for ARTEX_TASK_DNS-less deployments.

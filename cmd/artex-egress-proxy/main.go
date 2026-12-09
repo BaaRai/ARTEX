@@ -50,6 +50,18 @@ func main() {
 		}
 		policy.Never = append(policy.Never, pfx.Masked())
 	}
+	// An upstream proxy replaces the direct dial. It is all or nothing: a bad
+	// value stops the proxy, and a down upstream refuses the connection, so a
+	// worker never reaches a target from this host's own address.
+	upstream := strings.TrimSpace(os.Getenv(sandbox.EnvEgressUpstream))
+	if upstream != "" {
+		dial, err := sandbox.NewUpstreamDialer(upstream)
+		if err != nil {
+			log.Fatalf("[egress-proxy] invalid %s: %v", sandbox.EnvEgressUpstream, err)
+		}
+		policy.Dialer = dial
+		log.Printf("[egress-proxy] upstream=%s", sandbox.RedactProxyURL(upstream))
+	}
 	proxy := sandbox.NewEgressProxy(policy)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
