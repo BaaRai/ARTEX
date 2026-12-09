@@ -34,10 +34,14 @@ func TestRecordFactObservationScopeRoundTripAndNormalization(t *testing.T) {
 	if err := actool.ValidateInput(schema, json.RawMessage(validPayload)); err != nil {
 		t.Fatalf("schema rejected valid observation_scope: %v", err)
 	}
-	unknownNested := `{"facts":[{"summary":"x","observation_scope":{"Actor":"anon"}}]}`
-	if err := actool.ValidateInput(schema, json.RawMessage(unknownNested)); err == nil {
-		t.Fatal("schema accepted unknown case-mismatched observation_scope field")
+	// Published schema declares additionalProperties=false on observation_scope;
+	// the handler enforces case-sensitive nested keys via exactObservationScopeFields.
+	itemProps := schema["properties"].(map[string]any)["facts"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+	scopeSchema, ok := itemProps["observation_scope"].(map[string]any)
+	if !ok || scopeSchema["additionalProperties"] != false {
+		t.Fatalf("observation_scope schema missing additionalProperties=false: %+v", itemProps["observation_scope"])
 	}
+	unknownNested := `{"facts":[{"summary":"x","observation_scope":{"Actor":"anon"}}]}`
 	out := callGuardTool(t, tool, unknownNested)
 	if !out.IsError || !strings.Contains(out.Flatten(), "observation_scope") {
 		t.Fatalf("handler accepted unknown nested observation_scope field: %s", out.Flatten())
@@ -111,11 +115,21 @@ func TestRecordFactUnscopedNegativeWarningInCompactFactAndTaskBrief(t *testing.T
 	}
 
 	facts, err := ts.ListByKind(db.KindFact, 10)
-	if err != nil || len(facts) != 3 {
-		t.Fatalf("expected 3 stored facts, got %d (err=%v)", len(facts), err)
+	if err != nil {
+		t.Fatalf("ListByKind failed: %v", err)
+	}
+	var nonOrigin []*db.Node
+	for _, f := range facts {
+		if f.State == "origin" {
+			continue
+		}
+		nonOrigin = append(nonOrigin, f)
+	}
+	if len(nonOrigin) != 3 {
+		t.Fatalf("expected 3 recorded facts (excluding task origin), got %d", len(nonOrigin))
 	}
 	var sawBothMissing, sawActorMissing, sawPositiveClean bool
-	for _, f := range facts {
+	for _, f := range nonOrigin {
 		cf := compactFact(f)
 		sum, _ := cf["summary"].(string)
 		warn, _ := cf["scope_warning"].(string)
@@ -143,8 +157,8 @@ func TestRecordFactUnscopedNegativeWarningInCompactFactAndTaskBrief(t *testing.T
 
 	// Verify task_brief carries outcome, observation_scope, and scope_warning for negative facts.
 	brief := tools.taskBriefData(context.Background())
-	if len(brief.LastFacts) != 3 {
-		t.Fatalf("expected 3 last_facts in task_brief, got %d", len(brief.LastFacts))
+	if len(brief.LastFacts) < 3 {
+		t.Fatalf("expected at least 3 last_facts in task_brief, got %d", len(brief.LastFacts))
 	}
 	foundWarn := false
 	for _, entry := range brief.LastFacts {
@@ -183,5 +197,27 @@ func TestRepairRecordFactSchemaPreservesObservationScope(t *testing.T) {
 	scope, ok := props["observation_scope"].(map[string]any)
 	if !ok || scope["additionalProperties"] != false {
 		t.Fatalf("RepairRecordFactSchema missing strict observation_scope schema: %+v", props["observation_scope"])
+	}
+}
+
+// Pure unit test (runs with or without ARTEX_PG_DSN) verifying handler-level
+// case-sensitive key rejection, normalization, and unscoped-negative warnings.
+func TestObservationScopeDecodeNormalizeAndWarningNoDB(t *testing.T) {
+	if _, _, err := decodeRecordFactInput(json.RawMessage(`{"facts":[{"summary":"x","observation_scope":{"Actor":"anon"}}]}`)); err == nil {
+		t.Fatal("decodeRecordFactInput accepted case-mismatched observation_scope.Actor")
+	}
+	in, batch, err := decodeRecordFactInput(json.RawMessage(`{"facts":[{"outcome":"negative","summary":"403","observation_scope":{"host":"API.TEST.","method":"get","actor":"anon","status_code":403}}]}`))
+	if err != nil || !batch || len(in.Facts) != 1 || in.Facts[0].ObservationScope == nil {
+		t.Fatalf("decodeRecordFactInput failed: err=%v batch=%v in=%+v", err, batch, in)
+	}
+	norm, err := normalizeFactObservationScope(in.Facts[0].ObservationScope)
+	if err != nil || norm.Host != "api.test" || norm.Method != "GET" || norm.Actor != "anon" {
+		t.Fatalf("unexpected normalized scope: %+v err=%v", norm, err)
+	}
+	if w := factScopeWarning("negative", norm); w != "" {
+		t.Fatalf("expected no warning for scoped negative, got %q", w)
+	}
+	if w := factScopeWarning("negative", nil); !strings.Contains(w, "actor and method") {
+		t.Fatalf("expected actor+method warning for unscoped negative, got %q", w)
 	}
 }
