@@ -137,7 +137,9 @@ func TestNativeHTTPReceiptRealSends(t *testing.T) {
 }
 
 // The observer must see only responses that passed the required sandbox
-// transport. A task may allow the target but still forbid the recorder proxy.
+// transport. The built-in recorder proxy is the platform's own endpoint, so a
+// task that allows the target can reach it without listing loopback in scope;
+// the target URL is still checked, so a task that does not allow it is refused.
 func TestNativeHTTPReceiptRequiredSandbox(t *testing.T) {
 	sandboxRequired(t)
 	previous := egress.CurrentProfile()
@@ -159,14 +161,27 @@ func TestNativeHTTPReceiptRequiredSandbox(t *testing.T) {
 		t.Fatalf("allowed sandbox request: hits=%d activities=%+v", hits.Load(), activities)
 	}
 
-	proxyDenied := agent.WithSandboxRunInfo(base, agent.SandboxRunInfo{
+	// The recorder proxy is exempt, so the target alone is enough. The target
+	// still passed CheckURL, which is the policy decision that matters.
+	recorderExempt := agent.WithSandboxRunInfo(base, agent.SandboxRunInfo{
 		TaskID: "42", ScopeCIDRs: []string{"127.0.0.2/32"},
 	})
-	result, err := s.runHTTPTool(proxyDenied, "assessment_label_test", execJSON(t, spec), nil, nil)
-	if err != nil || !result.IsError || !strings.Contains(result.Flatten(), "egress denied") {
-		t.Fatalf("proxy denial: result=%s err=%v", result.Flatten(), err)
+	runAssessmentHTTPTool(t, s, recorderExempt, spec)
+	if hits.Load() != 2 || len(activities) != 2 ||
+		!strings.Contains(string(activities[1].Metadata), receiptDigest("sandbox-allowed")) {
+		t.Fatalf("recorder-exempt sandbox request: hits=%d activities=%+v", hits.Load(), activities)
 	}
-	if hits.Load() != 1 || len(activities) != 1 {
+
+	// Exempting the recorder must not exempt the target: a task that does not
+	// allow it is refused before any request is made.
+	targetDenied := agent.WithSandboxRunInfo(base, agent.SandboxRunInfo{
+		TaskID: "42", ScopeCIDRs: []string{"192.0.2.0/24"},
+	})
+	result, err := s.runHTTPTool(targetDenied, "assessment_label_test", execJSON(t, spec), nil, nil)
+	if err != nil || !result.IsError || !strings.Contains(result.Flatten(), "egress denied") {
+		t.Fatalf("target denial: result=%s err=%v", result.Flatten(), err)
+	}
+	if hits.Load() != 2 || len(activities) != 2 {
 		t.Fatalf("denied sandbox request: hits=%d activities=%+v", hits.Load(), activities)
 	}
 }
