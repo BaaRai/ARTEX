@@ -35,7 +35,7 @@ type DiscoveryArtifact struct {
 func (a DiscoveryArtifact) MissingChecks() []string {
 	var missing []string
 	if strings.TrimSpace(a.WordlistRun.Wordlist) == "" || a.WordlistRun.EntriesTested < MinDiscoveryWordlistEntries {
-		missing = append(missing, fmt.Sprintf("(a) wordlist_run with non-empty wordlist (e.g. skills/api-recon/wordlists/api.txt) and entries_tested >= %d", MinDiscoveryWordlistEntries))
+		missing = append(missing, fmt.Sprintf("(a) wordlist_run with non-empty wordlist (e.g. /opt/wordlists/api.txt) and entries_tested >= %d", MinDiscoveryWordlistEntries))
 	}
 	if len(nonEmptyTrimmed(a.NestedPaths)) == 0 {
 		missing = append(missing, "(b) nested_paths under discovered routes")
