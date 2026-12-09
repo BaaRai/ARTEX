@@ -381,6 +381,10 @@ type RecordFindingInput struct {
 	VulnClass, Name, Severity, Summary, Evidence, Worker string
 	Counterevidence, ConfidenceRationale                 string // optional; "" = not given
 	AssetIDs                                             []int64
+	// FactIDs (wave 22): fact nodes this finding synthesizes. Each valid id
+	// becomes a fact --derived_from--> finding edge, which is what makes the
+	// finding's parents (lineage) measurable in graph queries.
+	FactIDs []int64
 }
 
 type RecordedFinding struct {
@@ -435,6 +439,24 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 	}
 	if in.IntentID > 0 {
 		if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id) VALUES($1,$2,$3,$4)`, in.ExplorationID, in.IntentID, RelYields, out.NodeID); err != nil {
+			return nil, err
+		}
+	}
+	// Wave 22 lineage: the facts this finding synthesizes. Each valid fact id
+	// becomes a fact --derived_from--> finding edge; without it a finding has
+	// no measurable parents (the arm-C severity gauge reads exactly this).
+	// Validation mirrors intent_id above: unknown or non-fact nodes are a
+	// caller error, not a silent drop. The PK (exploration_id,src_id,rel,dst_id)
+	// plus ON CONFLICT DO NOTHING makes repeated ids idempotent.
+	for _, factID := range in.FactIDs {
+		var ok bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='fact')`, factID, in.ExplorationID).Scan(&ok); err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("fact_ids: node %d is not a fact of this task", factID)
+		}
+		if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, in.ExplorationID, factID, RelDerivedFrom, out.NodeID); err != nil {
 			return nil, err
 		}
 	}
