@@ -403,16 +403,26 @@ func (b *DockerBackend) removeContainer(ctx context.Context, idOrName string) er
 }
 
 func (b *DockerBackend) startContainer(ctx context.Context, id string) error {
+	_, err := b.startContainerStatus(ctx, id)
+	return err
+}
+
+// startContainerStatus reports started=false when the container was already
+// running (HTTP 304).
+func (b *DockerBackend) startContainerStatus(ctx context.Context, id string) (started bool, err error) {
 	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/start", nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotModified {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("start container %s: HTTP %d: %s", id, resp.StatusCode, string(raw))
+	if resp.StatusCode == http.StatusNotModified {
+		return false, nil
 	}
-	return nil
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return false, fmt.Errorf("start container %s: HTTP %d: %s", id, resp.StatusCode, string(raw))
+	}
+	return true, nil
 }
 
 // A create that fails with 409 is usually an artifact of daemon contention:
@@ -674,7 +684,15 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs)
 
 	if tc.scopeHash == sh {
-		proxyOK := tc.proxyID != "" && b.startContainer(ctx, tc.proxyID) == nil
+		proxyOK := false
+		if tc.proxyID != "" {
+			started, err := b.startContainerStatus(ctx, tc.proxyID)
+			proxyOK = err == nil
+			if started {
+				// A restarted container can come back on a different address.
+				tc.proxyAddr = b.containerAddr(ctx, tc.proxyID, netName)
+			}
+		}
 		if !proxyOK && tc.proxyID != "" {
 			b.removeContainer(ctx, tc.proxyID)
 			tc.proxyID, tc.proxyAddr = "", ""

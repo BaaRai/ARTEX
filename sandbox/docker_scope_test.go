@@ -152,3 +152,94 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 		t.Fatalf("recreated proxy policy unexpectedly allowed evil.invalid")
 	}
 }
+
+func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+
+	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "7"}
+
+	var mu sync.Mutex
+	proxyStart := http.StatusNoContent
+	proxyIP := "172.29.0.2"
+	proxyInspects := 0
+
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /networks/artex-task-7":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": labels})
+		case "GET /networks/egress-net":
+			_, _ = w.Write([]byte("{}"))
+		case "GET /networks":
+			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+		case "DELETE /containers/artex-egress-7", "DELETE /containers/artex-worker-7":
+			w.WriteHeader(http.StatusNotFound)
+		case "POST /networks/egress-net/connect":
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /containers/create":
+			switch r.URL.Query().Get("name") {
+			case "artex-egress-7":
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
+			case "artex-worker-7":
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
+			default:
+				http.NotFound(w, r)
+			}
+		case "POST /containers/proxy-1/start":
+			w.WriteHeader(proxyStart)
+		case "POST /containers/worker-1/start":
+			w.WriteHeader(http.StatusNotModified)
+		case "GET /containers/proxy-1/json":
+			proxyInspects++
+			fmt.Fprintf(w, `{"NetworkSettings":{"Networks":{"artex-task-7":{"IPAddress":%q}}}}`, proxyIP)
+		case "POST /containers/worker-1/exec":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+		case "POST /exec/exec-1/start":
+			w.WriteHeader(http.StatusOK)
+		case "GET /exec/exec-1/json":
+			_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fake.Close)
+
+	transport := b.http.Transport.(*http.Transport)
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", fake.Listener.Addr().String())
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	exec := func(step string, wantIP string, wantInspects int) {
+		t.Helper()
+		resp, err := b.Exec(ctx, "7", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000})
+		if err != nil {
+			t.Fatalf("%s: Exec: %v", step, err)
+		}
+		if want := []string{"artex-egress-7", wantIP}; !slices.Equal(resp.ProxyHosts, want) {
+			t.Fatalf("%s: ProxyHosts = %q, want %q", step, resp.ProxyHosts, want)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if proxyInspects != wantInspects {
+			t.Fatalf("%s: proxy inspects = %d, want %d", step, proxyInspects, wantInspects)
+		}
+	}
+
+	exec("create", "172.29.0.2", 1)
+
+	mu.Lock()
+	proxyStart = http.StatusNotModified
+	mu.Unlock()
+	exec("already running", "172.29.0.2", 1)
+
+	mu.Lock()
+	proxyStart = http.StatusNoContent
+	proxyIP = "172.29.0.5"
+	mu.Unlock()
+	exec("restarted", "172.29.0.5", 2)
+}
