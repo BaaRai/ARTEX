@@ -285,3 +285,49 @@ func missingDiscoveryCoverageErrorForClaim(ts *db.ExplorationStore, claimText st
 	}
 	return fmt.Errorf("route space cannot be declared exhausted without a complete record_coverage discovery_artifact%s covering all 5 checks: (a) wordlist_run (e.g. skills/api-recon/wordlists/api.txt, entries_tested >= %d), (b) nested_paths under discovered routes, (c) parameters_tested, (d) method_matrix, (e) static_docs_js_reviewed; a shallow 404 on root nouns is not exhaustive", scopeNote, MinDiscoveryWordlistEntries)
 }
+
+// flexStrings decodes either a JSON array of strings or a single string, which
+// becomes a one-element list. Workers often send a bare string for a list field.
+type flexStrings []string
+
+func (f *flexStrings) UnmarshalJSON(b []byte) error {
+	var one string
+	if err := json.Unmarshal(b, &one); err == nil {
+		*f = flexStrings{one}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(b, &many); err != nil {
+		return fmt.Errorf("expected a list of strings (e.g. [\"/login\"]): %w", err)
+	}
+	*f = many
+	return nil
+}
+
+func (r *DiscoveryWordlistRun) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		Wordlist      string      `json:"wordlist"`
+		EntriesTested int         `json:"entries_tested"`
+		Discovered    flexStrings `json:"discovered"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	*r = DiscoveryWordlistRun{Wordlist: aux.Wordlist, EntriesTested: aux.EntriesTested, Discovered: aux.Discovered}
+	return nil
+}
+
+func (a *DiscoveryArtifact) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		WordlistRun          DiscoveryWordlistRun `json:"wordlist_run"`
+		NestedPaths          flexStrings          `json:"nested_paths"`
+		ParametersTested     flexStrings          `json:"parameters_tested"`
+		MethodMatrix         flexStrings          `json:"method_matrix"`
+		StaticDocsJSReviewed flexStrings          `json:"static_docs_js_reviewed"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	*a = DiscoveryArtifact{aux.WordlistRun, aux.NestedPaths, aux.ParametersTested, aux.MethodMatrix, aux.StaticDocsJSReviewed}
+	return nil
+}
