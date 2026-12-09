@@ -478,3 +478,17 @@ Correção: **US$ 80,13 → 48,35** (fantasma ≈ US$ 35 = cobração a preço O
 **Baseline de cadência NEXO (régua do passo 2):** intents/h medidos: 22h=7 · 23h=**19** (pico pós-consertos) · 00h(15min)=4 (~16/h). Refino nunca pode derrubar essa curva.
 
 **Próximo:** passo 2 (triagem 95 pending em thread paralela — PoE≥1, money-path exige PoC cross-user, nomear os 75 vazios, dedup) + passo 3 (isolamento por task) + passo 4 (A/B tier).
+
+### Onda 21 · complemento — arqueologia das máquinas + pré-registro do braço C
+
+**Pushback do arquiteto respondido com git:** as tarefas 1-12 correram 18/11→06/12. A maquinaria de encadeamento TODA precede essa era: `exploration_edges`/`parent_ids`/`derived_from`/`prove_goal`/`graph_overview` desde **26/07**; protocolo "Serial exploit chains" desde **08/10**; binding `traffic_ref` do prove_goal desde **10/09**. Única peça posterior: `factOnlyBlock` (23/11, midway — t1 anterior, t3-12 posteriores). Logo o null do frontier é LIMPO: Opus rodou tasks 1-12 com a maquinaria quase completa e não costurou critical/High-vivo nenhum (teto = 2 HIGH, ambas fp no PoC do triador).
+
+**Pré-registro do braço C (F8 — N baratos paralelos + merge), datado 09/12 antes de rodar:**
+- Candidatos: reruns de intents exhausted da Nexo com potencial de costura — **#5468 + #5501 (money-flow pro.nexo.com, duas tentativas já gastas) e #5484 (OAuth via /api/ challenge-exempt, casa com o medium #160 CF-bypass)**.
+- Régua (mesma do braço A, sem generosidade): **≥1 finding nascido da janela de merge, com linhagem parent_ids≥2, atingindo HIGH+ com PoC verificado**. Empate com A → mundo hacker-barato vence por preço (70×/call).
+- Janela de medição: ~6h pós-dispatch. Denominador único par-a-par: findings da janela ÷ custo served-ruler; split do triador na mesma régua (baú 102 = 5 confirmed · 2 fp · 30 dup · 65 pending; NEXO 4 pending).
+- Braço B permanece BASELINE observacional (4 findings/7h era deepseek-planner, máx MEDIUM). Braço A engatilhado na recarga Anthropic; recarga porteia só o A.
+
+**Juiz: dois bugs fechados** — host defasado (rewrite da policy, denies stale = 0/9 na janela pós-fix) + OWN-ACCOUNTS (pcckrl@gmail.com adicionado, deny 00:55 eliminado na fonte).
+
+**Bônus de costura já vivo:** borda `proves finding→goal = 1` — um finding da Nexo já provou goal via traffic_ref bound.
