@@ -2,7 +2,19 @@
 
 import * as React from "react";
 
-import { AtomIcon, Loader2Icon, PlayIcon, RefreshCwIcon, SaveIcon, StarIcon, Trash2Icon, ZapIcon } from "lucide-react";
+import {
+  AtomIcon,
+  CheckCircle2Icon,
+  DownloadIcon,
+  Loader2Icon,
+  PlayIcon,
+  RefreshCwIcon,
+  SaveIcon,
+  ShieldCheckIcon,
+  StarIcon,
+  Trash2Icon,
+  ZapIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -18,7 +30,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { QAIJob, QAIProvider, QAIStatus, QAIVendor } from "@/lib/types";
+import type {
+  QAIJob,
+  QAIProvider,
+  QAISDKStatus,
+  QAIStatus,
+  QAITestPreset,
+  QAITestPresetResult,
+  QAIVendor,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const NONE = "__none__";
@@ -48,6 +68,28 @@ function stateClass(state: string) {
   return "bg-muted text-muted-foreground";
 }
 
+function sdkStatusBadge(sdk: QAISDKStatus) {
+  if (sdk.built_in) {
+    return (
+      <Badge variant="outline" className="text-emerald-500">
+        {t("Built-in")}
+      </Badge>
+    );
+  }
+  if (sdk.installed) {
+    return (
+      <Badge variant="outline" className="text-emerald-500">
+        {t("Installed")}
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="text-muted-foreground">
+      {t("Not installed")}
+    </Badge>
+  );
+}
+
 export default function QUARTEXPage() {
   const [vendors, setVendors] = React.useState<QAIVendor[]>([]);
   const [providers, setProviders] = React.useState<QAIProvider[]>([]);
@@ -67,15 +109,28 @@ export default function QUARTEXPage() {
   const [runResult, setRunResult] = React.useState<unknown>(null);
   const [pqcText, setPqcText] = React.useState("");
   const [pqcResult, setPqcResult] = React.useState<unknown>(null);
+  const [sdks, setSdks] = React.useState<QAISDKStatus[]>([]);
+  const [presets, setPresets] = React.useState<QAITestPreset[]>([]);
+  const [presetResult, setPresetResult] = React.useState<QAITestPresetResult | null>(null);
+  const [activeTab, setActiveTab] = React.useState("providers");
   const [busy, setBusy] = React.useState(false);
 
   const load = React.useCallback(async () => {
     try {
-      const [v, p, s, j] = await Promise.all([api.qaiVendors(), api.qaiProviders(), api.qaiStatus(), api.qaiJobs(100)]);
+      const [v, p, s, j, sdkRes, preRes] = await Promise.all([
+        api.qaiVendors(),
+        api.qaiProviders(),
+        api.qaiStatus(),
+        api.qaiJobs(100),
+        api.qaiSDKs(),
+        api.qaiPresets(),
+      ]);
       setVendors(v.vendors ?? []);
       setProviders(p.providers ?? []);
       setStatus(s);
       setJobs(j.jobs ?? []);
+      setSdks(sdkRes.sdks ?? []);
+      setPresets(preRes.presets ?? []);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : t("Failed to load QUARTEX"));
     }
@@ -197,6 +252,58 @@ export default function QUARTEXPage() {
     }
   };
 
+  const autoConfigureLocal = async () => {
+    setBusy(true);
+    try {
+      await api.qaiAutoConfigureLocal();
+      toast.success(t("Local simulator configured and activated"));
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t("Failed to configure local simulator"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const installSDK = async (id: string) => {
+    setBusy(true);
+    try {
+      const r = await api.qaiInstallSDK(id, true);
+      if (!r.ok) {
+        toast.error(`${t("SDK install failed")}: ${r.error ?? r.output ?? ""}`);
+      } else if (r.requires_credential) {
+        toast.success(t("SDK installed; enter vendor credentials in Providers tab"));
+      } else {
+        toast.success(t("SDK installed"));
+      }
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t("SDK install failed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runPreset = async (id: string) => {
+    setBusy(true);
+    try {
+      const r = await api.qaiRunPreset(id);
+      setPresetResult(r);
+      toast.success(t("Preset test completed"));
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t("Preset test failed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loadPresetInPQC = (preset: QAITestPreset) => {
+    setPqcText(preset.sample);
+    setActiveTab("pqc");
+    toast.success(t("Preset loaded into Post-quantum scanner"));
+  };
+
   return (
     <div className="space-y-6 p-6">
       <div className="flex items-center justify-between gap-4">
@@ -240,9 +347,10 @@ export default function QUARTEXPage() {
         </Card>
       </div>
 
-      <Tabs defaultValue="providers">
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="flex-wrap">
           <TabsTrigger value="providers">{t("Providers")}</TabsTrigger>
+          <TabsTrigger value="sdk-lab">{t("SDKs & Test Lab")}</TabsTrigger>
           <TabsTrigger value="run">{t("Run a job")}</TabsTrigger>
           <TabsTrigger value="jobs">{t("Job ledger")}</TabsTrigger>
           <TabsTrigger value="pqc">{t("Post-quantum")}</TabsTrigger>
@@ -405,6 +513,116 @@ export default function QUARTEXPage() {
               </div>
             ) : null}
           </div>
+        </TabsContent>
+
+        <TabsContent value="sdk-lab" className="space-y-4">
+          <Card>
+            <CardContent className="flex flex-wrap items-center justify-between gap-4 p-4">
+              <div>
+                <div className="font-medium">{t("Quick local setup")}</div>
+                <div className="text-muted-foreground text-sm">
+                  {t("Run in-process OpenQASM 3, QUBO annealing, and QRNG tests with zero external setup.")}
+                </div>
+              </div>
+              <Button onClick={() => void autoConfigureLocal()} disabled={busy}>
+                <ZapIcon className="size-4" /> {t("Auto-configure Local Simulator")}
+              </Button>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <ShieldCheckIcon className="size-5" /> {t("Automated PQC & Quantum Test Presets")}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {presets.map((preset) => (
+                <Card key={preset.id} className="flex flex-col justify-between">
+                  <CardHeader className="pb-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant="outline">{preset.id.toUpperCase()}</Badge>
+                      <span className="text-muted-foreground font-mono text-xs">{preset.standard}</span>
+                    </div>
+                    <CardTitle className="text-base">{preset.title}</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-3 text-xs">
+                    <p className="text-muted-foreground">{preset.summary}</p>
+                    <div>
+                      <span className="font-medium">{t("Target")}: </span>
+                      <span className="font-mono">{preset.recommended_pq}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Button size="sm" onClick={() => void runPreset(preset.id)} disabled={busy}>
+                        <PlayIcon className="size-3" /> {t("Run test")}
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => loadPresetInPQC(preset)} disabled={busy}>
+                        {t("Load in PQC scanner")}
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </CardContent>
+          </Card>
+
+          {presetResult ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {t("Test result")}: {presetResult.preset.title}
+                  </span>
+                  <Badge variant="outline" className="text-emerald-500">
+                    <CheckCircle2Icon className="mr-1 size-3" /> {presetResult.simulator_used ?? t("Simulator")}
+                  </Badge>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="text-sm">{presetResult.finding_note}</div>
+                <pre className="bg-muted overflow-auto rounded-md p-3 text-xs">
+                  {JSON.stringify(presetResult, null, 2)}
+                </pre>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          <Card>
+            <CardHeader>
+              <CardTitle>{t("SDK Manager")}</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t("SDK")}</TableHead>
+                    <TableHead>{t("Vendor")}</TableHead>
+                    <TableHead>{t("Status")}</TableHead>
+                    <TableHead>{t("Install command")}</TableHead>
+                    <TableHead />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {sdks.map((sdk) => (
+                    <TableRow key={sdk.id}>
+                      <TableCell>
+                        <div className="font-medium">{sdk.name}</div>
+                        <div className="text-muted-foreground max-w-md text-xs">{sdk.description}</div>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">{sdk.vendor}</TableCell>
+                      <TableCell>{sdkStatusBadge(sdk)}</TableCell>
+                      <TableCell className="max-w-xs truncate font-mono text-xs">{sdk.install_cmd}</TableCell>
+                      <TableCell className="text-right">
+                        <Button size="sm" variant="outline" onClick={() => void installSDK(sdk.id)} disabled={busy}>
+                          <DownloadIcon className="size-3" /> {t("Install & Configure")}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
         </TabsContent>
 
         <TabsContent value="run" className="space-y-4">

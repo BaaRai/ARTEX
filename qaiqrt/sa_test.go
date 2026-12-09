@@ -2,7 +2,10 @@ package qaiqrt
 
 import (
 	"context"
+	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/qai"
 )
 
 func TestSolveQUBOSimulatedAnnealingFindsGlobalMinimum(t *testing.T) {
@@ -88,5 +91,33 @@ func TestOptimizeDynamicModeSARespectsPrecedence(t *testing.T) {
 	}
 	if _, ok := run.Score["qubo_energy"]; !ok {
 		t.Fatalf("expected qubo_energy in score: %+v", run.Score)
+	}
+}
+
+func TestBuildQAOAFromQUBOAndSimulateLocally(t *testing.T) {
+	g := BuildGraph(21, []Observation{
+		{Kind: ObservationTLS, Text: "TLS_RSA_WITH_AES_128_CBC_SHA", AssetIDs: []int64{1}},
+		{Kind: ObservationJWT, Text: `{"alg":"RS256","typ":"JWT"}`, AssetIDs: []int64{1}},
+	}, nil)
+	cands := BuildCandidates(g, 4)
+	qubo := BuildQUBO(cands, 12)
+	prog := BuildQAOAFromQUBO(qubo, 0, 0)
+	if !strings.Contains(prog, "OPENQASM 3.0") || !strings.Contains(prog, "rz(") || !strings.Contains(prog, "rx(") || !strings.Contains(prog, "cx q[") {
+		t.Fatalf("expected QUBO-encoded QAOA gates, got:\n%s", prog)
+	}
+
+	eng := qai.NewEngine(nil)
+	if err := eng.SetProviders([]qai.ProviderConfig{{
+		Name: "Local Aer", Vendor: "qiskit-aer", BaseURL: "local://in-process", Enabled: true, Active: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	qrt := New(eng, nil)
+	run, err := qrt.Optimize(context.Background(), g, OptimizeOptions{Mode: "qaoa", Shots: 100})
+	if err != nil {
+		t.Fatalf("Optimize(qaoa): %v", err)
+	}
+	if run.Solver != "qai-qaoa" || len(run.Selected) == 0 {
+		t.Fatalf("expected local simulator QAOA result, got solver=%q selected=%v warning=%q", run.Solver, run.Selected, run.Warning)
 	}
 }

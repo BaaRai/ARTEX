@@ -1155,6 +1155,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/qai/run", s.pgQAIRun)
 	mux.HandleFunc("POST /api/qai/pqc", s.pgQAIPQC)
 	mux.HandleFunc("GET /api/qai/pqc/rules", s.pgQAIPQCRules)
+	mux.HandleFunc("GET /api/qai/sdks", s.pgQAIListSDKs)
+	mux.HandleFunc("POST /api/qai/sdks/install", s.pgQAIInstallSDK)
+	mux.HandleFunc("POST /api/qai/sdks/autoconfigure", s.pgQAIAutoConfigureLocal)
+	mux.HandleFunc("GET /api/qai/presets", s.pgQAIListPresets)
+	mux.HandleFunc("POST /api/qai/presets/run", s.pgQAIRunPreset)
 
 	// QUARTEX-QRT (crypto dependency graph + quantum prioritization)
 	mux.HandleFunc("GET /api/qrt/graphs", s.pgQRTListGraphs)

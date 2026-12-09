@@ -20,7 +20,9 @@ randomness, and for assessing whether a target's cryptography survives Shor/Grov
 | Vendor catalogue | `qai/vendors.go` | Stable ids, families, auth schemes, capabilities and default endpoints |
 | Configuration | `qai/config.go` | Provider config, validation, env resolution, redacted hints |
 | HTTP client | `qai/client.go` | Bearer/API-key/OAuth2/Azure/AWS SigV4 auth, proxy, timeouts, `status <code>:` errors |
-| Vendor adapters | `qai/adapters.go` | REST paths per vendor + normalized submit/poll/cancel/random envelopes |
+| Vendor adapters | `qai/adapters.go` | Vendor-specific wire payloads + REST paths + normalized submit/poll/cancel/random envelopes |
+| Local simulator | `qai/simulator.go` | In-process OpenQASM 3 statevector simulator, SA QUBO solver, and local QRNG (`local://in-process`) |
+| SDK & test lab | `qai/sdk.go` | Allowlisted SDK catalog/installer + automated PQC/ML-KEM/ML-DSA/Hybrid/X25519MLKEM768/HNDL test presets |
 | Engine | `qai/engine.go` | Provider selection, capability checks, job lifecycle, in-memory/store ledger |
 | LLM backend | `qai/provider.go` | `FormatQuantum` / `format=quantum` implements the `llm.Provider` contract |
 | PQC analysis | `qai/pqc.go` | 14 detectors + NIST migration checklist |
@@ -49,8 +51,8 @@ randomness, and for assessing whether a target's cryptography survives Shor/Grov
 | `fujitsu` | annealing | api-key | Digital Annealer |
 | `toshiba` | annealing | api-key | SQBM+ |
 | `oneqbit` | hybrid | api-key | Quantum-inspired optimization |
-| `nvidia-quantum` | simulator | none | Point `base_url` at a cuQuantum/CUDA Quantum gateway |
-| `qiskit-aer` | simulator | none | Point `base_url` at a Qiskit Aer gateway |
+| `nvidia-quantum` | simulator | none | Runs in-process (`local://in-process`) or against a cuQuantum/CUDA-Q HTTP gateway |
+| `qiskit-aer` | simulator | none | Runs in-process (`local://in-process`) or against a Qiskit Aer HTTP gateway |
 | `quantum-machines` | control | api-key | OPX pulse-level gateway |
 | `qblox` | control | api-key | Control-stack gateway |
 | `qai-gateway` | gateway | bearer | OpenAI-compatible quantum/hybrid inference gateway |
@@ -69,8 +71,7 @@ lightweight reachability check and **Activate** to choose the default provider. 
 write-only after save (only a masked hint is displayed) and encrypted with the same envelope as
 LLM keys. Changing the endpoint does not leak the old credential to the new host: re-enter it.
 
-Keyless local simulators still need a `base_url`: QUARTEX targets an operator-run gateway, it
-does not embed a Python/Qiskit runtime.
+Local simulators (`qiskit-aer`, `nvidia-quantum`) default to `local://in-process` so they work immediately without running an external HTTP gateway. You can also auto-configure them and run the 6 automated PQC/quantum test presets (PQC, ML-KEM, ML-DSA, Hybrid, X25519MLKEM768, Harvest now decrypt later) from **System → QUARTEX → SDKs & Test Lab**.
 
 ### Environment
 
@@ -118,6 +119,11 @@ All routes require the normal ARTEX bearer token.
 | POST | `/api/qai/providers/{id}/test` | Reachability probe |
 | GET | `/api/qai/status` | Enabled/configured/active/job counts |
 | POST | `/api/qai/run` | Submit a circuit/QUBO/inference/sample job or fetch QRNG bytes |
+| GET | `/api/qai/sdks` | List allowlisted SDKs and local installation status |
+| POST | `/api/qai/sdks/install` | Install an allowlisted SDK and optionally auto-configure its local provider |
+| POST | `/api/qai/sdks/autoconfigure` | Auto-configure and activate the in-process local simulator |
+| GET | `/api/qai/presets` | List built-in PQC and quantum test presets |
+| POST | `/api/qai/presets/run` | Run an automated PQC preset scan and local simulator check |
 | GET | `/api/qai/jobs` | Recent jobs |
 | GET | `/api/qai/jobs/{id}` | One job |
 | POST | `/api/qai/jobs/{id}/cancel` | Cancel a job (if the vendor exposes a cancel endpoint) |

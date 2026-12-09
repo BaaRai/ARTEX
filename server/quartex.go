@@ -303,6 +303,120 @@ func (s *Server) pgQAIPQCRules(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, map[string]any{"checklist": qai.PQCChecklist()})
 }
 
+func (s *Server) pgQAIListSDKs(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"sdks": qai.DetectSDKStatus(r.Context())})
+}
+
+func (s *Server) pgQAIAutoConfigureLocal(w http.ResponseWriter, _ *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	id, err := s.ensureLocalQAIProvider("QUARTEX Local Simulator", "qiskit-aer", "local://in-process")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "provider_id": id, "vendor": "qiskit-aer", "base_url": "local://in-process"})
+}
+
+func (s *Server) pgQAIInstallSDK(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID            string `json:"id"`
+		AutoConfigure bool   `json:"auto_configure"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	res, err := qai.InstallSDK(r.Context(), body.ID)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if res.OK && body.AutoConfigure {
+		for _, sdk := range qai.SDKCatalog() {
+			if sdk.ID == res.ID && sdk.AutoConfigVendor != "" {
+				v, ok := qai.VendorByID(sdk.AutoConfigVendor)
+				if ok && v.Auth == qai.AuthNone && sdk.AutoConfigURL != "" && s.m.pg != nil {
+					if pid, perr := s.ensureLocalQAIProvider(sdk.Name, sdk.AutoConfigVendor, sdk.AutoConfigURL); perr == nil {
+						res.ProviderConfigured = true
+						res.ProviderID = pid
+					}
+				} else if ok && v.Auth != qai.AuthNone {
+					res.RequiresCredential = true
+				}
+				break
+			}
+		}
+	}
+	writeJSON(w, 200, res)
+}
+
+func (s *Server) ensureLocalQAIProvider(name string, vendor qai.VendorID, baseURL string) (int64, error) {
+	pg := s.m.pg
+	if pg == nil {
+		return 0, fmt.Errorf("database is not available")
+	}
+	existing, err := pg.ListQAIProviders()
+	if err != nil {
+		return 0, err
+	}
+	var p qai.ProviderConfig
+	for _, row := range existing {
+		if row.Vendor == vendor && (row.BaseURL == baseURL || row.Name == name) {
+			p = row
+			break
+		}
+	}
+	if p.ID == 0 {
+		p = qai.ProviderConfig{
+			Name:     name,
+			Vendor:   vendor,
+			BaseURL:  baseURL,
+			Backend:  "aer_simulator",
+			Model:    "local-statevector",
+			Options:  map[string]string{},
+			Enabled:  true,
+			Priority: 100,
+			Active:   true,
+		}
+	} else {
+		p.BaseURL = baseURL
+		p.Enabled = true
+		p.Active = true
+	}
+	id, err := pg.SaveQAIProvider(&p)
+	if err != nil {
+		return 0, err
+	}
+	if err := pg.SetActiveQAIProvider(id); err != nil {
+		return id, err
+	}
+	s.reloadQAI()
+	return id, nil
+}
+
+func (s *Server) pgQAIListPresets(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, 200, map[string]any{"presets": qai.TestPresets()})
+}
+
+func (s *Server) pgQAIRunPreset(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID string `json:"id"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	res, err := qai.RunTestPreset(r.Context(), body.ID, s.qai)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
 // seedQAITools registers the QUARTEX tools in the editable tools catalog with
 // default bindings. The first-insert-only semantics of SeedTool preserve any
 // operator edits across upgrades; RefreshToolDefaults handles explicit resets.

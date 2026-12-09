@@ -2074,6 +2074,53 @@ export interface QAIPQCSummary {
   counts: Record<string, number>;
 }
 
+export interface QAISDKStatus {
+  id: string;
+  name: string;
+  vendor: QAIVendorID;
+  category: string;
+  description: string;
+  packages?: string[];
+  import_check?: string;
+  install_cmd: string;
+  built_in: boolean;
+  installed: boolean;
+  python_available: boolean;
+  auto_config_vendor?: QAIVendorID;
+  auto_config_url?: string;
+}
+
+export interface QAISDKInstallResult {
+  id: string;
+  ok: boolean;
+  output?: string;
+  error?: string;
+  provider_configured: boolean;
+  provider_id?: number;
+  requires_credential?: boolean;
+}
+
+export interface QAITestPreset {
+  id: string;
+  title: string;
+  standard: string;
+  summary: string;
+  category: string;
+  recommended_pq: string;
+  sample: string;
+  circuit_qasm?: string;
+  checklist: string[];
+}
+
+export interface QAITestPresetResult {
+  preset: QAITestPreset;
+  pqc: QAIPQCSummary;
+  circuit_result?: QAIJob["result"];
+  simulator_used?: string;
+  passed: boolean;
+  finding_note: string;
+}
+
 // ---- QUARTEX-QRT (crypto graph + quantum migration) ----
 export interface QRTEvidenceRef {
   kind: string;

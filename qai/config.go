@@ -62,14 +62,15 @@ func (c ProviderConfig) Validate() error {
 		}
 	}
 	if strings.TrimSpace(c.BaseURL) == "" {
-		return fmt.Errorf("vendor %s requires a base URL (point local simulators at a self-hosted gateway)", c.Vendor)
+		return fmt.Errorf("vendor %s requires a base URL (use local://in-process for built-in simulators)", c.Vendor)
 	}
 	if c.BaseURL != "" {
 		u, err := url.Parse(c.BaseURL)
 		if err != nil || u.Scheme == "" || u.Host == "" {
 			return fmt.Errorf("invalid base URL %q", c.BaseURL)
 		}
-		if u.Scheme != "http" && u.Scheme != "https" {
+		isLocal := u.Scheme == "local" && (c.Vendor == "qiskit-aer" || c.Vendor == "nvidia-quantum")
+		if u.Scheme != "http" && u.Scheme != "https" && !isLocal {
 			return fmt.Errorf("base URL must be http(s): %q", c.BaseURL)
 		}
 	}

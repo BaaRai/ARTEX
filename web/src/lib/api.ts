@@ -81,7 +81,11 @@ import type {
   QAIJob,
   QAIPQCSummary,
   QAIProvider,
+  QAISDKInstallResult,
+  QAISDKStatus,
   QAIStatus,
+  QAITestPreset,
+  QAITestPresetResult,
   QAIToolMeta,
   QAIVendor,
   QDTInput,
@@ -1633,6 +1637,13 @@ export const api = {
       checklist,
     }),
   qaiPQCRules: () => get<{ checklist: string[] }>("/qai/pqc/rules"),
+  qaiSDKs: () => get<{ sdks: QAISDKStatus[] }>("/qai/sdks"),
+  qaiInstallSDK: (id: string, auto_configure = true) =>
+    post<QAISDKInstallResult>("/qai/sdks/install", { id, auto_configure }),
+  qaiAutoConfigureLocal: () =>
+    post<{ ok: boolean; provider_id: number; vendor: string; base_url: string }>("/qai/sdks/autoconfigure", {}),
+  qaiPresets: () => get<{ presets: QAITestPreset[] }>("/qai/presets"),
+  qaiRunPreset: (id: string) => post<QAITestPresetResult>("/qai/presets/run", { id }),
 
   // ---- QUARTEX-QRT ----
   qrtGraphs: (task?: string) => get<{ graphs: QRTGraphSummary[] }>(`/qrt/graphs${tq(task)}`),

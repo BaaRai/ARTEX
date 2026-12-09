@@ -273,6 +273,9 @@ func hmacSHA256(key []byte, data string) []byte {
 // Auth failures (401/403) still count as "reachable": they tell the operator
 // the endpoint exists but the credential needs attention.
 func (c *Client) Probe(ctx context.Context) error {
+	if IsLocalSimulator(c.cfg) {
+		return nil
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.cfg.BaseURL, "/")+"/", nil)
 	if err != nil {
 		return err

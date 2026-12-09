@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -45,8 +46,6 @@ var protocols = map[VendorID]protocol{
 }
 
 // Adapter translates a normalized Request into a vendor's wire format.
-// All built-in vendors share one generic JSON adapter parameterized by the
-// protocol table; specialized formats can be added by registering here.
 type Adapter struct {
 	vendor VendorID
 	p      protocol
@@ -117,7 +116,7 @@ func wireRequest(cfg ProviderConfig, req Request) map[string]any {
 	}
 }
 
-// isConfigOnlyOptions lists credential/transport options that must never be
+// isConfigOnlyOption lists credential/transport options that must never be
 // forwarded to the vendor program payload.
 func isConfigOnlyOption(k string) bool {
 	switch strings.ToLower(k) {
@@ -127,14 +126,254 @@ func isConfigOnlyOption(k string) bool {
 	return false
 }
 
-// Submit sends a job to the vendor and extracts its external id. A vendor that
+// BuildVendorPayload translates a normalized Request into the specific wire
+// JSON expected by each supported vendor API.
+func BuildVendorPayload(vendor VendorID, cfg ProviderConfig, req Request) map[string]any {
+	shots := req.Shots
+	if shots <= 0 {
+		shots = 100
+	}
+	backend := firstNonEmpty(req.Backend, cfg.Backend, cfg.Model, "default")
+	switch vendor {
+	case "ibm-quantum":
+		programID := firstNonEmpty(cfg.Option("program_id"), "sampler")
+		if req.Kind == JobQUBO {
+			programID = firstNonEmpty(cfg.Option("program_id"), "estimator")
+		}
+		params := map[string]any{
+			"pubs":    [][]any{{req.Program}},
+			"options": map[string]any{"default_shots": shots},
+		}
+		if len(req.Params) > 0 {
+			for k, v := range req.Params {
+				params[k] = v
+			}
+		}
+		out := map[string]any{
+			"program_id": programID,
+			"backend":    backend,
+			"params":     params,
+		}
+		if inst := cfg.Option("instance"); inst != "" {
+			out["instance"] = inst
+		}
+		return out
+
+	case "aws-braket", "quera":
+		deviceARN := firstNonEmpty(cfg.Option("device_arn"), backend)
+		bucket := firstNonEmpty(cfg.Option("s3_bucket"), cfg.Project, "amazon-braket-quartex")
+		prefix := firstNonEmpty(cfg.Option("s3_prefix"), "quartex")
+		var actionDoc map[string]any
+		if req.Kind == JobQUBO {
+			lin, quad := parseQUBOTerms(req.Program)
+			actionDoc = map[string]any{
+				"braketSchemaHeader": map[string]string{"name": "braket.ir.annealing.problem", "version": "1"},
+				"type":               "QUBO",
+				"linear":             lin,
+				"quadratic":          quad,
+			}
+		} else {
+			actionDoc = map[string]any{
+				"braketSchemaHeader": map[string]string{"name": "braket.ir.openqasm.program", "version": "1"},
+				"source":             req.Program,
+				"inputs":             req.Params,
+			}
+		}
+		actionBytes, _ := json.Marshal(actionDoc)
+		return map[string]any{
+			"deviceArn":         deviceARN,
+			"shots":             shots,
+			"action":            string(actionBytes),
+			"outputS3Bucket":    bucket,
+			"outputS3KeyPrefix": prefix,
+		}
+
+	case "azure-quantum":
+		providerID := firstNonEmpty(cfg.Option("provider_id"), "ionq")
+		inFmt := "qasm.v3"
+		outFmt := "microsoft.quantum-results.v1"
+		var inputData any = map[string]any{"source": req.Program, "shots": shots}
+		if req.Kind == JobQUBO {
+			providerID = firstNonEmpty(cfg.Option("provider_id"), "microsoft.qio")
+			inFmt = "microsoft.qio.v2"
+			lin, quad := parseQUBOTerms(req.Program)
+			inputData = map[string]any{"problem": map[string]any{"cost_function": map[string]any{"version": "1.0", "type": "pubo", "terms": quboTermsList(lin, quad)}}}
+		}
+		return map[string]any{
+			"name":             firstNonEmpty(cfg.Name, "quartex-job"),
+			"providerId":       providerID,
+			"target":           backend,
+			"inputDataFormat":  inFmt,
+			"outputDataFormat": outFmt,
+			"inputParams":      map[string]any{"shots": shots, "params": req.Params},
+			"inputData":        inputData,
+		}
+
+	case "dwave":
+		lin, quad := parseQUBOTerms(req.Program)
+		return map[string]any{
+			"solver": backend,
+			"type":   "qubo",
+			"data":   map[string]any{"format": "qp", "lin": lin, "quad": quad},
+			"params": map[string]any{"num_reads": shots},
+		}
+
+	case "ionq":
+		var inputObj any = map[string]any{"format": "qasm3", "body": req.Program}
+		if strings.HasPrefix(strings.TrimSpace(req.Program), "{") {
+			var parsed map[string]any
+			if err := json.Unmarshal([]byte(req.Program), &parsed); err == nil {
+				inputObj = parsed
+			}
+		}
+		return map[string]any{
+			"target": firstNonEmpty(backend, "simulator"),
+			"shots":  shots,
+			"name":   "quartex-" + string(req.Kind),
+			"input":  inputObj,
+		}
+
+	case "google-quantum":
+		return map[string]any{
+			"program": map[string]any{
+				"language": map[string]any{"gate_set": "openqasm3"},
+				"source":   req.Program,
+			},
+			"run_context": map[string]any{"repetitions": shots},
+		}
+
+	case "rigetti":
+		return map[string]any{
+			"quantum_processor_id": backend,
+			"language":             "OPENQASM 3.0",
+			"program":              req.Program,
+			"shots":                shots,
+		}
+
+	case "quantinuum":
+		return map[string]any{
+			"machine":  backend,
+			"language": "OPENQASM 3.0",
+			"program":  req.Program,
+			"count":    shots,
+			"options":  req.Params,
+		}
+
+	case "xanadu":
+		return map[string]any{
+			"target":   backend,
+			"language": "blackbird",
+			"circuit":  req.Program,
+			"shots":    shots,
+		}
+
+	case "pasqal":
+		return map[string]any{
+			"device_type": backend,
+			"runs":        shots,
+			"sequence":    req.Program,
+		}
+
+	case "aqt":
+		return map[string]any{
+			"backend":     backend,
+			"repetitions": shots,
+			"circuits":    []string{req.Program},
+		}
+
+	case "quantum-inspire":
+		return map[string]any{
+			"backend":         backend,
+			"number_of_shots": shots,
+			"input":           req.Program,
+		}
+
+	case "fujitsu", "toshiba", "oneqbit":
+		lin, quad := parseQUBOTerms(req.Program)
+		return map[string]any{
+			"backend":           backend,
+			"number_of_runs":    shots,
+			"qubo":              map[string]any{"linear": lin, "quadratic": quad},
+			"binary_polynomial": map[string]any{"terms": quboTermsList(lin, quad)},
+		}
+
+	case "nvidia-quantum", "qiskit-aer":
+		return map[string]any{
+			"kind":    string(req.Kind),
+			"backend": backend,
+			"qasm":    req.Program,
+			"program": req.Program,
+			"shots":   shots,
+			"params":  req.Params,
+		}
+
+	case "quantum-machines", "qblox":
+		return map[string]any{
+			"backend":  backend,
+			"shots":    shots,
+			"program":  req.Program,
+			"sequence": req.Program,
+		}
+
+	default:
+		return wireRequest(cfg, Request{
+			Kind: req.Kind, Program: req.Program, Shots: shots, Backend: req.Backend,
+			Model: req.Model, Params: req.Params, Prompt: req.Prompt, System: req.System,
+			Tools: req.Tools, MaxBytes: req.MaxBytes,
+		})
+	}
+}
+
+func parseQUBOTerms(program string) (map[string]float64, map[string]float64) {
+	lin := map[string]float64{}
+	quad := map[string]float64{}
+	var doc struct {
+		Q map[string]float64 `json:"Q"`
+	}
+	if err := json.Unmarshal([]byte(program), &doc); err != nil {
+		return lin, quad
+	}
+	for k, w := range doc.Q {
+		parts := strings.Split(strings.TrimSpace(k), ",")
+		if len(parts) != 2 {
+			continue
+		}
+		a, b := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+		if a == b {
+			lin[a] += w
+		} else {
+			quad[a+","+b] += w
+		}
+	}
+	return lin, quad
+}
+
+func quboTermsList(lin, quad map[string]float64) []map[string]any {
+	var terms []map[string]any
+	for k, w := range lin {
+		terms = append(terms, map[string]any{"c": w, "ids": []string{k}})
+	}
+	for k, w := range quad {
+		parts := strings.Split(k, ",")
+		if len(parts) == 2 {
+			terms = append(terms, map[string]any{"c": w, "ids": []string{parts[0], parts[1]}})
+		}
+	}
+	return terms
+}
+
+// Submit sends a job to the vendor and extracts its external id. Local simulator
+// providers (local://...) execute in-process without HTTP calls. A vendor that
 // answers synchronously (terminal state in the response) is accepted too.
 func (a *Adapter) Submit(ctx context.Context, client *Client, cfg ProviderConfig, req Request) (*Job, *Result, error) {
 	if req.Shots <= 0 {
 		req.Shots = 100
 	}
+	if IsLocalSimulator(cfg) {
+		return RunLocalSimulator(cfg, req)
+	}
 	path := a.expand(a.p.submitPath, cfg, req, "")
-	payload := wireRequest(cfg, req)
+	payload := BuildVendorPayload(a.vendor, cfg, req)
 	var raw map[string]any
 	if _, err := client.Do(ctx, "POST", path, payload, &raw); err != nil {
 		return nil, nil, err
@@ -183,6 +422,9 @@ func (a *Adapter) Cancel(ctx context.Context, client *Client, cfg ProviderConfig
 // Random fetches vendor-provided quantum random bytes. The generic envelope
 // accepts base64 ("bytes"/"data"/"random") or hex in "hex".
 func (a *Adapter) Random(ctx context.Context, client *Client, cfg ProviderConfig, count int) ([]byte, error) {
+	if IsLocalSimulator(cfg) {
+		return LocalRandom(count)
+	}
 	if a.p.randomPath == "" {
 		return nil, fmt.Errorf("vendor %s does not expose QRNG", a.vendor)
 	}
@@ -264,14 +506,36 @@ func resultFrom(raw map[string]any) Result {
 
 func normalizeCounts(v any) (map[string]int, bool) {
 	m, ok := v.(map[string]any)
-	if !ok {
+	if !ok || len(m) == 0 {
 		return nil, false
 	}
 	out := make(map[string]int, len(m))
+	allProb := true
+	hasFraction := false
+	sum := 0.0
+	for _, val := range m {
+		switch n := val.(type) {
+		case float64:
+			sum += n
+			if n < 0 || n > 1.0001 {
+				allProb = false
+			} else if n > 0 && n < 1 && n != math.Trunc(n) {
+				hasFraction = true
+			}
+		case int:
+			allProb = false
+			sum += float64(n)
+		}
+	}
+	scaleProb := allProb && hasFraction && sum > 0.99 && sum <= 1.01
 	for k, val := range m {
 		switch n := val.(type) {
 		case float64:
-			out[k] = int(n)
+			if scaleProb {
+				out[k] = int(n*1000 + 0.5)
+			} else {
+				out[k] = int(n)
+			}
 		case int:
 			out[k] = n
 		}

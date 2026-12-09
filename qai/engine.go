@@ -148,11 +148,13 @@ func (e *Engine) Select(vendor string, cap Capability) (ProviderConfig, *Client,
 		return ProviderConfig{}, nil, nil, fmt.Errorf("no Quantum AI providers configured (see System → QUARTEX or ARTEX_QAI_*)")
 	}
 	ids := make([]int64, 0, len(e.providers))
-	if e.activeID != 0 {
+	hasActive := false
+	if _, ok := e.providers[e.activeID]; ok {
 		ids = append(ids, e.activeID)
+		hasActive = true
 	}
 	for id := range e.providers {
-		if id != e.activeID {
+		if !hasActive || id != e.activeID {
 			ids = append(ids, id)
 		}
 	}

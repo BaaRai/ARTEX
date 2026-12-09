@@ -122,6 +122,118 @@ func BuildQAOA(n int, theta float64) string {
 	return b.String()
 }
 
+// BuildQAOAFromQUBO encodes a real QUBO matrix Q into a p=1 QAOA OpenQASM 3.0
+// circuit using Ising mapping x_i = (1 - Z_i)/2, emitting RZ single-qubit cost
+// rotations, CNOT-RZ-CNOT ZZ entangling gates, and RX mixer rotations.
+func BuildQAOAFromQUBO(qubo map[string]any, gamma, beta float64) string {
+	if qubo == nil {
+		return ""
+	}
+	if gamma <= 0 {
+		gamma = 0.7853981633974483 // pi/4
+	}
+	if beta <= 0 {
+		beta = 0.39269908169872414 // pi/8
+	}
+	n, _ := qubo["variables"].(int)
+	qMap, _ := qubo["Q"].(map[string]float64)
+	if len(qMap) == 0 && n <= 0 {
+		return ""
+	}
+	type pair struct{ i, j int }
+	quad := map[pair]float64{}
+	diag := map[int]float64{}
+	for key, w := range qMap {
+		parts := strings.Split(strings.TrimSpace(key), ",")
+		if len(parts) != 2 {
+			continue
+		}
+		i, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+		j, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err1 != nil || err2 != nil || i < 0 || j < 0 {
+			continue
+		}
+		if i+1 > n {
+			n = i + 1
+		}
+		if j+1 > n {
+			n = j + 1
+		}
+		if i == j {
+			diag[i] += w
+		} else {
+			if i > j {
+				i, j = j, i
+			}
+			quad[pair{i, j}] += w
+		}
+	}
+	if n <= 0 {
+		return ""
+	}
+
+	h := make([]float64, n)
+	for i := 0; i < n; i++ {
+		h[i] = -0.5 * diag[i]
+	}
+	type coupling struct {
+		i, j int
+		w    float64
+	}
+	var edges []coupling
+	for p, w := range quad {
+		if w == 0 {
+			continue
+		}
+		h[p.i] -= 0.25 * w
+		h[p.j] -= 0.25 * w
+		edges = append(edges, coupling{i: p.i, j: p.j, w: 0.25 * w})
+	}
+	sort.Slice(edges, func(a, b int) bool {
+		if edges[a].i != edges[b].i {
+			return edges[a].i < edges[b].i
+		}
+		return edges[a].j < edges[b].j
+	})
+
+	maxAbs := 1.0
+	for _, v := range h {
+		if math.Abs(v) > maxAbs {
+			maxAbs = math.Abs(v)
+		}
+	}
+	for _, e := range edges {
+		if math.Abs(e.w) > maxAbs {
+			maxAbs = math.Abs(e.w)
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n")
+	fmt.Fprintf(&b, "qubit[%d] q;\nbit[%d] c;\n", n, n)
+	b.WriteString("h q;\n")
+	for i, hi := range h {
+		if math.Abs(hi) < 1e-9 {
+			continue
+		}
+		fmt.Fprintf(&b, "rz(%.8f) q[%d];\n", 2*gamma*(hi/maxAbs), i)
+	}
+	for _, e := range edges {
+		if math.Abs(e.w) < 1e-9 {
+			continue
+		}
+		ang := 2 * gamma * (e.w / maxAbs)
+		fmt.Fprintf(&b, "cx q[%d], q[%d];\n", e.i, e.j)
+		fmt.Fprintf(&b, "rz(%.8f) q[%d];\n", ang, e.j)
+		fmt.Fprintf(&b, "cx q[%d], q[%d];\n", e.i, e.j)
+	}
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "rx(%.8f) q[%d];\n", 2*beta, i)
+	}
+	b.WriteString("c = measure q;\n")
+	return b.String()
+}
+
 func (e *Engine) Optimize(ctx context.Context, g *Graph, opts OptimizeOptions) (*RunResult, error) {
 	if g == nil {
 		return nil, fmt.Errorf("graph is required")
@@ -174,8 +286,14 @@ func (e *Engine) Optimize(ctx context.Context, g *Graph, opts OptimizeOptions) (
 		backend = "simulated-annealing"
 		saEnergy = &energy
 	} else if opts.Mode == "qaoa" {
-		program := BuildQAOA(len(cands), 0)
-		problem = map[string]any{"program": program, "candidates": candidateKeys(cands), "ansatz": "toy-qaoa"}
+		qubo := BuildQUBO(cands, opts.Penalty)
+		program := BuildQAOAFromQUBO(qubo, 0, 0)
+		problem = map[string]any{
+			"program":    program,
+			"candidates": candidateKeys(cands),
+			"ansatz":     "qubo-qaoa-p1",
+			"qubo":       qubo,
+		}
 		if e.QAI != nil {
 			job, subErr := e.QAI.Submit(ctx, opts.Vendor, qai.Request{
 				Kind: qai.JobCircuit, Program: program, Backend: opts.Backend,
