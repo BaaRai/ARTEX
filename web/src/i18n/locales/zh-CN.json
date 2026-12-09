@@ -2882,5 +2882,15 @@
   "Waive frontier cell": "豁免前沿单元格",
   "Reason for waiving (required, max 500 chars)": "豁免原因（必填，最多 500 字）",
   "Confirm waive": "确认豁免",
-  "Unscoped negative": "无作用域阴性结论"
+  "Unscoped negative": "无作用域阴性结论",
+  "Turbo mode (accept approvals automatically)": "Turbo 模式（自动通过审批）",
+  "Off by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.": "默认关闭。开启后，此任务的审批请求会被自动通过并记录为 Turbo 决策，无需等待操作员。阻止规则、目标审批门禁、沙盒出站以及其他网络控制仍然生效。持久化变更（自定义工具、MCP 服务器、技能）的审批，以及可能命中拒绝规则的命令的审批，仍需等待操作员处理。可在任务总览中于运行期间修改。",
+  "Turbo on": "Turbo 已开启",
+  "The Turbo state could not be read.": "无法读取 Turbo 状态。",
+  "Reading the Turbo state...": "正在读取 Turbo 状态...",
+  "This server does not report Turbo mode.": "此服务器未报告 Turbo 模式。",
+  "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.": "已开启：此任务的审批会被自动通过并记录为 Turbo 决策。阻止规则和网络控制仍然生效；持久化变更以及可能命中拒绝规则的命令的审批仍需等待操作员处理。",
+  "Off: approvals of this task wait for an operator.": "已关闭：此任务的审批需等待操作员处理。",
+  "Turbo mode accepts approvals automatically for {count} unfinished tasks. Block rules and other network controls still apply.": "Turbo 模式正在为 {count} 个未完成任务自动通过审批。阻止规则和其他网络控制仍然生效。",
+  "Turbo": "Turbo"
 }

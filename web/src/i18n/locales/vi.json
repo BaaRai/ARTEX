@@ -2882,5 +2882,15 @@
   "Waive frontier cell": "Mien tru o bien",
   "Reason for waiving (required, max 500 chars)": "Ly do mien tru (bat buoc, toi da 500 ky tu)",
   "Confirm waive": "Xac nhan mien tru",
-  "Unscoped negative": "Ket qua am tinh chua co pham vi"
+  "Unscoped negative": "Ket qua am tinh chua co pham vi",
+  "Turbo mode (accept approvals automatically)": "Chế độ Turbo (tự động chấp nhận phê duyệt)",
+  "Off by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.": "Mặc định tắt. Khi bật, các yêu cầu phê duyệt của tác vụ này được tự động chấp nhận và ghi nhận là quyết định Turbo thay vì chờ người vận hành. Quy tắc chặn, cổng đích, lưu lượng ra ngoài của sandbox và các kiểm soát mạng khác vẫn được áp dụng. Phê duyệt cho các thay đổi lâu dài (công cụ tùy chỉnh, máy chủ MCP, skill) và cho các lệnh mà một quy tắc từ chối có thể khớp vẫn chờ người vận hành. Có thể thay đổi trong khi chạy từ trang tổng quan của tác vụ.",
+  "Turbo on": "Turbo đang bật",
+  "The Turbo state could not be read.": "Không thể đọc trạng thái Turbo.",
+  "Reading the Turbo state...": "Đang đọc trạng thái Turbo...",
+  "This server does not report Turbo mode.": "Máy chủ này không báo cáo chế độ Turbo.",
+  "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.": "Bật: các phê duyệt của tác vụ này được tự động chấp nhận và ghi nhận là quyết định Turbo. Quy tắc chặn và các kiểm soát mạng vẫn được áp dụng; phê duyệt cho các thay đổi lâu dài và cho các lệnh mà một quy tắc từ chối có thể khớp vẫn chờ người vận hành.",
+  "Off: approvals of this task wait for an operator.": "Tắt: các phê duyệt của tác vụ này chờ người vận hành.",
+  "Turbo mode accepts approvals automatically for {count} unfinished tasks. Block rules and other network controls still apply.": "Chế độ Turbo đang tự động chấp nhận phê duyệt cho {count} tác vụ chưa hoàn tất. Quy tắc chặn và các kiểm soát mạng khác vẫn được áp dụng.",
+  "Turbo": "Turbo"
 }
