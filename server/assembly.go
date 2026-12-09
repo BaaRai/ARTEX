@@ -177,6 +177,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 						}
 					}
 				}
+				slices.Sort(reveal)
 				return actool.RenderDeferredToolsBlock(reveal)
 			}
 			// Attribution for the usage ledger: ToolAugment only gets (ctx, agentKey),
@@ -223,6 +224,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				skillNames = append(skillNames, s.Name)
 			}
 		}
+		slices.Sort(allNames)
+		slices.Sort(globalNames)
 		def := agent.DeferredInfo{
 			Deferred:    allNames,
 			GlobalNames: globalNames,
