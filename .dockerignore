@@ -26,3 +26,17 @@ bench/seed_v2.sh
 wordlists/.cache
 wordlists/upstream
 wordlists/seclists
+# wave-22 build root cause: directories no image stage bakes (the 9p file sharing
+# of Docker Desktop charges per-file latency on context transfer — ~185s for a
+# 21MB context; cutting dead weight cuts the transfer, not just the bytes).
+# The runtime gets the binary, skills/, wordlists/, start.sh and the web stage's
+# webui dist only. MEASURED (build3): ghidra/, knowledge/, evidence/ and traffic/
+# are LIVE Go packages (agent/tools_ghidra.go, agent/knowledge_tool.go,
+# server/finding_traffic.go, server/assembly.go import them) — the first cut
+# over-pruned and go build failed with "no required module provides package";
+# they stay. Only what no import and no COPY touches goes below.
+screenshots
+docs
+deploy
+scripts
+.superpowers
