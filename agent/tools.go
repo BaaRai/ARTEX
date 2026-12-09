@@ -2121,6 +2121,9 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if err != nil {
 		return 0, err
 	}
+	if strings.TrimSpace(it.TrapSHA256) != "" && source == factSourceOperatorInput {
+		return 0, fmt.Errorf("a trap fact cannot be source=operator_input")
+	}
 	anchors, err := it.factAssetAnchors()
 	if err != nil {
 		return 0, err
@@ -2189,9 +2192,6 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	}
 	var trapSHA string
 	if strings.TrimSpace(it.TrapSHA256) != "" {
-		if source == factSourceOperatorInput {
-			return 0, fmt.Errorf("a trap fact cannot be source=operator_input")
-		}
 		n, nerr := db.NormalizeArtifactSHA256(it.TrapSHA256)
 		if nerr != nil {
 			return 0, nerr

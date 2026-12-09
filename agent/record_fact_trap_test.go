@@ -89,3 +89,16 @@ func TestRecordFactTrapIsTaskScopedAndRefusesOperatorInput(t *testing.T) {
 		t.Fatalf("operator_input trap = %s", res.Flatten())
 	}
 }
+
+func TestRecordOneFactRefusesDeclaredOperatorInputTrap(t *testing.T) {
+	tsx := NewToolSet(nil, "worker-1")
+	_, err := tsx.recordOneFact(factItem{
+		Summary:    "operator said this is a trap",
+		Source:     factSourceOperatorInput,
+		TrapSHA256: strings.Repeat("ab", 32),
+		Evidence:   "the operator typed a hash into chat today",
+	}, 0)
+	if err == nil || !strings.Contains(err.Error(), "operator_input") {
+		t.Fatalf("declared operator_input trap: %v", err)
+	}
+}
