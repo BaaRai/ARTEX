@@ -492,3 +492,19 @@ Correção: **US$ 80,13 → 48,35** (fantasma ≈ US$ 35 = cobração a preço O
 **Juiz: dois bugs fechados** — host defasado (rewrite da policy, denies stale = 0/9 na janela pós-fix) + OWN-ACCOUNTS (pcckrl@gmail.com adicionado, deny 00:55 eliminado na fonte).
 
 **Bônus de costura já vivo:** borda `proves finding→goal = 1` — um finding da Nexo já provou goal via traffic_ref bound.
+
+### Onda 21 · martelo do cache — executado (fix + archaeologia + correção de métrica)
+
+**Correção de métrica (honestidade primeiro):** `Usage.norm()` do Norma já dobra `cache_read` DENTRO de `input_tokens` (semântica prompt_tokens) — o ratio correto é cache_read/input_tokens. O Claude estava certo (opus ~37-41% vs deepseek ~92%); meus "27,2%/47,7%" duplo-contavam. Baseline pré-fix cravado no registro: **opus-4-8 = 84 calls / 1,62M input / 607k cache-read (ratio 37,4%) · deepseek = 40.354 calls / ratio 91,4% · haiku 1.518 calls / ratio 0%**.
+
+**Diagnóstico fechado (código, não chute):** breakpoint de system JÁ existia (`DynamicBoundary` → `cache_control ephemeral` no prefixo estável, planner/worker/chat/mainagent/goals todos setando). O gap era outro: **messages não tinham campo nenhum de cache** — cada round do planner (sessão persistente única, medida) re-cobrava o transcript inteiro a preço cheio. HIPÓTESES DO CLAUDE: H1 prefixo instável = parcialmente (situação volátil já vive na user message ✓ correto por design; o instável real = histórico sem marca); H2 gap>TTL = minoritário (33% dos gaps >5min, mediana 0,4min — rajadas erram mesmo dentro do TTL → confirma prefix).
+
+**Execução (duas camadas):**
+1. **Norma v0.4.15** (repo local `Projetos\Norma`, fork BaaRai sem push → `gh repo fork` → `royalvittamatriz/Norma`, tag v0.4.15 empurrada junto com o commit órfão d27aff9 da onda 4.1): `ContentBlock.CacheControl` + `CompletionRequest.CacheBreakpointMsg` + `QueryInput.CacheHistoryBreakpoint` carimbando `len(messages)-2` por chamada de modelo (copy-on-write; deepening no meio do round). Testes wire no-op-copy-on-write verdes; 2 FAILS pré-existentes documentados (retry + background-task falham idênticos em árvore limpa via stash -u).
+2. **ARTEX `0f95d1eb`**: go.mod replace → v0.4.15; planner/mainagent/chat `CacheHistoryBreakpoint: true`; worker gateado pelo `ARTEX_CACHE_PREFIX` existente (testes de prefixo seguem verdes). `go build ./...` limpo, `go test ./agent ./llmrec` ok.
+
+**Aceite (pré-registrado):** ratio do opus ≥80% (piso deepseek) OU true-hit ≥70% + delta de $entrada/call na régua servida. Medição quando o opus voltar a servir (breaker de crédito flapping — medida: 7 calls servidas antes do breaker trip de 02:21).
+
+**Baixa prioridade cumprida:** `artex-artex-worker-1` = **template do compose** (serviço `artex-worker`, imagem artex-worker:local — o runner espelha dele pra worker-24), não órfão. `docker builder prune -f` rodando junto do deploy (43,6 GB reclaimables).
+
+**Ajuste de linguagem do operador (aceito):** "costura orgânica" = **maquinaria ativa**, não vitória do braço C. O veredito do C sai contra a régua de `0bcd8adc`: ≥1 finding parent_ids≥2 em HIGH+ com PoC verificado. Janela em curso (~6h do dispatch dos reruns #5468/#5501/#5484).
