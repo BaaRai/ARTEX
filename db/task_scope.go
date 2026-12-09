@@ -453,6 +453,7 @@ type Coverage struct {
 	// Coverage ledger (entries, gaps, unexamined, findings_by_class, completeness),
 	// flattened into the same document; nil when the feature is off.
 	*CoverageLedger
+	Frontier *CoverageFrontierReport `json:"frontier,omitempty"`
 }
 
 // CoverageEnabled reports whether a task has the asset-coverage feature turned on
