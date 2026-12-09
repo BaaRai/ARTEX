@@ -27,6 +27,7 @@ func factItemSchema() map[string]any {
 		"checkpoint":        str("Remaining steps and already-observed progress for incomplete work."),
 		"revisit_condition": str("Concrete external prerequisite needed to revisit blocked work."),
 		"test_dimension":    str("Specific dimension actually tested."),
+		"observation_scope": factObservationScopeSchema(),
 		"summary":           str("Required: a non-empty one-sentence summary of this conclusion."),
 		"intent_id":         idp("The intent that produced this fact. Omit it to link the fact to the intent this worker is running; a batch may name a different intent per item."),
 		"detail":            str("Details of this fact, including all related observations."),
@@ -182,9 +183,13 @@ func exactFactFields(in json.RawMessage, topLevel bool) (map[string]json.RawMess
 	if fields == nil {
 		return nil, fmt.Errorf("record_fact input and each fact must be objects")
 	}
-	for name := range fields {
+	for name, raw := range fields {
 		switch name {
 		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension":
+		case "observation_scope":
+			if err := exactObservationScopeFields(raw); err != nil {
+				return nil, err
+			}
 		case "facts":
 			if !topLevel {
 				return nil, fmt.Errorf("unknown field %q", name)
