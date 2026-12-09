@@ -14,21 +14,26 @@ func TestCoverageModeGatesGoalMetAndProveGoal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Create a verified operator_input fact so prove_goal accepts the proof itself.
+	// Record a real tool_result activity and tie a tool_output fact via record_fact
+	// so prove_goal's fail-closed provenance verification accepts the proof itself.
 	intentID, err := ts.AddNode(db.KindIntent, map[string]any{"summary": "test intent"}, 5, "running", "planner", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	factID, err := ts.AddNode(db.KindFact, map[string]any{
-		"summary":    "Operator confirmed baseline check",
-		"source":     factSourceOperatorInput,
-		"provenance": factProvenanceOperator,
-		"confidence": "observed",
-	}, 5, "confirmed", "worker", nil)
-	if err != nil {
+	const recordedOut = "HTTP/1.1 200 OK\nX-Audit-Baseline: verified-endpoint-probe"
+	if _, err := ts.AppendActivity(db.Activity{NodeID: &intentID, Kind: "tool_result", Tool: "Bash", Detail: recordedOut}); err != nil {
 		t.Fatal(err)
 	}
-	_ = ts.Link(intentID, db.RelYields, factID)
+	workerTools := NewToolSet(ts, "worker-1")
+	workerTools.SetOwnerNode(intentID)
+	rf := callGuardTool(t, workerTools.recordFact(), `{"summary":"Baseline probe succeeded","evidence":"X-Audit-Baseline: verified-endpoint-probe","confidence":"observed","source":"tool_output"}`)
+	if rf.IsError || !strings.HasPrefix(rf.Flatten(), "fact recorded: ") {
+		t.Fatalf("record_fact failed: %s", rf.Flatten())
+	}
+	factID, err := strconv.ParseInt(strings.TrimPrefix(rf.Flatten(), "fact recorded: "), 10, 64)
+	if err != nil {
+		t.Fatalf("parse fact id from %q: %v", rf.Flatten(), err)
+	}
 
 	tools := NewToolSet(ts, "planner")
 	openFrontier := db.BuildFrontierSummary(db.TaskModeCoverage, "web_api", []string{"idor_bola", "injection"}, []db.FrontierCell{
