@@ -91,3 +91,17 @@ Protocolo: cada item reporta antes/depois no ledger (regra da casa: todo número
 A arquitetura está **mesma liga que a XBOW** — forma vencedora, gates, evidência MITM, economia, tudo medido e documentado. O desempenho **ainda não foi provado**: zero critical em todo o repo, 14/102 verificados, cadência refém de atrito e o cérebro frontieroffline no meio da hunt. A distância até a XBOW hoje é **refino (triagem) + orçamento consistente (frontier) + volume (escala)** — os três estão no plano acima com número de partida e régua de medição. Sem otimismo: é isso, e é insuficiente para dizer "somos a XBOW". É suficiente para dizer "somos feitos da mesma matéria".
 
 *Medido por: psql direto (findings/llm_records/exploration_nodes/task_scope/decision_ledger), /api/metrics, logs do painel/sidecar/runner, docs de pesquisa SOTA da casa (research-sota-pentest-20261202, validation-vs-sota-20261202).*
+
+---
+
+## §9 Correção pós-D2 (2026-12/09, onda 21)
+
+O operador leu o audit e reordenou: o headline do custo (§3) era produzido pelo próprio D2. Com o ledger precificando pelo modelo SERVIDO (migração 0039 + queries novas), a mesma noite fecha em:
+
+| Métrica | Régua velha (requerido) | Régua nova (servido) |
+|---|---|---|
+| TOTAL noite | US$ 80,13 | **US$ 48,35** |
+| Planner | $76,42 (95,4%) | **$40,97 (84,7%)** = opus real $31,26 + sonnet servido $8,90 + deepseek $0,81 |
+| Mãos (worker+juiz+goals) | $3,70 | **$7,38 (15,3%)** |
+
+O planner não foi 95% do gasto — foi ~85%, e quase metade do número absolut estava cobrado a preço Opus por trabalho servido por Sonnet/DeepSeek. D1 (tier) continua travado até o A/B; a conclusão "cérebro frontier caro dominou o gasto" sobrevive, mas em magnitude menor. Detalhes: ledger §Onda 21 em `audit-20261206-pos-onda10.md`.

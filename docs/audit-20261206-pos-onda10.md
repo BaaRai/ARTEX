@@ -452,3 +452,29 @@ Nove commits (`b452dfc6`…`985a740b`), quatro gates (#17 morto de propósito, #
 **Sementes onda 21:** (a) MITM gravador engasgando em página grande (sonda small-vs-large medindo agora); (b) sidecar 403 = DNS intermitente do guard — seed: retry/cache de resolução antes de negar; (c) invalidar cache do juiz no PUT (ou documentar o restart); (d) as sementes G2/G6 da onda 19 seguem na mesa; (e) goal-fatigue: 20 goals viraram ruído — mecânica de "mensagem do operador" própria (task chat?) merece investigação.
 
 **Observação 0009** escrita: path-host-vs-processo-Linux + build-no-op-silencioso (verificar identidade do artefato, não o exit code).
+
+## Onda 21 (2026-12/09) — reordenação do operador + D2 price-by-served: o velocímetro consertado
+
+**Decisão do operador pós-audit (82c1ad17):** o headline "planner = 95,4% / $76,42" era produzdo pelo próprio D2 (ledger precificava pelo perfil REQUERIDO). Nova ordem: (1) D2 price-by-served → report $/noite real; (2) triagem do backlog EM PARALELO sem congelar a NEXO (trava: cadência da caça não cai); (3) isolamento de escopo por task (contaminação 14%→0, onboarding=1 INSERT); (4) tier do planner só com o número do passo 1 (A/B: deepseek vs frontier-supervisor, comparando $/finding CONFIRMADO). Abertos (não bloqueiam): cadência-fricção, latência/DNS, goal-fatigue, escala单机.
+
+**D2 executado (TDD):** `db/migrations/0039_llm_records_served_model.sql` (coluna + backfill regex nos SSE frames; 40.312 linhas carimbadas na primeira passada) · `LLMRecord.ServedModel` + INSERT $17 (`db/commands.go`) · `llmrec.record()` recebe o carimbo que já vivia no escopo dos call sites (onda 7) · `CostLedger`+`CellCosts` precificam por `llm_profiles.model = served_model` (lateral; empate `priority ASC,name ASC`; fallback ao perfil pedido; unpriced ≠ número errado) · testes novos em `db/served_model_test.go` (caso fantasma + backfill 3-way). `go test ./db ./llmrec ./server(targeted)` verdes.
+
+**Drama da migração (registrado honestamente):** imagem nova continha 0039 (string `price-by-served` presente no binário do container rodando — prova de embed), mas os boots 00:20/00:26 não a aplicaram; diagnóstico incompleto na hora → aplicação manual via psql com sha256 real (`22fc7a32…`, gate de checksum do runner exige igualdade byte-a-byte) → restart seguinte deu `duplicate key schema_migrations_pkey` (minha linha vs tx do runner — corrida de segundos, tx do runner rolou-back) → boot 00:36 limpo: listening, canary task 24 `axc-ab61183acf8338a2`, budget restaurado (30.36M tokens/1173 turns), workers claim #5480/#5477/#5468 imediatamente. Lição p/ obs log: **quando runner embarcado falha em aplicar, verificar se OUTRO processo segurou o advisory lock / corredura de leitura-vs-insert do applied-map — e o discriminador continua sendo o estado do banco, não o exit code.**
+
+**Medido com a régua nova (task 24, janela 8h, `/api/tasks/24/cost-ledger`):**
+
+| lane | modelo servido | calls | US$ |
+|---|---|---|---|
+| goals | claude-opus-4-8 | 2 | 0,33 |
+| judge | deepseek-flash | 403 | 0,47 |
+| planner | claude-opus-4-8 (REAL) | 41 | 31,26 |
+| planner | claude-sonnet-4-6 (fallback serviu) | 79 | 8,90 |
+| planner | deepseek-flash | 74 | 0,81 |
+| worker | deepseek-flash | 594 | 6,58 |
+| **TOTAL** | | **1.193** | **48,35** |
+
+Correção: **US$ 80,13 → 48,35** (fantasma ≈ US$ 35 = cobração a preço Opus de trabalho Sonnet/DeepSeek). Planner real: **US$ 40,97 (84,7%)** vs mãos **US$ 7,38 (15,3%)**. Por chamada: opus-planner ≈ $0,76 · sonnet-fallback ≈ $0,11 · deepseek-worker ≈ **$0,011**. D1 (tier do planner) segue TRAVADO até o A/B do passo 4 — agora com velocímetro honesto.
+
+**Baseline de cadência NEXO (régua do passo 2):** intents/h medidos: 22h=7 · 23h=**19** (pico pós-consertos) · 00h(15min)=4 (~16/h). Refino nunca pode derrubar essa curva.
+
+**Próximo:** passo 2 (triagem 95 pending em thread paralela — PoE≥1, money-path exige PoC cross-user, nomear os 75 vazios, dedup) + passo 3 (isolamento por task) + passo 4 (A/B tier).
