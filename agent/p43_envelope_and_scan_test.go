@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -71,8 +72,9 @@ func TestDataEnvelopeFramesFourHardenedSurfaces(t *testing.T) {
 		hostileNote := forge(env.nonce, "AGENT_CRED_HOSTILE_NOTE")
 		data := envelopeOverview()
 		data["task_credentials"] = []map[string]any{
-			{"domain": "target.example.test", "username": "op-user", "source": "user", "note": "OPERATOR_CRED_NOTE"},
-			{"domain": "target.example.test", "username": "bot-user", "source": "agent", "note": hostileNote},
+			{"domain": "target.example.test", "username": "op-user", "source": db.TaskCredentialSourceUser, "note": "OPERATOR_CRED_NOTE"},
+			{"domain": "target.example.test", "username": "bot-user", "source": db.TaskCredentialSourceAgent, "note": hostileNote},
+			{"domain": "target.example.test", "username": "found-user", "source": db.TaskCredentialSourceTarget, "note": hostileNote},
 		}
 		out := renderOverviewSections(data, env)
 		if !strings.Contains(out, dataOpenPrefix+env.nonce+" field=agent_credentials]]") {
@@ -81,6 +83,9 @@ func TestDataEnvelopeFramesFourHardenedSurfaces(t *testing.T) {
 		inside, outside := splitFrames(t, out, env.nonce)
 		if !strings.Contains(inside, "AGENT_CRED_HOSTILE_NOTE") || strings.Contains(outside, "AGENT_CRED_HOSTILE_NOTE") {
 			t.Fatalf("agent credential escaped frame: outside=%q", outside)
+		}
+		if !strings.Contains(inside, "found-user") || strings.Contains(outside, "found-user") {
+			t.Fatalf("target-supplied credential should sit with agent-written ones: outside=%q", outside)
 		}
 		if !strings.Contains(outside, "OPERATOR_CRED_NOTE") || strings.Contains(inside, "OPERATOR_CRED_NOTE") {
 			t.Fatalf("operator credential should stay outside frame: inside=%q", inside)
