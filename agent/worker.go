@@ -493,6 +493,32 @@ func assembleWorkerSystem(staticPart, dynamicTail string, def DeferredInfo, spli
 	return []string{staticPart, dyn}, 1
 }
 
+// workerRunLimitsLine summarizes the real wall-clock, turn, and intent token
+// caps for this run so the worker can pace work and write back findings before
+// settlement. Emitted in the launch user message (never in static system[0]).
+func workerRunLimitsLine(ctx context.Context, maxDur time.Duration, maxTurns int) string {
+	var parts []string
+	if maxDur > 0 {
+		parts = append(parts, fmt.Sprintf("wall_clock=%ds", int64(maxDur/time.Second)))
+	}
+	if maxTurns > 0 {
+		parts = append(parts, fmt.Sprintf("max_turns=%d", maxTurns))
+	}
+	if m, _ := ctx.Value(intentMeterKey{}).(*IntentMeter); m != nil {
+		rem := m.Remaining()
+		if rem.Tokens != Unlimited {
+			parts = append(parts, fmt.Sprintf("remaining_tokens=%d", rem.Tokens))
+		}
+		if rem.Turns != Unlimited {
+			parts = append(parts, fmt.Sprintf("remaining_turns=%d", rem.Turns))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "[Run limits]: " + strings.Join(parts, ", ") + " (write back discoveries incrementally before limits trigger wrap-up)."
+}
+
 // renderIntentTask formats the claimed intent for the worker's launch USER message:
 // the intent is the worker's whole job. It used to live in the system prompt; it now
 // rides in the first user turn (together with the situational overview) so the system
@@ -612,7 +638,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
-	base := append(tsx.DropCoverageTools(tsx.WorkerTools()), w.extraTools...)
+	base := append(tsx.DropUnconfiguredGhidraTools(tsx.DropCoverageTools(tsx.WorkerTools())), w.extraTools...)
 	// The worker deliberately gets no MultiEdit/Glob/Grep: precise file edits use Edit,
 	// searching goes through Bash(grep/find) — narrowing the tool surface and reducing
 	// low-value calls. The rest of the SDK default tools (Read/Write/Edit/LS/Bash/Sleep)
@@ -786,6 +812,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	input := overview
 	if strings.TrimSpace(input) == "" {
 		input = "Start executing the intent claimed in system: do only it, produce only facts, assets, findings, stop when done."
+	}
+	if limits := workerRunLimitsLine(ctx, maxDur, opts.MaxTurns); limits != "" {
+		input += "\n\n" + limits
 	}
 
 	// Experimental: when on, noa takes over context compression (archives persist under <workDir>/noa/<SessionID>).
