@@ -129,6 +129,9 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 		var lineage, gateConsts, hostMatched, fallback []map[string]any
 		omitted := 0
 		for _, f := range facts {
+			if f.State == "origin" {
+				continue
+			}
 			if _, ok := isHypothesisNode(f); ok {
 				continue
 			}
