@@ -49,8 +49,6 @@ func isSandboxProxy(taskID int64, raw string) bool {
 	return sandboxProxies[strconv.FormatInt(taskID, 10)][key]
 }
 
-// notSandboxProxy returns v, or "" when v names the task's own sandbox egress
-// proxy.
 func notSandboxProxy(taskID int64, v string) string {
 	if isSandboxProxy(taskID, v) {
 		return ""

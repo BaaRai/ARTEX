@@ -50,7 +50,7 @@ type taskContainers struct {
 	taskID    string
 	workerID  string
 	proxyID   string
-	proxyAddr string // the proxy's address on netName
+	proxyAddr string
 	netName   string
 	scopeHash string
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
@@ -901,8 +901,8 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	return resp, err
 }
 
-// containerAddr returns the address of a container on a network, or "" when
-// the inspect fails: the address only labels the proxy for the panel.
+// containerAddr returns "" when the inspect fails. Only the proxy's name is
+// then kept out of task scope.
 func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) string {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil)
 	if err != nil {
