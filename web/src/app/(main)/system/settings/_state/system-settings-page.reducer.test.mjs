@@ -18,6 +18,13 @@ const settings = {
   constraints_inject_planner: false,
 };
 
+test("traffic retention days round-trip through settings and edits", () => {
+  const loaded = reduce([{ type: "settingsLoaded", settings: { ...settings, traffic_retention_days: 30 } }]);
+  assert.equal(loaded.trafficRetention, "30");
+  assert.equal(reduce([{ type: "settingsLoaded", settings }]).trafficRetention, "0");
+  assert.equal(reduce([{ type: "retentionChanged", value: "7" }], loaded).trafficRetention, "7");
+});
+
 test("settingsLoaded keeps typed keys and returns the same state when nothing changed", () => {
   const typed = reduce([
     { type: "settingsLoaded", settings },
