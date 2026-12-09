@@ -508,3 +508,15 @@ Correção: **US$ 80,13 → 48,35** (fantasma ≈ US$ 35 = cobração a preço O
 **Baixa prioridade cumprida:** `artex-artex-worker-1` = **template do compose** (serviço `artex-worker`, imagem artex-worker:local — o runner espelha dele pra worker-24), não órfão. `docker builder prune -f` rodando junto do deploy (43,6 GB reclaimables).
 
 **Ajuste de linguagem do operador (aceito):** "costura orgânica" = **maquinaria ativa**, não vitória do braço C. O veredito do C sai contra a régua de `0bcd8adc`: ≥1 finding parent_ids≥2 em HIGH+ com PoC verificado. Janela em curso (~6h do dispatch dos reruns #5468/#5501/#5484).
+
+### Onda 21 · protocolo de fechamento do C — correção do operador (registrada)
+
+**Correção aceita:** "80% dos intents têm ≥2 pais" = **fan-in contextual** (todo intent referencia facts pra decidir o próximo passo), NÃO evidência de síntese vertical. A leitura "a costura disparou no lado errado do pipeline" sai do registro; o que se sabe: síntese de dispatch é barulho de contexto, e a síntese que importa (multi-fact → severidade maior) segue **não medida**.
+
+**Dois sinais SEPARADOS no fechamento do C (~07:45Z):**
+1. **parent_ids: VOID por bug de writer** — report_finding não carrega lineage; re-testar depois da wave 22.
+2. **Teto de severidade (sinal limpo, não confundido pelo writer): MEDIUM** — até agora 6 low + 3 medium (pós-dedup), com a maquinaria rugindo (edges 462+, facts 143+, cadência 14-21/h). Se fechar MEDIUM com maquinaria rugindo = **evidência real de que a escalação-pra-HIGH não disparou**, writer ou não.
+
+**Régua não cai:** depois da wave 22, finding com parent_ids≥2 que é MEDIUM **não passa o C** — a barra segue HIGH+ com PoC verificado. O writer fix torna mensurável, não baixa o nível.
+
+**Wave 22 (aprovado):** report_finding carrega os fact ids que o finding sintetiza (ou auto-vínculo da evidência) → borda finding←facts existe → parent_ids mensurável → re-teste da régua.
