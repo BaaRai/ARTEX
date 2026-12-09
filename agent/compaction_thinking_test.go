@@ -144,3 +144,27 @@ func TestCompactorCompressRetriesWithBetweenToolsOnAnthropic400(t *testing.T) {
 		t.Fatalf("expected thinking sequence [disabled between_tools], got %v", thinkingTypes)
 	}
 }
+
+func TestCompactorCompressRejectsTruncatedStopReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_3","type":"message","role":"assistant","content":[{"type":"text","text":"Partial digest cut off mid-"}],"stop_reason":"max_tokens","usage":{"input_tokens":10,"output_tokens":1500}}`))
+	}))
+	defer srv.Close()
+
+	prov, err := llm.NewProvider(llm.Config{
+		Format:  llm.FormatAnthropic,
+		BaseURL: srv.URL,
+		APIKey:  "test-key",
+		Model:   "claude-opus-4-8",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := NewCompactor(prov, "claude-opus-4-8")
+	g, b, nodes := sampleCompactionInputs()
+	if _, err := c.compress(context.Background(), g, b, nodes); err == nil {
+		t.Fatal("expected error when compaction reply stops with max_tokens, got nil")
+	}
+}
