@@ -164,6 +164,8 @@ type ToolSet struct {
 	// auto-scope hook (insertAssets) is skipped, and add_task_scope/list_untested_assets
 	// are filtered out of the agent's tool list. The scope field stays regardless.
 	coverageDisabled bool
+	// frontierSummaryFn overrides DB frontier loading in unit tests.
+	frontierSummaryFn func(int64) (*db.CoverageFrontierReport, error)
 	// workBase is the data directory the run directories live in, the base of the
 	// file tools (defaultTools). ingest_bbot opens its file through the run's working
 	// directory below it; empty = the tool refuses every path.
@@ -1750,6 +1752,13 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 					}
 				}
 				if allMet {
+					blocker, ferr := t.coverageFrontierBlocker()
+					if ferr != nil {
+						return actool.Errorf(fmt.Sprintf("goal %d marked met, but coverage frontier check failed (%v); task stays open", goal, ferr)), nil
+					}
+					if blocker != "" {
+						return actool.Text(fmt.Sprintf("goal %d marked met; task stays open because %s", goal, blocker)), nil
+					}
 					t.GoalMet = true
 					t.Reason = fmt.Sprintf("all %d goals are met (last triggered by goal %d)", len(goals), goal)
 					return actool.Text(fmt.Sprintf("goal %d marked met; all goals of this task are met — the task is automatically judged complete", goal)), nil
@@ -1784,6 +1793,13 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 			}
 			if open > 0 {
 				return actool.Errorf(fmt.Sprintf("goal_met refused: %d of %d goals of this task are still open; the task stays open. Prove each one with prove_goal(goal_id, evidence_id, reason): the task completes automatically when its last goal is marked met.", open, len(goals))), nil
+			}
+			blocker, ferr := t.coverageFrontierBlocker()
+			if ferr != nil {
+				return actool.Errorf("goal_met refused (fail-closed): coverage frontier check failed (" + ferr.Error() + "); the task stays open"), nil
+			}
+			if blocker != "" {
+				return actool.Errorf("goal_met refused: " + blocker), nil
 			}
 			t.GoalMet = true
 			t.Reason = a.Reason
