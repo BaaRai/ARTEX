@@ -45,10 +45,11 @@ const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
 
 export function getMockTargetGatePosture(
-  tasks: readonly (Pick<Task, "status" | "target_gate"> & { target_gate_opt_out?: boolean })[],
+  tasks: readonly (Pick<Task, "status" | "target_gate" | "turbo"> & { target_gate_opt_out?: boolean })[],
 ) {
   let ungated = 0;
   let explicitOptOut = 0;
+  let turbo = 0;
   for (const task of tasks) {
     if (task.status === "done" || task.status === "failed" || task.status === "timeout") continue;
     if (typeof task.target_gate !== "boolean" || typeof task.target_gate_opt_out !== "boolean") {
@@ -58,10 +59,13 @@ export function getMockTargetGatePosture(
       ungated++;
       if (task.target_gate_opt_out) explicitOptOut++;
     }
+    // Turbo is counted on its own: a Turbo task with the gate on is in neither count above.
+    if (task.turbo === true) turbo++;
   }
   return {
     ungated_unfinished_tasks: ungated,
     explicit_opt_out_tasks: explicitOptOut,
+    turbo_unfinished_tasks: turbo,
     observed_at: new Date().toISOString(),
   };
 }
@@ -1228,6 +1232,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       status: "created",
       target_gate: requestedTargetGate ?? hasScope,
       target_gate_opt_out: requestedTargetGate === false,
+      turbo: b.turbo === true,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
@@ -1403,6 +1408,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       task.target_gate = b.target_gate;
       task.target_gate_opt_out = !b.target_gate;
     }
+    if (typeof b.turbo === "boolean") task.turbo = b.turbo;
     if (typeof b.pinned === "boolean") {
       task.pinned = b.pinned;
       task.pinned_at = b.pinned ? (task.pinned_at ?? new Date().toISOString()) : null;
@@ -2575,7 +2581,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (decisionSource && !["model", "rule", "unknown"].includes(decisionSource))
       throw new Error("invalid decision source");
     const decidedBy = q.get("decided_by") || "";
-    if (decidedBy && !["human", "rule", "model", "system"].includes(decidedBy)) throw new Error("invalid decided_by");
+    if (decidedBy && !["human", "rule", "model", "system", "turbo"].includes(decidedBy))
+      throw new Error("invalid decided_by");
     const filtered = mockInterceptHistory.filter((row) => {
       const source =
         row.decision_source || (row.rule_id ? "rule" : row.reason?.startsWith("[model]") ? "model" : "unknown");
