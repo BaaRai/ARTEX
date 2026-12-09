@@ -35,6 +35,7 @@ func factItemSchema() map[string]any {
 		"source":            map[string]any{"type": "string", "enum": factSources, "description": "where the content came from: target_response | tool_output | third_party_intel | operator_input | inference (default when omitted)"},
 		"asset_ids":         map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Asset IDs explicitly involved in this fact. Use asset_ids as the canonical field; tested_asset_ids is accepted as an alias. If both are provided, they must name the same set. Do not infer IDs from the intent."},
 		"tested_asset_ids":  map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Compatibility alias for asset_ids, not an additional list. When both are provided their sets must match. Only include assets actually involved in this conclusion."},
+		"trap_sha256":       str("Optional: SHA-256 of a target artifact that executed as a trap. Records a task-scoped pause so sibling workers do not load that digest again."),
 	}, "summary")
 	summary := schema["properties"].(map[string]any)["summary"].(map[string]any)
 	summary["minLength"] = 1
@@ -184,7 +185,7 @@ func exactFactFields(in json.RawMessage, topLevel bool) (map[string]json.RawMess
 	}
 	for name := range fields {
 		switch name {
-		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension":
+		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension", "trap_sha256":
 		case "facts":
 			if !topLevel {
 				return nil, fmt.Errorf("unknown field %q", name)

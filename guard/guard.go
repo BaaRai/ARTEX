@@ -85,6 +85,11 @@ func (g *Guard) Hooks() *hook.Registry { return g.reg }
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
+	if sha, err := g.trappedHash(ctx, ev); err != nil {
+		return g.block(ev.ToolName, "artifact trap lookup failed: "+err.Error(), cmd)
+	} else if sha != "" {
+		return g.block(ev.ToolName, intercept.ArtifactTrapBlockMessage(sha), cmd)
+	}
 	res := g.applyIntercept(ctx, ev, cmd)
 	if g.targetOnly {
 		// Not recorded on a pass: the audit ring is for the gated worker and chat
@@ -416,6 +421,13 @@ func (g *Guard) Attributions() map[string]int {
 	out := make(map[string]int, len(g.attrib))
 	maps.Copy(out, g.attrib)
 	return out
+}
+
+func (g *Guard) trappedHash(ctx context.Context, ev hook.Event) (string, error) {
+	if g.interceptor == nil {
+		return "", nil
+	}
+	return g.interceptor.TrappedHash(ctx, ev.ToolName, ev.Input)
 }
 
 func (g *Guard) block(tool, reason, cmd string) hook.Result {
