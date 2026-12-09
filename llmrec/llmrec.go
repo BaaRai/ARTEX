@@ -441,6 +441,10 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 	}
 	model = r.model
 
+	if servedModel == "" {
+		servedModel = model // never leave a fresh record unstamped: same rule llm_usage follows (onda 7)
+	}
+
 	rec := &db.LLMRecord{
 		SessionID:    session,
 		TaskID:       taskID,

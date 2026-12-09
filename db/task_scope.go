@@ -61,11 +61,65 @@ func ipToHostCIDR(ip string) string {
 	return ip + "/128"
 }
 
+// subdomainUnderExistingRoot implements the onda-21 ghost-host guard: a
+// 'subdomain' scope row must sit under at least one root_domain already
+// declared by the same task (case-insensitive suffix match, or equal to the
+// root itself). A task without any root yet accepts anything — bootstrap.
+// Roots bypass this check entirely (a task may declare several roots). This
+// is where bet065.bet re-surfaced three times inside task 24 now dies, at the
+// write, instead of in a prompt argument afterwards.
+func (s *AssetStore) subdomainUnderExistingRoot(taskID int64, domain string) (bool, error) {
+	const q = `SELECT lower(domain) FROM task_scope WHERE task_id=$1 AND kind='root_domain' AND COALESCE(domain,'') <> '' ORDER BY domain`
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if s.tx != nil {
+		rows, err = s.tx.Query(q, taskID)
+	} else {
+		rows, err = s.db.Query(q, taskID)
+	}
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var roots []string
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			return false, err
+		}
+		roots = append(roots, r)
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if len(roots) == 0 {
+		return true, nil // bootstrap: no roots declared yet
+	}
+	d := strings.ToLower(strings.TrimSpace(domain))
+	for _, r := range roots {
+		if d == r || strings.HasSuffix(d, "."+r) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // upsertTaskScope inserts one scope row idempotently (uq_task_scope). A duplicate is
 // silently ignored. taskID<=0 or empty kind → no-op.
 func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 	if ts.TaskID <= 0 || ts.Kind == "" {
 		return false, nil
+	}
+	if ts.Kind == "subdomain" && ts.Domain != "" {
+		ok, err := s.subdomainUnderExistingRoot(ts.TaskID, ts.Domain)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return false, fmt.Errorf("subdomain %q is not under any root domain of task %d — declare it as root_domain first (ghost hosts from concluded engagements stop at the gate)", ts.Domain, ts.TaskID)
+		}
 	}
 	var domainVal, netVal, companyVal, valueVal any
 	if ts.Domain != "" {
