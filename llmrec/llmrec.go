@@ -232,7 +232,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			}
 			// Heavy trace row — only when body recording is on.
 			if recordBodies {
-				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err, termFlag != nil && termFlag.Terminal())
+				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err, termFlag != nil && termFlag.Terminal(), served)
 			}
 		}
 		defer func() { finish(ctx.Err()) }()
@@ -345,7 +345,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 		r.recordContext(taskID, worker, ctxMetrics, usage, status)
 	}
 	if recordBodies {
-		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err, termFlag != nil && termFlag.Terminal())
+		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err, termFlag != nil && termFlag.Terminal(), served)
 	}
 	return msg, stopReason, usage, err
 }
@@ -406,7 +406,7 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 // record persists one LLM call to PostgreSQL before the provider stream returns.
 // Keeping the write inside the owning task operation means task deletion can
 // drain calls and then remove records without a late async insert recreating one.
-func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error, terminal bool) {
+func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error, terminal bool, servedModel string) {
 	latency := int(time.Since(start).Milliseconds())
 	status := "ok"
 	errMsg := ""
@@ -447,6 +447,7 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 		Worker:       worker,
 		Model:        model,
 		ProfileName:  r.prof,
+		ServedModel:  servedModel, // onda 21 D2: price-by-served; empty → COALESCE to Model at read time
 		LatencyMs:    latency,
 		InputTokens:  usage.InputTokens,
 		OutputTokens: usage.OutputTokens,

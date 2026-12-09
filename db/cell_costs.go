@@ -79,9 +79,11 @@ type cellGroup struct {
 }
 
 // CellCosts groups a task's llm_records into cells and attaches findings by
-// node_id. Pricing reuses the Task 5 LEFT JOIN: a (session, profile) group
-// bills only when every one of the four price columns is non-NULL, otherwise
-// its contribution is 0. Findings whose intent never produced records keep
+// node_id. Pricing follows onda 21 D2 (price-by-served): the price comes from
+// the profile whose `model` matches the SERVED model (ties: priority ASC,
+// name ASC), falling back to the requested profile by name; a group bills
+// only when every one of the four price columns is non-NULL, otherwise its
+// contribution is 0. Findings whose intent never produced records keep
 // their row as an orphan cell with zero calls (deleted intents stay visible).
 // Rows come back sorted by cell name for a stable report.
 func (d *DB) CellCosts(ctx context.Context, taskID string) ([]CellRow, error) {
@@ -93,14 +95,25 @@ func (d *DB) CellCosts(ctx context.Context, taskID string) ([]CellRow, error) {
 		       coalesce(sum(lr.output_tokens),0)::bigint,
 		       coalesce(sum(lr.cache_read),0)::bigint,
 		       coalesce(sum(lr.cache_write),0)::bigint,
-		       p.price_input_per_m IS NOT NULL AND p.price_output_per_m IS NOT NULL
-		           AND p.price_cache_read_per_m IS NOT NULL AND p.price_cache_write_per_m IS NOT NULL,
-		       p.price_input_per_m::double precision,
-		       p.price_output_per_m::double precision,
-		       p.price_cache_read_per_m::double precision,
-		       p.price_cache_write_per_m::double precision
+		       (sp.pin IS NOT NULL AND sp.pout IS NOT NULL AND sp.pread IS NOT NULL AND sp.pwr IS NOT NULL)
+		         OR (pn.price_input_per_m IS NOT NULL AND pn.price_output_per_m IS NOT NULL
+		             AND pn.price_cache_read_per_m IS NOT NULL AND pn.price_cache_write_per_m IS NOT NULL),
+		       coalesce(sp.pin,  pn.price_input_per_m)::double precision,
+		       coalesce(sp.pout, pn.price_output_per_m)::double precision,
+		       coalesce(sp.pread, pn.price_cache_read_per_m)::double precision,
+		       coalesce(sp.pwr,  pn.price_cache_write_per_m)::double precision
 		FROM llm_records lr
-		LEFT JOIN llm_profiles p ON p.name = lr.profile_name
+		LEFT JOIN LATERAL (
+			SELECT p.price_input_per_m AS pin, p.price_output_per_m AS pout,
+			       p.price_cache_read_per_m AS pread, p.price_cache_write_per_m AS pwr
+			FROM llm_profiles p
+			WHERE p.model = COALESCE(NULLIF(lr.served_model,''), lr.model)
+			  AND p.price_input_per_m IS NOT NULL AND p.price_output_per_m IS NOT NULL
+			  AND p.price_cache_read_per_m IS NOT NULL AND p.price_cache_write_per_m IS NOT NULL
+			ORDER BY p.priority ASC, p.name ASC
+			LIMIT 1
+		) sp ON true
+		LEFT JOIN llm_profiles pn ON pn.name = lr.profile_name
 		WHERE lr.task_id = $1
 		GROUP BY 1, 2, 8, 9, 10, 11, 12
 		ORDER BY 1, 2`, taskID)
