@@ -429,6 +429,22 @@ func (b *DockerBackend) localTaskDir(taskID string) string {
 	return filepath.Join(b.cfg.WorkspaceRoot, taskID)
 }
 
+// workerLocalWorkdir maps a validated exec Workdir (/workspace or /workspace/<sub>,
+// confined by ValidateExecRequest) to its path on the runner's filesystem under
+// localRoot, the dir bound at /workspace in the worker. It returns "" for /workspace
+// itself (always present) and errors if the result would escape localRoot.
+func workerLocalWorkdir(localRoot, workdir string) (string, error) {
+	sub := strings.TrimPrefix(workdir, "/workspace/")
+	if sub == "" || sub == workdir {
+		return "", nil
+	}
+	localWD := filepath.Join(localRoot, filepath.FromSlash(sub))
+	if !strings.HasPrefix(localWD, filepath.Clean(localRoot)+string(os.PathSeparator)) {
+		return "", fmt.Errorf("%w: workdir escapes task dir: %q", ErrBadRequest, workdir)
+	}
+	return localWD, nil
+}
+
 func (b *DockerBackend) hostAuditDir(ctx context.Context, taskID string) string {
 	return filepath.Join(b.resolveHostAuditRoot(ctx), taskID)
 }
@@ -652,6 +668,23 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	tc.cleanupMu.Unlock()
 	if workerID == "" {
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
+	}
+
+	// Ensure the requested workdir exists before Docker chdir's into it. The worker
+	// binds this task's local dir at /workspace, but only the task root is created
+	// above; a per-agent subdir such as /workspace/i<intentID> (agent.containerWorkdir)
+	// would otherwise be missing, so the exec fails at container start with
+	// `chdir to cwd "<workdir>": no such file or directory` (exit 127).
+	localWD, werr := workerLocalWorkdir(b.localTaskDir(taskID), req.Workdir)
+	if werr != nil {
+		return ExecResponse{}, werr
+	}
+	if localWD != "" {
+		if err := os.MkdirAll(localWD, 0o775); err != nil {
+			log.Printf("[runner] mkdir workdir %s: %v", localWD, err)
+		} else {
+			_ = os.Chown(localWD, WorkerUID, WorkerGID)
+		}
 	}
 
 	// Wrap argv with artex-exec-wrap so every exec gets its own process group,

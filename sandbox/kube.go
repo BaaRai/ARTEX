@@ -1218,6 +1218,23 @@ func kubeExecArgv(req ExecRequest, proxyIP string) []string {
 	return append(out, req.Argv...)
 }
 
+// kubeMkdirWorkdirArgv builds the argv that creates a non-root exec Workdir inside
+// the worker pod before the real exec chdir's into it. It returns nil for /workspace
+// (and the empty workdir, which validation maps to /workspace), both of which already
+// exist. Workdir is confined to /workspace by ValidateExecRequest, so `mkdir -p` on
+// the absolute path cannot escape the volume. PATH is set explicitly because the pod
+// exec inherits no environment from artex-exec-wrap.
+func kubeMkdirWorkdirArgv(workdir string) []string {
+	if workdir == "" || workdir == "/workspace" {
+		return nil
+	}
+	return []string{
+		"/usr/bin/env", "-i",
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"mkdir", "-p", workdir,
+	}
+}
+
 // Exec runs req.Argv inside the task's worker pod through artex-exec-wrap.
 func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
 	if err := kubeTaskID(taskID); err != nil {
@@ -1231,6 +1248,21 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
 	if err != nil {
 		return ExecResponse{}, err
+	}
+	// The worker pod's /workspace volume only holds the task root; a per-agent
+	// workdir such as /workspace/i<intentID> (agent.containerWorkdir) must be
+	// created in the pod first, or `env -C <workdir>` (kubeExecArgv) fails with
+	// "No such file or directory". Workdir is confined to /workspace by validation.
+	if argv := kubeMkdirWorkdirArgv(req.Workdir); argv != nil {
+		mkCtx, mkCancel := context.WithTimeout(ctx, 15*time.Second)
+		_, mkStderr, _, mkCode, mkErr := b.podExec(mkCtx, kt.workerPod, argv, 4096)
+		mkCancel()
+		if mkErr != nil {
+			return ExecResponse{}, fmt.Errorf("prepare workdir %q: %w", req.Workdir, mkErr)
+		}
+		if mkCode != 0 {
+			return ExecResponse{}, fmt.Errorf("prepare workdir %q: mkdir exit %d: %s", req.Workdir, mkCode, strings.TrimSpace(mkStderr))
+		}
 	}
 	timeout := time.Duration(req.TimeoutMS) * time.Millisecond
 	execCtx, cancel := context.WithTimeout(ctx, timeout+12*time.Second)
