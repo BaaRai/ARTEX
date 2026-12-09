@@ -721,13 +721,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
 	}
 	opts := agentcore.Options{
-		Provider:        w.prov,
-		SystemPrompt:    system,
-		DynamicBoundary: boundary,
-		Tools:           withWebFetch(ctx, tools, w.proxyAddr, w.proxyCACert),
-		DeferredTools:   def.Deferred,
-		UnlockSet:       def.Unlock,
-		PermissionMode:  permission.ModeBypass,
+		Provider:               w.prov,
+		SystemPrompt:           system,
+		DynamicBoundary:        boundary,
+		CacheHistoryBreakpoint: cachePrefixEnabled(), // onda 21: same opt-in flag as the worker system-prefix split
+		Tools:                  withWebFetch(ctx, tools, w.proxyAddr, w.proxyCACert),
+		DeferredTools:          def.Deferred,
+		UnlockSet:              def.Unlock,
+		PermissionMode:         permission.ModeBypass,
 		// WebFetch (added to Tools above) goes through the recording proxy, so its
 		// HTTP is recorded just like curl; loading the proxy CA lets MITM-re-signed
 		// HTTPS certs [verify normally] (rather than disabling verification). Direct
