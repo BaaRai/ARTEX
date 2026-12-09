@@ -27,6 +27,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
+	"github.com/Autumn-27/artex/bugbounty"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -63,6 +64,7 @@ type Server struct {
 	sandboxMode   string
 	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
 
+	bugbounty   *bugbounty.Engine
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
 	// browser is the shared Chromium the operator can watch and take over
@@ -241,6 +243,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.initSetupToken()
 	s.loadPasswordVersion()
 	s.initSideQuestions()
+	s.initBUGBOUNTY()
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
 	// and again on every policy save (saveLLMRetryPolicy).
 	s.applyRetryPolicy()
@@ -319,6 +322,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		seedPrompts(m.pg)            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
 		warnBrokenSkills(s.skillDir) // surface skills whose frontmatter silently failed to parse
 		s.seedOrchestrationTools()   // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		s.seedBUGBOUNTYTools()
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -1155,6 +1159,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/intercept/judge", perm.Authenticated, s.interceptGetJudgeConfig)
 	s.handle(mux, "PUT /api/intercept/judge", perm.Authenticated, s.interceptSetJudgeConfig)
 	s.handle(mux, "GET /api/intercept/judge/usage", perm.Authenticated, s.interceptJudgeUsage) // cumulative token usage of fallback approval
+	s.handle(mux, "GET /api/bug-bounty/dashboard", perm.Authenticated, s.pgBugBountyDashboard)
 
 	return mux
 }
