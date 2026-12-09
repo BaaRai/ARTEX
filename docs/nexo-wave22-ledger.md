@@ -100,11 +100,7 @@ Caminho raro e correto: 300s + fila 2 + fail_action=allow.
 - **GMProxys (n=13):** mediana 1,11s / p90 2,71s / máx 3,05s + 1 outlier 12,5s → cauda
   ocasional, não gargalo steady-state.
 - **intercept_pending:** ledger (allowed 14.384 / timeout→allow 910 / denied 494 / pending 0) — não é fila.
-- **Raiz dos 2 pauses da t24 (ACHADA):** deploy force-recreate do runner → engine auto-pausou
-  t24 (`[sandbox] runner unavailable ... pausing task` 07:55:50 + kill refused 07:55:53 +
-  `action=paused` 07:55:58) → **pause sem auto-resume = stall**. `end_reason` vazio = o gap é
-  o pause-path não gravar motivo (log grava, tasks não). Fixes candidatos (onda que vem):
-  (1) pause path persiste reason; (2) auto-resume quando runner volta.
+- **Raiz dos 3 pauses da t24 (ACHADA):** todos pelo mesmo pause-path (`[sandbox] runner unavailable … pausing task` → `action=paused`), **sem auto-resume e sem `end_reason` gravado** (log grava, tasks não). Sub-causas medidas: (1) 07:55:50Z — force-recreate do runner no deploy (EOF + kill refused); (2) 16:15:55Z — **runner vivo (9h healthy) mas "cannot reach docker: context deadline exceeded"** (docker daemon sob carga da janela) → kill cancelado → pause 16:16:13. Worker-24 removido no kill de cada vez (recicla no resume). Fixes candidatos (onda que vem): (1) pause path persiste reason; (2) auto-resume quando runner/docker voltam.
 
 ## Raiz dos builds lentos (corrigida com medição)
 
