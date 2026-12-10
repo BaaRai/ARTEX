@@ -422,23 +422,23 @@ func TestSandboxShellRealTmuxIntegration(t *testing.T) {
 		t.Fatalf("trailing semicolon was stripped! output=%s", resultText(sendRes))
 	}
 
-	// 3. Exact target isolation: create s10 directly on the same socket, ensure
-	// closed/nonexistent s1 cannot read, send to, or kill s10.
-	if err := exec.Command("tmux", "-S", sock, "new-session", "-d", "-s", "s10", "-x", "80", "-y", "24", "--", "cat").Run(); err != nil {
-		t.Fatalf("spawn s10: %v", err)
+	// 3. Exact target isolation: create s9001 directly on the same socket, ensure
+	// closed/nonexistent s900 cannot read, send to, or kill s9001.
+	if err := exec.Command("tmux", "-S", sock, "new-session", "-d", "-s", "s9001", "-x", "80", "-y", "24", "--", "cat").Run(); err != nil {
+		t.Fatalf("spawn s9001: %v", err)
 	}
-	_ = exec.Command("tmux", "-S", sock, "kill-session", "-t", "=s1").Run()
+	_ = exec.Command("tmux", "-S", sock, "kill-session", "-t", "=s900").Run()
 
-	if r, _ := sendTool.Call(ctx, json.RawMessage(`{"session_id":"s1","text":"SHOULD_NOT_HIT_S10","submit":true,"wait":false}`), tc); !r.IsError {
-		t.Fatalf("stale session s1 wrote to s10: %+v", r)
+	if r, _ := sendTool.Call(ctx, json.RawMessage(`{"session_id":"s900","text":"SHOULD_NOT_HIT_S9001","submit":true,"wait":false}`), tc); !r.IsError {
+		t.Fatalf("stale session s900 wrote to s9001: %+v", r)
 	}
-	if r, _ := closeTool.Call(ctx, json.RawMessage(`{"session_id":"s1"}`), tc); !r.IsError {
-		t.Fatalf("stale session s1 closed s10: %+v", r)
+	if r, _ := closeTool.Call(ctx, json.RawMessage(`{"session_id":"s900"}`), tc); !r.IsError {
+		t.Fatalf("stale session s900 closed s9001: %+v", r)
 	}
-	// s10 must still be alive and clean.
-	r10, err := readTool.Call(ctx, json.RawMessage(`{"session_id":"s10"}`), tc)
-	if err != nil || r10.IsError || strings.Contains(resultText(r10), "SHOULD_NOT_HIT_S10") {
-		t.Fatalf("s10 was affected by stale s1 calls: %v %+v", err, r10)
+	// s9001 must still be alive and clean.
+	r9001, err := readTool.Call(ctx, json.RawMessage(`{"session_id":"s9001"}`), tc)
+	if err != nil || r9001.IsError || strings.Contains(resultText(r9001), "SHOULD_NOT_HIT_S9001") {
+		t.Fatalf("s9001 was affected by stale s900 calls: %v %+v", err, r9001)
 	}
 }
 
