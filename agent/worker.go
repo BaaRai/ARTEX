@@ -598,6 +598,7 @@ func writeIntentAutoScope(as *db.AssetStore, taskID int64, assets []*db.Asset, c
 		}
 		_ = as.AddAutoScope(taskID, a.Type, a.Domain, a.URL, a.IP)
 	}
+	_, _, _ = as.SeedFrontierSurfaces(taskID, assets)
 }
 
 // Execute runs one intent. hooks (the per-task Guard) gates every tool call; may
