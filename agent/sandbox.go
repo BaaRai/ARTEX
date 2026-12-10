@@ -264,17 +264,12 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	return pol
 }
 
-// sandboxScopeDialContext wraps baseDial so every TCP connection made by panel
-// WebFetch in ARTEX_SANDBOX=required mode validates and pins the target IP via
-// the task's sandbox.EgressPolicy (blocking non-scope IPs, IMDS, loopback,
-// RFC1918, and IPv6). It sees each hop on a direct connection; through a proxy
-// it only sees the proxy, and sandboxRedirectCheck checks the hop.
-func sandboxScopeDialContext(policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return SandboxScopeDialContext("WebFetch", policy, baseDial)
-}
-
-// SandboxScopeDialContext is the WebFetch sandbox dialer for another panel tool
-// that connects out from the panel process; label names the tool in a refusal.
+// SandboxScopeDialContext wraps baseDial so every TCP connection a panel tool
+// makes in ARTEX_SANDBOX=required mode validates and pins the target IP via the
+// task's sandbox.EgressPolicy (blocking non-scope IPs, IMDS, loopback, RFC1918,
+// and IPv6). It sees each hop on a direct connection; through a proxy it only
+// sees the proxy, and sandboxRedirectCheck checks the hop. label names the tool
+// in a refusal.
 func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return sandboxScopeDialContextDynamic(label, func(context.Context) *sandbox.EgressPolicy { return policy }, baseDial)
 }
