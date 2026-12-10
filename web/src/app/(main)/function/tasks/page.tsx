@@ -2879,18 +2879,6 @@ function CategoryManagementSheet({
 
   const activeTask = React.useMemo(() => tasks.find((task) => task.id === activeTaskID) ?? null, [activeTaskID, tasks]);
 
-  const selectCategory = (category: TaskCategory) => {
-    dispatch({ type: "viewSelected", view: category.id, draftName: category.name });
-  };
-
-  const selectUncategorized = () => {
-    dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" });
-  };
-
-  const startNew = () => {
-    dispatch({ type: "viewSelected", view: "new", draftName: "" });
-  };
-
   async function saveCategory() {
     const name = draftName.trim();
     if (!name || saving || selectedView === "uncategorized") return;
@@ -2924,8 +2912,8 @@ function CategoryManagementSheet({
     try {
       await api.deleteTaskCategory(deletedID);
       const next = categories.find((category) => category.id !== deletedID);
-      if (next) selectCategory(next);
-      else selectUncategorized();
+      if (next) dispatch({ type: "viewSelected", view: next.id, draftName: next.name });
+      else dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" });
       toast.success(t("Category deleted; its tasks moved to Uncategorized"));
       dispatch({ type: "deleteDialogOpenChanged", open: false });
       onChanged();
@@ -3006,7 +2994,12 @@ function CategoryManagementSheet({
           >
             <div className="grid min-h-0 overflow-y-auto lg:grid-cols-[15rem_minmax(0,1fr)] lg:overflow-hidden">
               <div className="flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0">
-                <Button type="button" variant="outline" className="w-full" onClick={startNew}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => dispatch({ type: "viewSelected", view: "new", draftName: "" })}
+                >
                   <PlusIcon data-icon="inline-start" />
                   {t("New category")}
                 </Button>
@@ -3018,7 +3011,7 @@ function CategoryManagementSheet({
                       count={uncategorizedCount}
                       selected={selectedView === "uncategorized"}
                       disabled={movingTaskID != null}
-                      onSelect={selectUncategorized}
+                      onSelect={() => dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" })}
                     />
                     {categories.map((category) => (
                       <CategoryDropTarget
@@ -3028,7 +3021,7 @@ function CategoryManagementSheet({
                         count={category.task_count}
                         selected={selectedView === category.id}
                         disabled={movingTaskID != null}
-                        onSelect={() => selectCategory(category)}
+                        onSelect={() => dispatch({ type: "viewSelected", view: category.id, draftName: category.name })}
                       />
                     ))}
                   </div>
