@@ -44,9 +44,10 @@ func TestValidateSQLiConfirmsOnSignature(t *testing.T) {
 	}
 }
 
-// FP: stable endpoint, no SQL signature, no status/body reaction to any probe
-// → refuted, and every candidate probe must have been attempted (ceiling math:
-// replay 2 + baseline 1 + probes 3 = 6).
+// FP: stable endpoint, no SQL signature, no status/body reaction to any probe,
+// and no latency jump → refuted, and every candidate probe must have been
+// attempted (ceiling math: replay 2 + baseline 1 + reaction probes 3 + blind-timing
+// probes 3 = 9).
 func TestValidateSQLiRefutesStableNonReactive(t *testing.T) {
 	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "hello page\n")
@@ -58,8 +59,8 @@ func TestValidateSQLiRefutesStableNonReactive(t *testing.T) {
 	if !res.Stable {
 		t.Fatalf("baseline must be stable on a deterministic target: %v", res.Evidence)
 	}
-	if n := cs.hits.Load(); n > 6 {
-		t.Fatalf("target received %d requests; hard ceiling is 6", n)
+	if n := cs.hits.Load(); n > 9 {
+		t.Fatalf("target received %d requests; hard ceiling is 9", n)
 	}
 }
 
