@@ -100,7 +100,7 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 | `server/skills_api.go` | 942 | skills filesystem API + visibility endpoints |
 | `server/profile_model_api.go` | 735 | LLM profile admin + SSRF-safe model URL guard |
 | `agent/tools_overview.go` | 709 | graph & related-task overview data builders |
-| `agent/tools.go` | 2456 | ToolSet + per-tool builder closures |
+| `agent/tools.go` | 2460 | ToolSet + per-tool builder closures |
 
 **Documented exceptions** (reviewed during H5, intentionally NOT split — not open debt):
 
@@ -109,7 +109,7 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
   receiver state; no self-contained domain cluster inside.
 - `db/exploration.go` (~2689): one cohesive store - the `ExplorationStore`
   method set is a single CRUD interface over one table family.
-- `agent/tools.go` (~2456 post-split): each tool is a self-contained builder
+- `agent/tools.go` (~2460 post-split): each tool is a self-contained builder
   closure over shared `needExploration`/`jsonResult` plumbing; tool "families"
   are 3–6 tiny tools each, so per-family files would fragment rather than
   clarify. Revisit only if one family grows past ~500 lines.
@@ -137,7 +137,7 @@ o que está registrado aqui.
 | `sandbox` | 4494 | 5000 |
 | `sharedbrowser` | 2123 | 2200 |
 | `traffic/hookvm` | 1626 | 1700 |
-| `validators` | 1378 | 1450 |
+| `validators` | 1527 | 1600 |
 | `report` | 1360 | 1450 |
 | `traffic/rewrite` | 1148 | 1200 |
 | `chatbridge` | 1061 | 1500 |

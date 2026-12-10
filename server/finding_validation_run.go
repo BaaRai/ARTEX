@@ -103,6 +103,21 @@ func RunDeterministicPrecheck(ctx context.Context, c validators.Client, f *db.DB
 	if f == nil {
 		return "", nil
 	}
+	// R2 canary (XBOW-style): a declared canary token is the authoritative
+	// boundary-leak check for IDOR / business-logic — recovered => Confirmed,
+	// stable absence => Refuted. It supersedes the class heuristic when present.
+	if strings.TrimSpace(f.Canary) != "" {
+		res := validators.ValidateCanary(ctx, c, snap, validators.CanarySpec{Token: f.Canary})
+		if res.Outcome == "" {
+			res.Outcome = validators.Inconclusive
+		}
+		block := renderPrecheck(res)
+		var recErr error
+		if record != nil {
+			recErr = record(res)
+		}
+		return block, recErr
+	}
 	canonical, ok := validators.MatchClass(f.VulnClass)
 	if !ok {
 		return "", nil
