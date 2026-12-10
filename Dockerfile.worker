@@ -7,10 +7,13 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 COPY cmd/artex-nmap/ ./cmd/artex-nmap/
+COPY cmd/artex-git/ ./cmd/artex-git/
+COPY gitpolicy/ ./gitpolicy/
 ARG TARGETOS=linux
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-git ./cmd/artex-git
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN set -eux; \
@@ -32,7 +35,21 @@ RUN python3 -X pycache_prefix=/usr/local/lib/artex-pycache -m compileall -q -j0 
       "$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" /usr/lib/python3/dist-packages
 
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
-RUN chmod 0755 /usr/local/bin/artex-exec-wrap
+COPY --from=wrap-build /out/artex-git /usr/local/bin/artex-git
+# /usr/bin/git and /usr/lib/git-core/git are the paths callers use. Both point
+# at the wrapper. The real dispatcher is copied aside; the wrapper sets
+# GIT_EXEC_PATH back to /usr/lib/git-core so helpers still resolve. git-real
+# stays executable by uid 10001 because the wrapper runs as that uid: a direct
+# exec of git-real skips the wrapper, and the sandbox is the boundary.
+# core.hooksPath is forced at an empty directory on the read-only root, not
+# under /home/exec, because that home directory is a tmpfs and would hide an
+# image path.
+RUN chmod 0755 /usr/local/bin/artex-exec-wrap /usr/local/bin/artex-git \
+ && mkdir -p /usr/local/libexec /usr/local/share/artex-no-hooks \
+ && cp -a /usr/lib/git-core/git /usr/local/libexec/git-real \
+ && ln -sfn /usr/local/bin/artex-git /usr/lib/git-core/git \
+ && ln -sfn /usr/local/bin/artex-git /usr/bin/git \
+ && chmod 0755 /usr/local/share/artex-no-hooks
 
 # nmap on the worker PATH is the task-proxy TCP connect scan (cmd/artex-nmap):
 # /usr/local/bin comes before /usr/bin, and the stock /usr/bin/nmap has no route.

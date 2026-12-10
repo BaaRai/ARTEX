@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/gitpolicy"
 )
 
 // DockerConfig configures the DockerBackend for artex-runner.
@@ -781,28 +783,30 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		b.removeContainer(ctx, workerName)
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
+		workerEnv := append([]string{
+			"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+			"HOME=/home/exec",
+			"LANG=C.UTF-8",
+			"TERM=xterm",
+			"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix,
+			"PYTHONDONTWRITEBYTECODE=1",
+			"PYTHONNOUSERSITE=1",
+			"GIT_EXEC_PATH=" + gitpolicy.ExecPath,
+			"HTTP_PROXY=" + proxyURL,
+			"HTTPS_PROXY=" + proxyURL,
+			"ALL_PROXY=" + socksURL,
+			"NO_PROXY=localhost,127.0.0.1",
+			"http_proxy=" + proxyURL,
+			"https_proxy=" + proxyURL,
+			"all_proxy=" + socksURL,
+			"no_proxy=localhost,127.0.0.1",
+		}, gitpolicy.Env()...)
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
 			"User":       fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
 			"WorkingDir": "/workspace",
-			"Env": []string{
-				"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-				"HOME=/home/exec",
-				"LANG=C.UTF-8",
-				"TERM=xterm",
-				"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix,
-				"PYTHONDONTWRITEBYTECODE=1",
-				"PYTHONNOUSERSITE=1",
-				"HTTP_PROXY=" + proxyURL,
-				"HTTPS_PROXY=" + proxyURL,
-				"ALL_PROXY=" + socksURL,
-				"NO_PROXY=localhost,127.0.0.1",
-				"http_proxy=" + proxyURL,
-				"https_proxy=" + proxyURL,
-				"all_proxy=" + socksURL,
-				"no_proxy=localhost,127.0.0.1",
-			},
+			"Env":        workerEnv,
 			"Labels": map[string]string{
 				LabelTask:      taskID,
 				LabelComponent: ComponentWorker,
@@ -893,6 +897,13 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		envList = append(envList, k+"="+v)
 	}
 	sort.Strings(envList)
+	// An empty list inherits the container environment, which already carries
+	// the git overrides. A non-empty list replaces it, so put the overrides
+	// back last.
+	if len(envList) > 0 {
+		envList = append(envList, "GIT_EXEC_PATH="+gitpolicy.ExecPath)
+		envList = append(envList, gitpolicy.Env()...)
+	}
 
 	createResp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(workerID)+"/exec", map[string]any{
 		"AttachStdout": true,

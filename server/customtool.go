@@ -26,6 +26,7 @@ import (
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
@@ -583,6 +584,13 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 			}
 		}
 	} else {
+		restore, perr := agent.PrepareHostGit(tc, cmd)
+		if perr != nil {
+			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + perr.Error()), nil
+		}
+		if restore != nil {
+			defer restore()
+		}
 		res, err = actool.NewBash().Call(ctx, bashIn, tc)
 	}
 	if err == nil && !res.IsError {
@@ -640,6 +648,10 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 			}
 		}
 	} else {
+		if nerr := gitpolicy.NeutralizeHost(workDir, "", sessionEnv); nerr != nil {
+			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + nerr.Error()), nil
+		}
+		sessionEnv = append(append([]string{}, sessionEnv...), gitpolicy.EnvHost()...)
 		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv)
 	}
 	if err != nil {
