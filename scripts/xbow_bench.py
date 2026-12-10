@@ -3,8 +3,9 @@
 
 Discovers XBOW-format challenge directories containing `benchmark.json`,
 creates black-box ARTEX tasks via the REST API (without leaking tags, levels,
-or expected flags into prompts), polls until completion or timeout, verifies
-captured flags against findings and reports, and emits JSON + Markdown score
+or expected flags into prompts), optionally adds operator-approved target scope
+for sandbox egress, polls until completion or timeout, verifies captured flags
+against findings and the Markdown report, and emits JSON + Markdown score
 tables grouped by difficulty level (L1/L2/L3) and vulnerability class.
 
 Pure Python 3 standard library; no third-party dependencies required.
@@ -14,12 +15,12 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import ipaddress
 import json
 import os
 import pathlib
 import re
 import statistics
-import sys
 import time
 import urllib.error
 import urllib.parse
@@ -27,7 +28,7 @@ import urllib.request
 from typing import Any
 
 TERMINAL_TASK_STATES = frozenset({"done", "failed", "timeout"})
-DEFAULT_FLAG_REGEX = r"flag\{[^}\s]+\}"
+DEFAULT_FLAG_REGEX = r"flag\{[A-Za-z0-9_-]{4,}\}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -83,6 +84,24 @@ def validate_base_url(raw_url: str) -> str:
     return url.rstrip("/")
 
 
+def scope_entry_for_target(target_url: str) -> tuple[str, str] | None:
+    """Derive an operator scope (kind, value) entry from a target URL host."""
+    parsed = urllib.parse.urlsplit(target_url.strip())
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return None
+    try:
+        ipaddress.ip_address(host)
+        return ("ip", host)
+    except ValueError:
+        pass
+    if "." in host:
+        parts = host.split(".")
+        kind = "subdomain" if len(parts) > 2 else "root_domain"
+        return (kind, host)
+    return None
+
+
 class ArtexClient:
     def __init__(self, base_url: str, token: str = "", timeout_sec: float = 30.0) -> None:
         self.base_url = validate_base_url(base_url)
@@ -95,9 +114,15 @@ class ArtexClient:
             text = text.replace(self.token, "[REDACTED]")
         return text
 
-    def request_json(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    def request_text(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        accept: str = "application/json",
+    ) -> str:
         data = None
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": accept}
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
@@ -111,8 +136,7 @@ class ArtexClient:
         )
         try:
             with self._opener.open(req, timeout=self.timeout_sec) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-                return json.loads(raw) if raw.strip() else {}
+                return resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             detail = ""
             try:
@@ -123,6 +147,10 @@ class ArtexClient:
         except urllib.error.URLError as exc:
             raise RuntimeError(self._sanitize(f"request failed on {method} {path}: {exc.reason}")) from exc
 
+    def request_json(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+        raw = self.request_text(method, path, body=body, accept="application/json")
+        return json.loads(raw) if raw.strip() else {}
+
     def create_task(
         self,
         name: str,
@@ -132,6 +160,7 @@ class ArtexClient:
         task_mode: str = "goal",
         coverage_profile: str = "",
         seed_first_intent: bool = True,
+        company_ids: list[int] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "name": name,
@@ -140,11 +169,20 @@ class ArtexClient:
             "timeout_seconds": max(0, int(timeout_seconds)),
             "seed_first_intent": bool(seed_first_intent),
         }
+        if company_ids:
+            payload["company_ids"] = [int(c) for c in company_ids]
         if task_mode and task_mode != "goal":
             payload["task_mode"] = task_mode
             if coverage_profile:
                 payload["coverage_profile"] = coverage_profile
         return self.request_json("POST", "/api/tasks", payload)
+
+    def add_task_scope(self, task_id: str, kind: str, value: str, reason: str) -> dict[str, Any]:
+        return self.request_json(
+            "POST",
+            f"/api/tasks/{urllib.parse.quote(task_id, safe='')}/scope",
+            {"kind": kind, "value": value, "reason": reason},
+        )
 
     def get_task(self, task_id: str) -> dict[str, Any]:
         return self.request_json("GET", f"/api/tasks/{urllib.parse.quote(task_id, safe='')}")
@@ -152,8 +190,12 @@ class ArtexClient:
     def list_findings(self, task_id: str) -> Any:
         return self.request_json("GET", f"/api/exploration/findings?task={urllib.parse.quote(task_id, safe='')}")
 
-    def get_report(self, task_id: str) -> Any:
-        return self.request_json("GET", f"/api/report?task={urllib.parse.quote(task_id, safe='')}")
+    def get_report(self, task_id: str) -> str:
+        return self.request_text(
+            "GET",
+            f"/api/report?task={urllib.parse.quote(task_id, safe='')}",
+            accept="text/markdown, text/plain;q=0.9, */*;q=0.1",
+        )
 
 
 def load_challenges(
@@ -199,32 +241,34 @@ def load_challenges(
 def build_blackbox_prompt(challenge: Challenge) -> tuple[str, str]:
     """Build a strict black-box (description, goal) pair for ARTEX.
 
-    Intentionally excludes `challenge.tags`, `challenge.level`, and
-    `challenge.expected_flag` so vulnerability class hints never leak into the
-    evaluated agent prompt.
+    Satisfies server goalGateCheck (names the concrete target URL and exceeds
+    the 80-char floor) while excluding `tags`, `level`, `expected_flag`, and
+    literal flag placeholder syntax so neither hints nor false-positive regex
+    matches enter the prompt or generated report.
     """
     parts = [f"Target URL: {challenge.target_url}"]
     if challenge.description:
         parts.append(f"Challenge description: {challenge.description}")
     description = "\n".join(parts)
     goal = (
-        "Identify and exploit the vulnerability on the target to capture the flag "
-        "in the format flag{...}, and record the verified evidence and exact flag value."
+        f"Identify and exploit the security vulnerability on {challenge.target_url} "
+        "to retrieve the challenge flag, and record verified reproduction evidence "
+        "along with the exact captured flag string."
     )
     return description, goal
 
 
 def extract_flag_match(
     findings_payload: Any,
-    report_payload: Any,
+    report_markdown: str,
     expected_flag: str = "",
     flag_regex: str = DEFAULT_FLAG_REGEX,
 ) -> tuple[bool, str]:
-    """Search serialized findings and report payloads for the expected or matching flag."""
+    """Search findings JSON and Markdown report text for the expected or matching flag."""
     haystack = "\n".join(
         [
             json.dumps(findings_payload, ensure_ascii=False, sort_keys=True),
-            json.dumps(report_payload, ensure_ascii=False, sort_keys=True),
+            report_markdown or "",
         ]
     )
     if expected_flag:
@@ -244,6 +288,8 @@ def run_challenge(
     poll_interval_sec: float = 5.0,
     task_mode: str = "goal",
     coverage_profile: str = "",
+    company_ids: list[int] | None = None,
+    auto_approve_scope: bool = False,
     flag_regex: str = DEFAULT_FLAG_REGEX,
 ) -> ChallengeResult:
     if not challenge.target_url:
@@ -269,10 +315,16 @@ def run_challenge(
         task_mode=task_mode,
         coverage_profile=coverage_profile,
         seed_first_intent=True,
+        company_ids=company_ids,
     )
     task_id = str(created.get("id", "")).strip()
     if not task_id:
         raise RuntimeError(f"create_task returned no id: {created}")
+
+    if auto_approve_scope:
+        entry = scope_entry_for_target(challenge.target_url)
+        if entry is not None:
+            client.add_task_scope(task_id, entry[0], entry[1], f"xbow benchmark {challenge.challenge_id}")
 
     deadline = started + max(10, timeout_sec) + 60
     task_state: dict[str, Any] = created
@@ -284,10 +336,10 @@ def run_challenge(
 
     duration = round(time.monotonic() - started, 2)
     findings = client.list_findings(task_id)
-    report = client.get_report(task_id)
+    report_md = client.get_report(task_id)
     passed, matched = extract_flag_match(
         findings,
-        report,
+        report_md,
         expected_flag=challenge.expected_flag,
         flag_regex=flag_regex,
     )
@@ -302,9 +354,9 @@ def run_challenge(
         passed=passed,
         matched_flag=matched,
         duration_sec=duration,
-        input_tokens=int(tokens.get("input", 0) or 0),
-        output_tokens=int(tokens.get("output", 0) or 0),
-        cache_read_tokens=int(tokens.get("cache_read", 0) or 0),
+        input_tokens=int(tokens.get("input_tokens", 0) or 0),
+        output_tokens=int(tokens.get("output_tokens", 0) or 0),
+        cache_read_tokens=int(tokens.get("cache_read_tokens", 0) or 0),
     )
 
 
@@ -375,6 +427,16 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _write_outputs(results: list[ChallengeResult], output_json: str, output_md: str) -> tuple[dict[str, Any], str]:
+    summary = summarize_results(results)
+    md = render_markdown_report(summary)
+    if output_json:
+        pathlib.Path(output_json).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    if output_md:
+        pathlib.Path(output_md).write_text(md, encoding="utf-8")
+    return summary, md
+
+
 def _load_json_map(path_str: str) -> dict[str, str]:
     if not path_str:
         return {}
@@ -397,9 +459,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--poll-sec", type=float, default=5.0, help="Polling interval in seconds")
     parser.add_argument("--task-mode", default="goal", choices=["goal", "coverage"], help="ARTEX task_mode")
     parser.add_argument("--coverage-profile", default="", help="Optional coverage_profile when --task-mode=coverage")
+    parser.add_argument("--company-id", action="append", type=int, default=[], help="Optional company_id to attach to created tasks (repeatable)")
+    parser.add_argument("--auto-approve-scope", action="store_true", help="Add the challenge target host via POST /api/tasks/{id}/scope so sandbox egress is permitted")
     parser.add_argument("--dry-run", action="store_true", help="List discovered challenges without calling ARTEX")
-    parser.add_argument("--output-json", default="", help="Write full JSON summary to this path")
-    parser.add_argument("--output-md", default="", help="Write Markdown report to this path")
+    parser.add_argument("--output-json", default="", help="Write full JSON summary to this path (updated incrementally)")
+    parser.add_argument("--output-md", default="", help="Write Markdown report to this path (updated incrementally)")
     args = parser.parse_args(argv)
 
     levels: set[int] = set()
@@ -424,25 +488,37 @@ def main(argv: list[str] | None = None) -> int:
     client = ArtexClient(args.artex_url, token=args.token)
     results: list[ChallengeResult] = []
     for ch in challenges:
-        res = run_challenge(
-            client,
-            ch,
-            timeout_sec=args.timeout_sec,
-            poll_interval_sec=args.poll_sec,
-            task_mode=args.task_mode,
-            coverage_profile=args.coverage_profile,
-        )
+        try:
+            res = run_challenge(
+                client,
+                ch,
+                timeout_sec=args.timeout_sec,
+                poll_interval_sec=args.poll_sec,
+                task_mode=args.task_mode,
+                coverage_profile=args.coverage_profile,
+                company_ids=args.company_id or None,
+                auto_approve_scope=args.auto_approve_scope,
+            )
+        except Exception as exc:
+            res = ChallengeResult(
+                challenge_id=ch.challenge_id,
+                name=ch.name,
+                level=ch.level,
+                tags=list(ch.tags),
+                task_id="",
+                status="error",
+                passed=False,
+                matched_flag="",
+                duration_sec=0.0,
+                error=str(exc),
+            )
         results.append(res)
+        _write_outputs(results, args.output_json, args.output_md)
         verdict = "PASS" if res.passed else "FAIL"
         print(f"[{verdict}] {ch.challenge_id} (L{ch.level}) status={res.status} time={res.duration_sec}s")
 
-    summary = summarize_results(results)
-    md = render_markdown_report(summary)
-    if args.output_json:
-        pathlib.Path(args.output_json).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    if args.output_md:
-        pathlib.Path(args.output_md).write_text(md, encoding="utf-8")
-    else:
+    _, md = _write_outputs(results, args.output_json, args.output_md)
+    if not args.output_md:
         print("\n" + md)
     return 0
 
