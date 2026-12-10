@@ -378,12 +378,19 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			}
 		}
 		// interactive shell: gated purely by the agent's interactive_shell flag (like
-		// web_search), NOT by tools-table binding. Orchestration-only agents (auto,
-		// mainagent) have no shell execution tools and never receive shell_* even if
-		// an older DB had interactive_shell=true. See docs/interactive-shell-design.md §14.2.
-		if agentKey != "auto" && agentKey != "mainagent" && !actool.InteractiveShellDisabled() && !agent.SandboxRequired() {
+		// web_search), NOT by tools-table binding. Orchestration-only and reporting
+		// agents (auto, mainagent, reporter) have no shell execution tools and never
+		// receive shell_* even if an older DB had interactive_shell=true.
+		// In ARTEX_SANDBOX=required mode, interactive shell routes through tmux inside
+		// the task's worker container via agent.SandboxShellSessionTools() instead of
+		// spawning local PTYs on the panel host.
+		if agentKey != "auto" && agentKey != "mainagent" && agentKey != "reporter" && !actool.InteractiveShellDisabled() {
 			if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil && a.InteractiveShell {
-				out = append(out, actool.ShellSessionTools()...)
+				if agent.SandboxRequired() {
+					out = append(out, agent.SandboxShellSessionTools()...)
+				} else {
+					out = append(out, actool.ShellSessionTools()...)
+				}
 				for i, t := range out {
 					if t.Name() == "Bash" {
 						out[i] = agent.DecorateTool(t, t.Description()+bashInteractiveShellNote, t.InputSchema())
