@@ -79,6 +79,9 @@ import type {
   NotificationMeta,
   PromptVar,
   PromptVersion,
+  S3StorageConfig,
+  S3StorageConfigResponse,
+  S3StorageTestResponse,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -90,6 +93,7 @@ import type {
   SSProject,
   SSTask,
   Stats,
+  StorageTransferResponse,
   TamperDryRunRequest,
   TamperDryRunResult,
   TamperHook,
@@ -639,6 +643,117 @@ export const api = {
       signal,
       headers: { Range: `bytes=-${maxBytes}` },
     });
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const chunks = await readBodyCapped(r, maxBytes);
+    return chunks && new Uint8Array(await new Blob(chunks).arrayBuffer());
+  },
+
+  // ---- live S3 storage browser (with optional runtime rclone crypt decryption) ----
+  s3GetConfig: () => get<S3StorageConfigResponse>("/s3/config"),
+  s3PutConfig: (cfg: S3StorageConfig) => put<S3StorageConfigResponse>("/s3/config", cfg),
+  s3TestConfig: (cfg: S3StorageConfig) => post<S3StorageTestResponse>("/s3/test", cfg),
+  s3List: (path = "") => get<WorkspaceListing>(`/s3/list?path=${encodeURIComponent(path)}`),
+  s3Read: (path: string) => get<WorkspaceFile>(`/s3/read?path=${encodeURIComponent(path)}`),
+  s3Delete: (path: string, dir = false) =>
+    del<{ ok: boolean }>(`/s3/delete?path=${encodeURIComponent(path)}&dir=${dir ? "true" : "false"}`),
+  s3TransferToS3: (paths: string[], destPrefix = "") =>
+    post<StorageTransferResponse>("/s3/transfer/to-s3", { paths, dest_prefix: destPrefix }),
+  s3TransferToWorkspace: (items: { path: string; dir: boolean }[], destDir = "") =>
+    post<StorageTransferResponse>("/s3/transfer/to-workspace", { items, dest_dir: destDir }),
+  workspaceDownloadZip: async (paths: string[]) => {
+    if (MOCK) return;
+    const r = await apiFetch("/workspace/download-zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths }),
+    });
+    if (!r.ok) throw new Error(await errorMessage(r, `HTTP ${r.status}`));
+    const blob = await r.blob();
+    const cd = r.headers.get("Content-Disposition") ?? "";
+    const match = /filename="([^"]+)"/.exec(cd);
+    const filename = match?.[1] ?? "workspace.zip";
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  },
+  s3DownloadZip: async (items: { path: string; dir: boolean }[]) => {
+    if (MOCK) return;
+    const r = await apiFetch("/s3/download-zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }),
+    });
+    if (!r.ok) throw new Error(await errorMessage(r, `HTTP ${r.status}`));
+    const blob = await r.blob();
+    const cd = r.headers.get("Content-Disposition") ?? "";
+    const match = /filename="([^"]+)"/.exec(cd);
+    const filename = match?.[1] ?? "s3-storage.zip";
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  },
+  s3Upload: async (dir: string, files: File[]) => {
+    if (MOCK) return { uploaded: files.length };
+    const form = new FormData();
+    form.append("path", dir);
+    for (const f of files) form.append("file", f);
+    const r = await apiFetch(`/s3/upload`, { method: "POST", body: form });
+    if (!r.ok) throw new Error(await errorMessage(r, t("Upload failed: {error}", { error: r.status })));
+    return (await r.json()) as { uploaded: number };
+  },
+  s3Download: async (path: string) => {
+    const r = await apiFetch(`/s3/download?path=${encodeURIComponent(path)}`);
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const blob = await r.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = path.split("/").pop() || "download";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(objUrl);
+  },
+  s3Blob: async (path: string, type: string, maxBytes: number, signal?: AbortSignal) => {
+    if (MOCK) throw new Error(t("Binary file; online preview/editing is not supported."));
+    const r = await apiFetch(`/s3/download?path=${encodeURIComponent(path)}`, { signal });
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    if (Number(r.headers.get("Content-Length")) > maxBytes) {
+      await r.body?.cancel();
+      return null;
+    }
+    const chunks = await readBodyCapped(r, maxBytes);
+    return chunks && new Blob(chunks, { type });
+  },
+  s3Tail: async (path: string, maxBytes: number, signal?: AbortSignal) => {
+    if (MOCK) throw new Error(t("File too large for online preview/editing."));
+    const r = await apiFetch(`/s3/download?path=${encodeURIComponent(path)}`, {
+      signal,
+      headers: { Range: `bytes=-${maxBytes}` },
+    });
+    if (r.status === 416) return new Uint8Array(0);
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const chunks = await readBodyCapped(r, maxBytes);
+    return chunks && new Uint8Array(await new Blob(chunks).arrayBuffer());
+  },
+  s3Head: async (path: string, maxBytes: number, signal?: AbortSignal) => {
+    if (MOCK) throw new Error(t("Binary file; online preview/editing is not supported."));
+    if (maxBytes <= 0) return new Uint8Array(0);
+    const r = await apiFetch(`/s3/download?path=${encodeURIComponent(path)}`, {
+      signal,
+      headers: { Range: `bytes=0-${maxBytes - 1}` },
+    });
+    if (r.status === 416) return new Uint8Array(0);
     if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
     const chunks = await readBodyCapped(r, maxBytes);
     return chunks && new Uint8Array(await new Blob(chunks).arrayBuffer());

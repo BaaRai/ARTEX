@@ -354,6 +354,47 @@ export interface WorkspaceListing {
   path: string;
   entries: WorkspaceEntry[];
 }
+
+export interface S3StorageConfig {
+  enabled: boolean;
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  access_key_id: string;
+  secret_access_key: string;
+  force_path_style: boolean;
+  crypt_enabled: boolean;
+  crypt_password: string;
+  crypt_salt: string;
+  crypt_passwords_obscured: boolean;
+  crypt_filename_encryption: "standard" | "off";
+  crypt_directory_name_encryption: boolean;
+  crypt_filename_encoding: "base32" | "base64";
+  tor_proxy: string;
+  tor_for_uploads: boolean;
+  tor_for_downloads: boolean;
+}
+
+export interface S3StorageConfigResponse {
+  configured: boolean;
+  config: S3StorageConfig;
+}
+
+export interface S3StorageTestResponse {
+  ok: boolean;
+  entries_found?: number;
+  decrypted_count?: number;
+  samples?: string[];
+  error?: string;
+}
+
+export interface StorageTransferResponse {
+  ok: boolean;
+  files_transferred: number;
+  bytes_transferred: number;
+  errors?: string[];
+}
 export interface WorkspaceFile {
   path: string;
   size: number;

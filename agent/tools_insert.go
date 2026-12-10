@@ -755,6 +755,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.leaseStatus(),
 		t.waitForLease(),
 		t.taskBriefTool(),
+		// Live S3 Storage (optional; encrypted on the fly when rclone crypt is enabled).
+		t.s3List(), t.s3Read(), t.s3Upload(), t.s3Download(), t.s3Delete(),
 		// The following tools are still [not given] to workers, reserved for
 		// planner/main (reading context, cross-work retrospection are planning duties; a
 		// worker only executes and writes back its single intent):
@@ -784,6 +786,8 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		// list_untested_assets: query untested assets in this task's scope on demand
 		// (by type + paginated), and decide on supplementary testing yourself.
 		t.listUntestedAssets(),
+		// Live S3 Storage (optional; encrypted on the fly when rclone crypt is enabled).
+		t.s3List(), t.s3Read(), t.s3Upload(), t.s3Download(), t.s3Delete(),
 	}
 }
 

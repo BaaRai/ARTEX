@@ -17,8 +17,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { StorageBulkBar, StorageBulkDeleteDialog, StorageTransferDialog } from "@/components/storage-bulk-dialogs";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -98,6 +100,7 @@ export default function WorkspacePage() {
   }, []);
 
   React.useEffect(() => {
+    setSelectedPaths(new Set());
     load(path);
     return () => {
       loadSequence.current++;
@@ -185,6 +188,126 @@ export default function WorkspacePage() {
       .catch((err) => toast.error(t("Create failed: {error}", { error: (err as Error).message })));
   };
 
+  const [selectedPaths, setSelectedPaths] = React.useState<Set<string>>(() => new Set());
+  const [transferOpen, setTransferOpen] = React.useState(false);
+  const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const [bulkBusy, setBulkBusy] = React.useState(false);
+
+  const selectedEntries = React.useMemo(
+    () => entries.filter((e) => selectedPaths.has(e.path)),
+    [entries, selectedPaths],
+  );
+  const allSelected = entries.length > 0 && entries.every((e) => selectedPaths.has(e.path));
+  const someSelected = !allSelected && entries.some((e) => selectedPaths.has(e.path));
+
+  const toggleSelect = React.useCallback((entryPath: string) => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(entryPath)) next.delete(entryPath);
+      else next.add(entryPath);
+      return next;
+    });
+  }, []);
+
+  const toggleSelectAll = React.useCallback(() => {
+    setSelectedPaths((prev) => {
+      if (entries.length > 0 && entries.every((e) => prev.has(e.path))) {
+        return new Set();
+      }
+      return new Set(entries.map((e) => e.path));
+    });
+  }, [entries]);
+
+  const handleBulkTransfer = React.useCallback(
+    async (destPrefix: string) => {
+      if (selectedEntries.length === 0) return;
+      setBulkBusy(true);
+      try {
+        const res = await api.s3TransferToS3(
+          selectedEntries.map((e) => e.path),
+          destPrefix,
+        );
+        if (res.errors && res.errors.length > 0) {
+          toast.warning(
+            t("Transferred {count} file(s) ({size}) with {errors} error(s).", {
+              count: res.files_transferred,
+              size: formatBytes(res.bytes_transferred),
+              errors: res.errors.length,
+            }),
+          );
+        } else {
+          toast.success(
+            t("Uploaded {count} file(s) ({size}) to S3 Storage.", {
+              count: res.files_transferred,
+              size: formatBytes(res.bytes_transferred),
+            }),
+          );
+        }
+        setSelectedPaths(new Set());
+        setTransferOpen(false);
+      } catch (err) {
+        toast.error(t("Transfer failed: {error}", { error: (err as Error).message }));
+      } finally {
+        setBulkBusy(false);
+      }
+    },
+    [selectedEntries],
+  );
+
+  const handleBulkDownload = React.useCallback(async () => {
+    const files = selectedEntries.filter((e) => !e.dir);
+    if (files.length === 0) return;
+    setBulkBusy(true);
+    try {
+      for (const f of files) {
+        await api.workspaceDownload(f.path);
+      }
+    } catch (err) {
+      toast.error(t("Download failed: {error}", { error: (err as Error).message }));
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [selectedEntries]);
+
+  const handleBulkDownloadZip = React.useCallback(async () => {
+    if (selectedEntries.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await api.workspaceDownloadZip(selectedEntries.map((e) => e.path));
+    } catch (err) {
+      toast.error(t("Download failed: {error}", { error: (err as Error).message }));
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [selectedEntries]);
+
+  const handleBulkDelete = React.useCallback(async () => {
+    if (selectedEntries.length === 0) return;
+    setBulkBusy(true);
+    let deleted = 0;
+    let failed = 0;
+    try {
+      for (const e of selectedEntries) {
+        try {
+          await api.workspaceDelete(e.path);
+          deleted++;
+        } catch {
+          failed++;
+        }
+      }
+      if (failed > 0) {
+        toast.warning(t("Deleted {deleted} item(s), {failed} failed.", { deleted, failed }));
+      } else {
+        toast.success(t("Deleted {count} item(s).", { count: deleted }));
+      }
+      setSelectedPaths(new Set());
+      setDeleteOpen(false);
+      load(path);
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [selectedEntries, load, path]);
+
   const view = edit && sheetView(edit.file);
 
   return (
@@ -223,11 +346,29 @@ export default function WorkspacePage() {
         </div>
       </div>
 
+      <StorageBulkBar
+        mode="workspace"
+        selectedEntries={selectedEntries}
+        busy={bulkBusy}
+        onClear={() => setSelectedPaths(new Set())}
+        onTransfer={() => setTransferOpen(true)}
+        onDownload={() => void handleBulkDownload()}
+        onDownloadZip={() => void handleBulkDownloadZip()}
+        onDelete={() => setDeleteOpen(true)}
+      />
+
       <Card>
         <CardContent className="p-0">
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead className="w-10">
+                  <Checkbox
+                    checked={allSelected ? true : someSelected ? "indeterminate" : false}
+                    onCheckedChange={toggleSelectAll}
+                    aria-label={t("Select all")}
+                  />
+                </TableHead>
                 <TableHead>{t("Name")}</TableHead>
                 <TableHead className="w-28 text-right">{t("Size")}</TableHead>
                 <TableHead className="w-40">{t("Modified")}</TableHead>
@@ -237,65 +378,71 @@ export default function WorkspacePage() {
             <TableBody>
               {entries.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={4} className="text-muted-foreground py-10 text-center text-sm">
+                  <TableCell colSpan={5} className="text-muted-foreground py-10 text-center text-sm">
                     {loading ? t("Loading…") : t("Empty directory")}
                   </TableCell>
                 </TableRow>
               )}
-              {entries.map((e) => (
-                <TableRow key={e.path}>
-                  <TableCell>
-                    <button
-                      type="button"
-                      onClick={() => (e.dir ? navigateTo(e.path) : openFile(e))}
-                      className="flex items-center gap-2 text-left hover:underline"
-                    >
-                      {e.dir ? (
-                        <FolderIcon className="size-4 shrink-0 text-blue-500" />
-                      ) : (
-                        <FileIcon className="text-muted-foreground size-4 shrink-0" />
-                      )}
-                      <span className="truncate font-mono text-sm">{e.name}</span>
-                    </button>
-                  </TableCell>
-                  <TableCell className="text-muted-foreground text-right font-mono text-xs">
-                    {e.dir ? "—" : formatBytes(e.size)}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground text-xs">
-                    {formatShortDateTime(e.mtime, { year: true, seconds: false })}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center justify-end gap-1">
-                      {!e.dir && (
+              {entries.map((e) => {
+                const isSelected = selectedPaths.has(e.path);
+                return (
+                  <TableRow key={e.path} className={cn(isSelected && "bg-primary/5")}>
+                    <TableCell className="w-10">
+                      <Checkbox checked={isSelected} onCheckedChange={() => toggleSelect(e.path)} aria-label={e.name} />
+                    </TableCell>
+                    <TableCell>
+                      <button
+                        type="button"
+                        onClick={() => (e.dir ? navigateTo(e.path) : openFile(e))}
+                        className="flex items-center gap-2 text-left hover:underline"
+                      >
+                        {e.dir ? (
+                          <FolderIcon className="size-4 shrink-0 text-blue-500" />
+                        ) : (
+                          <FileIcon className="text-muted-foreground size-4 shrink-0" />
+                        )}
+                        <span className="truncate font-mono text-sm">{e.name}</span>
+                      </button>
+                    </TableCell>
+                    <TableCell className="text-muted-foreground text-right font-mono text-xs">
+                      {e.dir ? "—" : formatBytes(e.size)}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground text-xs">
+                      {formatShortDateTime(e.mtime, { year: true, seconds: false })}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center justify-end gap-1">
+                        {!e.dir && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="size-7"
+                            title={t("Download")}
+                            onClick={() =>
+                              api
+                                .workspaceDownload(e.path)
+                                .catch((err) =>
+                                  toast.error(t("Download failed: {error}", { error: (err as Error).message })),
+                                )
+                            }
+                          >
+                            <DownloadIcon className="size-3.5" />
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="size-7"
-                          title={t("Download")}
-                          onClick={() =>
-                            api
-                              .workspaceDownload(e.path)
-                              .catch((err) =>
-                                toast.error(t("Download failed: {error}", { error: (err as Error).message })),
-                              )
-                          }
+                          className="text-destructive size-7"
+                          title={t("Delete")}
+                          onClick={() => del(e)}
                         >
-                          <DownloadIcon className="size-3.5" />
+                          <Trash2Icon className="size-3.5" />
                         </Button>
-                      )}
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="text-destructive size-7"
-                        title={t("Delete")}
-                        onClick={() => del(e)}
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         </CardContent>
@@ -381,6 +528,23 @@ export default function WorkspacePage() {
           )}
         </SheetContent>
       </Sheet>
+
+      <StorageTransferDialog
+        open={transferOpen}
+        onOpenChange={setTransferOpen}
+        mode="workspace"
+        selectedEntries={selectedEntries}
+        busy={bulkBusy}
+        onConfirm={(destPrefix) => void handleBulkTransfer(destPrefix)}
+      />
+
+      <StorageBulkDeleteDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        selectedEntries={selectedEntries}
+        busy={bulkBusy}
+        onConfirm={() => void handleBulkDelete()}
+      />
 
       {/* New folder */}
       <Dialog open={mkdir.open} onOpenChange={(open) => dispatch({ type: "mkdirOpenChanged", open })}>
