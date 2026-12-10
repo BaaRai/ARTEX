@@ -28,7 +28,6 @@ const (
 	workerProjectionMaxFacts      = 12
 	workerProjectionMaxFindings   = 8
 	workerProjectionFallbackFacts = 5
-	workerProjectionMaxHints      = 10
 )
 
 // WorkerIntentProjection is the host- and lineage-scoped subgraph delivered to
@@ -36,14 +35,17 @@ const (
 // long-horizon context growth while keeping graph_overview and list_facts
 // available as pull tools.
 type WorkerIntentProjection struct {
-	IntentID          int64            `json:"intent_id"`
-	TargetHosts       []string         `json:"target_hosts,omitempty"`
-	TargetFacts       []map[string]any `json:"target_facts"`
-	TargetFindings    []map[string]any `json:"target_findings"`
-	TargetCredentials []map[string]any `json:"target_credentials,omitempty"`
-	ActiveHints       []map[string]any `json:"active_hints,omitempty"`
-	OmittedFacts      int              `json:"omitted_facts,omitempty"`
-	OmittedFindings   int              `json:"omitted_findings,omitempty"`
+	IntentID        int64            `json:"intent_id"`
+	TargetHosts     []string         `json:"target_hosts,omitempty"`
+	TargetFacts     []map[string]any `json:"target_facts"`
+	TargetFindings  []map[string]any `json:"target_findings"`
+	OmittedFacts    int              `json:"omitted_facts,omitempty"`
+	OmittedFindings int              `json:"omitted_findings,omitempty"`
+	// TaskFields are the graph_overview fields that do not depend on the intent's
+	// host (see overviewTaskFields). They are not part of the projection frame:
+	// renderOverviewSections renders them, which keeps what the operator wrote
+	// outside the data envelope as in the full overview.
+	TaskFields map[string]any `json:"-"`
 }
 
 func (t *ToolSet) extractIntentHostsFromNode(intent *db.Node) []string {
@@ -207,31 +209,18 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 		proj.OmittedFindings = omitted
 	}
 
-	// 3. Active strategic hints from human/main agent (always small & high value).
-	if hints, err := t.ts.ListByKind(db.KindHint, workerProjectionMaxHints); err == nil && len(hints) > 0 {
-		for _, h := range hints {
-			if h.State != "active" && h.State != "" {
-				continue
-			}
-			proj.ActiveHints = append(proj.ActiveHints, compactNode(h))
-		}
-	}
-
-	// 4. Target-host credentials (reusing taskCredentialOverview semantics).
-	for _, c := range t.taskCredentialOverview() {
-		dom, _ := c["domain"].(string)
-		if len(proj.TargetHosts) > 0 && dom != "" && !hostMatchesText(proj.TargetHosts, dom) {
-			continue
-		}
-		proj.TargetCredentials = append(proj.TargetCredentials, c)
-	}
+	// 3. The task and its goal, the goal nodes, the hints and the task
+	// credentials, as the full overview gives them. Credentials are not filtered
+	// by host: an account declared for a parent domain serves its subdomains.
+	proj.TaskFields = t.overviewTaskFields(ctx)
 
 	return proj
 }
 
 // renderWorkerIntentProjection formats the intent-scoped subgraph projection
-// for the worker's launch user message. All agent/target-derived content is
-// framed inside env's data envelope (#124).
+// for the worker's launch user message. The operator's own text keeps its place
+// outside env's data envelope; all agent/target-derived content is framed inside
+// it (#124).
 func renderWorkerIntentProjection(proj WorkerIntentProjection, env dataEnvelope) string {
 	b, err := json.Marshal(proj)
 	if err != nil {
@@ -242,6 +231,7 @@ func renderWorkerIntentProjection(proj WorkerIntentProjection, env dataEnvelope)
 		omissionNote = fmt.Sprintf(" (%d unrelated-host fact(s) and %d finding(s) omitted; call graph_overview or list_facts if cross-host context is needed)", proj.OmittedFacts, proj.OmittedFindings)
 	}
 	return env.intro() +
+		renderOverviewSections(proj.TaskFields, env) +
 		"\n\n[Intent-scoped context projection for AWARENESS ONLY - execute ONLY your assigned intent" + omissionNote + "]:\n" +
 		env.wrap("intent_projection", string(b))
 }

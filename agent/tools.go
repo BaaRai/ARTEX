@@ -512,7 +512,12 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	return t.graphOverviewDataFor(context.Background(), true)
 }
 
-func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[string]any {
+// overviewTaskFields returns the graph_overview fields that describe the task
+// rather than a window of its graph: the goal nodes, the hints, the task and its
+// goal, and the task credentials. graphOverviewDataFor starts from them and the
+// worker intent projection renders them next to its own frame, so both worker
+// launch contexts carry the same operator text.
+func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 	out := map[string]any{}
 	// goals summary folded in so the planner needn't call list_goals each round.
 	goals, _ := t.ts.PlanningGoalsContext(ctx, 100)
@@ -528,12 +533,6 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		gsum = append(gsum, map[string]any{"id": g.ID, "state": g.State, "text": text})
 	}
 	out["goals"] = gsum
-	if ready, err := t.ts.CountReadyIntents(); err == nil {
-		out["frontier_ready"] = ready
-	}
-	if planning {
-		t.planningFocusOverview(ctx, out)
-	}
 	// hints: strategic hints attached to the graph by the human/main agent via
 	// add_hint; folded in so the planner reads them every round when generating
 	// intents (otherwise they'd be write-only).
@@ -551,6 +550,39 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		hsum = append(hsum, hint)
 	}
 	out["hints"] = hsum
+	// the original task (root) so the planner always has it, not just the
+	// decomposed goals.
+	if description, goal, err := t.ts.Root(); err == nil {
+		task := map[string]any{}
+		if d := strings.TrimSpace(description); d != "" {
+			task["description"] = d
+		}
+		if g := strings.TrimSpace(goal); g != "" {
+			task["goal"] = g
+		}
+		if len(task) > 0 {
+			out["task"] = task
+		}
+	}
+	// Task credentials (#3): test accounts for this target, user-declared (e.g. a
+	// program alias) plus accounts recorded by earlier runs. Surfaced every round so
+	// authenticated testing reuses them instead of re-registering, and so accounts
+	// this run registers get saved back (see save_task_credential).
+	if creds := t.taskCredentialOverview(); creds != nil {
+		out["task_credentials"] = creds
+		out["task_credentials_note"] = "test accounts for this task; use the matching entry for authenticated testing instead of registering a new account; entries with an empty password mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
+	}
+	return out
+}
+
+func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[string]any {
+	out := t.overviewTaskFields(ctx)
+	if ready, err := t.ts.CountReadyIntents(); err == nil {
+		out["frontier_ready"] = ready
+	}
+	if planning {
+		t.planningFocusOverview(ctx, out)
+	}
 	// lineage from the exploration edges: an intent's parents (what it
 	// derived_from — possibly several facts combined) and its yields (the
 	// facts/findings it produced). factFrom maps a fact → the intent that
@@ -725,20 +757,6 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			out["cold_digests_more"] = more // ids of truncated older digests; expand with expand_digest(id)
 		}
 	}
-	// the original task (root) so the planner always has it, not just the
-	// decomposed goals.
-	if description, goal, err := t.ts.Root(); err == nil {
-		task := map[string]any{}
-		if d := strings.TrimSpace(description); d != "" {
-			task["description"] = d
-		}
-		if g := strings.TrimSpace(goal); g != "" {
-			task["goal"] = g
-		}
-		if len(task) > 0 {
-			out["task"] = task
-		}
-	}
 	// Direct source tasks are a live, read-only blackboard view. Keep their
 	// summaries in a separate field so their intents never enter this task's
 	// frontier or get mistaken for locally claimable work.
@@ -802,16 +820,8 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			}
 		}
 	}
-	// Task credentials (#3): test accounts for this target — user-declared (e.g. a
-	// program alias) plus accounts recorded by earlier runs. Surfaced every round so
-	// authenticated testing reuses them instead of re-registering, and so accounts
-	// this run registers get saved back (see save_task_credential).
 	if leases := t.statefulLeaseOverview(); len(leases) > 0 {
 		out["mutation_leases"] = leases
-	}
-	if creds := t.taskCredentialOverview(); creds != nil {
-		out["task_credentials"] = creds
-		out["task_credentials_note"] = "test accounts for this task; use the matching entry for authenticated testing instead of registering a new account; entries with an empty password mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
 	}
 	return out
 }
