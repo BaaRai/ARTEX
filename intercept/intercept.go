@@ -1421,9 +1421,11 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 // resolveApprovedName resolves the name of a target request the gate raised by
 // name only, now that a human approved it, and returns the addresses to pin.
 // It returns nil for any other request: those pin the addresses they display.
-// A name that does not resolve has nothing to pin, so no approval can ever
-// complete it: the request is closed as denied by the system, with the lookup
-// error as the reason, instead of holding the waiting call (#1196).
+// A name the resolver says does not exist has nothing to pin, so no approval
+// can ever complete it: the request is closed as denied by the system, with
+// the lookup error as the reason, instead of holding the waiting call (#1196).
+// Any other lookup failure, such as a timeout, is refused like a request
+// without addresses and the request stays open, so it can be approved again.
 func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses, error) {
 	detail, err := i.db.GetInterceptDetail(pendingID)
 	if err != nil || detail == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 {
@@ -1434,6 +1436,9 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 		return nil, nil
 	}
 	res, err := i.resolve.lookup(context.Background(), t.Host, true)
+	if err != nil && !errors.Is(err, errNoSuchHost) {
+		return nil, fmt.Errorf("%w: %s did not resolve after the approval (%v)", db.ErrTargetPinEmpty, t.Host, err)
+	}
 	if err != nil {
 		reason := fmt.Sprintf("%s did not resolve on approval (%v), so nothing was pinned",
 			Target{Kind: t.Kind, Host: t.Host, Port: t.Port}, err)
