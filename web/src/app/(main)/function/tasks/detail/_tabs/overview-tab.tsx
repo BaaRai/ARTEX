@@ -33,6 +33,7 @@ import { api, type TaskEgressView } from "@/lib/api";
 import { canSubmitWaiver, frontierProgressPct, MAX_WAIVER_REASON_LEN } from "@/lib/coverage-frontier";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
+import { scopeAddTarget } from "@/lib/scope-approval";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
   egressEntryKey,
@@ -258,7 +259,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     if (!value) return;
     dispatch({ type: "request/started", key: "scope" });
     try {
-      await api.addTaskScope(taskId, scopeKind, value);
+      // Read scope first: the banner may have approved a host since this tab
+      // loaded, and reusing a stale row would create a second grant because the
+      // server's conflict key includes kind.
+      const current = (await api.taskScope(taskId)).scope;
+      const target = scopeAddTarget(scopeKind, value, current, taskId);
+      await api.addTaskScope(taskId, target.kind, target.value);
       dispatch({ type: "scopeAdded" });
       await loadScope();
     } catch (e) {

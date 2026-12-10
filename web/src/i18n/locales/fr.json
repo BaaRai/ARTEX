@@ -2048,6 +2048,7 @@
   "Scope approval needed": "Approbation du périmètre requise",
   "Scope approved. Worker egress opens on the task's next command.": "Périmètre approuvé. L'accès sortant du worker s'ouvre à la prochaine commande de la tâche.",
   "Scope updated, {count} entries in total": "Scope mis à jour, {count} entrées au total",
+  "Scope was already approved or is no longer pending.": "Le périmètre était déjà approuvé ou n'est plus en attente.",
   "ScopeSentry data source created; fill in the URL and key": "Source de données ScopeSentry créée ; renseignez l'URL et la clé",
   "script (Python script)": "script (script Python)",
   "Scroll": "Défilement",
