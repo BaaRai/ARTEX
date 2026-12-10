@@ -143,6 +143,10 @@ func (c *resolveCache) fly(r Resolver, host string, f *resolveFlight) {
 	close(f.done)
 }
 
+// errNoSuchHost is a lookup the resolver answered: the name does not exist.
+// Unlike a timeout or a failing resolver, trying again does not change it.
+var errNoSuchHost = errors.New("no such host")
+
 // lookupError keeps the part of a resolver error that says what went wrong.
 func lookupError(err error) error {
 	var dns *net.DNSError
@@ -151,7 +155,7 @@ func lookupError(err error) error {
 			return fmt.Errorf("lookup timed out after %s", resolveTimeout)
 		}
 		if dns.IsNotFound {
-			return errors.New("no such host")
+			return errNoSuchHost
 		}
 		return errors.New(dns.Err)
 	}
