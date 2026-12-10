@@ -63,6 +63,7 @@ func TestValidateEnvRefusesWorkerPythonBytecodeEnv(t *testing.T) {
 type fakeBackend struct {
 	mu          sync.Mutex
 	pingErr     error
+	backendName string
 	workers     map[string]bool
 	killed      []string
 	deleted     []string
@@ -77,6 +78,11 @@ func (f *fakeBackend) Ping(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.pingErr
+}
+func (f *fakeBackend) BackendName() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.backendName
 }
 func (f *fakeBackend) Recover(context.Context) (int, error) { return 0, nil }
 func (f *fakeBackend) WorkerCount() int {
@@ -135,7 +141,7 @@ func TestRunnerHTTPAuthAndEndpoints(t *testing.T) {
 
 	cl := NewClient(srv.URL, "super-runner-tok")
 	h, err := cl.Health(context.Background())
-	if err != nil || !h.OK || !h.Docker || h.Version != "test-v1" || h.Workers != 0 {
+	if err != nil || !h.OK || !h.Docker || h.Version != "test-v1" || h.Workers != 0 || h.Backend != "docker" {
 		t.Fatalf("health = %+v err=%v", h, err)
 	}
 
@@ -178,6 +184,59 @@ func TestRunnerHTTPAuthAndEndpoints(t *testing.T) {
 	fb.mu.Unlock()
 	if _, err := cl.Health(context.Background()); !errors.Is(err, ErrDockerUnavailable) {
 		t.Fatalf("health when docker down = %v, want ErrDockerUnavailable (409)", err)
+	}
+}
+
+func TestRunnerBackendName(t *testing.T) {
+	if got := backendName(newFakeBackend()); got != "docker" {
+		t.Fatalf("fake backend name = %q, want docker", got)
+	}
+	if got := backendName(&KubernetesBackend{}); got != "kubernetes" {
+		t.Fatalf("kubernetes backend name = %q, want kubernetes", got)
+	}
+	if got := backendName(nil); got != "docker" {
+		t.Fatalf("nil backend name = %q, want docker", got)
+	}
+}
+
+// TestRunnerHealthFailedPingReportsBackend runs the real RunnerServer and the
+// real sandbox.Client: a failed ping is a 409 whose body must still reach the
+// client, so the panel can tell a Kubernetes outage from a Docker one.
+func TestRunnerHealthFailedPingReportsBackend(t *testing.T) {
+	cases := []struct {
+		name    string
+		backend string
+		pingErr error
+	}{
+		{"kubernetes", "kubernetes", errors.New("kube api down")},
+		{"docker", "docker", errors.New("socket closed")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fb := newFakeBackend()
+			fb.pingErr = tc.pingErr
+			fb.backendName = tc.backend
+			rs, err := NewRunnerServer("runner-tok", "test-v1", fb)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(rs.Handler())
+			defer srv.Close()
+
+			h, err := NewClient(srv.URL, "runner-tok").Health(context.Background())
+			if !errors.Is(err, ErrDockerUnavailable) {
+				t.Fatalf("health error = %v, want ErrDockerUnavailable", err)
+			}
+			if h.OK || h.Docker {
+				t.Fatalf("health = %+v, want OK and Docker false", h)
+			}
+			if h.Backend != tc.backend {
+				t.Fatalf("health backend = %q, want %q", h.Backend, tc.backend)
+			}
+			if h.Version != "test-v1" {
+				t.Fatalf("health version = %q, want test-v1", h.Version)
+			}
+		})
 	}
 }
 

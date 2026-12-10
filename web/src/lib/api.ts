@@ -38,6 +38,7 @@ import type {
   DailyTokenBucket,
   DeleteTaskOptions,
   DeleteTaskResult,
+  DiagnosticsView,
   Edge,
   EvidenceBodyPreview,
   ExplorationNodePage,
@@ -1102,6 +1103,8 @@ export const api = {
 
   // ---- app settings (runtime toggles) ----
   settings: () => get<Settings>(`/settings`),
+  // Read-only health of the pieces a task needs; `ok` is false when a check errored.
+  diagnostics: () => get<DiagnosticsView>(`/diagnostics`),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),
   // Run a real "test" search with the given (or saved) config to verify it works.

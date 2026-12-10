@@ -330,3 +330,37 @@ func TestSecretSettingsEmptyAndClear(t *testing.T) {
 		t.Fatalf("empty proxy read back as %q (%v)", p.Proxy, err)
 	}
 }
+
+func TestSecretKeySource(t *testing.T) {
+	keyDir := t.TempDir()
+	enc := base64.StdEncoding.EncodeToString(testSecretKey)
+
+	if got := SecretKeySource(keyDir); got != "" {
+		t.Fatalf("no key: source = %q, want empty", got)
+	}
+
+	path := filepath.Join(keyDir, secretKeyFile)
+	if err := os.WriteFile(path, []byte(enc+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := SecretKeySource(keyDir); got != "file" {
+		t.Fatalf("key file: source = %q, want file", got)
+	}
+
+	if err := os.WriteFile(path, []byte("not a key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := SecretKeySource(keyDir); got != "" {
+		t.Fatalf("invalid key file: source = %q, want empty", got)
+	}
+
+	t.Setenv(secretKeyEnv, enc)
+	if got := SecretKeySource(keyDir); got != "env" {
+		t.Fatalf("env key: source = %q, want env", got)
+	}
+
+	t.Setenv(secretKeyEnv, "not a key")
+	if got := SecretKeySource(keyDir); got != "" {
+		t.Fatalf("invalid env key: source = %q, want empty", got)
+	}
+}

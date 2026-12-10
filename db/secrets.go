@@ -285,6 +285,27 @@ func parseSecretKey(s string) ([]byte, error) {
 	return nil, errors.New("must be 32 bytes, base64 or hex encoded")
 }
 
+// SecretKeySource reports where the at-rest key comes from, in the order
+// InitSecrets resolves it: "env" (ARTEX_SECRET_KEY), "file"
+// (<keyDir>/secret.key), or "" when neither holds a valid key. It reads no
+// database, so it also answers before initialization.
+func SecretKeySource(keyDir string) string {
+	if v := strings.TrimSpace(os.Getenv(secretKeyEnv)); v != "" {
+		if _, err := parseSecretKey(v); err == nil {
+			return "env"
+		}
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(keyDir, secretKeyFile))
+	if err != nil {
+		return ""
+	}
+	if _, err := parseSecretKey(string(data)); err != nil {
+		return ""
+	}
+	return "file"
+}
+
 // InitSecrets loads the key (ARTEX_SECRET_KEY, else keyDir/secret.key, else a new
 // one, refused when encrypted data exists) and encrypts legacy plaintext, under
 // the schema advisory lock so concurrent instances backfill once.

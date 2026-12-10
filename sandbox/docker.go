@@ -159,6 +159,9 @@ func (b *DockerBackend) Ping(ctx context.Context) error {
 	return nil
 }
 
+// BackendName labels /v1/health responses.
+func (b *DockerBackend) BackendName() string { return "docker" }
+
 // WorkerCount returns the number of tracked task workers.
 func (b *DockerBackend) WorkerCount() int {
 	b.mu.Lock()
