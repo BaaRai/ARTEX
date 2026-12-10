@@ -2861,5 +2861,12 @@
   "decisions from egress.jsonl": "decisões de egress.jsonl",
   "The per-task audit file is not being written yet.": "O arquivo de auditoria da tarefa ainda não está sendo gravado.",
   "No decisions recorded yet.": "Nenhuma decisão registrada ainda.",
-  "Older entries are not shown.": "Entradas mais antigas não são exibidas."
+  "Older entries are not shown.": "Entradas mais antigas não são exibidas.",
+  "Empty file": "Arquivo vazio",
+  "{rows} rows · {cols} columns": "{rows} linhas · {cols} colunas",
+  "Showing first {shown} rows. Switch to Raw or download to see all rows.": "Exibindo as primeiras {shown} linhas. Alterne para Bruto ou baixe o arquivo para ver todas.",
+  "No readable text found in this document.": "Nenhum texto legível encontrado neste documento.",
+  "Legacy Office file · extracted readable text. Download for full formatting.": "Arquivo Office legado · texto legível extraído. Baixe para ver a formatação completa.",
+  "This document could not be displayed.": "Não foi possível exibir este documento.",
+  "Slide {num}": "Slide {num}"
 }

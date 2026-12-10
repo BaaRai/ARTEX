@@ -33,12 +33,15 @@ import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import {
+  WorkspaceDocumentPreview,
   WorkspaceImagePreview,
   WorkspaceNoPreview,
+  WorkspacePresentationPreview,
+  WorkspaceSpreadsheetPreview,
   WorkspaceTailPreview,
   WorkspaceTextPreview,
 } from "./_components/file-preview";
-import { workspaceImageType, workspacePreviewKind } from "./_state/file-preview";
+import { workspaceImageType, workspaceOfficePreviewType, workspacePreviewKind } from "./_state/file-preview";
 import {
   initialWorkspacePageState,
   type WorkspaceEditorMode,
@@ -49,8 +52,12 @@ import {
  * What the file sheet shows: an image, the text preview and editor, the end of
  * a file over the server's read limit, or a download prompt.
  */
-function sheetView(file: WorkspaceFile): "image" | "text" | "tail" | "none" {
+function sheetView(
+  file: WorkspaceFile,
+): "image" | "spreadsheet" | "document" | "presentation" | "text" | "tail" | "none" {
   if (workspaceImageType(file.path)) return "image";
+  const office = workspaceOfficePreviewType(file.path);
+  if (office) return office.kind;
   if (file.too_large) return "tail";
   if (file.binary) return "none";
   return "text";
@@ -117,7 +124,7 @@ export default function WorkspacePage() {
 
   const openFile = (e: WorkspaceEntry) => {
     // An image skips /workspace/read, which would read up to 2 MiB only to report it as binary.
-    if (workspaceImageType(e.path)) {
+    if (workspaceImageType(e.path) || workspaceOfficePreviewType(e.path)) {
       dispatch({ type: "fileOpened", file: { path: e.path, size: e.size, binary: true } });
       return;
     }
@@ -324,6 +331,30 @@ export default function WorkspacePage() {
                   type={workspaceImageType(edit.file.path) ?? ""}
                 />
               )}
+              {view === "spreadsheet" && (
+                <WorkspaceSpreadsheetPreview
+                  key={edit.file.path}
+                  path={edit.file.path}
+                  size={edit.file.size}
+                  type={workspaceOfficePreviewType(edit.file.path)?.type ?? ""}
+                />
+              )}
+              {view === "document" && (
+                <WorkspaceDocumentPreview
+                  key={edit.file.path}
+                  path={edit.file.path}
+                  size={edit.file.size}
+                  type={workspaceOfficePreviewType(edit.file.path)?.type ?? ""}
+                />
+              )}
+              {view === "presentation" && (
+                <WorkspacePresentationPreview
+                  key={edit.file.path}
+                  path={edit.file.path}
+                  size={edit.file.size}
+                  type={workspaceOfficePreviewType(edit.file.path)?.type ?? ""}
+                />
+              )}
               {view === "tail" && (
                 <WorkspaceTailPreview key={edit.file.path} path={edit.file.path} size={edit.file.size} />
               )}
@@ -351,7 +382,11 @@ export default function WorkspacePage() {
                       </TabsList>
                     </div>
                     <TabsContent value="preview" className="flex min-h-0 flex-col">
-                      <WorkspaceTextPreview content={edit.content} kind={workspacePreviewKind(edit.file.path)} />
+                      <WorkspaceTextPreview
+                        content={edit.content}
+                        kind={workspacePreviewKind(edit.file.path)}
+                        path={edit.file.path}
+                      />
                     </TabsContent>
                     <TabsContent value="edit" className="min-h-0 p-3">
                       <Textarea

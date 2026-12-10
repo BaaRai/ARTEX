@@ -2861,5 +2861,12 @@
   "decisions from egress.jsonl": "egress.jsonl 中的决策",
   "The per-task audit file is not being written yet.": "任务的审计文件尚未写入。",
   "No decisions recorded yet.": "尚未记录任何决策。",
-  "Older entries are not shown.": "更早的条目未显示。"
+  "Older entries are not shown.": "更早的条目未显示。",
+  "Empty file": "空文件",
+  "{rows} rows · {cols} columns": "{rows} 行 · {cols} 列",
+  "Showing first {shown} rows. Switch to Raw or download to see all rows.": "仅显示前 {shown} 行。切换到原始视图或下载文件以查看全部行。",
+  "No readable text found in this document.": "在此文档中未找到可读文本。",
+  "Legacy Office file · extracted readable text. Download for full formatting.": "旧版 Office 文件 · 已提取可读文本。下载以查看完整格式。",
+  "This document could not be displayed.": "无法显示此文档。",
+  "Slide {num}": "幻灯片 {num}"
 }
