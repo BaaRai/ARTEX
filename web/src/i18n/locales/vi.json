@@ -2048,6 +2048,7 @@
   "Scope approval needed": "Cần phê duyệt phạm vi",
   "Scope approved. Worker egress opens on the task's next command.": "Đã phê duyệt phạm vi. Lối ra của worker mở ở lệnh tiếp theo của tác vụ.",
   "Scope updated, {count} entries in total": "Đã cập nhật phạm vi, tổng cộng {count} mục",
+  "Scope was already approved or is no longer pending.": "Phạm vi đã được phê duyệt hoặc không còn chờ xử lý.",
   "ScopeSentry data source created; fill in the URL and key": "Đã tạo nguồn dữ liệu ScopeSentry; hãy điền URL và key",
   "script (Python script)": "script (script Python)",
   "Scroll": "Cuộn",

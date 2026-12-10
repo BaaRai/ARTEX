@@ -2048,6 +2048,7 @@
   "Scope approval needed": "需要审批范围",
   "Scope approved. Worker egress opens on the task's next command.": "范围已审批。Worker 出网将在任务的下一条命令时开放。",
   "Scope updated, {count} entries in total": "范围已更新，共 {count} 项",
+  "Scope was already approved or is no longer pending.": "范围已获批准或已不再待审批。",
   "ScopeSentry data source created; fill in the URL and key": "已创建 ScopeSentry 数据源，请填写地址与密钥",
   "script (Python script)": "script（Python 脚本）",
   "Scroll": "随页面滚动",
