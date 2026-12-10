@@ -18,6 +18,7 @@ import {
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { signOut } from "@/lib/api-fetch";
+import type { CurrentUser } from "@/lib/auth";
 import { persistPreference } from "@/lib/preferences/preferences-storage";
 import type { ThemeMode } from "@/lib/preferences/theme";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
@@ -34,12 +35,10 @@ const THEME_MODES = [
 export function NavUser({
   user,
 }: {
-  readonly user: {
-    readonly name: string;
-    readonly email: string;
-    readonly avatar: string;
-  };
+  readonly user: CurrentUser;
 }) {
+  const displayName = user.username || user.name || "—";
+  const subtitle = user.email || (user.role === "admin" ? t("Admin") : t("Read-only"));
   const { isMobile } = useSidebar();
   const [pwOpen, setPwOpen] = React.useState(false);
   const [prefsOpen, setPrefsOpen] = React.useState(false);
@@ -73,14 +72,14 @@ export function NavUser({
                 className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
               >
                 <Avatar className="h-8 w-8 rounded-lg grayscale">
-                  <AvatarImage src={user.avatar || undefined} alt={user.name} />
+                  <AvatarImage src={user.avatar || undefined} alt={displayName} />
                   <AvatarFallback className="rounded-lg">
                     <UserRound className="size-4" />
                   </AvatarFallback>
                 </Avatar>
                 <div className="grid flex-1 text-left text-sm leading-tight">
-                  <span className="truncate font-medium">{user.name}</span>
-                  <span className="truncate text-muted-foreground text-xs">{user.email}</span>
+                  <span className="truncate font-medium">{displayName}</span>
+                  <span className="truncate text-muted-foreground text-xs">{subtitle}</span>
                 </div>
                 <EllipsisVertical className="ml-auto size-4" />
               </SidebarMenuButton>
@@ -102,14 +101,14 @@ export function NavUser({
             <DropdownMenuLabel className="p-0 font-normal">
               <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
                 <Avatar className="h-8 w-8 rounded-lg">
-                  <AvatarImage src={user.avatar || undefined} alt={user.name} />
+                  <AvatarImage src={user.avatar || undefined} alt={displayName} />
                   <AvatarFallback className="rounded-lg">
                     <UserRound className="size-4" />
                   </AvatarFallback>
                 </Avatar>
                 <div className="grid flex-1 text-left text-sm leading-tight">
-                  <span className="truncate font-medium">{user.name}</span>
-                  <span className="truncate text-muted-foreground text-xs">{user.email}</span>
+                  <span className="truncate font-medium">{displayName}</span>
+                  <span className="truncate text-muted-foreground text-xs">{subtitle}</span>
                 </div>
               </div>
             </DropdownMenuLabel>

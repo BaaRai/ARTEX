@@ -1,6 +1,7 @@
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
 
 export type LoginForm = {
+  username: string;
   password: string;
   agreed: boolean;
 };
@@ -34,7 +35,7 @@ export type LoginPageAction =
   | { type: "submitFinished" };
 
 export const initialLoginPageState: LoginPageState = {
-  form: { password: "", agreed: false },
+  form: { username: "", password: "", agreed: false },
   terms: { open: false, readToEnd: false },
   status: { checking: true, submitting: false, error: "" },
 };

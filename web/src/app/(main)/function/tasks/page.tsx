@@ -120,6 +120,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -291,6 +292,7 @@ function compareTasks(left: Task, right: Task, field: TaskSortField, direction: 
 }
 
 export default function TasksPage() {
+  const isAdmin = useIsAdmin();
   // The sidebar's company switcher: the server returns only the tasks scoped to it.
   const companyId = useActiveCompanyID();
   const [activeTab, setActiveTab] = useQueryState("tab", "current", ["current", "archived"]);
@@ -851,7 +853,7 @@ export default function TasksPage() {
               <span className="text-muted-foreground text-xs tabular-nums">
                 {t("{shown}/{total} tasks", { shown: filtered.length, total: tasks.length })}
               </span>
-              {selectedIds.size > 0 && (
+              {isAdmin && selectedIds.size > 0 && (
                 <>
                   <span className="text-xs tabular-nums">{t("{count} selected", { count: selectedIds.size })}</span>
                   <Button size="sm" variant="ghost" onClick={() => dispatch({ type: "selection/cleared" })}>
@@ -908,24 +910,28 @@ export default function TasksPage() {
                   <BulkDeleteTasksDialog ids={[...selectedIds]} onDelete={deleteTasks} />
                 </>
               )}
-              <ConcurrencySettingsDialog />
-              <CategoryManagementSheet
-                categories={categories}
-                tasks={tasks}
-                onChanged={refreshCategoriesAndTasks}
-                onTaskMoved={applyTaskCategoryMove}
-              />
-              <CreateTaskSheet
-                tasks={tasks}
-                categories={categories}
-                onCreated={refreshCategoriesAndTasks}
-                onCategoriesChanged={refreshCategoriesAndTasks}
-              />
+              {isAdmin && <ConcurrencySettingsDialog />}
+              {isAdmin && (
+                <CategoryManagementSheet
+                  categories={categories}
+                  tasks={tasks}
+                  onChanged={refreshCategoriesAndTasks}
+                  onTaskMoved={applyTaskCategoryMove}
+                />
+              )}
+              {isAdmin && (
+                <CreateTaskSheet
+                  tasks={tasks}
+                  categories={categories}
+                  onCreated={refreshCategoriesAndTasks}
+                  onCategoriesChanged={refreshCategoriesAndTasks}
+                />
+              )}
             </div>
 
             {tasks.length === 0 ? (
               <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
-                {t('No tasks yet. Click "New task" at the top right to start.')}
+                {isAdmin ? t('No tasks yet. Click "New task" at the top right to start.') : t("No tasks")}
               </div>
             ) : filtered.length === 0 ? (
               <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
@@ -935,13 +941,15 @@ export default function TasksPage() {
               <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
                 <TableHeader className="[&_tr]:border-t">
                   <TableRow>
-                    <TableHead className="w-10">
-                      <Checkbox
-                        checked={headerChecked}
-                        onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
-                        aria-label={t("Select all tasks on this page")}
-                      />
-                    </TableHead>
+                    {isAdmin && (
+                      <TableHead className="w-10">
+                        <Checkbox
+                          checked={headerChecked}
+                          onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
+                          aria-label={t("Select all tasks on this page")}
+                        />
+                      </TableHead>
+                    )}
                     <SortableTaskHead
                       field="id"
                       label="ID"
@@ -992,6 +1000,7 @@ export default function TasksPage() {
                     <TaskRow
                       key={task.id}
                       task={task}
+                      isAdmin={isAdmin}
                       // only running tasks consume nowSec; other rows get 0 — with unchanged props, memo blocks the per-second tick's
                       // whole-table re-render and only the running rows advance their duration.
                       nowSec={task.status === "running" ? nowSec : 0}
@@ -1184,6 +1193,7 @@ function ConcurrencySettingsDialog() {
 // wholesale on every parent render.
 const TaskRow = React.memo(function TaskRow({
   task,
+  isAdmin,
   nowSec,
   onDelete,
   onControl,
@@ -1194,6 +1204,7 @@ const TaskRow = React.memo(function TaskRow({
   onSelectedChange,
 }: {
   task: Task;
+  isAdmin: boolean;
   nowSec: number;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
@@ -1204,20 +1215,22 @@ const TaskRow = React.memo(function TaskRow({
   onSelectedChange: (id: string, checked: boolean) => void;
 }) {
   return (
-    <TableRow className="group border-border/60" data-state={selected ? "selected" : undefined}>
-      <TableCell>
-        <Checkbox
-          checked={selected}
-          onCheckedChange={(checked) => onSelectedChange(task.id, checked === true)}
-          aria-label={t("Select task {id}", { id: task.id })}
-        />
-      </TableCell>
+    <TableRow className="group border-border/60" data-state={isAdmin && selected ? "selected" : undefined}>
+      {isAdmin && (
+        <TableCell>
+          <Checkbox
+            checked={selected}
+            onCheckedChange={(checked) => onSelectedChange(task.id, checked === true)}
+            aria-label={t("Select task {id}", { id: task.id })}
+          />
+        </TableCell>
+      )}
       <TableCell>
         <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{task.id}</code>
       </TableCell>
       <TableCell className="font-medium">
         <div className="flex max-w-xs items-center gap-2">
-          <TaskNameEditor task={task} onRename={onRename} />
+          <TaskNameEditor task={task} isAdmin={isAdmin} onRename={onRename} />
           {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
           {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label={t("Pinned")} />}
         </div>
@@ -1321,17 +1334,25 @@ const TaskRow = React.memo(function TaskRow({
               <EyeIcon />
             </Link>
           </Button>
-          <TaskControlButton task={task} onControl={onControl} />
-          <TaskPinAction task={task} onTogglePinned={onTogglePinned} />
-          <TaskArchiveAction task={task} onArchive={onArchive} />
-          <DeleteTaskDialog task={task} onDelete={onDelete} />
+          {isAdmin && <TaskControlButton task={task} onControl={onControl} />}
+          {isAdmin && <TaskPinAction task={task} onTogglePinned={onTogglePinned} />}
+          {isAdmin && <TaskArchiveAction task={task} onArchive={onArchive} />}
+          {isAdmin && <DeleteTaskDialog task={task} onDelete={onDelete} />}
         </div>
       </TableCell>
     </TableRow>
   );
 });
 
-function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task, name: string) => Promise<void> }) {
+function TaskNameEditor({
+  task,
+  isAdmin,
+  onRename,
+}: {
+  task: Task;
+  isAdmin: boolean;
+  onRename: (task: Task, name: string) => Promise<void>;
+}) {
   const [editing, setEditing] = React.useState(false);
   const [name, setName] = React.useState(task.name ?? "");
   const [saving, setSaving] = React.useState(false);
@@ -1407,20 +1428,22 @@ function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task,
       >
         {task.name?.trim() ? task.name : <span className="text-muted-foreground">{t("Unnamed")}</span>}
       </Link>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        className="shrink-0 opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100"
-        aria-label={t("Rename task #{id}", { id: task.id })}
-        title={t("Rename")}
-        onClick={() => {
-          setName(task.name ?? "");
-          setEditing(true);
-        }}
-      >
-        <PencilIcon />
-      </Button>
+      {isAdmin && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          className="shrink-0 opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100"
+          aria-label={t("Rename task #{id}", { id: task.id })}
+          title={t("Rename")}
+          onClick={() => {
+            setName(task.name ?? "");
+            setEditing(true);
+          }}
+        >
+          <PencilIcon />
+        </Button>
+      )}
     </div>
   );
 }
@@ -1703,6 +1726,7 @@ function ArchiveDeleteDialog({
 }
 
 function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
+  const isAdmin = useIsAdmin();
   const [panelState, dispatch] = React.useReducer(taskArchivesPanelReducer, initialTaskArchivesPanelState);
   const { query, state: stateFilter } = panelState.filters;
   const { page, size: pageSize } = panelState.pagination;
@@ -1864,7 +1888,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             </SelectContent>
           </Select>
           <span className="text-muted-foreground text-xs tabular-nums">{t("{count} archives", { count: total })}</span>
-          {selectedArchives.length > 0 && (
+          {isAdmin && selectedArchives.length > 0 && (
             <>
               <span className="text-xs tabular-nums">{t("{count} selected", { count: selectedArchives.length })}</span>
               {restorable.length > 0 && (
@@ -1905,19 +1929,21 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
           <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
             <TableHeader className="[&_tr]:border-t">
               <TableRow>
-                <TableHead className="w-10">
-                  <Checkbox
-                    checked={selectedAll || (selectedSome ? "indeterminate" : false)}
-                    onCheckedChange={(checked) =>
-                      dispatch(
-                        checked === true
-                          ? { type: "selection/set", ids: selectable.map((archive) => archive.id) }
-                          : { type: "selection/cleared" },
-                      )
-                    }
-                    aria-label={t("Select the archives on this page")}
-                  />
-                </TableHead>
+                {isAdmin && (
+                  <TableHead className="w-10">
+                    <Checkbox
+                      checked={selectedAll || (selectedSome ? "indeterminate" : false)}
+                      onCheckedChange={(checked) =>
+                        dispatch(
+                          checked === true
+                            ? { type: "selection/set", ids: selectable.map((archive) => archive.id) }
+                            : { type: "selection/cleared" },
+                        )
+                      }
+                      aria-label={t("Select the archives on this page")}
+                    />
+                  </TableHead>
+                )}
                 <TableHead>{t("Task")}</TableHead>
                 <TableHead>{t("Original status")}</TableHead>
                 <TableHead>{t("Category")}</TableHead>
@@ -1925,7 +1951,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                 <TableHead>{t("Compressed size")}</TableHead>
                 <TableHead>{t("Data records")}</TableHead>
                 <TableHead className="min-w-44">{t("State")}</TableHead>
-                <TableHead className="text-right">{t("Actions")}</TableHead>
+                {isAdmin && <TableHead className="text-right">{t("Actions")}</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1934,17 +1960,22 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                 const canRestore = archive.state === "ready" || archive.state === "restore_failed";
                 const canDelete = archive.state === "ready" || archive.state === "delete_failed";
                 return (
-                  <TableRow key={archive.id} data-state={selected.has(archive.id) ? "selected" : undefined}>
-                    <TableCell>
-                      <Checkbox
-                        checked={selected.has(archive.id)}
-                        disabled={processing}
-                        onCheckedChange={(checked) =>
-                          dispatch({ type: "archiveSelectionToggled", id: archive.id, checked: checked === true })
-                        }
-                        aria-label={t("Select task archive #{id}", { id: archive.task_id })}
-                      />
-                    </TableCell>
+                  <TableRow
+                    key={archive.id}
+                    data-state={isAdmin && selected.has(archive.id) ? "selected" : undefined}
+                  >
+                    {isAdmin && (
+                      <TableCell>
+                        <Checkbox
+                          checked={selected.has(archive.id)}
+                          disabled={processing}
+                          onCheckedChange={(checked) =>
+                            dispatch({ type: "archiveSelectionToggled", id: archive.id, checked: checked === true })
+                          }
+                          aria-label={t("Select task archive #{id}", { id: archive.task_id })}
+                        />
+                      </TableCell>
+                    )}
                     <TableCell className="max-w-sm">
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <span className="truncate font-medium">
@@ -2005,48 +2036,50 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                         </span>
                       </div>
                     </TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex justify-end gap-0.5">
-                        {ARCHIVE_FAILED_STATES.has(archive.state) && (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            onClick={() => void retry(archive)}
-                            aria-label={t("Retry archive operation")}
-                            title={t("Retry")}
-                          >
-                            <Undo2Icon />
-                          </Button>
-                        )}
-                        {canRestore && (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            onClick={() => void restoreMany([archive])}
-                            aria-label={t("Restore task")}
-                            title={t("Restore task")}
-                          >
-                            <Undo2Icon />
-                          </Button>
-                        )}
-                        {canDelete && (
-                          <ArchiveDeleteDialog
-                            archives={[archive]}
-                            onConfirm={() => deleteMany([archive])}
-                            trigger={
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                aria-label={t("Permanently delete archive")}
-                                title={t("Permanently delete")}
-                              >
-                                <Trash2Icon />
-                              </Button>
-                            }
-                          />
-                        )}
-                      </div>
-                    </TableCell>
+                    {isAdmin && (
+                      <TableCell className="text-right">
+                        <div className="flex justify-end gap-0.5">
+                          {ARCHIVE_FAILED_STATES.has(archive.state) && (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              onClick={() => void retry(archive)}
+                              aria-label={t("Retry archive operation")}
+                              title={t("Retry")}
+                            >
+                              <Undo2Icon />
+                            </Button>
+                          )}
+                          {canRestore && (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              onClick={() => void restoreMany([archive])}
+                              aria-label={t("Restore task")}
+                              title={t("Restore task")}
+                            >
+                              <Undo2Icon />
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <ArchiveDeleteDialog
+                              archives={[archive]}
+                              onConfirm={() => deleteMany([archive])}
+                              trigger={
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  aria-label={t("Permanently delete archive")}
+                                  title={t("Permanently delete")}
+                                >
+                                  <Trash2Icon />
+                                </Button>
+                              }
+                            />
+                          )}
+                        </div>
+                      </TableCell>
+                    )}
                   </TableRow>
                 );
               })}

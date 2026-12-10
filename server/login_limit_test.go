@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -30,11 +31,17 @@ func loginServer(t *testing.T, clk *fakeClock) (*Server, func(remote, password s
 	if err != nil {
 		t.Fatal(err)
 	}
-	getSetting := func(key string) (string, bool, error) {
-		if key != authPassKey {
-			return "", false, nil
+	lookupUser := func(username string) (*db.User, error) {
+		if !strings.EqualFold(username, artexUsername) {
+			return nil, nil
 		}
-		return string(hash), true, nil
+		return &db.User{
+			ID:           1,
+			Username:     artexUsername,
+			Source:       db.UserSourceLocal,
+			Role:         db.RoleAdmin,
+			PasswordHash: string(hash),
+		}, nil
 	}
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(clk.now), pwdLimit: newLoginLimiter(clk.now), sessions: newMemSessions()}
 	post := func(remote, password string, hdr map[string]string) *httptest.ResponseRecorder {
@@ -45,7 +52,7 @@ func loginServer(t *testing.T, clk *fakeClock) (*Server, func(remote, password s
 			r.Header.Set(k, v)
 		}
 		w := httptest.NewRecorder()
-		s.login(w, r, getSetting)
+		s.login(w, r, lookupUser)
 		return w
 	}
 	return s, post

@@ -22,6 +22,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -65,6 +66,7 @@ function FieldRow({ label, children }: { label: string; children: React.ReactNod
 }
 
 function FindingDetailInner() {
+  const isAdmin = useIsAdmin();
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const backHref = findingReturnHref(searchParams.get("from_task") ?? searchParams.get("context_task"));
@@ -202,7 +204,13 @@ function FindingDetailInner() {
                   <p className="text-sm leading-relaxed whitespace-pre-wrap">{finding.summary || t("(no digest)")}</p>
                 </CardContent>
               </Card>
-              <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
+              <FindingRetestPanel
+                key={id}
+                findingId={id}
+                readOnly={finding.inherited || !isAdmin}
+                canOpenChat={isAdmin}
+                onCompleted={load}
+              />
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">{t("Evidence / PoC")}</CardTitle>
@@ -245,6 +253,8 @@ function FindingDetailInner() {
                 findingId={id}
                 contextTask={contextTaskId || undefined}
                 readOnly={finding.inherited}
+                canMutate={isAdmin && !finding.inherited}
+                canViewRaw={isAdmin}
                 onChanged={load}
               />
               {/* Below evidence: detailed report (rendered Markdown) */}
@@ -290,7 +300,7 @@ function FindingDetailInner() {
 
                 {/* Severity */}
                 <FieldRow label={t("Severity")}>
-                  {finding.inherited ? (
+                  {finding.inherited || !isAdmin ? (
                     <StatusBadge domain="severity" value={finding.severity} dot />
                   ) : (
                     <Select value={finding.severity} onValueChange={(v) => changeSeverity(v as Severity)}>
@@ -312,7 +322,7 @@ function FindingDetailInner() {
 
                 {/* Triage status */}
                 <FieldRow label={t("Triage status")}>
-                  {finding.inherited ? (
+                  {finding.inherited || !isAdmin ? (
                     <StatusBadge domain="finding" value={finding.status} dot />
                   ) : (
                     <Select value={finding.status} onValueChange={(v) => changeStatus(v as FindingStatus)}>
@@ -333,7 +343,7 @@ function FindingDetailInner() {
                 </FieldRow>
 
                 <FieldRow label={t("Report stage")}>
-                  {finding.inherited ? (
+                  {finding.inherited || !isAdmin ? (
                     <ReportStateBadge state={finding.report_state} />
                   ) : (
                     <Select

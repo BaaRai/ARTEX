@@ -76,6 +76,8 @@ func TestSetupTokenStaysOutOfLogSink(t *testing.T) {
 	setupTokenOut = console
 	t.Cleanup(func() { setupTokenOut = prevConsole })
 
+	resetAuthUsersForTest(t, m.pg)
+	defer resetAuthUsersForTest(t, m.pg)
 	s := &Server{m: m, jwtKey: []byte("0123456789abcdef0123456789abcdef"),
 		authHashKey: fmt.Sprintf("test.password_hash.%d", time.Now().UnixNano())}
 	s.initSetupToken()

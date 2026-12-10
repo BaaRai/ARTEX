@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
@@ -114,6 +115,7 @@ function SectionTitle({
 // ── page ─────────────────────────────────────────────────────────────────────
 
 export default function DashboardPage() {
+  const isAdmin = useIsAdmin();
   // The sidebar's company switcher narrows the finding-derived panels to that
   // company (server-side `company` filter). Undefined means all companies.
   const company = useActiveCompany();
@@ -162,28 +164,51 @@ export default function DashboardPage() {
       if (loading) return;
       loading = true;
       try {
-        const [findings, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
-          api.findings(undefined, company),
-          api.stats(),
-          api.settings(),
-          api.interceptPending(),
-          api.activity(undefined, { limit: 30 }),
-          api.tokenStats(),
-          api.conversationTokens(),
-        ]);
-        if (!alive) return;
-        dispatch({
-          type: "liveLoaded",
-          live: {
-            findings,
-            stats,
-            settings,
-            pending,
-            activity: activity.items,
-            tokens: tokens.total ?? null,
-            convTokens: conversationTokens,
-          },
-        });
+        if (isAdmin) {
+          const [findings, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
+            api.findings(undefined, company),
+            api.stats(),
+            api.settings(),
+            api.interceptPending(),
+            api.activity(undefined, { limit: 30 }),
+            api.tokenStats(),
+            api.conversationTokens(),
+          ]);
+          if (!alive) return;
+          dispatch({
+            type: "liveLoaded",
+            live: {
+              findings,
+              stats,
+              settings,
+              pending,
+              activity: activity.items,
+              tokens: tokens.total ?? null,
+              convTokens: conversationTokens,
+            },
+          });
+        } else {
+          const [findings, stats, activity, tokens, conversationTokens] = await Promise.all([
+            api.findings(undefined, company),
+            api.stats(),
+            api.activity(undefined, { limit: 30 }),
+            api.tokenStats(),
+            api.conversationTokens(),
+          ]);
+          if (!alive) return;
+          dispatch({
+            type: "liveLoaded",
+            live: {
+              findings,
+              stats,
+              settings: null,
+              pending: [],
+              activity: activity.items,
+              tokens: tokens.total ?? null,
+              convTokens: conversationTokens,
+            },
+          });
+        }
       } catch {
         // Preserve stale data and retry on the next interval.
       } finally {
@@ -196,37 +221,55 @@ export default function DashboardPage() {
       alive = false;
       stopPolling();
     };
-  }, [company]);
+  }, [company, isAdmin]);
 
   // slow poll: traffic, assets, system-static (every 15s)
   React.useEffect(() => {
     let alive = true;
     const load = async () => {
       try {
-        const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage] = await Promise.all([
-          api.traffic(0, 50),
-          api.assetCounts(),
-          api.agents(),
-          api.mcpServers(),
-          api.skills(),
-          api.tools(),
-          api.llmProfiles(),
-          api.usageStats(365),
-        ]);
-        if (!alive) return;
-        dispatch({
-          type: "systemLoaded",
-          system: {
-            traffic: traf.exchanges ?? [],
-            assetCounts: counts ?? {},
-            agents: agentList,
-            mcpServers: mcpList,
-            skills: skillList,
-            tools: toolList,
-            llmProfiles: profileList,
-            usageStats: usage,
-          },
-        });
+        if (isAdmin) {
+          const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage] = await Promise.all([
+            api.traffic(0, 50),
+            api.assetCounts(),
+            api.agents(),
+            api.mcpServers(),
+            api.skills(),
+            api.tools(),
+            api.llmProfiles(),
+            api.usageStats(365),
+          ]);
+          if (!alive) return;
+          dispatch({
+            type: "systemLoaded",
+            system: {
+              traffic: traf.exchanges ?? [],
+              assetCounts: counts ?? {},
+              agents: agentList,
+              mcpServers: mcpList,
+              skills: skillList,
+              tools: toolList,
+              llmProfiles: profileList,
+              usageStats: usage,
+            },
+          });
+        } else {
+          const [counts, usage] = await Promise.all([api.assetCounts(), api.usageStats(365)]);
+          if (!alive) return;
+          dispatch({
+            type: "systemLoaded",
+            system: {
+              traffic: [],
+              assetCounts: counts ?? {},
+              agents: [],
+              mcpServers: [],
+              skills: [],
+              tools: [],
+              llmProfiles: [],
+              usageStats: usage,
+            },
+          });
+        }
       } catch {
         /* transient errors */
       }
@@ -237,7 +280,7 @@ export default function DashboardPage() {
       alive = false;
       stopPolling();
     };
-  }, []);
+  }, [isAdmin]);
 
   // ── derived ───────────────────────────────────────────────────────────────
 
@@ -479,8 +522,13 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* ── Row 1: 5 stat cards ── */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      {/* ── Row 1: stat cards ── */}
+      <div
+        className={cn(
+          "grid grid-cols-2 gap-3",
+          isAdmin ? "sm:grid-cols-3 lg:grid-cols-5" : "sm:grid-cols-2 lg:grid-cols-4",
+        )}
+      >
         {/* Active tasks */}
         <Card className="gap-1">
           <CardHeader className="pb-0">
@@ -534,26 +582,28 @@ export default function DashboardPage() {
         </Card>
 
         {/* Traffic exchanges */}
-        <Card className="gap-1">
-          <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <ActivityIcon className="size-3" /> {t("Traffic exchanges")}
-            </div>
-            <div className="text-2xl font-semibold tabular-nums">{traffic.length}</div>
-          </CardHeader>
-          <CardContent className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-            {settings?.traffic_capture ? (
-              <>
-                <LiveDot />
-                <span>{t("Recording")}</span>
-              </>
-            ) : (
-              <Link href="/system/settings" className="text-amber-500 hover:underline">
-                {t("Capture is off · required for provable findings")}
-              </Link>
-            )}
-          </CardContent>
-        </Card>
+        {isAdmin && (
+          <Card className="gap-1">
+            <CardHeader className="pb-0">
+              <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                <ActivityIcon className="size-3" /> {t("Traffic exchanges")}
+              </div>
+              <div className="text-2xl font-semibold tabular-nums">{traffic.length}</div>
+            </CardHeader>
+            <CardContent className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+              {settings?.traffic_capture ? (
+                <>
+                  <LiveDot />
+                  <span>{t("Recording")}</span>
+                </>
+              ) : (
+                <Link href="/system/settings" className="text-amber-500 hover:underline">
+                  {t("Capture is off · required for provable findings")}
+                </Link>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         {/* LLM usage */}
         <Card className="gap-1">
@@ -632,7 +682,8 @@ export default function DashboardPage() {
             >
               {t("All")}
             </button>
-            {llmProfiles.map((p) => {
+            {isAdmin &&
+              llmProfiles.map((p) => {
               const key = Number(p.id);
               const hasData = tokenByProfile.has(key) || (p.is_default && tokenByProfile.has(defaultProfileId));
               const resolvedKey = tokenByProfile.has(key) ? key : p.is_default ? defaultProfileId : key;
@@ -1037,7 +1088,7 @@ export default function DashboardPage() {
       </Card>
 
       {/* ── Row 5: Asset distribution | Traffic status codes | Interception & pending approvals ── */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+      <div className={cn("grid grid-cols-1 gap-3", isAdmin ? "lg:grid-cols-3" : "lg:grid-cols-2")}>
         {/* Asset distribution */}
         <Card className="p-4">
           <SectionTitle icon={NetworkIcon} sub={t("By type")}>
@@ -1071,56 +1122,58 @@ export default function DashboardPage() {
         </Card>
 
         {/* Traffic status codes */}
-        <Card className="p-4">
-          <SectionTitle icon={ActivityIcon} sub={t("{count} requests", { count: traffic.length })}>
-            {t("Traffic status codes")}
-          </SectionTitle>
+        {isAdmin && (
+          <Card className="p-4">
+            <SectionTitle icon={ActivityIcon} sub={t("{count} requests", { count: traffic.length })}>
+              {t("Traffic status codes")}
+            </SectionTitle>
 
-          {/* bar chart */}
-          {trafficByCodes.length === 0 ? (
-            <div className="py-6 text-center text-xs text-muted-foreground">{t("No traffic data")}</div>
-          ) : (
-            <>
-              <div className="mb-3 flex items-end gap-2" style={{ height: 52 }}>
-                {trafficByCodes.map(({ code, n }) => (
-                  <div key={code} className="flex flex-1 flex-col items-center gap-1">
-                    <span className="text-[9px] tabular-nums text-muted-foreground">{n}</span>
-                    <div
-                      className={cn("w-full min-h-1 rounded-sm", statusBg(code), "opacity-80")}
-                      style={{ height: Math.max(4, (n / trafficMax) * 36) }}
-                    />
-                    <span className={cn("text-[9px] font-mono", statusColor(code))}>{code}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="border-t pt-2.5">
-                <div className="mb-1.5 text-[10px] text-muted-foreground">{t("Recent requests")}</div>
-                <div className="flex flex-col gap-1.5">
-                  {recentTraffic.map((e) => (
-                    <div key={e.id} className="flex items-center gap-1.5 text-[10px]">
-                      <span
-                        className={cn(
-                          "shrink-0 rounded border px-1 py-0 font-mono text-[9px]",
-                          e.method === "GET"
-                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                            : "border-blue-500/30 bg-blue-500/10 text-blue-400",
-                        )}
-                      >
-                        {e.method}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                        {e.host}
-                        {e.url.replace(/^https?:\/\/[^/]+/, "").substring(0, 30)}
-                      </span>
-                      <span className={cn("shrink-0 font-mono text-[9px]", statusColor(e.status))}>{e.status}</span>
+            {/* bar chart */}
+            {trafficByCodes.length === 0 ? (
+              <div className="py-6 text-center text-xs text-muted-foreground">{t("No traffic data")}</div>
+            ) : (
+              <>
+                <div className="mb-3 flex items-end gap-2" style={{ height: 52 }}>
+                  {trafficByCodes.map(({ code, n }) => (
+                    <div key={code} className="flex flex-1 flex-col items-center gap-1">
+                      <span className="text-[9px] tabular-nums text-muted-foreground">{n}</span>
+                      <div
+                        className={cn("w-full min-h-1 rounded-sm", statusBg(code), "opacity-80")}
+                        style={{ height: Math.max(4, (n / trafficMax) * 36) }}
+                      />
+                      <span className={cn("text-[9px] font-mono", statusColor(code))}>{code}</span>
                     </div>
                   ))}
                 </div>
-              </div>
-            </>
-          )}
-        </Card>
+
+                <div className="border-t pt-2.5">
+                  <div className="mb-1.5 text-[10px] text-muted-foreground">{t("Recent requests")}</div>
+                  <div className="flex flex-col gap-1.5">
+                    {recentTraffic.map((e) => (
+                      <div key={e.id} className="flex items-center gap-1.5 text-[10px]">
+                        <span
+                          className={cn(
+                            "shrink-0 rounded border px-1 py-0 font-mono text-[9px]",
+                            e.method === "GET"
+                              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+                              : "border-blue-500/30 bg-blue-500/10 text-blue-400",
+                          )}
+                        >
+                          {e.method}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                          {e.host}
+                          {e.url.replace(/^https?:\/\/[^/]+/, "").substring(0, 30)}
+                        </span>
+                        <span className={cn("shrink-0 font-mono text-[9px]", statusColor(e.status))}>{e.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+          </Card>
+        )}
 
         {/* System status & pending approvals */}
         <Card className="p-4">
@@ -1142,34 +1195,36 @@ export default function DashboardPage() {
               </Badge>
             </div>
 
-            <div className="rounded-lg border bg-muted/20 px-3 py-2">
-              <div className="flex items-center justify-between">
-                <div className="text-[10px] text-muted-foreground">{t("Traffic capture")}</div>
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    "text-[10px]",
-                    settings?.traffic_capture
-                      ? "border-violet-500/30 bg-violet-500/10 text-violet-400"
-                      : "border-amber-500/30 bg-amber-500/10 text-amber-500",
-                  )}
-                >
-                  {settings?.traffic_capture ? t("On") : t("Off")}
-                </Badge>
+            {isAdmin && (
+              <div className="rounded-lg border bg-muted/20 px-3 py-2">
+                <div className="flex items-center justify-between">
+                  <div className="text-[10px] text-muted-foreground">{t("Traffic capture")}</div>
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "text-[10px]",
+                      settings?.traffic_capture
+                        ? "border-violet-500/30 bg-violet-500/10 text-violet-400"
+                        : "border-amber-500/30 bg-amber-500/10 text-amber-500",
+                    )}
+                  >
+                    {settings?.traffic_capture ? t("On") : t("Off")}
+                  </Badge>
+                </div>
+                {settings && !settings.traffic_capture && (
+                  <p className="mt-1.5 text-[10px] leading-relaxed text-amber-500">
+                    {t(
+                      "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
+                    )}{" "}
+                    <Link href="/system/settings" className="underline">
+                      {t("Enable in settings")}
+                    </Link>
+                  </p>
+                )}
               </div>
-              {settings && !settings.traffic_capture && (
-                <p className="mt-1.5 text-[10px] leading-relaxed text-amber-500">
-                  {t(
-                    "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
-                  )}{" "}
-                  <Link href="/system/settings" className="underline">
-                    {t("Enable in settings")}
-                  </Link>
-                </p>
-              )}
-            </div>
+            )}
 
-            {activeProfile && (
+            {isAdmin && activeProfile && (
               <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
                 <div className="text-[10px] text-muted-foreground">{t("Active model")}</div>
                 <span className="font-mono text-[10px]">{activeProfile.model}</span>
@@ -1178,7 +1233,7 @@ export default function DashboardPage() {
           </div>
 
           {/* pending approvals */}
-          {pendingCount > 0 && (
+          {isAdmin && pendingCount > 0 && (
             <div className="mt-3">
               <div className="mb-1.5 text-[10px] font-medium text-amber-400">
                 {t("Pending approvals ({count})", { count: pendingCount })}
@@ -1209,7 +1264,7 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {pendingCount === 0 && (
+          {isAdmin && pendingCount === 0 && (
             <div className="mt-3 rounded-lg border bg-muted/10 px-3 py-3 text-center text-[10px] text-muted-foreground">
               <ShieldCheckIcon className="mx-auto mb-1 size-4 text-emerald-500/50" />
               {t("No pending interception approvals")}

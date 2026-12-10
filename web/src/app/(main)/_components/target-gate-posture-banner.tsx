@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import Link from "next/link";
 
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api, TARGET_GATE_POSTURE_REFRESH_EVENT } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
@@ -14,9 +15,14 @@ type Posture = { kind: "loading" } | { kind: "unavailable" } | { kind: "ready"; 
 // A gate change is a security decision. Read the committed DB state instead of
 // reusing the startup warning, and keep a failed read visibly unknown.
 export function TargetGatePostureBanner() {
+  const isAdmin = useIsAdmin();
   const [posture, setPosture] = useState<Posture>({ kind: "loading" });
 
   useEffect(() => {
+    if (!isAdmin) {
+      setPosture({ kind: "loading" });
+      return;
+    }
     const refresher = createPostureRefresher(
       (signal) => api.targetGatePosture(signal),
       (result) => {
@@ -49,9 +55,9 @@ export function TargetGatePostureBanner() {
       window.removeEventListener("focus", refresher.refresh);
       window.removeEventListener(TARGET_GATE_POSTURE_REFRESH_EVENT, refresher.refresh);
     };
-  }, []);
+  }, [isAdmin]);
 
-  if (posture.kind === "loading" || (posture.kind === "ready" && posture.ungated === 0)) return null;
+  if (!isAdmin || posture.kind === "loading" || (posture.kind === "ready" && posture.ungated === 0)) return null;
 
   return (
     <div

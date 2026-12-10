@@ -48,6 +48,7 @@ func signLegacyJWT(key []byte, version int64, iat, exp *jwt.NumericDate) (string
 // onGet, when set, runs inside GetSession after the row is read.
 type memSessions struct {
 	mu      sync.Mutex
+	users   map[string]*db.User
 	rows    map[string]*db.UserSession
 	gets    int
 	touches int
@@ -55,10 +56,40 @@ type memSessions struct {
 	onGet   func(id string)
 }
 
-func newMemSessions() *memSessions { return &memSessions{rows: map[string]*db.UserSession{}} }
+func newMemSessions() *memSessions {
+	return &memSessions{
+		users: map[string]*db.User{
+			strings.ToLower(artexUsername): {
+				ID:           1,
+				Username:     artexUsername,
+				Source:       db.UserSourceLocal,
+				Role:         db.RoleAdmin,
+				IsBreakGlass: true,
+			},
+		},
+		rows: map[string]*db.UserSession{},
+	}
+}
 
-func (m *memSessions) GetUserByUsername(string) (*db.User, error) {
-	return &db.User{ID: 1, Username: artexUsername}, m.err
+func (m *memSessions) GetUserByUsername(username string) (*db.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil {
+		return nil, m.err
+	}
+	if u, ok := m.users[strings.ToLower(strings.TrimSpace(username))]; ok {
+		c := *u
+		return &c, nil
+	}
+	return nil, nil
+}
+
+func (m *memSessions) GetLocalUserByUsername(username string) (*db.User, error) {
+	u, err := m.GetUserByUsername(username)
+	if err != nil || u == nil || u.Source != db.UserSourceLocal {
+		return nil, err
+	}
+	return u, nil
 }
 
 func (m *memSessions) CreateSession(id string, userID int64, exp time.Time, ua, ip string) (*db.UserSession, error) {
@@ -67,7 +98,24 @@ func (m *memSessions) CreateSession(id string, userID int64, exp time.Time, ua, 
 	if m.err != nil {
 		return nil, m.err
 	}
-	s := &db.UserSession{ID: id, UserID: userID, ExpiresAt: exp, UserAgent: ua, ClientIP: ip}
+	username := artexUsername
+	role := db.RoleAdmin
+	for _, u := range m.users {
+		if u.ID == userID {
+			username = u.Username
+			role = u.Role
+			break
+		}
+	}
+	s := &db.UserSession{
+		ID:        id,
+		UserID:    userID,
+		ExpiresAt: exp,
+		UserAgent: ua,
+		ClientIP:  ip,
+		Username:  username,
+		UserRole:  role,
+	}
 	m.rows[id] = s
 	return s, nil
 }
@@ -82,6 +130,14 @@ func (m *memSessions) GetSession(id string) (*db.UserSession, error) {
 	var row *db.UserSession
 	if s, ok := m.rows[id]; ok {
 		c := *s
+		for _, u := range m.users {
+			if u.ID == c.UserID {
+				c.Username = u.Username
+				c.UserRole = u.Role
+				c.UserDisabled = u.DisabledAt != nil
+				break
+			}
+		}
 		row = &c
 	}
 	onGet := m.onGet
@@ -119,8 +175,28 @@ func (m *memSessions) RevokeSession(id string) (bool, error) {
 
 func (m *memSessions) DeleteExpiredSessions() (int64, error) { return 0, m.err }
 
+// resetAuthUsersForTest resets the shared test database's users table to the
+// fresh-install state (seeded passwordless break-glass ARTEX admin only) so
+// authInit / setup tests do not collide across runs.
+func resetAuthUsersForTest(t *testing.T, pg *db.DB) {
+	t.Helper()
+	if _, err := pg.Exec(`DELETE FROM users WHERE lower(username) <> 'artex'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.Exec(`INSERT INTO users (username, display_name, source, is_break_glass, role)
+VALUES ('ARTEX', 'ARTEX', 'local', TRUE, 'admin')
+ON CONFLICT ((lower(username))) DO UPDATE
+SET username='ARTEX', display_name='ARTEX', password_hash=NULL, source='local',
+    is_break_glass=TRUE, role='admin', disabled_at=NULL, updated_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.Exec(`DELETE FROM user_sessions`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // sessionTestServer returns a Server backed by PostgreSQL, with its own
-// password keys and the password set, and a login function.
+// password version key and ARTEX initialized, and a login function.
 func sessionTestServer(t *testing.T) (*Server, func() string) {
 	t.Helper()
 	m, err := NewManager(t.TempDir(), "")
@@ -128,6 +204,7 @@ func sessionTestServer(t *testing.T) (*Server, func() string) {
 		db.SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
+	resetAuthUsersForTest(t, m.pg)
 	stamp := time.Now().UnixNano()
 	s := &Server{
 		m:              m,
@@ -139,6 +216,7 @@ func sessionTestServer(t *testing.T) (*Server, func() string) {
 	}
 	t.Cleanup(func() {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+		resetAuthUsersForTest(t, m.pg)
 	})
 	s.setupToken = "setup-ok"
 	w := httptest.NewRecorder()
@@ -327,16 +405,22 @@ func TestLoginRacingPasswordChangeGetsOldVersion(t *testing.T) {
 	}
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now), sessions: newMemSessions()}
 	s.applyPasswordVersion(1)
-	getSetting := func(string) (string, bool, error) {
-		// The change commits and is applied right after this read.
+	lookupUser := func(string) (*db.User, error) {
+		// The global epoch change commits and is applied right after this read.
 		defer func() {
 			s.applyPasswordVersion(2)
 			s.sessCache.revokedAll()
 		}()
-		return string(hash), true, nil
+		return &db.User{
+			ID:           1,
+			Username:     artexUsername,
+			Source:       db.UserSourceLocal,
+			Role:         db.RoleAdmin,
+			PasswordHash: string(hash),
+		}, nil
 	}
 	w := httptest.NewRecorder()
-	s.login(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`)), getSetting)
+	s.login(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`)), lookupUser)
 	if w.Code != 200 {
 		t.Fatalf("login status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -614,6 +698,7 @@ func TestInitCreatesSessionAndRevokesOldOnes(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
+	resetAuthUsersForTest(t, m.pg)
 	u, err := m.pg.GetUserByUsername(artexUsername)
 	if err != nil || u == nil {
 		t.Fatalf("ARTEX user: %v, %v", u, err)
@@ -632,6 +717,7 @@ func TestInitCreatesSessionAndRevokesOldOnes(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+		resetAuthUsersForTest(t, m.pg)
 	})
 	w := httptest.NewRecorder()
 	s.authInit(w, httptest.NewRequest("POST", "/api/auth/init", strings.NewReader(`{"password":"correct-horse-1","setup_token":"setup-ok"}`)))
@@ -765,12 +851,12 @@ func TestDisabledUserSessionRejected(t *testing.T) {
 	r.RemoteAddr = "192.0.2.8:1234"
 	w := httptest.NewRecorder()
 	s.authLogin(w, r)
-	if w.Code != 403 {
-		t.Errorf("login of a disabled user: status %d, want 403", w.Code)
+	if w.Code != 401 {
+		t.Errorf("login of a disabled user: status %d, want 401", w.Code)
 	}
 }
 
-// Running the first-time setup again (the hash removed by hand) does not
+// Running the first-time setup again (the password cleared by hand) does not
 // restart the password version: a token bound to the earlier password, such
 // as a token from before session rows, which has no row to revoke, stays
 // rejected.
@@ -784,7 +870,7 @@ func TestSetupAgainKeepsVersionIncreasing(t *testing.T) {
 	if got := protectedStatus(s, old); got != 200 {
 		t.Fatalf("legacy token before the reset: status %d", got)
 	}
-	if _, err := s.m.pg.Exec(`DELETE FROM settings WHERE key=$1`, s.authHashKey); err != nil {
+	if _, err := s.m.pg.Exec(`UPDATE users SET password_hash=NULL WHERE source='local'`); err != nil {
 		t.Fatal(err)
 	}
 	s.setupToken = "setup-ok"
@@ -801,15 +887,33 @@ func TestSetupAgainKeepsVersionIncreasing(t *testing.T) {
 	}
 }
 
+// installUsersWriteFailTrigger causes any UPDATE on users to raise a PG error
+// until the returned cleanup runs (used to test atomic rollback & error hiding).
+func installUsersWriteFailTrigger(t *testing.T, pg *db.DB) func() {
+	t.Helper()
+	if _, err := pg.Exec(`CREATE OR REPLACE FUNCTION test_fail_users_update() RETURNS trigger AS $$
+BEGIN
+	RAISE EXCEPTION 'simulated users write failure';
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_test_fail_users_update ON users;
+CREATE TRIGGER trg_test_fail_users_update BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION test_fail_users_update();`); err != nil {
+		t.Fatal(err)
+	}
+	cleanup := func() {
+		_, _ = pg.Exec(`DROP TRIGGER IF EXISTS trg_test_fail_users_update ON users; DROP FUNCTION IF EXISTS test_fail_users_update();`)
+	}
+	t.Cleanup(cleanup)
+	return cleanup
+}
+
 // A failed password write answers a fixed message; the database error stays
 // in the log.
 func TestPasswordSaveErrorNotLeaked(t *testing.T) {
 	s, login := sessionTestServer(t)
 	tok := login()
-	// The version counter can no longer be incremented.
-	if _, err := s.m.pg.Exec(`UPDATE settings SET value='not-a-number' WHERE key=$1`, s.authVersionKey); err != nil {
-		t.Fatal(err)
-	}
+	removeTrigger := installUsersWriteFailTrigger(t, s.m.pg)
+	defer removeTrigger()
 	r := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(`{"old_password":"correct-horse-1","new_password":"correct-horse-2"}`))
 	r.Header.Set("Authorization", "Bearer "+tok)
 	w := httptest.NewRecorder()

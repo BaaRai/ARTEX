@@ -38,6 +38,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
@@ -345,6 +346,7 @@ function AddTaskAssetsSheet({
 }
 
 export function AssetsTab({ taskId }: { taskId: string }) {
+  const isAdmin = useIsAdmin();
   const [state, dispatch] = React.useReducer(assetsTabReducer, initialAssetsTabState);
   const { filters, pagination, list, listMeta, dialogs } = state;
   const { tab, query } = filters;
@@ -467,10 +469,12 @@ export function AssetsTab({ taskId }: { taskId: string }) {
             {t("This task is linked to {count} assets in total", { count: totalAll })}
           </p>
         </div>
-        <Button size="sm" onClick={() => dispatch({ type: "dialogsChanged", patch: { addOpen: true } })}>
-          <PlusIcon data-icon="inline-start" />
-          {t("Add test assets")}
-        </Button>
+        {isAdmin && (
+          <Button size="sm" onClick={() => dispatch({ type: "dialogsChanged", patch: { addOpen: true } })}>
+            <PlusIcon data-icon="inline-start" />
+            {t("Add test assets")}
+          </Button>
+        )}
       </div>
 
       <Tabs
@@ -493,7 +497,10 @@ export function AssetsTab({ taskId }: { taskId: string }) {
         {searchBox}
 
         <TabsContent value="root_domain" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <AssetCard cols={[t("Domain"), t("ICP record"), t("Source"), t("Actions")]} {...commonCardProps}>
+          <AssetCard
+            cols={isAdmin ? [t("Domain"), t("ICP record"), t("Source"), t("Actions")] : [t("Domain"), t("ICP record"), t("Source")]}
+            {...commonCardProps}
+          >
             {rows.map((asset) => (
               <TableRow key={asset.id}>
                 <TableCell className="font-medium font-mono text-xs">{asset.domain}</TableCell>
@@ -501,7 +508,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
                 <TableCell>
                   <SourceCell asset={asset} />
                 </TableCell>
-                <TableCell className="w-16">{removeButton(asset)}</TableCell>
+                {isAdmin && <TableCell className="w-16">{removeButton(asset)}</TableCell>}
               </TableRow>
             ))}
           </AssetCard>
@@ -509,7 +516,11 @@ export function AssetsTab({ taskId }: { taskId: string }) {
 
         <TabsContent value="ip" className="mt-0 flex min-h-0 flex-1 flex-col">
           <AssetCard
-            cols={["IP", t("C segment"), t("Bound domains"), t("Open ports"), t("Source"), t("Actions")]}
+            cols={
+              isAdmin
+                ? ["IP", t("C segment"), t("Bound domains"), t("Open ports"), t("Source"), t("Actions")]
+                : ["IP", t("C segment"), t("Bound domains"), t("Open ports"), t("Source")]
+            }
             {...commonCardProps}
           >
             {rows.map((asset) => (
@@ -530,7 +541,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
                 <TableCell>
                   <SourceCell asset={asset} />
                 </TableCell>
-                <TableCell className="w-16">{removeButton(asset)}</TableCell>
+                {isAdmin && <TableCell className="w-16">{removeButton(asset)}</TableCell>}
               </TableRow>
             ))}
           </AssetCard>
@@ -538,7 +549,11 @@ export function AssetsTab({ taskId }: { taskId: string }) {
 
         <TabsContent value="subdomain" className="mt-0 flex min-h-0 flex-1 flex-col">
           <AssetCard
-            cols={[t("Domain"), t("Root domain"), t("Record type"), t("Record value"), t("Source"), t("Actions")]}
+            cols={
+              isAdmin
+                ? [t("Domain"), t("Root domain"), t("Record type"), t("Record value"), t("Source"), t("Actions")]
+                : [t("Domain"), t("Root domain"), t("Record type"), t("Record value"), t("Source")]
+            }
             {...commonCardProps}
           >
             {rows.map((asset) => (
@@ -552,7 +567,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
                 <TableCell>
                   <SourceCell asset={asset} />
                 </TableCell>
-                <TableCell className="w-16">{removeButton(asset)}</TableCell>
+                {isAdmin && <TableCell className="w-16">{removeButton(asset)}</TableCell>}
               </TableRow>
             ))}
           </AssetCard>
@@ -560,7 +575,11 @@ export function AssetsTab({ taskId }: { taskId: string }) {
 
         <TabsContent value="app" className="mt-0 flex min-h-0 flex-1 flex-col">
           <AssetCard
-            cols={[t("App"), t("Address"), t("Category"), t("Title"), t("Fingerprints"), t("Source"), t("Actions")]}
+            cols={
+              isAdmin
+                ? [t("App"), t("Address"), t("Category"), t("Title"), t("Fingerprints"), t("Source"), t("Actions")]
+                : [t("App"), t("Address"), t("Category"), t("Title"), t("Fingerprints"), t("Source")]
+            }
             {...commonCardProps}
           >
             {rows.map((asset) => (
@@ -577,7 +596,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
                 <TableCell>
                   <SourceCell asset={asset} />
                 </TableCell>
-                <TableCell className="w-16">{removeButton(asset)}</TableCell>
+                {isAdmin && <TableCell className="w-16">{removeButton(asset)}</TableCell>}
               </TableRow>
             ))}
           </AssetCard>
@@ -585,16 +604,28 @@ export function AssetsTab({ taskId }: { taskId: string }) {
 
         <TabsContent value="service" className="mt-0 flex min-h-0 flex-1 flex-col">
           <AssetCard
-            cols={[
-              t("Address / service"),
-              t("Status code"),
-              t("Title"),
-              t("Response size"),
-              t("Fingerprints"),
-              t("Auth"),
-              t("Source"),
-              t("Actions"),
-            ]}
+            cols={
+              isAdmin
+                ? [
+                    t("Address / service"),
+                    t("Status code"),
+                    t("Title"),
+                    t("Response size"),
+                    t("Fingerprints"),
+                    t("Auth"),
+                    t("Source"),
+                    t("Actions"),
+                  ]
+                : [
+                    t("Address / service"),
+                    t("Status code"),
+                    t("Title"),
+                    t("Response size"),
+                    t("Fingerprints"),
+                    t("Auth"),
+                    t("Source"),
+                  ]
+            }
             {...commonCardProps}
           >
             {rows.map((asset) => {
@@ -649,7 +680,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
                   <TableCell>
                     <SourceCell asset={asset} />
                   </TableCell>
-                  <TableCell className="w-16">{removeButton(asset)}</TableCell>
+                  {isAdmin && <TableCell className="w-16">{removeButton(asset)}</TableCell>}
                 </TableRow>
               );
             })}
@@ -657,7 +688,14 @@ export function AssetsTab({ taskId }: { taskId: string }) {
         </TabsContent>
 
         <TabsContent value="endpoint" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <AssetCard cols={[t("Method"), t("Full URL"), t("Params"), t("Source"), t("Actions")]} {...commonCardProps}>
+          <AssetCard
+            cols={
+              isAdmin
+                ? [t("Method"), t("Full URL"), t("Params"), t("Source"), t("Actions")]
+                : [t("Method"), t("Full URL"), t("Params"), t("Source")]
+            }
+            {...commonCardProps}
+          >
             {rows.map((asset) => (
               <TableRow key={asset.id}>
                 <TableCell className="w-16">
@@ -678,52 +716,56 @@ export function AssetsTab({ taskId }: { taskId: string }) {
                 <TableCell>
                   <SourceCell asset={asset} />
                 </TableCell>
-                <TableCell className="w-16">{removeButton(asset)}</TableCell>
+                {isAdmin && <TableCell className="w-16">{removeButton(asset)}</TableCell>}
               </TableRow>
             ))}
           </AssetCard>
         </TabsContent>
       </Tabs>
 
-      <AddTaskAssetsSheet
-        onAttached={refresh}
-        onOpenChange={(open) => dispatch({ type: "dialogsChanged", patch: { addOpen: open } })}
-        open={addOpen}
-        taskId={taskId}
-      />
+      {isAdmin && (
+        <AddTaskAssetsSheet
+          onAttached={refresh}
+          onOpenChange={(open) => dispatch({ type: "dialogsChanged", patch: { addOpen: open } })}
+          open={addOpen}
+          taskId={taskId}
+        />
+      )}
 
-      <AlertDialog
-        open={Boolean(removeTarget)}
-        onOpenChange={(open) =>
-          !open && !removing && dispatch({ type: "dialogsChanged", patch: { removeTarget: null } })
-        }
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("Remove from this task?")}</AlertDialogTitle>
-            <AlertDialogDescription className="[overflow-wrap:anywhere]">
-              {removeTarget
-                ? `${t('Remove "{label}" from this task\'s test assets.', { label: assetLabel(removeTarget) })} `
-                : ""}
-              {t("Global assets, linked traffic, and historical blackboard anchors are kept.")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={removing}>{t("Cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={removing}
-              onClick={(event) => {
-                event.preventDefault();
-                void remove();
-              }}
-            >
-              {removing ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />}
-              {removing ? t("Removing") : t("Remove")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {isAdmin && (
+        <AlertDialog
+          open={Boolean(removeTarget)}
+          onOpenChange={(open) =>
+            !open && !removing && dispatch({ type: "dialogsChanged", patch: { removeTarget: null } })
+          }
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("Remove from this task?")}</AlertDialogTitle>
+              <AlertDialogDescription className="[overflow-wrap:anywhere]">
+                {removeTarget
+                  ? `${t('Remove "{label}" from this task\'s test assets.', { label: assetLabel(removeTarget) })} `
+                  : ""}
+                {t("Global assets, linked traffic, and historical blackboard anchors are kept.")}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={removing}>{t("Cancel")}</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                disabled={removing}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void remove();
+                }}
+              >
+                {removing ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />}
+                {removing ? t("Removing") : t("Remove")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
     </div>
   );
 }

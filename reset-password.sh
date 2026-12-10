@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # =============================================================================
-# ARTEX admin password reset script
+# ARTEX user password reset script
 #
-# The login username is fixed as ARTEX; the password is stored as a bcrypt hash in
-# the auth.password_hash key of the settings table. The same transaction increments
-# auth.password_version and revokes the account's sessions. This script uses pgcrypto to generate the bcrypt hash
-# in-database, compatible with the backend (x/crypto/bcrypt). The running process
-# reads that version only at startup, so ARTEX must be restarted after a reset.
+# Updates password_hash in the users table for the target local username
+# (default: ARTEX), clears disabled_at, and revokes that user's active sessions
+# in user_sessions in one transaction. Fails loudly if the username does not
+# exist (or is not a local user). This script uses pgcrypto to generate the
+# bcrypt hash in-database, compatible with the backend (x/crypto/bcrypt).
 #
 # Two deployments:
 #   local (default) — host connects to the database directly with psql. Connection
@@ -15,20 +15,18 @@
 #                    exec` (or `docker exec`) (compose does not expose 5432 by default).
 #
 # Usage examples:
-#   ./reset-password.sh                          # local, auto-reads config.json/env, prompts for the new password
-#   ./reset-password.sh -p 'New-Passphrase!'     # local, new password given directly (at least 12 characters)
+#   ./reset-password.sh                              # local, reset ARTEX, prompts for new password
+#   ./reset-password.sh -u alice -p 'New-Passphrase!'# local, reset specific user (at least 12 characters)
 #   ./reset-password.sh --dsn postgres://u:p@h:5432/artex
 #   ./reset-password.sh -H 127.0.0.1 -P 5433 -U autopentest -W pass -d artex
-#   ./reset-password.sh -m docker                # docker deployment (reads POSTGRES_* from .env)
-#   ./reset-password.sh -m docker -c pg-container-name --exec docker
+#   ./reset-password.sh -m docker                    # docker deployment (reads POSTGRES_* from .env)
+#   ./reset-password.sh -m docker -u alice -c pg-container-name --exec docker
 #
-# Security: new password via env var + psql \getenv (never in argv), auto-escaped
-# with :'var' (anti-SQL-injection); DB password via PGPASSWORD, also not in argv.
+# Security: new password and target username via env vars + psql \getenv (never in argv),
+# auto-escaped with :'var' (anti-SQL-injection); DB password via PGPASSWORD, also not in argv.
 # =============================================================================
 set -euo pipefail
 
-PASS_KEY="auth.password_hash"
-VERSION_KEY="auth.password_version"
 BCRYPT_COST=10
 
 MODE=""            # local | docker (empty = auto-detect)
@@ -37,13 +35,14 @@ HOST="" PORT="" USER="" DBPASS="" DBNAME="" SSLMODE=""
 CONFIG=""
 CONTAINER=""       # postgres service/container name in docker mode (default postgres)
 EXEC_KIND=""       # compose | docker (which exec to use in docker mode; empty = auto)
+TARGET_USER="ARTEX"
 NEWPASS=""
 ASSUME_YES=0
 
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "· $*" >&2; }
 
-usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
 # ---- Argument parsing -------------------------------------------------------
 while [[ $# -gt 0 ]]; do
@@ -59,12 +58,15 @@ while [[ $# -gt 0 ]]; do
     --config)         CONFIG="${2:-}"; shift 2 ;;
     -c|--container)   CONTAINER="${2:-}"; shift 2 ;;
     --exec)           EXEC_KIND="${2:-}"; shift 2 ;;
+    -u|--username)    TARGET_USER="${2:-}"; shift 2 ;;
     -p|--new-password) NEWPASS="${2:-}"; shift 2 ;;
     -y|--yes)         ASSUME_YES=1; shift ;;
     -h|--help)        usage ;;
     *) die "unknown argument: $1 (see -h for usage)" ;;
   esac
 done
+
+[[ -n "$TARGET_USER" ]] || die "username cannot be empty"
 
 # ---- Read database.* from config.json (local mode only, and only when no explicit connection is given) -----
 # Prefer python3 for parsing (robust); fall back to grep when python3 is missing (config.json is a flat per-key file).
@@ -127,7 +129,7 @@ info "deployment mode: $MODE"
 
 # ---- Collect the new password -------------------------------------------------
 if [[ -z "$NEWPASS" ]]; then
-  read -r -s -p "Enter new password (username is fixed as ARTEX): " NEWPASS; echo >&2
+  read -r -s -p "Enter new password for user '${TARGET_USER}': " NEWPASS; echo >&2
   [[ -n "$NEWPASS" ]] || die "password cannot be empty"
   read -r -s -p "Enter again to confirm: " NEWPASS2; echo >&2
   [[ "$NEWPASS" == "$NEWPASS2" ]] || die "the two entries do not match"
@@ -138,36 +140,37 @@ fi
 NEWPASS_CHARS=$(printf '%s' "$NEWPASS" | LC_ALL=C tr -d '\200-\277' | wc -c)
 (( NEWPASS_CHARS >= 12 )) || die "password must be at least 12 characters"
 
-# Hand the password to psql via environment variable (read with \getenv, never in argv/ps)
+# Hand the password and username to psql via environment variables (read with \getenv, never in argv/ps)
 export ARTEX_RESET_NEWPASS="$NEWPASS"
+export ARTEX_RESET_USER="$TARGET_USER"
 
-# Generate bcrypt in-database and upsert the hash and the password version in one
-# transaction. The password is auto-escaped with :'newpw'. CREATE EXTENSION is
-# idempotent; if the database role lacks permission to create extensions it errors
-# here (see the hint in the run failure branch below).
+# Generate bcrypt in-database, update the target local user row, and revoke
+# their active sessions in one transaction. Both values are auto-escaped with
+# :'var'. SELECT 1 / count(*) aborts with division_by_zero if no matching local
+# user exists. CREATE EXTENSION is idempotent; if the database role lacks
+# permission to create extensions it errors here.
 SQL=$(cat <<SQL
 \\set ON_ERROR_STOP on
 \\getenv newpw ARTEX_RESET_NEWPASS
+\\getenv target_user ARTEX_RESET_USER
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 BEGIN;
-INSERT INTO settings(key, value)
-VALUES ('$PASS_KEY', crypt(:'newpw', gen_salt('bf', $BCRYPT_COST)))
-ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
-INSERT INTO settings(key, value)
-VALUES ('$VERSION_KEY', '1')
-ON CONFLICT (key) DO UPDATE
-SET value = (settings.value::bigint + 1)::text, updated_at = now();
--- Sign out every session of the account (#790). Skipped on a database that
--- has no user_sessions table yet (before migration 0029).
-DO \$\$
-BEGIN
-  IF to_regclass('user_sessions') IS NOT NULL THEN
-    UPDATE user_sessions SET revoked_at = now()
-    WHERE revoked_at IS NULL
-      AND user_id IN (SELECT id FROM users WHERE lower(username) = 'artex');
-  END IF;
-END
-\$\$;
+WITH upd AS (
+  UPDATE users
+  SET password_hash = crypt(:'newpw', gen_salt('bf', $BCRYPT_COST)),
+      disabled_at   = NULL,
+      updated_at    = now()
+  WHERE lower(username) = lower(:'target_user')
+    AND source = 'local'
+  RETURNING id
+),
+rev AS (
+  UPDATE user_sessions
+  SET revoked_at = now()
+  WHERE revoked_at IS NULL
+    AND user_id IN (SELECT id FROM upd)
+)
+SELECT 1 / count(*) FROM upd;
 COMMIT;
 SQL
 )
@@ -202,14 +205,14 @@ if [[ "$MODE" == "local" ]]; then
     target="$USER@$HOST:$PORT/$DBNAME"
   fi
 
-  info "target database: $target"
+  info "target database: $target (user: $TARGET_USER)"
   if [[ "$ASSUME_YES" -ne 1 ]]; then
-    read -r -p "Reset the ARTEX password in this database? [y/N] " ans
+    read -r -p "Reset password for user '${TARGET_USER}' in this database? [y/N] " ans
     [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelled"
   fi
 
   if ! printf '%s\n' "$SQL" | psql "${PSQL_ARGS[@]}" -v ON_ERROR_STOP=1 -q >/dev/null; then
-    die "write failed. If it reports a pgcrypto permission/missing error, use a role allowed to create extensions, or run CREATE EXTENSION pgcrypto manually first."
+    die "write failed. Check that local user '${TARGET_USER}' exists in the users table and that the DB role can use/create the pgcrypto extension."
   fi
 
 else
@@ -255,26 +258,26 @@ else
   [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
   [[ -z "${PGPASSWORD:-}" && -n "${POSTGRES_PASSWORD:-}" ]] && export PGPASSWORD="$POSTGRES_PASSWORD"
 
-  info "target: psql -U $DUSER -d $DNAME inside container $CONTAINER (exec=$EXEC_KIND)"
+  info "target: psql -U $DUSER -d $DNAME inside container $CONTAINER (exec=$EXEC_KIND, user=$TARGET_USER)"
   if [[ "$ASSUME_YES" -ne 1 ]]; then
-    read -r -p "Reset the ARTEX password in this container database? [y/N] " ans
+    read -r -p "Reset password for user '${TARGET_USER}' in this container database? [y/N] " ans
     [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelled"
   fi
 
   # -e with a name only (no value) → inherited from the current environment, so the password never appears in the docker command argv.
   declare -a EXEC_CMD
   if [[ "$EXEC_KIND" == "compose" ]]; then
-    EXEC_CMD=("${COMPOSE_CMD[@]}" exec -T -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
+    EXEC_CMD=("${COMPOSE_CMD[@]}" exec -T -e ARTEX_RESET_NEWPASS -e ARTEX_RESET_USER -e PGPASSWORD "$CONTAINER"
               psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
   else
-    EXEC_CMD=(docker exec -i -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
+    EXEC_CMD=(docker exec -i -e ARTEX_RESET_NEWPASS -e ARTEX_RESET_USER -e PGPASSWORD "$CONTAINER"
               psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
   fi
 
   if ! printf '%s\n' "$SQL" | "${EXEC_CMD[@]}" >/dev/null; then
-    die "write failed. Check the container name (-c), the database account (POSTGRES_* in .env), and that the role has pgcrypto permission."
+    die "write failed. Check that local user '${TARGET_USER}' exists, the container name (-c), the database account (POSTGRES_* in .env), and that the role has pgcrypto permission."
   fi
 fi
 
-unset ARTEX_RESET_NEWPASS
-echo "✓ ARTEX admin password has been reset. Restart ARTEX, then log in with username ARTEX and the new password. Sessions from before the restart stop working."
+unset ARTEX_RESET_NEWPASS ARTEX_RESET_USER
+echo "✓ Password for user '${TARGET_USER}' has been reset (and account enabled). Existing sessions for '${TARGET_USER}' have been revoked; log in with the new password."

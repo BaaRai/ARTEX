@@ -56,6 +56,7 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 	}
 	defer m.Close()
 
+	resetAuthUsersForTest(t, m.pg)
 	stamp := time.Now().UnixNano()
 	s := &Server{
 		m:              m,
@@ -65,9 +66,10 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 		authHashKey:    fmt.Sprintf("test.password_hash.%d", stamp),
 		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp),
 	}
-	t.Cleanup(func() {
+	defer func() {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
-	})
+		resetAuthUsersForTest(t, m.pg)
+	}()
 
 	s.setupToken = "setup-ok"
 	initBody := `{"password":"correct-horse-1","setup_token":"setup-ok"}`
@@ -120,14 +122,13 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 		t.Fatal("revoked token reached a protected handler")
 	}
 
-	if _, err := m.pg.Exec(`UPDATE settings SET value='not-a-number' WHERE key=$1`, s.authVersionKey); err != nil {
-		t.Fatal(err)
-	}
+	removeTrigger := installUsersWriteFailTrigger(t, m.pg)
 	before := s.pwdVersion.Load()
 	fail := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(`{"old_password":"correct-horse-2","new_password":"correct-horse-3"}`))
 	fail.Header.Set("Authorization", "Bearer "+logged.Token)
 	w = httptest.NewRecorder()
 	s.authChangePassword(w, fail)
+	removeTrigger()
 	if w.Code != 500 {
 		t.Fatalf("failed save status=%d want 500 body=%s", w.Code, w.Body.String())
 	}
@@ -192,6 +193,7 @@ func TestLoginRereadsPasswordVersionWhenUnreadable(t *testing.T) {
 	}
 	defer m.Close()
 
+	resetAuthUsersForTest(t, m.pg)
 	stamp := time.Now().UnixNano()
 	s := &Server{
 		m:              m,
@@ -201,9 +203,10 @@ func TestLoginRereadsPasswordVersionWhenUnreadable(t *testing.T) {
 		authHashKey:    fmt.Sprintf("test.password_hash.%d", stamp),
 		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp),
 	}
-	t.Cleanup(func() {
+	defer func() {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
-	})
+		resetAuthUsersForTest(t, m.pg)
+	}()
 	s.setupToken = "setup-ok"
 	w := httptest.NewRecorder()
 	s.authInit(w, httptest.NewRequest("POST", "/api/auth/init", strings.NewReader(`{"password":"correct-horse-1","setup_token":"setup-ok"}`)))

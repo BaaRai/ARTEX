@@ -58,6 +58,7 @@ import {
 } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -108,6 +109,7 @@ const TABS: { key: string; label: string; icon: LucideIcon }[] = [
 const TAB_KEYS = TABS.map((item) => item.key);
 
 export default function AssetsPage() {
+  const isAdmin = useIsAdmin();
   // The sidebar's company switcher narrows the data tabs to that company.
   const companyId = useActiveCompanyID();
   const [urlTab, setUrlTab] = useQueryState("tab", "company", TAB_KEYS);
@@ -298,7 +300,7 @@ export default function AssetsPage() {
           <span className="text-sm text-muted-foreground tabular-nums">
             {t("{count} assets in total", { count: totalAssets })}
           </span>
-          {selected.size > 0 && (
+          {isAdmin && selected.size > 0 && (
             <Button variant="destructive" size="sm" onClick={() => openDelete(Array.from(selected) as number[])}>
               <Trash2Icon className="size-3.5" /> {t("Delete selected ({count})", { count: selected.size })}
             </Button>
@@ -306,7 +308,7 @@ export default function AssetsPage() {
           <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
             <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} /> {t("Refresh")}
           </Button>
-          <CompanyDialog onSaved={refresh} />
+          {isAdmin && <CompanyDialog onSaved={refresh} />}
         </div>
       </div>
 
@@ -340,7 +342,7 @@ export default function AssetsPage() {
                     <TableHead>{t("Company")}</TableHead>
                     <TableHead className="w-24 text-right">{t("Assets")}</TableHead>
                     <TableHead>{t("Asset scope")}</TableHead>
-                    <TableHead className="w-36 text-right">{t("Actions")}</TableHead>
+                    {isAdmin && <TableHead className="w-36 text-right">{t("Actions")}</TableHead>}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -366,31 +368,35 @@ export default function AssetsPage() {
                           <span className="text-xs text-muted-foreground">{t("No scope set")}</span>
                         )}
                       </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <EditScopeDialog company={c} onSaved={refresh} />
-                          <AppendScopeDialog company={c} onSaved={refresh} />
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-7 text-muted-foreground hover:text-destructive"
-                            onClick={() => {
-                              dispatch({ type: "companyDeleteRequested", company: c });
-                            }}
-                            aria-label={t("Delete company {name}", { name: c.name })}
-                          >
-                            <Trash2Icon className="size-3.5" />
-                          </Button>
-                        </div>
-                      </TableCell>
+                      {isAdmin && (
+                        <TableCell className="text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <EditScopeDialog company={c} onSaved={refresh} />
+                            <AppendScopeDialog company={c} onSaved={refresh} />
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-7 text-muted-foreground hover:text-destructive"
+                              onClick={() => {
+                                dispatch({ type: "companyDeleteRequested", company: c });
+                              }}
+                              aria-label={t("Delete company {name}", { name: c.name })}
+                            >
+                              <Trash2Icon className="size-3.5" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      )}
                     </TableRow>
                   ))}
                   {companies.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={4} className="py-10 text-center text-sm text-muted-foreground">
-                        {t(
-                          'No companies yet. Click "Add company" in the top-right corner and fill in the asset scope; the system will automatically claim matching assets.',
-                        )}
+                      <TableCell colSpan={isAdmin ? 4 : 3} className="py-10 text-center text-sm text-muted-foreground">
+                        {isAdmin
+                          ? t(
+                              'No companies yet. Click "Add company" in the top-right corner and fill in the asset scope; the system will automatically claim matching assets.',
+                            )
+                          : t("No data.")}
                       </TableCell>
                     </TableRow>
                   )}
@@ -404,7 +410,7 @@ export default function AssetsPage() {
         <TabsContent value="root_domain" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
           {searchBox}
           <AssetCard
-            cols={["", "Domain", "ICP filing", "Company", ""]}
+            cols={isAdmin ? ["", "Domain", "ICP filing", "Company", ""] : ["Domain", "ICP filing", "Company"]}
             loaded={loaded}
             total={total}
             page={page}
@@ -412,30 +418,34 @@ export default function AssetsPage() {
             onSize={setSize}
             onPage={setPage}
             rows={currentRows}
-            selected={selected}
-            onToggleAll={(ids) => toggleSelectAll(ids)}
+            selected={isAdmin ? selected : undefined}
+            onToggleAll={isAdmin ? (ids) => toggleSelectAll(ids) : undefined}
           >
             {slice(tabData("root_domain")).map((a) => (
-              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
-                <TableCell className="w-8 pr-0">
-                  <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
-                </TableCell>
+              <TableRow key={a.id} className={isAdmin && selected.has(a.id) ? "bg-muted/40" : undefined}>
+                {isAdmin && (
+                  <TableCell className="w-8 pr-0">
+                    <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
+                  </TableCell>
+                )}
                 <TableCell className="font-mono text-xs font-medium">{a.domain}</TableCell>
                 <TableCell className="text-xs">{a.icp || "—"}</TableCell>
                 <TableCell className="text-xs">
                   {companyName(a.company_id) || <span className="text-muted-foreground">{t("Unassigned")}</span>}
                 </TableCell>
-                <TableCell className="w-8 pl-0">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-7 text-muted-foreground hover:text-destructive"
-                    onClick={() => openDelete([a.id])}
-                    aria-label={t("Delete asset {name}", { name: a.domain || a.id })}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </TableCell>
+                {isAdmin && (
+                  <TableCell className="w-8 pl-0">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="size-7 text-muted-foreground hover:text-destructive"
+                      onClick={() => openDelete([a.id])}
+                      aria-label={t("Delete asset {name}", { name: a.domain || a.id })}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </AssetCard>
@@ -445,7 +455,11 @@ export default function AssetsPage() {
         <TabsContent value="ip" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
           {searchBox}
           <AssetCard
-            cols={["", "IP", "C-segment", "Bound domains", "Open ports", ""]}
+            cols={
+              isAdmin
+                ? ["", "IP", "C-segment", "Bound domains", "Open ports", ""]
+                : ["IP", "C-segment", "Bound domains", "Open ports"]
+            }
             loaded={loaded}
             total={total}
             page={page}
@@ -453,14 +467,16 @@ export default function AssetsPage() {
             onSize={setSize}
             onPage={setPage}
             rows={currentRows}
-            selected={selected}
-            onToggleAll={(ids) => toggleSelectAll(ids)}
+            selected={isAdmin ? selected : undefined}
+            onToggleAll={isAdmin ? (ids) => toggleSelectAll(ids) : undefined}
           >
             {slice(tabData("ip")).map((a) => (
-              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
-                <TableCell className="w-8 pr-0">
-                  <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
-                </TableCell>
+              <TableRow key={a.id} className={isAdmin && selected.has(a.id) ? "bg-muted/40" : undefined}>
+                {isAdmin && (
+                  <TableCell className="w-8 pr-0">
+                    <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
+                  </TableCell>
+                )}
                 <TableCell className="font-mono text-xs font-medium">{a.ip}</TableCell>
                 <TableCell className="font-mono text-xs">{a.c_segment || "—"}</TableCell>
                 <TableCell>
@@ -472,17 +488,19 @@ export default function AssetsPage() {
                     mono
                   />
                 </TableCell>
-                <TableCell className="w-8 pl-0">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-7 text-muted-foreground hover:text-destructive"
-                    onClick={() => openDelete([a.id])}
-                    aria-label={t("Delete asset {name}", { name: a.ip || a.id })}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </TableCell>
+                {isAdmin && (
+                  <TableCell className="w-8 pl-0">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="size-7 text-muted-foreground hover:text-destructive"
+                      onClick={() => openDelete([a.id])}
+                      aria-label={t("Delete asset {name}", { name: a.ip || a.id })}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </AssetCard>
@@ -492,7 +510,11 @@ export default function AssetsPage() {
         <TabsContent value="subdomain" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
           {searchBox}
           <AssetCard
-            cols={["", "Domain", "Root domain", "Record type", "Record value", ""]}
+            cols={
+              isAdmin
+                ? ["", "Domain", "Root domain", "Record type", "Record value", ""]
+                : ["Domain", "Root domain", "Record type", "Record value"]
+            }
             loaded={loaded}
             total={total}
             page={page}
@@ -500,31 +522,35 @@ export default function AssetsPage() {
             onSize={setSize}
             onPage={setPage}
             rows={currentRows}
-            selected={selected}
-            onToggleAll={(ids) => toggleSelectAll(ids)}
+            selected={isAdmin ? selected : undefined}
+            onToggleAll={isAdmin ? (ids) => toggleSelectAll(ids) : undefined}
           >
             {slice(tabData("subdomain")).map((a) => (
-              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
-                <TableCell className="w-8 pr-0">
-                  <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
-                </TableCell>
+              <TableRow key={a.id} className={isAdmin && selected.has(a.id) ? "bg-muted/40" : undefined}>
+                {isAdmin && (
+                  <TableCell className="w-8 pr-0">
+                    <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
+                  </TableCell>
+                )}
                 <TableCell className="font-mono text-xs font-medium">{a.domain}</TableCell>
                 <TableCell className="font-mono text-xs">{a.root_domain || "—"}</TableCell>
                 <TableCell className="text-xs">{a.record_type || "—"}</TableCell>
                 <TableCell className="max-w-xs truncate font-mono text-xs">
                   {(Array.isArray(a.record_value) ? a.record_value.join(", ") : a.record_value) || "—"}
                 </TableCell>
-                <TableCell className="w-8 pl-0">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-7 text-muted-foreground hover:text-destructive"
-                    onClick={() => openDelete([a.id])}
-                    aria-label={t("Delete asset {name}", { name: a.domain || a.id })}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </TableCell>
+                {isAdmin && (
+                  <TableCell className="w-8 pl-0">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="size-7 text-muted-foreground hover:text-destructive"
+                      onClick={() => openDelete([a.id])}
+                      aria-label={t("Delete asset {name}", { name: a.domain || a.id })}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </AssetCard>
@@ -534,7 +560,11 @@ export default function AssetsPage() {
         <TabsContent value="app" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
           {searchBox}
           <AssetCard
-            cols={["", "App name", "Bundle ID", "Category", "ICP filing", ""]}
+            cols={
+              isAdmin
+                ? ["", "App name", "Bundle ID", "Category", "ICP filing", ""]
+                : ["App name", "Bundle ID", "Category", "ICP filing"]
+            }
             loaded={loaded}
             total={total}
             page={page}
@@ -542,29 +572,33 @@ export default function AssetsPage() {
             onSize={setSize}
             onPage={setPage}
             rows={currentRows}
-            selected={selected}
-            onToggleAll={(ids) => toggleSelectAll(ids)}
+            selected={isAdmin ? selected : undefined}
+            onToggleAll={isAdmin ? (ids) => toggleSelectAll(ids) : undefined}
           >
             {slice(tabData("app")).map((a) => (
-              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
-                <TableCell className="w-8 pr-0">
-                  <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
-                </TableCell>
+              <TableRow key={a.id} className={isAdmin && selected.has(a.id) ? "bg-muted/40" : undefined}>
+                {isAdmin && (
+                  <TableCell className="w-8 pr-0">
+                    <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
+                  </TableCell>
+                )}
                 <TableCell className="text-xs font-medium">{a.app_name || "—"}</TableCell>
                 <TableCell className="font-mono text-xs">{a.bundle_id || "—"}</TableCell>
                 <TableCell className="text-xs">{a.category || "—"}</TableCell>
                 <TableCell className="text-xs">{a.app_icp || "—"}</TableCell>
-                <TableCell className="w-8 pl-0">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-7 text-muted-foreground hover:text-destructive"
-                    onClick={() => openDelete([a.id])}
-                    aria-label={t("Delete asset {name}", { name: a.app_name || a.id })}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </TableCell>
+                {isAdmin && (
+                  <TableCell className="w-8 pl-0">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="size-7 text-muted-foreground hover:text-destructive"
+                      onClick={() => openDelete([a.id])}
+                      aria-label={t("Delete asset {name}", { name: a.app_name || a.id })}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </AssetCard>
@@ -574,7 +608,11 @@ export default function AssetsPage() {
         <TabsContent value="service" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
           {searchBox}
           <AssetCard
-            cols={["", "Service", "Domain", "IP", "Port", "Status", "Title", "Fingerprint", "Auth", ""]}
+            cols={
+              isAdmin
+                ? ["", "Service", "Domain", "IP", "Port", "Status", "Title", "Fingerprint", "Auth", ""]
+                : ["Service", "Domain", "IP", "Port", "Status", "Title", "Fingerprint", "Auth"]
+            }
             loaded={loaded}
             total={total}
             page={page}
@@ -582,8 +620,8 @@ export default function AssetsPage() {
             onSize={setSize}
             onPage={setPage}
             rows={currentRows}
-            selected={selected}
-            onToggleAll={(ids) => toggleSelectAll(ids)}
+            selected={isAdmin ? selected : undefined}
+            onToggleAll={isAdmin ? (ids) => toggleSelectAll(ids) : undefined}
           >
             {slice(tabData("service")).map((a) => {
               const isHttp = a.service_type === "http";
@@ -605,10 +643,12 @@ export default function AssetsPage() {
                 domainCell = a.domain || a.url;
               }
               return (
-                <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
-                  <TableCell className="w-8 pr-0">
-                    <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
-                  </TableCell>
+                <TableRow key={a.id} className={isAdmin && selected.has(a.id) ? "bg-muted/40" : undefined}>
+                  {isAdmin && (
+                    <TableCell className="w-8 pr-0">
+                      <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
+                    </TableCell>
+                  )}
                   <TableCell className="text-xs">
                     <Badge variant={isHttp ? "default" : "secondary"} className="font-mono text-[10px]">
                       {svc || "—"}
@@ -652,17 +692,19 @@ export default function AssetsPage() {
                       })
                     )}
                   </TableCell>
-                  <TableCell className="w-8 pl-0">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="size-7 text-muted-foreground hover:text-destructive"
-                      onClick={() => openDelete([a.id])}
-                      aria-label={t("Delete asset {name}", { name: a.url || a.id })}
-                    >
-                      <Trash2Icon className="size-3.5" />
-                    </Button>
-                  </TableCell>
+                  {isAdmin && (
+                    <TableCell className="w-8 pl-0">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-7 text-muted-foreground hover:text-destructive"
+                        onClick={() => openDelete([a.id])}
+                        aria-label={t("Delete asset {name}", { name: a.url || a.id })}
+                      >
+                        <Trash2Icon className="size-3.5" />
+                      </Button>
+                    </TableCell>
+                  )}
                 </TableRow>
               );
             })}
@@ -673,7 +715,7 @@ export default function AssetsPage() {
         <TabsContent value="endpoint" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
           {searchBox}
           <AssetCard
-            cols={["", "Method", "Full URL", "Params", ""]}
+            cols={isAdmin ? ["", "Method", "Full URL", "Params", ""] : ["Method", "Full URL", "Params"]}
             loaded={loaded}
             total={total}
             page={page}
@@ -681,14 +723,16 @@ export default function AssetsPage() {
             onSize={setSize}
             onPage={setPage}
             rows={currentRows}
-            selected={selected}
-            onToggleAll={(ids) => toggleSelectAll(ids)}
+            selected={isAdmin ? selected : undefined}
+            onToggleAll={isAdmin ? (ids) => toggleSelectAll(ids) : undefined}
           >
             {slice(tabData("endpoint")).map((a) => (
-              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
-                <TableCell className="w-8 pr-0">
-                  <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
-                </TableCell>
+              <TableRow key={a.id} className={isAdmin && selected.has(a.id) ? "bg-muted/40" : undefined}>
+                {isAdmin && (
+                  <TableCell className="w-8 pr-0">
+                    <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
+                  </TableCell>
+                )}
                 <TableCell className="w-16">
                   <MethodBadge method={a.method || ""} />
                 </TableCell>
@@ -704,103 +748,112 @@ export default function AssetsPage() {
                     mono
                   />
                 </TableCell>
-                <TableCell className="w-8 pl-0">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-7 text-muted-foreground hover:text-destructive"
-                    onClick={() => openDelete([a.id])}
-                    aria-label={t("Delete asset {name}", { name: a.url || a.id })}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </TableCell>
+                {isAdmin && (
+                  <TableCell className="w-8 pl-0">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="size-7 text-muted-foreground hover:text-destructive"
+                      onClick={() => openDelete([a.id])}
+                      aria-label={t("Delete asset {name}", { name: a.url || a.id })}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </AssetCard>
         </TabsContent>
       </Tabs>
 
-      <AlertDialog open={deleteOpen} onOpenChange={(open) => dispatch({ type: "assetDeleteChanged", patch: { open } })}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("Confirm delete")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("This will permanently delete {count} asset records. This action cannot be undone.", {
-                count: deleteIds.length,
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(e) => {
-                e.preventDefault();
-                void confirmDelete();
-              }}
-              disabled={deleting}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {deleting ? t("Deleting…") : t("Confirm delete")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {isAdmin && (
+        <AlertDialog
+          open={deleteOpen}
+          onOpenChange={(open) => dispatch({ type: "assetDeleteChanged", patch: { open } })}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("Confirm delete")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {t("This will permanently delete {count} asset records. This action cannot be undone.", {
+                  count: deleteIds.length,
+                })}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={(e) => {
+                  e.preventDefault();
+                  void confirmDelete();
+                }}
+                disabled={deleting}
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              >
+                {deleting ? t("Deleting…") : t("Confirm delete")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
 
-      <AlertDialog
-        open={!!companyDeleteTarget}
-        onOpenChange={(o) => {
-          if (!o) {
-            dispatch({ type: "companyDeleteDismissed" });
-          }
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("Delete company · {name}", { name: companyDeleteTarget?.name ?? "" })}
-            </AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="space-y-3">
-                <p>
-                  {t(
-                    "This will permanently delete the company and its asset scope configuration. This action cannot be undone.",
-                  )}
-                </p>
-                <label
-                  htmlFor="delete-assets-opt"
-                  className="flex cursor-pointer items-center gap-2.5 rounded-md border p-3 hover:bg-muted/50"
-                >
-                  <Checkbox
-                    id="delete-assets-opt"
-                    checked={companyDeleteAssets}
-                    onCheckedChange={(v) => dispatch({ type: "companyDeleteAssetsChanged", deleteAssets: !!v })}
-                  />
-                  <span className="text-sm leading-snug">
-                    {t("Also delete all assets under this company")}
-                    <span className="block text-xs text-muted-foreground">
-                      {t("Leave unchecked to keep the assets and only remove the ownership")}
+      {isAdmin && (
+        <AlertDialog
+          open={!!companyDeleteTarget}
+          onOpenChange={(o) => {
+            if (!o) {
+              dispatch({ type: "companyDeleteDismissed" });
+            }
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {t("Delete company · {name}", { name: companyDeleteTarget?.name ?? "" })}
+              </AlertDialogTitle>
+              <AlertDialogDescription asChild>
+                <div className="space-y-3">
+                  <p>
+                    {t(
+                      "This will permanently delete the company and its asset scope configuration. This action cannot be undone.",
+                    )}
+                  </p>
+                  <label
+                    htmlFor="delete-assets-opt"
+                    className="flex cursor-pointer items-center gap-2.5 rounded-md border p-3 hover:bg-muted/50"
+                  >
+                    <Checkbox
+                      id="delete-assets-opt"
+                      checked={companyDeleteAssets}
+                      onCheckedChange={(v) => dispatch({ type: "companyDeleteAssetsChanged", deleteAssets: !!v })}
+                    />
+                    <span className="text-sm leading-snug">
+                      {t("Also delete all assets under this company")}
+                      <span className="block text-xs text-muted-foreground">
+                        {t("Leave unchecked to keep the assets and only remove the ownership")}
+                      </span>
                     </span>
-                  </span>
-                </label>
-              </div>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={companyDeleting}>{t("Cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(e) => {
-                e.preventDefault();
-                void confirmDeleteCompany();
-              }}
-              disabled={companyDeleting}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {companyDeleting ? t("Deleting…") : t("Confirm delete")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+                  </label>
+                </div>
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={companyDeleting}>{t("Cancel")}</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={(e) => {
+                  e.preventDefault();
+                  void confirmDeleteCompany();
+                }}
+                disabled={companyDeleting}
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              >
+                {companyDeleting ? t("Deleting…") : t("Confirm delete")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
     </div>
   );
 }

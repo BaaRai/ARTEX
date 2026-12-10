@@ -2,9 +2,14 @@ package db
 
 import (
 	"errors"
+	"io/fs"
+	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -75,12 +80,12 @@ func TestUsersMigrationFreshInstall(t *testing.T) {
 	}
 }
 
-// An upgrade seeds ARTEX without copying the password hash: login still reads
-// the setting, which stays as it was. A rerun leaves an existing ARTEX row (in
-// any letter case) unchanged.
-func TestUsersMigrationUpgradeKeepsPasswordInSetting(t *testing.T) {
+// An upgrade backfills ARTEX's password hash from settings['auth.password_hash']
+// with role='admin' and is_break_glass=true, leaves the setting untouched, and
+// is idempotent on rerun (leaving an existing ARTEX row with a password intact).
+func TestUsersMigrationUpgradeBackfillsPasswordFromSetting(t *testing.T) {
 	dsn, d := openScratch(t, "users_upgrade")
-	// Simulate a database from before 0029 that already has a password.
+	// Simulate a database from before 0029 that already has a password in settings.
 	if _, err := d.Exec(`DROP TABLE user_sessions, user_identities, users`); err != nil {
 		t.Fatal(err)
 	}
@@ -89,14 +94,15 @@ func TestUsersMigrationUpgradeKeepsPasswordInSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	d = rerunUsersMigration(t, d, dsn)
-	if u := mustBreakGlass(t, d); u.PasswordHash != "" {
-		t.Fatalf("password_hash = %q, want none: the hash stays in the setting", u.PasswordHash)
+	u := mustBreakGlass(t, d)
+	if u.PasswordHash != hash || u.Role != RoleAdmin {
+		t.Fatalf("backfilled user = %+v, want password_hash=%q role=%q", u, hash, RoleAdmin)
 	}
 	if got, _, err := d.GetSetting("auth.password_hash"); err != nil || got != hash {
 		t.Fatalf("setting after migration = %q, %v; want it unchanged", got, err)
 	}
 
-	// The seed is not re-applied over an existing row.
+	// Re-running 0029+0030 over an existing row with a password leaves it untouched.
 	if _, err := d.Exec(`UPDATE users SET username='artex', password_hash='kept'`); err != nil {
 		t.Fatal(err)
 	}
@@ -104,10 +110,114 @@ func TestUsersMigrationUpgradeKeepsPasswordInSetting(t *testing.T) {
 	if n := countUsers(t, d); n != 1 {
 		t.Fatalf("users after rerun = %d, want 1", n)
 	}
-	u := mustBreakGlass(t, d)
-	if u.Username != "artex" || u.PasswordHash != "kept" {
+	u = mustBreakGlass(t, d)
+	if u.Username != "artex" || u.PasswordHash != "kept" || u.Role != RoleAdmin {
 		t.Fatalf("rerun changed the existing user: %+v", u)
 	}
+}
+
+// Migration 0030 adds role (default 'admin', CHECK IN ('admin','readonly')),
+// backfills from settings['auth.password_hash'] both when upgrading from 0029
+// and when users is empty, is a no-op on a fresh install, and is idempotent.
+func TestUsersMigration0030RolesAndBackfill(t *testing.T) {
+	// Ensure users DDL was not duplicated into schema.sql.
+	rawSchema, err := os.ReadFile("schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawSchema), "CREATE TABLE IF NOT EXISTS users") || strings.Contains(string(rawSchema), "users_role_valid") {
+		t.Fatal("users DDL must live exclusively in db/migrations/, not db/schema.sql")
+	}
+
+	// Build a pre-0030 migration set (0001..0029).
+	pre0030 := fstest.MapFS{}
+	entries, err := fs.ReadDir(migrationsFS(), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || e.Name() == "0030_users_roles.sql" {
+			continue
+		}
+		data, err := fs.ReadFile(migrationsFS(), e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pre0030[e.Name()] = &fstest.MapFile{Data: data}
+	}
+	mig0030, err := fs.ReadFile(migrationsFS(), "0030_users_roles.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const legacyHash = "$2a$10$legacyhashplaceholdervalue000000000000000000000000000"
+
+	t.Run("upgrade from 0029 seeded ARTEX", func(t *testing.T) {
+		dsn := scratchDSN(t, "u0030_seeded")
+		d, err := openWithMigrations(dsn, pre0030)
+		if err != nil {
+			t.Fatalf("open pre-0030: %v", err)
+		}
+		if err := d.SetSetting("auth.password_hash", legacyHash); err != nil {
+			d.Close()
+			t.Fatal(err)
+		}
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		d2, err := Open(dsn)
+		if err != nil {
+			t.Fatalf("open with 0030: %v", err)
+		}
+		defer d2.Close()
+
+		u := mustBreakGlass(t, d2)
+		if u.PasswordHash != legacyHash || u.Role != RoleAdmin {
+			t.Fatalf("backfilled user = %+v, want hash=%q role=admin", u, legacyHash)
+		}
+		// CHECK constraint rejects invalid role values.
+		if _, err := d2.Exec(`UPDATE users SET role='superuser' WHERE id=$1`, u.ID); !userCheckViolation(err, "users_role_valid") {
+			t.Fatalf("invalid role update err = %v, want users_role_valid", err)
+		}
+		// Direct idempotent rerun of 0030 SQL.
+		if _, err := d2.Exec(string(mig0030)); err != nil {
+			t.Fatalf("idempotent rerun of 0030: %v", err)
+		}
+		if n := countUsers(t, d2); n != 1 {
+			t.Fatalf("users after rerun = %d, want 1", n)
+		}
+	})
+
+	t.Run("upgrade from empty users table inserts ARTEX", func(t *testing.T) {
+		dsn := scratchDSN(t, "u0030_empty")
+		d, err := openWithMigrations(dsn, pre0030)
+		if err != nil {
+			t.Fatalf("open pre-0030: %v", err)
+		}
+		if _, err := d.Exec(`DELETE FROM users`); err != nil {
+			d.Close()
+			t.Fatal(err)
+		}
+		if err := d.SetSetting("auth.password_hash", legacyHash); err != nil {
+			d.Close()
+			t.Fatal(err)
+		}
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		d2, err := Open(dsn)
+		if err != nil {
+			t.Fatalf("open with 0030: %v", err)
+		}
+		defer d2.Close()
+
+		u := mustBreakGlass(t, d2)
+		if u.PasswordHash != legacyHash || u.Role != RoleAdmin {
+			t.Fatalf("inserted ARTEX = %+v, want hash=%q role=admin", u, legacyHash)
+		}
+	})
 }
 
 // Every CHECK constraint on the 0029 tables has a name a later migration can
@@ -132,7 +242,7 @@ WHERE contype='c' AND conrelid IN ('users'::regclass, 'user_identities'::regclas
 	want := []string{
 		"user_identities_provider_nonblank", "user_identities_subject_nonblank",
 		"user_sessions_client_ip_len", "user_sessions_id_nonblank", "user_sessions_user_agent_len",
-		"users_break_glass_local", "users_password_local_only", "users_source_valid",
+		"users_break_glass_local", "users_password_local_only", "users_role_valid", "users_source_valid",
 		"users_username_limits", "users_username_nonblank",
 	}
 	if !slices.Equal(names, want) {
@@ -432,4 +542,171 @@ func TestUsersStore(t *testing.T) {
 			t.Fatalf("%d identity/session rows left after deleting the user", n)
 		}
 	})
+
+	t.Run("colon rejected in usernames", func(t *testing.T) {
+		for _, bad := range []string{"telegram:12345", "alice:bob", ":leading"} {
+			if err := ValidateUsername(bad); !errors.Is(err, ErrUserInvalid) {
+				t.Errorf("ValidateUsername(%q) = %v, want ErrUserInvalid", bad, err)
+			}
+			if _, err := d.CreateUser(NewUser{Username: bad}); !errors.Is(err, ErrUserInvalid) {
+				t.Errorf("CreateUser(%q) = %v, want ErrUserInvalid", bad, err)
+			}
+		}
+	})
+}
+
+func TestUsersRolesLastAdminAndSessions(t *testing.T) {
+	_, d := openScratch(t, "users_roles")
+
+	// Fresh install has seeded ARTEX without password -> HasLocalPassword is false.
+	hasPw, err := d.HasLocalPassword()
+	if err != nil || hasPw {
+		t.Fatalf("fresh HasLocalPassword = %v, %v; want false, nil", hasPw, err)
+	}
+
+	// Concurrent CreateFirstAdmin: exactly one succeeds and populates the break-glass admin.
+	const workers = 6
+	start := make(chan struct{})
+	var createdCount atomic.Int32
+	var wg sync.WaitGroup
+	var errMu sync.Mutex
+	var firstErr error
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			u, ver, created, err := d.CreateFirstAdmin("ARTEX", "hash-"+string(rune('a'+idx)), "auth.password_version")
+			if err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+				return
+			}
+			if created {
+				if u == nil || u.Role != RoleAdmin || !u.IsBreakGlass || ver != 1 {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = errors.New("unexpected first admin fields")
+					}
+					errMu.Unlock()
+				}
+				createdCount.Add(1)
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	if firstErr != nil {
+		t.Fatalf("concurrent CreateFirstAdmin err: %v", firstErr)
+	}
+	if createdCount.Load() != 1 {
+		t.Fatalf("createdCount = %d, want 1", createdCount.Load())
+	}
+	hasPw, err = d.HasLocalPassword()
+	if err != nil || !hasPw {
+		t.Fatalf("after CreateFirstAdmin HasLocalPassword = %v, %v; want true, nil", hasPw, err)
+	}
+
+	admin1, err := d.GetLocalUserByUsername("artex")
+	if err != nil || admin1 == nil || admin1.Role != RoleAdmin {
+		t.Fatalf("GetLocalUserByUsername(artex) = %+v, %v", admin1, err)
+	}
+	if n, err := d.CountActiveAdmins(); err != nil || n != 1 {
+		t.Fatalf("CountActiveAdmins = %d, %v; want 1", n, err)
+	}
+
+	// CreateLocalUser requires a valid role; non-local users are excluded by GetLocalUserByUsername.
+	if _, err := d.CreateLocalUser("badrole", "h", "superadmin"); !errors.Is(err, ErrInvalidRole) {
+		t.Fatalf("CreateLocalUser(badrole) = %v, want ErrInvalidRole", err)
+	}
+	viewer, err := d.CreateLocalUser("viewer", "vh", RoleReadOnly)
+	if err != nil || viewer.Role != RoleReadOnly || viewer.Source != UserSourceLocal {
+		t.Fatalf("CreateLocalUser(viewer) = %+v, %v", viewer, err)
+	}
+	if _, err := d.CreateUser(NewUser{Username: "sso-only", Source: UserSourceOIDC, Role: RoleReadOnly}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.GetLocalUserByUsername("sso-only"); err != nil || got != nil {
+		t.Fatalf("GetLocalUserByUsername(sso-only) = %+v, %v; want nil, nil", got, err)
+	}
+
+	// Last active admin cannot be demoted, disabled, or deleted.
+	if _, err := d.SetRole(admin1.ID, RoleReadOnly); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("SetRole(last admin -> readonly) = %v, want ErrLastAdmin", err)
+	}
+	tr := true
+	if _, err := d.UpdateUser(admin1.ID, nil, &tr); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("UpdateUser(disable last admin) = %v, want ErrLastAdmin", err)
+	}
+	if err := d.DeleteUser(admin1.ID); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("DeleteUser(last admin) = %v, want ErrLastAdmin", err)
+	}
+
+	// GetSession hydrates Username and UserRole; SetRole revokes only that user's sessions.
+	if _, err := d.CreateSession("s-admin", admin1.ID, time.Now().Add(time.Hour), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.CreateSession("s-viewer", viewer.ID, time.Now().Add(time.Hour), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	vs, err := d.GetSession("s-viewer")
+	if err != nil || vs == nil || vs.Username != "viewer" || vs.UserRole != RoleReadOnly {
+		t.Fatalf("GetSession(s-viewer) = %+v, %v", vs, err)
+	}
+	if _, err := d.SetRole(viewer.ID, RoleAdmin); err != nil {
+		t.Fatalf("promote viewer: %v", err)
+	}
+	if s, _ := d.GetSession("s-viewer"); s == nil || s.RevokedAt == nil {
+		t.Fatalf("viewer session after role change = %+v, want revoked", s)
+	}
+	if s, _ := d.GetSession("s-admin"); s == nil || !s.Active(time.Now()) {
+		t.Fatalf("admin session after viewer role change = %+v, want active", s)
+	}
+
+	// Concurrent demote of the last two admins leaves exactly 1 active admin.
+	start2 := make(chan struct{})
+	var okDemote, errLast atomic.Int32
+	var wg2 sync.WaitGroup
+	for _, id := range []int64{admin1.ID, viewer.ID} {
+		wg2.Add(1)
+		go func(uid int64) {
+			defer wg2.Done()
+			<-start2
+			_, err := d.SetRole(uid, RoleReadOnly)
+			switch {
+			case err == nil:
+				okDemote.Add(1)
+			case errors.Is(err, ErrLastAdmin):
+				errLast.Add(1)
+			default:
+				t.Errorf("unexpected SetRole error for %d: %v", uid, err)
+			}
+		}(id)
+	}
+	close(start2)
+	wg2.Wait()
+	if okDemote.Load() != 1 || errLast.Load() != 1 {
+		t.Fatalf("concurrent demote: ok=%d errLast=%d, want 1 and 1", okDemote.Load(), errLast.Load())
+	}
+	if n, err := d.CountActiveAdmins(); err != nil || n != 1 {
+		t.Fatalf("CountActiveAdmins after concurrent demote = %d, %v; want 1", n, err)
+	}
+
+	// DeleteUserSessions deletes only the target user's session rows.
+	if _, err := d.CreateSession("s-viewer-del", viewer.ID, time.Now().Add(time.Hour), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	nDel, err := d.DeleteUserSessions(viewer.ID)
+	if err != nil || nDel < 1 {
+		t.Fatalf("DeleteUserSessions = %d, %v; want >= 1", nDel, err)
+	}
+	if s, _ := d.GetSession("s-viewer-del"); s != nil {
+		t.Fatalf("deleted session still present: %+v", s)
+	}
+	if s, _ := d.GetSession("s-admin"); s == nil || !s.Active(time.Now()) {
+		t.Fatalf("admin session affected by DeleteUserSessions(viewer): %+v", s)
+	}
 }

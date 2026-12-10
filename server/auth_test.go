@@ -251,6 +251,7 @@ func TestAuthInitRequiresSetupToken(t *testing.T) {
 	}
 	defer m.Close()
 	clearPassword := func() {
+		resetAuthUsersForTest(t, m.pg)
 		if _, err := m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, authPassKey, authPwdVersionKey); err != nil {
 			t.Fatal(err)
 		}
@@ -279,16 +280,16 @@ func TestAuthInitRequiresSetupToken(t *testing.T) {
 			t.Fatalf("%s setup token: status=%d want 403 without a token; body=%s", name, w.Code, w.Body.String())
 		}
 	}
-	if hash, _, err := m.pg.GetSetting(authPassKey); err != nil || hash != "" {
-		t.Fatalf("a rejected request changed the password state: hash set=%v err=%v", hash != "", err)
+	if hasPw, err := m.pg.HasLocalPassword(); err != nil || hasPw {
+		t.Fatalf("a rejected request changed the password state: hasPw=%v err=%v", hasPw, err)
 	}
 
 	ok := `{"password":"correct horse battery","setup_token":"` + setupToken + `"}`
 	if w := post(ok); w.Code != 200 || !strings.Contains(w.Body.String(), `"token"`) {
 		t.Fatalf("right setup token: status=%d want 200 with a token; body=%s", w.Code, w.Body.String())
 	}
-	if hash, _, err := m.pg.GetSetting(authPassKey); err != nil || hash == "" {
-		t.Fatalf("password not stored: err=%v", err)
+	if hasPw, err := m.pg.HasLocalPassword(); err != nil || !hasPw {
+		t.Fatalf("password not stored in users: hasPw=%v err=%v", hasPw, err)
 	}
 
 	// The token is spent: even with the password row removed, it is refused.

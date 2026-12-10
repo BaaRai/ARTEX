@@ -56,6 +56,20 @@ func TestPasswordChangeWaitBlocksByIPAndToken(t *testing.T) {
 	if wait := s.passwordChangeWait(changePasswordRequest("192.0.2.51:40000", tok)); wait != 0 {
 		t.Fatalf("after reset blocked after %v", wait)
 	}
+
+	// Rotating both IP and token still hits the per-UID bucket.
+	s = &Server{pwdLimit: newLoginLimiter(clk.now)}
+	p := Principal{UserID: 42, Username: "alice", Role: RoleAdmin}
+	for i := range loginMaxAttempts {
+		req := withPrincipal(changePasswordRequest(fmt.Sprintf("198.51.100.%d:40000", i+1), fmt.Sprintf("tok-%d", i)), p)
+		if wait := s.passwordChangeWait(req); wait != 0 {
+			t.Fatalf("uid attempt %d blocked after %v", i+1, wait)
+		}
+	}
+	req := withPrincipal(changePasswordRequest("203.0.113.99:40000", "tok-fresh"), p)
+	if wait := s.passwordChangeWait(req); wait <= 0 {
+		t.Fatal("user holding multiple tokens across rotated IPs was not blocked by uid bucket")
+	}
 }
 
 func changePasswordServer(t *testing.T, clk *fakeClock) (*Server, string, func(remote, old, neu string) *httptest.ResponseRecorder) {
@@ -66,6 +80,7 @@ func changePasswordServer(t *testing.T, clk *fakeClock) (*Server, string, func(r
 	}
 	t.Cleanup(func() { m.Close() })
 
+	resetAuthUsersForTest(t, m.pg)
 	stamp := time.Now().UnixNano()
 	s := &Server{
 		m:              m,
@@ -77,16 +92,21 @@ func changePasswordServer(t *testing.T, clk *fakeClock) (*Server, string, func(r
 	}
 	t.Cleanup(func() {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+		resetAuthUsersForTest(t, m.pg)
 	})
 	hash, err := bcrypt.GenerateFromPassword([]byte(changePasswordOK), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.pg.SetSetting(s.passwordHashKey(), string(hash)); err != nil {
-		t.Fatal(err)
+	artex, err := m.pg.GetLocalUserByUsername(artexUsername)
+	if err != nil || artex == nil {
+		t.Fatalf("ARTEX user: %v, %v", artex, err)
+	}
+	if ok, err := m.pg.SetUserPassword(artex.ID, string(hash)); !ok || err != nil {
+		t.Fatalf("SetUserPassword: %v, %v", ok, err)
 	}
 	s.applyPasswordVersion(0)
-	tok, err := signJWTVersion(s.jwtKey, 0)
+	tok, err := s.issueSessionForUser(httptest.NewRequest("POST", "/api/auth/login", nil), artex, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

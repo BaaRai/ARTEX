@@ -45,6 +45,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -66,7 +67,7 @@ import { ReportTab } from "./_tabs/report-tab";
 import { RetestsTab } from "./_tabs/retests-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
 
-const TABS = [
+const TABS: { value: string; label: string; adminOnly?: boolean }[] = [
   { value: "sessions", label: t("Sessions") },
   { value: "overview", label: t("Overview") },
   { value: "graph", label: t("Exploration graph") },
@@ -74,9 +75,9 @@ const TABS = [
   { value: "findings", label: t("Findings") },
   { value: "retests", label: t("Retests") },
   { value: "assets", label: t("Test assets") },
-  { value: "credentials", label: t("Credentials") },
+  { value: "credentials", label: t("Credentials"), adminOnly: true },
   { value: "coverage", label: t("Asset coverage") },
-  { value: "intercept", label: t("Interception approval") },
+  { value: "intercept", label: t("Interception approval"), adminOnly: true },
   { value: "report", label: t("Report") },
 ];
 
@@ -96,7 +97,17 @@ function taskLLMDraft(task: Task): TaskLLMDraft {
   };
 }
 
-function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: LLMProfile[]; onUpdated: () => void }) {
+function TaskLLMControl({
+  task,
+  profiles,
+  isAdmin,
+  onUpdated,
+}: {
+  task: Task;
+  profiles: LLMProfile[];
+  isAdmin: boolean;
+  onUpdated: () => void;
+}) {
   const [state, dispatch] = React.useReducer(taskLLMControlReducer, task, (initialTask) =>
     initTaskLLMControlState(taskLLMDraft(initialTask)),
   );
@@ -175,6 +186,30 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
     }
   };
 
+  if (!isAdmin) {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="inline-flex">
+            <Button
+              size="sm"
+              variant={exhausted ? "destructive" : "outline"}
+              disabled
+              aria-label={t("Admin role required to change task LLM config")}
+            >
+              <BrainIcon data-icon="inline-start" />
+              <span className="hidden max-w-36 truncate lg:inline">{currentLabel}</span>
+              {!task.llm_rotate && backupCount > 0 && (
+                <span className="hidden text-muted-foreground xl:inline">+{backupCount}</span>
+              )}
+            </Button>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>{t("Admin role required to change task LLM config")}</TooltipContent>
+      </Tooltip>
+    );
+  }
+
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
@@ -243,29 +278,36 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
 }
 
 function TaskDetailInner() {
+  const isAdmin = useIsAdmin();
   const router = useRouter();
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const [state, dispatch] = React.useReducer(taskDetailReducer, initialTaskDetailState);
   const { task, paused, loaded } = state.detail;
-  const [tab, setTab] = useQueryState(
-    "tab",
-    "sessions",
-    TABS.map((tab) => tab.value),
-  );
+  const visibleTabs = React.useMemo(() => (isAdmin ? TABS : TABS.filter((item) => !item.adminOnly)), [isAdmin]);
+  const allowedTabValues = React.useMemo(() => visibleTabs.map((item) => item.value), [visibleTabs]);
+  const [tab, setTab] = useQueryState("tab", "sessions", allowedTabValues);
   const { pendingSummary, profiles } = state;
   const interceptPendingCount = pendingSummary.total;
   const archiving = state.requests.archive.pending;
   const resumingPlanning = state.requests.resumePlanning.pending;
 
   React.useEffect(() => {
+    if (!isAdmin) {
+      dispatch({ type: "profilesLoaded", profiles: [] });
+      return;
+    }
     api
       .llmProfiles()
       .then((items) => dispatch({ type: "profilesLoaded", profiles: items }))
       .catch(() => dispatch({ type: "profilesLoaded", profiles: [] }));
-  }, []);
+  }, [isAdmin]);
 
   React.useEffect(() => {
+    if (!isAdmin) {
+      dispatch({ type: "pendingSummaryLoaded", summary: { total: 0, agents: [] } });
+      return;
+    }
     let alive = true;
     let inFlight = false;
     const controller = new AbortController();
@@ -290,7 +332,7 @@ function TaskDetailInner() {
       controller.abort();
       stopPolling();
     };
-  }, [id]);
+  }, [id, isAdmin]);
 
   const taskLoadInFlight = React.useRef<string | null>(null);
   const load = React.useCallback(() => {
@@ -455,7 +497,7 @@ function TaskDetailInner() {
             {task.id}
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
-          <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+          <TaskLLMControl task={task} profiles={profiles} isAdmin={isAdmin} onUpdated={load} />
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
           {planning && (
             <>
@@ -468,7 +510,7 @@ function TaskDetailInner() {
                 <TooltipContent className="max-w-sm break-words">{planning.reason}</TooltipContent>
               </Tooltip>
               {/* A paused task has the normal resume in the control button. */}
-              {!paused && (
+              {isAdmin && !paused && (
                 <Button size="sm" variant="outline" onClick={() => void resumePlanning()} disabled={resumingPlanning}>
                   {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
                   {t("Resume planning")}
@@ -477,65 +519,72 @@ function TaskDetailInner() {
             </>
           )}
           {/* The task's working files live under tasks/<id> in the shared workspace. */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button asChild size="icon-sm" variant="ghost">
-                <Link
-                  href={`/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`}
-                  aria-label={t("Task files")}
-                >
-                  <FolderOpenIcon />
-                </Link>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("Task files")}</TooltipContent>
-          </Tooltip>
-          {canArchive ? (
-            <AlertDialog>
-              <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>{t("Archive task #{id}?", { id: task.id })}</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    {t(
-                      'The task graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the "Archived" tab of the task list.',
-                    )}
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => void archiveTask()}>{t("Confirm archive")}</AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-          ) : (
+          {isAdmin && (
             <Tooltip>
               <TooltipTrigger asChild>
-                <span className="inline-flex">{archiveTrigger}</span>
+                <Button asChild size="icon-sm" variant="ghost">
+                  <Link
+                    href={`/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`}
+                    aria-label={t("Task files")}
+                  >
+                    <FolderOpenIcon />
+                  </Link>
+                </Button>
               </TooltipTrigger>
-              <TooltipContent>{archiveDisabledReason}</TooltipContent>
+              <TooltipContent>{t("Task files")}</TooltipContent>
             </Tooltip>
           )}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void extendTaskTimeout(900)}
-            disabled={terminal}
-            title={t("Extend task timeout by 15 minutes")}
-          >
-            {t("+15m")}
-          </Button>
-          <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
-            {controlIcon}
-            {controlLabel}
-          </Button>
+          {isAdmin &&
+            (canArchive ? (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{t("Archive task #{id}?", { id: task.id })}</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      {t(
+                        'The task graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the "Archived" tab of the task list.',
+                      )}
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => void archiveTask()}>{t("Confirm archive")}</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex">{archiveTrigger}</span>
+                </TooltipTrigger>
+                <TooltipContent>{archiveDisabledReason}</TooltipContent>
+              </Tooltip>
+            ))}
+          {isAdmin && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void extendTaskTimeout(900)}
+              disabled={terminal}
+              title={t("Extend task timeout by 15 minutes")}
+            >
+              {t("+15m")}
+            </Button>
+          )}
+          {isAdmin && (
+            <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
+              {controlIcon}
+              {controlLabel}
+            </Button>
+          )}
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
-        <ScopeApprovalBanner taskId={id} />
+        {isAdmin && <ScopeApprovalBanner taskId={id} />}
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
-            {TABS.map((tabItem) => (
+            {visibleTabs.map((tabItem) => (
               <TabsTrigger key={tabItem.value} value={tabItem.value}>
                 {tabItem.label}
                 {tabItem.value === "intercept" && interceptPendingCount > 0 && (
@@ -572,15 +621,19 @@ function TaskDetailInner() {
         <TabsContent value="assets" className="mt-0">
           <AssetsTab taskId={id} />
         </TabsContent>
-        <TabsContent value="credentials" className="mt-0">
-          <CredentialsTab taskId={id} />
-        </TabsContent>
+        {isAdmin && (
+          <TabsContent value="credentials" className="mt-0">
+            <CredentialsTab taskId={id} />
+          </TabsContent>
+        )}
         <TabsContent value="coverage" className="mt-0">
           <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />
         </TabsContent>
-        <TabsContent value="intercept" className="mt-0">
-          <InterceptTab taskId={id} />
-        </TabsContent>
+        {isAdmin && (
+          <TabsContent value="intercept" className="mt-0">
+            <InterceptTab taskId={id} />
+          </TabsContent>
+        )}
         <TabsContent value="report" className="mt-0">
           <ReportTab taskId={id} />
         </TabsContent>

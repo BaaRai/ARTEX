@@ -2,16 +2,20 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { X } from "lucide-react";
+import { Loader2, ShieldAlert, X } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { cn } from "@/lib/utils";
+import { isPathAllowedForRole } from "@/navigation/sidebar/sidebar-items";
 
 import { SearchDialog } from "./sidebar/search-dialog";
 import { TargetGatePostureBanner } from "./target-gate-posture-banner";
@@ -36,6 +40,7 @@ const UPDATE_DISMISSED_KEY = "artex-update-dismissed";
 
 export function MainContent({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const { role, isAdmin, loading: userLoading } = useCurrentUser();
   // Only set when the backend has the opt-in update check on (ARTEX_UPDATE_CHECK) and found a newer release.
   const [latest, setLatest] = useState("");
   // Set when the server started with agent isolation degraded (server/isolation.go): the self-test failure.
@@ -85,13 +90,44 @@ export function MainContent({ children }: { children: ReactNode }) {
     </div>
   ) : null;
 
+  const pathAllowed = isPathAllowedForRole(pathname, role);
+  let content: ReactNode = children;
+  if (!pathAllowed && userLoading) {
+    content = (
+      <div className="flex flex-1 items-center justify-center p-8 text-muted-foreground">
+        <Loader2 className="size-5 animate-spin" />
+      </div>
+    );
+  } else if (!pathAllowed) {
+    content = (
+      <div className="flex flex-1 items-center justify-center p-8">
+        <div className="flex max-w-md flex-col items-center gap-4 rounded-xl border bg-card p-8 text-center shadow-xs">
+          <div className="flex size-12 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+            <ShieldAlert className="size-6" />
+          </div>
+          <div className="space-y-1">
+            <h1 className="font-semibold text-lg">{t("Admin access required")}</h1>
+            <p className="text-muted-foreground text-sm">
+              {t("Your account has read-only access and cannot open this page.")}
+            </p>
+          </div>
+          <Button asChild variant="outline">
+            <Link prefetch={false} href="/function/tasks">
+              {t("Back to tasks")}
+            </Link>
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   if (isFullBleed(pathname)) {
     return (
       <>
         {isolationBanner}
-        <TargetGatePostureBanner />
+        {isAdmin && <TargetGatePostureBanner />}
         {updateBanner}
-        {children}
+        {content}
       </>
     );
   }
@@ -99,7 +135,7 @@ export function MainContent({ children }: { children: ReactNode }) {
   return (
     <>
       {isolationBanner}
-      <TargetGatePostureBanner />
+      {isAdmin && <TargetGatePostureBanner />}
       {updateBanner}
       <header
         className={cn(
@@ -119,7 +155,7 @@ export function MainContent({ children }: { children: ReactNode }) {
         </div>
       </header>
       <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">
-        {children}
+        {content}
       </div>
     </>
   );

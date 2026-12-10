@@ -28,6 +28,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { intlLocale, t } from "@/i18n";
 import { api, type TaskEgressView } from "@/lib/api";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
@@ -110,6 +111,7 @@ function StatCard({
 }
 
 export function OverviewTab({ taskId }: { taskId: string }) {
+  const isAdmin = useIsAdmin();
   const [state, dispatch] = React.useReducer(overviewTabReducer, initialOverviewTabState);
   const { data, rerunning, modelTokens } = state;
   const { task, stats, intents, findings, coverage } = data;
@@ -419,37 +421,39 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           {/* Add form */}
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              className="h-7 min-w-56 flex-1 text-sm"
-              placeholder={t("Add a goal, e.g. 'gain unauthorized access with an admin account'")}
-              value={goalText}
-              onChange={(e) => dispatch({ type: "goalFormChanged", patch: { text: e.target.value } })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addGoal();
-              }}
-              disabled={goalBusy}
-            />
-            <Input
-              className="h-7 w-32 text-sm"
-              placeholder={t("Vulnerability class (optional)")}
-              value={goalVuln}
-              onChange={(e) => dispatch({ type: "goalFormChanged", patch: { vulnclass: e.target.value } })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addGoal();
-              }}
-              disabled={goalBusy}
-            />
-            <Button size="sm" variant="outline" disabled={goalBusy || !goalText.trim()} onClick={() => void addGoal()}>
-              <PlusIcon className="size-3.5" /> {t("Add")}
-            </Button>
-            {goalErr && <span className="text-xs text-red-500">{goalErr}</span>}
-          </div>
+          {isAdmin && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                className="h-7 min-w-56 flex-1 text-sm"
+                placeholder={t("Add a goal, e.g. 'gain unauthorized access with an admin account'")}
+                value={goalText}
+                onChange={(e) => dispatch({ type: "goalFormChanged", patch: { text: e.target.value } })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addGoal();
+                }}
+                disabled={goalBusy}
+              />
+              <Input
+                className="h-7 w-32 text-sm"
+                placeholder={t("Vulnerability class (optional)")}
+                value={goalVuln}
+                onChange={(e) => dispatch({ type: "goalFormChanged", patch: { vulnclass: e.target.value } })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addGoal();
+                }}
+                disabled={goalBusy}
+              />
+              <Button size="sm" variant="outline" disabled={goalBusy || !goalText.trim()} onClick={() => void addGoal()}>
+                <PlusIcon className="size-3.5" /> {t("Add")}
+              </Button>
+              {goalErr && <span className="text-xs text-red-500">{goalErr}</span>}
+            </div>
+          )}
           {/* Goal list */}
           {goals.length > 0 ? (
             <div className="flex flex-col gap-1.5">
               {goals.map((g) =>
-                editingGoalId === g.id ? (
+                isAdmin && editingGoalId === g.id ? (
                   <div key={g.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
                     <Input
                       className="h-7 min-w-56 flex-1 text-sm"
@@ -501,24 +505,28 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                         {g.vulnclass}
                       </span>
                     )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy}
-                      onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
-                    >
-                      <PencilIcon className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy}
-                      onClick={() => void removeGoal(g)}
-                    >
-                      <Trash2Icon className="size-3.5 text-red-500" />
-                    </Button>
+                    {isAdmin && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 shrink-0 px-1.5"
+                          disabled={goalBusy}
+                          onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
+                        >
+                          <PencilIcon className="size-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 shrink-0 px-1.5"
+                          disabled={goalBusy}
+                          onClick={() => void removeGoal(g)}
+                        >
+                          <Trash2Icon className="size-3.5 text-red-500" />
+                        </Button>
+                      </>
+                    )}
                   </div>
                 ),
               )}
@@ -549,42 +557,47 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           {/* Add form */}
-          <div className="flex flex-wrap items-center gap-2">
-            <NativeSelect
-              size="sm"
-              value={conKind}
-              onChange={(e) =>
-                dispatch({ type: "constraintFormChanged", patch: { kind: e.target.value as TaskConstraint["kind"] } })
-              }
-            >
-              <NativeSelectOption value="deny">{t("Deny")}</NativeSelectOption>
-              <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
-            </NativeSelect>
-            <Input
-              className="h-7 min-w-56 flex-1 text-sm"
-              placeholder={t("One operation constraint, e.g. 'test only the current port, do not scan other ports'")}
-              value={conText}
-              onChange={(e) => dispatch({ type: "constraintFormChanged", patch: { text: e.target.value } })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addConstraint();
-              }}
-              disabled={conBusy}
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={conBusy || !conText.trim()}
-              onClick={() => void addConstraint()}
-            >
-              <PlusIcon className="size-3.5" /> {t("Add")}
-            </Button>
-            {conErr && <span className="text-xs text-red-500">{conErr}</span>}
-          </div>
+          {isAdmin && (
+            <div className="flex flex-wrap items-center gap-2">
+              <NativeSelect
+                size="sm"
+                value={conKind}
+                onChange={(e) =>
+                  dispatch({
+                    type: "constraintFormChanged",
+                    patch: { kind: e.target.value as TaskConstraint["kind"] },
+                  })
+                }
+              >
+                <NativeSelectOption value="deny">{t("Deny")}</NativeSelectOption>
+                <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
+              </NativeSelect>
+              <Input
+                className="h-7 min-w-56 flex-1 text-sm"
+                placeholder={t("One operation constraint, e.g. 'test only the current port, do not scan other ports'")}
+                value={conText}
+                onChange={(e) => dispatch({ type: "constraintFormChanged", patch: { text: e.target.value } })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addConstraint();
+                }}
+                disabled={conBusy}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={conBusy || !conText.trim()}
+                onClick={() => void addConstraint()}
+              >
+                <PlusIcon className="size-3.5" /> {t("Add")}
+              </Button>
+              {conErr && <span className="text-xs text-red-500">{conErr}</span>}
+            </div>
+          )}
           {/* Constraint list */}
           {constraints.length > 0 ? (
             <div className="flex flex-col gap-1.5">
               {constraints.map((c) =>
-                editingConId === c.id ? (
+                isAdmin && editingConId === c.id ? (
                   <div key={c.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
                     <NativeSelect
                       size="sm"
@@ -641,24 +654,28 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       {c.kind === "allow" ? t("Allow") : t("Deny")}
                     </span>
                     <span className="min-w-0 flex-1 break-words">{c.text}</span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={conBusy}
-                      onClick={() => dispatch({ type: "constraintEditStarted", constraint: c })}
-                    >
-                      <PencilIcon className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={conBusy}
-                      onClick={() => void removeConstraint(c)}
-                    >
-                      <Trash2Icon className="size-3.5 text-red-500" />
-                    </Button>
+                    {isAdmin && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 shrink-0 px-1.5"
+                          disabled={conBusy}
+                          onClick={() => dispatch({ type: "constraintEditStarted", constraint: c })}
+                        >
+                          <PencilIcon className="size-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 shrink-0 px-1.5"
+                          disabled={conBusy}
+                          onClick={() => void removeConstraint(c)}
+                        >
+                          <Trash2Icon className="size-3.5 text-red-500" />
+                        </Button>
+                      </>
+                    )}
                   </div>
                 ),
               )}
@@ -672,7 +689,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           )}
         </CardContent>
       </Card>
-      <TaskInterceptRulesCard taskId={taskId} />
+      {isAdmin && <TaskInterceptRulesCard taskId={taskId} />}
       {coverage && coverage.enabled && (coverage.scope_rows > 0 || (coverage.gaps?.length ?? 0) > 0) && (
         <Card>
           <CardHeader>
@@ -816,52 +833,54 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           {/* Add form */}
-          <div className="flex flex-wrap items-center gap-2">
-            <NativeSelect
-              size="sm"
-              value={scopeKind}
-              onChange={(e) =>
-                dispatch({ type: "scopeFormChanged", patch: { kind: e.target.value as TaskScopeRow["kind"] } })
-              }
-            >
-              <NativeSelectOption value="root_domain">{t("Root domain")}</NativeSelectOption>
-              <NativeSelectOption value="subdomain">{t("Subdomain")}</NativeSelectOption>
-              <NativeSelectOption value="ip">IP</NativeSelectOption>
-              <NativeSelectOption value="cidr">CIDR</NativeSelectOption>
-              <NativeSelectOption value="icp">ICP</NativeSelectOption>
-              <NativeSelectOption value="keyword">{t("Keyword")}</NativeSelectOption>
-              <NativeSelectOption value="company">{t("Company")}</NativeSelectOption>
-            </NativeSelect>
-            <Input
-              className="h-7 w-56 text-sm"
-              placeholder={
-                scopeKind === "company"
-                  ? t("Company name or id")
-                  : scopeKind === "ip" || scopeKind === "cidr"
-                    ? t("e.g. 10.0.0.1 or 10.0.0.0/24")
-                    : scopeKind === "icp"
-                      ? t("e.g. Beijing ICP No.12345678-1")
-                      : scopeKind === "keyword"
-                        ? t("e.g. a company-name keyword")
-                        : t("e.g. example.com")
-              }
-              value={scopeValueInput}
-              onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { value: e.target.value } })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addScope();
-              }}
-              disabled={scopeBusy}
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={scopeBusy || !scopeValueInput.trim()}
-              onClick={() => void addScope()}
-            >
-              <PlusIcon className="size-3.5" /> {t("Add")}
-            </Button>
-            {scopeErr && <span className="text-xs text-red-500">{scopeErr}</span>}
-          </div>
+          {isAdmin && (
+            <div className="flex flex-wrap items-center gap-2">
+              <NativeSelect
+                size="sm"
+                value={scopeKind}
+                onChange={(e) =>
+                  dispatch({ type: "scopeFormChanged", patch: { kind: e.target.value as TaskScopeRow["kind"] } })
+                }
+              >
+                <NativeSelectOption value="root_domain">{t("Root domain")}</NativeSelectOption>
+                <NativeSelectOption value="subdomain">{t("Subdomain")}</NativeSelectOption>
+                <NativeSelectOption value="ip">IP</NativeSelectOption>
+                <NativeSelectOption value="cidr">CIDR</NativeSelectOption>
+                <NativeSelectOption value="icp">ICP</NativeSelectOption>
+                <NativeSelectOption value="keyword">{t("Keyword")}</NativeSelectOption>
+                <NativeSelectOption value="company">{t("Company")}</NativeSelectOption>
+              </NativeSelect>
+              <Input
+                className="h-7 w-56 text-sm"
+                placeholder={
+                  scopeKind === "company"
+                    ? t("Company name or id")
+                    : scopeKind === "ip" || scopeKind === "cidr"
+                      ? t("e.g. 10.0.0.1 or 10.0.0.0/24")
+                      : scopeKind === "icp"
+                        ? t("e.g. Beijing ICP No.12345678-1")
+                        : scopeKind === "keyword"
+                          ? t("e.g. a company-name keyword")
+                          : t("e.g. example.com")
+                }
+                value={scopeValueInput}
+                onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { value: e.target.value } })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addScope();
+                }}
+                disabled={scopeBusy}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={scopeBusy || !scopeValueInput.trim()}
+                onClick={() => void addScope()}
+              >
+                <PlusIcon className="size-3.5" /> {t("Add")}
+              </Button>
+              {scopeErr && <span className="text-xs text-red-500">{scopeErr}</span>}
+            </div>
+          )}
           {/* Scope list */}
           {scope.length > 0 ? (
             <div className="flex flex-col gap-1.5">
@@ -872,7 +891,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   </span>
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
                   <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
-                  {row.task_id.toString() === taskId ? (
+                  {row.task_id.toString() === taskId && isAdmin ? (
                     <Button
                       size="sm"
                       variant="ghost"
@@ -881,9 +900,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     >
                       <Trash2Icon className="size-3.5 text-red-500" />
                     </Button>
-                  ) : (
+                  ) : null}
+                  {row.task_id.toString() !== taskId ? (
                     <span className="text-muted-foreground shrink-0 text-xs">{t("Inherited")}</span>
-                  )}
+                  ) : null}
                 </div>
               ))}
             </div>
@@ -895,7 +915,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardContent>
       </Card>
       {/* Egress: what the per-task proxy enforces and its recent decisions */}
-      <TaskEgressCard taskId={taskId} />
+      {isAdmin && <TaskEgressCard taskId={taskId} />}
       {/* Heartbeat */}
       <Card>
         <CardHeader>
@@ -1016,29 +1036,33 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 {t("({count} in total, re-runnable)", { count: blocked.length })}
               </span>
             </CardTitle>
-            <Button size="sm" variant="outline" disabled={rerunning.has("__all__")} onClick={() => void rerunAll()}>
-              <RefreshCwIcon className={`size-3.5 ${rerunning.has("__all__") ? "animate-spin" : ""}`} />
-              {t("Re-run all")}
-            </Button>
+            {isAdmin && (
+              <Button size="sm" variant="outline" disabled={rerunning.has("__all__")} onClick={() => void rerunAll()}>
+                <RefreshCwIcon className={`size-3.5 ${rerunning.has("__all__") ? "animate-spin" : ""}`} />
+                {t("Re-run all")}
+              </Button>
+            )}
           </CardHeader>
           <CardContent className="flex flex-col gap-2">
             {blocked.slice(0, 20).map((i) => (
               <div key={i.id} className="flex items-center gap-2 text-sm">
                 <StatusBadge domain="intent" value={i.state} />
                 <span className="min-w-0 flex-1 truncate">{i.payload}</span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 shrink-0 px-2 text-xs"
-                  disabled={rerunning.has(i.id)}
-                  onClick={() => void rerunOne(i.id)}
-                >
-                  <RefreshCwIcon className={`size-3 ${rerunning.has(i.id) ? "animate-spin" : ""}`} />
-                  {t("Re-run")}
-                </Button>
+                {isAdmin && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 shrink-0 px-2 text-xs"
+                    disabled={rerunning.has(i.id)}
+                    onClick={() => void rerunOne(i.id)}
+                  >
+                    <RefreshCwIcon className={`size-3 ${rerunning.has(i.id) ? "animate-spin" : ""}`} />
+                    {t("Re-run")}
+                  </Button>
+                )}
               </div>
             ))}
-            {blocked.length > 20 && (
+            {isAdmin && blocked.length > 20 && (
               <p className="text-xs text-muted-foreground">
                 {t('Only the first 20 are shown; click "Re-run all" to handle the remaining {count}.', {
                   count: blocked.length - 20,

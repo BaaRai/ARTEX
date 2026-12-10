@@ -22,6 +22,7 @@ import type {
   AssetInterceptRule,
   AssetInterceptRuleInput,
   Audit,
+  AuthMe,
   BatchCategoryItem,
   BatchControlItem,
   ChatAttachment,
@@ -126,6 +127,8 @@ import type {
   TrafficStreamDirection,
   TrafficStreamPage,
   UsageStats,
+  UserAccount,
+  UserRole,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -350,11 +353,21 @@ export const api = {
 
   // ---- auth ----
   authStatus: () => get<{ initialized: boolean }>("/auth/status"),
+  me: () => get<AuthMe>("/auth/me"),
   login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
   initPassword: (password: string, setupToken: string) =>
     post<{ token: string }>("/auth/init", { password, setup_token: setupToken }),
   changePassword: (oldPassword: string, newPassword: string) =>
     post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
+
+  // ---- users (admin-only) ----
+  users: () => get<{ users: UserAccount[] }>("/users").then((r) => arr(r.users)),
+  createUser: (input: { username: string; password: string; role: UserRole }) => post<UserAccount>("/users", input),
+  updateUser: (id: number, patchData: { role?: UserRole; disabled?: boolean }) =>
+    patch<UserAccount>(`/users/${id}`, patchData),
+  resetUserPassword: (id: number, newPassword: string) =>
+    post<{ ok: boolean }>(`/users/${id}/reset-password`, { new_password: newPassword }),
+  deleteUser: (id: number) => del<{ ok: boolean }>(`/users/${id}`),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>

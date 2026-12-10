@@ -28,6 +28,8 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { FindingTraffic, TrafficEvidenceRole } from "@/lib/types";
@@ -43,13 +45,20 @@ export function FindingTrafficPanel({
   findingId,
   contextTask,
   readOnly,
+  canMutate,
+  canViewRaw,
   onChanged,
 }: {
   findingId: string;
   contextTask?: string;
   readOnly?: boolean;
+  canMutate?: boolean;
+  canViewRaw?: boolean;
   onChanged: () => void;
 }) {
+  const isAdmin = useIsAdmin();
+  const mutateAllowed = canMutate ?? (!readOnly && isAdmin);
+  const rawAllowed = canViewRaw ?? isAdmin;
   const [state, dispatch] = React.useReducer(findingTrafficPanelReducer, initialFindingTrafficPanelState);
   const { data, error, reloadTick } = state.evidence;
   const { binding: editing, role, note } = state.editor;
@@ -101,7 +110,7 @@ export function FindingTrafficPanel({
             <CardTitle>
               {t("Linked traffic")} {data ? `(${data.bindings.length})` : ""}
             </CardTitle>
-            {!readOnly ? (
+            {mutateAllowed ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -111,9 +120,10 @@ export function FindingTrafficPanel({
                 <PlusIcon data-icon="inline-start" />
                 {t("Link traffic")}
               </Button>
-            ) : (
+            ) : null}
+            {!mutateAllowed && readOnly ? (
               <Badge variant="outline">{t("Inherited evidence · read-only")}</Badge>
-            )}
+            ) : null}
           </div>
           <CardDescription>
             {t(
@@ -155,23 +165,40 @@ export function FindingTrafficPanel({
                   </Badge>
                   <span className="text-xs text-muted-foreground">{t("Evidence #{id}", { id: b.id })}</span>
                 </div>
-                <Button
-                  variant="link"
-                  className="h-auto justify-start p-0 text-left whitespace-normal"
-                  onClick={() => dispatch({ type: "previewChanged", id: b.id })}
-                >
-                  <span className="break-all font-mono text-xs">{b.snapshot.url}</span>
-                </Button>
+                {rawAllowed ? (
+                  <Button
+                    variant="link"
+                    className="h-auto justify-start p-0 text-left whitespace-normal"
+                    onClick={() => dispatch({ type: "previewChanged", id: b.id })}
+                  >
+                    <span className="break-all font-mono text-xs">{b.snapshot.url}</span>
+                  </Button>
+                ) : (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="w-fit cursor-default break-all font-mono text-xs text-muted-foreground">
+                        {b.snapshot.url}
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>{t("Raw HTTP request/response is admin-only")}</TooltipContent>
+                  </Tooltip>
+                )}
                 {b.note ? <p className="text-sm whitespace-pre-wrap">{b.note}</p> : null}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-muted-foreground">
                     {new Date(b.snapshot.captured_at * 1000).toLocaleString(intlLocale)}
                   </span>
                   <div className="flex flex-wrap gap-1">
-                    <Button variant="outline" size="sm" onClick={() => dispatch({ type: "previewChanged", id: b.id })}>
-                      {t("View message")}
-                    </Button>
-                    {!readOnly ? (
+                    {rawAllowed ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => dispatch({ type: "previewChanged", id: b.id })}
+                      >
+                        {t("View message")}
+                      </Button>
+                    ) : null}
+                    {mutateAllowed ? (
                       <>
                         <Button
                           variant="ghost"
@@ -218,7 +245,7 @@ export function FindingTrafficPanel({
           )}
         </CardContent>
       </Card>
-      {adding && data ? (
+      {mutateAllowed && adding && data ? (
         <TrafficPickerDialog
           findingId={findingId}
           contextTask={contextTask}
@@ -230,77 +257,81 @@ export function FindingTrafficPanel({
           }}
         />
       ) : null}
-      <TrafficEvidenceViewer
-        findingId={findingId}
-        bindingId={preview}
-        contextTask={contextTask}
-        onClose={() => dispatch({ type: "previewChanged", id: null })}
-      />
-      <Dialog
-        open={editing !== null}
-        onOpenChange={(open) => {
-          if (!open && !busy) dispatch({ type: "editorChanged", patch: { binding: null } });
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("Edit traffic evidence")}</DialogTitle>
-            <DialogDescription>
-              {t("Explain how this set of requests/responses supports the vulnerability conclusion.")}
-            </DialogDescription>
-          </DialogHeader>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="evidence-role">{t("Role")}</FieldLabel>
-              <Select
-                value={role}
-                onValueChange={(v) => dispatch({ type: "editorChanged", patch: { role: v as TrafficEvidenceRole } })}
+      {rawAllowed ? (
+        <TrafficEvidenceViewer
+          findingId={findingId}
+          bindingId={preview}
+          contextTask={contextTask}
+          onClose={() => dispatch({ type: "previewChanged", id: null })}
+        />
+      ) : null}
+      {mutateAllowed ? (
+        <Dialog
+          open={editing !== null}
+          onOpenChange={(open) => {
+            if (!open && !busy) dispatch({ type: "editorChanged", patch: { binding: null } });
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t("Edit traffic evidence")}</DialogTitle>
+              <DialogDescription>
+                {t("Explain how this set of requests/responses supports the vulnerability conclusion.")}
+              </DialogDescription>
+            </DialogHeader>
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="evidence-role">{t("Role")}</FieldLabel>
+                <Select
+                  value={role}
+                  onValueChange={(v) => dispatch({ type: "editorChanged", patch: { role: v as TrafficEvidenceRole } })}
+                >
+                  <SelectTrigger id="evidence-role">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {Object.entries(ROLES).map(([value, label]) => (
+                        <SelectItem key={value} value={value}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="evidence-note">{t("Evidence note")}</FieldLabel>
+                <Textarea
+                  id="evidence-note"
+                  value={note}
+                  onChange={(e) => dispatch({ type: "editorChanged", patch: { note: e.target.value } })}
+                />
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => dispatch({ type: "editorChanged", patch: { binding: null } })}
               >
-                <SelectTrigger id="evidence-role">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {Object.entries(ROLES).map(([value, label]) => (
-                      <SelectItem key={value} value={value}>
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="evidence-note">{t("Evidence note")}</FieldLabel>
-              <Textarea
-                id="evidence-note"
-                value={note}
-                onChange={(e) => dispatch({ type: "editorChanged", patch: { note: e.target.value } })}
-              />
-            </Field>
-          </FieldGroup>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => dispatch({ type: "editorChanged", patch: { binding: null } })}
-            >
-              {t("Cancel")}
-            </Button>
-            <Button
-              disabled={busy || !editing || !data}
-              onClick={() => {
-                if (editing && data)
-                  void mutate(() =>
-                    api.editFindingTraffic(findingId, editing.id, data.version, { role, note }, contextTask),
-                  );
-              }}
-            >
-              {t("Save note")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+                {t("Cancel")}
+              </Button>
+              <Button
+                disabled={busy || !editing || !data}
+                onClick={() => {
+                  if (editing && data)
+                    void mutate(() =>
+                      api.editFindingTraffic(findingId, editing.id, data.version, { role, note }, contextTask),
+                    );
+                }}
+              >
+                {t("Save note")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </>
   );
 }

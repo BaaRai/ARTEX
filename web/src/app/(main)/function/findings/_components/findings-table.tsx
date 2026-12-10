@@ -36,6 +36,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { formatShortDateTime } from "@/lib/format";
 import { statusMeta, type Tone, toneClasses } from "@/lib/status";
@@ -153,6 +155,7 @@ export function isSameFinding(left: Finding, right: Finding): boolean {
 const COLUMN_COUNT = 10;
 
 interface FindingsTableProps {
+  isAdmin?: boolean;
   items: Finding[];
   selectedIds: Set<string>;
   onToggleSelected: (id: string, checked: boolean) => void;
@@ -178,6 +181,7 @@ interface FindingsTableProps {
 // FindingsTable is the findings list's table body; the flat view and the grouped-by-task view share the same row rendering
 // (selection / inline expand / rename & status change / retest / deepen / delete), differing only in the outer container and pagination.
 export function FindingsTable({
+  isAdmin,
   items,
   selectedIds,
   onToggleSelected,
@@ -197,6 +201,9 @@ export function FindingsTable({
   onDelete,
   selectAllLabel = t("Select all on this page"),
 }: FindingsTableProps) {
+  const ctxIsAdmin = useIsAdmin();
+  const effectiveIsAdmin = isAdmin ?? ctxIsAdmin;
+  const colCount = effectiveIsAdmin ? COLUMN_COUNT : COLUMN_COUNT - 1;
   const selectableIds = items.map((finding) => finding.finding_id).filter((id): id is string => Boolean(id));
   const selectedCount = selectableIds.filter((id) => selectedIds.has(id)).length;
   let headerChecked: boolean | "indeterminate" = false;
@@ -211,13 +218,15 @@ export function FindingsTable({
     <Table className="min-w-[68rem] table-fixed">
       <TableHeader>
         <TableRow>
-          <TableHead className="w-8">
-            <Checkbox
-              checked={headerChecked}
-              onCheckedChange={(checked) => onToggleSelectedPage(selectableIds, checked === true)}
-              aria-label={selectAllLabel}
-            />
-          </TableHead>
+          {effectiveIsAdmin && (
+            <TableHead className="w-8">
+              <Checkbox
+                checked={headerChecked}
+                onCheckedChange={(checked) => onToggleSelectedPage(selectableIds, checked === true)}
+                aria-label={selectAllLabel}
+              />
+            </TableHead>
+          )}
           <TableHead className="w-8" />
           <TableHead className="w-20">{t("Severity")}</TableHead>
           <TableHead>{t("Vulnerability")}</TableHead>
@@ -226,7 +235,7 @@ export function FindingsTable({
           <TableHead className="w-36">{t("Report")}</TableHead>
           <TableHead className="w-32">{t("Task")}</TableHead>
           <TableHead className="w-24">{t("Time")}</TableHead>
-          <TableHead className="w-48">{t("Actions")}</TableHead>
+          <TableHead className={effectiveIsAdmin ? "w-48" : "w-28"}>{t("Actions")}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -248,15 +257,17 @@ export function FindingsTable({
                   onToggleRow(f);
                 }}
               >
-                <TableCell onClick={(e) => e.stopPropagation()}>
-                  {f.finding_id && (
-                    <Checkbox
-                      checked={selectedIds.has(f.finding_id)}
-                      onCheckedChange={(c) => onToggleSelected(f.finding_id as string, c === true)}
-                      aria-label={t("Select this vulnerability")}
-                    />
-                  )}
-                </TableCell>
+                {effectiveIsAdmin && (
+                  <TableCell onClick={(e) => e.stopPropagation()}>
+                    {f.finding_id && (
+                      <Checkbox
+                        checked={selectedIds.has(f.finding_id)}
+                        onCheckedChange={(c) => onToggleSelected(f.finding_id as string, c === true)}
+                        aria-label={t("Select this vulnerability")}
+                      />
+                    )}
+                  </TableCell>
+                )}
                 <TableCell>
                   <ChevronRightIcon
                     className={cn("size-4 text-muted-foreground transition-transform", open && "rotate-90")}
@@ -307,7 +318,7 @@ export function FindingsTable({
                   )}
                 </TableCell>
                 <TableCell onClick={(e) => e.stopPropagation()}>
-                  {f.finding_id ? (
+                  {effectiveIsAdmin && f.finding_id ? (
                     <Select value={f.status} onValueChange={(v) => onStatusChange(f, v as FindingStatus)}>
                       <SelectTrigger size="sm" className="h-7 w-full border-none px-1 shadow-none focus-visible:ring-0">
                         <StatusBadge domain="finding" value={f.status} dot />
@@ -325,7 +336,7 @@ export function FindingsTable({
                   )}
                 </TableCell>
                 <TableCell onClick={(e) => e.stopPropagation()}>
-                  {f.finding_id ? (
+                  {effectiveIsAdmin && f.finding_id ? (
                     <Select
                       value={f.report_state ?? "none"}
                       onValueChange={(v) => onReportStateChange(f, v as FindingReportState)}
@@ -365,7 +376,7 @@ export function FindingsTable({
                 </TableCell>
                 <TableCell onClick={(e) => e.stopPropagation()}>
                   <div className="flex items-center gap-1">
-                    {retest ? (
+                    {retest && effectiveIsAdmin ? (
                       <Button asChild size="sm" variant="ghost">
                         <Link href={`/chat?c=${retest.conversation_id}`} title={t("View the retest in progress")}>
                           <Spinner data-icon="inline-start" />
@@ -373,7 +384,20 @@ export function FindingsTable({
                         </Link>
                       </Button>
                     ) : null}
-                    {!retest && f.finding_id && !f.inherited ? (
+                    {retest && !effectiveIsAdmin ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className="inline-flex">
+                            <Button size="sm" variant="ghost" disabled>
+                              <Spinner data-icon="inline-start" />
+                              {t("Retesting")}
+                            </Button>
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>{t("Live retest chat is admin-only")}</TooltipContent>
+                      </Tooltip>
+                    ) : null}
+                    {effectiveIsAdmin && !retest && f.finding_id && !f.inherited ? (
                       <Button
                         size="sm"
                         variant="ghost"
@@ -384,13 +408,13 @@ export function FindingsTable({
                         {t("Retest")}
                       </Button>
                     ) : null}
-                    {f.finding_id && f.task_id && (
+                    {effectiveIsAdmin && f.finding_id && f.task_id && (
                       <Button size="sm" variant="ghost" onClick={() => onDeepen(f)}>
                         <FlaskConicalIcon data-icon="inline-start" />
                         {t("Deepen")}
                       </Button>
                     )}
-                    {f.finding_id && (
+                    {effectiveIsAdmin && f.finding_id && (
                       <AlertDialog>
                         <AlertDialogTrigger asChild>
                           <Button
@@ -426,10 +450,10 @@ export function FindingsTable({
                 <TableRow className="hover:bg-transparent">
                   {/* whitespace-normal overrides TableCell's default nowrap, otherwise the expanded area's text
                       is forced onto one line and overflows the cell. */}
-                  <TableCell colSpan={COLUMN_COUNT} className="bg-muted/30 whitespace-normal">
+                  <TableCell colSpan={colCount} className="bg-muted/30 whitespace-normal">
                     <div className="flex flex-col gap-2 px-2 py-1">
                       {/* Inline edit: name/category/severity, editable and savable (standalone finding rows only). */}
-                      {f.finding_id && edit && (
+                      {effectiveIsAdmin && f.finding_id && edit && (
                         <div className="flex flex-wrap items-end gap-3 rounded-md border bg-background px-3 py-2.5">
                           <div className="flex min-w-[12rem] flex-1 flex-col gap-1">
                             <Label className="text-xs text-muted-foreground">{t("Vulnerability")}</Label>
@@ -540,7 +564,7 @@ export function FindingsTable({
         })}
         {items.length === 0 && (
           <TableRow>
-            <TableCell colSpan={COLUMN_COUNT} className="py-12 text-center text-sm text-muted-foreground">
+            <TableCell colSpan={colCount} className="py-12 text-center text-sm text-muted-foreground">
               {t("No matching findings.")}
             </TableCell>
           </TableRow>

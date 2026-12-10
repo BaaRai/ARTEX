@@ -576,6 +576,16 @@ func activityDTO(a db.Activity) ActivityDTO {
 	return d
 }
 
+// activityDTOForRole strips Detail for non-admin principals so live SSE frames
+// match the summary-only /activity and /activity/history endpoints.
+func activityDTOForRole(a db.Activity, role string) ActivityDTO {
+	d := activityDTO(a)
+	if role != RoleAdmin {
+		d.Detail = ""
+	}
+	return d
+}
+
 func activityDTOs(in []db.Activity) []ActivityDTO {
 	out := make([]ActivityDTO, 0, len(in))
 	for _, a := range in {

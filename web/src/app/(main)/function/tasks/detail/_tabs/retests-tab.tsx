@@ -14,6 +14,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Finding } from "@/lib/types";
@@ -25,6 +26,7 @@ function findingLabel(finding: Finding) {
 }
 
 export function RetestsTab({ taskId }: { taskId: string }) {
+  const isAdmin = useIsAdmin();
   const [state, dispatch] = React.useReducer(retestsTabReducer, initialRetestsTabState);
   const { selectedId, refreshVersion } = state;
   const { page } = state.pagination;
@@ -161,6 +163,8 @@ export function RetestsTab({ taskId }: { taskId: string }) {
               key={selected.id}
               findingId={selected.finding_id || selected.id}
               findingName={findingLabel(selected)}
+              readOnly={!isAdmin}
+              canOpenChat={isAdmin}
               onCompleted={refresh}
             />
           </div>

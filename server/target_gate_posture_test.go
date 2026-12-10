@@ -63,7 +63,7 @@ func TestTargetGatePostureDatabaseFailureIsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := []byte("0123456789abcdef0123456789abcdef")
-	s := &Server{m: &Manager{pg: &db.DB{DB: sqlDB}}, jwtKey: key}
+	s := &Server{m: &Manager{pg: &db.DB{DB: sqlDB}}, jwtKey: key, sessions: newMemSessions()}
 	token, err := signJWT(key)
 	if err != nil {
 		t.Fatal(err)

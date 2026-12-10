@@ -1994,3 +1994,22 @@ export interface InterceptPendingSummary {
   total: number;
   agents: { agent_name: string; count: number }[];
 }
+
+export type UserRole = "admin" | "readonly";
+
+export interface AuthMe {
+  id: number;
+  username: string;
+  role: UserRole;
+}
+
+export interface UserAccount {
+  id: number;
+  username: string;
+  role: UserRole;
+  disabled: boolean;
+  disabled_at?: string | null;
+  source: string;
+  created_at: string;
+  updated_at: string;
+}

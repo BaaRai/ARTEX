@@ -28,6 +28,7 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -217,8 +218,13 @@ function NavItem({ item, isItemActive, isSubItemActive, isSubmenuOpen }: NavItem
 // InterceptPendingBadge polls /api/intercept/pending every 5 s and shows a red
 // count badge when there are unresolved approval requests.
 function InterceptPendingBadge() {
+  const isAdmin = useIsAdmin();
   const [count, setCount] = React.useState(0);
   React.useEffect(() => {
+    if (!isAdmin) {
+      setCount(0);
+      return;
+    }
     let live = true;
     async function poll() {
       try {
@@ -234,8 +240,8 @@ function InterceptPendingBadge() {
       live = false;
       stopPolling();
     };
-  }, []);
-  if (count === 0) return null;
+  }, [isAdmin]);
+  if (!isAdmin || count === 0) return null;
   return (
     <SidebarMenuBadge className="flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white shadow-sm ring-1 ring-amber-400/40">
       {count > 99 ? "99+" : count}

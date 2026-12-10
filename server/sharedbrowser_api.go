@@ -23,11 +23,11 @@ import (
 // All of them sit behind requireAuth like every other /api route.
 
 func (s *Server) registerSharedBrowserRoutes(mux *apiMux) {
-	s.handle(mux, "GET /api/browser/status", perm.Authenticated, s.browserStatus)
-	s.handle(mux, "GET /api/browser/stream", perm.Authenticated, s.browserStream)
-	s.handle(mux, "POST /api/browser/start", perm.Authenticated, s.browserStart)
-	s.handle(mux, "POST /api/browser/control", perm.Authenticated, s.browserControl)
-	s.handle(mux, "POST /api/browser/input", perm.Authenticated, s.browserInput)
+	s.handle(mux, "GET /api/browser/status", perm.Admin, s.browserStatus)
+	s.handle(mux, "GET /api/browser/stream", perm.Admin, s.browserStream)
+	s.handle(mux, "POST /api/browser/start", perm.Admin, s.browserStart)
+	s.handle(mux, "POST /api/browser/control", perm.Admin, s.browserControl)
+	s.handle(mux, "POST /api/browser/input", perm.Admin, s.browserInput)
 }
 
 func (s *Server) browserStatus(w http.ResponseWriter, _ *http.Request) {
@@ -151,14 +151,28 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	principal, status, ok := s.authenticateForPerm(tok, perm.Admin)
+	if !ok {
+		switch status {
+		case http.StatusServiceUnavailable:
+			writeErr(w, status, errDataSourceUnavailable)
+		case http.StatusForbidden:
+			writeErr(w, status, "admin role required")
+		default:
+			writeErr(w, http.StatusUnauthorized, "token is invalid or expired")
+		}
 		return
 	}
 	if s.browser == nil {
 		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or ARTEX_SHARED_BROWSER=true)")
 		return
 	}
+	release, ok := s.acquireSSESlot(principal.UserID)
+	if !ok {
+		writeErr(w, http.StatusTooManyRequests, "too many concurrent event streams")
+		return
+	}
+	defer release()
 	// A long-lived stream must not be cut by the server's write timeout.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -175,11 +189,17 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case ev := <-ch:
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			if _, _, ok := s.authenticateForPerm(tok, perm.Admin); !ok {
+				return
+			}
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 			flusher.Flush()
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if _, _, ok := s.authenticateForPerm(tok, perm.Admin); !ok {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")

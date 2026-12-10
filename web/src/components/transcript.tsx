@@ -28,6 +28,8 @@ import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { reportsBashExit127 } from "@/lib/bash-exit-status";
@@ -187,7 +189,15 @@ function toolInputText(tool: string, raw: string): string {
 // InterceptCard renders an inline intercept_request approval card. The pending_id
 // is extracted from the summary (format: "tool X requests approval (#N)") so buttons are
 // available immediately without waiting for the detail load.
-function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: number) => Promise<string> }) {
+function InterceptCard({
+  step,
+  getDetail,
+  canLoadDetail,
+}: {
+  step: Activity;
+  getDetail: (seq: number) => Promise<string>;
+  canLoadDetail: boolean;
+}) {
   // extract pending_id from summary: "tool Bash requests approval (#42)"
   const pendingId = React.useMemo(() => {
     const m = /\(#(\d+)\)/.exec(step.summary);
@@ -209,6 +219,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
   // Load persisted detail JSON + check the real current status from the backend
   // so that a page refresh shows the already-decided state instead of re-offering buttons.
   React.useEffect(() => {
+    if (!canLoadDetail) return;
     let live = true;
     getDetail(step.seq)
       .then((raw) => {
@@ -225,11 +236,11 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
     return () => {
       live = false;
     };
-  }, [step.seq, getDetail]);
+  }, [step.seq, getDetail, canLoadDetail]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retry explicitly reloads the same approval after a failed request.
   React.useEffect(() => {
-    if (!pendingId) return;
+    if (!canLoadDetail || !pendingId) return;
     let live = true;
     api
       .interceptGetOne(pendingId)
@@ -246,7 +257,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
     return () => {
       live = false;
     };
-  }, [pendingId, retry]);
+  }, [pendingId, retry, canLoadDetail]);
 
   async function decide(decision: "allowed" | "denied") {
     if (step.inherited || !pendingId || deciding) return;
@@ -285,7 +296,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
           </div>
         </div>
 
-        {step.inherited ? (
+        {!canLoadDetail ? null : step.inherited ? (
           <Badge variant="outline">{t("History · Read-only")}</Badge>
         ) : decided ? (
           <span
@@ -324,7 +335,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
           </div>
         )}
       </div>
-      {pendingId ? (
+      {canLoadDetail && pendingId ? (
         <Collapsible
           open={expanded}
           onOpenChange={(open) => dispatch({ type: "expandedChanged", expanded: open })}
@@ -374,15 +385,17 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
 function ToolBlock({
   group,
   getDetail,
+  canLoadDetail,
   showWorker,
   focused = false,
 }: {
   group: Extract<Group, { type: "tool" }>;
   getDetail: (seq: number) => Promise<string>;
+  canLoadDetail: boolean;
   showWorker?: boolean;
   focused?: boolean;
 }) {
-  const [open, setOpen] = React.useState(focused);
+  const [open, setOpen] = React.useState(canLoadDetail && focused);
   const targetRef = React.useRef<HTMLElement>(null);
   const [detail, setDetail] = React.useState<{ text: string; bashExit127: boolean } | null>(null);
   // what we last loaded, keyed by the underlying step seqs. When the tool result
@@ -409,7 +422,7 @@ function ToolBlock({
   // key over the seqs we'd load; changes when the result (or command) arrives.
   const detailKey = `${use?.seq ?? ""}:${result?.seq ?? ""}`;
   React.useEffect(() => {
-    if (!open || loadedKey.current === detailKey) return;
+    if (!canLoadDetail || !open || loadedKey.current === detailKey) return;
     let live = true;
     const segs: { label: string; seq: number; command: boolean }[] = [];
     if (use) segs.push({ label: t("Command"), seq: use.seq, command: true });
@@ -438,13 +451,13 @@ function ToolBlock({
     return () => {
       live = false;
     };
-  }, [open, detailKey, use, result, getDetail, toolName]);
+  }, [canLoadDetail, open, detailKey, use, result, getDetail, toolName]);
 
   const scrolledRef = React.useRef(false);
   React.useEffect(() => {
     scrolledRef.current = false;
-    if (focused) setOpen(true);
-  }, [focused]);
+    if (canLoadDetail && focused) setOpen(true);
+  }, [canLoadDetail, focused]);
   React.useEffect(() => {
     if (!focused || !open || detail === null || scrolledRef.current) return;
     const el = targetRef.current;
@@ -478,8 +491,32 @@ function ToolBlock({
   }, [focused, open, detail]);
 
   function toggle() {
+    if (!canLoadDetail) return;
     setOpen((o) => !o);
   }
+
+  const rowHeader = (
+    <button
+      type="button"
+      disabled={!canLoadDetail}
+      onClick={toggle}
+      className={
+        "flex w-full items-start gap-2 py-1 text-left " +
+        (canLoadDetail ? "hover:bg-muted/40" : "cursor-default opacity-90")
+      }
+    >
+      {canLoadDetail && (
+        <span className="mt-0.5 text-muted-foreground">
+          {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+        </span>
+      )}
+      <ToolIcon className={"mt-0.5 size-3.5 shrink-0 " + (running ? "text-sky-600 dark:text-sky-400" : statusTone)} />
+      {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
+      <span className="shrink-0 font-medium text-sky-600 dark:text-sky-400">{rawToolName || t("Tool")}</span>
+      {cmd && <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{cmd}</span>}
+      <span className={"ml-auto shrink-0 font-medium " + statusTone}>{statusText}</span>
+    </button>
+  );
 
   return (
     <section
@@ -487,22 +524,22 @@ function ToolBlock({
       aria-label={focused ? t("Focused tool call #{seq}", { seq: use?.seq ?? "" }) : undefined}
       className={focused ? "rounded-lg border-2 border-primary bg-primary/5 p-3 text-xs" : "text-xs"}
     >
-      <button type="button" onClick={toggle} className="flex w-full items-start gap-2 py-1 text-left hover:bg-muted/40">
-        <span className="mt-0.5 text-muted-foreground">
-          {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-        </span>
-        <ToolIcon className={"mt-0.5 size-3.5 shrink-0 " + (running ? "text-sky-600 dark:text-sky-400" : statusTone)} />
-        {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
-        <span className="shrink-0 font-medium text-sky-600 dark:text-sky-400">{rawToolName || t("Tool")}</span>
-        {cmd && <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{cmd}</span>}
-        <span className={"ml-auto shrink-0 font-medium " + statusTone}>{statusText}</span>
-      </button>
-      {open && detail?.bashExit127 && (
+      {canLoadDetail ? (
+        rowHeader
+      ) : (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="block w-full">{rowHeader}</span>
+          </TooltipTrigger>
+          <TooltipContent>{t("Full output is admin-only")}</TooltipContent>
+        </Tooltip>
+      )}
+      {canLoadDetail && open && detail?.bashExit127 && (
         <p className="ml-7 mb-1 text-muted-foreground" role="status">
           {t("Bash reported exit code 127. Check whether the command or its interpreter is available in this runtime.")}
         </p>
       )}
-      {open && (
+      {canLoadDetail && open && (
         <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
           {detail?.text ?? t("Loading…")}
         </pre>
@@ -516,10 +553,12 @@ function ToolBlock({
 function MessageBlock({
   group,
   getDetail,
+  canLoadDetail,
   showWorker,
 }: {
   group: Extract<Group, { type: "msg" }>;
   getDetail: (seq: number) => Promise<string>;
+  canLoadDetail: boolean;
   showWorker?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -536,7 +575,7 @@ function MessageBlock({
 
   const detailKey = group.steps.map((s) => s.seq).join(",");
   React.useEffect(() => {
-    if (!open || loadedKey.current === detailKey) return;
+    if (!canLoadDetail || !open || loadedKey.current === detailKey) return;
     let live = true;
     void Promise.all(
       group.steps.map((s) =>
@@ -552,26 +591,50 @@ function MessageBlock({
     return () => {
       live = false;
     };
-  }, [open, detailKey, group.steps, getDetail]);
+  }, [canLoadDetail, open, detailKey, group.steps, getDetail]);
 
   function toggle() {
+    if (!canLoadDetail) return;
     setOpen((o) => !o);
   }
 
-  return (
-    <div className="text-xs">
-      <button type="button" onClick={toggle} className="flex w-full items-start gap-2 py-1 text-left hover:bg-muted/40">
+  const rowHeader = (
+    <button
+      type="button"
+      disabled={!canLoadDetail}
+      onClick={toggle}
+      className={
+        "flex w-full items-start gap-2 py-1 text-left " +
+        (canLoadDetail ? "hover:bg-muted/40" : "cursor-default opacity-90")
+      }
+    >
+      {canLoadDetail && (
         <span className="mt-0.5 text-muted-foreground">
           {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
         </span>
-        <Icon className={"mt-0.5 size-3.5 shrink-0 " + tone} />
-        {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
-        <span className={"min-w-0 flex-1 truncate " + tone}>
-          {body}
-          {hasThinking && <span className="ml-1 text-[10px] text-muted-foreground">· {t("includes thinking")}</span>}
-        </span>
-      </button>
-      {open && (
+      )}
+      <Icon className={"mt-0.5 size-3.5 shrink-0 " + tone} />
+      {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
+      <span className={"min-w-0 flex-1 truncate " + tone}>
+        {body}
+        {hasThinking && <span className="ml-1 text-[10px] text-muted-foreground">· {t("includes thinking")}</span>}
+      </span>
+    </button>
+  );
+
+  return (
+    <div className="text-xs">
+      {canLoadDetail ? (
+        rowHeader
+      ) : (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="block w-full">{rowHeader}</span>
+          </TooltipTrigger>
+          <TooltipContent>{t("Full output is admin-only")}</TooltipContent>
+        </Tooltip>
+      )}
+      {canLoadDetail && open && (
         <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
           {detail ?? t("Loading…")}
         </pre>
@@ -614,10 +677,12 @@ function UserRow({
   step,
   intent,
   getDetail,
+  canLoadDetail,
 }: {
   step: Activity;
   intent?: boolean;
   getDetail: (seq: number) => Promise<string>;
+  canLoadDetail: boolean;
 }) {
   const Icon = intent ? CrosshairIcon : UserIcon;
   const [ref, inView] = useInView();
@@ -625,6 +690,7 @@ function UserRow({
   const inline = step.detail && step.detail.length > 0 ? step.detail : null;
   const [full, setFull] = React.useState<string | null>(inline);
   React.useEffect(() => {
+    if (!canLoadDetail) return;
     if (inline) return; // already have the body (optimistic echo)
     if (!inView) return; // fetch the full message only when the bubble nears view
     let live = true;
@@ -638,7 +704,7 @@ function UserRow({
     return () => {
       live = false;
     };
-  }, [inView, step.seq, getDetail, step.summary, inline]);
+  }, [canLoadDetail, inView, step.seq, getDetail, step.summary, inline]);
   const { text, attachments, targetDerivedHosts } = parseUserBody(full ?? step.summary);
   return (
     <div ref={ref} className="mt-3 mb-2 flex min-w-0 justify-end gap-2">
@@ -683,10 +749,19 @@ function UserRow({
 // AnswerBlock renders the agent's FINAL answer (kind="result") in full — never
 // collapsed. The summary is a truncated first line, so the full text is pulled
 // from the detail and shown inline.
-function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: number) => Promise<string> }) {
+function AnswerBlock({
+  step,
+  getDetail,
+  canLoadDetail,
+}: {
+  step: Activity;
+  getDetail: (seq: number) => Promise<string>;
+  canLoadDetail: boolean;
+}) {
   const [ref, inView] = useInView();
   const [full, setFull] = React.useState<string | null>(null);
   React.useEffect(() => {
+    if (!canLoadDetail) return;
     if (!inView) return; // fetch the full answer only when it nears view
     let live = true;
     getDetail(step.seq)
@@ -699,7 +774,7 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
     return () => {
       live = false;
     };
-  }, [inView, step.seq, getDetail, step.summary]);
+  }, [canLoadDetail, inView, step.seq, getDetail, step.summary]);
   return (
     <div ref={ref} className="mb-2 mt-1 flex min-w-0 flex-col gap-1">
       <div
@@ -729,12 +804,14 @@ function ExecView({
   chat,
   fetchDetail,
   focusedSeq,
+  canLoadDetail,
 }: {
   activity: Activity[];
   taskId?: string;
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  canLoadDetail: boolean;
 }) {
   const showWorker = new Set(activity.map((a) => a.worker)).size > 1;
   // default detail fetcher: the task-scoped activity endpoint. The chat page passes
@@ -753,21 +830,28 @@ function ExecView({
             <span className="h-px flex-1 bg-border" />
           </div>
         ) : g.type === "user" ? (
-          <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} />
+          <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} canLoadDetail={canLoadDetail} />
         ) : g.type === "answer" ? (
-          <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} />
+          <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} canLoadDetail={canLoadDetail} />
         ) : g.type === "tool" ? (
           <ToolBlock
             key={"t" + g.key}
             group={g}
             getDetail={getDetail}
+            canLoadDetail={canLoadDetail}
             showWorker={showWorker}
             focused={focusedSeq != null && g.use?.seq === focusedSeq}
           />
         ) : g.type === "intercept" ? (
-          <InterceptCard key={"ic" + g.key} step={g.step} getDetail={getDetail} />
+          <InterceptCard key={"ic" + g.key} step={g.step} getDetail={getDetail} canLoadDetail={canLoadDetail} />
         ) : (
-          <MessageBlock key={"m" + g.key} group={g} getDetail={getDetail} showWorker={showWorker} />
+          <MessageBlock
+            key={"m" + g.key}
+            group={g}
+            getDetail={getDetail}
+            canLoadDetail={canLoadDetail}
+            showWorker={showWorker}
+          />
         ),
       )}
     </div>
@@ -784,6 +868,7 @@ export function Transcript({
   chat,
   fetchDetail,
   focusedSeq,
+  canLoadDetail,
 }: {
   activity: Activity[];
   live?: boolean;
@@ -791,7 +876,10 @@ export function Transcript({
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  canLoadDetail?: boolean;
 }) {
+  const isAdmin = useIsAdmin();
+  const detailAllowed = canLoadDetail ?? isAdmin;
   const transcriptRef = React.useRef<HTMLDivElement>(null);
   const [focusPadding, setFocusPadding] = React.useState(0);
   React.useLayoutEffect(() => {
@@ -813,7 +901,14 @@ export function Transcript({
       className="flex flex-col gap-1"
       style={focusPadding ? { paddingBlock: focusPadding } : undefined}
     >
-      <ExecView activity={activity} taskId={taskId} chat={chat} fetchDetail={fetchDetail} focusedSeq={focusedSeq} />
+      <ExecView
+        activity={activity}
+        taskId={taskId}
+        chat={chat}
+        fetchDetail={fetchDetail}
+        focusedSeq={focusedSeq}
+        canLoadDetail={detailAllowed}
+      />
       {live && (
         <div className="flex items-center gap-2 pl-2 pt-1 text-xs text-muted-foreground">
           <span className="flex gap-1">

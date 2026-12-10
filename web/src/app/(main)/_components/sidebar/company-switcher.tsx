@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { useIsAdmin } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Company } from "@/lib/types";
@@ -29,6 +30,7 @@ import { useCompanyStore } from "@/stores/company/company-store";
 // the default and the way back out; it is never persisted as a sentinel, the
 // store holds null for it.
 export function CompanySwitcher() {
+  const isAdmin = useIsAdmin();
   const { isMobile, setOpenMobile } = useSidebar();
   const companyId = useCompanyStore((s) => s.companyId);
   const companyName = useCompanyStore((s) => s.companyName);
@@ -137,13 +139,15 @@ export function CompanySwitcher() {
                 ) : null}
               </CommandList>
             </Command>
-            <div className="border-t p-2">
-              <Button variant="ghost" size="sm" className="w-full justify-start" asChild>
-                <Link prefetch={false} href="/function/assets">
-                  {t("Manage companies")}
-                </Link>
-              </Button>
-            </div>
+            {isAdmin && (
+              <div className="border-t p-2">
+                <Button variant="ghost" size="sm" className="w-full justify-start" asChild>
+                  <Link prefetch={false} href="/function/assets">
+                    {t("Manage companies")}
+                  </Link>
+                </Button>
+              </div>
+            )}
           </PopoverContent>
         </Popover>
       </SidebarMenuItem>
