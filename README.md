@@ -295,13 +295,25 @@ worker remains confined to the intent it claimed.
   the pattern exactly. Pipes, lists, redirections, prefix assignments, subshells, background jobs,
   wrapper programs and command/parameter substitutions do not match; flags are ignored by
   construction (`["git","push"]` covers `git push --force`, but `git -C /repo push` matches
-  nothing). Each approval records who decided: `human`, `rule`, `model` or `system`.
+  nothing). Each approval records who decided: `human`, `rule`, `model`, `system` or `turbo`.
 - **Scope and target gate**: scope rows define the coverage denominator; assets outside the
   declared scope are not explored. The target gate (on by default for a task with a linked company
   or asset rules, off otherwise; set at creation or from the task overview) can refuse declared
   targets that were not approved. It governs the targets a tool call declares, not a sandboxed
   worker's sockets, which the sandbox egress list decides. Each flip is recorded in the task's
   activity history with the operator, the client address, and the previous and new setting.
+- **Turbo mode**: a per-task switch, off by default, set at creation or from the task overview.
+  While it is on, the approval requests of that task (target approvals and interception approvals)
+  are accepted automatically instead of waiting for an operator. Each one goes through the decision
+  an operator's click takes and is recorded with `decided_by: turbo`; a target approval pins the
+  addresses for the task, as a click does, and creates no rule and no exemption. Turbo is not the
+  target gate switch: the gate stays on, a target or a call that a block or deny rule refuses stays
+  refused, and sandbox egress, platform exemptions and every other network control are unchanged.
+  Two kinds of request still wait for an operator: the approval of a command that a deny rule
+  matches or may match (the ask stands for the deny rule, or outranks it), and the built-in
+  approvals of persistent changes (custom tools, MCP servers, skills).
+  Switching Turbo off stops further automatic decisions; the recorded ones and their pins stay
+  until revoked. Each switch is recorded in the task's activity history like a gate flip.
 - **Budgets**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a whole task (planner and
   workers); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Near the
   limit the task enters a forced wrap-up; a worker is not started when the remaining budget cannot

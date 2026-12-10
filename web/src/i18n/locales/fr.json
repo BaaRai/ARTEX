@@ -2882,5 +2882,15 @@
   "Waive frontier cell": "Lever cette cellule de frontiere",
   "Reason for waiving (required, max 500 chars)": "Motif de la levee (obligatoire, 500 car. max)",
   "Confirm waive": "Confirmer la levee",
-  "Unscoped negative": "Negatif sans portee"
+  "Unscoped negative": "Negatif sans portee",
+  "Turbo mode (accept approvals automatically)": "Mode Turbo (accepter les approbations automatiquement)",
+  "Off by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.": "Désactivé par défaut. Lorsqu'il est activé, les demandes d'approbation de cette tâche sont acceptées automatiquement et enregistrées comme décisions Turbo au lieu d'attendre un opérateur. Les règles de blocage, le contrôle des cibles, la sortie de la sandbox et les autres contrôles réseau s'appliquent toujours. Les approbations de modifications persistantes (outils personnalisés, serveurs MCP, skills) et des commandes qu'une règle de refus peut cibler attendent toujours un opérateur. Modifiable en cours d'exécution depuis la vue d'ensemble de la tâche.",
+  "Turbo on": "Turbo activé",
+  "The Turbo state could not be read.": "L'état du mode Turbo n'a pas pu être lu.",
+  "Reading the Turbo state...": "Lecture de l'état du mode Turbo...",
+  "This server does not report Turbo mode.": "Ce serveur ne signale pas le mode Turbo.",
+  "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.": "Activé : les approbations de cette tâche sont acceptées automatiquement et enregistrées comme décisions Turbo. Les règles de blocage et les contrôles réseau s'appliquent toujours ; les approbations de modifications persistantes et des commandes qu'une règle de refus peut cibler attendent toujours un opérateur.",
+  "Off: approvals of this task wait for an operator.": "Désactivé : les approbations de cette tâche attendent un opérateur.",
+  "Turbo mode accepts approvals automatically for {count} unfinished tasks. Block rules and other network controls still apply.": "Le mode Turbo accepte automatiquement les approbations pour {count} tâches inachevées. Les règles de blocage et les autres contrôles réseau s'appliquent toujours.",
+  "Turbo": "Turbo"
 }

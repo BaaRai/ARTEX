@@ -3200,6 +3200,7 @@ function CreateTaskSheet({
     coverageProfile,
     interceptRules,
     targetGateMode,
+    turbo,
     credentials,
   } = form;
   const { profiles, companies } = state.options;
@@ -3277,6 +3278,7 @@ function CreateTaskSheet({
         taskMode: taskMode === "coverage" ? "coverage" : undefined,
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
+        turbo: turbo ? true : undefined, // omitted when off, so an untouched form sends the same payload as before
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3681,6 +3683,22 @@ function CreateTaskSheet({
                         )}
                       </p>
                     )}
+                </div>
+                <div className="grid gap-2">
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      id="task-turbo"
+                      aria-describedby="task-turbo-note"
+                      checked={turbo}
+                      onCheckedChange={(checked) => setField({ turbo: checked })}
+                    />
+                    <Label htmlFor="task-turbo">{t("Turbo mode (accept approvals automatically)")}</Label>
+                  </div>
+                  <p id="task-turbo-note" className="text-muted-foreground text-xs">
+                    {t(
+                      "Off by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.",
+                    )}
+                  </p>
                 </div>
               </CollapsibleContent>
             </Collapsible>
