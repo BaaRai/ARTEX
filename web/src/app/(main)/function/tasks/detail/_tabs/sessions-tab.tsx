@@ -1419,14 +1419,15 @@ export function SessionsTab({
 
   return (
     <TooltipProvider delayDuration={300}>
-      {/* Height reserve: page header (title row + goal + Tabs ≈ 7.5rem) + content padding. Mobile p-4,
-        desktop lg:p-6, and desktop also needs scroll headroom, so the two tiers reserve 10rem / 13rem respectively — mobile
-        reusing 13rem would waste 3rem of transcript height. */}
+      {/* Height reserve: the page header (--task-header-h, measured by the page; ≈ 7.5rem with
+        the title row + goal + Tabs, more while a banner shows) + content padding. Mobile p-4, desktop lg:p-6,
+        and desktop also needs scroll headroom, so the two tiers add 2.5rem / 5.5rem — mobile reusing 5.5rem
+        would waste 3rem of transcript height. The floor keeps the composer usable under a tall header. */}
       <div
         className={cn(
-          "grid h-[calc(100svh-10rem)] min-h-0 grid-cols-1 gap-4",
+          "grid h-[calc(100svh-var(--task-header-h,7.5rem)-2.5rem)] min-h-[20rem] grid-cols-1 gap-4",
           listOpen ? "grid-rows-[minmax(0,40svh)_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)]",
-          "lg:h-[calc(100svh-13rem)] lg:grid-cols-[18rem_1fr] lg:grid-rows-[minmax(0,1fr)]",
+          "lg:h-[calc(100svh-var(--task-header-h,7.5rem)-5.5rem)] lg:grid-cols-[18rem_1fr] lg:grid-rows-[minmax(0,1fr)]",
         )}
       >
         {/* Left: session list */}

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { ShieldAlertIcon } from "lucide-react";
+import { ChevronDownIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -11,12 +11,16 @@ import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 import { pendingScopeApprovals, type ScopeApproval } from "@/lib/scope-approval";
 import type { TaskScopeRow } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+const SCOPE_BANNER_INLINE_LIMIT = 6;
 
 // Agent-added scope rows only cover the task until an operator promotes them;
 // without this banner the worker just 403s.
 export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
   const [rows, setRows] = useState<TaskScopeRow[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const loadedTaskID = useRef<string | null>(null);
 
   useEffect(() => {
@@ -46,6 +50,9 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
 
   const pending = rows ? pendingScopeApprovals(rows, taskId) : [];
   if (!rows || pending.length === 0) return null;
+  // A long list (an agent can add hundreds of hosts) stays folded: the banner sits in
+  // the sticky page header, and every row it takes comes out of the tab below it.
+  const collapsible = pending.length > SCOPE_BANNER_INLINE_LIMIT;
 
   const approve = async (targets: ScopeApproval[]) => {
     setBusy(true);
@@ -78,7 +85,23 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
           { count: pending.length },
         )}
       </span>
-      <div className="flex max-h-24 min-w-0 flex-wrap items-center gap-1 overflow-y-auto">
+      {collapsible && (
+        <Button size="xs" variant="outline" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+          <ChevronDownIcon className={cn("transition-transform", expanded && "rotate-180")} />
+          {expanded ? t("Collapse") : t("Expand")}
+        </Button>
+      )}
+      {pending.length > 1 && (
+        <Button size="xs" disabled={busy} onClick={() => void approve(pending)}>
+          {t("Approve all")}
+        </Button>
+      )}
+      <div
+        className={cn(
+          "flex max-h-24 min-w-0 basis-full flex-wrap items-center gap-1 overflow-y-auto",
+          collapsible && !expanded && "hidden",
+        )}
+      >
         {pending.map((target) => (
           <span
             key={target.key}
@@ -97,11 +120,6 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
           </span>
         ))}
       </div>
-      {pending.length > 1 && (
-        <Button size="xs" disabled={busy} onClick={() => void approve(pending)}>
-          {t("Approve all")}
-        </Button>
-      )}
     </div>
   );
 }

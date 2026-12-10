@@ -440,7 +440,10 @@ function TaskDetailInner() {
   return (
     <Tabs value={tab} onValueChange={setTab} className="flex flex-1 flex-col gap-0">
       {/* Top fixed area */}
-      <header className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
+      <header
+        ref={publishHeaderHeight}
+        className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6"
+      >
         <div className="flex items-center gap-2">
           <SidebarTrigger className="-ml-1" />
           <Button asChild variant="ghost" size="icon" className="size-7">
@@ -587,6 +590,22 @@ function TaskDetailInner() {
       </div>
     </Tabs>
   );
+}
+
+// publishHeaderHeight keeps --task-header-h on the page root equal to the header's
+// height. The sessions tab sizes its panes from it: the header grows when a banner
+// (scope approval) shows, and a fixed reserve pushed the composer below the screen.
+function publishHeaderHeight(header: HTMLElement | null) {
+  const root = header?.parentElement;
+  if (!header || !root) return;
+  const apply = () => root.style.setProperty("--task-header-h", `${header.offsetHeight}px`);
+  apply();
+  const observer = new ResizeObserver(apply);
+  observer.observe(header);
+  return () => {
+    observer.disconnect();
+    root.style.removeProperty("--task-header-h");
+  };
 }
 
 // useSearchParams must sit under a Suspense boundary for static export.
