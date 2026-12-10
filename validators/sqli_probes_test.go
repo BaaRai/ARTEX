@@ -53,12 +53,16 @@ func TestValidateSQLiRefutedOnStableBaseline(t *testing.T) {
 	if res.Class != "sqli" || res.Outcome != Refuted || !res.Stable {
 		t.Fatalf("want stable+refuted, got %+v", res)
 	}
-	// 2 replays + 1 baseline + 5 probes (a+',a+",b+',b+",boolean-a) = 8 calls.
-	if c.n != 8 {
-		t.Fatalf("expected 8 requests (2 replay + 1 baseline + 5 probes), got %d", c.n)
+	// 2 replays + 1 baseline + 5 reaction probes (a+',a+",b+',b+",boolean-a)
+	// + 3 blind-timing probes (mysql/pg/mssql sleep) = 11 calls.
+	if c.n != 11 {
+		t.Fatalf("expected 11 requests (2 replay + 1 baseline + 5 reaction + 3 timing), got %d", c.n)
 	}
 	if !strings.Contains(joinEvidence(res), "no reaction across 5 probes") {
 		t.Fatalf("evidence missing probe census: %q", joinEvidence(res))
+	}
+	if !strings.Contains(joinEvidence(res), "3 timing probes") {
+		t.Fatalf("evidence missing timing census: %q", joinEvidence(res))
 	}
 }
 
