@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -156,7 +157,7 @@ func resolveResolverList(setting string, readFile func(string) ([]byte, error)) 
 		if err != nil {
 			return nil, false, err
 		}
-		if !containsString(resolvers, r) {
+		if !slices.Contains(resolvers, r) {
 			resolvers = append(resolvers, r)
 		}
 	}
@@ -177,7 +178,7 @@ func systemResolvers(readFile func(string) ([]byte, error)) []string {
 			continue
 		}
 		r, err := normalizeResolver(fields[1])
-		if err != nil || containsString(out, r) {
+		if err != nil || slices.Contains(out, r) {
 			continue
 		}
 		out = append(out, r)
@@ -214,15 +215,6 @@ func normalizeResolver(entry string) (string, error) {
 		return "", fmt.Errorf("%q: invalid port %q", entry, port)
 	}
 	return "udp:" + net.JoinHostPort(host, port), nil
-}
-
-func containsString(list []string, want string) bool {
-	for _, v := range list {
-		if v == want {
-			return true
-		}
-	}
-	return false
 }
 
 // buildClient returns an HTTP client that dials via the recording proxy (resolved
