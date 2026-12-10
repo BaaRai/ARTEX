@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"net/netip"
 	"path"
@@ -188,6 +190,9 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if joinedLen(req.ScopeDomains) > MaxScopeBytes || joinedLen(req.ScopeCIDRs) > MaxScopeBytes {
 		return fmt.Errorf("%w: scope lists longer than %d bytes", ErrBadRequest, MaxScopeBytes)
 	}
+	if err := validateCapture(req.Capture); err != nil {
+		return err
+	}
 	return ValidateEnv(req.Env)
 }
 
@@ -275,4 +280,36 @@ func canonScopeCIDR(c string) (string, bool) {
 		return "", false
 	}
 	return a.Unmap().String(), true
+}
+
+// validateCapture accepts a capture CA made only of CA certificates, so the
+// runner never writes a private key, or anything else, into a worker mount.
+func validateCapture(c *ExecCapture) error {
+	if c == nil {
+		return nil
+	}
+	if len(c.CACertPEM) > MaxCaptureCAPEMBytes {
+		return fmt.Errorf("%w: capture CA exceeds %d bytes", ErrBadRequest, MaxCaptureCAPEMBytes)
+	}
+	rest := []byte(c.CACertPEM)
+	n := 0
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("%w: capture CA holds a %q block, want certificates only", ErrBadRequest, block.Type)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !cert.IsCA {
+			return fmt.Errorf("%w: capture CA is not a CA certificate", ErrBadRequest)
+		}
+		n++
+	}
+	if n == 0 || strings.TrimSpace(string(rest)) != "" {
+		return fmt.Errorf("%w: capture CA is not PEM certificates", ErrBadRequest)
+	}
+	return nil
 }

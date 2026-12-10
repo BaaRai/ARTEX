@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -30,6 +31,11 @@ type SandboxExecutor struct {
 	Mode          string
 	Runner        SandboxRunner
 	OnUnavailable func(taskID string, err error)
+	// CaptureCACert returns the recording proxy's CA certificate path while
+	// traffic capture is on, "" while it is off (Manager.ProxyCACert). Each
+	// exec request then carries the CA, so the runner can record the task's
+	// proxied traffic and the worker can trust the re-signed certificates.
+	CaptureCACert func() string
 }
 
 var activeSandboxExecutor atomic.Pointer[SandboxExecutor]
@@ -157,6 +163,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		Env:          sandbox.FilterPanelEnv(env),
 		ScopeDomains: info.ScopeDomains,
 		ScopeCIDRs:   info.ScopeCIDRs,
+		Capture:      sandboxCapture(ex),
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	// A run deadline or task cancellation says nothing about runner health.
@@ -165,6 +172,24 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ex.OnUnavailable(info.TaskID, err)
 	}
 	return resp, err
+}
+
+// sandboxCapture is the capture state of an exec request: nil while capture is
+// off. A CA that cannot be read sends no capture state, so the runner keeps
+// the proxy unchained instead of failing the command.
+func sandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
+	if ex.CaptureCACert == nil {
+		return nil
+	}
+	path := ex.CaptureCACert()
+	if path == "" {
+		return nil
+	}
+	pem, err := os.ReadFile(path)
+	if err != nil || len(pem) == 0 || len(pem) > sandbox.MaxCaptureCAPEMBytes {
+		return nil
+	}
+	return &sandbox.ExecCapture{CACertPEM: string(pem)}
 }
 
 // sandboxBashTool wraps the SDK Bash tool so all Bash invocations route through

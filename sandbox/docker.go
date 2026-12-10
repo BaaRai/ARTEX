@@ -42,7 +42,23 @@ type DockerConfig struct {
 	// upstream, per-request DNS overhead can exceed the egress proxy's
 	// resolve budget; explicit servers keep it low.
 	TaskDNS []string
+	// CaptureUpstream is the recording proxy's host:port on EgressNet. Set, a
+	// task's egress proxy is chained to it while an exec request says capture
+	// is on, and every new worker mounts the task's capture CA directory
+	// read-only at WorkerCaptureDir. Empty keeps traffic capture out of the
+	// sandbox (the proxy dials targets directly, as before).
+	CaptureUpstream string
 }
+
+// labelCaptureCA marks a worker created with the capture CA mount.
+const labelCaptureCA = "artex.capture_ca"
+
+// captureCAFile is the recording CA inside a task's capture directory.
+const captureCAFile = "ca.pem"
+
+// captureEnvNames are the CA variables proxyEnv sets for local Bash; in the
+// worker they name the capture CA, or are dropped when capture is not chained.
+var captureEnvNames = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"}
 
 type taskContainers struct {
 	mcps      map[string]*mcpContainer // protected by cleanupMu
@@ -52,6 +68,11 @@ type taskContainers struct {
 	proxyID   string
 	netName   string
 	scopeHash string
+	// capture is the traffic capture state the last exec request asked for,
+	// when the runner has a capture upstream; workerCapture says the worker
+	// has the capture CA mount. Both are protected by cleanupMu.
+	capture       bool
+	workerCapture bool
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -207,6 +228,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		switch c.Labels[LabelComponent] {
 		case ComponentWorker:
 			tc.workerID = c.ID
+			tc.workerCapture = c.Labels[labelCaptureCA] == "1"
 		case ComponentProxy:
 			// Its scope and never-list are not known here, and a runner update
 			// may have changed them: remove it. ensureTask starts a new one at
@@ -634,6 +656,69 @@ func (b *DockerBackend) localAuditDir(taskID string) string {
 	return filepath.Join(b.cfg.AuditRoot, taskID)
 }
 
+// The capture CA directory of a task lives under the audit root, which only
+// the runner writes, next to the per-task audit directories: "_capture-ca"
+// cannot be a task id. The worker mounts its own task's directory read-only;
+// the proxy's audit mount never includes it.
+func (b *DockerBackend) hostCaptureDir(ctx context.Context, taskID string) string {
+	return filepath.Join(b.resolveHostAuditRoot(ctx), "_capture-ca", taskID)
+}
+
+func (b *DockerBackend) localCaptureDir(taskID string) string {
+	return filepath.Join(b.cfg.AuditRoot, "_capture-ca", taskID)
+}
+
+// writeCaptureCA replaces the task's capture CA when it changed. The PEM was
+// validated (certificates only) by ValidateExecRequest.
+func (b *DockerBackend) writeCaptureCA(taskID, pem string) error {
+	dir := b.localCaptureDir(taskID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, captureCAFile)
+	if cur, err := os.ReadFile(path); err == nil && string(cur) == pem {
+		return nil
+	}
+	tmp, err := os.CreateTemp(dir, ".ca-*.pem")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(pem); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// captureExecEnv is req.Env for the exec: with capture on, the panel's CA
+// variables (paths on the panel, not in the worker) are replaced by the
+// worker's capture CA when the proxy is chained, and dropped when it is not.
+// Without capture the env is unchanged.
+func captureExecEnv(env map[string]string, capture, chained bool) map[string]string {
+	if !capture {
+		return env
+	}
+	out := make(map[string]string, len(env)+len(captureEnvNames))
+	for k, v := range env {
+		out[k] = v
+	}
+	for _, k := range captureEnvNames {
+		delete(out, k)
+		if chained {
+			out[k] = WorkerCaptureDir + "/" + captureCAFile
+		}
+	}
+	return out
+}
+
 func scopeFingerprint(domains, cidrs []string) string {
 	d := append([]string(nil), domains...)
 	c := append([]string(nil), cidrs...)
@@ -643,6 +728,12 @@ func scopeFingerprint(domains, cidrs []string) string {
 }
 
 func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*taskContainers, error) {
+	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, nil)
+}
+
+// ensureTaskCapture is ensureTask that also sets the task's capture state;
+// nil keeps the state of the last request that set it.
+func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, capture *bool) (*taskContainers, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	if tc == nil {
@@ -650,11 +741,15 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		b.tasks[taskID] = tc
 	}
 	b.mu.Unlock()
-	return b.ensureTaskState(ctx, tc, scopeDomains, scopeCIDRs, nil)
+	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, nil, capture)
 }
 
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
 func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, epoch *uint64) (*taskContainers, error) {
+	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, epoch, nil)
+}
+
+func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, epoch *uint64, capture *bool) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
@@ -670,7 +765,23 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	tc.netName = netName
 	proxyName := "artex-egress-" + taskID
 	workerName := "artex-worker-" + taskID
+	if capture != nil {
+		tc.capture = *capture && b.cfg.CaptureUpstream != ""
+	}
+	// Capture off keeps the fingerprint of before, so the proxy of a task
+	// that never turns capture on is not recreated.
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs)
+	if tc.capture {
+		sh += "|capture=" + b.cfg.CaptureUpstream
+	}
+	// A worker without the capture CA mount (created before the runner had a
+	// capture upstream) cannot trust the recording CA: replace it.
+	if tc.capture && tc.workerID != "" && !tc.workerCapture {
+		if err := b.removeContainer(ctx, tc.workerID); err != nil {
+			return nil, err
+		}
+		tc.workerID = ""
+	}
 
 	if tc.scopeHash == sh {
 		proxyOK := tc.proxyID != "" && b.startContainer(ctx, tc.proxyID) == nil
@@ -720,18 +831,24 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		if err != nil {
 			return nil, err
 		}
+		proxyEnv := []string{
+			"ARTEX_TASK_ID=" + taskID,
+			"ARTEX_SCOPE_DOMAINS=" + strings.Join(scopeDomains, ","),
+			"ARTEX_SCOPE_CIDRS=" + strings.Join(scopeCIDRs, ","),
+			fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
+			fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
+			"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
+			"ARTEX_NEVER_CIDRS=" + never,
+		}
+		if tc.capture {
+			proxyEnv = append(proxyEnv,
+				EnvCaptureUpstream+"="+b.cfg.CaptureUpstream,
+				fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
+		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
-			"Env": []string{
-				"ARTEX_TASK_ID=" + taskID,
-				"ARTEX_SCOPE_DOMAINS=" + strings.Join(scopeDomains, ","),
-				"ARTEX_SCOPE_CIDRS=" + strings.Join(scopeCIDRs, ","),
-				fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
-				fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
-				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
-				"ARTEX_NEVER_CIDRS=" + never,
-			},
+			"Env":   proxyEnv,
 			"Labels": map[string]string{
 				LabelTask:      taskID,
 				LabelComponent: ComponentProxy,
@@ -829,6 +946,17 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				"NetworkMode": netName,
 			},
 		}
+		withCapture := b.cfg.CaptureUpstream != ""
+		if withCapture {
+			// The capture CA directory exists, empty while capture is off, so
+			// turning capture on needs no new worker.
+			if err := os.MkdirAll(b.localCaptureDir(taskID), 0o755); err != nil {
+				return nil, fmt.Errorf("create capture CA directory: %w", err)
+			}
+			hc := workerSpec["HostConfig"].(map[string]any)
+			hc["Binds"] = append(hc["Binds"].([]string), b.hostCaptureDir(ctx, taskID)+":"+WorkerCaptureDir+":ro")
+			workerSpec["Labels"].(map[string]string)[labelCaptureCA] = "1"
+		}
 		wid, err := b.createContainer(ctx, workerName, workerSpec)
 		if err != nil {
 			return nil, err
@@ -838,6 +966,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 			return nil, err
 		}
 		tc.workerID = wid
+		tc.workerCapture = withCapture
 	}
 
 	return tc, nil
@@ -861,13 +990,21 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 // Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/artex-exec-wrap
 // (zero shell interpolation, isolated process group, SIGTERM -> 5s -> SIGKILL on timeout).
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
-	tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
+	capture := req.Capture != nil
+	chained := capture && b.cfg.CaptureUpstream != ""
+	if chained {
+		if err := b.writeCaptureCA(taskID, req.Capture.CACertPEM); err != nil {
+			return ExecResponse{}, fmt.Errorf("write capture CA: %w", err)
+		}
+	}
+	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, &capture)
 	if err != nil {
 		return ExecResponse{}, err
 	}
 	tc.cleanupMu.Lock()
 	workerID := tc.workerID
 	tc.cleanupMu.Unlock()
+	req.Env = captureExecEnv(req.Env, capture, chained)
 	if workerID == "" {
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
 	}
@@ -1163,6 +1300,9 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 	if len(errs) > 0 {
 		return fmt.Errorf("delete task %s: %w", taskID, errors.Join(errs...))
 	}
+
+	// The capture CA is a public certificate; nothing else lives there.
+	_ = os.RemoveAll(b.localCaptureDir(taskID))
 
 	b.mu.Lock()
 	if b.tasks[taskID] == tc {
