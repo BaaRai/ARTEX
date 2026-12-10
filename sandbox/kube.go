@@ -409,6 +409,21 @@ func (b *KubernetesBackend) WorkerCount() int {
 	return len(b.tasks)
 }
 
+// TaskIDs returns the sorted IDs of all tracked tasks.
+func (b *KubernetesBackend) TaskIDs() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.tasks) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(b.tasks))
+	for tid := range b.tasks {
+		ids = append(ids, tid)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
 // Recover rebuilds task state from pods carrying artex.managed_by=artex-runner.
 // Only pods named by kubePodName, a valid task annotation whose hash matches
 // their label, and services with a real ClusterIP are adopted. Adopted tasks are

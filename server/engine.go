@@ -101,6 +101,7 @@ type Engine struct {
 	sandboxClient     SandboxClient
 	sandboxMode       string
 	sandboxDataDir    string
+	sandboxBusyFn     func(taskID string) bool
 	m                 *Manager
 	debounce          time.Duration
 
@@ -198,6 +199,13 @@ func (e *Engine) SetSandbox(client SandboxClient, mode, dataDir string) {
 	e.sandboxDataDir = dataDir
 }
 
+// SetSandboxBusyCheck registers a predicate reporting whether a non-worker
+// caller (such as an interactive main-agent turn) is currently using a task's
+// sandbox so terminal reaping defers until that turn ends.
+func (e *Engine) SetSandboxBusyCheck(fn func(taskID string) bool) {
+	e.sandboxBusyFn = fn
+}
+
 func (e *Engine) killSandboxTask(taskID string) {
 	if e.sandboxClient == nil || e.sandboxMode != sandbox.ModeRequired {
 		return
@@ -206,6 +214,22 @@ func (e *Engine) killSandboxTask(taskID string) {
 	defer cancel()
 	if _, err := e.sandboxClient.Kill(kctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
 		log.Printf("[sandbox] kill task %s: %v", taskID, err)
+	}
+}
+
+// reapTerminalSandbox removes a terminal task's worker container, egress proxy,
+// MCP containers, and per-task network while preserving workspace files on disk.
+func (e *Engine) reapTerminalSandbox(taskID string) {
+	if e.sandboxClient == nil || e.sandboxMode != sandbox.ModeRequired {
+		return
+	}
+	if e.sandboxBusyFn != nil && e.sandboxBusyFn(taskID) {
+		return
+	}
+	dctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := e.sandboxClient.Delete(dctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+		log.Printf("[sandbox] reap terminal task %s: %v", taskID, err)
 	}
 }
 
@@ -1146,6 +1170,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
 					log.Printf("[goalless] task %s failed to settle into done: %v", t.ID, err)
 				} else if won {
+					e.reapTerminalSandbox(t.ID)
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 						Summary: "All goals have been met, the direct-injected intents have finished executing, and the task is over"})
 				}
@@ -1222,13 +1247,18 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case met:
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
+			persisted := true
 			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
+				persisted = false
 				log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
 			}
 			// Task judged complete → cancel the running workers at once: whatever their
 			// in-flight intents produce no longer matters. The next worker-loop pass claims
 			// nothing new at the terminal gate; the cancelled ones take the "task completed" branch below and end up stopped (not blocked).
 			e.cancelExec(t.ID, agent.AbortGoalMet)
+			if persisted {
+				e.reapTerminalSandbox(t.ID)
+			}
 		default:
 			log.Printf("[planner] task %s planning finished", t.ID)
 		}

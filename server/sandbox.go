@@ -77,6 +77,112 @@ func (s *Server) checkSandboxReady(ctx context.Context) error {
 	return nil
 }
 
+func (s *Server) isTaskChatBusy(taskID string) bool {
+	if s == nil {
+		return false
+	}
+	s.chatMu.Lock()
+	busy := s.chatBusy[taskID]
+	s.chatMu.Unlock()
+	return busy
+}
+
+// isSandboxTaskStale reports whether a runner-tracked task ID belongs to a
+// numeric task that is already terminal or confirmed absent from PostgreSQL.
+// Non-numeric IDs (such as finding-retest sandboxes) and lookup errors fail
+// safe and return false.
+func (s *Server) isSandboxTaskStale(tid string) bool {
+	id, err := strconv.ParseInt(tid, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != tid {
+		return false
+	}
+	if s.engine != nil && s.engine.IsDeleting(tid) {
+		return false
+	}
+	if s.isTaskChatBusy(tid) {
+		return false
+	}
+	if s.m == nil {
+		return false
+	}
+	if t, ok := s.m.Task(tid); ok {
+		return isTerminalStatus(t.lifecycleSnapshot().Status)
+	}
+	if s.m.pg == nil {
+		return false
+	}
+	row, err := s.m.pg.GetTask(id)
+	if err != nil {
+		log.Printf("[sandbox] startup reap: lookup task %s failed (keeping container): %v", tid, err)
+		return false
+	}
+	if row == nil {
+		return true
+	}
+	return isTerminalStatus(row.Status)
+}
+
+// reapStaleSandboxes removes runner-tracked sandboxes whose tasks are already
+// terminal or deleted (including containers re-adopted by the runner's startup
+// label recovery). Live tasks and non-task sandboxes are left untouched.
+func (s *Server) reapStaleSandboxes(ctx context.Context) int {
+	if s == nil || s.sandboxClient == nil || s.sandboxMode != sandbox.ModeRequired {
+		return 0
+	}
+	hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	h, err := s.sandboxClient.Health(hctx)
+	cancel()
+	if err != nil {
+		log.Printf("[sandbox] startup stale-container check skipped: runner health failed: %v", err)
+		return 0
+	}
+	if !h.OK || !h.Docker || (h.Workers == 0 && len(h.TaskIDs) == 0) {
+		return 0
+	}
+	var candidates []string
+	if len(h.TaskIDs) > 0 {
+		for _, tid := range h.TaskIDs {
+			if s.isSandboxTaskStale(tid) {
+				candidates = append(candidates, tid)
+			}
+		}
+	} else if s.m != nil {
+		// Older runners do not report task_ids in /v1/health; fall back to
+		// reaping loaded terminal tasks when the runner reports active workers.
+		for _, t := range s.m.List() {
+			if isTerminalStatus(t.lifecycleSnapshot().Status) && !s.isTaskChatBusy(t.ID) {
+				candidates = append(candidates, t.ID)
+			}
+		}
+	}
+	reaped := 0
+	for _, tid := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		if s.engine != nil && s.engine.IsDeleting(tid) {
+			continue
+		}
+		if s.isTaskChatBusy(tid) {
+			continue
+		}
+		dctx, dcancel := context.WithTimeout(ctx, 15*time.Second)
+		_, derr := s.sandboxClient.Delete(dctx, tid)
+		dcancel()
+		if derr == nil {
+			reaped++
+			continue
+		}
+		if !errors.Is(derr, sandbox.ErrNotFound) {
+			log.Printf("[sandbox] startup reap task %s: %v", tid, derr)
+		}
+	}
+	if reaped > 0 {
+		log.Printf("[sandbox] reaped %d stale task sandbox(es) on startup", reaped)
+	}
+	return reaped
+}
+
 // taskSandboxRunInfo builds the per-task sandbox metadata (including scope
 // domains and CIDRs for the per-task egress proxy) from PostgreSQL.
 func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo {
