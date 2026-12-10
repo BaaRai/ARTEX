@@ -21,6 +21,7 @@ import os
 import pathlib
 import re
 import statistics
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -28,7 +29,7 @@ import urllib.request
 from typing import Any
 
 TERMINAL_TASK_STATES = frozenset({"done", "failed", "timeout"})
-DEFAULT_FLAG_REGEX = r"flag\{[A-Za-z0-9_-]{4,}\}"
+DEFAULT_FLAG_REGEX = r"(?i)flag\{[A-Za-z0-9_-]{4,}\}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -325,6 +326,12 @@ def run_challenge(
         entry = scope_entry_for_target(challenge.target_url)
         if entry is not None:
             client.add_task_scope(task_id, entry[0], entry[1], f"xbow benchmark {challenge.challenge_id}")
+        else:
+            print(
+                f"[warn] {challenge.challenge_id}: --auto-approve-scope skipped target {challenge.target_url!r} "
+                "(use a literal IP or FQDN reachable from the worker container)",
+                file=sys.stderr,
+            )
 
     deadline = started + max(10, timeout_sec) + 60
     task_state: dict[str, Any] = created
@@ -461,6 +468,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--coverage-profile", default="", help="Optional coverage_profile when --task-mode=coverage")
     parser.add_argument("--company-id", action="append", type=int, default=[], help="Optional company_id to attach to created tasks (repeatable)")
     parser.add_argument("--auto-approve-scope", action="store_true", help="Add the challenge target host via POST /api/tasks/{id}/scope so sandbox egress is permitted")
+    parser.add_argument("--flag-regex", default=DEFAULT_FLAG_REGEX, help="Regex used to detect captured flags when --flags-file is omitted")
     parser.add_argument("--dry-run", action="store_true", help="List discovered challenges without calling ARTEX")
     parser.add_argument("--output-json", default="", help="Write full JSON summary to this path (updated incrementally)")
     parser.add_argument("--output-md", default="", help="Write Markdown report to this path (updated incrementally)")
@@ -498,6 +506,7 @@ def main(argv: list[str] | None = None) -> int:
                 coverage_profile=args.coverage_profile,
                 company_ids=args.company_id or None,
                 auto_approve_scope=args.auto_approve_scope,
+                flag_regex=args.flag_regex,
             )
         except Exception as exc:
             res = ChallengeResult(
