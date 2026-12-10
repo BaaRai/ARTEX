@@ -333,10 +333,32 @@ func TestRetestValidationSeedingAndScope(t *testing.T) {
 
 func TestRetestRecordsEquivalentNegativeControl(t *testing.T) {
 	s, fid := newRetestServer(t)
+
+	// Simulate a pre-existing DB whose record_finding_retest_result schema lacked
+	// negative_control; seedFindingRetester must upgrade it idempotently.
+	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema #- '{properties,negative_control}' WHERE key='record_finding_retest_result'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedFindingRetester(); err != nil {
+		t.Fatal(err)
+	}
+	var hasNegProp bool
+	if err := s.m.pg.QueryRow(`SELECT COALESCE(schema->'properties','{}'::jsonb) ? 'negative_control' FROM tools WHERE key='record_finding_retest_result'`).Scan(&hasNegProp); err != nil || !hasNegProp {
+		t.Fatalf("expected existing DB schema to gain negative_control, got hasNegProp=%v err=%v", hasNegProp, err)
+	}
+
 	var calls atomic.Int32
 	setRetestProvider(s, retestProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		switch calls.Add(1) {
 		case 1:
+			// Empty evidence must still be rejected even when negative_control is provided.
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{
+				Type:  llm.BlockToolUse,
+				ID:    "neg-empty-evidence",
+				Name:  "record_finding_retest_result",
+				Input: json.RawMessage(`{"verdict":"fixed","summary":"fixed","evidence":"   ","negative_control":"GET /orders/1 returned 200"}`),
+			}}}, "tool_use", llm.Usage{}, nil
+		case 2:
 			// Oversized negative_control must be rejected cleanly.
 			huge := strings.Repeat("a", 4001)
 			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{
@@ -345,7 +367,7 @@ func TestRetestRecordsEquivalentNegativeControl(t *testing.T) {
 				Name:  "record_finding_retest_result",
 				Input: json.RawMessage(`{"verdict":"reproduced","summary":"still vulnerable","evidence":"payload returned admin row","negative_control":"` + huge + `"}`),
 			}}}, "tool_use", llm.Usage{}, nil
-		case 2:
+		case 3:
 			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{
 				Type:  llm.BlockToolUse,
 				ID:    "neg-valid",

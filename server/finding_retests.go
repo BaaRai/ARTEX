@@ -183,6 +183,9 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				if err := json.Unmarshal(in, &a); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
+				if strings.TrimSpace(a.Evidence) == "" {
+					return actool.Errorf("evidence is required"), nil
+				}
 				neg := strings.TrimSpace(a.NegativeControl)
 				if len([]rune(neg)) > 4000 {
 					return actool.Errorf("negative_control exceeds maximum length of 4000 characters"), nil
@@ -211,6 +214,9 @@ func (s *Server) seedFindingRetester() error {
 		bindings, _ := json.Marshal([]string{db.FindingRetestAgentKey})
 		if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, bindings); err != nil {
 			return err
+		}
+		if t.Name() == "record_finding_retest_result" {
+			s.upgradeFindingRetestResultSchema(schema)
 		}
 	}
 	const flag = "finding_retester_seed_v1"
@@ -258,5 +264,27 @@ func (s *Server) finishRetest(id int64, status, reason string) {
 	if err := s.m.pg.FinishFindingRetest(id, status, reason); err != nil {
 		// Surface failure to the conversation runner rather than inventing a result.
 		log.Printf("[retest %d] finish: %v", id, err)
+	}
+}
+
+// upgradeFindingRetestResultSchema adds optional properties introduced after
+// initial seeding (such as negative_control) to existing databases without
+// overwriting operator customizations.
+func (s *Server) upgradeFindingRetestResultSchema(raw []byte) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return
+	}
+	var properties map[string]json.RawMessage
+	if err := json.Unmarshal(obj["properties"], &properties); err != nil {
+		return
+	}
+	prop := properties["negative_control"]
+	if len(prop) == 0 {
+		return
+	}
+	if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties','negative_control'],$1::jsonb,true),updated_at=now()
+WHERE key='record_finding_retest_result' AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? 'negative_control')`, string(prop)); err != nil {
+		log.Printf("[retest] upgrade record_finding_retest_result.negative_control: %v", err)
 	}
 }

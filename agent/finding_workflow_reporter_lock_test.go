@@ -58,3 +58,29 @@ func TestFindingWorkflowStripsExecutionAndProbingToolsFromReporter(t *testing.T)
 		})
 	}
 }
+
+func TestAssembleChatToolsBlocksWebFetchForReporter(t *testing.T) {
+	prevSandbox := CurrentSandboxExecutor()
+	t.Cleanup(func() { SetSandboxExecutor(prevSandbox) })
+	SetSandboxExecutor(nil) // ARTEX_SANDBOX=off: chat.go adds WebFetch for normal chat agents
+
+	repTools, _, cleanupRep := assembleChatTools(t.Context(), "reporter", t.TempDir(), "", "")
+	defer cleanupRep()
+	for _, tl := range repTools {
+		if isReporterForbiddenTool("reporter", tl.Name()) {
+			t.Errorf("assembleChatTools exposed forbidden tool %q to reporter", tl.Name())
+		}
+	}
+
+	penTools, _, cleanupPen := assembleChatTools(t.Context(), "pentest", t.TempDir(), "", "")
+	defer cleanupPen()
+	hasWebFetch := false
+	for _, tl := range penTools {
+		if tl.Name() == "WebFetch" {
+			hasWebFetch = true
+		}
+	}
+	if !hasWebFetch {
+		t.Errorf("assembleChatTools unexpectedly removed WebFetch from pentest")
+	}
+}
