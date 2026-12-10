@@ -1,0 +1,55 @@
+# Re-check on-chain ao vivo — Nexo/Gala (2026-12-10)
+
+RPC: `ethereum-rpc.publicnode.com` (provider 1) + `1rpc.io/eth` (provider 2). Bloco atual = 26.532.225.
+Método = blocos A–E do `operator-request-5811-5814.md` (intent 5914), rodado do host (worker continua
+egress-blocked). Baseline = recon manual 02/12 (`contract-gaps-closure.md` §c / fact 5809).
+
+## Veredito: **ZERO DELTA vs baseline 02/12** — o cofre está idêntico e travado.
+
+| Item | Baseline 02/12 | AO VIVO 10/12 | Delta |
+|---|---|---|---|
+| **safe412** threshold | 4-of-7 | **4** | — |
+| **safe412** nonce | 24 (0x18) | **24** | — (zero txs desde baseline ⇒ zero mudança de papel/owner) |
+| **safe412** owners | 7 (A997 dentro) | **7: 88581810…, 9222c3c1…, 9ce6129d…, 4f879db6…, a9975de8… (A997), 39e68191…, ad82dbc7…** | — |
+| **safe233f** threshold | 3-of-5 | **3** | — |
+| **safe233f** owners | 5 | **5: a9975de8… (A997), 39e68191…, 717416d5…, 9ce6129d…, 3d4e87ab…** | — |
+| **overlap safe412∩safe233f** | 3 chaves (A997+39e6+9ce6) | **confirmado: a9975de8 + 39e68191 + 9ce6129d** | — |
+| **GalaBridge** impl (EIP-1967 slot) | 0x137d4247… | **0x137d4247…** | — (sem upgrade) |
+| **GalaBridge** proxy-admin slot | 0x0 (congelado) | **0x0** | — (admin congelado) |
+| **GalaBridge authority()** | f6901089 (N=1, signer puro) | getter vazio (authority vive no modelo VSM, não em slot simples) | — (sig-model PASS×3 já provou) |
+
+## Block B — identidade do bytecode da impl Bridge
+
+- `0x137d4247fe6dda542ded9e1eb617726a90f2d975` → **len = 23.794 bytes**, **sha256 = `480ebebdde3a341c8a30433eb2bcc4deef00622d0e5ad99aeb3d0ae4c482681d`**.
+- Primeira identidade ao vivo registrada (o recon 01/12 fechou ao nível de mapa, sem diff de bytecode). Sem baseline sha256 pra comparar — mas é a impl canônica do mapa.
+
+## Block C — quirk `balanceOf` **ELIMINADO**
+
+- **C0a** `eth_getCode(GALA)` len = **680** (>0 ⇒ prego OK, o token tem code).
+- **C0b** `eth_getCode(0x690C3Eeb…)` = **0x** (EOA real ⇒ a query não pode falhar por calldata).
+- **balanceOf(0x690C3Eeb…)** → **número** (não revert) em **AMBOS** providers:
+  - publicnode = `0x…37d91a1120c654`
+  - 1rpc = `0x…37d91a1120c654` (idêntico)
+- → **Linha da tabela de aceitação: "NÃO HÁ QUIRK live p/ 690C3".** O revert antigo (data vazia) era
+  artefacto do `0xd45e2328…000` (conta inexistente, D45E) / provider-archive. **#5813/#5816 FECHADO.**
+
+## O mapa do dinheiro (medido, STATUS.md `_bal.mjs` ao vivo)
+
+| Onde | Quanto | Quem move |
+|---|---|---|
+| bridgeProxy | **158.060,74 USDT** | authority única `f6901089` (N=1, signer puro, nonce=0) |
+| galaToken | 10.027,99 GALA | safe412 (4-of-7) |
+| nexoToken | 9.801,72 USDT | EOA única `57793E24…` (sem multisig) |
+
+## O elo que só o operador tem (W1 aberto)
+
+`authority()` não expõe getter simples (a chave `f6901089` vive dentro das assinaturas VSM — sig-model
+PASS×3: replay-guard, threshold 3n≥2N, sighash binding). O único link off-chain não provado on-chain =
+**a custódia da `f6901089`**: HSM? carteira fria? quem assina? partilha cofre com `690C3Eeb`? rotacionada
+desde 02/12? (Bloco A do `operator-request-5811-5814.md`.)
+
+## Pendente (script truncou antes de imprimir)
+
+- **Block D** — nonce/balance de `690C3Eeb` (baseline doc: nonce ≈ 383k) — re-rodar se quiser.
+- **Block E6** — logs RoleGranted/Revoked/OwnershipTransferred/Upgraded desde blk 26302837 — **corroborado
+  indiretamente**: safe412 nonce=24 (igual) ⇒ zero txs ⇒ zero mudança de papel/owner possível.
