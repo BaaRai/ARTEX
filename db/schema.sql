@@ -1297,6 +1297,11 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_note TEXT NOT NULL DE
 -- tested and did not work; confidence_rationale is why the conclusion holds.
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS counterevidence TEXT NOT NULL DEFAULT '';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS confidence_rationale TEXT NOT NULL DEFAULT '';
+-- R2 canary (XBOW-style): the secret token the worker planted/identified for a
+-- boundary-leak (IDOR / business-logic) finding. When non-empty, the deterministic
+-- precheck replays the bound request and runs validators.ValidateCanary — recovery
+-- CONFIRMS (the boundary leaked), stable absence REFUTES. Empty = class heuristic.
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS canary TEXT NOT NULL DEFAULT '';
 -- Report stage after triage (none / submitted / accepted / rejected / duplicate).
 -- Separate from status so a finding can be confirmed and submitted at once; RSI
 -- lessons still read status. Server whitelist, no CHECK (same as status).
