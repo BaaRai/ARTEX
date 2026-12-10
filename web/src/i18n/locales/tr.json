@@ -2861,5 +2861,6 @@
   "decisions from egress.jsonl": "egress.jsonl içindeki kararlar",
   "The per-task audit file is not being written yet.": "Görev denetim dosyası henüz yazılmıyor.",
   "No decisions recorded yet.": "Henüz karar kaydedilmedi.",
-  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor."
+  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor.",
+  "Format JSON": "JSON biçimlendir"
 }

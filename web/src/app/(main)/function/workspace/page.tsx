@@ -351,7 +351,11 @@ export default function WorkspacePage() {
                       </TabsList>
                     </div>
                     <TabsContent value="preview" className="flex min-h-0 flex-col">
-                      <WorkspaceTextPreview content={edit.content} kind={workspacePreviewKind(edit.file.path)} />
+                      <WorkspaceTextPreview
+                        content={edit.content}
+                        kind={workspacePreviewKind(edit.file.path)}
+                        path={edit.file.path}
+                      />
                     </TabsContent>
                     <TabsContent value="edit" className="min-h-0 p-3">
                       <Textarea

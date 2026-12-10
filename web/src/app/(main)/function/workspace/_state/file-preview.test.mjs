@@ -6,6 +6,14 @@ import {
   workspaceImageType,
   workspacePreviewKind,
 } from "./file-preview.ts";
+import {
+  detectSyntaxLanguage,
+  MAX_HIGHLIGHT_LINE_CHARS,
+  MAX_PRETTY_JSON_CHARS,
+  syntaxLanguageFromFence,
+  tokenizeLine,
+  tryPrettyJson,
+} from "./syntax-highlight.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -67,4 +75,77 @@ test("decodeTail treats NUL bytes and invalid UTF-8 as binary", () => {
 test("decodeTail leaves out a character cut off at the end", () => {
   const bytes = utf8("x\nline é");
   assert.equal(decodeTail(bytes.subarray(0, bytes.length - 1)), "line ");
+});
+
+test("detectSyntaxLanguage maps common code and config extensions", () => {
+  assert.equal(detectSyntaxLanguage("app/main.py"), "python");
+  assert.equal(detectSyntaxLanguage("web/index.tsx"), "javascript");
+  assert.equal(detectSyntaxLanguage("api/login.php"), "php");
+  assert.equal(detectSyntaxLanguage("public/index.html"), "html");
+  assert.equal(detectSyntaxLanguage("config/data.json"), "json");
+  assert.equal(detectSyntaxLanguage("db/schema.sql"), "sql");
+  assert.equal(detectSyntaxLanguage("deploy/docker-compose.yml"), "yaml");
+  assert.equal(detectSyntaxLanguage("Dockerfile"), "shell");
+  assert.equal(detectSyntaxLanguage("notes.txt"), "plain");
+});
+
+test("tokenizeLine highlights JSON, Python, PHP, and HTML tokens", () => {
+  const json = tokenizeLine('  "ok": true, "n": 42', "json");
+  assert.ok(json.some((t) => t.kind === "property" && t.text === '"ok"'));
+  assert.ok(json.some((t) => t.kind === "boolean" && t.text === "true"));
+  assert.ok(json.some((t) => t.kind === "number" && t.text === "42"));
+
+  const py = tokenizeLine("def greet(name): # hi", "python");
+  assert.ok(py.some((t) => t.kind === "keyword" && t.text === "def"));
+  assert.ok(py.some((t) => t.kind === "function" && t.text === "greet"));
+  assert.ok(py.some((t) => t.kind === "comment" && t.text === "# hi"));
+
+  const php = tokenizeLine("<?php echo $user; ?>", "php");
+  assert.ok(php.some((t) => t.kind === "tag" && t.text === "<?php"));
+  assert.ok(php.some((t) => t.kind === "keyword" && t.text === "echo"));
+  assert.ok(php.some((t) => t.kind === "variable" && t.text === "$user"));
+
+  const html = tokenizeLine('<a href="https://example.com">link</a>', "html");
+  assert.ok(html.some((t) => t.kind === "tag" && t.text === "a"));
+  assert.ok(html.some((t) => t.kind === "property" && t.text === "href"));
+  assert.ok(html.some((t) => t.kind === "string" && t.text === '"https://example.com"'));
+});
+
+test("syntaxLanguageFromFence resolves Markdown fenced code languages", () => {
+  assert.equal(syntaxLanguageFromFence("language-python"), "python");
+  assert.equal(syntaxLanguageFromFence("language-typescript"), "javascript");
+  assert.equal(syntaxLanguageFromFence("bash"), "shell");
+  assert.equal(syntaxLanguageFromFence("language-json"), "json");
+  assert.equal(syntaxLanguageFromFence("language-unknown"), "plain");
+  assert.equal(syntaxLanguageFromFence(""), "plain");
+});
+
+test("tokenizeLine enforces line length bound and resists ReDoS on minified input", () => {
+  const langs = ["javascript", "python", "php", "html", "css", "sql", "yaml", "json", "shell"];
+  const minified = "const a='".repeat(12_000) + "';" + '<div a="b" '.repeat(2_000) + ">";
+  assert.ok(minified.length > MAX_HIGHLIGHT_LINE_CHARS);
+
+  const start = performance.now();
+  for (const lang of langs) {
+    const tokens = tokenizeLine(minified, lang);
+    assert.equal(tokens.length, 1);
+    assert.equal(tokens[0].kind, "plain");
+    assert.equal(tokens[0].text, minified);
+  }
+  // Also stress just under MAX_HIGHLIGHT_LINE_CHARS with adversarial repeated tokens.
+  const nearCap = `${"a".repeat(500)}="${'\\"'.repeat(300)}" /* ${"*".repeat(300)}`;
+  assert.ok(nearCap.length <= MAX_HIGHLIGHT_LINE_CHARS);
+  for (const lang of langs) {
+    const tokens = tokenizeLine(nearCap, lang);
+    assert.equal(tokens.map((t) => t.text).join(""), nearCap);
+  }
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 200, `expected bounded tokenization <200ms, took ${elapsedMs.toFixed(1)}ms`);
+});
+
+test("tryPrettyJson formats valid JSON and enforces byte bound", () => {
+  assert.equal(tryPrettyJson('{"a":1,"b":[true]}'), '{\n  "a": 1,\n  "b": [\n    true\n  ]\n}');
+  assert.equal(tryPrettyJson("not json"), null);
+  const oversized = `{"k":"${"x".repeat(MAX_PRETTY_JSON_CHARS)}"}`;
+  assert.equal(tryPrettyJson(oversized), null);
 });
