@@ -2861,5 +2861,21 @@
   "decisions from egress.jsonl": "egress.jsonl içindeki kararlar",
   "The per-task audit file is not being written yet.": "Görev denetim dosyası henüz yazılmıyor.",
   "No decisions recorded yet.": "Henüz karar kaydedilmedi.",
-  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor."
+  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor.",
+  "Server URL": "Sunucu URL'si",
+  "Leave empty for ntfy.sh; fill in your own server when self-hosting": "ntfy.sh için boş bırakın; kendi sunucunuzu barındırıyorsanız adresini girin",
+  "Topic": "Konu",
+  "Subscribe to this topic in the ntfy app. On a public server, anyone who knows the name can read it: pick a hard-to-guess one": "ntfy uygulamasında bu konuya abone olun. Herkese açık bir sunucuda adı bilen herkes okuyabilir: tahmin edilmesi zor bir ad seçin",
+  "Access token": "Erişim belirteci",
+  "Optional; takes precedence over username/password": "İsteğe bağlı; kullanıcı adı/paroladan önceliklidir",
+  "Automatic (by severity)": "Otomatik (önem derecesine göre)",
+  "1 · Min": "1 · En düşük",
+  "2 · Low": "2 · Düşük",
+  "3 · Default": "3 · Varsayılan",
+  "4 · High": "4 · Yüksek",
+  "5 · Urgent": "5 · Acil",
+  "Task progress": "Görev ilerlemesi",
+  "Off (findings only)": "Kapalı (yalnızca bulgular)",
+  "Milestones: task running / finished": "Kilometre taşları: görev çalışıyor / bitti",
+  "Verbose: milestones + every finished intent": "Ayrıntılı: kilometre taşları + biten her niyet"
 }

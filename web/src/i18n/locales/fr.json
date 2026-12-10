@@ -2861,5 +2861,21 @@
   "decisions from egress.jsonl": "décisions issues de egress.jsonl",
   "The per-task audit file is not being written yet.": "Le fichier d'audit de la tâche n'est pas encore écrit.",
   "No decisions recorded yet.": "Aucune décision enregistrée pour l'instant.",
-  "Older entries are not shown.": "Les entrées plus anciennes ne sont pas affichées."
+  "Older entries are not shown.": "Les entrées plus anciennes ne sont pas affichées.",
+  "Server URL": "URL du serveur",
+  "Leave empty for ntfy.sh; fill in your own server when self-hosting": "Laissez vide pour ntfy.sh ; indiquez votre propre serveur si vous l'hébergez",
+  "Topic": "Sujet",
+  "Subscribe to this topic in the ntfy app. On a public server, anyone who knows the name can read it: pick a hard-to-guess one": "Abonnez-vous à ce sujet dans l'application ntfy. Sur un serveur public, quiconque connaît le nom peut le lire : choisissez un nom difficile à deviner",
+  "Access token": "Jeton d'accès",
+  "Optional; takes precedence over username/password": "Facultatif ; prioritaire sur le nom d'utilisateur et le mot de passe",
+  "Automatic (by severity)": "Automatique (selon la gravité)",
+  "1 · Min": "1 · Minimale",
+  "2 · Low": "2 · Basse",
+  "3 · Default": "3 · Par défaut",
+  "4 · High": "4 · Haute",
+  "5 · Urgent": "5 · Urgente",
+  "Task progress": "Progression des tâches",
+  "Off (findings only)": "Désactivé (vulnérabilités uniquement)",
+  "Milestones: task running / finished": "Étapes : tâche en cours / terminée",
+  "Verbose: milestones + every finished intent": "Détaillé : étapes + chaque intention terminée"
 }

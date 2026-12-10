@@ -2861,5 +2861,21 @@
   "decisions from egress.jsonl": "decisões de egress.jsonl",
   "The per-task audit file is not being written yet.": "O arquivo de auditoria da tarefa ainda não está sendo gravado.",
   "No decisions recorded yet.": "Nenhuma decisão registrada ainda.",
-  "Older entries are not shown.": "Entradas mais antigas não são exibidas."
+  "Older entries are not shown.": "Entradas mais antigas não são exibidas.",
+  "Server URL": "URL do servidor",
+  "Leave empty for ntfy.sh; fill in your own server when self-hosting": "Deixe em branco para ntfy.sh; informe seu próprio servidor se for auto-hospedado",
+  "Topic": "Tópico",
+  "Subscribe to this topic in the ntfy app. On a public server, anyone who knows the name can read it: pick a hard-to-guess one": "Inscreva-se neste tópico no app ntfy. Em um servidor público, qualquer pessoa que saiba o nome pode lê-lo: escolha um nome difícil de adivinhar",
+  "Access token": "Token de acesso",
+  "Optional; takes precedence over username/password": "Opcional; tem prioridade sobre usuário/senha",
+  "Automatic (by severity)": "Automática (pela gravidade)",
+  "1 · Min": "1 · Mínima",
+  "2 · Low": "2 · Baixa",
+  "3 · Default": "3 · Padrão",
+  "4 · High": "4 · Alta",
+  "5 · Urgent": "5 · Urgente",
+  "Task progress": "Progresso das tarefas",
+  "Off (findings only)": "Desligado (apenas vulnerabilidades)",
+  "Milestones: task running / finished": "Marcos: tarefa em execução / concluída",
+  "Verbose: milestones + every finished intent": "Detalhado: marcos + cada intenção concluída"
 }

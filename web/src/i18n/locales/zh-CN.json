@@ -2861,5 +2861,21 @@
   "decisions from egress.jsonl": "egress.jsonl 中的决策",
   "The per-task audit file is not being written yet.": "任务的审计文件尚未写入。",
   "No decisions recorded yet.": "尚未记录任何决策。",
-  "Older entries are not shown.": "更早的条目未显示。"
+  "Older entries are not shown.": "更早的条目未显示。",
+  "Server URL": "服务器地址",
+  "Leave empty for ntfy.sh; fill in your own server when self-hosting": "留空使用 ntfy.sh；自建时填写自己的服务器地址",
+  "Topic": "主题",
+  "Subscribe to this topic in the ntfy app. On a public server, anyone who knows the name can read it: pick a hard-to-guess one": "在 ntfy 应用中订阅此主题。在公共服务器上，知道名称的人都能读取：请选择难以猜测的名称",
+  "Access token": "访问令牌",
+  "Optional; takes precedence over username/password": "可选；优先于用户名/密码",
+  "Automatic (by severity)": "自动（按严重程度）",
+  "1 · Min": "1 · 最低",
+  "2 · Low": "2 · 低",
+  "3 · Default": "3 · 默认",
+  "4 · High": "4 · 高",
+  "5 · Urgent": "5 · 紧急",
+  "Task progress": "任务进度",
+  "Off (findings only)": "关闭（仅漏洞）",
+  "Milestones: task running / finished": "里程碑：任务运行 / 结束",
+  "Verbose: milestones + every finished intent": "详细：里程碑 + 每个完成的意图"
 }
