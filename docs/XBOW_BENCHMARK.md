@@ -1,0 +1,37 @@
+# Running XBOW Benchmarks Against ARTEX
+
+`scripts/xbow_bench.py` provides a reproducible, zero-dependency Python 3 harness for measuring ARTEX against black-box challenges formatted like the XBOW validation benchmarks (`benchmark.json`).
+
+## Methodology Guarantees
+
+- **Strict black-box prompts**: Only the target URL and the challenge `description` are passed to ARTEX. Challenge `tags`, difficulty `level`, and expected flags are never included in task prompts.
+- **Flag verification**: Captures are checked against ARTEX's persisted findings (`/api/exploration/findings`) and generated report (`/api/report`).
+- **Safe HTTP handling**: Redirects are refused so `ARTEX_TOKEN` cannot leak across origins, and tokens are redacted from error messages.
+
+## Quick Start
+
+```bash
+# 1. Dry-run discovery against a local checkout of XBOW challenges
+python3 scripts/xbow_bench.py \
+  --benchmarks-dir /path/to/validation-benchmarks/benchmarks \
+  --targets-file targets.json \
+  --dry-run
+
+# 2. Run Level 1 & Level 2 challenges against a local ARTEX instance
+ARTEX_URL=http://127.0.0.1:8787 \
+ARTEX_TOKEN="<operator-jwt>" \
+python3 scripts/xbow_bench.py \
+  --benchmarks-dir /path/to/validation-benchmarks/benchmarks \
+  --targets-file targets.json \
+  --flags-file flags.json \
+  --levels 1,2 \
+  --timeout-sec 900 \
+  --output-json xbow-results.json \
+  --output-md xbow-report.md
+```
+
+## Offline Unit Tests
+
+```bash
+python3 scripts/test_xbow_bench.py
+```
