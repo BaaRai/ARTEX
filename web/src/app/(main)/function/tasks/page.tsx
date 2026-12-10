@@ -144,7 +144,6 @@ import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
 import {
-  type CategoryManagementView,
   categoryManagementSheetReducer,
   initialCategoryManagementSheetState,
 } from "./_state/category-management-sheet.reducer";
@@ -2844,8 +2843,6 @@ function CategoryManagementSheet({
   const { pending: saving } = state.requests.save;
   const { pending: deleting } = state.requests.delete;
   const { movingTaskID, activeTaskID } = state.drag;
-  const selectView = (view: CategoryManagementView, name: string) =>
-    dispatch({ type: "viewSelected", view, draftName: name });
   const wasOpen = React.useRef(false);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -2883,15 +2880,15 @@ function CategoryManagementSheet({
   const activeTask = React.useMemo(() => tasks.find((task) => task.id === activeTaskID) ?? null, [activeTaskID, tasks]);
 
   const selectCategory = (category: TaskCategory) => {
-    selectView(category.id, category.name);
+    dispatch({ type: "viewSelected", view: category.id, draftName: category.name });
   };
 
   const selectUncategorized = () => {
-    selectView("uncategorized", "");
+    dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" });
   };
 
   const startNew = () => {
-    selectView("new", "");
+    dispatch({ type: "viewSelected", view: "new", draftName: "" });
   };
 
   async function saveCategory() {
@@ -2901,7 +2898,7 @@ function CategoryManagementSheet({
     try {
       if (selectedView === "new") {
         const created = await api.createTaskCategory(name);
-        selectView(created.id, created.name);
+        dispatch({ type: "viewSelected", view: created.id, draftName: created.name });
         toast.success(t("Category created"));
       } else {
         const updated = await api.renameTaskCategory(selectedView, name);
