@@ -336,25 +336,29 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           findings: findingsResp,
         });
         // coverage is independent + may 503 when no asset store — fetch separately so
-        // its failure never blocks the others.
+        // its failure never blocks the others. GET /tasks/{id}/coverage already embeds
+        // `frontier` in coverage mode; only fall back to /coverage/frontier if absent.
         api
           .taskCoverage(taskId)
           .then((c) => {
-            if (!cancelled) dispatch({ type: "coverageLoaded", coverage: c });
+            if (cancelled) return;
+            dispatch({ type: "coverageLoaded", coverage: c });
+            if (c.frontier) {
+              dispatch({ type: "frontierLoaded", frontier: c.frontier });
+            } else if (taskResp.task_mode === "coverage") {
+              api
+                .taskCoverageFrontier(taskId)
+                .then((f) => {
+                  if (!cancelled) dispatch({ type: "frontierLoaded", frontier: f });
+                })
+                .catch(() => {
+                  // Degrade gracefully when frontier endpoint is unavailable or transient.
+                });
+            }
           })
           .catch(() => {
             // A transient coverage failure is retried by the next poll.
           });
-        if (taskResp.task_mode === "coverage") {
-          api
-            .taskCoverageFrontier(taskId)
-            .then((f) => {
-              if (!cancelled) dispatch({ type: "frontierLoaded", frontier: f });
-            })
-            .catch(() => {
-              // Degrade gracefully when frontier endpoint is unavailable or transient.
-            });
-        }
       } catch {
         // transient errors are ignored; the next poll will retry
       } finally {

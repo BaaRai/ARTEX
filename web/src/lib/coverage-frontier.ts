@@ -36,40 +36,55 @@ export function parseFactScope(payload?: string): ParsedFactScope {
   }
   const obj = parsed as Record<string, unknown>;
   const rawWarning = obj.scope_warning;
-  const warning = typeof rawWarning === "string" && rawWarning.trim() ? rawWarning.trim() : null;
+  const explicitWarning = typeof rawWarning === "string" && rawWarning.trim() ? rawWarning.trim() : null;
+  const outcome = typeof obj.outcome === "string" ? obj.outcome.trim().toLowerCase() : "";
 
   const rawScope = obj.observation_scope;
-  if (!rawScope || typeof rawScope !== "object" || Array.isArray(rawScope)) {
-    return { scope: null, warning };
+  let scope: FactObservationScope | null = null;
+  if (rawScope && typeof rawScope === "object" && !Array.isArray(rawScope)) {
+    const s = rawScope as Record<string, unknown>;
+    const candidate: FactObservationScope = {};
+    if (typeof s.host === "string" && s.host.trim()) candidate.host = s.host.trim();
+    if (typeof s.path === "string" && s.path.trim()) candidate.path = s.path.trim();
+    if (typeof s.method === "string" && s.method.trim()) candidate.method = s.method.trim().toUpperCase();
+    if (typeof s.actor === "string" && s.actor.trim()) candidate.actor = s.actor.trim();
+    if (
+      typeof s.status_code === "number" &&
+      Number.isInteger(s.status_code) &&
+      s.status_code >= 100 &&
+      s.status_code <= 599
+    ) {
+      candidate.status_code = s.status_code;
+    }
+    if (Array.isArray(s.untested_dimensions)) {
+      const dims = s.untested_dimensions
+        .filter((d): d is string => typeof d === "string" && d.trim().length > 0)
+        .map((d) => d.trim());
+      if (dims.length > 0) candidate.untested_dimensions = dims;
+    }
+    const hasAny =
+      candidate.host !== undefined ||
+      candidate.path !== undefined ||
+      candidate.method !== undefined ||
+      candidate.actor !== undefined ||
+      candidate.status_code !== undefined ||
+      Boolean(candidate.untested_dimensions?.length);
+    if (hasAny) scope = candidate;
   }
-  const s = rawScope as Record<string, unknown>;
-  const scope: FactObservationScope = {};
-  if (typeof s.host === "string" && s.host.trim()) scope.host = s.host.trim();
-  if (typeof s.path === "string" && s.path.trim()) scope.path = s.path.trim();
-  if (typeof s.method === "string" && s.method.trim()) scope.method = s.method.trim().toUpperCase();
-  if (typeof s.actor === "string" && s.actor.trim()) scope.actor = s.actor.trim();
-  if (
-    typeof s.status_code === "number" &&
-    Number.isInteger(s.status_code) &&
-    s.status_code >= 100 &&
-    s.status_code <= 599
-  ) {
-    scope.status_code = s.status_code;
+
+  let warning = explicitWarning;
+  if (!warning && outcome === "negative") {
+    const hasActor = Boolean(scope?.actor);
+    const hasMethod = Boolean(scope?.method);
+    if (!hasActor && !hasMethod) {
+      warning = "unscoped_negative: actor and method not recorded (other identities/methods remain untested)";
+    } else if (!hasActor) {
+      warning = "unscoped_negative: actor not recorded (other identities/roles remain untested)";
+    } else if (!hasMethod) {
+      warning = "unscoped_negative: method not recorded (other methods remain untested)";
+    }
   }
-  if (Array.isArray(s.untested_dimensions)) {
-    const dims = s.untested_dimensions
-      .filter((d): d is string => typeof d === "string" && d.trim().length > 0)
-      .map((d) => d.trim());
-    if (dims.length > 0) scope.untested_dimensions = dims;
-  }
-  const hasAny =
-    scope.host !== undefined ||
-    scope.path !== undefined ||
-    scope.method !== undefined ||
-    scope.actor !== undefined ||
-    scope.status_code !== undefined ||
-    Boolean(scope.untested_dimensions?.length);
-  return { scope: hasAny ? scope : null, warning };
+  return { scope, warning };
 }
 
 /**
