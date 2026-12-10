@@ -190,6 +190,44 @@ ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetac
 
 - **No scope drift (`approved_by_operator`)**: Only operator-approved `task_scope` rows (`approved_by_operator = true`, set exclusively via the operator API/UI or `TaskCreateOptions.CompanyIDs`) and operator `task_intercept_rules` grant sandbox egress to Bash, `WebFetch`, and the shared browser. Agent-added (`add_task_scope`), auto-added (`insert_assets`), and expanded rows are coverage-only (`approved_by_operator = false`). Tasks with no approved scope deny all egress by default.
 
+### Traffic capture of worker commands
+
+With traffic capture on and `ARTEX_CAPTURE_UPSTREAM` set on the runner (the compose files set it to
+`artex:8788` and attach the panel to `egress-net`), the HTTP(S) traffic of a sandboxed worker's
+commands lands in the traffic store, as a local Bash command's does:
+
+1. The worker's `HTTP_PROXY` / `HTTPS_PROXY` stay `artex-egress-<id>:3128`. The egress proxy checks
+   each plain-HTTP request and each `CONNECT` against the task policy (scope, never-list), with the
+   same denial and the same audit entry (`http`, `https-connect`) as without capture.
+2. An allowed request is handed to the recording proxy at `ARTEX_CAPTURE_UPSTREAM` with the
+   `Proxy-Authorization` marker `artex-capture:<direct port>`; the recording proxy records it (and
+   paces it under the noise profile, as it paces local Bash).
+3. The recording proxy has no destination check, so for a marked connection it never dials a target:
+   every upstream connection of that client connection (the `CONNECT` target, a plain-HTTP request,
+   a request in the intercepted tunnel that names another host, a WebSocket) goes back to the same
+   egress proxy's direct leg on `:3129`, at the peer address of the marked connection. The direct
+   leg is the same policy without the chain: it checks, pins and dials the target and logs
+   `capture-http` / `capture-https-connect` entries (denials included).
+
+Every connection to a target is therefore still opened by the task's egress proxy under its policy;
+a redirect is a new proxy request and is checked again, and a name that rebinds between the two legs
+is refused by the direct leg. If the recording proxy cannot be reached, an allowed request fails with
+`502` rather than being sent unrecorded.
+
+The runner writes the recording CA (certificates only; the request is refused otherwise) to
+`<audit root>/_capture-ca/<id>/ca.pem` and mounts that directory read-only at `/etc/artex-capture`
+in the worker; while capture is on each command gets `SSL_CERT_FILE`, `CURL_CA_BUNDLE`,
+`REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS` pointing at it, in place of the
+panel's own CA path. Turning capture on or off recreates the task's egress proxy (not the worker).
+With capture off, or `ARTEX_CAPTURE_UPSTREAM` empty, the proxy dials targets directly as before.
+
+Limits: SOCKS5 (`ALL_PROXY`, the `nmap` wrapper) is not recorded, so a connect scan still reports a
+port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`,
+or uses the direct leg itself, is enforced but not recorded. Chained traffic does not use the
+global egress proxy (the egress proxy dials targets, as it always did in sandbox mode). Exchanges
+are stored by host like every other capture. This is the Docker backend; the Kubernetes backend
+ignores the capture state.
+
 ### Operator Scope Writers & Archive Restore Semantics
 
 | Write path | Sets `approved_by_operator` | Notes |
