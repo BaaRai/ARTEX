@@ -171,6 +171,14 @@ func RunDeterministicPrecheck(ctx context.Context, c validators.Client, f *db.DB
 		// supersedes the wire reflection — real execution beats reflection. A nil
 		// victim (no shared browser, or no task scope) falls through to the wire.
 		res = validators.ValidateVictimGoto(ctx, victim[0], snap)
+		// gotcha #3 fail-open: o browser é one-run-at-a-time — se um agent segura o
+		// lease (ou o Chromium sumiu / o TLS quebrou / a página ficou instável), o
+		// stage de browser não alcança veredito sozinho. Cai na reflexão de wire (a
+		// validação determinística antiga) em vez de cravar inconclusivo. Confirmed /
+		// Refuted firmes não são tocados; só o inconclusivo degrada.
+		if res.Outcome == validators.Inconclusive {
+			res = validators.ValidateXSS(ctx, c, snap)
+		}
 	default:
 		res = probe(ctx, c, snap)
 	}
