@@ -714,3 +714,26 @@ func (d *DB) NotificationStatsSnapshot(ctx context.Context) (*NotificationStats,
 	}
 	return &s, nil
 }
+
+// FindingSeverityCountsForTask counts a task's findings by severity, for the
+// task-finished progress push. False positives, duplicates and ignored ones are
+// left out: the push answers "what did this run find".
+func (d *DB) FindingSeverityCountsForTask(ctx context.Context, taskID int64) (map[string]int, error) {
+	rows, err := d.QueryContext(ctx, `SELECT severity, count(*) FROM findings
+		WHERE task_id=$1 AND status NOT IN ('false_positive','duplicate','ignored')
+		GROUP BY severity`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var sev string
+		var n int
+		if err := rows.Scan(&sev, &n); err != nil {
+			return nil, err
+		}
+		out[sev] = n
+	}
+	return out, rows.Err()
+}

@@ -292,6 +292,7 @@ type Manager struct {
 	// this outer write lock an older request could commit first and publish last.
 	taskStateMu sync.Mutex
 	mu          sync.RWMutex
+	progress    taskProgress // ntfy task-progress pushes (task_progress.go)
 	tasks       map[string]*Task
 	active      string
 	trafficOn   bool // traffic capture switch (off by default; settings.traffic_capture)
@@ -1806,6 +1807,7 @@ func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, 
 	}
 	m.mu.Unlock()
 	m.extractLessons(n)
+	m.onTaskTerminal(id, status, endReason)
 	return true, nil
 }
 
@@ -1821,8 +1823,10 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	if err := m.pg.SetStatus(n, status); err != nil {
 		return err
 	}
+	prev := ""
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
+		prev = t.lifecycleSnapshot().Status
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = status
 			// Mirror the DB's completed_at stamp on the live handle so the DTO shows
@@ -1839,6 +1843,9 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	m.mu.Unlock()
 	if pgdb.IsTerminal(status) {
 		m.extractLessons(n)
+		if !pgdb.IsTerminal(prev) {
+			m.onTaskTerminal(id, status, "")
+		}
 	}
 	return nil
 }
