@@ -1383,6 +1383,11 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [taskFinished, setTaskFinished] = React.useState(false);
   const [gateBusy, setGateBusy] = React.useState(false);
   const [gateErr, setGateErr] = React.useState("");
+  // Turbo is read with the gate (same task row) but written on its own. undefined = not read yet,
+  // null = the backend did not report the field, so the switch never shows a guessed state.
+  const [turbo, setTurbo] = React.useState<boolean | null | undefined>(undefined);
+  const [turboBusy, setTurboBusy] = React.useState(false);
+  const [turboErr, setTurboErr] = React.useState("");
   // Switching between two task details keeps this card mounted, so a response can arrive after the
   // operator moved to another task. Two things guard every state write: taskIdRef names the task the
   // card shows now (a write started for the previous task returns early), and the request counters drop
@@ -1391,6 +1396,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   taskIdRef.current = taskId;
   const rulesRequestRef = React.useRef(0);
   const gateRequestRef = React.useRef(0);
+  const turboRequestRef = React.useRef(0);
 
   const load = React.useCallback(async () => {
     if (taskIdRef.current !== taskId) return;
@@ -1407,12 +1413,15 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const loadGate = React.useCallback(async () => {
     if (taskIdRef.current !== taskId) return;
     const request = ++gateRequestRef.current;
+    // A Turbo toggle that starts while this read is in flight wins over the read's Turbo value.
+    const turboRequest = turboRequestRef.current;
     setGateErr("");
     try {
       const task = await api.task(taskId);
       if (taskIdRef.current !== taskId || gateRequestRef.current !== request) return;
       // A backend that omits the field reads as unknown, never as "off".
       setTargetGate(typeof task.target_gate === "boolean" ? task.target_gate : undefined);
+      if (turboRequestRef.current === turboRequest) setTurbo(typeof task.turbo === "boolean" ? task.turbo : null);
       setTaskFinished(task.status === "done" || task.status === "failed" || task.status === "timeout");
     } catch (e) {
       if (taskIdRef.current !== taskId || gateRequestRef.current !== request) return;
@@ -1429,6 +1438,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     setTaskFinished(false);
     setGateErr("");
     setGateBusy(false);
+    setTurbo(undefined);
+    setTurboErr("");
+    setTurboBusy(false);
     void load();
     void loadGate();
   }, [load, loadGate]);
@@ -1448,6 +1460,24 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       setGateErr((e as Error).message);
     } finally {
       if (taskIdRef.current === taskId && gateRequestRef.current === request) setGateBusy(false);
+    }
+  }
+
+  // toggleTurbo flips the task's Turbo mode the same way: the switch shows the value the backend stored.
+  // The PATCH goes through http(), which fires the posture refresh event so the global banner updates.
+  async function toggleTurbo(next: boolean) {
+    const request = ++turboRequestRef.current;
+    setTurboBusy(true);
+    setTurboErr("");
+    try {
+      const task = await api.setTaskTurbo(taskId, next);
+      if (taskIdRef.current !== taskId || turboRequestRef.current !== request) return;
+      setTurbo(typeof task.turbo === "boolean" ? task.turbo : null);
+    } catch (e) {
+      if (taskIdRef.current !== taskId || turboRequestRef.current !== request) return;
+      setTurboErr((e as Error).message);
+    } finally {
+      if (taskIdRef.current === taskId && turboRequestRef.current === request) setTurboBusy(false);
     }
   }
 
@@ -1546,6 +1576,11 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
           <label htmlFor={`task-target-gate-${taskId}`} className="cursor-pointer font-medium">
             {t("Target gate (approve outbound network targets)")}
           </label>
+          {turbo === true && (
+            <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-300">
+              {t("Turbo on")}
+            </Badge>
+          )}
           <span
             id={`task-target-gate-note-${taskId}`}
             className={`text-xs ${
@@ -1579,6 +1614,37 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
               {t("This task has finished, so no tool call reads this gate.")}
             </span>
           )}
+        </div>
+        {/* Turbo: accepts this task's approval requests automatically. It does not touch the gate above,
+            the block rules or any network control. Editable mid-run like the gate. */}
+        <div className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
+          <Switch
+            id={`task-turbo-${taskId}`}
+            aria-describedby={`task-turbo-note-${taskId}`}
+            checked={turbo === true}
+            disabled={turboBusy || typeof turbo !== "boolean" || taskFinished}
+            onCheckedChange={(checked) => void toggleTurbo(checked)}
+          />
+          <label htmlFor={`task-turbo-${taskId}`} className="cursor-pointer font-medium">
+            {t("Turbo mode (accept approvals automatically)")}
+          </label>
+          <span
+            id={`task-turbo-note-${taskId}`}
+            className={`text-xs ${turbo === true ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"}`}
+          >
+            {turbo === undefined
+              ? gateErr
+                ? t("The Turbo state could not be read.")
+                : t("Reading the Turbo state...")
+              : turbo === null
+                ? t("This server does not report Turbo mode.")
+                : turbo
+                  ? t(
+                      "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.",
+                    )
+                  : t("Off: approvals of this task wait for an operator.")}
+          </span>
+          {turboErr && <span className="text-red-500 text-xs">{turboErr}</span>}
         </div>
         <p className="text-muted-foreground text-xs">
           {t(

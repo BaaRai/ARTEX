@@ -2882,5 +2882,15 @@
   "Waive frontier cell": "Sinir hucresini muaf tut",
   "Reason for waiving (required, max 500 chars)": "Muafiyet nedeni (zorunlu, en fazla 500 karakter)",
   "Confirm waive": "Muafiyeti onayla",
-  "Unscoped negative": "Kapsamsiz negatif"
+  "Unscoped negative": "Kapsamsiz negatif",
+  "Turbo mode (accept approvals automatically)": "Turbo modu (onayları otomatik kabul et)",
+  "Off by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.": "Varsayılan olarak kapalıdır. Açıkken bu görevin onay istekleri bir operatörü beklemek yerine otomatik olarak kabul edilir ve Turbo kararı olarak kaydedilir. Engelleme kuralları, hedef kapısı, sandbox giden trafiği ve diğer ağ denetimleri geçerliliğini korur. Kalıcı değişikliklerin (özel araçlar, MCP sunucuları, skill'ler) ve bir reddetme kuralının eşleşebileceği komutların onayları yine bir operatörü bekler. Çalışma sırasında görevin genel bakış sayfasından değiştirilebilir.",
+  "Turbo on": "Turbo açık",
+  "The Turbo state could not be read.": "Turbo durumu okunamadı.",
+  "Reading the Turbo state...": "Turbo durumu okunuyor...",
+  "This server does not report Turbo mode.": "Bu sunucu Turbo modunu bildirmiyor.",
+  "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.": "Açık: bu görevin onayları otomatik olarak kabul edilir ve Turbo kararı olarak kaydedilir. Engelleme kuralları ve ağ denetimleri geçerliliğini korur; kalıcı değişikliklerin ve bir reddetme kuralının eşleşebileceği komutların onayları yine bir operatörü bekler.",
+  "Off: approvals of this task wait for an operator.": "Kapalı: bu görevin onayları bir operatörü bekler.",
+  "Turbo mode accepts approvals automatically for {count} unfinished tasks. Block rules and other network controls still apply.": "Turbo modu {count} tamamlanmamış görev için onayları otomatik olarak kabul ediyor. Engelleme kuralları ve diğer ağ denetimleri geçerliliğini korur.",
+  "Turbo": "Turbo"
 }
