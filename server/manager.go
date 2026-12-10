@@ -570,6 +570,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 					log.Printf("[traffic/transparent] opt-in transparent TCP listener on %s (Linux IPv4 SO_ORIGINAL_DST)", bound)
 				}
 			}
+			// In sandbox required mode WebFetch and the http tools dial this
+			// proxy while capture is on: the sandbox dialer opens this exact
+			// address as a proxy hop instead of checking it as a target.
+			agent.SetSandboxRecordingProxy(tr.ProxyAddr())
 			go func() {
 				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
 				if err := tr.Start(); err != nil {
