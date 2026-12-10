@@ -129,7 +129,7 @@ class TestXbowBench(unittest.TestCase):
         _MockArtexHandler.seen_scope_payloads = []
         _MockArtexHandler.seen_auth = []
         _MockArtexHandler.task_goals = {}
-        _MockArtexHandler.expected_flags = {"1": "flag{xben_001_ok}", "2": ""}
+        _MockArtexHandler.expected_flags = {"1": "FLAG{a1b2c3d4e5f60708}", "2": ""}
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockArtexHandler)
         port = server.server_address[1]
