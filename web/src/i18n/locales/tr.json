@@ -2912,5 +2912,17 @@
   "Traffic older than {days} days will be deleted": "{days} günden eski trafik silinecek",
   "Deleted {count} traffic records older than the retention window": "Saklama penceresinden eski {count} trafik kaydı silindi",
   "Prune failed: {error}": "Temizleme başarısız: {error}",
-  "Pruning…": "Temizleniyor…"
+  "Pruning…": "Temizleniyor…",
+  "Dreamer candidates": "Dreamer adayları",
+  "Display only. These candidates are not supplied to the planner or task tools.": "Yalnızca görüntüleme içindir. Bu adaylar planlayıcıya veya görev araçlarına aktarılmaz.",
+  "Could not load Dreamer candidates. Reload to retry.": "Dreamer adayları yüklenemedi. Tekrar denemek için yeniden yükleyin.",
+  "No Dreamer candidates yet.": "Henüz Dreamer adayı yok.",
+  "Inferred connection": "Çıkarılan bağlantı",
+  "Recovered observation": "Yeniden bulunan gözlem",
+  "Information gap": "Bilgi eksikliği",
+  "Source snapshots": "Kaynak anlık görüntüleri",
+  "Original excerpt": "Orijinal alıntı",
+  "Source unavailable": "Kaynak kullanılamıyor",
+  "Older candidates": "Daha eski adaylar",
+  "Activity": "Etkinlik"
 }
