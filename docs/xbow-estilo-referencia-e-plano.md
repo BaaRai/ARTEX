@@ -92,9 +92,13 @@ XBOW-core.** Cinco incrementos, em ordem de payoff/custo:
   (confirm / absent-when-fast / respects-floor) + 2 contos de request atualizados (8→11, teto 6→9). **Suíte
   `validators/` ok + `go vet` limpo + `go build ./...` ok.**
 - **Gap restante do R1/R2 (próximos incrementos):**
-  - **Canary (R2, o "topo" do XBOW):** plantar um GUID onde a conta de teste não deveria alcançar + recuperar =
-    binário. Torna IDOR/business-logic determinísticos. Exige *seeding* (ouro no on-chain Gala/Nexo + staging;
-    fraco em web viva de terceiros). Maior delta restante.
+  - **Canary (R2, o "topo" do XBOW) — MECANISMO CONSTRUÍDO (commit `47756aa2`):** `validators/canary.go`
+    (`CanarySpec` + `ValidateCanary`) — re-executa o binding e vê se o token plantado vazou no response;
+    **recuperou = Confirmed** (boundary vazou, IDOR/business-logic leak), **stable+ausente = Refuted** (boundary
+    segurou), **sem token/instável = Inconclusive**. TDD: 5 testes verdes (recovery / absence / no-token-0req /
+    unstable / near-miss). **Falta o wiring:** de onde vem o token — o worker semeia canários no recon? o finding
+    declara no evidence? — é o próximo passo (decisão de design: sourcing). Ouro no on-chain (controla a chain) +
+    staging; fraco em web viva de terceiros (cai no heurístico).
   - **Victim-goto (XSS execução real):** o validator de XSS hoje checa reflection no body replays, não execução em
     browser-headless (a vítima clicando de verdade). Falta um headless browser no pipeline.
   - **Paired bindings (access_control):** o `ValidateAccessControl` sintetiza siblings (id±1) de UM binding; alvos
