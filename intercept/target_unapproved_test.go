@@ -240,6 +240,13 @@ func TestApprovingNameRequestPinsResolvedAddresses(t *testing.T) {
 	if s := statusOf(flaky); s != "pending" {
 		t.Fatalf("row after a failed lookup = %s, want pending", s)
 	}
+	// Once the row is closed, approving it again reports that, not a failed lookup.
+	if err := ic.Decide(flaky, false, "ARTEX", "198.51.100.9"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ic.Decide(flaky, true, "ARTEX", "198.51.100.9"); !errors.Is(err, ErrAlreadyDecided) || errors.Is(err, db.ErrTargetPinEmpty) {
+		t.Fatalf("approving a closed row: %v, want %v", err, ErrAlreadyDecided)
+	}
 
 	// A name the resolver says does not exist: nothing can ever pin it, so the
 	// row is closed as denied by the system instead of held open (#1196).

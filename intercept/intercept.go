@@ -1435,6 +1435,9 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	if t.Kind != TargetDomain || len(t.ResolvedIPs) != 0 {
 		return nil, nil
 	}
+	if detail.Status != "pending" {
+		return nil, ErrAlreadyDecided
+	}
 	res, err := i.resolve.lookup(context.Background(), t.Host, true)
 	if err != nil && !errors.Is(err, errNoSuchHost) {
 		return nil, fmt.Errorf("%w: %s did not resolve after the approval (%v)", db.ErrTargetPinEmpty, t.Host, err)
