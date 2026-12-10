@@ -144,3 +144,16 @@ func TestFindingWorkflowToolsTrafficCaptureOffNotice(t *testing.T) {
 		}
 	}
 }
+
+func TestDiffIdentityRespectsReporterBindingSwitch(t *testing.T) {
+	tool := actool.Build(actool.Spec{Name: "diff_identity"})
+	old := FindingTrafficBindingEnabled()
+	t.Cleanup(func() { SetFindingTrafficBindingEnabled(old) })
+	for _, enabled := range []bool{false, true} {
+		SetFindingTrafficBindingEnabled(func() bool { return enabled })
+		tools, _ := findingWorkflowTools("reporter", []actool.CoreTool{tool})
+		if (len(tools) == 1) != enabled {
+			t.Fatalf("reporter diff tool visibility ignored binding switch %v", enabled)
+		}
+	}
+}
