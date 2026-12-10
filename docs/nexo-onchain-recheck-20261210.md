@@ -70,6 +70,24 @@ off-chain que resta = **quem guarda/opera a assinatura** + partilha cofre com `6
 precisa de 4 das 7 chaves (A997 = uma delas, o pivô). O contrato **não impede** (provado: sem vazamento, replay-guard,
 threshold, sighash PASS, admin congelado, sem upgrade). A porta são as **chaves**, não o código.
 
+## F3 — o entregador da caneta (medido ao vivo, 10/12)
+
+Tx real `0xe476117daf38f3b8f4b62387747335cbfd5d0824d5a764b81970fa7bb466df4c` (blk 26.517.670 — a **única** do
+bloco pro bridge `0x9f452b7c…`):
+- **Signer recuperado** (pela máquina, `bridge_sig_model`): **f6901089** ✓ — a caneta assina de fato.
+- **Submitter (`from`)** = **`0xa842089462d5e65b27942313f868b508082d369c`**, characterizado ao vivo:
+  - **nonce latest = 0x32d8 = 13.016 txs** (EOA ativo / trabalhando)
+  - **code = 0x** (EOA puro, não é contrato)
+  - **balance ≈ 2.15 ETH** (gas money de relayer)
+  - **input selector = `0x5da334d5`** — função do bridge que carrega a sig da authority; **não** é um dos
+    selectors bridgeIn óbvios (0x2d1fdb46 / 0xe3e40d24 / 0x7b637196 / 0x94da4917) → coerente com
+    `changeAuthorities`/`upgrade` (que também exigem a sig da authority, W1).
+
+**Leitura:** padrão **"a chave assina offline, um bot EOA entrega"**. Consistente com **signer-service** OU
+**HSM/KMS com relayer dedicado**. Pela correção **K2** do `f6901089_custody_final.md`, o submitter **não decide**
+a classe exata (HSM vs KMS vs signer-service — todos podem usar relayer); só confirma "key-holder ≠ sender".
+A classe fina (HSM | KMS | signer-service) continua sendo **1 paste do dono da Nexo** (`CUSTODY_CLASS`).
+
 ## Block D — identidade/atividade de `690C3Eeb` (frota nexo-recon / GalaChain)
 
 - **nonce = 0x8199f = 531.359** (baseline doc ≈ 383k → **+148k txs desde o baseline = a EOA está ATIVA**).
