@@ -91,6 +91,10 @@ services:
       # Agent execution runs in disposable per-task worker containers. The
       # runner is part of this compose file; its token must be set in .env.
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
+      # Opt-in tmux-backed interactive PTY sessions inside worker containers (off by default).
+      # Note: container isolation, egress proxy, and target gate remain active, but Bash-only
+      # argv rules and the built-in "Pipe into a shell" rule do not inspect shell_send input.
+      ARTEX_SANDBOX_INTERACTIVE_SHELL: ${ARTEX_SANDBOX_INTERACTIVE_SHELL:-}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
     ports:
