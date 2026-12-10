@@ -444,18 +444,18 @@ func IsRunDirName(name string) bool {
 	return true
 }
 
-// CachePrefixEnv is the opt-in environment flag enabling the worker system
-// prompt cache-prefix split (P3.5 phase C). Off by default: when unset/false,
-// worker system segments and DynamicBoundary are byte-identical to the legacy
+// CachePrefixEnv toggles the worker system prompt cache-prefix split
+// (P3.5 phase C). On by default so sibling workers share the cached static
+// prefix; set to "0", "false", "off", or "no" to restore the legacy unsplit
 // layout. Planner, mainagent, chat, and goals are unaffected.
 const CachePrefixEnv = "ARTEX_CACHE_PREFIX"
 
 func cachePrefixEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(CachePrefixEnv))) {
-	case "1", "true", "on", "yes":
-		return true
+	case "0", "false", "off", "no":
+		return false
 	}
-	return false
+	return true
 }
 
 // workerSystemParts splits workerSystem at the first per-intent volatile

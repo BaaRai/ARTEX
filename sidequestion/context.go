@@ -83,6 +83,19 @@ const summaryInstruction = "You only produce a short summary for independent sid
 // Summaries themselves must fit. Process UTF-8-safe bounded chunks rather than
 // submitting the same oversized request to the summarizer. The call cap spans
 // history, snapshot and overflow recovery under the caller's one deadline.
+func isThinkingBetweenToolsErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "between_tools") && strings.Contains(msg, "thinking")
+}
+
+// IsSummaryRequest reports whether req is a side-question context summary call.
+func IsSummaryRequest(req llm.CompletionRequest) bool {
+	return len(req.System) > 0 && req.System[0] == summaryInstruction
+}
+
 func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (string, error) {
 	for text != "" {
 		if err := ctx.Err(); err != nil {
@@ -102,7 +115,7 @@ func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (str
 		}
 		part := text[:n]
 		req := llm.CompletionRequest{
-			System: []string{summaryInstruction}, Thinking: "disabled", MaxTokens: 2048,
+			System: []string{summaryInstruction}, MaxTokens: 2048,
 			Messages: []llm.Message{llm.UserText("[Prior summary]\n" + prior + "\n[New material fragment]\n" + part)},
 		}
 		if EstimateInputTokens(req)+req.MaxTokens+512 > b.window {
@@ -110,6 +123,11 @@ func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (str
 		}
 		b.calls++
 		msg, stop, usage, err := b.service.Provider.Complete(ctx, req)
+		if err != nil && isThinkingBetweenToolsErr(err) {
+			b.usage.Add(usage)
+			req.Thinking = "between_tools"
+			msg, stop, usage, err = b.service.Provider.Complete(ctx, req)
+		}
 		b.usage.Add(usage)
 		b.progress(b.info.Phase)
 		if ctx.Err() != nil {
