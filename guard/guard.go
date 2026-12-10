@@ -112,10 +112,14 @@ func toolAuditCommand(ev hook.Event) string {
 		return in.Command
 	case "shell_send":
 		var in struct {
-			Text string `json:"text"`
+			Text  string `json:"text"`
+			Paste string `json:"paste"`
 		}
 		_ = json.Unmarshal(ev.Input, &in)
-		return in.Text
+		if in.Text != "" {
+			return in.Text
+		}
+		return in.Paste
 	}
 	return ""
 }
