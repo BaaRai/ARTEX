@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"golang.org/x/net/http/httpguts"
 )
@@ -85,12 +84,5 @@ func Fingerprint(key, b []byte) string {
 
 // HasConnectionHeader reports whether name is listed in the Connection header.
 func HasConnectionHeader(h http.Header, canonicalName string) bool {
-	for _, v := range h.Values("Connection") {
-		for part := range strings.SplitSeq(v, ",") {
-			if http.CanonicalHeaderKey(strings.Trim(part, " \t")) == canonicalName {
-				return true
-			}
-		}
-	}
-	return false
+	return httpguts.HeaderValuesContainsToken(h.Values("Connection"), canonicalName)
 }
