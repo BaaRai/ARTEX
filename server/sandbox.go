@@ -122,6 +122,16 @@ func (s *Server) isSandboxTaskStale(tid string) bool {
 	return isTerminalStatus(row.Status)
 }
 
+// startStaleSandboxReap launches startup sandbox reaping only when sandbox mode
+// is required and configured, avoiding background reads of s.sandboxClient when
+// sandbox mode is off or the server context is already canceled.
+func (s *Server) startStaleSandboxReap() {
+	if s == nil || s.sandboxClient == nil || s.sandboxMode != sandbox.ModeRequired || s.ctx.Err() != nil {
+		return
+	}
+	go s.reapStaleSandboxes(s.ctx)
+}
+
 // reapStaleSandboxes removes runner-tracked sandboxes whose tasks are already
 // terminal or deleted (including containers re-adopted by the runner's startup
 // label recovery). Live tasks and non-task sandboxes are left untouched.
