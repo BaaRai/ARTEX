@@ -53,6 +53,8 @@ func TestAlwaysAllowPrefix(t *testing.T) {
 		"python":         {"Bash", bash("python3.11 -c 'import os'")},
 		"path to python": {"Bash", bash("/usr/bin/python3 x.py")},
 		"find":           {"Bash", bash("find . -exec sh -c id ;")},
+		"tmux":           {"Bash", bash("tmux new-session -d -s x 'id'")},
+		"path to tmux":   {"Bash", bash("/usr/bin/tmux run-shell 'id'")},
 		"rm":             {"Bash", bash("rm -rf /")},
 		"docker":         {"Bash", bash("docker run --privileged x")},
 		"git":            {"Bash", bash("git status")},
