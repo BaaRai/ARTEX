@@ -104,12 +104,16 @@ services:
 
   artex-runner:
     image: ghcr.io/baarai/artex-runner:${ARTEX_IMAGE_TAG:-0.7.1}
-    # The runner only dials the engine socket (it is the one service that
-    # holds it): it needs no Linux capabilities and must never gain privileges.
+    # The runner dials the engine socket (it is the one service that holds it)
+    # and chowns each task's workspace and audit directories to the worker
+    # (sandbox/docker.go), so it keeps CHOWN only, as the Helm runner does,
+    # and must never gain privileges.
     security_opt:
       - "no-new-privileges:true"
     cap_drop:
       - ALL
+    cap_add:
+      - CHOWN
     networks:
       - runner-net
     volumes:
