@@ -10,6 +10,30 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
+// coverageFrontierOpen reports whether a coverage-mode task still has uncovered
+// frontier cells. Like the planner's own gate it first refreshes the frontier
+// from the task's in-scope assets, so both read the same map; a failed refresh
+// is an error because a stale map could read as covered. Goal-mode tasks report
+// false without a query.
+func (e *Engine) coverageFrontierOpen(t *Task) (bool, error) {
+	as := e.m.assets
+	if t.TaskMode != db.TaskModeCoverage || as == nil {
+		return false, nil
+	}
+	taskID, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	if _, _, err := as.RefreshFrontierFromTaskAssets(taskID); err != nil {
+		return false, err
+	}
+	rep, err := as.CoverageFrontierSummary(taskID, 1)
+	if err != nil {
+		return false, err
+	}
+	return rep.OpenCount > 0, nil
+}
+
 // taskCoverageFrontier returns the Active-SLAM coverage frontier report for a task.
 func (s *Server) taskCoverageFrontier(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))

@@ -1138,7 +1138,17 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// planner does not run — running it would re-judge met→cancelExec and kill intents
 		// the user injected directly via the main agent. Whether to end is decided by the
 		// frontier instead: open/running intents remain → stay running and wait silently; intents all drained → land in done. The whole branch is pure Go, triggers no LLM calls, and writes no planning-round marker.
-		if open, err := t.Store.HasOpenGoal(); err == nil && !open {
+		open, err := t.Store.HasOpenGoal()
+		if err == nil && !open {
+			// Coverage mode: an uncovered frontier cell keeps the task open the way an
+			// open goal does, so the round below plans work for it instead of this
+			// branch settling done. A frontier that cannot be read settles nothing.
+			if open, err = e.coverageFrontierOpen(t); err != nil {
+				log.Printf("[goalless] task %s coverage frontier check failed, task stays open: %v", t.ID, err)
+				return
+			}
+		}
+		if err == nil && !open {
 			t.drainTriggers() // discard accumulated done/finding triggers to avoid unbounded growth in long goalless sessions
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
 				// Frontier drained and no running intents → settle. Use the Guarded variant for

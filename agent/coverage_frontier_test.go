@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/harness"
 )
 
 func TestCoverageModeGatesGoalMetAndProveGoal(t *testing.T) {
@@ -87,6 +89,55 @@ func TestGoalModeUnchangedWithFrontierHook(t *testing.T) {
 	gm := callGuardTool(t, tools.goalMet(), `{"reason":"goal mode completion"}`)
 	if gm.IsError || !tools.GoalMet {
 		t.Fatalf("goal mode must not be blocked by frontier cells: isErr=%v out=%s", gm.IsError, gm.Flatten())
+	}
+}
+
+// A planning round that ends with no open goal used to pass the round acceptance
+// check unconditionally. In coverage mode an uncovered frontier cell is unfinished
+// work: a round that leaves it with no ready or running intent fails like a round
+// that leaves an unmet goal idle. A covered frontier and goal mode keep the pass,
+// and a frontier that cannot be read is an error, not a pass.
+func TestCoverageModeOpenFrontierFailsIdleRound(t *testing.T) {
+	ts := guardTaskStore(t)
+	addGuardNode(t, ts, db.KindGoal, map[string]any{"text": "Audit API endpoints"}, "met")
+	before, err := ts.PlanningSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := NewToolSet(ts, "planner")
+	check := func() error {
+		return (&Planner{}).checkPlanningProgress(t.Context(), ts, tools, before, harness.ReasonCompleted, false, nil)
+	}
+	frontier := func(mode, state string) {
+		tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+			return db.BuildFrontierSummary(mode, "web_api", []string{"idor_bola"}, []db.FrontierCell{
+				{Surface: "https://api.example.com/users", RiskArea: "idor_bola", State: state},
+			}, 5), nil
+		}
+	}
+
+	frontier(db.TaskModeCoverage, db.FrontierStateUntested)
+	var idle *PlanningNoProgressError
+	if err := check(); !errors.As(err, &idle) || !idle.Retryable {
+		t.Fatalf("uncovered frontier cell and no work: want a retryable PlanningNoProgressError, got %v", err)
+	}
+	if !strings.Contains(idle.Detail, "uncovered_frontier_cells=1") {
+		t.Fatalf("the error must count the uncovered cells, got %q", idle.Detail)
+	}
+
+	frontier(db.TaskModeCoverage, db.FrontierStateVerifiedClean)
+	if err := check(); err != nil {
+		t.Fatalf("covered frontier and no open goal must pass, got %v", err)
+	}
+	frontier(db.TaskModeGoal, db.FrontierStateUntested)
+	if err := check(); err != nil {
+		t.Fatalf("goal mode must not be held to the frontier, got %v", err)
+	}
+
+	unavailable := errors.New("frontier unavailable")
+	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) { return nil, unavailable }
+	if err := check(); !errors.Is(err, unavailable) {
+		t.Fatalf("an unreadable frontier must fail the round with its own error, got %v", err)
 	}
 }
 

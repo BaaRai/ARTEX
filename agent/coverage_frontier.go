@@ -107,3 +107,13 @@ func (t *ToolSet) coverageFrontierBlocker() (string, error) {
 	}
 	return fmt.Sprintf("coverage mode requires 0 uncovered frontier cells (%d remaining: %s); cover them via record_coverage or have an operator waive them", rep.OpenCount, detail), nil
 }
+
+// coverageFrontierOpen returns the number of uncovered frontier cells of a
+// coverage-mode task, and 0 in goal mode.
+func (t *ToolSet) coverageFrontierOpen() (int, error) {
+	rep, err := t.loadCoverageFrontier(1)
+	if err != nil || rep == nil || rep.TaskMode != db.TaskModeCoverage {
+		return 0, err
+	}
+	return rep.OpenCount, nil
+}
