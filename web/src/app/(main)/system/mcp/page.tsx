@@ -19,7 +19,7 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { MCPServer } from "@/lib/types";
 
-import { type FormState, initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
+import { initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
 
 export default function MCPPage() {
   const [state, dispatch] = React.useReducer(mcpPageReducer, initialMCPPageState);
@@ -51,10 +51,6 @@ export default function MCPPage() {
   React.useEffect(() => {
     load();
   }, [load]);
-
-  function setF(patch: Partial<FormState>) {
-    dispatch({ type: "formFieldChanged", patch });
-  }
 
   function parseEnv(text: string): Record<string, string> {
     const out: Record<string, string> = {};
@@ -214,21 +210,21 @@ export default function MCPPage() {
             <Button
               type="button"
               variant={form.transport === "stdio" ? "default" : "outline"}
-              onClick={() => setF({ transport: "stdio" })}
+              onClick={() => dispatch({ type: "formFieldChanged", patch: { transport: "stdio" } })}
             >
               {t("stdio (local)")}
             </Button>
             <Button
               type="button"
               variant={form.transport === "http" ? "default" : "outline"}
-              onClick={() => setF({ transport: "http" })}
+              onClick={() => dispatch({ type: "formFieldChanged", patch: { transport: "http" } })}
             >
               {t("http (remote)")}
             </Button>
             <Button
               type="button"
               variant={form.transport === "sse" ? "default" : "outline"}
-              onClick={() => setF({ transport: "sse" })}
+              onClick={() => dispatch({ type: "formFieldChanged", patch: { transport: "sse" } })}
             >
               {t("sse (legacy)")}
             </Button>
@@ -240,7 +236,7 @@ export default function MCPPage() {
             id="m-name"
             placeholder="filesystem"
             value={form.name}
-            onChange={(e) => setF({ name: e.target.value })}
+            onChange={(e) => dispatch({ type: "formFieldChanged", patch: { name: e.target.value } })}
           />
         </div>
         {form.transport === "stdio" ? (
@@ -252,7 +248,7 @@ export default function MCPPage() {
                 className="font-mono"
                 placeholder="npx"
                 value={form.command}
-                onChange={(e) => setF({ command: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { command: e.target.value } })}
               />
             </div>
             <div className="grid gap-2">
@@ -262,7 +258,7 @@ export default function MCPPage() {
                 className="font-mono"
                 placeholder="-y @modelcontextprotocol/server-filesystem /data"
                 value={form.args}
-                onChange={(e) => setF({ args: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { args: e.target.value } })}
               />
             </div>
           </>
@@ -274,13 +270,13 @@ export default function MCPPage() {
               className="font-mono"
               placeholder="https://mcp.example.com/mcp"
               value={form.url}
-              onChange={(e) => setF({ url: e.target.value })}
+              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { url: e.target.value } })}
             />
             <div className="flex items-center gap-2 text-sm">
               <Checkbox
                 aria-label={t("Skip TLS certificate verification (self-signed certs)")}
                 checked={form.insecure}
-                onCheckedChange={(v) => setF({ insecure: v === true })}
+                onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { insecure: v === true } })}
               />
               {t("Skip TLS certificate verification (self-signed certs)")}
             </div>
@@ -291,7 +287,7 @@ export default function MCPPage() {
               min={5}
               placeholder="120"
               value={form.timeoutSeconds}
-              onChange={(e) => setF({ timeoutSeconds: e.target.value })}
+              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { timeoutSeconds: e.target.value } })}
             />
           </div>
         )}
@@ -306,7 +302,7 @@ export default function MCPPage() {
             className="font-mono"
             placeholder={form.transport !== "stdio" ? "Authorization=Bearer xxxx" : "API_KEY=xxxx\nFOO=bar"}
             value={form.env}
-            onChange={(e) => setF({ env: e.target.value })}
+            onChange={(e) => dispatch({ type: "formFieldChanged", patch: { env: e.target.value } })}
           />
         </div>
       </div>
