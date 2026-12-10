@@ -39,11 +39,39 @@ func findingTitle(f *db.DBFinding) string {
 // FindingsMarkdown combines a batch of findings into a summary report (summary + grouped by severity,
 // each entry with class/status/owning task/evidence/detailed report).
 func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
+	return findingsMarkdown(fs, generatedAt, "Vulnerability Findings Summary Report")
+}
+
+type FindingAssetGroup struct {
+	ID, Type, Label string
+	Findings        []*db.DBFinding
+}
+
+func (g FindingAssetGroup) Title() string {
+	label := strings.NewReplacer("\n", " ", "\r", " ").Replace(g.Label)
+	if g.ID == "" {
+		return label
+	}
+	return fmt.Sprintf("%s [%s #%s]", label, g.Type, g.ID)
+}
+
+func FindingsMarkdownByAsset(groups []FindingAssetGroup, generatedAt time.Time) string {
+	if len(groups) == 0 {
+		return FindingsMarkdown(nil, generatedAt)
+	}
+	var out strings.Builder
+	for _, group := range groups {
+		out.WriteString(findingsMarkdown(group.Findings, generatedAt, "Asset: "+group.Title()))
+	}
+	return out.String()
+}
+
+func findingsMarkdown(fs []*db.DBFinding, generatedAt time.Time, title string) string {
 	items := append([]*db.DBFinding(nil), fs...)
 	sortFindingsForExport(items)
 
 	var b strings.Builder
-	b.WriteString("# Vulnerability Findings Summary Report\n\n")
+	fmt.Fprintf(&b, "# %s\n\n", title)
 	fmt.Fprintf(&b, "- **Generated at**: %s\n", generatedAt.Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(&b, "- **Total findings**: %d\n\n", len(items))
 
@@ -201,27 +229,44 @@ func FindingFilename(f *db.DBFinding) string {
 // FindingsCSV renders a batch of findings as CSV (with a UTF-8 BOM so Excel detects the encoding correctly).
 // It omits the long report/evidence full text and keeps only summary-level fields; use Markdown/JSON export for full text.
 func FindingsCSV(fs []*db.DBFinding) []byte {
-	items := append([]*db.DBFinding(nil), fs...)
-	sortFindingsForExport(items)
+	return findingsCSV([]FindingAssetGroup{{Findings: fs}}, false)
+}
 
+func FindingsCSVByAsset(groups []FindingAssetGroup) []byte {
+	return findingsCSV(groups, true)
+}
+
+func findingsCSV(groups []FindingAssetGroup, grouped bool) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs"})
-	for _, f := range items {
-		_ = w.Write([]string{
-			fmt.Sprintf("%d", f.ID),
-			csvCell(findingTitle(f)),
-			csvCell(f.VulnClass),
-			csvCell(nz(f.Severity, "info")),
-			csvCell(nz(f.Status, "pending")),
-			csvCell(nz(f.ReportState, "none")),
-			csvCell(f.TaskDescription),
-			csvCell(f.CreatedAt.Format("2006-01-02 15:04:05")),
-			csvCell(strings.TrimSpace(f.Summary)),
-			fmt.Sprint(len(f.TrafficBindings)),
-			csvCell(findingTrafficIDs(f)),
-		})
+	header := []string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs"}
+	if grouped {
+		header = append([]string{"Asset ID", "Asset Type", "Asset"}, header...)
+	}
+	_ = w.Write(header)
+	for _, group := range groups {
+		items := append([]*db.DBFinding(nil), group.Findings...)
+		sortFindingsForExport(items)
+		for _, f := range items {
+			row := []string{
+				fmt.Sprintf("%d", f.ID),
+				csvCell(findingTitle(f)),
+				csvCell(f.VulnClass),
+				csvCell(nz(f.Severity, "info")),
+				csvCell(nz(f.Status, "pending")),
+				csvCell(nz(f.ReportState, "none")),
+				csvCell(f.TaskDescription),
+				csvCell(f.CreatedAt.Format("2006-01-02 15:04:05")),
+				csvCell(strings.TrimSpace(f.Summary)),
+				fmt.Sprint(len(f.TrafficBindings)),
+				csvCell(findingTrafficIDs(f)),
+			}
+			if grouped {
+				row = append([]string{csvCell(group.ID), csvCell(group.Type), csvCell(group.Label)}, row...)
+			}
+			_ = w.Write(row)
+		}
 	}
 	w.Flush()
 	return buf.Bytes()

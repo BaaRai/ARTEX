@@ -15,16 +15,27 @@ import (
 	"github.com/Autumn-27/artex/report"
 )
 
-func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage string, now time.Time) error {
+func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage string, now time.Time, groups []report.FindingAssetGroup) error {
 	zw := zip.NewWriter(out)
-	if err := writeFindingsZipEntries(zw, findings, stage, now); err != nil {
-		zw.Close()
-		return err
+	if groups == nil {
+		if err := writeFindingsZipEntries(zw, findings, stage, now, ""); err != nil {
+			zw.Close()
+			return err
+		}
+	} else {
+		for index, group := range groups {
+			name := report.FindingFilename(&db.DBFinding{ID: int64(index + 1), Name: group.Title(), Severity: "asset"})
+			prefix := strings.TrimSuffix(name, ".md") + "/"
+			if err := writeFindingsZipEntries(zw, group.Findings, stage, now, prefix); err != nil {
+				zw.Close()
+				return err
+			}
+		}
 	}
 	return zw.Close()
 }
 
-func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time) error {
+func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time, prefix string) error {
 	store := evidence.New(nil, nil, stage) // private export copy; not subject to GC
 	used := map[string]int{}
 	for _, f := range findings {
@@ -34,7 +45,7 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 			name = fmt.Sprintf("%s-%d.md", strings.TrimSuffix(base, ".md"), n+1)
 		}
 		used[base]++
-		w, err := zw.Create(name)
+		w, err := zw.Create(prefix + name)
 		if err != nil {
 			return err
 		}
@@ -42,8 +53,8 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 			return err
 		}
 		for _, b := range f.TrafficBindings {
-			prefix := fmt.Sprintf("evidence/%d/%d/", f.ID, b.ID)
-			w, err := zw.Create(prefix + "manifest.json")
+			evidencePrefix := fmt.Sprintf("%sevidence/%d/%d/", prefix, f.ID, b.ID)
+			w, err := zw.Create(evidencePrefix + "manifest.json")
 			if err != nil {
 				return err
 			}
@@ -57,7 +68,7 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 						return err
 					}
 					defer body.Close()
-					w, err := zw.Create(prefix + side + ".http")
+					w, err := zw.Create(evidencePrefix + side + ".http")
 					if err != nil {
 						return err
 					}
@@ -74,7 +85,7 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 					if _, err = body.Seek(0, io.SeekStart); err != nil {
 						return err
 					}
-					w, err = zw.Create(prefix + side + ".bin")
+					w, err = zw.Create(evidencePrefix + side + ".bin")
 					if err != nil {
 						return err
 					}
@@ -89,12 +100,12 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 	return nil
 }
 
-func buildFindingsEvidenceZip(path string, findings []*db.DBFinding, stage string, now time.Time) error {
+func buildFindingsEvidenceZip(path string, findings []*db.DBFinding, stage string, now time.Time, groups []report.FindingAssetGroup) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	writeErr := writeFindingsEvidenceZip(f, findings, stage, now)
+	writeErr := writeFindingsEvidenceZip(f, findings, stage, now, groups)
 	syncErr := f.Sync()
 	closeErr := f.Close()
 	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {

@@ -483,6 +483,17 @@ export interface TaskConstraint {
 // ---- Findings ----
 export type Severity = "critical" | "high" | "medium" | "low";
 
+export interface FindingExportService {
+  id: number;
+  name: string;
+  config: {
+    url: string;
+    method?: "POST" | "PUT" | "PATCH";
+    headers?: Record<string, string> | string;
+    body_template?: string;
+  };
+}
+
 // Vulnerability handling status: Pending / In progress / Confirmed / Resolved / Fixed / False positive / Ignored / Duplicate / Risk accepted.
 export type FindingStatus =
   | "pending"

@@ -2604,6 +2604,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (m === "POST") throw new Error("demo mode does not support side questions");
   }
 
+  if (seg[0] === "finding-export-services" || (path === "/exploration/findings/export" && m === "POST")) {
+    if (m === "GET") return [];
+    throw new Error("Demo mode does not support service API exports.");
+  }
+
   // ── Write fallback: succeed without persisting ──
   if (["POST", "PUT", "PATCH", "DELETE"].includes(m)) return { ok: true };
 

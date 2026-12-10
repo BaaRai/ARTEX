@@ -1473,6 +1473,13 @@ CREATE TRIGGER trg_task_intercept_rules_upd BEFORE UPDATE ON task_intercept_rule
 --   notification_deliveries delivery jobs (produced by fan-out outside the transaction, carrying state/retry/batch)
 -- =====================================================================
 
+-- Manual export destinations are independent of notification delivery.
+CREATE TABLE IF NOT EXISTS finding_export_services (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    config JSONB NOT NULL DEFAULT '{}'
+);
+
 -- Channel instance: any number of instances per kind (e.g. one DingTalk bot each for the "incident group" and the "daily group").
 -- kind values are validated by a server-side whitelist, no CHECK: same as findings.status,
 -- adding a channel kind later must not require a schema change.
