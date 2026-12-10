@@ -95,6 +95,47 @@ Leitura: opus = 58% do custo em 1,4% das calls (a lane frontier cara); deepseek 
   artefatos-chave já estão locais (`Downloads\`: STATUS/STATUS1/contract-gaps/risk-matrix/
   pro-api-map/admin-panel-urls). Pendência = o caminho no servidor (operador).
 
+## 7. Monitor + garimpe on-chain + os negados (acompanhamento ~19:1xZ)
+
+Depois das marteladas acima, o operador pediu: verificar a NEXO "tudo dela", acompanhar o sistema
+(agentes/planner/workers/modo/logs) e garimpar o on-chain. Medido:
+
+**NEXO "tudo dela" — a tese do operador confirmada:**
+- Task 24 (NEXO web) = **44 medium + 25 low = 69 findings, ZERO high/critical** (65 pending).
+- Task 25 (Nexo-ONCHAIN) = 1 finding = **PLACEHOLDER** (zero reais).
+- Os **2 HIGH são da task 1 (bet065.bet)** — a frota, NÃO NEXO — e ainda caíram como
+  `false_positive`. Os 5 confirmed do corpus = 4 medium + 1 low (disclosure de config/rota/sessão).
+- Conclusão: o corpus inteiro trava em **MEDIUM**; não há alto/crítico confirmado em lugar nenhum.
+
+**Monitor do sistema (tudo saudável):**
+- **Modo = `quiet`** (não agressivo). O `noise_profile` paceia só as requisições da própria ARTEX
+  (WebFetch / http tools / enrich probe) + a orientação lenta dos prompts; os Bash dos workers
+  (curl/wget) são cadenciados por rate+jitter de qualquer forma com captura ligada. `aggressive`
+  só aceleraria a caçada HTTP da task 24, quase não toca o on-chain (Bash/RPC).
+- Ativo: task 24 = 156 calls/h; **opus 58 + deepseek 95/h**. planner+goals no opus, workers no
+  deepseek (o funil econômico).
+- Logs: só `WARN served-model mismatch` (opus→sonnet-4-6, o fallback absorvendo — opus limitado).
+  Zero ERROR/panic/fatal. 9 agentes enabled.
+
+**Garimpe on-chain — LIGOU:**
+- A task 25 (Nexo-ONCHAIN) estava **PAUSADA ~26h** (desde 09/12 16:36) → **resumei** via
+  `POST /api/tasks/25/control {"action":"resume"}` → `{"status":"running"}`.
+- Os RPCs estão **vivos** (blockscout 200 / tenderly 404 / cloudflare-eth 429) — o "env-blocked" do
+  re-check era a task pausada, não a rede.
+- **Já caçando:** task 25 = 26 deepseek + 7 opus calls nos primeiros 30min pós-resume.
+- Candidato alto/crítico já mapeado no workspace: **W1+W2 estrutural** (1 chave `f6901089` move
+  mint+upgrade+158.057 USDT; o pause não protege — upgrade/changeAuthorities sem `whenNotPaused`).
+  Mas é *gap* (não vuln confirmado) + a custódia depende do paste do operador (`CUSTODY_CLASS`).
+
+**Os registros de aprovação negados (acompanhamento):**
+- #31287 (conv 916) + #31532 (conv 923) = **`denied` por `human` às 18:41:53** (registro limpo da
+  decisão).
+- As conversas 916/923 são **monitor triggers já stale** (última atividade 07:35/09:17, ANTES do
+  deny) → o deny só limpou o pending encalhado, **sem retry loop**. **Fila pending = 0.**
+- Insight registrado: o gate trata o `Origin:`/`Referer:` do header como alvo que *precisa
+  resolver* — mas `evil.example`/`evil-csrf.example` são placeholders de TLD reservado (`.example`)
+  que não resolvem. Refinamento futuro: header-origin não devia exigir resolução/pin.
+
 ## O que ficou com o operador
 1. Reconciliar os consoles de faturamento (a base = $659,24/7d acima).
 2. O caminho do `nexo-recon/` no servidor da frota.
