@@ -92,12 +92,14 @@ XBOW-core.** Cinco incrementos, em ordem de payoff/custo:
   (confirm / absent-when-fast / respects-floor) + 2 contos de request atualizados (8→11, teto 6→9). **Suíte
   `validators/` ok + `go vet` limpo + `go build ./...` ok.**
 - **Gap restante do R1/R2 (próximos incrementos):**
-  - **Canary (R2, o "topo" do XBOW) — MECANISMO CONSTRUÍDO (commit `47756aa2`):** `validators/canary.go`
+  - **Canary (R2, o "topo" do XBOW) — CONSTRUÍDO (`47756aa2`) + WIRED (`a3127abd`):** `validators/canary.go`
     (`CanarySpec` + `ValidateCanary`) — re-executa o binding e vê se o token plantado vazou no response;
     **recuperou = Confirmed** (boundary vazou, IDOR/business-logic leak), **stable+ausente = Refuted** (boundary
     segurou), **sem token/instável = Inconclusive**. TDD: 5 testes verdes (recovery / absence / no-token-0req /
-    unstable / near-miss). **Falta o wiring:** de onde vem o token — o worker semeia canários no recon? o finding
-    declara no evidence? — é o próximo passo (decisão de design: sourcing). Ouro no on-chain (controla a chain) +
+    unstable / near-miss). **Wiring FEITO (`a3127abd`):** o worker declara o token via `canary` no `report_finding`
+    → coluna `findings.canary` (migration 0040) → `RunDeterministicPrecheck` roda `ValidateCanary` quando presente
+    (supersedes a classe heurística); sem canário, a classe roda como antes. TDD: 3 testes de wiring verdes
+    (recovers→Confirmed / stable-absent→Refuted / no-canary→classe). Ouro no on-chain (controla a chain) +
     staging; fraco em web viva de terceiros (cai no heurístico).
   - **Victim-goto (XSS execução real):** o validator de XSS hoje checa reflection no body replays, não execução em
     browser-headless (a vítima clicando de verdade). Falta um headless browser no pipeline.
@@ -134,8 +136,12 @@ XBOW-core.** Cinco incrementos, em ordem de payoff/custo:
 - **Concreto:** na Docker dele, semear canários em locais "inacessíveis" (registro de DB, header interno, arquivo) e
   desafiar o solver. **IDOR vira binário:** recuperou o canário da org B usando token da org A = confirmado.
   OTP/throttle já têm sinal determinístico mensurável. Casa com o `hunt-idor` que já existe.
-- **Concreto em Go:** `agent/canary.go` (seed + recover) + tabela `canaries` (location + sha256 + expected-context).
+- **Concreto em Go (o plano):** `agent/canary.go` (seed + recover) + tabela `canaries` (location + sha256 + expected-context).
   O validator R1 usa o tipo `canary-match`.
+- **→ Construído diferente (`47756aa2` + `a3127abd`):** não há tabela `canaries` própria — o worker declara o token
+  inline no `report_finding` (campo `canary`) → coluna `findings.canary`; `validators/canary.go` (`ValidateCanary`)
+  faz o recover; `RunDeterministicPrecheck` dispara. A tabela `canaries` (seeding automático no recon) fica pra quando
+  o alvo controlar o plantio on-chain/staging — hoje o worker declara à mão.
 - **Caveat honesto:** canary exige controlar/semeiar o alvo. Em bug-bounty alheio (live) nem sempre dá → cai no
   validador heurístico do R1. **Mas pra on-chain (Gala/Nexo) e staging é ouro** — ele observa/controla a chain.
 - **Destrava:** IDOR/business-logic/OTP viram binário (acabou o "achou mas não prova").
