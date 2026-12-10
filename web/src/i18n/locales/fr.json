@@ -5,6 +5,8 @@
   "-1 = no rerun; the intent is marked blocked outright": "-1 = pas de réexécution ; l'intention est directement marquée comme bloquée",
   "-1 = no retries at all; the failure bubbles up immediately": "-1 = aucune nouvelle tentative ; l'échec remonte immédiatement",
   "-1 = transient failures never trip (deterministic failures still do)": "-1 = les échecs transitoires ne déclenchent jamais le disjoncteur (les échecs déterministes, si)",
+  "Captured from": "Capturé à partir du",
+  "Captured until": "Capturé jusqu’au",
   "Downloading and verifying": "Téléchargement et vérification",
   "Local storage": "Stockage local",
   "Object storage": "Stockage objet",
