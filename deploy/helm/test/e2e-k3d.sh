@@ -45,13 +45,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if ! k3d cluster get "$CLUSTER" >/dev/null 2>&1; then
+# A failed lookup is not proof that the cluster is absent: never delete one this run did not create.
+clusters=$(k3d cluster list -o json) || die "k3d cluster list failed"
+if ! jq -e --arg c "$CLUSTER" 'any(.[]; .name == $c)' <<<"$clusters" >/dev/null; then
 	log "creating k3d cluster $CLUSTER"
-	created=1
 	# k3s enforces NetworkPolicy with its embedded controller.
 	k3d cluster create "$CLUSTER" --servers 1 --agents 0 --wait --timeout 180s \
 		--kubeconfig-update-default=false --kubeconfig-switch-context=false \
 		${K3S_IMAGE:+--image "$K3S_IMAGE"} --k3s-arg "--disable=traefik@server:0"
+	created=1
 fi
 k3d kubeconfig get "$CLUSTER" >"$KUBECONFIG"
 minor=$(kubectl version -o json | jq -r '.serverVersion.minor' | tr -dc 0-9)
@@ -71,9 +73,15 @@ k3d image import -c "$CLUSTER" artex:e2e artex-runner:e2e artex-worker:e2e artex
 
 log "installing the chart"
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
-# The runner reads its token and PostgreSQL its password only at start: keep them.
-TOKEN=$(kubectl -n "$NS" get secret artex-secrets -o go-template='{{.data.ARTEX_RUNNER_TOKEN | base64decode}}' 2>/dev/null || true)
-if [ -z "$TOKEN" ]; then
+# The runner reads its token and PostgreSQL its password only at start: keep
+# them, and create them only when the Secret is absent.
+secret=$(kubectl -n "$NS" get secret artex-secrets --ignore-not-found -o json) || die "cannot read the Secret artex-secrets"
+if [ -n "$secret" ]; then
+	TOKEN=$(jq -r '.data.ARTEX_RUNNER_TOKEN // empty | @base64d' <<<"$secret")
+	if [ -z "$TOKEN" ] || ! jq -e '.data.POSTGRES_PASSWORD // empty' <<<"$secret" >/dev/null; then
+		die "the Secret artex-secrets lacks ARTEX_RUNNER_TOKEN or POSTGRES_PASSWORD"
+	fi
+else
 	TOKEN=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 	# From a file descriptor, so no secret appears in a process list.
 	kubectl -n "$NS" create secret generic artex-secrets --dry-run=client -o yaml \

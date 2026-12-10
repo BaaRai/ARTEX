@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -207,13 +208,14 @@ func (c *checker) result(ok bool, name, detail string) {
 // checks new expressions against (compatibility version 1.30), and builds the
 // validator the way the validating admission plugin does.
 func (c *checker) policies(docs []doc) {
-	rb := find[rbacv1.RoleBinding](docs, "RoleBinding", "-runner")
-	if rb == nil || len(rb.Subjects) != 1 {
-		panic("no runner RoleBinding")
+	rb, rdep := find[rbacv1.RoleBinding](docs, "RoleBinding", "-runner"), find[appsv1.Deployment](docs, "Deployment", "-runner")
+	if rb == nil || len(rb.Subjects) != 1 || rdep == nil {
+		panic("no runner RoleBinding or Deployment")
 	}
+	// The runner's pods run as this identity; the Role check needs the binding to name it.
 	c.ns = rb.Subjects[0].Namespace
-	c.runner = "system:serviceaccount:" + c.ns + ":" + rb.Subjects[0].Name
-	c.full = strings.TrimSuffix(rb.Subjects[0].Name, "-runner")
+	c.runner = "system:serviceaccount:" + c.ns + ":" + rdep.Spec.Template.Spec.ServiceAccountName
+	c.full = strings.TrimSuffix(rdep.Name, "-runner")
 	c.runtimeClass.Name = c.values.Sandbox.RuntimeClassName
 	// The plugin's policy and binding matcher, with the release namespace.
 	nss := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
@@ -849,6 +851,8 @@ func (c *checker) variations(reqs []recorded) {
 		var d, cs []string
 		for i := 0; len(strings.Join(d, ",")) < 120000; i++ {
 			d = append(d, fmt.Sprintf("host-%d.example-domain.org", i))
+		}
+		for i := 0; len(strings.Join(cs, ",")) < 120000; i++ {
 			cs = append(cs, fmt.Sprintf("2001:db8:%x::/48", i))
 		}
 		setEnv(p, "ARTEX_SCOPE_DOMAINS", strings.Join(d, ","))
@@ -1124,6 +1128,9 @@ func (c *checker) fields(reqs []recorded) {
 	walk = func(v any, path string, out map[string]bool) {
 		switch x := v.(type) {
 		case map[string]any:
+			if len(x) == 0 && path != "" {
+				out[path+"{}"] = true // an empty container is known only as the parent of a known field
+			}
 			last := path[strings.LastIndex(path, ".")+1:]
 			for k, e := range x {
 				if slices.Contains([]string{"annotations", "labels", "matchLabels", "limits", "requests", "selector"}, last) {
@@ -1132,6 +1139,9 @@ func (c *checker) fields(reqs []recorded) {
 				walk(e, strings.TrimPrefix(path+"."+k, "."), out)
 			}
 		case []any:
+			if len(x) == 0 {
+				out[path+"{}"] = true
+			}
 			for _, e := range x {
 				walk(e, path+"[]", out)
 			}
@@ -1153,7 +1163,10 @@ func (c *checker) fields(reqs []recorded) {
 		known := strings.Fields(backendFields[res])
 		var unknown []string
 		for f := range seen[res] {
-			if !slices.Contains(known, f) {
+			p, empty := strings.CutSuffix(f, "{}")
+			if !slices.Contains(known, f) && !(empty && slices.ContainsFunc(known, func(k string) bool {
+				return strings.HasPrefix(k, p+".") || strings.HasPrefix(k, p+"[")
+			})) {
 				unknown = append(unknown, f)
 			}
 		}
@@ -1193,6 +1206,9 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 		return n != nil && len(n.Spec.PolicyTypes) == 2 && slices.Contains(n.Spec.PolicyTypes, netv1.PolicyTypeIngress) &&
 			slices.Contains(n.Spec.PolicyTypes, netv1.PolicyTypeEgress)
 	}
+	selects := func(n *netv1.NetworkPolicy, s *metav1.LabelSelector) bool { // exactly the workload's pods
+		return n != nil && s != nil && reflect.DeepEqual(n.Spec.PodSelector, *s)
+	}
 
 	// NetworkPolicies add up: any other one selecting the panel or the task
 	// pods would open them. The release has exactly these.
@@ -1231,8 +1247,8 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 		c.result(ok, "rendered: release default-deny for the panel, runner and PostgreSQL pods", "")
 	}
 	if pg := find[netv1.NetworkPolicy](docs, "NetworkPolicy", "-postgres"); pg != nil {
-		panel := find[appsv1.Deployment](docs, "Deployment", "-panel")
-		c.result(both(pg) && pg.Spec.Egress == nil && len(pg.Spec.Ingress) == 1 && len(pg.Spec.Ingress[0].From) == 1 &&
+		panel, sts := find[appsv1.Deployment](docs, "Deployment", "-panel"), find[appsv1.StatefulSet](docs, "StatefulSet", "-postgres")
+		c.result(both(pg) && sts != nil && selects(pg, sts.Spec.Selector) && pg.Spec.Egress == nil && len(pg.Spec.Ingress) == 1 && len(pg.Spec.Ingress[0].From) == 1 &&
 			pg.Spec.Ingress[0].From[0].NamespaceSelector == nil && pg.Spec.Ingress[0].From[0].PodSelector != nil &&
 			fmt.Sprint(pg.Spec.Ingress[0].From[0].PodSelector.MatchLabels) == fmt.Sprint(panel.Spec.Selector.MatchLabels) &&
 			ports(pg.Spec.Ingress[0].Ports) == "TCP/5432", "rendered: PostgreSQL is reached only by the panel on 5432 and reaches nothing", "")
@@ -1241,7 +1257,7 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 	// The runner: from the panel on 8789; to apiServerCIDRs on 443 and 6443.
 	rn := find[netv1.NetworkPolicy](docs, "NetworkPolicy", "-runner")
 	panel := find[appsv1.Deployment](docs, "Deployment", "-panel")
-	ok := both(rn) && panel != nil && len(rn.Spec.Ingress) == 1 && len(rn.Spec.Ingress[0].From) == 1 &&
+	ok := both(rn) && selects(rn, find[appsv1.Deployment](docs, "Deployment", "-runner").Spec.Selector) && panel != nil && len(rn.Spec.Ingress) == 1 && len(rn.Spec.Ingress[0].From) == 1 &&
 		len(rn.Spec.Egress) == 1 && ports(rn.Spec.Ingress[0].Ports) == "TCP/8789" && ports(rn.Spec.Egress[0].Ports) == "TCP/443,TCP/6443"
 	if ok {
 		from := rn.Spec.Ingress[0].From[0]
@@ -1324,6 +1340,13 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 			(spec == nil || spec.ServiceAccountName == sa.Name && spec.AutomountServiceAccountToken != nil && !*spec.AutomountServiceAccountToken),
 			"rendered: "+comp+" ServiceAccount without a token", "")
 	}
+	// The runner calls the API server: its pods run as the bound ServiceAccount, with its token.
+	rsa, rpod := find[corev1.ServiceAccount](docs, "ServiceAccount", "-runner"), find[appsv1.Deployment](docs, "Deployment", "-runner").Spec.Template.Spec
+	mount := rpod.AutomountServiceAccountToken
+	if mount == nil && rsa != nil {
+		mount = rsa.AutomountServiceAccountToken
+	}
+	c.result(rsa != nil && "system:serviceaccount:"+c.ns+":"+rsa.Name == c.runner && (mount == nil || *mount), "rendered: the runner runs as its own ServiceAccount, with its token", "")
 
 	pn := find[netv1.NetworkPolicy](docs, "NetworkPolicy", "-panel")
 	if pn == nil {
@@ -1348,7 +1371,7 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 	for _, r := range pn.Spec.Ingress {
 		got = append(got, rule(ports(r.Ports), r.From))
 	}
-	c.result(both(pn) && slices.Equal(got, want), "rendered: the panel is reached only on 8787 from panelIngressFrom and on 8788 from recordingProxyFrom", strings.Join(got, "; "))
+	c.result(both(pn) && selects(pn, panel.Spec.Selector) && slices.Equal(got, want), "rendered: the panel is reached only on 8787 from panelIngressFrom and on 8788 from recordingProxyFrom", strings.Join(got, "; "))
 	// Its egress besides the address blocks: the DNS pods the task proxies
 	// reach, PostgreSQL on 5432, the runner on 8789 and panelEgressTo.
 	dns := dnsRule(c.object("networkpolicies", created(reqs, "task-none", "networkpolicies", "egress-proxy")).(*netv1.NetworkPolicy))
@@ -1374,12 +1397,14 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 
 	// Every address block the panel may reach excepts each protected range in it.
 	var open []string
+	public := map[string]bool{}
 	for _, r := range pn.Spec.Egress {
 		for _, p := range r.To {
 			if p.IPBlock == nil {
 				continue
 			}
 			b := netip.MustParsePrefix(p.IPBlock.CIDR)
+			public[b.String()] = public[b.String()] || len(r.Ports) == 0 && b.Bits() == 0
 			for _, n := range protected {
 				if inside(b, n) || inside(n, b) && !slices.ContainsFunc(p.IPBlock.Except, func(e string) bool { return inside(n, netip.MustParsePrefix(e)) }) {
 					open = append(open, b.String()+" opens "+n.String())
@@ -1388,4 +1413,5 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 		}
 	}
 	c.result(len(open) == 0, "rendered: the panel reaches no metadata, cluster or API server address, nor their NAT64 forms", strings.Join(open, ", "))
+	c.result(public["0.0.0.0/0"] && public["::/0"], "rendered: the panel reaches public IPv4 and IPv6 addresses on every port", "")
 }

@@ -19,6 +19,8 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 CHART=$ROOT/deploy/helm/artex
 OUT=${OUT:-$(mktemp -d)}
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd) # go build -C and go test run elsewhere
 # The value sets in values/, and two generated with each CIDR list at its
 # schema cap (8), public IPv4 or mostly IPv6: the most never ranges of each
 # kind the policies check against the largest scope.
