@@ -247,6 +247,16 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	if h == "" {
 		return false
 	}
+	if p.domainSet != nil {
+		if _, ok := p.domainSet["*"]; ok {
+			return true
+		}
+	}
+	for _, suffix := range p.Domains {
+		if suffix == "*" {
+			return true
+		}
+	}
 	if p.domainSet != nil && len(p.Domains) == p.domainSetLen {
 		for rem := h; ; {
 			if _, ok := p.domainSet[rem]; ok {

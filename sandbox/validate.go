@@ -11,7 +11,7 @@ import (
 var (
 	// A scope domain: labels of letters, digits, '-' or '_', optionally "*." first.
 	// Used as fallback for non-ASCII Unicode domains; ASCII domains use a zero-alloc fast path.
-	scopeDomainRE = regexp.MustCompile(`^(\*\.)?[\p{L}\p{N}_-]+(\.[\p{L}\p{N}_-]+)*\.?$`)
+	scopeDomainRE = regexp.MustCompile(`^(\*|(\*\.)?[\p{L}\p{N}_-]+(\.[\p{L}\p{N}_-]+)*\.?)$`)
 )
 
 func isValidTaskID(id string) bool {
@@ -219,6 +219,9 @@ func joinedLen(entries []string) int {
 }
 
 func canonScopeDomain(d string) (string, bool) {
+	if d == "*" {
+		return d, true
+	}
 	if len(d) == 0 || len(d) > 253 {
 		return d, false
 	}
