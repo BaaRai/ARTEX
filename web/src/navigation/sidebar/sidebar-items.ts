@@ -6,6 +6,7 @@ import {
   Brain,
   Bug,
   ClipboardList,
+  Cloud,
   FolderOpen,
   FolderSync,
   Globe,
@@ -83,6 +84,7 @@ export const sidebarItems: NavGroup[] = [
       { id: "assets", title: t("Assets"), url: "/function/assets", icon: Network },
       { id: "sync", title: t("Asset Sync"), url: "/function/sync", icon: FolderSync },
       { id: "workspace", title: t("Workspace"), url: "/function/workspace", icon: FolderOpen },
+      { id: "s3-storage", title: t("S3 Storage"), url: "/function/s3", icon: Cloud },
     ],
   },
   {
