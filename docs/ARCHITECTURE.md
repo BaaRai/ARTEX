@@ -137,7 +137,7 @@ o que está registrado aqui.
 | `sandbox` | 4494 | 5000 |
 | `sharedbrowser` | 2123 | 2200 |
 | `traffic/hookvm` | 1626 | 1700 |
-| `validators` | 1527 | 1600 |
+| `validators` | 1682 | 1750 |
 | `report` | 1360 | 1450 |
 | `traffic/rewrite` | 1148 | 1200 |
 | `chatbridge` | 1061 | 1500 |

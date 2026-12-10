@@ -133,7 +133,7 @@ func (s *Server) buildPrecheckSnap(b *db.FindingTrafficBinding) validators.Snaps
 //   - a record error still returns the rendered block together with the
 //     error, so the conversation can start with the verdict even if the
 //     ledger write failed.
-func RunDeterministicPrecheck(ctx context.Context, c validators.Client, f *db.DBFinding, snap validators.Snapshot, record func(validators.ProbeResult) error) (string, error) {
+func RunDeterministicPrecheck(ctx context.Context, c validators.Client, f *db.DBFinding, snap validators.Snapshot, record func(validators.ProbeResult) error, victim ...validators.Client) (string, error) {
 	if f == nil {
 		return "", nil
 	}
@@ -166,6 +166,11 @@ func RunDeterministicPrecheck(ctx context.Context, c validators.Client, f *db.DB
 		res = validators.ProbeResult{Class: canonical, Outcome: validators.Inconclusive, Evidence: []string{"no bound traffic"}}
 	case !isIdempotentMethod(snap.Method) && canonical != "money":
 		res = validators.ProbeResult{Class: canonical, Outcome: validators.Inconclusive, Evidence: []string{"non-idempotent replay skipped"}}
+	case canonical == "xss" && len(victim) > 0 && victim[0] != nil:
+		// victim-goto (XBOW): a browser-backed Client supplied for the xss class
+		// supersedes the wire reflection — real execution beats reflection. A nil
+		// victim (no shared browser, or no task scope) falls through to the wire.
+		res = validators.ValidateVictimGoto(ctx, victim[0], snap)
 	default:
 		res = probe(ctx, c, snap)
 	}
@@ -223,9 +228,23 @@ func (s *Server) findingPrecheckBlock(ctx context.Context, pg *db.DB, f *db.DBFi
 		ps := s.buildPrecheckSnap(sib)
 		snap.Paired = &ps
 	}
+	// victim-goto (XBOW, xss): when a shared browser is reachable and the finding
+	// carries a task scope, hand a browser-backed Client to the precheck so the xss
+	// class is verified by real execution, not wire reflection. nil otherwise — the
+	// precheck falls back to the wire validator.
+	var victim []validators.Client
+	if s.browser != nil && f.TaskID != nil {
+		victim = []validators.Client{&browserClient{
+			eval:   s.browser,
+			scope:  fmt.Sprintf("task-%d", *f.TaskID),
+			proxy:  s.m.ProxyAddr(),
+			caCert: s.m.ProxyCACert(),
+			holder: fmt.Sprintf("victim/f%d", f.ID),
+		}}
+	}
 	block, rerr := RunDeterministicPrecheck(ctx, validators.DirectClient(s.m.ProxyAddr()), f, snap, func(pr validators.ProbeResult) error {
 		return pg.RecordFindingValidation(ctx, f.ID, pr)
-	})
+	}, victim...)
 	if rerr != nil {
 		log.Printf("[validators] precheck finding=%d: %v", f.ID, rerr)
 	}

@@ -13,9 +13,15 @@ import (
 // after render — so the marker's EFFECT (window.__victim set) proves the payload
 // actually EXECUTED in the page, not merely round-tripped into markup.
 const (
-	victimMarker      = `<img src=x onerror="window.__victim=1">`
-	victimEffectToken = "1" // the value window.__victim takes when the onerror fires
+	victimEffectVar   = "window.__victim"
+	victimMarker      = `<img src=x onerror="` + victimEffectVar + `=1">`
+	victimEffectToken = "1" // the value victimEffectVar takes when the onerror fires
 )
+
+// VictimEffectExpr is the JS expression a browser-backed Client evaluates to read
+// the marker's effect. Exported so the server's browserClient reads the same
+// variable victimMarker's onerror sets (kept in lockstep via victimEffectVar).
+const VictimEffectExpr = victimEffectVar
 
 // ValidateVictimGoto is the XBOW "victim-goto" stage: it re-executes a bound XSS
 // request through a browser-backed Client (the victim actually loading the page)

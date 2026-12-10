@@ -1096,6 +1096,62 @@ func (b *Browser) Navigate(ctx context.Context, action, target string) error {
 	return err
 }
 
+// EvalPage is the deterministic victim-goto primitive: ensure the shared browser is
+// up for scope, open url in a fresh tab, wait for the document to settle, then
+// return the string value of evaluating expr in the page (Runtime.evaluate,
+// returnByValue). The victim-goto validator drives this through a browser-backed
+// Client; expr is the marker's effect (validators.VictimEffectExpr).
+func (b *Browser) EvalPage(ctx context.Context, scope, proxy, caCertPath, holder, url, expr string) (string, error) {
+	if err := b.Ensure(ctx, scope, proxy, caCertPath, holder); err != nil {
+		return "", err
+	}
+	if err := b.Navigate(ctx, "new_tab", url); err != nil {
+		return "", err
+	}
+	sid, conn, _, _, err := b.viewedSession(ctx)
+	if err != nil {
+		return "", err
+	}
+	// Settle: poll document.readyState until "complete", bounded so a hung page
+	// cannot wedge the precheck (a settle timeout evaluates whatever is there).
+	settleCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	for {
+		raw, err := conn.Call(settleCtx, sid, "Runtime.evaluate", map[string]any{"expression": "document.readyState", "returnByValue": true})
+		if err != nil {
+			return "", err
+		}
+		var rs struct {
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(raw, &rs) == nil && rs.Result.Value == "complete" {
+			break
+		}
+		if settleCtx.Err() != nil {
+			break
+		}
+		select {
+		case <-settleCtx.Done():
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	raw, err := conn.Call(ctx, sid, "Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true})
+	if err != nil {
+		return "", err
+	}
+	var r struct {
+		Result struct {
+			Value any `json:"value"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return "", err
+	}
+	return fmt.Sprint(r.Result.Value), nil
+}
+
 // normalizeBrowserURL turns address-bar text into a URL: a scheme is kept, a
 // loopback host gets http://, anything else https://. Spaces are not searched:
 // this is a testing browser, the operator types addresses.
