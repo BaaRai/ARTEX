@@ -21,6 +21,7 @@ import {
   TargetIcon,
 } from "lucide-react";
 
+import { DreamerFacts } from "@/components/dreamer-facts";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter } from "@/components/ui/card";
@@ -646,6 +647,10 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
           </Button>
         </div>
       </div>
+
+      {!query && (kinds.length === 0 || kinds.includes("fact")) && (
+        <DreamerFacts key={taskId} taskId={taskId} live={live} />
+      )}
 
       {/* Unread hint shown when away from the live seat */}
       {!atLive && pending > 0 && (
