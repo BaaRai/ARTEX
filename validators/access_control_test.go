@@ -85,3 +85,82 @@ func TestValidateAccessControlInconclusiveWithoutNumericId(t *testing.T) {
 		t.Fatalf("outcome=%q ev=%v; want inconclusive mentioning 'numeric id'", res.Outcome, res.Evidence)
 	}
 }
+
+// --- paired bindings (the onda-8 candidate, now wired) -----------------------
+//
+// When the worker bound a sibling object (snap.Paired), the validator replays
+// that REAL request under the proof's context instead of synthesizing id±1 — so
+// non-numeric ids (GUID, slug) confirm exactly like numeric ones.
+
+// The key value: a non-numeric proof id (id±1 cannot synthesize a neighbor) still
+// CONFIRMS when a real sibling is bound and leaks.
+func TestValidateAccessControlPairedConfirmsNonNumericSibling(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/abc-123"):
+			fmt.Fprint(w, `{"owner":"acct-A","invoice":"abc-123"}`) // proof's own object
+		case strings.HasSuffix(r.URL.Path, "/xyz-456"):
+			fmt.Fprint(w, `{"owner":"acct-B","invoice":"xyz-456"}`) // sibling leaks (non-numeric id)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	proof := getSnapshot(cs.URL + "/invoice/abc-123") // no numeric segment → id±1 would fail
+	sibling := getSnapshot(cs.URL + "/invoice/xyz-456")
+	proof.Paired = &sibling
+	res := ValidateAccessControl(context.Background(), testClient(), proof)
+	if res.Outcome != Confirmed {
+		t.Fatalf("outcome=%q ev=%v; want confirmed (paired sibling /xyz-456 served)", res.Outcome, res.Evidence)
+	}
+	if !strings.Contains(strings.Join(res.Evidence, " "), "paired sibling") {
+		t.Fatalf("evidence should attribute the paired sibling: %v", res.Evidence)
+	}
+}
+
+// The same non-numeric proof WITHOUT a paired sibling stays inconclusive — this
+// pins that the paired binding is exactly what flips the verdict (the synthesis
+// path cannot reach a non-numeric neighbor).
+func TestValidateAccessControlNonNumericWithoutPairStaysInconclusive(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"owner":"acct-A"}`)
+	})
+	proof := getSnapshot(cs.URL + "/invoice/abc-123")
+	res := ValidateAccessControl(context.Background(), testClient(), proof)
+	if res.Outcome != Inconclusive {
+		t.Fatalf("outcome=%q ev=%v; want inconclusive (non-numeric id, no paired sibling)", res.Outcome, res.Evidence)
+	}
+}
+
+// Paired sibling denied (403) => the boundary held => Refuted.
+func TestValidateAccessControlPairedRefutesWhenSiblingDenied(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/xyz-456") {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, "denied")
+			return
+		}
+		fmt.Fprint(w, `{"owner":"acct-A"}`)
+	})
+	proof := getSnapshot(cs.URL + "/invoice/abc-123")
+	sibling := getSnapshot(cs.URL + "/invoice/xyz-456")
+	proof.Paired = &sibling
+	res := ValidateAccessControl(context.Background(), testClient(), proof)
+	if res.Outcome != Refuted {
+		t.Fatalf("outcome=%q ev=%v; want refuted (paired sibling 403)", res.Outcome, res.Evidence)
+	}
+}
+
+// Paired sibling answering 5xx => neither leak nor clean denial => Inconclusive.
+func TestValidateAccessControlPairedInconclusiveOnServerError(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, "boom")
+	})
+	proof := getSnapshot(cs.URL + "/invoice/abc-123")
+	sibling := getSnapshot(cs.URL + "/invoice/xyz-456")
+	proof.Paired = &sibling
+	res := ValidateAccessControl(context.Background(), testClient(), proof)
+	if res.Outcome != Inconclusive {
+		t.Fatalf("outcome=%q ev=%v; want inconclusive (paired sibling 5xx)", res.Outcome, res.Evidence)
+	}
+}

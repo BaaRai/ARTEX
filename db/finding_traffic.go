@@ -72,7 +72,7 @@ func NormalizeTrafficRefs(refs []TrafficRef) ([]TrafficRef, error) {
 }
 
 func ValidTrafficRole(role string) bool {
-	return role == "baseline" || role == "proof" || role == "verification" || role == "supporting"
+	return role == "baseline" || role == "proof" || role == "verification" || role == "sibling" || role == "supporting"
 }
 
 type TrafficEvidenceSnapshot struct {
