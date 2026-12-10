@@ -91,7 +91,7 @@ XBOW-core.** Cinco incrementos, em ordem de payoff/custo:
   só veem error-signature/status/body-delta; um inject cego não muda nenhum, só atrasa). TDD: 3 testes novos
   (confirm / absent-when-fast / respects-floor) + 2 contos de request atualizados (8→11, teto 6→9). **Suíte
   `validators/` ok + `go vet` limpo + `go build ./...` ok.**
-- **Gap restante do R1/R2 (próximos incrementos):**
+- **R1/R2 e incrementos XBOW — estado (o que já virou código + o que resta):**
   - **Canary (R2, o "topo" do XBOW) — CONSTRUÍDO (`47756aa2`) + WIRED (`a3127abd`):** `validators/canary.go`
     (`CanarySpec` + `ValidateCanary`) — re-executa o binding e vê se o token plantado vazou no response;
     **recuperou = Confirmed** (boundary vazou, IDOR/business-logic leak), **stable+ausente = Refuted** (boundary
@@ -103,8 +103,11 @@ XBOW-core.** Cinco incrementos, em ordem de payoff/custo:
     staging; fraco em web viva de terceiros (cai no heurístico).
   - **Victim-goto (XSS execução real):** o validator de XSS hoje checa reflection no body replays, não execução em
     browser-headless (a vítima clicando de verdade). Falta um headless browser no pipeline.
-  - **Paired bindings (access_control):** o `ValidateAccessControl` sintetiza siblings (id±1) de UM binding; alvos
-    com ids de shape diferente ficam inconclusive — "widening to paired bindings = onda-8 candidate" (documentado).
+  - **Paired bindings (access_control) — FEITO (`8daa98a9`):** o `ValidateAccessControl` agora aceita um
+    binding-irmão real (`snap.Paired`, role `sibling` no `bind_finding_traffic`) e o replays sob o contexto do
+    proof — id não-numérico (GUID/slug) CONFIRMA em vez de ficar inconclusive. Sem sibling → cai no `id±1` como
+    antes (fail-open). TDD: 4 testes paired verdes (sibling não-numérico confirma / sem-pair fica inconclusive /
+    refute 403 / inconclusive 5xx) + os 4 access_control existentes seguem verdes.
 
 ### R1 — Camada de validadores determinísticos  *(maior delta, mais rodável)*
 - **Já tem:** traffic bindings (HTTP reais) + judge-gate (LLM) + fact_ids.
