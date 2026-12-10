@@ -1473,8 +1473,12 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	if rule, hit := blockRule(rules, ct); hit {
 		reason := fmt.Sprintf("%s resolved on approval to %s, and an asset rule blocks it, so nothing was pinned. %s",
 			ct.Target, strings.Join(res.ips, ", "), rule.Reason())
-		if _, err := i.settleTargetRequest(pendingID, "denied", reason); err != nil {
+		settled, err := i.settleTargetRequest(pendingID, "denied", reason)
+		if err != nil {
 			return nil, err
+		}
+		if !settled {
+			return nil, ErrAlreadyDecided
 		}
 		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, ErrTargetAddressBlocked, reason)
 	}
