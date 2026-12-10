@@ -1445,8 +1445,13 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	if err != nil {
 		reason := fmt.Sprintf("%s did not resolve on approval (%v), so nothing was pinned",
 			Target{Kind: t.Kind, Host: t.Host, Port: t.Port}, err)
-		if _, err := i.settleTargetRequest(pendingID, "denied", reason); err != nil {
+		settled, err := i.settleTargetRequest(pendingID, "denied", reason)
+		if err != nil {
 			return nil, err
+		}
+		if !settled {
+			// Another decision closed the row first: its reason stands, not ours.
+			return nil, ErrAlreadyDecided
 		}
 		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, db.ErrTargetPinEmpty, reason)
 	}
