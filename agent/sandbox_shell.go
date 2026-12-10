@@ -3,10 +3,12 @@ package agent
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,6 +19,22 @@ import (
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+// SandboxInteractiveShellEnv opts a deployment into tmux-backed interactive
+// PTY tools (shell_open/send/read/close/list) inside ARTEX_SANDBOX=required
+// worker containers. Off by default so sandbox deployments keep the Bash-only
+// interception surface unless an operator explicitly opts in.
+const SandboxInteractiveShellEnv = "ARTEX_SANDBOX_INTERACTIVE_SHELL"
+
+// SandboxInteractiveShellEnabled reports whether ARTEX_SANDBOX_INTERACTIVE_SHELL
+// is explicitly enabled (1/true/on/yes, case-insensitive).
+func SandboxInteractiveShellEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(SandboxInteractiveShellEnv))) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
+}
 
 const (
 	sandboxShellMaxSessions  = 8
@@ -36,6 +54,7 @@ const (
 	sandboxShellMaxTimeoutMS = 30000
 	sandboxShellPollInterval = 250 * time.Millisecond
 	sandboxShellMaxHexBytes  = 1024
+	sandboxShellHexChunkSize = 256
 )
 
 var (
@@ -98,6 +117,13 @@ func sandboxShellSocket(taskID string) string {
 	sum := sha256.Sum256([]byte(taskID))
 	return "/tmp/artex-shell-" + hex.EncodeToString(sum[:8]) + ".sock"
 }
+
+// exactSessionTarget returns tmux's exact-match session selector ("=s1"),
+// preventing prefix collisions (e.g. "s1" matching "s10").
+func exactSessionTarget(sid string) string { return "=" + sid }
+
+// exactPaneTarget returns tmux's exact-match session-pane selector ("=s1:").
+func exactPaneTarget(sid string) string { return "=" + sid + ":" }
 
 func sandboxShellContext(ctx context.Context) (SandboxRunInfo, string, error) {
 	if actool.InteractiveShellDisabled() {
@@ -183,10 +209,37 @@ func parseHexBytesArg(hexArgs []string) ([]string, error) {
 	return out, nil
 }
 
+// bytesToTmuxHex encodes raw bytes as two-digit lowercase hex tokens for
+// `tmux send-keys -H`, which bypasses tmux's command-separator (trailing ';')
+// and key-name parsers completely.
+func bytesToTmuxHex(data []byte) []string {
+	out := make([]string, len(data))
+	for i, b := range data {
+		out[i] = fmt.Sprintf("%02x", b)
+	}
+	return out
+}
+
+// buildEncodedBashLaunch returns a bash -c launcher string that decodes a
+// base64-encoded command and execs it. Using base64 guarantees the argv passed
+// to tmux new-session contains no ';' or '\;' tokens for tmux to strip.
+func buildEncodedBashLaunch(command string) string {
+	b64 := base64.StdEncoding.EncodeToString([]byte(command))
+	return fmt.Sprintf(`cmd=$(printf %%s %s | base64 -d) && exec bash -c "$cmd"`, b64)
+}
+
 type sandboxTmuxSession struct {
 	SessionID string `json:"session_id"`
 	Running   bool   `json:"running"`
 	Command   string `json:"command,omitempty"`
+}
+
+func hasSandboxTmuxSession(ctx context.Context, sock, sid string, tc *actool.ToolContext) (bool, error) {
+	resp, err := sandboxShellExec(ctx, []string{"tmux", "-S", sock, "has-session", "-t", exactSessionTarget(sid)}, tc, 5000)
+	if err != nil {
+		return false, err
+	}
+	return resp.ExitCode == 0, nil
 }
 
 func listSandboxTmuxSessions(ctx context.Context, sock string, tc *actool.ToolContext) ([]sandboxTmuxSession, error) {
@@ -197,7 +250,6 @@ func listSandboxTmuxSessions(ctx context.Context, sock string, tc *actool.ToolCo
 		return nil, err
 	}
 	if resp.ExitCode != 0 {
-		// tmux exits 1 with "no server running" or "can't find session" when empty.
 		combined := strings.ToLower(resp.Stderr + resp.Stdout)
 		if strings.Contains(combined, "no server running") || strings.Contains(combined, "no such file") || strings.Contains(combined, "failed to connect") {
 			return nil, nil
@@ -230,14 +282,20 @@ func listSandboxTmuxSessions(ctx context.Context, sock string, tc *actool.ToolCo
 }
 
 func captureSandboxTmuxPane(ctx context.Context, sock, sid string, tc *actool.ToolContext, screen bool, maxLines, maxBytes int) (output string, running bool, exitCode *int, truncated bool, err error) {
-	// Query pane liveness and exit code first.
+	exists, err := hasSandboxTmuxSession(ctx, sock, sid, tc)
+	if err != nil {
+		return "", false, nil, false, err
+	}
+	if !exists {
+		return "", false, nil, false, fmt.Errorf("session not found: %s", sid)
+	}
 	stResp, err := sandboxShellExec(ctx, []string{
-		"tmux", "-S", sock, "display-message", "-p", "-t", sid, "#{pane_dead}\t#{pane_dead_status}",
+		"tmux", "-S", sock, "display-message", "-p", "-t", exactPaneTarget(sid), "#{pane_dead}\t#{pane_dead_status}",
 	}, tc, 5000)
 	if err != nil {
 		return "", false, nil, false, err
 	}
-	if stResp.ExitCode != 0 {
+	if stResp.ExitCode != 0 || strings.TrimSpace(stResp.Stdout) == "" {
 		return "", false, nil, false, fmt.Errorf("session not found: %s", sid)
 	}
 	parts := strings.SplitN(strings.TrimSpace(stResp.Stdout), "\t", 2)
@@ -249,7 +307,7 @@ func captureSandboxTmuxPane(ctx context.Context, sock, sid string, tc *actool.To
 		}
 	}
 
-	argv := []string{"tmux", "-S", sock, "capture-pane", "-p", "-J", "-t", sid}
+	argv := []string{"tmux", "-S", sock, "capture-pane", "-p", "-J", "-t", exactPaneTarget(sid)}
 	if !screen {
 		argv = append(argv, "-S", fmt.Sprintf("-%d", maxLines))
 	}
@@ -304,10 +362,25 @@ func waitSandboxTmuxSettled(ctx context.Context, sock, sid string, tc *actool.To
 	}
 }
 
+func sendTmuxHexChunks(ctx context.Context, sock, sid string, hexTokens []string, tc *actool.ToolContext) error {
+	for i := 0; i < len(hexTokens); i += sandboxShellHexChunkSize {
+		end := min(i+sandboxShellHexChunkSize, len(hexTokens))
+		argv := append([]string{"tmux", "-S", sock, "send-keys", "-t", exactPaneTarget(sid), "-H"}, hexTokens[i:end]...)
+		resp, err := sandboxShellExec(ctx, argv, tc, 5000)
+		if err != nil {
+			return err
+		}
+		if resp.ExitCode != 0 {
+			return fmt.Errorf("tmux send-keys failed (exit %d): %s", resp.ExitCode, strings.TrimSpace(resp.Stderr+resp.Stdout))
+		}
+	}
+	return nil
+}
+
 func newSandboxShellOpen() actool.CoreTool {
-	desc := "Open a persistent interactive PTY session inside the task's isolated worker container (for msfconsole, ssh, mysql/psql/python REPLs, password prompts, or interactive nc). Returns session_id. Use Bash for one-shot commands. mode: interactive (wait for initial prompt/silence) | hands-free (default, return immediately and poll with shell_read). Always call shell_close when done."
+	desc := "Open a persistent interactive PTY session inside the task's isolated worker container (for ssh, python3 REPL, interactive nc, or installed interactive CLIs). Returns session_id. Use Bash for one-shot commands. mode: interactive (wait for initial prompt/silence) | hands-free (default, return immediately and poll with shell_read). Always call shell_close when done."
 	schema := obj(map[string]any{
-		"command":          str("interactive program to run inside the worker container, e.g. 'msfconsole -q', 'python3', or 'ssh user@host'"),
+		"command":          str("interactive program to run inside the worker container, e.g. 'python3 -i', 'ssh user@host', or 'nc host port'"),
 		"mode":             str("interactive | hands-free (default)"),
 		"prompt_regex":     str("optional regex matching the prompt at the end of output to stop waiting early"),
 		"rows":             map[string]any{"type": "integer", "description": "optional PTY rows (8-120, default 24)"},
@@ -371,13 +444,18 @@ func newSandboxShellOpen() actool.CoreTool {
 		}
 		cWorkdir := containerWorkdir(info.TaskDir, workDir)
 
+		// Atomically enable global window remain-on-exit BEFORE spawning the
+		// session so commands that exit immediately stay readable via shell_read,
+		// and pass the command base64-encoded so tmux never strips trailing ';'.
 		resp, err := sandboxShellExec(ctx, []string{
-			"tmux", "-S", sock, "new-session", "-d",
+			"tmux", "-S", sock, "-f", "/dev/null",
+			"set-option", "-gw", "remain-on-exit", "on", ";",
+			"new-session", "-d",
 			"-s", sid,
 			"-x", strconv.Itoa(cols),
 			"-y", strconv.Itoa(rows),
 			"-c", cWorkdir,
-			"--", "bash", "-c", a.Command,
+			"--", "bash", "-c", buildEncodedBashLaunch(a.Command),
 		}, tc, 10000)
 		if err != nil {
 			return actool.Errorf("failed to open sandbox session: " + err.Error()), nil
@@ -385,11 +463,18 @@ func newSandboxShellOpen() actool.CoreTool {
 		if resp.ExitCode != 0 {
 			return actool.Errorf(fmt.Sprintf("failed to open sandbox session (exit %d): %s", resp.ExitCode, strings.TrimSpace(resp.Stderr+resp.Stdout))), nil
 		}
-		// Keep exited panes inspectable by shell_read until shell_close is called.
-		_, _ = sandboxShellExec(ctx, []string{"tmux", "-S", sock, "set-option", "-t", sid, "remain-on-exit", "on"}, tc, 5000)
 
 		if mode == "hands-free" {
-			return sandboxShellJSON(map[string]any{"session_id": sid, "state": "running"})
+			_, running, ec, _, capErr := captureSandboxTmuxPane(ctx, sock, sid, tc, false, 10, 1024)
+			res := map[string]any{"session_id": sid, "state": "running", "running": true}
+			if capErr == nil && !running {
+				res["state"] = "exited"
+				res["running"] = false
+				if ec != nil {
+					res["exit_code"] = *ec
+				}
+			}
+			return sandboxShellJSON(res)
 		}
 		quietMS := clampInt(a.QuietMs, sandboxShellDefQuietMS, 250, sandboxShellMaxQuietMS)
 		waitCapMS := clampInt(a.StartupGraceMs, sandboxShellDefTimeoutMS, 500, sandboxShellMaxTimeoutMS)
@@ -416,7 +501,7 @@ func newSandboxShellOpen() actool.CoreTool {
 }
 
 func newSandboxShellSend() actool.CoreTool {
-	desc := "Send input or keys to a sandbox interactive session. Supports text (literal), submit (Enter), named keys (ctrl+c/ctrl+d/enter/tab/esc/up/down/left/right), hex bytes, and bracketed paste. wait=true (default) waits for prompt/silence and returns the updated pane output."
+	desc := "Send input or keys to a sandbox interactive session. Supports text (byte-exact), submit (Enter), named keys (ctrl+c/ctrl+d/enter/tab/esc/up/down/left/right), hex bytes, and bracketed paste. wait=true (default) waits for prompt/silence and returns the updated pane output."
 	schema := obj(map[string]any{
 		"session_id":   str("session id returned by shell_open"),
 		"text":         str("literal text to type (no automatic Enter)"),
@@ -476,7 +561,7 @@ func newSandboxShellSend() actool.CoreTool {
 			return actool.Errorf(err.Error()), nil
 		}
 
-		// Verify session exists and is running before sending input.
+		// Verify exact session exists and is running before sending input.
 		_, running, ec, _, err := captureSandboxTmuxPane(ctx, sock, a.SessionID, tc, false, 10, 1024)
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
@@ -501,30 +586,29 @@ func newSandboxShellSend() actool.CoreTool {
 		}
 
 		if a.Text != "" {
-			if err := sendArgv([]string{"tmux", "-S", sock, "send-keys", "-t", a.SessionID, "-l", "--", a.Text}); err != nil {
+			if err := sendTmuxHexChunks(ctx, sock, a.SessionID, bytesToTmuxHex([]byte(a.Text)), tc); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
 		if a.Submit {
-			if err := sendArgv([]string{"tmux", "-S", sock, "send-keys", "-t", a.SessionID, "Enter"}); err != nil {
+			if err := sendArgv([]string{"tmux", "-S", sock, "send-keys", "-t", exactPaneTarget(a.SessionID), "Enter"}); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
 		if len(tmuxKeys) > 0 {
-			argv := append([]string{"tmux", "-S", sock, "send-keys", "-t", a.SessionID}, tmuxKeys...)
+			argv := append([]string{"tmux", "-S", sock, "send-keys", "-t", exactPaneTarget(a.SessionID)}, tmuxKeys...)
 			if err := sendArgv(argv); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
 		if len(hexBytes) > 0 {
-			argv := append([]string{"tmux", "-S", sock, "send-keys", "-t", a.SessionID, "-H"}, hexBytes...)
-			if err := sendArgv(argv); err != nil {
+			if err := sendTmuxHexChunks(ctx, sock, a.SessionID, hexBytes, tc); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
 		if a.Paste != "" {
 			bracketed := "\x1b[200~" + a.Paste + "\x1b[201~"
-			if err := sendArgv([]string{"tmux", "-S", sock, "send-keys", "-t", a.SessionID, "-l", "--", bracketed}); err != nil {
+			if err := sendTmuxHexChunks(ctx, sock, a.SessionID, bytesToTmuxHex([]byte(bracketed)), tc); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
@@ -621,7 +705,14 @@ func newSandboxShellClose() actool.CoreTool {
 		if !validSandboxSessionID(a.SessionID) {
 			return actool.Errorf("invalid session_id: " + a.SessionID), nil
 		}
-		resp, err := sandboxShellExec(ctx, []string{"tmux", "-S", sock, "kill-session", "-t", a.SessionID}, tc, 5000)
+		exists, err := hasSandboxTmuxSession(ctx, sock, a.SessionID, tc)
+		if err != nil {
+			return actool.Errorf("failed to inspect session: " + err.Error()), nil
+		}
+		if !exists {
+			return actool.Errorf("session not found: " + a.SessionID), nil
+		}
+		resp, err := sandboxShellExec(ctx, []string{"tmux", "-S", sock, "kill-session", "-t", exactSessionTarget(a.SessionID)}, tc, 5000)
 		if err != nil {
 			return actool.Errorf("failed to close session: " + err.Error()), nil
 		}
