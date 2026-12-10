@@ -2861,5 +2861,18 @@
   "decisions from egress.jsonl": "quyết định từ egress.jsonl",
   "The per-task audit file is not being written yet.": "Tệp kiểm toán của nhiệm vụ chưa được ghi.",
   "No decisions recorded yet.": "Chưa ghi nhận quyết định nào.",
-  "Older entries are not shown.": "Các mục cũ hơn không được hiển thị."
+  "Older entries are not shown.": "Các mục cũ hơn không được hiển thị.",
+  "List view": "Chế độ danh sách",
+  "Grid view": "Chế độ lưới",
+  "Folder": "Thư mục",
+  "Table": "Bảng",
+  "Empty file": "Tệp trống",
+  "Showing first {shown} rows. Switch to Raw or download to see all rows.": "Đang hiển thị {shown} hàng đầu tiên. Chuyển sang Dạng thô hoặc tải xuống để xem tất cả.",
+  "Open in new tab": "Mở trong tab mới",
+  "Resize panel": "Thay đổi kích thước bảng",
+  "{rows} rows · {cols} columns": "{rows} hàng · {cols} cột",
+  "This PDF could not be displayed.": "Không thể hiển thị tệp PDF này.",
+  "This media file could not be played.": "Không thể phát tệp phương tiện này.",
+  "Binary file · showing first {shown} of {total} (hex view).": "Tệp nhị phân · hiển thị {shown} đầu tiên trong tổng {total} (xem dạng hex).",
+  "Binary file · {total} (hex view).": "Tệp nhị phân · {total} (xem dạng hex)."
 }

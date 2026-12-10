@@ -2861,5 +2861,18 @@
   "decisions from egress.jsonl": "decisões de egress.jsonl",
   "The per-task audit file is not being written yet.": "O arquivo de auditoria da tarefa ainda não está sendo gravado.",
   "No decisions recorded yet.": "Nenhuma decisão registrada ainda.",
-  "Older entries are not shown.": "Entradas mais antigas não são exibidas."
+  "Older entries are not shown.": "Entradas mais antigas não são exibidas.",
+  "List view": "Visualização em lista",
+  "Grid view": "Visualização em grade",
+  "Folder": "Pasta",
+  "Table": "Tabela",
+  "Empty file": "Arquivo vazio",
+  "Showing first {shown} rows. Switch to Raw or download to see all rows.": "Exibindo as primeiras {shown} linhas. Alterne para Bruto ou baixe o arquivo para ver todas.",
+  "Open in new tab": "Abrir em nova aba",
+  "Resize panel": "Redimensionar painel",
+  "{rows} rows · {cols} columns": "{rows} linhas · {cols} colunas",
+  "This PDF could not be displayed.": "Não foi possível exibir este PDF.",
+  "This media file could not be played.": "Não foi possível reproduzir este arquivo de mídia.",
+  "Binary file · showing first {shown} of {total} (hex view).": "Arquivo binário · exibindo os primeiros {shown} de {total} (visualização hex).",
+  "Binary file · {total} (hex view).": "Arquivo binário · {total} (visualização hex)."
 }

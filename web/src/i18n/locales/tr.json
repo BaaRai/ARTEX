@@ -2861,5 +2861,18 @@
   "decisions from egress.jsonl": "egress.jsonl içindeki kararlar",
   "The per-task audit file is not being written yet.": "Görev denetim dosyası henüz yazılmıyor.",
   "No decisions recorded yet.": "Henüz karar kaydedilmedi.",
-  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor."
+  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor.",
+  "List view": "Liste görünümü",
+  "Grid view": "Izgara görünümü",
+  "Folder": "Klasör",
+  "Table": "Tablo",
+  "Empty file": "Boş dosya",
+  "Showing first {shown} rows. Switch to Raw or download to see all rows.": "İlk {shown} satır gösteriliyor. Tüm satırları görmek için Ham görünüme geçin veya indirin.",
+  "Open in new tab": "Yeni sekmede aç",
+  "Resize panel": "Paneli yeniden boyutlandır",
+  "{rows} rows · {cols} columns": "{rows} satır · {cols} sütun",
+  "This PDF could not be displayed.": "Bu PDF görüntülenemedi.",
+  "This media file could not be played.": "Bu medya dosyası oynatılamadı.",
+  "Binary file · showing first {shown} of {total} (hex view).": "İkili dosya · {total} içinden ilk {shown} gösteriliyor (hex görünümü).",
+  "Binary file · {total} (hex view).": "İkili dosya · {total} (hex görünümü)."
 }
