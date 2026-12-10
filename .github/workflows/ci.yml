@@ -253,5 +253,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: python3 scripts/posture_check_test.py
+      - run: python3 scripts/test_xbow_bench.py
       - run: python3 -m unittest discover -s scripts -p 'test_assessment_waf_check.py' -v
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
