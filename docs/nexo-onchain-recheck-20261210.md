@@ -43,12 +43,32 @@ egress-blocked). Baseline = recon manual 02/12 (`contract-gaps-closure.md` §c /
 | galaToken | 10.027,99 GALA | safe412 (4-of-7) |
 | nexoToken | 9.801,72 USDT | EOA única `57793E24…` (sem multisig) |
 
-## O elo que só o operador tem (W1 aberto)
+## O elo que só o operador tem (W1 aberto) — **F1/F2 já medidos ao vivo (10/12)**
 
 `authority()` não expõe getter simples (a chave `f6901089` vive dentro das assinaturas VSM — sig-model
-PASS×3: replay-guard, threshold 3n≥2N, sighash binding). O único link off-chain não provado on-chain =
-**a custódia da `f6901089`**: HSM? carteira fria? quem assina? partilha cofre com `690C3Eeb`? rotacionada
-desde 02/12? (Bloco A do `operator-request-5811-5814.md`.)
+PASS×3: replay-guard, threshold 3n≥2N, sighash binding). Endereço completo resgatado:
+**`0xf6901089C82B056858EEA367bd252615B7634Af0`**.
+
+**F1/F2 rodados (publicnode + 1rpc):**
+- **F1 nonce:** `earliest=ERR` (tag não suportado no RPC), `latest=0x0` → **nonce = 0** (zero txs próprias).
+- **F2 code:** `p1=0x` (publicnode), `p2=ERR` (1rpc rate-limit) → **code = `0x`** = **EOA puro** (não é contrato/cofre).
+- **balance = 0x0** → não guarda ETH.
+
+**O que F1/F2 DECIDEM (tabela per-outcome `custody_f6901089_acceptance.md`):**
+- `nonce(latest) > 0`? **NÃO (=0)** → **elimina H-HOT-WALLET** (hot-wallet que transaciona teria nonce>0).
+- `code ≠ 0x`? **NÃO (=0x)** → **elimina contract/vault** → a aritmética "1 chave" do W1 **se mantém** (não reabre).
+- `nonce=0 + code=0x` → **corrobora HSM/KMS/EOA-fria** (K1: não é prova, mas é consistente).
+
+**Veredito:** `f6901089` = **EOA puro-signer** (não transaciona, não guarda, não é contrato) — ela **só assina**.
+Sobram 3 classes pra o operador/cliente nomear: **HSM | KMS | EOA-fria/puro-signer** (vs HOT-WALLET/SIGNER-SERVICE,
+já eliminados por nonce=0/code=0x… salvo se o signer-service opera via relayer sem tx própria). O único link
+off-chain que resta = **quem guarda/opera a assinatura** + partilha cofre com `690C3Eeb`? + rotação desde 02/12?
+(Bloco A do `operator-request-5811-5814.md`; package pronto = `operator_paste_package_final.md`.)
+
+**Caminho pra "roubar o dinheiro" (plain):** (1) os **158k USDT** saem do bridge via **assinatura da f6901089**
+(bridgeIn) — quem controla a assinatura controla o dinheiro; (2) as **regras do contrato** = **safe412 (4-de-7)**,
+precisa de 4 das 7 chaves (A997 = uma delas, o pivô). O contrato **não impede** (provado: sem vazamento, replay-guard,
+threshold, sighash PASS, admin congelado, sem upgrade). A porta são as **chaves**, não o código.
 
 ## Block D — identidade/atividade de `690C3Eeb` (frota nexo-recon / GalaChain)
 
