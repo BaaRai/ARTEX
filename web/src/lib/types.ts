@@ -3,6 +3,8 @@
 
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
+export type TaskMode = "goal" | "coverage";
+export type CoverageProfile = "web_api" | "auth_access" | "recon_surface";
 
 export interface Task {
   id: string;
@@ -40,6 +42,9 @@ export interface Task {
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
+  task_mode?: TaskMode | string; // "goal" (default) or "coverage" (Active-SLAM frontier mode)
+  coverage_profile?: string; // built-in coverage profile name when in coverage mode
+  coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
 }
@@ -340,6 +345,46 @@ export interface CoverageAssetRefs {
   intents: CoverageAssetRef[];
   facts: CoverageAssetRef[];
   findings: CoverageAssetRef[];
+}
+
+// ---- Active-SLAM coverage frontier (/tasks/{id}/coverage/frontier, /coverage/waive) ----
+export type FrontierCellState = "untested" | "running" | "verified_clean" | "vulnerable" | "waived" | "out_of_scope";
+
+export interface FrontierKey {
+  surface: string;
+  risk_area: string;
+  actor?: string;
+}
+
+export interface FrontierCell extends FrontierKey {
+  state: FrontierCellState | string;
+  asset_id?: number;
+  intent_id?: number;
+  evidence?: string;
+  waiver_reason?: string;
+  waived_by?: string;
+  updated_at: string;
+}
+
+export interface CoverageFrontierReport {
+  task_mode: TaskMode | string;
+  coverage_profile?: string;
+  coverage_risk_classes: string[];
+  counts_by_state: Record<string, number>;
+  open_count: number;
+  total_count: number;
+  capped?: boolean;
+  top_uncovered: FrontierCell[];
+}
+
+// ---- Scoped fact observation metadata (fact payload observation_scope) ----
+export interface FactObservationScope {
+  host?: string;
+  path?: string;
+  method?: string;
+  actor?: string;
+  status_code?: number;
+  untested_dimensions?: string[];
 }
 
 // ---- Workspace file manager (workDir) ----

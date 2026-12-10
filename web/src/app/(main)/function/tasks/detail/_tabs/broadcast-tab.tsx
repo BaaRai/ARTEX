@@ -30,6 +30,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Skeleton } from "@/components/ui/skeleton";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { formatFactScopeChips, parseFactScope } from "@/lib/coverage-frontier";
 import { setVisibleInterval } from "@/lib/polling";
 import { type Tone, toneClasses, toneDot } from "@/lib/status";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
@@ -352,6 +353,8 @@ function BroadcastRow({
   const Icon = meta.icon;
   const ts = Date.parse(node.ts);
   const summary = summaryOf(node);
+  const factScope = kind === "fact" ? parseFactScope(node.payload) : { scope: null, warning: null };
+  const factScopeChips = factScope.scope ? formatFactScopeChips(factScope.scope) : [];
   const upstream = edges.filter((e) => e.dst === node.id).map((e) => ({ rel: e.rel, id: e.src }));
   const downstream = edges.filter((e) => e.src === node.id).map((e) => ({ rel: e.rel, id: e.dst }));
 
@@ -402,6 +405,26 @@ function BroadcastRow({
               <span className="ml-auto shrink-0 text-xs text-muted-foreground">{node.origin || "system"}</span>
             </div>
             <p className={cn("mt-1 text-sm", !open && "line-clamp-2")}>{summary || t("Node #{id}", { id: node.id })}</p>
+            {(factScopeChips.length > 0 || factScope.warning) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {factScopeChips.map((chip) => (
+                  <span
+                    key={chip}
+                    className="rounded border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                  >
+                    {chip}
+                  </span>
+                ))}
+                {factScope.warning && (
+                  <span
+                    title={factScope.warning}
+                    className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                  >
+                    {t("Unscoped negative")}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </button>
 

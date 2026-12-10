@@ -34,7 +34,9 @@ import type {
   Conversation,
   ConvTokenSummary,
   CoverageAssetRefs,
+  CoverageFrontierReport,
   CoverageGraphData,
+  CoverageProfile,
   DailyTokenBucket,
   DeleteTaskOptions,
   DeleteTaskResult,
@@ -54,6 +56,7 @@ import type {
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
+  FrontierKey,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -376,6 +379,8 @@ export const api = {
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
+    taskMode?: "goal" | "coverage";
+    coverageProfile?: CoverageProfile;
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
@@ -393,6 +398,8 @@ export const api = {
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
+      task_mode: input.taskMode, // undefined is dropped by JSON.stringify: backend defaults to "goal"
+      coverage_profile: input.taskMode === "coverage" ? input.coverageProfile : undefined,
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
@@ -521,9 +528,19 @@ export const api = {
       // coverage ledger (absent when the feature is off): gaps = open items; an unexamined class is never clean
       gaps?: { kind: string; surface?: string; risk_area: string }[];
       completeness?: { complete: boolean; state: string; caveat: string };
+      frontier?: CoverageFrontierReport;
     }>(`/tasks/${id}/coverage`),
   // Asset coverage graph: every in-scope asset + root-domain/company nodes used for connection, with tested/in_scope.
   taskCoverageGraph: (id: string) => get<CoverageGraphData>(`/tasks/${id}/coverage-graph`),
+  // Active-SLAM coverage frontier (coverage mode): state counts + top uncovered cells.
+  taskCoverageFrontier: (id: string, limit = 50) =>
+    get<CoverageFrontierReport>(`/tasks/${encodeURIComponent(id)}/coverage/frontier?limit=${limit}`),
+  // Operator waiver for open coverage frontier cells (requires a non-empty reason).
+  waiveTaskCoverageFrontier: (id: string, cells: FrontierKey[], reason: string) =>
+    post<{ waived: number; frontier: CoverageFrontierReport }>(`/tasks/${encodeURIComponent(id)}/coverage/waive`, {
+      cells,
+      reason,
+    }),
   // Global llm_usage aggregate (the dashboard's new token view): totals per profile + daily buckets.
   usageStats: (days = 365) => get<UsageStats>(`/tokens/usage?days=${days}`),
   // ---- Goal management (overview) ----
