@@ -979,6 +979,9 @@ export const api = {
       rewritten?: string;
       respMin?: string;
       respMax?: string;
+      /** Inclusive RFC 3339 capture bounds. */
+      since?: string;
+      until?: string;
       sort?: string;
       order?: string;
       company?: number | null;
@@ -995,6 +998,8 @@ export const api = {
         (opts.rewritten && opts.rewritten !== "all" ? `&rewritten=${encodeURIComponent(opts.rewritten)}` : "") +
         (opts.respMin ? `&resp_min=${encodeURIComponent(opts.respMin)}` : "") +
         (opts.respMax ? `&resp_max=${encodeURIComponent(opts.respMax)}` : "") +
+        (opts.since ? `&since=${encodeURIComponent(opts.since)}` : "") +
+        (opts.until ? `&until=${encodeURIComponent(opts.until)}` : "") +
         (opts.sort ? `&sort=${encodeURIComponent(opts.sort)}` : "") +
         (opts.order ? `&order=${encodeURIComponent(opts.order)}` : "") +
         (opts.company ? `&company=${opts.company}` : ""),
@@ -1043,6 +1048,9 @@ export const api = {
       rewritten?: string;
       respMin?: string;
       respMax?: string;
+      /** Inclusive RFC 3339 capture bounds. */
+      since?: string;
+      until?: string;
     } = {},
   ): Promise<TrafficHARExportMeta> => {
     if (MOCK) throw new Error(t("HAR export is not available in mock mode"));
@@ -1056,6 +1064,8 @@ export const api = {
     if (opts.rewritten && opts.rewritten !== "all") qs.set("rewritten", opts.rewritten);
     if (opts.respMin) qs.set("resp_min", opts.respMin);
     if (opts.respMax) qs.set("resp_max", opts.respMax);
+    if (opts.since) qs.set("since", opts.since);
+    if (opts.until) qs.set("until", opts.until);
     const suffix = qs.toString();
     const r = await apiFetch(`/traffic/export/har${suffix ? `?${suffix}` : ""}`);
     if (!r.ok) {

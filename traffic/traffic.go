@@ -1425,6 +1425,8 @@ type PageQuery struct {
 	Rewritten string   // all (default) | rewritten (or true) | original (or false)
 	RespMin   int64    // minimum resp_len, or -1 when unset
 	RespMax   int64    // maximum resp_len, or -1 when unset
+	Since     *int64   // inclusive minimum ts (Unix seconds), nil when unset
+	Until     *int64   // inclusive maximum ts (Unix seconds), nil when unset
 	Sort      string   // ts | status | resp_len (default ts)
 	Order     string   // asc | desc (default desc)
 }
@@ -1509,6 +1511,12 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 	}
 	if f.RespMax >= 0 {
 		add("resp_len<=?", f.RespMax)
+	}
+	if f.Since != nil {
+		add("ts>=?", *f.Since)
+	}
+	if f.Until != nil {
+		add("ts<=?", *f.Until)
 	}
 	if s := strings.TrimSpace(f.Query); s != "" {
 		like := "%" + s + "%"
