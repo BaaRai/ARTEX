@@ -29,6 +29,7 @@ export type TaskCoverage = {
   by_type: { type: string; total: number; tested: number }[];
   gaps?: { kind: string; surface?: string; risk_area: string }[];
   completeness?: { complete: boolean; state: string; caveat: string };
+  frontier?: CoverageFrontierReport;
 };
 
 /** Data refreshed by the 3s poll. */

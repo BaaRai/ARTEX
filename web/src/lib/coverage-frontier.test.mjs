@@ -41,6 +41,43 @@ test("parseFactScope extracts valid observation_scope and scope_warning", () => 
   ]);
 });
 
+test("parseFactScope derives unscoped-negative warning from raw stored payloads", () => {
+  // Stored node payloads carry outcome + observation_scope (no server-computed scope_warning).
+  const unscoped = parseFactScope(JSON.stringify({ summary: "403 on /admin", outcome: "negative" }));
+  assert.equal(unscoped.scope, null);
+  assert.match(unscoped.warning ?? "", /actor and method not recorded/);
+
+  const missingActor = parseFactScope(
+    JSON.stringify({
+      summary: "GET /admin returned 403",
+      outcome: "negative",
+      observation_scope: { host: "api.example.com", path: "/admin", method: "GET", status_code: 403 },
+    }),
+  );
+  assert.match(missingActor.warning ?? "", /actor not recorded/);
+
+  const missingMethod = parseFactScope(
+    JSON.stringify({
+      summary: "anon got 403 on /admin",
+      outcome: "negative",
+      observation_scope: { host: "api.example.com", path: "/admin", actor: "anon" },
+    }),
+  );
+  assert.match(missingMethod.warning ?? "", /method not recorded/);
+
+  const fullyScoped = parseFactScope(
+    JSON.stringify({
+      summary: "GET /admin returned 403 as anon",
+      outcome: "negative",
+      observation_scope: { host: "api.example.com", path: "/admin", method: "GET", actor: "anon", status_code: 403 },
+    }),
+  );
+  assert.equal(fullyScoped.warning, null);
+
+  const positive = parseFactScope(JSON.stringify({ summary: "open port 443", outcome: "positive" }));
+  assert.equal(positive.warning, null);
+});
+
 test("parseFactScope ignores malformed, empty, or out-of-range payloads", () => {
   assert.deepEqual(parseFactScope(undefined), { scope: null, warning: null });
   assert.deepEqual(parseFactScope("not json"), { scope: null, warning: null });
