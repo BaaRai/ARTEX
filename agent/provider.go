@@ -34,6 +34,11 @@ import (
 	"github.com/Autumn-27/norma/transcript"
 )
 
+// defaultAnthropicModel is used when an Anthropic profile names no model. Sonnet,
+// not Opus: workers make most calls and rarely need the slowest, most expensive
+// model. Pin Opus per role (System -> Agents) where it earns its cost.
+const defaultAnthropicModel = "claude-sonnet-5-5"
+
 // Config describes the LLM backend resolved from the environment.
 type Config struct {
 	// Zero Options preserves legacy behavior. Explicit options enable affinity.
@@ -304,7 +309,7 @@ func FromEnv() (Config, bool) {
 		c.Format = llm.FormatAnthropic
 		c.APIKey = anthKey
 		if c.Model == "" {
-			c.Model = "claude-opus-4-8"
+			c.Model = defaultAnthropicModel
 		}
 	}
 	// Ollama runs without a key: only the cloud formats gate on one.
@@ -360,7 +365,7 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		// provider appends "/v1/messages".
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/v1/messages"), "/")
 		if c.Model == "" {
-			c.Model = "claude-opus-4-8"
+			c.Model = defaultAnthropicModel
 		}
 	}
 	return c

@@ -668,7 +668,7 @@ function ProfileSheet({
               <Input
                 id="p-model"
                 className="font-mono"
-                placeholder={format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
+                placeholder={format === "ollama" ? "llama3.2" : "claude-sonnet-5-5"}
                 value={model}
                 onChange={(e) => setField({ model: e.target.value })}
               />

@@ -332,3 +332,37 @@ func TestPlanningProviderHardExhaustedRefusesBeforeTransport(t *testing.T) {
 		t.Fatalf("hard-exhausted provider still invoked inner transport: calls=%d, want 1", inner.calls)
 	}
 }
+
+func TestWorkerDefaultTurnCap(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("ARTEX_WORKER_DEFAULT_MAX_TURNS", "")
+	if got := (&Worker{}).turnCap(ctx); got != DefaultWorkerMaxTurns {
+		t.Fatalf("unlimited worker, env unset: cap=%d, want %d", got, DefaultWorkerMaxTurns)
+	}
+	if got := (&Worker{maxTurns: 70}).turnCap(ctx); got != 70 {
+		t.Fatalf("explicit agent limit: cap=%d, want 70", got)
+	}
+	t.Setenv("ARTEX_WORKER_DEFAULT_MAX_TURNS", "15")
+	if got := (&Worker{}).turnCap(ctx); got != 15 {
+		t.Fatalf("env 15: cap=%d, want 15", got)
+	}
+	t.Setenv("ARTEX_WORKER_DEFAULT_MAX_TURNS", "0")
+	if got := (&Worker{}).turnCap(ctx); got != 0 {
+		t.Fatalf("env 0 (opt-out): cap=%d, want 0 (unlimited)", got)
+	}
+	t.Setenv("ARTEX_WORKER_DEFAULT_MAX_TURNS", "")
+	m := NewBudgetLedger(NewBudget(0, 0), NewBudget(0, 5)).StartIntent()
+	if got := (&Worker{}).turnCap(WithIntentMeter(ctx, m)); got != 5 {
+		t.Fatalf("intent budget of 5 turns: cap=%d, want 5", got)
+	}
+}
+
+func TestPlannerWrapupJudgesDeferredToolByItsRealName(t *testing.T) {
+	h := wrapPlannerBudgetHooks(nil, BudgetRound{WrapUp: true})
+	if block, _, _ := h.PreToolUse(context.Background(), "ExecuteExtraTool", []byte(`{"tool_name":"add_task_scope","params":{}}`)); !block {
+		t.Fatal("a scope change through ExecuteExtraTool must be refused during wrap-up")
+	}
+	if block, _, _ := h.PreToolUse(context.Background(), "ExecuteExtraTool", []byte(`{"tool_name":"update_finding_report","params":{}}`)); block {
+		t.Fatal("an allowed deferred tool must not be refused during wrap-up")
+	}
+}
