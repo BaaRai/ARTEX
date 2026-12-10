@@ -1837,7 +1837,7 @@ func skillRelPath(file string) (string, string) {
 	if clean == "." || filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
 		return "", "invalid path"
 	}
-	return clean, ""
+	return filepath.ToSlash(clean), "" // filepath.Clean is OS-native (backslash on Windows); skill manifests use forward slash
 }
 
 // walkSkillFiles returns all files under root (relative to root), sorted,
