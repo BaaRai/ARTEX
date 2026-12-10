@@ -30,6 +30,8 @@ egress-blocked). Baseline = recon manual 02/12 (`contract-gaps-closure.md` §c /
 - **balanceOf(0x690C3Eeb…)** → **número** (não revert) em **AMBOS** providers:
   - publicnode = `0x…37d91a1120c654`
   - 1rpc = `0x…37d91a1120c654` (idêntico)
+- **Controles posicionais:** `balanceOf(safe412)` = **0** e `balanceOf(A997)` = **0** — ambos devolvem
+  **número válido** (não revert) ⇒ controles verdes ⇒ a tabela de aceitação fecha.
 - → **Linha da tabela de aceitação: "NÃO HÁ QUIRK live p/ 690C3".** O revert antigo (data vazia) era
   artefacto do `0xd45e2328…000` (conta inexistente, D45E) / provider-archive. **#5813/#5816 FECHADO.**
 
@@ -48,8 +50,21 @@ PASS×3: replay-guard, threshold 3n≥2N, sighash binding). O único link off-ch
 **a custódia da `f6901089`**: HSM? carteira fria? quem assina? partilha cofre com `690C3Eeb`? rotacionada
 desde 02/12? (Bloco A do `operator-request-5811-5814.md`.)
 
-## Pendente (script truncou antes de imprimir)
+## Block D — identidade/atividade de `690C3Eeb` (frota nexo-recon / GalaChain)
 
-- **Block D** — nonce/balance de `690C3Eeb` (baseline doc: nonce ≈ 383k) — re-rodar se quiser.
-- **Block E6** — logs RoleGranted/Revoked/OwnershipTransferred/Upgraded desde blk 26302837 — **corroborado
-  indiretamente**: safe412 nonce=24 (igual) ⇒ zero txs ⇒ zero mudança de papel/owner possível.
+- **nonce = 0x8199f = 531.359** (baseline doc ≈ 383k → **+148k txs desde o baseline = a EOA está ATIVA**).
+- **balance = 0x1fd1004318521950570 wei** (a EOA mantém saldo em ETH).
+- Leitura: 690C3Eeb é a chave de trabalho da frota (transaciona muito). **Delta de ATIVIDADE, não de
+  governança** — é uma EOA, não carrega role/owner. Não toca W1/W2/W3.
+
+## Block E6 — eventos de papel/owner/impl desde blk 26302837
+
+- **`logs = []`** → **zero RoleGranted / RoleRevoked / OwnershipTransferred / Upgraded** desde o baseline.
+- Esta é a prova mais limpa do **zero delta**: nenhum papel/owner/impl mudou. Confirma E2 (safe412 nonce=24
+  ⇒ zero txs de governance) + E1 (impl do bridge idêntica) + E5 (admin slot 0x0 congelado).
+
+## Nuance do veredito
+
+**ZERO DELTA em governança** (roles, owners, threshold, impl, admin) — E6=[] + E2 nonce=24 + E1 impl igual
++ E5 admin congelado. **Exceção de atividade:** `690C3Eeb` (EOA da frota) rodou +148k txs (nonce 383k→531k) —
+movimento de chave de trabalho, não mudança de papel. W1/W2/W3 intactos ao vivo.
