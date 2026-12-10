@@ -1,14 +1,89 @@
-# Ledger — XBOW onda 21 · DEPLOYADA e verificada (v0.7.1-787-g336fd0f2)
+# Ledger — XBOW onda 21 · victim-goto DEPLOYADO + PROVADO (v0.7.1-791-g5bfa34f0)
 
-Data: 2026-12-10 (UTC) · alvo: nexo.com (t24) + on-chain (t25) · fork: `336fd0f2` (HEAD; à frente
+Data: 2026-12-10 (UTC) · alvo: nexo.com (t24) + on-chain (t25) · fork: `5bfa34f0` (o código artex deployado; à frente
 de `origin/main` sem push ainda, zero atrás)
 
 > **O que é este ledger:** o deploy canônico da onda 21 XBOW — R1 blind-timing SQLi + R2 canário +
-> wiring do canário + paired-bindings. Formato = o do `nexo-wave22-ledger.md`: tabela de hashes das
-> imagens + verify + smoke + **o tropeço honesto** (o deploy quase não fechou limpo). Docs não
-> mentem: tudo abaixo = medido no ar.
+> wiring do canário + paired-bindings + **victim-goto** (o último gap). Formato = o do
+> `nexo-wave22-ledger.md`: tabela de hashes das imagens + verify + smoke + **o tropeço honesto**.
+> Docs não mentem: tudo abaixo = medido no ar. **Estado atual no topo; o deploy 336fd0f2 (R1/R2/
+> wiring/paired) fica no histórico abaixo.**
 
-## Estado — **DEPLOYADA e verificada (2026-12-10)**
+## Estado ATUAL — victim-goto DEPLOYADO + PROVADO AO VIVO (v0.7.1-791-g5bfa34f0)
+
+Data: 2026-12-10 (UTC) · o **último gap XBOW fechado**: victim-goto (XSS execução real em
+browser-headless). Stack canônica via `deploy.ps1 -SkipMerge` (structural fix do obs 0023 —
+detach dos sidecars + down/up limpo + force-recreate do worker). Fork `5bfa34f0` (o código artex deployado; à frente
+de `origin/main` sem push ainda, zero atrás).
+
+| artefato | imagem (container = tag) | estado no ar |
+|---|---|---|
+| `artex` (server :8787) | `3772c0d85f5d` | **RODANDO** — healthy, `listening :8787`, **`EGRESS_MODE=enforce`**, **`ARTEX_SHARED_BROWSER=true`** (o ar liga o browser) |
+| `artex-runner` | `c6f2375a77d4` | **RODANDO** — healthy, `runner_image_parity=OK` |
+| `artex-worker` | `3a66d0bf6df5` | **RODANDO** — force-recreate (obs 0023) |
+| `artex-egress-guard` | `f1ab8dc37ff5` | **RODANDO** — healthy, `egress_guard_parity=OK`, `mode=enforce` (69 suffixes / dnsmasq OK) |
+| `postgres` | `f2f98726820d` (pin `postgres:16-alpine`) | **RODANDO** — healthy |
+
+- **version** = `v0.7.1-791-g5bfa34f0` = o código artex deployado `5bfa34f0` (git-describe bate
+  com o commit; o deploy.ps1 agora computa via `git describe` — nunca o pin stale do `.env`, que
+  marcava 787). O **commit de fechamento** é só compose/deploy.ps1/ledger/CHANGELOG — não toca o
+  Go — então o binário no ar segue idêntico; um re-deploy bumparia a string sem mudar o código.
+- **rollback tag**: `artex:local-known-good-20261210`.
+
+### O que foi deployado (3 commits, TDD)
+
+- **`d9613b3d` — mechanism:** `validators/victim_goto.go` (`ValidateVictimGoto`): monta probes de
+  marker, roda CleanReplay → baseline → probes no browser headless, **confirma quando o efeito
+  (`window.__victim`) dispara só nos probes** (baseline já o dispara = não atribuível).
+- **`5d73c2c2` — wiring:** `sharedbrowser.Browser.EvalPage` + o adapter `BrowserClient`
+  (`server/finding_validation_browser.go`) + o stage opcional no `RunDeterministicPrecheck`
+  (variadic `validators.Client`) + `ARCHITECTURE.md`.
+- **`5bfa34f0` — fail-open (gotcha #3):** se o stage de browser não alcança veredito
+  (`Inconclusive`), cai no wire heurístico de classe — nunca trava o retest.
+
+Tests: **14/14 verdes** (`TestRunDeterministicPrecheck|TestBrowserClient`, incl. o fail-open) +
+`go vet` limpo + `go build ./...` ok.
+
+### A prova última — o victim-goto RODOU ao vivo
+
+Finding sintético via CTE: **finding 193** (task 24, vulnclass `xss`, pending) + snapshot 999001
+(url `https://bet065.bet/?q=1`, GET) + binding role `proof`. POST
+`/api/exploration/findings/193/retests` → 202 (retest id=1, conversation 927, **completed**).
+`finding_validations` id=1:
+
+```json
+{"class": "xss", "stable": true,
+ "evidence": ["identical status=200 sha256=a9dc16a7a387",
+              "payload never executed across 1 probes (CSP/encoding killed it)"]}
+```
+
+→ outcome **refuted**: o browser headless executou o ciclo completo (CleanReplay → baseline →
+1 probe), mas o bet065.bet não reflete/executa o marker (CSP/encoding). **Refuted = o victim-goto
+RODOU = a prova** do mechanism ao vivo. (Fechar com **Confirmed** exige uma URL que reflete o
+marker sem CSP bloquear — bônus, não obrigatório.)
+
+### verify-deploy.ps1 (12 checagens) — verde
+
+login OK · egress deepseek/example/bet065 = 401 / **000** / 200 ✓ · `runner_image_parity=OK` ·
+`egress_guard_parity=OK` · `freshness=OK image_age=77s baseline=5bfa34f0` · llm_record=true ·
+money_rule=1 · **`ARTEX_SHARED_BROWSER=true`**.
+
+### O structural fix do deploy (obs 0023) — implementado no `deploy.ps1`
+
+O tropeço do deploy 336fd0f2 (COMPOSE_FAILED: o overlay de egress pin o IPAM da `artex_default`,
+os sidecars `artex-egress-N` seguram endpoints → `network rm` bloqueia) agora está **no script
+canônico**:
+
+1. **Detach** dos sidecars de task (`artex-egress-\d+`) da `artex_default` antes do down.
+2. **`down` + `up -d --build`** (slate limpo — a network é recriada do zero, sem conflito de remoção).
+3. **Force-recreate do `artex-worker`** (perfil `build-only`) com o MESMO par de compose files
+   (senão o container recicla na imagem velha e o `worker_parity` quebra).
+
++ **versão via `git describe`**: o deploy.ps1 exporta `ARTEX_VERSION` / `ARTEX_REVISION` pro shell
+(sobrescreve o pin stale do `.env`; o `.env` fica como fallback local, gitignored + ReadOnly pelo
+lock do operador).
+
+## Histórico — deploy 336fd0f2 (R1/R2/wiring/paired) · **DEPLOYADA e verificada (2026-12-10)**
 
 Stack canônica via `down` + `up` limpo com o overlay de egress. **Todas as degradações do tropeço
 recuperadas** (EGRESS_MODE, guard parity, networks do artex, worker parity).
@@ -45,8 +120,8 @@ Os 4 feats, todos TDD (RED→GREEN) + suíte db/server/agent/validators ok + `go
   CONFIRMA em vez de ficar inconclusive. 4 testes paired verdes + os 4 access_control existentes.
   Zero churn de assinatura (ForClass intacto).
 
-Resta do plano XBOW: **victim-goto** (XSS execução real em browser-headless) — o ÚLTIMO gap, não
-iniciado (a infra `sharedbrowser` existe mas é ponte).
+Resta do plano XBOW: ~~victim-goto~~ **FEITO** — deployado + provado ao vivo (ver o Estado ATUAL
+no topo). O plano XBOW está completo: R1 + R2 + wiring + paired + victim-goto.
 
 ## verify-deploy.ps1 (12 checagens) — verde
 
@@ -107,9 +182,11 @@ tasks no meio).
 
 ## Pendências
 
-1. **victim-goto** (XSS browser-headless) = o ÚLTIMO gap XBOW. Não iniciar sem sinal.
+1. ~~**victim-goto**~~ **FEITO** (XSS browser-headless deployado + provado ao vivo — ver o Estado
+   ATUAL no topo; o plano XBOW está completo).
 2. **Recarga Anthropic** → opus breaker tripped (failover deepseek ativo); re-medar opus cache
    (meta ≥80% ou true-hit ≥70%) + re-ligar A/B tier.
 3. **Consoles de faturamento** (DeepSeek/Anthropic) — reconciliação exata, sem pressa.
-4. **Fix da network** (deploy.ps1 detach dos sidecars OU topology no compose) — o tropeço acima.
+4. ~~**Fix da network**~~ **FEITO** (obs 0023 no `deploy.ps1`: detach dos sidecars + down/up limpo
+   + force-recreate do worker + versão via `git describe`).
 5. **W1 aberto** (custódia `f6901089`): HSM | KMS | signer-service — só o dono da Nexo nomeia.

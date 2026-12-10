@@ -42,6 +42,15 @@ New-Item -ItemType Directory -Force -Path $baselineDir | Out-Null
 Set-Content -Path (Join-Path $baselineDir 'deploy_head.txt') -Value "$headSha $headMs" -Encoding utf8
 Write-Output ("deploy_head={0} ({1} ms)" -f $headSha, $headMs)
 
+# The shipped image version = a live git describe of THIS tree, never the stale .env pin
+# (the .env had 787-g336fd0f2 while the tree was 791-g5bfa34f0). Export so the compose
+# interpolation ${ARTEX_VERSION:-dev} picks it up — the shell env overrides the .env.
+$artexVersion = git describe --tags --always 2>$null
+if (-not $artexVersion) { $artexVersion = "dev" }
+$env:ARTEX_VERSION = $artexVersion
+$env:ARTEX_REVISION = $headSha
+Write-Output ("image_version={0} revision={1}" -f $artexVersion, $headSha)
+
 Write-Output "== build+up (with egress overlay) =="
 # The sidecar image is NOT a compose dependency (the runner creates artex-egress-N
 # containers from this tag), so an explicit build is required or deploys silently
@@ -54,8 +63,24 @@ if ($LASTEXITCODE -ne 0) { Write-Output "EGRESS_PROXY_BUILD_FAILED"; exit 1 }
 # artex-runner is named too: deploys must re-tag/recreate it so the running
 # container never outlives its image (2026-12-04 parity drift: live container
 # held a ghost image id after a daemon restart while the tag sat stale).
+# obs 0023: the overlay pins the IPAM on artex_default, so every up tries to recreate
+# that network — but runner-created task sidecars (artex-egress-N) and the live compose
+# services hold endpoints on it, so `network rm` blocks and the up COMPOSE_FAILEDs.
+# Detach the sidecars, then down+up for a clean slate: down removes the compose services
+# first (freeing the endpoints), the up re-creates the network + services, and the runner
+# re-attaches the sidecars on the next task cycle.
+Write-Output "== detach task sidecars + down (obs 0023 clean slate) =="
+docker ps --format "{{.Names}}" | Where-Object { $_ -match '^artex-egress-\d+$' } | ForEach-Object {
+  docker network disconnect artex_default $_ 2>$null
+}
+docker compose -f docker-compose.yml -f docker-compose.egress.yml down
 docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d --build artex egress-guard postgres artex-worker artex-runner
 if ($LASTEXITCODE -ne 0) { Write-Output "COMPOSE_FAILED"; exit 1 }
+# obs 0023: artex-worker is a build-only profile — a recycled container can outlive its
+# freshly built image. Force-recreate with the SAME -f pair so worker_parity holds.
+Write-Output "== force-recreate worker (obs 0023) =="
+docker compose -f docker-compose.yml -f docker-compose.egress.yml --profile build-only up -d --no-deps --force-recreate artex-worker
+if ($LASTEXITCODE -ne 0) { Write-Output "WORKER_FORCE_FAILED"; exit 1 }
 
 Write-Output "== ensure postgres service alias =="
 $aliases = docker inspect artex-postgres-1 -f "{{range .NetworkSettings.Networks}}{{.Aliases}} {{end}}"
