@@ -30,6 +30,7 @@ import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { intlLocale, t } from "@/i18n";
 import { api, type TaskEgressView } from "@/lib/api";
+import { canSubmitWaiver, frontierProgressPct, MAX_WAIVER_REASON_LEN } from "@/lib/coverage-frontier";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
@@ -112,7 +113,9 @@ function StatCard({
 export function OverviewTab({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(overviewTabReducer, initialOverviewTabState);
   const { data, rerunning, modelTokens } = state;
-  const { task, stats, intents, findings, coverage } = data;
+  const { task, stats, intents, findings, coverage, frontier } = data;
+  const { cell: waiveCell, reason: waiveReason } = state.frontierWaive;
+  const { pending: waiveBusy, error: waiveErr } = state.requests.frontierWaive;
   // Test scope list + add-form state.
   const { rows: scope } = state.scope;
   const { pending: scopeBusy, error: scopeErr } = state.requests.scope;
@@ -333,11 +336,25 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           findings: findingsResp,
         });
         // coverage is independent + may 503 when no asset store — fetch separately so
-        // its failure never blocks the others.
+        // its failure never blocks the others. GET /tasks/{id}/coverage already embeds
+        // `frontier` in coverage mode; only fall back to /coverage/frontier if absent.
         api
           .taskCoverage(taskId)
           .then((c) => {
-            if (!cancelled) dispatch({ type: "coverageLoaded", coverage: c });
+            if (cancelled) return;
+            dispatch({ type: "coverageLoaded", coverage: c });
+            if (c.frontier) {
+              dispatch({ type: "frontierLoaded", frontier: c.frontier });
+            } else if (taskResp.task_mode === "coverage") {
+              api
+                .taskCoverageFrontier(taskId)
+                .then((f) => {
+                  if (!cancelled) dispatch({ type: "frontierLoaded", frontier: f });
+                })
+                .catch(() => {
+                  // Degrade gracefully when frontier endpoint is unavailable or transient.
+                });
+            }
           })
           .catch(() => {
             // A transient coverage failure is retried by the next poll.
@@ -371,6 +388,23 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const blocked = intents.filter((i) => i.state === "blocked");
   const taskFindings = findings.filter((f) => f.task_id === taskId);
   const goalsPct = task?.goals_total ? Math.round(((task.goals_met ?? 0) / task.goals_total) * 100) : 0;
+  const frontierPct = frontier ? frontierProgressPct(frontier) : null;
+  const submitFrontierWaive = async () => {
+    if (!waiveCell || !canSubmitWaiver(waiveReason)) return;
+    dispatch({ type: "request/started", key: "frontierWaive" });
+    try {
+      const resp = await api.waiveTaskCoverageFrontier(
+        taskId,
+        [{ surface: waiveCell.surface, risk_area: waiveCell.risk_area, actor: waiveCell.actor }],
+        waiveReason.trim(),
+      );
+      dispatch({ type: "frontierWaived", frontier: resp.frontier });
+    } catch (e) {
+      dispatch({ type: "request/failed", key: "frontierWaive", error: (e as Error).message });
+    } finally {
+      dispatch({ type: "request/finished", key: "frontierWaive" });
+    }
+  };
   // Token totals (across all models) for the card header overview.
   const tokenTotals = modelTokens.reduce(
     (acc, m) => {
@@ -673,6 +707,134 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardContent>
       </Card>
       <TaskInterceptRulesCard taskId={taskId} />
+      {task?.task_mode === "coverage" && frontier && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+              <TargetIcon className="size-4 text-sky-500" /> {t("Coverage frontier")}
+              <Badge variant="secondary">{t("Coverage mode")}</Badge>
+              {frontier.coverage_profile && <Badge variant="outline">{frontier.coverage_profile}</Badge>}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-baseline gap-3">
+              <span className="text-2xl font-semibold tabular-nums">
+                {frontierPct != null ? `${frontierPct}%` : "—"}
+              </span>
+              <span className="text-muted-foreground text-sm tabular-nums">
+                {t("Closed {closed} / {total}", {
+                  closed: Math.max(0, frontier.total_count - frontier.open_count),
+                  total: frontier.total_count,
+                })}
+              </span>
+              <span className="text-muted-foreground text-xs tabular-nums">
+                {t("Open: {open}", { open: frontier.open_count })}
+              </span>
+            </div>
+            {frontierPct != null && <Progress value={frontierPct} />}
+            {frontier.capped && (
+              <p className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
+                <AlertTriangleIcon className="size-3.5 shrink-0" />
+                {t("Frontier cell cap reached; additional surfaces may not be tracked.")}
+              </p>
+            )}
+            {Object.keys(frontier.counts_by_state ?? {}).length > 0 && (
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {Object.entries(frontier.counts_by_state).map(([st, count]) => (
+                  <span key={st} className="bg-muted rounded px-1.5 py-0.5">
+                    <span className="text-muted-foreground">{st}</span>{" "}
+                    <span className="tabular-nums font-medium">{count}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+            {frontier.top_uncovered.length > 0 ? (
+              <div className="flex flex-col gap-2">
+                <span className="text-xs font-medium">{t("Top uncovered blind spots")}</span>
+                <div className="flex flex-col gap-1.5">
+                  {frontier.top_uncovered.map((cell) => {
+                    const key = `${cell.surface}|${cell.risk_area}|${cell.actor ?? ""}`;
+                    const selected =
+                      waiveCell != null &&
+                      waiveCell.surface === cell.surface &&
+                      waiveCell.risk_area === cell.risk_area &&
+                      (waiveCell.actor ?? "") === (cell.actor ?? "");
+                    return (
+                      <div key={key} className="flex flex-col gap-2 rounded-md border px-2.5 py-1.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="outline" className="font-mono text-[11px]">
+                            {cell.risk_area}
+                          </Badge>
+                          <code className="min-w-0 flex-1 truncate font-mono">{cell.surface}</code>
+                          {cell.actor && (
+                            <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono">
+                              actor={cell.actor}
+                            </span>
+                          )}
+                          <span className="text-muted-foreground">{cell.state}</span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2 text-xs"
+                            disabled={waiveBusy}
+                            onClick={() => dispatch({ type: "frontierWaiveOpened", cell })}
+                          >
+                            {t("Waive")}
+                          </Button>
+                        </div>
+                        {selected && (
+                          <div className="flex flex-col gap-2 border-t pt-2">
+                            <span className="font-medium">{t("Waive frontier cell")}</span>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Input
+                                className="h-7 flex-1 text-xs"
+                                maxLength={MAX_WAIVER_REASON_LEN}
+                                placeholder={t("Reason for waiving (required, max 500 chars)")}
+                                value={waiveReason}
+                                disabled={waiveBusy}
+                                onChange={(e) =>
+                                  dispatch({ type: "frontierWaiveReasonChanged", reason: e.target.value })
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && canSubmitWaiver(waiveReason)) void submitFrontierWaive();
+                                  if (e.key === "Escape") dispatch({ type: "frontierWaiveClosed" });
+                                }}
+                              />
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="h-7 px-2.5 text-xs"
+                                disabled={waiveBusy || !canSubmitWaiver(waiveReason)}
+                                onClick={() => void submitFrontierWaive()}
+                              >
+                                {t("Confirm waive")}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2 text-xs"
+                                disabled={waiveBusy}
+                                onClick={() => dispatch({ type: "frontierWaiveClosed" })}
+                              >
+                                {t("Cancel")}
+                              </Button>
+                            </div>
+                            {waiveErr && <p className="text-xs text-red-500">{waiveErr}</p>}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <p className="text-muted-foreground text-xs">{t("All tracked frontier cells are covered or waived.")}</p>
+            )}
+          </CardContent>
+        </Card>
+      )}
       {coverage && coverage.enabled && (coverage.scope_rows > 0 || (coverage.gaps?.length ?? 0) > 0) && (
         <Card>
           <CardHeader>

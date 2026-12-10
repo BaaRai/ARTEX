@@ -1563,6 +1563,29 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── Coverage / coverage graph / asset links (per task) ──
   if (seg[0] === "tasks" && seg[2] === "coverage" && seg.length === 3) return D.coverage;
+  if (seg[0] === "tasks" && seg[2] === "coverage" && seg[3] === "frontier" && seg.length === 4) {
+    return {
+      task_mode: "goal",
+      coverage_risk_classes: [],
+      counts_by_state: {},
+      open_count: 0,
+      total_count: 0,
+      top_uncovered: [],
+    };
+  }
+  if (seg[0] === "tasks" && seg[2] === "coverage" && seg[3] === "waive" && seg.length === 4 && m === "POST") {
+    return {
+      waived: 0,
+      frontier: {
+        task_mode: "goal",
+        coverage_risk_classes: [],
+        counts_by_state: {},
+        open_count: 0,
+        total_count: 0,
+        top_uncovered: [],
+      },
+    };
+  }
   if (seg[0] === "tasks" && seg[2] === "coverage-graph") return D.coverageGraph;
   if (seg[0] === "tasks" && seg[2] === "asset-refs") return D.assetRefsFor(Number(q.get("asset_id") ?? 0));
 
