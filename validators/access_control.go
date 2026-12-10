@@ -38,9 +38,12 @@ var lastNumSegRe = regexp.MustCompile(`/(\d+)/?$`)
 //   - inconclusive on any other status (5xx), transport failure, or when the
 //     path carries no numeric id to swap.
 //
-// Documented heuristic limit: one binding means targets needing differently
-// shaped sibling ids stay inconclusive and fall through to the LLM risk-gate
-// (fail-open) — widening to paired bindings is an onda-8 candidate.
+// Heuristic limit (now widened): with a SINGLE binding the sibling is always
+// synthesized (id±1), so targets whose ids are not trailing numbers (GUID, slug,
+// opaque token) stay inconclusive and fall through to the LLM risk-gate (fail-open).
+// When the worker binds a sibling object (snap.Paired), that real request is
+// replayed under the proof's context instead — any id shape works. With no Paired
+// binding the synthesis path below is unchanged.
 func ValidateAccessControl(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 	res := ProbeResult{Class: "access_control", Outcome: Inconclusive}
 	start := time.Now()
@@ -51,6 +54,38 @@ func ValidateAccessControl(ctx context.Context, c Client, snap Snapshot) ProbeRe
 	if !stable {
 		res.Evidence = append(res.Evidence, "probes skipped: unstable baseline")
 		return res
+	}
+
+	// Paired bindings (the onda-8 candidate, now wired): when the worker bound a
+	// sibling object (snap.Paired), replay THAT real request under the proof's
+	// context instead of synthesizing id±1. The sibling's URL is hit with the
+	// proof's method/headers/body — "can the proof's session read the sibling
+	// object?" — so a GUID/slug id confirms exactly like a numeric one.
+	if snap.Paired != nil {
+		pctx, cancel := context.WithTimeout(ctx, acProbeTimeout)
+		req, err := requestFromSnapshot(pctx, Snapshot{Method: snap.Method, URL: snap.Paired.URL, Headers: snap.Headers, Body: snap.Body})
+		var cap *Capture
+		if err == nil {
+			cap, err = c.Do(pctx, req)
+		}
+		cancel()
+		if err != nil {
+			res.Evidence = append(res.Evidence, "paired sibling request: "+err.Error())
+			return res
+		}
+		switch {
+		case cap.Status >= 200 && cap.Status < 300 && len(cap.Body) > 0:
+			res.Outcome = Confirmed
+			res.Evidence = append(res.Evidence, fmt.Sprintf("paired sibling %s served %d with %d bytes under the proof's context — cross-account object without ownership re-check", snap.Paired.URL, cap.Status, len(cap.Body)))
+			return res
+		case cap.Status == http.StatusUnauthorized || cap.Status == http.StatusForbidden || cap.Status == http.StatusNotFound:
+			res.Outcome = Refuted
+			res.Evidence = append(res.Evidence, fmt.Sprintf("paired sibling %s denied (%d) — boundary held", snap.Paired.URL, cap.Status))
+			return res
+		default:
+			res.Evidence = append(res.Evidence, fmt.Sprintf("paired sibling %s answered %d — neither leak nor clean denial", snap.Paired.URL, cap.Status))
+			return res
+		}
 	}
 
 	pathOnly := snap.URL

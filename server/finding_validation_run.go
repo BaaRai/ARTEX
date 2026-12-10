@@ -82,6 +82,40 @@ func pickProofBinding(bs []db.FindingTrafficBinding) *db.FindingTrafficBinding {
 	return &bs[best]
 }
 
+// pickSiblingBinding returns the access_control sibling binding (role="sibling") —
+// the real neighbor object the validator replays under the proof's context. First
+// by Position; nil when no sibling is bound (the validator then synthesizes id±1
+// from the proof — the single-binding path). Paired bindings, onda-8 candidate.
+func pickSiblingBinding(bs []db.FindingTrafficBinding) *db.FindingTrafficBinding {
+	best := -1
+	for i := range bs {
+		if bs[i].Role != "sibling" {
+			continue
+		}
+		if best < 0 || bs[i].Position < bs[best].Position {
+			best = i
+		}
+	}
+	if best < 0 {
+		return nil
+	}
+	return &bs[best]
+}
+
+// buildPrecheckSnap materializes the replayable Snapshot for one binding: method,
+// URL, request headers, and the request body when it was stored as evidence.
+func (s *Server) buildPrecheckSnap(b *db.FindingTrafficBinding) validators.Snapshot {
+	snap := validators.Snapshot{Method: b.Snapshot.Method, URL: b.Snapshot.URL, Headers: parseRequestHead(b.Snapshot.ReqHead)}
+	if b.Snapshot.ReqHash != "" {
+		if bf, _, oerr := s.evidenceStore().OpenBody(b.Snapshot, "request"); oerr == nil {
+			body, _ := io.ReadAll(io.LimitReader(bf, precheckReadCap))
+			bf.Close()
+			snap.Body = body
+		}
+	}
+	return snap
+}
+
 // RunDeterministicPrecheck runs the deterministic probe for the finding's
 // class over the replay of its bound request, records the verdict in the
 // validation ledger and returns the short block that is embedded in the
@@ -180,15 +214,14 @@ func (s *Server) findingPrecheckBlock(ctx context.Context, pg *db.DB, f *db.DBFi
 	}
 	var snap validators.Snapshot
 	if b := pickProofBinding(ft.Bindings); b != nil {
-		snap = validators.Snapshot{Method: b.Snapshot.Method, URL: b.Snapshot.URL, Headers: parseRequestHead(b.Snapshot.ReqHead)}
-		if b.Snapshot.ReqHash != "" {
-			bf, _, oerr := s.evidenceStore().OpenBody(b.Snapshot, "request")
-			if oerr == nil {
-				body, _ := io.ReadAll(io.LimitReader(bf, precheckReadCap))
-				bf.Close()
-				snap.Body = body
-			}
-		}
+		snap = s.buildPrecheckSnap(b)
+	}
+	// Paired bindings (access_control/IDOR): a worker-bound sibling object lets the
+	// validator replay the REAL neighbor instead of synthesizing id±1 — any id shape
+	// (GUID, slug) confirms. nil when no sibling is bound (the synthesize path).
+	if sib := pickSiblingBinding(ft.Bindings); sib != nil {
+		ps := s.buildPrecheckSnap(sib)
+		snap.Paired = &ps
 	}
 	block, rerr := RunDeterministicPrecheck(ctx, validators.DirectClient(s.m.ProxyAddr()), f, snap, func(pr validators.ProbeResult) error {
 		return pg.RecordFindingValidation(ctx, f.ID, pr)

@@ -39,6 +39,11 @@ type Snapshot struct {
 	URL     string
 	Headers map[string][]string
 	Body    []byte
+	// Paired is an optional second captured request — the sibling object an
+	// access_control/IDOR finding is checked against. When set, ValidateAccessControl
+	// replays THIS (the real sibling, any id shape) under the proof's context instead
+	// of synthesizing id±1 from the proof. nil = synthesize (the single-binding path).
+	Paired *Snapshot
 }
 
 // Capture is what came back: status, capped body, measured latency.
