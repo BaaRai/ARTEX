@@ -75,7 +75,30 @@ mais que autonomia perfeita num só.**
 conhecimento), judge-gate (LLM aprova tool-calls), traffic bindings (PoC HTTP reais), lineage `fact_ids`, braço
 C cheap-parallel, pool de modelos, arsenal de skills (hunt-idor/xss/ssrf, triage, report-writing). Já está do lado
 certo do eixo (AI que ataca de verdade, não biblioteca fixa como NodeZero). **O que falta é quase todo em volta do
-XBOW-core.** Cinco增量, em ordem de payoff/custo:
+XBOW-core.** Cinco incrementos, em ordem de payoff/custo:
+
+### Progresso de implementação (10/12) — medido
+
+- **R1 JÁ EXISTIA desde a onda 2.4** (não é greenfield): o pacote `validators/` é literalmente o split XBOW
+  (*"pure-code probes over captured MITM evidence that confirm or refute a reported class WITHOUT LLM judgment.
+  The LLM stays the risk-gate; these validators are the finding-verifiers."*). Já tem: `RunDeterministicPrecheck`
+  (re-executa o traffic binding + assert), `RecordFindingValidation`, `gateFindingConfirmed`, `prove_goal` exigindo
+  traffic server-verified, e validators de classe (xss/sqli/ssrf/sst/traversal/money/access_control). O **timing-delta
+  já existia no SSRF** (`ssrfLatencyFloor=50ms`, confirma em delta ≥2×).
+- **Adicionado HOJE (commit `643d5f77`): blind-timing SQLi** — fase de sleep probes (MySQL `SLEEP(3)` / Postgres
+  `pg_sleep(3)` / MSSQL `WAITFOR DELAY '0:0:3'`) que confirma quando a latência salta ≥ `sqliTimingFloor` (1s) sobre
+  o baseline estável. **Fecha o gap documentado** no sqli.go (*"blind SQLi can survive as refuted"* — as reactions
+  só veem error-signature/status/body-delta; um inject cego não muda nenhum, só atrasa). TDD: 3 testes novos
+  (confirm / absent-when-fast / respects-floor) + 2 contos de request atualizados (8→11, teto 6→9). **Suíte
+  `validators/` ok + `go vet` limpo + `go build ./...` ok.**
+- **Gap restante do R1/R2 (próximos incrementos):**
+  - **Canary (R2, o "topo" do XBOW):** plantar um GUID onde a conta de teste não deveria alcançar + recuperar =
+    binário. Torna IDOR/business-logic determinísticos. Exige *seeding* (ouro no on-chain Gala/Nexo + staging;
+    fraco em web viva de terceiros). Maior delta restante.
+  - **Victim-goto (XSS execução real):** o validator de XSS hoje checa reflection no body replays, não execução em
+    browser-headless (a vítima clicando de verdade). Falta um headless browser no pipeline.
+  - **Paired bindings (access_control):** o `ValidateAccessControl` sintetiza siblings (id±1) de UM binding; alvos
+    com ids de shape diferente ficam inconclusive — "widening to paired bindings = onda-8 candidate" (documentado).
 
 ### R1 — Camada de validadores determinísticos  *(maior delta, mais rodável)*
 - **Já tem:** traffic bindings (HTTP reais) + judge-gate (LLM) + fact_ids.
