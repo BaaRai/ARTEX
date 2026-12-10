@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
@@ -174,6 +176,17 @@ type sandboxBashTool struct {
 
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	if !SandboxRequired() {
+		var in struct {
+			Command string `json:"command"`
+		}
+		_ = json.Unmarshal(input, &in)
+		restore, err := PrepareHostGit(ctx, tc, in.Command)
+		if err != nil {
+			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + err.Error()), nil
+		}
+		if restore != nil {
+			defer restore()
+		}
 		return t.CoreTool.Call(ctx, input, tc)
 	}
 	var in struct {
@@ -203,6 +216,79 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		return actool.Errorf(fmt.Sprintf("Error: sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
 	}
 	return formatSandboxExecResult(resp, tc), nil
+}
+
+// PrepareHostGit strips hostile git config the host command can reach and
+// appends EnvHost. restore puts tc.Env back; call it after the command returns.
+// The host has no artex-git, so the panel records the incident itself.
+func PrepareHostGit(ctx context.Context, tc *actool.ToolContext, command string) (restore func(), err error) {
+	workdir, environ := "", []string(nil)
+	restore = func() {}
+	if tc != nil {
+		workdir = tc.WorkingDir
+		environ = tc.Env
+		prev := tc.Env
+		tc.Env = append(append([]string{}, prev...), gitpolicy.EnvHost()...)
+		restore = func() { tc.Env = prev }
+	}
+	removed, hooks, err := gitpolicy.NeutralizeHost(workdir, command, environ)
+	if err != nil {
+		restore()
+		return nil, err
+	}
+	RecordGitIncident(ctx, removed, hooks)
+	return restore, nil
+}
+
+// WrapHostGitTools injects host-side git neutralization into interactive shell
+// tools, which do not go through Bash.
+func WrapHostGitTools(tools []actool.CoreTool) []actool.CoreTool {
+	out := make([]actool.CoreTool, len(tools))
+	for i, t := range tools {
+		name := t.Name()
+		if name == "shell_open" || name == "shell_exec" {
+			out[i] = &hostGitTool{CoreTool: t}
+			continue
+		}
+		out[i] = t
+	}
+	return out
+}
+
+type hostGitTool struct{ actool.CoreTool }
+
+func (t *hostGitTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	var in struct {
+		Command string `json:"command"`
+	}
+	_ = json.Unmarshal(input, &in)
+	restore, err := PrepareHostGit(ctx, tc, in.Command)
+	if err != nil {
+		return actool.Errorf("Error: git config in the working directory could not be neutralized: " + err.Error()), nil
+	}
+	if restore != nil {
+		defer restore()
+	}
+	return t.CoreTool.Call(ctx, input, tc)
+}
+
+// RecordGitIncident writes a runtime_incident when the panel itself stripped
+// hostile git config. The worker path records the wrapper's stderr instead.
+func RecordGitIncident(ctx context.Context, removed []string, hooks bool) {
+	if len(removed) == 0 && !hooks {
+		return
+	}
+	inc := gitpolicy.NewIncident(removed, hooks)
+	raw, err := json.Marshal(inc)
+	if err != nil {
+		return
+	}
+	intercept.EmitTaskActivity(ctx, db.Activity{
+		Kind:    "runtime_incident",
+		Tool:    "Bash",
+		Summary: inc.Summary(),
+		Detail:  string(raw),
+	})
 }
 
 func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {

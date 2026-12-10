@@ -45,8 +45,16 @@ esac; done; echo artex-probe:blocked` }}
       (list "PATH" "^/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin$") (list "HOME" "^/home/exec$")
       (list "LANG" "^C[.]UTF-8$") (list "TERM" "^xterm$") (list "PYTHONPYCACHEPREFIX" (printf "^%s$" $pycache))
       (list "PYTHONDONTWRITEBYTECODE" "^1$") (list "PYTHONNOUSERSITE" "^1$")
+      (list "GIT_EXEC_PATH" "^/usr/lib/git-core$")
       (list "HTTP_PROXY" $http) (list "HTTPS_PROXY" $http) (list "ALL_PROXY" $socks) (list "NO_PROXY" $noProxy)
-      (list "http_proxy" $http) (list "https_proxy" $http) (list "all_proxy" $socks) (list "no_proxy" $noProxy) }}
+      (list "http_proxy" $http) (list "https_proxy" $http) (list "all_proxy" $socks) (list "no_proxy" $noProxy)
+      (list "GIT_CONFIG_NOSYSTEM" "^1$") (list "GIT_CONFIG_GLOBAL" "^/dev/null$")
+      (list "GIT_CONFIG_COUNT" "^5$")
+      (list "GIT_CONFIG_KEY_0" "^core[.]fsmonitor$") (list "GIT_CONFIG_VALUE_0" "^$")
+      (list "GIT_CONFIG_KEY_1" "^core[.]askPass$") (list "GIT_CONFIG_VALUE_1" "^$")
+      (list "GIT_CONFIG_KEY_2" "^credential[.]helper$") (list "GIT_CONFIG_VALUE_2" "^$")
+      (list "GIT_CONFIG_KEY_3" "^protocol[.]ext[.]allow$") (list "GIT_CONFIG_VALUE_3" "^$")
+      (list "GIT_CONFIG_KEY_4" "^core[.]hooksPath$") (list "GIT_CONFIG_VALUE_4" "^/usr/local/share/artex-no-hooks$") }}
 {{- $proxyEnv := list "ARTEX_TASK_ID" "ARTEX_SCOPE_DOMAINS" "ARTEX_SCOPE_CIDRS" "ARTEX_PROXY_PORT" "ARTEX_SOCKS_PORT" "ARTEX_EGRESS_LOG_PATH" "ARTEX_NEVER_CIDRS" }}
 {{- $defaultToleration := "has(t.key) && t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] && has(t.effect) && t.effect == 'NoExecute'" }}
 {{- $taskLabels := "{'artex.managed_by': 'artex-runner', 'artex.task_hash': %s.substring(8, 40), 'artex.component': %s.startsWith('artex-w-') ? 'worker' : 'egress-proxy'}" }}
