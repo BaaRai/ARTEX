@@ -320,9 +320,10 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
 
     case "mainSegmentsResolved": {
       const next = patchSession(state, action.key, (s) => ({ ...s, loading: true }));
+      const keepSelected = !next.nav.selectedSessionId.startsWith("s-main-");
       return {
         ...next,
-        nav: { ...next.nav, selectedSessionId: action.id },
+        nav: { ...next.nav, selectedSessionId: keepSelected ? next.nav.selectedSessionId : action.id },
         main: { ...next.main, segs: action.segs, currentSeg: action.current },
       };
     }

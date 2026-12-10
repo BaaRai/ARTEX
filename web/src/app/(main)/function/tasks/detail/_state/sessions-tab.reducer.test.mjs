@@ -119,6 +119,40 @@ test("SSE trims over the cap unless the active session is scrolled up", () => {
   assert.equal(reading.store.plan.hasMore, false);
 });
 
+test("initialWorkerId is preserved across taskChanged and mainSegmentsResolved", () => {
+  const deepLinked = initSessionsTabState("42");
+  const afterBoot = reduce(
+    [
+      { type: "taskChanged", mainId: "42" },
+      {
+        type: "mainSegmentsResolved",
+        key: "main:0",
+        id: "s-main-0",
+        segs: [{ seq: 0, label: "Main" }],
+        current: 0,
+      },
+    ],
+    deepLinked,
+  );
+  assert.equal(afterBoot.nav.selectedSessionId, "42");
+
+  // Normal Main selection still updates to the resolved main segment id.
+  const mainBoot = reduce([
+    { type: "taskChanged", mainId: MAIN_ID },
+    {
+      type: "mainSegmentsResolved",
+      key: "main:1",
+      id: "s-main-1",
+      segs: [
+        { seq: 1, label: "Main 2" },
+        { seq: 0, label: "Main" },
+      ],
+      current: 1,
+    },
+  ]);
+  assert.equal(mainBoot.nav.selectedSessionId, "s-main-1");
+});
+
 test("taskChanged resets per-task state but keeps composer and list layout", () => {
   const dirty = reduce([
     { type: "sessionSelected", id: "42" },
