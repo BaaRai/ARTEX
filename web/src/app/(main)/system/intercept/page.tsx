@@ -188,10 +188,6 @@ function JudgeCard() {
     if (cfg.enabled) void loadUsage();
   }, [cfg.enabled, loadUsage]);
 
-  function patch(p: Partial<JudgeConfig>) {
-    dispatch({ type: "configChanged", patch: p });
-  }
-
   async function save() {
     dispatch({ type: "request/started", key: "save" });
     try {
@@ -245,7 +241,11 @@ function JudgeCard() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className="text-xs text-muted-foreground">{cfg.enabled ? t("Enabled") : t("Disabled")}</span>
-          <Switch checked={cfg.enabled} disabled={loading} onCheckedChange={(v) => patch({ enabled: v })} />
+          <Switch
+            checked={cfg.enabled}
+            disabled={loading}
+            onCheckedChange={(v) => dispatch({ type: "configChanged", patch: { enabled: v } })}
+          />
         </div>
       </div>
 
@@ -304,7 +304,7 @@ function JudgeCard() {
               <Textarea
                 className="min-h-[22rem] flex-1 resize-none font-mono text-xs leading-relaxed"
                 value={cfg.prompt}
-                onChange={(e) => patch({ prompt: e.target.value })}
+                onChange={(e) => dispatch({ type: "configChanged", patch: { prompt: e.target.value } })}
                 placeholder={t("Leave empty to use the built-in template")}
                 spellCheck={false}
               />
@@ -322,7 +322,10 @@ function JudgeCard() {
                   {t("Judge model and policy")}
                 </p>
                 <Field label={t("Approval model")}>
-                  <Select value={String(cfg.profile_id || 0)} onValueChange={(v) => patch({ profile_id: Number(v) })}>
+                  <Select
+                    value={String(cfg.profile_id || 0)}
+                    onValueChange={(v) => dispatch({ type: "configChanged", patch: { profile_id: Number(v) } })}
+                  >
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
@@ -337,7 +340,12 @@ function JudgeCard() {
                   </Select>
                 </Field>
                 <Field label={t("Judge mode")}>
-                  <Select value={cfg.mode ?? "closed"} onValueChange={(v) => patch({ mode: v as JudgeConfig["mode"] })}>
+                  <Select
+                    value={cfg.mode ?? "closed"}
+                    onValueChange={(v) =>
+                      dispatch({ type: "configChanged", patch: { mode: v as JudgeConfig["mode"] } })
+                    }
+                  >
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
@@ -356,14 +364,16 @@ function JudgeCard() {
                     value={cfg.timeout_seconds}
                     onChange={(e) => {
                       const n = parseInt(e.target.value, 10);
-                      if (n > 0) patch({ timeout_seconds: n });
+                      if (n > 0) dispatch({ type: "configChanged", patch: { timeout_seconds: n } });
                     }}
                   />
                 </Field>
                 <Field label={t("When the model fails (error / timeout / unparsable)")}>
                   <Select
                     value={cfg.fail_action}
-                    onValueChange={(v) => patch({ fail_action: v as JudgeConfig["fail_action"] })}
+                    onValueChange={(v) =>
+                      dispatch({ type: "configChanged", patch: { fail_action: v as JudgeConfig["fail_action"] } })
+                    }
                   >
                     <SelectTrigger>
                       <SelectValue />
@@ -390,14 +400,19 @@ function JudgeCard() {
                     value={cfg.ask_timeout_seconds}
                     onChange={(e) => {
                       const n = parseInt(e.target.value, 10);
-                      if (n > 0) patch({ ask_timeout_seconds: n });
+                      if (n > 0) dispatch({ type: "configChanged", patch: { ask_timeout_seconds: n } });
                     }}
                   />
                 </Field>
                 <Field label={t("Default action after timeout")}>
                   <Select
                     value={cfg.ask_timeout_action}
-                    onValueChange={(v) => patch({ ask_timeout_action: v as JudgeConfig["ask_timeout_action"] })}
+                    onValueChange={(v) =>
+                      dispatch({
+                        type: "configChanged",
+                        patch: { ask_timeout_action: v as JudgeConfig["ask_timeout_action"] },
+                      })
+                    }
                   >
                     <SelectTrigger>
                       <SelectValue />
@@ -482,10 +497,6 @@ export default function InterceptPage() {
   }, [form.pattern, form.match_type]);
 
   // ---- rule handlers ----
-
-  function set(patch: Partial<RuleForm>) {
-    dispatch({ type: "formFieldChanged", patch });
-  }
 
   async function handleSave() {
     if (!form.name.trim()) {
@@ -742,7 +753,7 @@ export default function InterceptPage() {
               <Input
                 placeholder={t("Give the rule a name")}
                 value={form.name}
-                onChange={(e) => set({ name: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { name: e.target.value } })}
               />
             </Field>
 
@@ -750,7 +761,9 @@ export default function InterceptPage() {
               <Input
                 type="number"
                 value={form.priority}
-                onChange={(e) => set({ priority: parseInt(e.target.value) || 0 })}
+                onChange={(e) =>
+                  dispatch({ type: "formFieldChanged", patch: { priority: parseInt(e.target.value) || 0 } })
+                }
               />
             </Field>
 
@@ -759,7 +772,9 @@ export default function InterceptPage() {
             <Field label={t("Match target")}>
               <Select
                 value={form.match_target}
-                onValueChange={(v) => set({ match_target: v as RuleForm["match_target"] })}
+                onValueChange={(v) =>
+                  dispatch({ type: "formFieldChanged", patch: { match_target: v as RuleForm["match_target"] } })
+                }
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -777,7 +792,10 @@ export default function InterceptPage() {
                 onValueChange={(v) => {
                   const match_type = v as RuleForm["match_type"];
                   // An argv rule always matches the Bash command in tool_input.
-                  set(match_type === "argv" ? { match_type, match_target: "tool_input" } : { match_type });
+                  dispatch({
+                    type: "formFieldChanged",
+                    patch: match_type === "argv" ? { match_type, match_target: "tool_input" } : { match_type },
+                  });
                 }}
               >
                 <SelectTrigger>
@@ -797,7 +815,7 @@ export default function InterceptPage() {
                   form.match_type === "regex" ? "^Bash$" : form.match_type === "argv" ? '["git","push"]' : "rm -rf"
                 }
                 value={form.pattern}
-                onChange={(e) => set({ pattern: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { pattern: e.target.value } })}
               />
               {regexWarn && (
                 <p className="text-xs text-amber-600 mt-1">
@@ -826,7 +844,10 @@ export default function InterceptPage() {
             <Separator />
 
             <Field label={t("Interception policy")}>
-              <Select value={form.action} onValueChange={(v) => set({ action: v as InterceptAction })}>
+              <Select
+                value={form.action}
+                onValueChange={(v) => dispatch({ type: "formFieldChanged", patch: { action: v as InterceptAction } })}
+              >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -851,7 +872,7 @@ export default function InterceptPage() {
                 <Textarea
                   placeholder={form.action === "deny" ? t("Blocked by the security policy") : ""}
                   value={form.message}
-                  onChange={(e) => set({ message: e.target.value })}
+                  onChange={(e) => dispatch({ type: "formFieldChanged", patch: { message: e.target.value } })}
                   rows={2}
                   className="resize-none"
                 />
@@ -868,7 +889,10 @@ export default function InterceptPage() {
                       {t("Handle automatically after the timeout instead of waiting")}
                     </p>
                   </div>
-                  <Switch checked={form.timeout_enabled} onCheckedChange={(v) => set({ timeout_enabled: v })} />
+                  <Switch
+                    checked={form.timeout_enabled}
+                    onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { timeout_enabled: v } })}
+                  />
                 </div>
                 {form.timeout_enabled && (
                   <div className="flex items-end gap-3">
@@ -880,14 +904,16 @@ export default function InterceptPage() {
                         value={form.timeout_seconds}
                         onChange={(e) => {
                           const n = parseInt(e.target.value, 10);
-                          if (n > 0) set({ timeout_seconds: n });
+                          if (n > 0) dispatch({ type: "formFieldChanged", patch: { timeout_seconds: n } });
                         }}
                       />
                     </Field>
                     <Field label={t("Timeout action")}>
                       <Select
                         value={form.timeout_action}
-                        onValueChange={(v) => set({ timeout_action: v as "deny" | "allow" })}
+                        onValueChange={(v) =>
+                          dispatch({ type: "formFieldChanged", patch: { timeout_action: v as "deny" | "allow" } })
+                        }
                       >
                         <SelectTrigger className="w-32">
                           <SelectValue />
@@ -906,7 +932,11 @@ export default function InterceptPage() {
             <Separator />
 
             <div className="flex items-center gap-3">
-              <Switch id="rule-enabled" checked={form.enabled} onCheckedChange={(v) => set({ enabled: v })} />
+              <Switch
+                id="rule-enabled"
+                checked={form.enabled}
+                onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { enabled: v } })}
+              />
               <Label htmlFor="rule-enabled" className="cursor-pointer">
                 {t("Enable this rule")}
               </Label>

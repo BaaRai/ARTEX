@@ -16,11 +16,7 @@ import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
 import type { Settings } from "@/lib/types";
 
-import {
-  initialSystemSettingsPageState,
-  type SettingsSwitch,
-  systemSettingsPageReducer,
-} from "./_state/system-settings-page.reducer";
+import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
@@ -64,7 +60,6 @@ export default function SystemSettingsPage() {
   const sendMode = useChatSendMode();
 
   const apply = React.useCallback((s: Settings) => dispatch({ type: "settingsLoaded", settings: s }), []);
-  const setSwitch = (key: SettingsSwitch, value: boolean) => dispatch({ type: "switchChanged", key, value });
 
   const saveWorkers = () => {
     const n = Number(workers);
@@ -112,25 +107,25 @@ export default function SystemSettingsPage() {
   }, [apply]);
 
   const toggleTraffic = (v: boolean) => {
-    setSwitch("trafficCapture", v); // optimistic
+    dispatch({ type: "switchChanged", key: "trafficCapture", value: v }); // optimistic
     dispatch({ type: "request/started", key: "save" });
     api
       .setSettings({ traffic_capture: v })
       .then(apply)
-      .catch(() => setSwitch("trafficCapture", !v)) // revert on failure
+      .catch(() => dispatch({ type: "switchChanged", key: "trafficCapture", value: !v })) // revert on failure
       .finally(() => dispatch({ type: "request/finished", key: "save" }));
   };
 
   const toggleInjectPlanner = (v: boolean) => {
-    setSwitch("injectPlanner", v); // optimistic
+    dispatch({ type: "switchChanged", key: "injectPlanner", value: v }); // optimistic
     api
       .setSettings({ constraints_inject_planner: v })
       .then(apply)
-      .catch(() => setSwitch("injectPlanner", !v)); // revert on failure
+      .catch(() => dispatch({ type: "switchChanged", key: "injectPlanner", value: !v })); // revert on failure
   };
 
   const toggleAgentTrafficBinding = (v: boolean) => {
-    setSwitch("agentTrafficBinding", v);
+    dispatch({ type: "switchChanged", key: "agentTrafficBinding", value: v });
     dispatch({ type: "request/started", key: "save" });
     api
       .setSettings({ agent_traffic_binding: v })
@@ -139,22 +134,22 @@ export default function SystemSettingsPage() {
         toast.success(v ? t("Enabled automatic agent traffic binding") : t("Disabled automatic agent traffic binding"));
       })
       .catch((e) => {
-        setSwitch("agentTrafficBinding", !v);
+        dispatch({ type: "switchChanged", key: "agentTrafficBinding", value: !v });
         toast.error(t("Save failed: {error}", { error: (e as Error).message }));
       })
       .finally(() => dispatch({ type: "request/finished", key: "save" }));
   };
 
   const toggleInjectWorker = (v: boolean) => {
-    setSwitch("injectWorker", v); // optimistic
+    dispatch({ type: "switchChanged", key: "injectWorker", value: v }); // optimistic
     api
       .setSettings({ constraints_inject_worker: v })
       .then(apply)
-      .catch(() => setSwitch("injectWorker", !v)); // revert on failure
+      .catch(() => dispatch({ type: "switchChanged", key: "injectWorker", value: !v })); // revert on failure
   };
 
   const toggleNoaCompaction = (v: boolean) => {
-    setSwitch("noaCompaction", v); // optimistic
+    dispatch({ type: "switchChanged", key: "noaCompaction", value: v }); // optimistic
     api
       .setSettings({ noa_compaction: v })
       .then((s) => {
@@ -166,7 +161,7 @@ export default function SystemSettingsPage() {
         );
       })
       .catch((e) => {
-        setSwitch("noaCompaction", !v); // revert on failure
+        dispatch({ type: "switchChanged", key: "noaCompaction", value: !v }); // revert on failure
         toast.error(t("Save failed: {error}", { error: (e as Error).message }));
       });
   };

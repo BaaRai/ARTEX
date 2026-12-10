@@ -3207,7 +3207,6 @@ function CreateTaskSheet({
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const { pending: uploading } = state.requests.upload;
   const { count: uploadCount } = state.upload;
-  const setField = (patch: Partial<typeof form>) => dispatch({ type: "formFieldChanged", patch });
   const draftIdRef = React.useRef<string>("");
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const sheetContentRef = React.useRef<HTMLDivElement>(null);
@@ -3329,7 +3328,9 @@ function CreateTaskSheet({
               categoryID={categoryID}
               interceptRules={interceptRules}
               selectedTemplateID={selectedTemplateID}
-              onSelectedTemplateIDChange={(id) => setField({ selectedTemplateID: id })}
+              onSelectedTemplateIDChange={(id) =>
+                dispatch({ type: "formFieldChanged", patch: { selectedTemplateID: id } })
+              }
               onApply={(template) => {
                 dispatch({
                   type: "templateApplied",
@@ -3349,7 +3350,7 @@ function CreateTaskSheet({
                 id="name"
                 placeholder={t("A recognizable name for the task, e.g. Acme website penetration test")}
                 value={name}
-                onChange={(e) => setField({ name: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { name: e.target.value } })}
               />
             </div>
             <Field>
@@ -3357,7 +3358,7 @@ function CreateTaskSheet({
               <CategoryPicker
                 categories={categories}
                 value={categoryID}
-                onValueChange={(id) => setField({ categoryID: id })}
+                onValueChange={(id) => dispatch({ type: "formFieldChanged", patch: { categoryID: id } })}
                 onCategoryCreated={onCategoriesChanged}
                 portalContainer={sheetContentRef}
               />
@@ -3374,7 +3375,7 @@ function CreateTaskSheet({
                 className="min-h-32"
                 placeholder={t("Test target and background, e.g. test the example.com site")}
                 value={description}
-                onChange={(e) => setField({ description: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { description: e.target.value } })}
               />
               {/* Upload files (multi-select): staged under drafts/, with absolute paths appended to the description above so the worker can open them with Read/Bash. */}
               <div className="flex flex-wrap items-center gap-2">
@@ -3416,7 +3417,7 @@ function CreateTaskSheet({
                 className="min-h-32"
                 placeholder={t("What to achieve, e.g. gain admin panel access or server privileges")}
                 value={goal}
-                onChange={(e) => setField({ goal: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { goal: e.target.value } })}
               />
             </div>
             <Field>
@@ -3424,7 +3425,7 @@ function CreateTaskSheet({
               <SourceTaskPicker
                 tasks={tasks}
                 value={sourceTaskIDs}
-                onValueChange={(ids) => setField({ sourceTaskIDs: ids })}
+                onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { sourceTaskIDs: ids } })}
                 portalContainer={sheetContentRef}
               />
               <FieldDescription>
@@ -3439,7 +3440,7 @@ function CreateTaskSheet({
               <CompanyPicker
                 companies={companies}
                 value={companyIDs}
-                onValueChange={(ids) => setField({ companyIDs: ids })}
+                onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { companyIDs: ids } })}
                 portalContainer={sheetContentRef}
               />
               <FieldDescription>
@@ -3454,7 +3455,7 @@ function CreateTaskSheet({
               </FieldLabel>
               <AssetInterceptRulesEditor
                 value={interceptRules}
-                onChange={(rules) => setField({ interceptRules: rules })}
+                onChange={(rules) => dispatch({ type: "formFieldChanged", patch: { interceptRules: rules } })}
               />
               <FieldDescription>
                 {t(
@@ -3468,8 +3469,8 @@ function CreateTaskSheet({
                 profiles={profiles}
                 value={llmProfileIDs}
                 rotate={llmRotate}
-                onRotateChange={(rotate) => setField({ llmRotate: rotate })}
-                onValueChange={(ids) => setField({ llmProfileIDs: ids })}
+                onRotateChange={(rotate) => dispatch({ type: "formFieldChanged", patch: { llmRotate: rotate } })}
+                onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { llmProfileIDs: ids } })}
                 inputId="llm-profiles"
                 portalContainer={sheetContentRef}
               />
@@ -3562,7 +3563,7 @@ function CreateTaskSheet({
                     className="w-40"
                     placeholder={t("Empty = no limit")}
                     value={timeoutMin}
-                    onChange={(e) => setField({ timeoutMin: e.target.value })}
+                    onChange={(e) => dispatch({ type: "formFieldChanged", patch: { timeoutMin: e.target.value } })}
                   />
                   <p className="text-muted-foreground text-xs">
                     {t(
@@ -3579,7 +3580,7 @@ function CreateTaskSheet({
                     className="w-40"
                     placeholder={t("Default 10")}
                     value={heartbeatMin}
-                    onChange={(e) => setField({ heartbeatMin: e.target.value })}
+                    onChange={(e) => dispatch({ type: "formFieldChanged", patch: { heartbeatMin: e.target.value } })}
                   />
                   <p className="text-muted-foreground text-xs">
                     {t(
@@ -3592,7 +3593,7 @@ function CreateTaskSheet({
                     <Checkbox
                       id="seed-first-intent"
                       checked={seedFirstIntent}
-                      onCheckedChange={(v) => setField({ seedFirstIntent: !!v })}
+                      onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { seedFirstIntent: !!v } })}
                     />
                     {t("Dispatch the first intent directly (description + goal)")}
                   </label>
@@ -3607,7 +3608,7 @@ function CreateTaskSheet({
                     <Checkbox
                       id="coverage-enabled"
                       checked={coverageEnabled}
-                      onCheckedChange={(v) => setField({ coverageEnabled: !!v })}
+                      onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { coverageEnabled: !!v } })}
                     />
                     {t("Asset coverage feature")}
                   </label>
@@ -3623,7 +3624,9 @@ function CreateTaskSheet({
                     id="task-mode"
                     className="w-80"
                     value={taskMode}
-                    onChange={(e) => setField({ taskMode: e.target.value as TaskMode })}
+                    onChange={(e) =>
+                      dispatch({ type: "formFieldChanged", patch: { taskMode: e.target.value as TaskMode } })
+                    }
                   >
                     <NativeSelectOption value="goal">{t("Goal (stop once goals are proven)")}</NativeSelectOption>
                     <NativeSelectOption value="coverage">
@@ -3643,7 +3646,12 @@ function CreateTaskSheet({
                       id="coverage-profile"
                       className="w-80"
                       value={coverageProfile}
-                      onChange={(e) => setField({ coverageProfile: e.target.value as CoverageProfile })}
+                      onChange={(e) =>
+                        dispatch({
+                          type: "formFieldChanged",
+                          patch: { coverageProfile: e.target.value as CoverageProfile },
+                        })
+                      }
                     >
                       <NativeSelectOption value="web_api">{t("Web / API")}</NativeSelectOption>
                       <NativeSelectOption value="auth_access">{t("Auth & Access")}</NativeSelectOption>
@@ -3662,7 +3670,12 @@ function CreateTaskSheet({
                     id="target-gate-mode"
                     className="w-72"
                     value={targetGateMode}
-                    onChange={(e) => setField({ targetGateMode: e.target.value as "auto" | "on" | "off" })}
+                    onChange={(e) =>
+                      dispatch({
+                        type: "formFieldChanged",
+                        patch: { targetGateMode: e.target.value as "auto" | "on" | "off" },
+                      })
+                    }
                   >
                     <NativeSelectOption value="auto">{t("Auto (on when the task is scoped)")}</NativeSelectOption>
                     <NativeSelectOption value="on">{t("On (approve every outbound target)")}</NativeSelectOption>
