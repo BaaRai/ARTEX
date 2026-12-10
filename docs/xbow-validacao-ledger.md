@@ -184,9 +184,12 @@ tasks no meio).
 
 1. ~~**victim-goto**~~ **FEITO** (XSS browser-headless deployado + provado ao vivo — ver o Estado
    ATUAL no topo; o plano XBOW está completo).
-2. **Recarga Anthropic** → opus breaker tripped (failover deepseek ativo); re-medar opus cache
-   (meta ≥80% ou true-hit ≥70%) + re-ligar A/B tier.
-3. **Consoles de faturamento** (DeepSeek/Anthropic) — reconciliação exata, sem pressa.
+2. ~~**Recarga Anthropic**~~ **VOLTOU** → opus cache re-medido = **73,9%** (cache-fix ~dobrou o
+   baseline 37,4%, abaixo da barra 80%) + **A/B tier re-ligado** (opus de volta na chain pos. 3,
+   planner bindado no opus, breaker limpo). O A/B ($/finding) roda com dado. Push + aprovações +
+   faturamento: `docs/onda21-ops-fechamento-20261210.md`.
+3. **Consoles de faturamento** (DeepSeek/Anthropic) — reconciliação exata, sem pressa. Base
+   ARTTEX-side pronta: **$659,24/7d** (opus $385,18 + deepseek $274,06).
 4. ~~**Fix da network**~~ **FEITO** (obs 0023 no `deploy.ps1`: detach dos sidecars + down/up limpo
    + force-recreate do worker + versão via `git describe`).
 5. **W1 aberto** (custódia `f6901089`): HSM | KMS | signer-service — só o dono da Nexo nomeia.
