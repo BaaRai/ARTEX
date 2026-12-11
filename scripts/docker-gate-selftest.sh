@@ -3,10 +3,16 @@
 # everything else. This is the regression test for cmd/artex-docker-gate: if a
 # route is added to the runner, add it here; if a deny stops working, this fails.
 #
-#   docker run --rm --entrypoint sh \\
-#   docker volume inspect -f '{{.Mountpoint}}' artex_docker-gate-sock
-#     -v $PWD/scripts/docker-gate-selftest.sh:/test.sh:ro \\
+# The gate socket lives in the artex_docker-gate-sock volume; mount it at /g, the
+# path the checks below dial. Run from the repo root:
+#
+#   docker run --rm --entrypoint sh \
+#     -v artex_docker-gate-sock:/g:ro \
+#     -v "$PWD/scripts/docker-gate-selftest.sh:/test.sh:ro" \
 #     artex-runner:local /test.sh
+#
+# Mounting the socket elsewhere makes every check report got=000 (unreachable),
+# which looks like a mass failure but is only a wrong mount path.
 #
 # The tests assume task 6's containers exist (artex-worker-6, artex-egress-6) as
 # a concrete example of a runner-owned container; any managed task works.
