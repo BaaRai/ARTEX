@@ -56,12 +56,13 @@ export default function ChatBridgePage() {
   const firstLoad = React.useRef(true);
   const bridges = useQuery({
     queryKey: queryKeys.chatBridges(),
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       api
         .chatBridges()
         .catch((e: Error) => {
           // A missed refresh is retried on the next tick; the status card keeps its last value.
-          if (firstLoad.current) toast.error(t("Failed to load the chat bot settings: {error}", { error: e.message }));
+          if (firstLoad.current && !signal.aborted)
+            toast.error(t("Failed to load the chat bot settings: {error}", { error: e.message }));
           throw e;
         })
         .finally(() => {

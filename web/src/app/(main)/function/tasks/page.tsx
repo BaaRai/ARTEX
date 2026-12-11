@@ -774,7 +774,7 @@ export default function TasksPage() {
   const movingCategory = moveCategoryMutation.isPending;
 
   const moveSelectedTasksCategory = async (categoryID?: number) => {
-    const ids = [...selectedIds];
+    const ids = selectedTasks.map((task) => task.id);
     if (ids.length === 0 || movingCategory) return;
     if (ids.length > 100) {
       toast.error(t("You can change the category of at most 100 tasks at once"));
@@ -852,9 +852,9 @@ export default function TasksPage() {
               <span className="text-muted-foreground text-xs tabular-nums">
                 {t("{shown}/{total} tasks", { shown: filtered.length, total: tasks.length })}
               </span>
-              {selectedIds.size > 0 && (
+              {selectedTasks.length > 0 && (
                 <>
-                  <span className="text-xs tabular-nums">{t("{count} selected", { count: selectedIds.size })}</span>
+                  <span className="text-xs tabular-nums">{t("{count} selected", { count: selectedTasks.length })}</span>
                   <Button size="sm" variant="ghost" onClick={() => dispatch({ type: "selection/cleared" })}>
                     {t("Clear selection")}
                   </Button>
@@ -902,11 +902,11 @@ export default function TasksPage() {
                   )}
                   <MoveTasksCategoryDialog
                     categories={categories}
-                    count={selectedIds.size}
+                    count={selectedTasks.length}
                     moving={movingCategory}
                     onMove={moveSelectedTasksCategory}
                   />
-                  <BulkDeleteTasksDialog ids={[...selectedIds]} onDelete={deleteTasks} />
+                  <BulkDeleteTasksDialog ids={selectedTasks.map((task) => task.id)} onDelete={deleteTasks} />
                 </>
               )}
               <ConcurrencySettingsDialog />

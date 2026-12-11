@@ -198,6 +198,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       ...poll,
     }).data ?? [];
 
+  const goalsFresh = useFreshRead(queryKeys.taskGoals(taskId));
+  const constraintsFresh = useFreshRead(queryKeys.taskConstraints(taskId));
+
   const goalSave = useMutation({
     mutationFn: ({ task, goal }: { task: string; goal: TaskGoal | null }) =>
       goal
@@ -509,7 +512,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       size="sm"
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy}
+                      disabled={goalBusy || !goalsFresh}
                       onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
                     >
                       <PencilIcon className="size-3.5" />
@@ -644,7 +647,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       size="sm"
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
-                      disabled={conBusy}
+                      disabled={conBusy || !constraintsFresh}
                       onClick={() => dispatch({ type: "constraintEditStarted", constraint: c })}
                     >
                       <PencilIcon className="size-3.5" />

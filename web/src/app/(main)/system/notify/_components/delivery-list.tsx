@@ -15,6 +15,7 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import { statusMeta, toneClasses } from "@/lib/status";
 import type { NotificationChannel } from "@/lib/types";
 
@@ -30,13 +31,10 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
   const q = { channelId: channelID, state, page, pageSize };
   const deliveries = useQuery({
     queryKey: queryKeys.notifyDeliveries(q),
-    queryFn: () =>
-      api.notifyDeliveries(q).catch((e: Error) => {
-        toast.error(t("Failed to load delivery records: {error}", { error: e.message }));
-        throw e;
-      }),
+    queryFn: () => api.notifyDeliveries(q),
     placeholderData: keepPreviousData,
   });
+  useQueryErrorToast(deliveries, (message) => t("Failed to load delivery records: {error}", { error: message }));
   const rows = deliveries.data?.deliveries ?? [];
   const total = deliveries.data?.total ?? 0;
   const loading = deliveries.isFetching;

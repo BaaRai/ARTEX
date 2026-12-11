@@ -616,13 +616,19 @@ export default function FindingsPage() {
     try {
       await api.deleteFinding(f.finding_id);
       queryClient.removeQueries({ queryKey: queryKeys.getFindingAll(f.finding_id) });
-      setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
+      void writeQueriesData<FindingsPageData>(
+        queryClient,
+        { queryKey: queryKeys.findingsPageAll() },
+        (current) => current && { ...current, items: current.items.filter((x) => !isSameFinding(x, f)) },
+        { restart: false },
+      );
       decrementFindingTotals();
       const rowKey = findingRowKey(f);
       dispatch({ type: "findingDeleted", findingId: f.finding_id as string, rowKey });
       toast.success(t("Vulnerability deleted"));
       refreshStats();
       refreshAfterMutation(f, true);
+      void refreshQueries(queryClient, { queryKey: queryKeys.findingsPageAll() });
     } catch (e) {
       toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
     }

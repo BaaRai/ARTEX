@@ -19,6 +19,7 @@ import { api } from "@/lib/api";
 import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead } from "@/lib/query/use-fresh-read";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { SSProject, SSTask } from "@/lib/types";
 
 import { type Dimension, initialSyncWorkbenchState, syncWorkbenchReducer } from "./_state/sync-workbench.reducer";
@@ -63,12 +64,9 @@ function ScopeSentryPanel() {
   const queryClient = useQueryClient();
   const statusQuery = useQuery({
     queryKey: queryKeys.ssStatus(),
-    queryFn: () =>
-      api.ssStatus().catch((e) => {
-        toast.error(t("Failed to read data source status: {error}", { error: e.message }));
-        throw e;
-      }),
+    queryFn: () => api.ssStatus(),
   });
+  useQueryErrorToast(statusQuery, (message) => t("Failed to read data source status: {error}", { error: message }));
   const status: SSStatus | null = statusQuery.data ?? null;
   const statusFresh = useFreshRead(queryKeys.ssStatus());
   const source = sourceIdentity(status?.url ?? "");
@@ -265,24 +263,21 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
   const { assetTypes, createCompany } = state.options;
   const selected = state.selection;
 
-  const toastLoadError = (e: Error): never => {
-    toast.error(t("Failed to load the list: {error}", { error: e.message }));
-    throw e;
-  };
   const projectsQuery = useQuery({
     queryKey: queryKeys.ssProjects(page, size, search, source),
-    queryFn: () => api.ssProjects(page, size, search).catch(toastLoadError),
+    queryFn: () => api.ssProjects(page, size, search),
     select: (r) => r.projects,
     enabled: dimension === "project",
   });
   const tasksQuery = useQuery({
     queryKey: queryKeys.ssTasks(page, size, search, source),
-    queryFn: () => api.ssTasks(page, size, search).catch(toastLoadError),
+    queryFn: () => api.ssTasks(page, size, search),
     enabled: dimension === "task",
   });
   const projects = projectsQuery.data ?? [];
   const tasks = tasksQuery.data ?? [];
   const listQuery = dimension === "project" ? projectsQuery : tasksQuery;
+  useQueryErrorToast(listQuery, (message) => t("Failed to load the list: {error}", { error: message }));
   const listReady = listQuery.isSuccess && !listQuery.isPlaceholderData && !listQuery.isFetching;
   const loading = listQuery.isFetching;
   const load = () => {

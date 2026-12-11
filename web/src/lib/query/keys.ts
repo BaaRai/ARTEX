@@ -80,6 +80,7 @@ export const queryKeys = {
   agentTriggers: (key: string) => ["agentTriggers", key] as const,
   task: (id: string) => ["task", id] as const,
   intents: (task?: string) => ["intents", task] as const,
+  findingsPageAll: () => ["findingsPage"] as const,
   findingsPage: (q: Partial<FindingQuery>) => ["findingsPage", q] as const,
   interceptTaskPendingSummary: (taskId: string) => ["interceptTaskPendingSummary", taskId] as const,
   taskScope: (id: string) => ["taskScope", id] as const,

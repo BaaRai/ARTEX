@@ -123,10 +123,16 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const captureOn = !!settings?.traffic_capture;
   const webSearchGlobalOn = !!settings?.web_search_enabled;
 
+  const reseed = React.useRef(true);
   React.useEffect(() => {
-    if (agentQuery.data && agentQuery.dataUpdatedAt) dispatch({ type: "agentLoaded", detail: agentQuery.data });
-  }, [agentQuery.data, agentQuery.dataUpdatedAt]);
-  const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) });
+    if (!agentFresh || !agentQuery.data || !reseed.current) return;
+    reseed.current = false;
+    dispatch({ type: "agentLoaded", detail: agentQuery.data });
+  }, [agentFresh, agentQuery.data]);
+  const reload = () => {
+    reseed.current = true;
+    void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) });
+  };
 
   async function doPreview() {
     try {

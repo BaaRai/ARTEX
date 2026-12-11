@@ -1,6 +1,9 @@
 import * as React from "react";
 
-import { hashKey, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { hashKey, isCancelledError, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+
+import { t } from "@/i18n";
 
 export function useFreshRead(queryKey: QueryKey, { enabled = true }: { enabled?: boolean } = {}) {
   const queryClient = useQueryClient();
@@ -11,16 +14,32 @@ export function useFreshRead(queryKey: QueryKey, { enabled = true }: { enabled?:
   React.useEffect(() => {
     if (!enabled) return;
     const queryKey = keyRef.current;
+    const read = () =>
+      queryClient
+        .cancelQueries({ queryKey, exact: true })
+        .then(() => queryClient.refetchQueries({ queryKey, exact: true }));
     let started = false;
+    let fresh = false;
     const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== "updated" || event.query.queryHash !== keyHash) return;
-      if (event.action.type === "fetch") started = true;
-      else if (event.action.type === "success" && !event.action.manual && started) setFreshFor(keyHash);
+      const { action } = event;
+      if (action.type === "fetch") started = true;
+      else if (action.type === "success" && !action.manual && started) {
+        fresh = true;
+        toast.dismiss(keyHash);
+        setFreshFor(keyHash);
+      } else if (action.type === "error" && started && !fresh && !isCancelledError(action.error)) {
+        toast.error(t("Load failed: {error}", { error: action.error.message }), {
+          id: keyHash,
+          action: { label: t("Retry"), onClick: () => void read() },
+        });
+      }
     });
-    void queryClient
-      .cancelQueries({ queryKey, exact: true })
-      .then(() => queryClient.refetchQueries({ queryKey, exact: true }));
-    return unsubscribe;
+    void read();
+    return () => {
+      unsubscribe();
+      toast.dismiss(keyHash);
+    };
   }, [queryClient, keyHash, enabled]);
   return enabled && freshFor === keyHash;
 }

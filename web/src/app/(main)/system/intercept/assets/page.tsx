@@ -22,6 +22,7 @@ import { api } from "@/lib/api";
 import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead } from "@/lib/query/use-fresh-read";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { AssetInterceptKind, AssetInterceptRule } from "@/lib/types";
 
 import {
@@ -97,12 +98,9 @@ export default function AssetInterceptPage() {
   const queryClient = useQueryClient();
   const rulesQuery = useQuery({
     queryKey: queryKeys.assetInterceptRules(),
-    queryFn: () =>
-      api.assetInterceptRules().catch((e: Error) => {
-        toast.error(t("Failed to load asset interception rules"));
-        throw e;
-      }),
+    queryFn: () => api.assetInterceptRules(),
   });
+  useQueryErrorToast(rulesQuery, () => t("Failed to load asset interception rules"));
   const rules = rulesQuery.data ?? [];
   const loading = rulesQuery.isPending;
   const rulesFresh = useFreshRead(queryKeys.assetInterceptRules());

@@ -79,9 +79,12 @@ export default function NotifyPage() {
   useQueryErrorToast(metaQuery, (message) => t("Failed to load notification settings: {error}", { error: message }));
   // The two render limits are not part of /notify/meta; they are only exposed through /api/settings.
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
+  const settingsFresh = useFreshRead(queryKeys.settings());
+  const limitsReseed = React.useRef(true);
   React.useEffect(() => {
     const s = settingsQuery.data;
-    if (!s || !settingsQuery.dataUpdatedAt) return;
+    if (!settingsFresh || !s || !limitsReseed.current) return;
+    limitsReseed.current = false;
     dispatch({
       type: "globalsChanged",
       patch: {
@@ -89,18 +92,15 @@ export default function NotifyPage() {
         assetsMax: String(s.notify_assets_max_shown ?? ""),
       },
     });
-  }, [settingsQuery.data, settingsQuery.dataUpdatedAt]);
+  }, [settingsFresh, settingsQuery.data]);
   useQueryErrorToast(settingsQuery, (message) => t("Failed to load message limits: {error}", { error: message }));
   // Channel-list load failures must be reported: failing silently would render as "no channels at all",
   // and users would think their config was lost — scarier than a straight-up error.
   const channelsQuery = useQuery({
     queryKey: queryKeys.notifyChannels(),
-    queryFn: () =>
-      api.notifyChannels().catch((e: Error) => {
-        toast.error(t("Failed to load channels: {error}", { error: e.message }));
-        throw e;
-      }),
+    queryFn: () => api.notifyChannels(),
   });
+  useQueryErrorToast(channelsQuery, (message) => t("Failed to load channels: {error}", { error: message }));
   const channels = channelsQuery.data ?? [];
   const channelsFresh = useFreshRead(queryKeys.notifyChannels());
 
@@ -259,6 +259,7 @@ export default function NotifyPage() {
     },
     onSuccess: () => {
       toast.success(t("Saved"));
+      limitsReseed.current = true;
       reload();
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),

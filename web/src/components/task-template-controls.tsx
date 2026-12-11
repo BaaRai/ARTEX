@@ -47,6 +47,7 @@ import { api } from "@/lib/api";
 import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead } from "@/lib/query/use-fresh-read";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { AssetInterceptRuleInput, TaskTemplate } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -344,12 +345,9 @@ export function TaskTemplateControls({
   const queryClient = useQueryClient();
   const templatesQuery = useQuery({
     queryKey: queryKeys.taskTemplates(),
-    queryFn: () =>
-      api.taskTemplates().catch((error) => {
-        toast.error(t("Failed to load templates: {error}", { error: error.message }));
-        throw error;
-      }),
+    queryFn: () => api.taskTemplates(),
   });
+  useQueryErrorToast(templatesQuery, (message) => t("Failed to load templates: {error}", { error: message }));
   const templates = templatesQuery.data ?? NO_TEMPLATES;
   const loading = templatesQuery.isPending;
   const templatesFresh = useFreshRead(queryKeys.taskTemplates());

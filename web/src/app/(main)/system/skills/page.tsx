@@ -43,6 +43,7 @@ import { formatShortDateTime } from "@/lib/format";
 import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead } from "@/lib/query/use-fresh-read";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { MissingSkill, SkillItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -348,7 +349,7 @@ export default function SkillsPage() {
   const detailSkill = selected?.path === null ? selected.skill : null;
   const usageQuery = useQuery({
     queryKey: queryKeys.skillUsage(detailSkill ?? "", 20),
-    queryFn: () => api.skillUsage(detailSkill ?? "", 20).catch(() => []),
+    queryFn: () => api.skillUsage(detailSkill ?? "", 20),
     enabled: detailSkill !== null,
   });
   const usageCalls = usageQuery.data ?? [];
@@ -357,14 +358,11 @@ export default function SkillsPage() {
   const openFile = selected?.path != null ? { skill: selected.skill, path: selected.path } : null;
   const fileQuery = useQuery({
     queryKey: queryKeys.readSkillFile(openFile?.skill ?? "", openFile?.path ?? ""),
-    queryFn: () =>
-      api.readSkillFile(openFile?.skill ?? "", openFile?.path ?? "").catch((e: unknown) => {
-        toast.error(t("Failed to read the file"));
-        throw e;
-      }),
+    queryFn: () => api.readSkillFile(openFile?.skill ?? "", openFile?.path ?? ""),
     enabled: openFile !== null,
     gcTime: 0,
   });
+  useQueryErrorToast(fileQuery, () => t("Failed to read the file"));
   const fileLoading = openFile !== null && fileQuery.isPending;
 
   const reload = () => {
@@ -1052,7 +1050,11 @@ export default function SkillsPage() {
                       </div>
                     </div>
                   ) : (
-                    <p className="text-xs text-muted-foreground">{t("No call records yet.")}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {usageQuery.isError
+                        ? t("Load failed: {error}", { error: usageQuery.error.message })
+                        : t("No call records yet.")}
+                    </p>
                   )}
                 </div>
 

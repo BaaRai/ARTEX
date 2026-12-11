@@ -63,6 +63,7 @@ import { MOCK } from "@/lib/mock/enabled";
 import { setVisibleInterval } from "@/lib/polling";
 import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
 import type {
@@ -516,9 +517,8 @@ export function SessionsTab({
     refetchInterval: 2000,
     ...POLL,
   });
-  const [mountedAt] = React.useState(Date.now);
-  const mainChatRunning =
-    chatStatusQuery.data && chatStatusQuery.dataUpdatedAt >= mountedAt ? chatStatusQuery.data.running : null;
+  const chatStatusFresh = useFreshRead(queryKeys.chatStatus(taskId));
+  const mainChatRunning = chatStatusFresh && chatStatusQuery.data ? chatStatusQuery.data.running : null;
   const llmResolutions =
     useQuery({
       queryKey: queryKeys.taskLLMResolution(taskId),

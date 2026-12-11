@@ -17,6 +17,7 @@ import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
 import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { Settings } from "@/lib/types";
 
 import {
@@ -51,14 +52,19 @@ export default function SystemSettingsPage() {
 
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
-  const loaded = settingsQuery.isFetchedAfterMount;
+  const loaded = useFreshRead(queryKeys.settings());
+  const reseed = React.useRef(true);
   React.useEffect(() => {
     const s = settingsQuery.data;
-    if (!s || !settingsQuery.dataUpdatedAt) return;
+    if (!loaded || !s || !reseed.current) return;
+    reseed.current = false;
     dispatch({ type: "settingsLoaded", settings: s });
-  }, [settingsQuery.data, settingsQuery.dataUpdatedAt]);
+  }, [loaded, settingsQuery.data]);
 
-  const apply = (s: Settings) => void writeQueryData(queryClient, queryKeys.settings(), s);
+  const apply = (s: Settings) => {
+    reseed.current = true;
+    void writeQueryData(queryClient, queryKeys.settings(), s);
+  };
   const setSwitch = (key: SettingsSwitch, value: boolean) => dispatch({ type: "switchChanged", key, value });
   const saveFailed = (e: Error) => toast.error(t("Save failed: {error}", { error: e.message }));
 
