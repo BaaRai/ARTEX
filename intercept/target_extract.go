@@ -19,6 +19,7 @@ const executeExtraTool = "ExecuteExtraTool"
 // that is not listed here is scanned, so a tool added later is gated by default.
 var noTargetTools = strSet(
 	"web_search",
+	"network_access", // explicit intent/approval request; never performs a connection
 	"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
 	"TodoWrite", "sleep", "TaskOutput", "TaskStop", "TaskList",
 	// exploration graph, assets, findings, goals (agent.ToolSet)
@@ -104,7 +105,12 @@ func extractDeclared(toolName string, input []byte) targetList {
 	case "Bash", "shell_open", "Monitor":
 		out.scan(declaredFields(input).Command)
 	case "shell_send":
-		out.scan(declaredFields(input).Text)
+		f := declaredFields(input)
+		out.scan(f.Text)
+		out.scan(f.Paste)
+		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
+			out.scan(decoded)
+		}
 	default:
 		out.scanStrings(input)
 	}
@@ -113,9 +119,35 @@ func extractDeclared(toolName string, input []byte) targetList {
 
 // declaredInput holds the fields of the built-in tools that carry a target.
 type declaredInput struct {
-	URL     string `json:"url"`
-	Command string `json:"command"`
-	Text    string `json:"text"`
+	URL     string   `json:"url"`
+	Command string   `json:"command"`
+	Text    string   `json:"text"`
+	Paste   string   `json:"paste"`
+	Hex     []string `json:"hex"`
+}
+
+func decodeDeclaredHex(hexArgs []string) string {
+	if len(hexArgs) == 0 {
+		return ""
+	}
+	limit := len(hexArgs)
+	if limit > 4096 {
+		limit = 4096
+	}
+	buf := make([]byte, 0, limit)
+	for _, raw := range hexArgs[:limit] {
+		s := strings.TrimSpace(raw)
+		s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+		if len(s) == 0 || len(s) > 2 {
+			continue
+		}
+		v, err := strconv.ParseUint(s, 16, 8)
+		if err != nil {
+			continue
+		}
+		buf = append(buf, byte(v))
+	}
+	return string(buf)
 }
 
 // declaredFields decodes the input into a struct, as the tools themselves do:

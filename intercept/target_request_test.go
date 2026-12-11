@@ -652,7 +652,7 @@ func TestHumanTargetApprovalWinsGateSwitchOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	enabled.Store(false)
-	if status := ic.awaitTarget(context.Background(), id, make(chan time.Time), nil, enabled.Load); status != "allowed" {
+	if status := ic.awaitTarget(context.Background(), id, make(chan time.Time), nil, enabled.Load, nil); status != "allowed" {
 		t.Fatalf("re-read of the human-approved row with the gate off = %q, want allowed", status)
 	}
 	if resolved, err := ic.settleTargetRequest(id, "denied", "gate switched off"); err != nil || resolved {

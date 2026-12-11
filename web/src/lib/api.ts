@@ -34,7 +34,9 @@ import type {
   Conversation,
   ConvTokenSummary,
   CoverageAssetRefs,
+  CoverageFrontierReport,
   CoverageGraphData,
+  CoverageProfile,
   DailyTokenBucket,
   DeleteTaskOptions,
   DeleteTaskResult,
@@ -54,6 +56,7 @@ import type {
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
+  FrontierKey,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -345,6 +348,7 @@ export const api = {
     http<{
       ungated_unfinished_tasks: number;
       explicit_opt_out_tasks: number;
+      turbo_unfinished_tasks?: number; // absent on an older backend; read as 0
       observed_at: string;
     }>("/target-gate/posture", { signal }),
 
@@ -376,9 +380,12 @@ export const api = {
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
+    taskMode?: "goal" | "coverage";
+    coverageProfile?: CoverageProfile;
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
+    turbo?: boolean; // omitted = off
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -393,13 +400,17 @@ export const api = {
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
+      task_mode: input.taskMode, // undefined is dropped by JSON.stringify: backend defaults to "goal"
+      coverage_profile: input.taskMode === "coverage" ? input.coverageProfile : undefined,
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
+      turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
+  setTaskTurbo: (id: string, turbo: boolean) => patch<Task>(`/tasks/${id}`, { turbo }),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),
@@ -521,9 +532,19 @@ export const api = {
       // coverage ledger (absent when the feature is off): gaps = open items; an unexamined class is never clean
       gaps?: { kind: string; surface?: string; risk_area: string }[];
       completeness?: { complete: boolean; state: string; caveat: string };
+      frontier?: CoverageFrontierReport;
     }>(`/tasks/${id}/coverage`),
   // Asset coverage graph: every in-scope asset + root-domain/company nodes used for connection, with tested/in_scope.
   taskCoverageGraph: (id: string) => get<CoverageGraphData>(`/tasks/${id}/coverage-graph`),
+  // Active-SLAM coverage frontier (coverage mode): state counts + top uncovered cells.
+  taskCoverageFrontier: (id: string, limit = 50) =>
+    get<CoverageFrontierReport>(`/tasks/${encodeURIComponent(id)}/coverage/frontier?limit=${limit}`),
+  // Operator waiver for open coverage frontier cells (requires a non-empty reason).
+  waiveTaskCoverageFrontier: (id: string, cells: FrontierKey[], reason: string) =>
+    post<{ waived: number; frontier: CoverageFrontierReport }>(`/tasks/${encodeURIComponent(id)}/coverage/waive`, {
+      cells,
+      reason,
+    }),
   // Global llm_usage aggregate (the dashboard's new token view): totals per profile + daily buckets.
   usageStats: (days = 365) => get<UsageStats>(`/tokens/usage?days=${days}`),
   // ---- Goal management (overview) ----

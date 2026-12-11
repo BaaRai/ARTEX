@@ -72,6 +72,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
 	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
+	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
@@ -126,6 +127,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/task-archives/{id}", perm.Authenticated, s.queueTaskArchiveDelete)
 	s.handle(mux, "POST /api/task-archives/delete/batch", perm.Authenticated, s.deleteTaskArchivesBatch)
 	s.handle(mux, "GET /api/tasks/{id}/coverage", perm.Authenticated, s.taskCoverage)
+	s.handle(mux, "GET /api/tasks/{id}/coverage/frontier", perm.Authenticated, s.taskCoverageFrontier)
+	s.handle(mux, "POST /api/tasks/{id}/coverage/waive", perm.Authenticated, s.waiveTaskCoverageFrontier)
 	s.handle(mux, "GET /api/tasks/{id}/coverage-graph", perm.Authenticated, s.taskCoverageGraph)
 	s.handle(mux, "GET /api/tasks/{id}/asset-refs", perm.Authenticated, s.taskAssetRefs)
 	s.handle(mux, "POST /api/tasks/{id}/assets", perm.Authenticated, s.attachTaskAssets)

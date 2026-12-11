@@ -84,6 +84,10 @@ type Server struct {
 	// the production keys. Tests set unique keys so a shared database is left alone.
 	authHashKey    string
 	authVersionKey string
+	// sessions backs session tokens; nil uses m.pg (sessionStore). sessCache
+	// limits session row reads and last_seen_at writes.
+	sessions  sessionStore
+	sessCache sessionCache
 
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in
@@ -1454,8 +1458,12 @@ type createTaskReq struct {
 	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
 	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
+	Turbo                *bool    `json:"turbo,omitempty"`             // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/false = off. It does not change target_gate, block rules or sandbox egress.
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default ON since onda 3.1 (bounded direct-solve attempt, CAIRN-style Bootstrap); pass false for the classic plan-then-execute flow.
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
+	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default) or "coverage" (Active-SLAM frontier mode)
+	CoverageProfile      string   `json:"coverage_profile,omitempty"`  // built-in profile: web_api, auth_access, recon_surface
+	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
@@ -1539,10 +1547,15 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
-		CoverageEnabled: req.CoverageEnabled,
-		InterceptRules:  interceptRules,
-		LLMRotate:       req.LLMRotate,
-		TargetGate:      req.TargetGate,
+		CoverageEnabled:     req.CoverageEnabled,
+		TaskMode:            req.TaskMode,
+		CoverageProfile:     req.CoverageProfile,
+		CoverageRiskClasses: req.CoverageRiskClasses,
+		InterceptRules:      interceptRules,
+		LLMRotate:           req.LLMRotate,
+		TargetGate:          req.TargetGate,
+		Turbo:               req.Turbo != nil && *req.Turbo,
+		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -1551,6 +1564,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, db.ErrTaskCompanyIDsInvalid) || errors.Is(err, db.ErrTaskCompanyNotFound) {
 			writeErr(w, 400, "linked company not found or invalid")
+			return
+		}
+		if errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
+			writeErr(w, 400, err.Error())
 			return
 		}
 		writeErr(w, 500, err.Error())
@@ -1848,6 +1865,12 @@ func (s *Server) taskCoverage(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[coverage] ledger query failed for task %d: %v", taskID, err)
 		writeErr(w, 500, "coverage ledger query failed")
 		return
+	}
+	if t.TaskMode == db.TaskModeCoverage {
+		_, _, _ = as.RefreshFrontierFromTaskAssets(taskID)
+		if frontier, ferr := as.CoverageFrontierSummary(taskID, 50); ferr == nil {
+			cov.Frontier = frontier
+		}
 	}
 	writeJSON(w, 200, cov)
 }

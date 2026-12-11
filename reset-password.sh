@@ -4,7 +4,7 @@
 #
 # The login username is fixed as ARTEX; the password is stored as a bcrypt hash in
 # the auth.password_hash key of the settings table. The same transaction increments
-# auth.password_version. This script uses pgcrypto to generate the bcrypt hash
+# auth.password_version and revokes the account's sessions. This script uses pgcrypto to generate the bcrypt hash
 # in-database, compatible with the backend (x/crypto/bcrypt). The running process
 # reads that version only at startup, so ARTEX must be restarted after a reset.
 #
@@ -157,6 +157,17 @@ INSERT INTO settings(key, value)
 VALUES ('$VERSION_KEY', '1')
 ON CONFLICT (key) DO UPDATE
 SET value = (settings.value::bigint + 1)::text, updated_at = now();
+-- Sign out every session of the account (#790). Skipped on a database that
+-- has no user_sessions table yet (before migration 0029).
+DO \$\$
+BEGIN
+  IF to_regclass('user_sessions') IS NOT NULL THEN
+    UPDATE user_sessions SET revoked_at = now()
+    WHERE revoked_at IS NULL
+      AND user_id IN (SELECT id FROM users WHERE lower(username) = 'artex');
+  END IF;
+END
+\$\$;
 COMMIT;
 SQL
 )

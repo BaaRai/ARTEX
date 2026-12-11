@@ -55,6 +55,10 @@ func buildBackend() (sandbox.Backend, error) {
 
 	switch kind := strings.ToLower(envOr(sandbox.EnvRunnerBackend, sandbox.BackendDocker)); kind {
 	case sandbox.BackendDocker:
+		profiles, err := sandbox.LoadMCPProfiles(os.Getenv("ARTEX_MCP_PROFILES_FILE"))
+		if err != nil {
+			return nil, fmt.Errorf("load MCP profiles: %w", err)
+		}
 		sock := envOr("DOCKER_SOCK", "/var/run/docker.sock")
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
 			sock = strings.TrimPrefix(dh, "unix://")
@@ -62,6 +66,7 @@ func buildBackend() (sandbox.Backend, error) {
 		log.Printf("[runner] backend=docker socket=%s", sock)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			SocketPath:        sock,
+			MCPProfiles:       profiles,
 			WorkerImage:       workerImage,
 			ProxyImage:        proxyImage,
 			WorkspaceRoot:     wsRoot,

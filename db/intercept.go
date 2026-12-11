@@ -28,7 +28,8 @@ type InterceptRule struct {
 
 // InterceptPending is one row of intercept_pending.
 // DecidedBy is the actor that settled the request: "" while pending, otherwise
-// human | rule | model | system (timeouts and cancellations).
+// human | rule | model | system (timeouts and cancellations) | turbo (accepted
+// automatically for a task in Turbo mode).
 type InterceptPending struct {
 	ID             int64           `json:"id"`
 	RuleID         *int64          `json:"rule_id"`

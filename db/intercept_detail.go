@@ -52,9 +52,12 @@ type InterceptAudit struct {
 	MergedAsk bool `json:"merged_ask,omitempty"`
 	// Approver and ApproverAddr identify the human behind a decision: the subject
 	// of the session token and the remote address of the request. decided_by keeps
-	// the actor class (human).
+	// the actor class (human). A decision Turbo took has neither.
 	Approver     string `json:"approver,omitempty"`
 	ApproverAddr string `json:"approver_addr,omitempty"`
+	// HumanOnly marks a request Turbo never accepts: only an operator decides
+	// it. It is set when the row is written and never changes.
+	HumanOnly bool `json:"human_only,omitempty"`
 }
 
 // JudgeAnswer is the judge's closed answer to one code-owned question: Answer is
@@ -136,6 +139,12 @@ func (d *DB) ResolveInterceptBy(id int64, status, action, reason, decidedBy, app
 	default:
 		return false, fmt.Errorf("decided_by must be human, rule, model or system, got %q", decidedBy)
 	}
+	return resolveIntercept(d, id, status, action, reason, decidedBy, approver, remoteAddr)
+}
+
+// resolveIntercept writes the decision of ResolveInterceptBy through q. The
+// caller has validated decidedBy.
+func resolveIntercept(q egressExecer, id int64, status, action, reason, decidedBy, approver, remoteAddr string) (bool, error) {
 	execution := "not_executed"
 	if action == "allow" {
 		execution = "awaiting_result"
@@ -153,7 +162,7 @@ func (d *DB) ResolveInterceptBy(id int64, status, action, reason, decidedBy, app
 	if err != nil {
 		return false, err
 	}
-	r, err := d.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$5,
+	r, err := q.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$5,
 		audit=CASE WHEN audit IS NULL THEN NULL ELSE audit || $3::jsonb ||
         CASE WHEN $4='allow' AND audit->>'correlation' IS DISTINCT FROM 'exact'
         THEN '{"execution_status":"unknown"}'::jsonb ELSE '{}'::jsonb END END

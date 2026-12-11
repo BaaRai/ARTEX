@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -113,6 +114,12 @@ func (s *Store) writeBody(r io.Reader, expectedLength int64, expectedHash string
 		return "", err
 	}
 	defer d.Close()
+	// Syncing the parent directory is what makes the rename above durable.
+	// Windows rejects FlushFileBuffers on a directory handle (ERROR_ACCESS_DENIED)
+	// and NTFS already journals the metadata, so skip the directory fsync there.
+	if runtime.GOOS == "windows" {
+		return hash, nil
+	}
 	return hash, d.Sync()
 }
 

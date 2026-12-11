@@ -12,6 +12,7 @@ import { CopyButton } from "@/components/copy-button";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
+import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -208,9 +209,12 @@ function FindingDetailInner() {
                 </CardHeader>
                 <CardContent>
                   {finding.evidence ? (
-                    <pre className="max-h-[46vh] overflow-auto rounded-md bg-muted px-3 py-2 font-mono text-xs whitespace-pre-wrap">
-                      {finding.evidence}
-                    </pre>
+                    <ScrollToEndArea
+                      contentKey={finding.evidence}
+                      viewportClassName="max-h-[46vh] rounded-md bg-muted px-3 py-2"
+                    >
+                      <pre className="font-mono text-xs whitespace-pre-wrap">{finding.evidence}</pre>
+                    </ScrollToEndArea>
                   ) : (
                     <p className="text-sm text-muted-foreground">{t("(no evidence)")}</p>
                   )}
@@ -258,7 +262,12 @@ function FindingDetailInner() {
                     </Alert>
                   ) : null}
                   {finding.report ? (
-                    <Markdown text={finding.report} />
+                    <ScrollToEndArea
+                      contentKey={finding.report}
+                      viewportClassName="max-h-[60vh] rounded-md border bg-muted/20 p-4"
+                    >
+                      <Markdown text={finding.report} />
+                    </ScrollToEndArea>
                   ) : (
                     <p className="text-sm text-muted-foreground">{t("No detailed report yet.")}</p>
                   )}

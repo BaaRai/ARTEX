@@ -87,8 +87,8 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 
 | File | Lines | Domain |
 |------|-------|--------|
-| `server/server.go` | 2516 | task lifecycle, orchestration core |
-| `server/routes.go` | 422 | tabela de rotas apiRoutes (registro perm-aware — movida byte-exato de server.go na onda 17/A10) |
+| `server/server.go` | 2539 | task lifecycle, orchestration core |
+| `server/routes.go` | 425 | tabela de rotas apiRoutes (registro perm-aware — movida byte-exato de server.go na onda 17/A10) |
 | `server/server_mgmt.go` | 762 | task-delete flow + prompt template helpers (shared by all agent sections) |
 | `server/findings_api.go` | 628 | findings HTTP API |
 | `server/chat_api.go` | 299 | chat/sessions HTTP API |
@@ -99,8 +99,8 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 | `server/agent_admin_api.go` | 857 | agent, tool & MCP admin handlers |
 | `server/skills_api.go` | 942 | skills filesystem API + visibility endpoints |
 | `server/profile_model_api.go` | 735 | LLM profile admin + SSRF-safe model URL guard |
-| `agent/tools_overview.go` | 709 | graph & related-task overview data builders |
-| `agent/tools.go` | 2460 | ToolSet + per-tool builder closures |
+| `agent/tools_overview.go` | 771 | graph & related-task overview data builders |
+| `agent/tools.go` | 2484 | ToolSet + per-tool builder closures |
 
 **Documented exceptions** (reviewed during H5, intentionally NOT split — not open debt):
 
@@ -109,7 +109,7 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
   receiver state; no self-contained domain cluster inside.
 - `db/exploration.go` (~2689): one cohesive store - the `ExplorationStore`
   method set is a single CRUD interface over one table family.
-- `agent/tools.go` (~2460 post-split): each tool is a self-contained builder
+- `agent/tools.go` (~2484 post-split): each tool is a self-contained builder
   closure over shared `needExploration`/`jsonResult` plumbing; tool "families"
   are 3–6 tiny tools each, so per-family files would fragment rather than
   clarify. Revisit only if one family grows past ~500 lines.
@@ -128,11 +128,11 @@ o que está registrado aqui.
 
 | Package | Prod lines | Budget |
 |---------|-----------:|-------:|
-| `server` | 42176 | 43000 |
-| `db` | 28750 | 29500 |
-| `agent` | 20098 | 20500 |
+| `server` | 43391 | 43500 |
+| `db` | 29676 | 30000 |
+| `agent` | 21913 | 22000 |
 | `traffic` | 10141 | 10500 |
-| `intercept` | 8292 | 8500 |
+| `intercept` | 8688 | 8700 |
 | `notify` | 3042 | 3500 |
 | `sandbox` | 4494 | 5000 |
 | `sharedbrowser` | 2123 | 2200 |

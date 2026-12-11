@@ -252,12 +252,14 @@ jobs:
       - run: npm run test:openai-compatible
       - run: npm run test:reducers
       - run: npm run test:scope-approval
+      - run: npm run test:coverage-frontier
       - run: npm run test:task-egress-view
       - run: npm run test:activity-merge
       - run: npm run test:chat-mentions
       - run: npm run test:format
       - run: npm run test:http-href
       - run: npm run test:markdown
+      - run: npm run test:scroll-to-bottom
       - run: npm run build:static
 
   python:
@@ -270,5 +272,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: python3 scripts/posture_check_test.py
+      - run: python3 scripts/test_xbow_bench.py
       - run: python3 -m unittest discover -s scripts -p 'test_assessment_waf_check.py' -v
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
