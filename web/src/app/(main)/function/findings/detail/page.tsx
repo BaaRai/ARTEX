@@ -109,6 +109,7 @@ function FindingDetailInner() {
       } catch (e) {
         patchFinding({ severity: prev });
         toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+        void refreshQueries(queryClient, { queryKey: findingKey });
       }
     },
     [finding, findingKey, id, patchFinding, queryClient],
@@ -126,6 +127,7 @@ function FindingDetailInner() {
       } catch (e) {
         patchFinding({ status: prev });
         toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+        void refreshQueries(queryClient, { queryKey: findingKey });
       }
     },
     [finding, findingKey, id, patchFinding, queryClient],
@@ -143,6 +145,7 @@ function FindingDetailInner() {
       } catch (e) {
         patchFinding({ report_state: prev });
         toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+        void refreshQueries(queryClient, { queryKey: findingKey });
       }
     },
     [finding, findingKey, id, patchFinding, queryClient],

@@ -262,7 +262,7 @@ function TaskLLMControl({
                 rotate: llmRotate,
               })
             }
-            disabled={saving}
+            disabled={saving || !ready}
           >
             {saving && <Spinner data-icon="inline-start" />}
             {saveLabel}

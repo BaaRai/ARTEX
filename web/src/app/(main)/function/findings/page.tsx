@@ -21,6 +21,7 @@ import {
 import { toast } from "sonner";
 
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { Button } from "@/components/ui/button";
@@ -304,7 +305,6 @@ export default function FindingsPage() {
     queryKey: queryKeys.getFinding(reportFindingId ?? ""),
     queryFn: () => api.getFinding(reportFindingId as string),
     enabled: !!reportFindingId,
-    staleTime: Number.POSITIVE_INFINITY,
     select: (full) => full.report ?? "",
   });
   const reports: Record<string, FindingReport> = {};
@@ -389,6 +389,22 @@ export default function FindingsPage() {
       (current) => (current ? { ...current, items: update(current.items) } : current),
       { restart: false },
     );
+  };
+
+  const removeWhereFiltered = (finding: Finding) => {
+    for (const query of queryClient.getQueryCache().findAll({ queryKey: queryKeys.findingsPageAll() })) {
+      const filters = query.queryKey[1] as Partial<FindingQuery> | undefined;
+      const statusOk = !filters?.status || filters.status === "all" || filters.status === finding.status;
+      const reportOk =
+        !filters?.reportState ||
+        filters.reportState === "all" ||
+        filters.reportState === (finding.report_state ?? "none");
+      if (statusOk && reportOk) continue;
+      queryClient.setQueryData<FindingsPageData>(
+        query.queryKey,
+        (current) => current && { ...current, items: current.items.filter((x) => !isSameFinding(x, finding)) },
+      );
+    }
   };
 
   const decrementFindingTotals = () => {
@@ -502,10 +518,8 @@ export default function FindingsPage() {
       toast.success(t('Marked as "{label}"', { label: statusMeta("finding", next).label }));
       // refresh stat cards (pending count) and drop the row if it no longer matches the status filter
       refreshStats();
-      if (status !== "all" && next !== status) {
-        setFindings(f, (cur) => cur.filter((x) => !isSameFinding(x, f)));
-        decrementFindingTotals();
-      }
+      removeWhereFiltered({ ...f, status: next });
+      if (status !== "all" && next !== status) decrementFindingTotals();
       refreshAfterMutation(f);
     } catch (e) {
       setFindings(f, (cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, status: prev } : x)));
@@ -522,10 +536,8 @@ export default function FindingsPage() {
       await api.setFindingReportState(f.finding_id, next);
       toast.success(t('Report stage set to "{label}"', { label: REPORT_STATE_META[next].label }));
       refreshStats();
-      if (reportState !== "all" && next !== reportState) {
-        setFindings(f, (cur) => cur.filter((x) => !isSameFinding(x, f)));
-        decrementFindingTotals();
-      }
+      removeWhereFiltered({ ...f, report_state: next });
+      if (reportState !== "all" && next !== reportState) decrementFindingTotals();
       refreshAfterMutation(f);
     } catch (e) {
       setFindings(f, (cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, report_state: prev } : x)));
@@ -717,28 +729,35 @@ export default function FindingsPage() {
   };
 
   // The flat view and the asset view's right side are the same table + pagination, differing only in filter conditions.
+  const flatFailed = flatQuery.isError && !flatQuery.data;
   const flatListCard = (
     <Card className="gap-0 py-0">
       <CardContent className="px-0">
-        {flatQuery.isFetching && !flatQuery.data ? (
-          <div className="flex min-h-36 items-center justify-center">
-            <Spinner />
+        {flatFailed && (
+          <div className="p-6">
+            <ReadErrorNotice error={flatQuery.error} onRetry={() => void flatQuery.refetch()} />
           </div>
-        ) : (
-          <>
-            <FindingsTable items={flatItems} selectAllLabel={t("Select all on this page")} {...rowProps} />
-            <TablePagination
-              page={flatPage}
-              pageSize={flatPageSize}
-              total={flatTotal}
-              onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
-              onPageSizeChange={(nextSize) => {
-                dispatch({ type: "pagination/sizeChanged", size: nextSize });
-              }}
-              pageSizeOptions={[10, 20, 50, 100]}
-            />
-          </>
         )}
+        {!flatFailed &&
+          (flatQuery.isFetching && !flatQuery.data ? (
+            <div className="flex min-h-36 items-center justify-center">
+              <Spinner />
+            </div>
+          ) : (
+            <>
+              <FindingsTable items={flatItems} selectAllLabel={t("Select all on this page")} {...rowProps} />
+              <TablePagination
+                page={flatPage}
+                pageSize={flatPageSize}
+                total={flatTotal}
+                onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
+                onPageSizeChange={(nextSize) => {
+                  dispatch({ type: "pagination/sizeChanged", size: nextSize });
+                }}
+                pageSizeOptions={[10, 20, 50, 100]}
+              />
+            </>
+          ))}
       </CardContent>
     </Card>
   );
@@ -1121,7 +1140,11 @@ export default function FindingsPage() {
             {groups.length === 0 && (
               <Card>
                 <CardContent className="py-12 text-center text-sm text-muted-foreground">
-                  {t("No matching findings.")}
+                  {groupsQuery.isError ? (
+                    <ReadErrorNotice error={groupsQuery.error} onRetry={() => void groupsQuery.refetch()} />
+                  ) : (
+                    t("No matching findings.")
+                  )}
                 </CardContent>
               </Card>
             )}

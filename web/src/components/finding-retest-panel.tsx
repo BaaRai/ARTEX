@@ -57,13 +57,14 @@ export function FindingRetestPanel({
   });
   const items = retests.data ?? null;
   const error = retests.isError ? retests.error.message : "";
-  const previousItems = React.useRef<FindingRetest[]>([]);
+  const watching = React.useRef(new Set<number>());
   React.useEffect(() => {
     if (!items) return;
-    const completed = previousItems.current.some(
-      (item) => active(item) && items.some((row) => row.id === item.id && !active(row)),
-    );
-    previousItems.current = items;
+    let completed = false;
+    for (const item of items) {
+      if (active(item)) watching.current.add(item.id);
+      else if (watching.current.delete(item.id)) completed = true;
+    }
     if (completed) onCompleted?.();
   }, [items, onCompleted]);
 
@@ -166,6 +167,7 @@ export function FindingRetestPanel({
           findingName={findingName}
           onClose={() => setOpen(false)}
           onStarted={async (retest) => {
+            watching.current.add(retest.id);
             await queryClient.cancelQueries({ queryKey: retestsKey });
             void writeQueryData<FindingRetest[]>(queryClient, retestsKey, (rows = []) => [
               retest,

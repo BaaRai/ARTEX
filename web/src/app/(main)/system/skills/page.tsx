@@ -363,7 +363,6 @@ export default function SkillsPage() {
     gcTime: 0,
   });
   useQueryErrorToast(fileQuery, () => t("Failed to read the file"));
-  const fileLoading = openFile !== null && fileQuery.isPending;
 
   const reload = () => {
     void refreshQueries(queryClient, { queryKey: queryKeys.skills() });
@@ -412,6 +411,7 @@ export default function SkillsPage() {
   }, [selected, skills]);
 
   const fileLoadedFor = React.useRef<Selected | null>(null);
+  const fileLoading = openFile !== null && fileLoadedFor.current !== selected && !fileQuery.isError;
   const selectedAt = React.useRef(0);
   React.useEffect(() => {
     if (!selected || selected.path === null) {

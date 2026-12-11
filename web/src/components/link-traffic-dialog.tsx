@@ -57,9 +57,11 @@ export function LinkTrafficDialog({
   });
   const busy = save.isPending;
   const { reset: resetSave } = save;
+  const saveStatus = React.useRef(save.status);
+  saveStatus.current = save.status;
   const [requested, setRequested] = React.useState<{ page: number; query: string }>();
   React.useEffect(() => {
-    resetSave();
+    if (saveStatus.current === "error") resetSave();
     const timer = setTimeout(() => setRequested({ page, query }), 250);
     return () => clearTimeout(timer);
   }, [query, page, resetSave]);

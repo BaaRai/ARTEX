@@ -39,12 +39,14 @@ export function TrafficEvidenceViewer({
   const more = useMutation({
     mutationFn: ({ binding, side, offset }: { binding: string; side: "request" | "response"; offset: number }) =>
       api.findingTrafficBody(findingId, binding, side, offset, contextTask),
-    onSuccess: (next, { binding, side }) =>
+    onSuccess: (next, { binding, side, offset }) =>
       void writeQueryData<FindingTrafficDetail>(
         queryClient,
         queryKeys.findingTrafficDetail(findingId, binding, contextTask),
         (current) =>
-          current ? { ...current, [side]: { ...next, content: current[side].content + next.content } } : current,
+          current && current[side].next_offset === offset
+            ? { ...current, [side]: { ...next, content: current[side].content + next.content } }
+            : current,
         { restart: false },
       ),
     onError: (e) => toast.error(e.message),
@@ -111,7 +113,7 @@ export function TrafficEvidenceViewer({
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={busy}
+                      disabled={busy || detailQuery.isFetching}
                       onClick={() =>
                         more.mutate({ binding: detail.binding.id, side, offset: detail[side].next_offset })
                       }

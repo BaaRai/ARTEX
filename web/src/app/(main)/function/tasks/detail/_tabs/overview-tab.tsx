@@ -1452,7 +1452,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   }
 
   function saveEdit(r: AssetInterceptRule) {
-    if (!editPattern.trim()) return;
+    if (!rulesFresh || !editPattern.trim()) return;
     save.mutate({ taskId, rule: r });
   }
 
@@ -1691,7 +1691,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     size="sm"
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
-                    disabled={busy || !editPattern.trim()}
+                    disabled={busy || !rulesFresh || !editPattern.trim()}
                     onClick={() => saveEdit(r)}
                   >
                     <CheckIcon className="size-3.5 text-emerald-500" />

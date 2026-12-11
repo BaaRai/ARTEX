@@ -67,9 +67,11 @@ export function TrafficPickerDialog({
   });
   const busy = save.isPending;
   const { reset: resetSave } = save;
+  const saveStatus = React.useRef(save.status);
+  saveStatus.current = save.status;
   const [requested, setRequested] = React.useState<{ page: number; host: string; method: string; query: string }>();
   React.useEffect(() => {
-    resetSave();
+    if (saveStatus.current === "error") resetSave();
     const timer = setTimeout(() => setRequested({ page, host, method, query }), 250);
     return () => clearTimeout(timer);
   }, [page, host, method, query, resetSave]);

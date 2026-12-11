@@ -15,6 +15,7 @@ export function useFreshRead(
   keyRef.current = queryKey;
   const [freshFor, setFreshFor] = React.useState<string | null>(null);
   React.useEffect(() => {
+    setFreshFor(null);
     if (!enabled) return;
     const queryKey = keyRef.current;
     const read = () =>
