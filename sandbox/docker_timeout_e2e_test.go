@@ -39,7 +39,7 @@ func TestDockerTimeoutRemovesDetachedChild(t *testing.T) {
 	if err := b.Ping(ctx); err != nil {
 		t.Fatal(err)
 	}
-	tc, err := b.ensureTask(ctx, id, nil, nil)
+	tc, err := b.ensureTask(ctx, id, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestDockerCommandExit124KeepsWorker(t *testing.T) {
 	if err := b.Ping(ctx); err != nil {
 		t.Fatal(err)
 	}
-	tc, err := b.ensureTask(ctx, id, nil, nil)
+	tc, err := b.ensureTask(ctx, id, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -139,8 +139,8 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 		}
 		if !shouldFailover(ctx, err) {
 			// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
-			// without tripping health. RecordCall clears the state on an atomic
-			// call, matching the historical Pass here.
+			// without tripping health. RecordCall clears state on provider 4xx
+			// responses while leaving breaker state untouched on ctx cancellation.
 			p.health.RecordCall(ctx, m.ID, false, false, err)
 			return llm.Message{}, "", llm.Usage{}, err
 		}
@@ -232,11 +232,16 @@ func statusOf(err error) int {
 // that DO fail over: quota.IsQuotaExhaustedMessage (this key is out of credit
 // while another serves the same request fine) and isContentPolicyRefusal (a
 // non-refusing model may well accept the same request).
+// isContextErr reports whether the call was aborted by context cancellation or
+// deadline expiration rather than a provider response.
+func isContextErr(ctx context.Context, err error) bool {
+	return (ctx != nil && ctx.Err() != nil) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
 func shouldFailover(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if isContextErr(ctx, err) {
 		return false
 	}
 	switch code := statusOf(err); {

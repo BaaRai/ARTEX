@@ -94,8 +94,8 @@ func NormalizeTaskModeAndCoverage(mode, profile string, classes []string) (strin
 		if c == "" {
 			continue
 		}
-		if utf8.RuneCountInString(c) > maxCoverageRiskArea {
-			return "", "", nil, fmt.Errorf("coverage risk class %q exceeds max length %d", c, maxCoverageRiskArea)
+		if utf8.RuneCountInString(c) > MaxCoverageRiskArea {
+			return "", "", nil, fmt.Errorf("coverage risk class %q exceeds max length %d", c, MaxCoverageRiskArea)
 		}
 		merged = append(merged, c)
 	}
@@ -299,12 +299,12 @@ func (s *AssetStore) SeedCoverageFrontier(taskID int64, surfaces []frontierSurfa
 	capped := false
 	for _, sf := range surfaces {
 		surf := NormalizeCoverageField(sf.Surface)
-		if surf == "" || utf8.RuneCountInString(surf) > maxCoverageSurface {
+		if surf == "" || utf8.RuneCountInString(surf) > MaxCoverageSurface {
 			continue
 		}
 		for _, ra := range riskAreas {
 			risk := normRiskArea(ra)
-			if risk == "" || utf8.RuneCountInString(risk) > maxCoverageRiskArea {
+			if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
 				continue
 			}
 			if current+added >= MaxFrontierCellsPerTask {
