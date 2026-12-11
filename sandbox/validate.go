@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net/netip"
@@ -189,6 +190,27 @@ func ValidateExecRequest(req *ExecRequest) error {
 	req.droppedScope = append(d1, d2...)
 	if joinedLen(req.ScopeDomains) > MaxScopeBytes || joinedLen(req.ScopeCIDRs) > MaxScopeBytes {
 		return fmt.Errorf("%w: scope lists longer than %d bytes", ErrBadRequest, MaxScopeBytes)
+	}
+	if len(req.DenyRules) > MaxDenyRules {
+		return fmt.Errorf("%w: at most %d deny rules are allowed (got %d)", ErrBadRequest, MaxDenyRules, len(req.DenyRules))
+	}
+	for i, r := range req.DenyRules {
+		// Same parser the policy builds from, so a request cannot pass the door
+		// with a rule SetDeny would refuse (unknown kind, bad IP/CIDR syntax, a
+		// pattern no host name can contain). Failing here keeps that error
+		// attributed to the caller instead of surfacing as a runner failure.
+		if _, err := parseDenyRule(r); err != nil {
+			return fmt.Errorf("%w: deny_rules[%d]: %v", ErrBadRequest, i, err)
+		}
+	}
+	if len(req.DenyRules) > 0 {
+		raw, err := json.Marshal(req.DenyRules)
+		if err != nil {
+			return fmt.Errorf("%w: deny_rules could not be serialized: %v", ErrBadRequest, err)
+		}
+		if n := len("ARTEX_DENY_RULES=") + len(raw); n > MaxDenyEnvBytes {
+			return fmt.Errorf("%w: deny_rules serialize to %d bytes; ARTEX_DENY_RULES must stay below %d bytes (Linux MAX_ARG_STRLEN)", ErrBadRequest, n, MaxDenyEnvBytes)
+		}
 	}
 	if err := validateCapture(req.Capture); err != nil {
 		return err

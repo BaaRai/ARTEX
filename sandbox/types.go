@@ -69,6 +69,17 @@ const (
 	MaxTimeoutMS     = 3600000
 	MaxOutputBytes   = 1 << 20 // 1 MiB per stream
 	MaxEnvValueBytes = 8192
+	// MaxDenyRules bounds the block rules a panel run may hand the runner; the
+	// list is serialized into the proxy environment.
+	MaxDenyRules        = 4096
+	MaxDenyPatternBytes = 512
+	// MaxDenyKindBytes bounds a rule kind. A kind is one of the fixed names the
+	// policy understands, so anything long is malformed input.
+	MaxDenyKindBytes = 32
+	// MaxDenyEnvBytes bounds the whole ARTEX_DENY_RULES environment entry,
+	// including the variable name. Linux rejects an entry above MAX_ARG_STRLEN
+	// (128 KiB) with E2BIG, which would keep the proxy from starting.
+	MaxDenyEnvBytes = 120 << 10
 
 	LabelTask      = "artex.task"
 	LabelComponent = "artex.component"
@@ -107,6 +118,7 @@ type ExecRequest struct {
 	Env          map[string]string `json:"env,omitempty"`
 	ScopeDomains []string          `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
+	DenyRules    []DenyRule        `json:"deny_rules,omitempty"`
 	// Capture is set while traffic capture is on. A runner configured with a
 	// capture upstream then records the task's proxied HTTP(S) traffic and the
 	// worker trusts the recording CA; otherwise it only drops the panel's CA

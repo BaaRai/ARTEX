@@ -207,3 +207,40 @@ func TestTaskMCPUsesOnlyAdministratorRuntimeIdentity(t *testing.T) {
 		t.Fatal("missing task context allowed")
 	}
 }
+
+// Every MCP request carries the task's current block rules, read on the same
+// path as its scope, and none is sent when they cannot be read.
+func TestTaskMCPCarriesCurrentDenyRules(t *testing.T) {
+	r := &testTaskMCPRunner{}
+	rules := []sandbox.DenyRule{{Kind: "exact_domain", Pattern: "admin.example.test"}}
+	var readErr error
+	ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{
+		TaskID: "17", ScopeDomains: []string{"example.test"},
+		ResolveDeny: func(context.Context) ([]sandbox.DenyRule, error) { return rules, readErr },
+	})
+	client := &taskMCPClient{runner: r, taskID: "17", name: "fixture", timeout: 1000}
+	tools, err := client.Tools(ctx)
+	if err != nil || len(tools) != 1 {
+		t.Fatalf("tools=%v, error=%v", tools, err)
+	}
+	if got := r.requests[len(r.requests)-1].DenyRules; !reflect.DeepEqual(got, rules) {
+		t.Fatalf("MCP list request carried block rules %v, want %v", got, rules)
+	}
+	// A rule saved while the task runs is on the next call of the same tool.
+	rules = append(rules, sandbox.DenyRule{Kind: "cidr", Pattern: "198.51.100.0/24"})
+	if result, err := tools[0].Call(ctx, json.RawMessage(`{}`), nil); err != nil || result.IsError {
+		t.Fatalf("call: %v %+v", err, result)
+	}
+	if got := r.requests[len(r.requests)-1].DenyRules; !reflect.DeepEqual(got, rules) {
+		t.Fatalf("MCP call request carried block rules %v, want %v", got, rules)
+	}
+	// Unreadable rules: the request is not sent at all.
+	readErr = errors.New("store is down")
+	sent := len(r.requests)
+	if result, err := tools[0].Call(ctx, json.RawMessage(`{}`), nil); err == nil && !result.IsError {
+		t.Fatalf("call with unreadable block rules succeeded: %+v", result)
+	}
+	if len(r.requests) != sent {
+		t.Fatalf("an MCP request was sent while the block rules could not be read: %+v", r.requests[sent:])
+	}
+}
