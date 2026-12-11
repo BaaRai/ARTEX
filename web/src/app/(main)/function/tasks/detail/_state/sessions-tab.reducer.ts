@@ -1,22 +1,6 @@
 import { mergeActivities } from "@/lib/activity-merge";
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
-import type {
-  Activity,
-  ChatAttachment,
-  IntentAsset,
-  Session,
-  SessionTokenUsage,
-  TaskLLMResolutions,
-  TaskNode,
-  TokenTotal,
-} from "@/lib/types";
+import type { Activity, ChatAttachment, Session, TaskNode } from "@/lib/types";
 
 // One session's lazily-loaded, reverse-paginated cache. `lastTs`/`unread` are kept
 // live even for sessions that were never opened, so the list shows liveness + unread
@@ -73,8 +57,6 @@ export type MainAgentState = {
   segs: MainSegment[];
   currentSeg: number;
   confirmNew: boolean;
-  /** Authoritative chat-running flag from the backend; null until known. */
-  chatRunning: boolean | null;
 };
 
 /** Worker sessions derived from exploration intents (first page polled, older pages on demand). */
@@ -85,9 +67,6 @@ export type WorkersState = {
   olderHasMore: boolean;
   hasLoadedOlderPage: boolean;
   loadingOlder: boolean;
-  assets: IntentAsset[];
-  /** Names of the folders in the task's workspace folder (main, i<intent id>, …). */
-  dirs: string[];
 };
 
 /** Main-agent message composer. */
@@ -114,22 +93,12 @@ export type WorkerControlState = {
   deleteMode: "soft" | "hard";
 };
 
-/** Polled/streamed task-wide status. */
+/** Streamed task-wide status. */
 export type TaskStatusState = {
   // SSE connection state — surfaced so a dropped realtime link is visible, never
   // silently shown as "no messages".
   sseLive: boolean;
-  // Whole-task token total (all agents), polled from the backend aggregate.
-  taskTokens: TokenTotal | null;
-  sessionTokens: Record<string, SessionTokenUsage>;
-  llmResolutions: TaskLLMResolutions | null;
 };
-
-/**
- * User-triggered requests in flight: main-session creation, composer upload/send/stop
- * and the paused-worker message. Only the busy flags are used; failures are toasts.
- */
-export type SessionsRequest = "createMain" | "upload" | "send" | "stop" | "workerSend";
 
 export type SessionsTabState = {
   nav: SessionsNav;
@@ -141,13 +110,11 @@ export type SessionsTabState = {
   workerChat: WorkerChatState;
   workerControl: WorkerControlState;
   taskStatus: TaskStatusState;
-  requests: Requests<SessionsRequest>;
   /** Bumped on a timer so time-derived liveness re-renders. */
   tick: number;
 };
 
 export type SessionsTabAction =
-  | RequestAction<SessionsRequest>
   // nav
   | { type: "sessionSelected"; id: string }
   | { type: "navChanged"; patch: Partial<SessionsNav> }
@@ -158,7 +125,6 @@ export type SessionsTabAction =
   | { type: "mainSegmentsResolved"; segs: MainSegment[]; current: number; key: string; id: string }
   | { type: "mainChanged"; patch: Partial<MainAgentState> }
   | { type: "mainSessionCreated"; segment: MainSegment; current: number; key: string; id: string }
-  | { type: "mainSessionCreateFinished" }
   // session store
   | { type: "storeReplaced"; store: SessionStore }
   | { type: "sessionLoadStarted"; key: string }
@@ -203,7 +169,6 @@ export type SessionsTabAction =
   | { type: "cancelDialogClosed" }
   // task status
   | { type: "taskStatusChanged"; patch: Partial<TaskStatusState> }
-  | { type: "tokenStatsLoaded"; total: TokenTotal; sessions: SessionTokenUsage[] }
   | { type: "ticked" };
 
 const initialMainSegments = (): MainSegment[] => [{ seq: 0, created_at: "" }];
@@ -211,7 +176,7 @@ const initialMainSegments = (): MainSegment[] => [{ seq: 0, created_at: "" }];
 export function initSessionsTabState(mainId: string): SessionsTabState {
   return {
     nav: { selectedSessionId: mainId, locatedSession: undefined, listOpen: false },
-    main: { segs: initialMainSegments(), currentSeg: 0, confirmNew: false, chatRunning: null },
+    main: { segs: initialMainSegments(), currentSeg: 0, confirmNew: false },
     store: {},
     workers: {
       intents: [],
@@ -220,14 +185,11 @@ export function initSessionsTabState(mainId: string): SessionsTabState {
       olderHasMore: false,
       hasLoadedOlderPage: false,
       loadingOlder: false,
-      assets: [],
-      dirs: [],
     },
     composer: { input: "", attachments: [] },
     workerChat: { message: "", requestId: "" },
     workerControl: { controllingIntent: null, cancelIntent: null, cancelReason: "", deleteMode: "soft" },
-    taskStatus: { sseLive: false, taskTokens: null, sessionTokens: {}, llmResolutions: null },
-    requests: createRequests(["createMain", "upload", "send", "stop", "workerSend"]),
+    taskStatus: { sseLive: false },
     tick: 0,
   };
 }
@@ -279,12 +241,7 @@ function patchIntentRows(rows: TaskNode[], intentId: string, state?: string): Ta
     : rows.filter((row) => row.id !== intentId);
 }
 
-function withRequest(state: SessionsTabState, action: RequestAction<SessionsRequest>): SessionsTabState {
-  return setSlice(state, "requests", requestReducer(state.requests, action));
-}
-
 export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabAction): SessionsTabState {
-  if (isRequestAction<SessionsRequest>(action)) return withRequest(state, action);
   switch (action.type) {
     case "sessionSelected":
       // Picking a session collapses the mobile list and drops any unsent worker message.
@@ -312,10 +269,8 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
           firstHasMore: false,
           olderHasMore: false,
           hasLoadedOlderPage: false,
-          assets: [],
-          dirs: [],
         },
-        taskStatus: { ...state.taskStatus, sseLive: false, taskTokens: null, sessionTokens: {}, llmResolutions: null },
+        taskStatus: { ...state.taskStatus, sseLive: false },
       };
 
     case "mainSegmentsResolved": {
@@ -343,11 +298,6 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
         composer: { ...state.composer, input: "" },
       };
     }
-    case "mainSessionCreateFinished":
-      return {
-        ...withRequest(state, { type: "request/finished", key: "createMain" }),
-        main: { ...state.main, confirmNew: false },
-      };
 
     case "storeReplaced":
       return { ...state, store: action.store };
@@ -493,10 +443,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       };
     case "messageSendStarted":
       // The composer is cleared eagerly; a failed send restores it.
-      return {
-        ...withRequest(state, { type: "request/started", key: "send" }),
-        composer: { ...state.composer, input: "", attachments: [] },
-      };
+      return { ...state, composer: { ...state.composer, input: "", attachments: [] } };
     case "messageSendFailed":
       return { ...state, composer: { ...state.composer, input: action.input, attachments: action.attachments } };
 
@@ -506,10 +453,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
     case "workerSideQuestionSent":
       return { ...state, workerChat: { ...state.workerChat, message: "" } };
     case "workerMessageSendStarted":
-      return {
-        ...withRequest(state, { type: "request/started", key: "workerSend" }),
-        workerChat: { ...state.workerChat, requestId: action.requestId },
-      };
+      return { ...state, workerChat: { ...state.workerChat, requestId: action.requestId } };
     case "workerMessageSent":
       return { ...state, workerChat: { ...state.workerChat, message: "", requestId: "" } };
 
@@ -525,15 +469,6 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
 
     case "taskStatusChanged":
       return setSlice(state, "taskStatus", mergePatch(state.taskStatus, action.patch));
-    case "tokenStatsLoaded":
-      return {
-        ...state,
-        taskStatus: {
-          ...state.taskStatus,
-          taskTokens: action.total,
-          sessionTokens: Object.fromEntries(action.sessions.map((item) => [item.session, item])),
-        },
-      };
     case "ticked":
       return { ...state, tick: state.tick + 1 };
   }

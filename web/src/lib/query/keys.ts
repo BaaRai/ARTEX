@@ -40,4 +40,15 @@ export const queryKeys = {
   ssTasks: (page: number, size: number, search: string) => ["ssTasks", page, size, search] as const,
   taskTemplates: () => ["taskTemplates"] as const,
   taskCategories: () => ["taskCategories"] as const,
+  explorationGraph: (task?: string) => ["explorationGraph", task] as const,
+  taskAssets: (taskId: string, type: string, limit: number, offset: number) =>
+    ["taskAssets", taskId, type, limit, offset] as const,
+  searchTaskAssets: (taskId: string, dsl: string, type: string, limit: number, offset: number) =>
+    ["searchTaskAssets", taskId, dsl, type, limit, offset] as const,
+  tokenStats: (task?: string) => ["tokenStats", task] as const,
+  chatStatus: (taskId: string) => ["chatStatus", taskId] as const,
+  taskLLMResolution: (id: string) => ["taskLLMResolution", id] as const,
+  taskIntentAssets: (taskId: string) => ["taskIntentAssets", taskId] as const,
+  workspaceList: (path = "") => ["workspaceList", path] as const,
+  interceptGetOne: (id: number) => ["interceptGetOne", id] as const,
 };
