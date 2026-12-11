@@ -289,6 +289,9 @@ type Traffic struct {
 	routes     sync.Map
 	pinned     sync.Map
 	pinTickets sync.Map
+	// flowTasks keeps the task id captured at request time, so a response
+	// recorded after the client connection closed still carries it.
+	flowTasks sync.Map // flowKey -> string
 	// captureToken authenticates the capture marker of a sandbox egress
 	// proxy (CaptureToken).
 	captureToken string
@@ -782,7 +785,7 @@ func proxyCausedErr(err error) bool {
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
-	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil, t.taskIDForConn(flowClientConn(f)))
+	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil, t.takeFlowTaskID(f))
 }
 
 // flowClientConn is the client connection of a flow, nil when unknown.

@@ -227,6 +227,29 @@ func (t *Traffic) chainedConn(c *mproxy.ClientConn) bool {
 	return ok && r.(*upstreamRoute).chained
 }
 
+// rememberFlowTask captures the task id of a chained connection while its route
+// is still registered: a client can disconnect after the response is buffered
+// and connClosed then deletes the route, before the exchange is recorded.
+func (t *Traffic) rememberFlowTask(f *mproxy.Flow) {
+	if f == nil || f.ConnContext == nil {
+		return
+	}
+	if id := t.taskIDForConn(f.ConnContext.ClientConn); id != "" {
+		t.flowTasks.Store(keyOf(f), id)
+	}
+}
+
+// takeFlowTaskID returns and forgets the task id captured at request time,
+// falling back to the live route when it was not captured.
+func (t *Traffic) takeFlowTaskID(f *mproxy.Flow) string {
+	if f != nil {
+		if v, ok := t.flowTasks.LoadAndDelete(keyOf(f)); ok {
+			return v.(string)
+		}
+	}
+	return t.taskIDForConn(flowClientConn(f))
+}
+
 // taskIDForConn returns the task a chained connection records for, or "" for
 // panel traffic and unknown connections.
 func (t *Traffic) taskIDForConn(c *mproxy.ClientConn) string {

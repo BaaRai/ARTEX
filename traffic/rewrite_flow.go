@@ -526,7 +526,7 @@ func (s *sink) Response(f *mproxy.Flow) {
 		Response: rewrite.Response{Status: rs.status, Header: rs.header, Body: rs.body},
 		IsBinary: rulesIsBinary,
 	})
-	s.t.recordViews(rq, rs, append(lines, res.Lines...), s.t.taskIDForConn(flowClientConn(f)))
+	s.t.recordViews(rq, rs, append(lines, res.Lines...), s.t.takeFlowTaskID(f))
 	if res.Changed {
 		f.Response.StatusCode, f.Response.Header, f.Response.Body = res.Response.Status, res.Response.Header, res.Response.Body
 	}
