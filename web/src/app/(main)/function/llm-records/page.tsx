@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckIcon,
   ChevronLeftIcon,
@@ -36,6 +37,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
+import { queryKeys } from "@/lib/query/keys";
 import type { LLMRecordItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -108,34 +110,56 @@ const PAGE_SIZES = [25, 50, 100];
 
 export default function LLMRecordsPage() {
   const [state, dispatch] = React.useReducer(llmRecordsPageReducer, initialLLMRecordsPageState);
-  const { filters, tasks } = state;
+  const { filters } = state;
   const { session, model, task: pickedTask } = filters;
   const { page, size } = state.pagination;
-  const { items: records, total, loading } = state.list;
-  const { reloadTick } = state;
+
+  const queryClient = useQueryClient();
+  const listParams = {
+    model: model || undefined,
+    session: filters.debouncedSession || undefined,
+    task: pickedTask || undefined,
+    page,
+    size,
+  };
+  const listQuery = useQuery({
+    queryKey: queryKeys.llmRecords(listParams),
+    queryFn: () => api.llmRecords(listParams),
+    placeholderData: keepPreviousData,
+  });
+  const records = listQuery.data?.records ?? [];
+  const total = listQuery.data?.total ?? 0;
+  const loading = listQuery.isFetching;
+  const tasks =
+    useQuery({ queryKey: queryKeys.llmTasks(), queryFn: api.llmTasks, select: (r) => r.tasks ?? [] }).data ?? [];
 
   // Recording on/off toggle (settings.llm_record; default off). When off the
   // backend records nothing.
   // recKnown flips once the settings call resolves, so the empty state does not
   // claim "recording is off" while the answer is still in flight.
-  const { enabled: recEnabled, known: recKnown, busy: recBusy } = state.recording;
+  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
+  const setRecording = useMutation({
+    mutationFn: (on: boolean) => api.setSettings({ llm_record: on }),
+    onSuccess: (s) => queryClient.setQueryData(queryKeys.settings(), s),
+  });
+  const recKnown = settingsQuery.data !== undefined;
+  // Optimistic: show the new value while the request is in flight.
+  const recEnabled = setRecording.isPending ? setRecording.variables : !!settingsQuery.data?.llm_record;
+  const recBusy = setRecording.isPending;
 
-  // Inline detail panel (Burp-style split, not a dialog), tracked in the URL and synced into the reducer.
-  const [urlSelected, setUrlSelected] = useRecordHistory<LLMRecordItem>("record", records);
-  React.useEffect(() => {
-    dispatch({ type: "recordSelected", record: urlSelected });
-  }, [urlSelected]);
-  const selected = urlSelected;
-  const selectRecord = React.useCallback(
-    (record: LLMRecordItem | null) => {
-      setUrlSelected(record);
-      dispatch({ type: "recordSelected", record });
-    },
-    [setUrlSelected],
-  );
+  // Inline detail panel (Burp-style split, not a dialog), tracked in the URL.
+  const [selected, selectRecord] = useRecordHistory<LLMRecordItem>("record", records);
+  const detailQuery = useQuery({
+    queryKey: queryKeys.llmRecordDetail(selected?.id ?? 0),
+    queryFn: () => api.llmRecordDetail(selected?.id ?? 0),
+    enabled: selected !== null,
+    gcTime: 0,
+  });
   // Normalized view / raw HTTP view. The raw exchange is the only authoritative source when debugging
   // provider-side issues: the normalized view lacks tool schemas and the response has no tool_use blocks.
-  const { data: detail, loading: detailLoading, rawView } = state.detail;
+  const detail = detailQuery.data ?? null;
+  const detailLoading = selected !== null && detailQuery.isPending;
+  const { rawView } = state.detail;
 
   const hasRaw = !!(detail?.raw_request || detail?.raw_response);
   // The toggle keeps the user's choice, but switching to an old record without raw data falls back to the parsed view instead of showing blank.
@@ -149,34 +173,8 @@ export default function LLMRecordsPage() {
 
   // Per-task delete (task picker + confirm dialog)
   const deleteOpen = state.deleteDialogOpen;
-  const deleting = state.requests.deleteTask.pending;
 
-  // Load recording toggle state on mount.
-  React.useEffect(() => {
-    let alive = true;
-    api
-      .settings()
-      .then((s) => {
-        if (!alive) return;
-        dispatch({ type: "recordingLoaded", enabled: !!s.llm_record });
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const toggleRecording = async (on: boolean) => {
-    dispatch({ type: "recordingToggleStarted", on }); // optimistic
-    try {
-      const s = await api.setSettings({ llm_record: on });
-      dispatch({ type: "recordingSaved", enabled: !!s.llm_record });
-    } catch {
-      dispatch({ type: "recordingSaveFailed", on }); // revert on failure
-    } finally {
-      dispatch({ type: "recordingToggleFinished" });
-    }
-  };
+  const toggleRecording = (on: boolean) => setRecording.mutate(on);
 
   // Debounce session filter.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the reducer reads the latest session; re-arm on every keystroke.
@@ -185,70 +183,18 @@ export default function LLMRecordsPage() {
     return () => clearTimeout(t);
   }, [session]);
 
-  // Load list. Filter changes reset the page inside the reducer, so this runs once per change.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick intentionally retriggers the fetch.
-  React.useEffect(() => {
-    let alive = true;
-    dispatch({ type: "list/loadStarted" });
-    api
-      .llmRecords({
-        model: model || undefined,
-        session: filters.debouncedSession || undefined,
-        task: pickedTask || undefined,
-        page,
-        size,
-      })
-      .then((r) => {
-        if (!alive) return;
-        dispatch({ type: "list/loaded", items: r.records ?? [], total: r.total ?? 0 });
-      })
-      .catch(() => undefined)
-      .finally(() => alive && dispatch({ type: "list/loadFinished" }));
-    api
-      .llmTasks()
-      .then((r) => {
-        if (alive) dispatch({ type: "tasksLoaded", tasks: r.tasks ?? [] });
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [page, size, filters.debouncedSession, model, pickedTask, reloadTick]);
-
   // Delete every LLM record for the picked task, then refetch.
-  const confirmDelete = () => {
-    dispatch({ type: "request/started", key: "deleteTask" });
-    api
-      .llmRecordsDeleteTask(pickedTask)
-      .then(() => {
-        setUrlSelected(null);
-        dispatch({ type: "taskRecordsDeleted" });
-      })
-      .catch(() => undefined)
-      .finally(() => dispatch({ type: "request/finished", key: "deleteTask" }));
-  };
-
-  // Lazy-load full request/response when a row is selected.
-  React.useEffect(() => {
-    if (!selected) {
-      dispatch({ type: "detailCleared" });
-      return;
-    }
-    let alive = true;
-    dispatch({ type: "detailLoadStarted" });
-    api
-      .llmRecordDetail(selected.id)
-      .then((d) => {
-        if (alive) dispatch({ type: "detailLoaded", detail: d });
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (alive) dispatch({ type: "detailLoadFinished" });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [selected]);
+  const deleteTask = useMutation({
+    mutationFn: (task: string) => api.llmRecordsDeleteTask(task),
+    onSuccess: () => {
+      selectRecord(null);
+      dispatch({ type: "taskRecordsDeleted" });
+      void queryClient.invalidateQueries({ queryKey: ["llmRecords"] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.llmTasks() });
+    },
+  });
+  const deleting = deleteTask.isPending;
+  const confirmDelete = () => deleteTask.mutate(pickedTask);
 
   const totalPages = Math.max(1, Math.ceil(total / size));
   const rangeStart = total === 0 ? 0 : page * size + 1;

@@ -1,6 +1,4 @@
-import { createList, isListAction, type ListAction, type ListState, listReducer } from "@/lib/reducers/list";
-import { setSlice } from "@/lib/reducers/slice";
-import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
+import type { WorkspaceFile } from "@/lib/types";
 
 /** Whether the sheet shows the file's preview or the text editor. */
 export type WorkspaceEditorMode = "preview" | "edit";
@@ -24,18 +22,11 @@ export type WorkspaceMkdir = {
 };
 
 export type WorkspacePageState = {
-  /** Directory currently listed in the table, as returned by the server. */
-  path: string;
-  /** Its entries. */
-  list: ListState<WorkspaceEntry>;
   editor: WorkspaceEditor | null;
   mkdir: WorkspaceMkdir;
 };
 
 export type WorkspacePageAction =
-  | ListAction<WorkspaceEntry>
-  | { type: "pathChanged"; path: string }
-  | { type: "directoryLoaded"; path: string; entries: WorkspaceEntry[] }
   | { type: "fileOpened"; file: WorkspaceFile }
   | { type: "editorClosed" }
   | { type: "editorModeChanged"; mode: WorkspaceEditorMode }
@@ -48,8 +39,6 @@ export type WorkspacePageAction =
   | { type: "directoryCreated" };
 
 export const initialWorkspacePageState: WorkspacePageState = {
-  path: "",
-  list: createList(),
   editor: null,
   mkdir: { open: false, name: "" },
 };
@@ -63,17 +52,7 @@ function withEditor(
 }
 
 export function workspacePageReducer(state: WorkspacePageState, action: WorkspacePageAction): WorkspacePageState {
-  if (isListAction<WorkspaceEntry>(action)) return setSlice(state, "list", listReducer(state.list, action));
   switch (action.type) {
-    case "pathChanged":
-      if (action.path === state.path) return state;
-      return { ...state, path: action.path };
-    case "directoryLoaded":
-      return {
-        ...state,
-        path: action.path,
-        list: listReducer(state.list, { type: "list/loaded", items: action.entries }),
-      };
     case "fileOpened":
       return {
         ...state,
