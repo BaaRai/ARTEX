@@ -37,13 +37,22 @@ export default function MCPPage() {
   const serversQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
   const servers = serversQuery.data ?? [];
   const serversFresh = useFreshRead(queryKeys.mcpServers());
-  const visibility = useQueries({
+  const [mountedAt] = React.useState(Date.now);
+  const visibilityQueries = useQueries({
     queries: servers.map((s) => ({
       queryKey: queryKeys.resourceVisibility("mcp", s.id),
       queryFn: () => api.resourceVisibility("mcp", s.id),
     })),
-    combine: (results) => Object.fromEntries(servers.map((s, i) => [s.id, results[i]?.data ?? []])),
   });
+  const visibility: Record<number, string[]> = {};
+  const visibilityConfirmed: Record<number, boolean> = {};
+  servers.forEach((s, i) => {
+    const result = visibilityQueries[i];
+    visibility[s.id] = result?.data ?? [];
+    visibilityConfirmed[s.id] = !!result?.isSuccess && result.dataUpdatedAt >= mountedAt;
+  });
+  const visibilityError = visibilityQueries.find((result) => result.isError) ?? { error: null, errorUpdatedAt: 0 };
+  useQueryErrorToast(visibilityError, (message) => t("Load failed: {error}", { error: message }));
   const toolsQuery = useQuery({
     queryKey: queryKeys.mcpTools(editing?.id ?? 0),
     queryFn: () => api.mcpTools(editing?.id ?? 0),
@@ -54,6 +63,7 @@ export default function MCPPage() {
   const toolsLoading = editing !== null && toolsQuery.isPending;
 
   const reload = () => {
+    void refreshQueries(queryClient, { queryKey: queryKeys.agents() });
     void refreshQueries(queryClient, { queryKey: queryKeys.mcpServers() });
     void refreshQueries(queryClient, { queryKey: queryKeys.resourceVisibilityOf("mcp") });
   };
@@ -179,6 +189,7 @@ export default function MCPPage() {
   });
 
   async function removeServer(s: MCPServer) {
+    if (!serversFresh) return;
     try {
       await api.deleteMcpServer(s.id);
       toast.success(t("Deleted: {name}", { name: s.name }));
@@ -200,6 +211,7 @@ export default function MCPPage() {
   }
 
   async function toggleVisibility(serverId: number, agentId: string, agentName: string) {
+    if (!visibilityConfirmed[serverId]) return;
     const on = (visibility[serverId] ?? []).includes(agentId);
     try {
       await api.toggleVisibility(agentId, "mcp", serverId, !on);
@@ -393,7 +405,13 @@ export default function MCPPage() {
                     onCheckedChange={() => toggleEnabled(s)}
                     aria-label={t("Enable")}
                   />
-                  <Button size="icon" variant="outline" aria-label={t("Delete")} onClick={() => removeServer(s)}>
+                  <Button
+                    size="icon"
+                    variant="outline"
+                    aria-label={t("Delete")}
+                    disabled={!serversFresh}
+                    onClick={() => removeServer(s)}
+                  >
                     <Trash2Icon className="text-destructive" />
                   </Button>
                 </div>
@@ -439,6 +457,7 @@ export default function MCPPage() {
                       <Checkbox
                         aria-label={a.name}
                         checked={(visibility[s.id] ?? []).includes(a.id)}
+                        disabled={!visibilityConfirmed[s.id]}
                         onCheckedChange={() => toggleVisibility(s.id, a.id, a.name)}
                       />
                       {a.name}
