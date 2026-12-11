@@ -7,4 +7,10 @@ export const queryKeys = {
   resourceVisibilityOf: (kind: string) => ["resourceVisibility", kind] as const,
   resourceVisibility: (kind: string, id: number) => ["resourceVisibility", kind, id] as const,
   notifyChannels: () => ["notifyChannels"] as const,
+  llmProfiles: () => ["llmProfiles"] as const,
+  llmPool: () => ["llmPool"] as const,
+  interceptRules: () => ["interceptRules"] as const,
+  interceptGetToolConfig: () => ["interceptGetToolConfig"] as const,
+  interceptGetJudgeConfig: () => ["interceptGetJudgeConfig"] as const,
+  interceptJudgeUsage: (days: number) => ["interceptJudgeUsage", days] as const,
 };
