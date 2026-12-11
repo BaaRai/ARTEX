@@ -280,19 +280,19 @@ function networkContains(grant: ScopeNetwork, pending: ScopeNetwork): boolean {
   // The sandbox converts mapped prefixes of /96 or narrower to IPv4, but the
   // target gate does not unmap the grant. Such a grant is not safe to hide.
   if (grant.mapped) return false;
-  if (pending.mapped) {
-    if (grant.family !== 4) return false;
-    pending = { family: 4, bytes: pending.bytes.slice(12), bits: pending.bits, mapped: false };
-  }
-  if (grant.family !== pending.family || grant.bits > pending.bits) return false;
+  if (pending.mapped && (grant.family !== 4 || pending.bits < 96)) return false;
+  const target: ScopeNetwork = pending.mapped
+    ? { family: 4, bytes: pending.bytes.slice(12), bits: pending.bits - 96, mapped: false }
+    : pending;
+  if (grant.family !== target.family || grant.bits > target.bits) return false;
   const wholeBytes = Math.floor(grant.bits / 8);
   for (let i = 0; i < wholeBytes; i++) {
-    if (grant.bytes[i] !== pending.bytes[i]) return false;
+    if (grant.bytes[i] !== target.bytes[i]) return false;
   }
   const remaining = grant.bits % 8;
   if (remaining === 0) return true;
   const mask = (0xff << (8 - remaining)) & 0xff;
-  return (grant.bytes[wholeBytes] & mask) === (pending.bytes[wholeBytes] & mask);
+  return (grant.bytes[wholeBytes] & mask) === (target.bytes[wholeBytes] & mask);
 }
 
 function networkOverlaps(a: ScopeNetwork, b: ScopeNetwork): boolean {
@@ -330,10 +330,7 @@ const defaultDeniedPrefixes = [
 // policy.go ipInScopeCIDR) of any denied IPv4 address, and configured Never
 // ranges are not known here, so a grant overlapping the NAT64 well-known
 // prefix cannot safely cover another row.
-const coverageUnsafePrefixes = [
-  ...defaultDeniedPrefixes,
-  parseScopeNetwork("64:ff9b::/96") as ScopeNetwork,
-];
+const coverageUnsafePrefixes = [...defaultDeniedPrefixes, parseScopeNetwork("64:ff9b::/96") as ScopeNetwork];
 
 // Mirrors intercept/target_gate.go scopeGrantCover and sandbox egress CIDR
 // containment for ip/cidr grants. Company snapshots and domain coverage are

@@ -260,8 +260,14 @@ test("a grant never covers a pending row from another address family", () => {
     ],
     "7",
   );
-  assert.deepEqual(ipv6.map((p) => p.key), ["cidr:2a00:1450::/32"]);
-  assert.deepEqual(ipv4.map((p) => p.key), ["ip:198.51.100.7"]);
+  assert.deepEqual(
+    ipv6.map((p) => p.key),
+    ["cidr:2a00:1450::/32"],
+  );
+  assert.deepEqual(
+    ipv4.map((p) => p.key),
+    ["ip:198.51.100.7"],
+  );
 });
 
 test("malformed networks never cover or become covered", () => {
@@ -279,8 +285,14 @@ test("malformed networks never cover or become covered", () => {
     ],
     "7",
   );
-  assert.deepEqual(malformedGrant.map((p) => p.key), ["ip:198.51.100.7"]);
-  assert.deepEqual(malformedPending.map((p) => p.key), ["cidr:198.51.100.7/garbage"]);
+  assert.deepEqual(
+    malformedGrant.map((p) => p.key),
+    ["ip:198.51.100.7"],
+  );
+  assert.deepEqual(
+    malformedPending.map((p) => p.key),
+    ["cidr:198.51.100.7/garbage"],
+  );
 });
 
 test("host bits are masked consistently with scopeGrantCover", () => {
@@ -311,8 +323,22 @@ test("IPv4 grants cover mapped hosts only as far as both server paths do", () =>
     ],
     "7",
   );
+  const sameBase = pendingScopeApprovals(
+    [
+      row({ id: 6, kind: "cidr", net: "198.51.100.0/32", approved_by_operator: true }),
+      row({ id: 7, kind: "cidr", net: "::ffff:198.51.100.0/120" }),
+    ],
+    "7",
+  );
   assert.deepEqual(broad, []);
-  assert.deepEqual(narrow.map((p) => p.key), ["cidr:::ffff:198.51.100.0/120"]);
+  assert.deepEqual(
+    narrow.map((p) => p.key),
+    ["cidr:::ffff:198.51.100.0/120"],
+  );
+  assert.deepEqual(
+    sameBase.map((p) => p.key),
+    ["cidr:::ffff:198.51.100.0/120"],
+  );
 });
 
 test("a mapped IPv6 grant does not hide a row the target gate still blocks", () => {
@@ -394,8 +420,14 @@ test("default-denied overlap prevents a grant from covering other rows", () => {
     ],
     "7",
   );
-  assert.deepEqual(cgnatOverlap.map((p) => p.key), ["ip:100.1.2.3"]);
-  assert.deepEqual(catchAlls.map((p) => p.key), ["ip:198.51.100.7", "ip:2a00:1450::7"]);
+  assert.deepEqual(
+    cgnatOverlap.map((p) => p.key),
+    ["ip:100.1.2.3"],
+  );
+  assert.deepEqual(
+    catchAlls.map((p) => p.key),
+    ["ip:198.51.100.7", "ip:2a00:1450::7"],
+  );
 });
 
 test("a grant overlapping the NAT64 prefix does not cover other rows", () => {
