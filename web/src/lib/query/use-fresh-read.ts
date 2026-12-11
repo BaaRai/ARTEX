@@ -25,7 +25,13 @@ export function useFreshRead(queryKey: QueryKey, { enabled = true }: { enabled?:
         toast.error(t("Load failed: {error}", { error: error.message }), {
           id: keyHash,
           duration: Number.POSITIVE_INFINITY,
-          action: { label: t("Retry"), onClick: () => void retry() },
+          action: {
+            label: t("Retry"),
+            onClick: (event) => {
+              event.preventDefault();
+              void retry();
+            },
+          },
         }),
     });
     return () => {
