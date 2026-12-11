@@ -1,4 +1,4 @@
-import { pendingScopeApprovals, scopeApprovalTarget } from "@/lib/scope-approval";
+import { pendingScopeApprovals, scopeAddTarget, scopeApprovalTarget } from "@/lib/scope-approval";
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -158,4 +158,266 @@ test("label prefers the kind's own field", () => {
     labels.map((p) => p.label),
     ["acme manual", "api.example.com", "203.0.113.7", "10.0.0.0/8", "Globex"],
   );
+});
+
+test("approving an ip row sends the bare address", () => {
+  assert.deepEqual(scopeApprovalTarget(row({ kind: "ip", net: "203.0.113.7/32" })), {
+    kind: "ip",
+    value: "203.0.113.7",
+  });
+  assert.deepEqual(scopeApprovalTarget(row({ kind: "ip", net: "2001:db8::1/128" })), {
+    kind: "ip",
+    value: "2001:db8::1",
+  });
+});
+
+test("an ip row already approved as a host cidr stops being pending", () => {
+  // The API stores a /32 approval as kind=cidr, while the agent's row is kind=ip.
+  // Both open the same egress, so the banner must not keep asking for approval.
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "ip", net: "198.51.100.20/32" }),
+      row({ id: 2, kind: "cidr", net: "198.51.100.20/32", approved_by_operator: true }),
+    ],
+    "7",
+  );
+  assert.deepEqual(pending, []);
+});
+
+test("a broader cidr does not mask a different host", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "ip", net: "198.51.100.5/32" }),
+      row({ id: 2, kind: "cidr", net: "198.51.100.0/24", approved_by_operator: true }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.key),
+    ["ip:198.51.100.5"],
+  );
+});
+
+test("an IPv6 /32 network is not a host mask", () => {
+  assert.deepEqual(scopeApprovalTarget(row({ kind: "ip", net: "2001:db8::/32" })), {
+    kind: "ip",
+    value: "2001:db8::/32",
+  });
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "2001:db8::/32", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "2001:db8::/32" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["2001:db8::/32"],
+  );
+});
+
+test("a cidr host prefix is approved as a bare ip", () => {
+  assert.deepEqual(scopeApprovalTarget(row({ kind: "cidr", net: "203.0.113.7/32" })), {
+    kind: "ip",
+    value: "203.0.113.7",
+  });
+  assert.deepEqual(scopeApprovalTarget(row({ kind: "cidr", net: "2001:db8::1/128" })), {
+    kind: "ip",
+    value: "2001:db8::1",
+  });
+});
+
+test("a bare approved ip clears a cidr host twin", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "ip", net: "203.0.113.7", approved_by_operator: true }),
+      row({ id: 2, kind: "cidr", net: "203.0.113.7/32" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(pending, []);
+});
+
+test("ip and cidr host rows collapse to one pending approval", () => {
+  const pending = pendingScopeApprovals(
+    [row({ id: 1, kind: "ip", net: "203.0.113.7/32" }), row({ id: 2, kind: "cidr", net: "203.0.113.7/32" })],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => ({ key: p.key, kind: p.kind, value: p.value })),
+    [{ key: "ip:203.0.113.7", kind: "ip", value: "203.0.113.7" }],
+  );
+});
+
+test("an approved IPv6 host twin clears a pending ip row", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "2001:db8::1/128", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "2001:db8::1/128" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(pending, []);
+});
+
+test("an IPv4-mapped IPv6 host keeps its cidr spelling", () => {
+  assert.deepEqual(scopeApprovalTarget(row({ kind: "ip", net: "::ffff:203.0.113.7/128" })), {
+    kind: "cidr",
+    value: "::ffff:203.0.113.7/128",
+  });
+  assert.deepEqual(scopeApprovalTarget(row({ kind: "cidr", net: "::ffff:c000:201/128" })), {
+    kind: "cidr",
+    value: "::ffff:192.0.2.1/128",
+  });
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "ip", net: "::ffff:203.0.113.7/128" }),
+      row({ id: 2, kind: "cidr", net: "::ffff:203.0.113.7/128" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.key),
+    ["cidr:::ffff:203.0.113.7/128"],
+  );
+});
+
+test("a manual host add matches the banner's canonical target", () => {
+  assert.deepEqual(scopeAddTarget("cidr", "203.0.113.7/32"), { kind: "ip", value: "203.0.113.7" });
+  assert.deepEqual(scopeAddTarget("ip", "203.0.113.7/32"), { kind: "ip", value: "203.0.113.7" });
+  assert.deepEqual(scopeAddTarget("cidr", "2001:db8::1/128"), { kind: "ip", value: "2001:db8::1" });
+  assert.deepEqual(scopeAddTarget("cidr", "198.51.100.0/24"), { kind: "cidr", value: "198.51.100.0/24" });
+  assert.deepEqual(scopeAddTarget("cidr", "203.0.113.7/032"), { kind: "ip", value: "203.0.113.7" });
+  assert.deepEqual(scopeAddTarget("cidr", "2001:db8::1/0128"), { kind: "ip", value: "2001:db8::1" });
+  assert.deepEqual(scopeAddTarget("cidr", "::ffff:c000:201/128"), {
+    kind: "cidr",
+    value: "::ffff:192.0.2.1/128",
+  });
+  // A mapped network is not a host: do not append /128 to an existing mask.
+  assert.deepEqual(scopeAddTarget("cidr", "::ffff:203.0.113.0/120"), {
+    kind: "cidr",
+    value: "::ffff:203.0.113.0/120",
+  });
+  // A bare mapped address is left as typed; it is not turned into a /128 grant.
+  assert.deepEqual(scopeAddTarget("ip", "::ffff:203.0.113.7"), {
+    kind: "ip",
+    value: "::ffff:203.0.113.7",
+  });
+});
+
+test("a malformed host prefix is left for the server to reject", () => {
+  // The direct API rejects these values. Stripping the mask from a host prefix
+  // that does not parse would send a bare host the server accepts after
+  // discarding the port, creating a grant the original value could not.
+  assert.deepEqual(scopeAddTarget("cidr", "203.0.113.7:8080/128"), {
+    kind: "cidr",
+    value: "203.0.113.7:8080/128",
+  });
+  assert.deepEqual(scopeAddTarget("ip", "example.com:443/128"), {
+    kind: "ip",
+    value: "example.com:443/128",
+  });
+  assert.deepEqual(scopeAddTarget("cidr", "2001:zz::1/128"), {
+    kind: "cidr",
+    value: "2001:zz::1/128",
+  });
+  assert.deepEqual(scopeAddTarget("cidr", "203.0.113.7 /32"), {
+    kind: "cidr",
+    value: "203.0.113.7 /32",
+  });
+  assert.deepEqual(scopeAddTarget("cidr", "2001:db8::1 /128"), {
+    kind: "cidr",
+    value: "2001:db8::1 /128",
+  });
+});
+
+test("a manual host add reuses an equivalent approved grant", () => {
+  const approvedCidr = row({ id: 1, kind: "cidr", net: "203.0.113.7/32", approved_by_operator: true });
+  assert.deepEqual(scopeAddTarget("ip", "203.0.113.7/32", [approvedCidr], "7"), {
+    kind: "cidr",
+    value: "203.0.113.7/32",
+  });
+  assert.deepEqual(scopeAddTarget("cidr", "203.0.113.7", [approvedCidr], "7"), {
+    kind: "cidr",
+    value: "203.0.113.7/32",
+  });
+
+  const approvedIp = row({ id: 2, kind: "ip", net: "203.0.113.7/32", approved_by_operator: true });
+  assert.deepEqual(scopeAddTarget("cidr", "203.0.113.7/32", [approvedIp], "7"), {
+    kind: "ip",
+    value: "203.0.113.7",
+  });
+
+  const approvedIpv6 = row({ id: 3, kind: "cidr", net: "2001:db8::1/128", approved_by_operator: true });
+  assert.deepEqual(scopeAddTarget("ip", "2001:db8::1/128", [approvedIpv6], "7"), {
+    kind: "cidr",
+    value: "2001:db8::1/128",
+  });
+
+  // A pending row is not an active grant: after a banner approval a stale
+  // Overview copy must not promote it; the canonical ip write is used instead.
+  const pendingCidr = row({ id: 4, kind: "cidr", net: "203.0.113.7/32" });
+  assert.deepEqual(scopeAddTarget("ip", "203.0.113.7/32", [pendingCidr], "7"), {
+    kind: "ip",
+    value: "203.0.113.7",
+  });
+
+  // An approved but expanded row is not a grant either.
+  const expandedCidr = row({
+    id: 6,
+    kind: "cidr",
+    net: "203.0.113.7/32",
+    approved_by_operator: true,
+    expanded: true,
+  });
+  assert.deepEqual(scopeAddTarget("ip", "203.0.113.7/32", [expandedCidr], "7"), {
+    kind: "ip",
+    value: "203.0.113.7",
+  });
+
+  // A grant on another task does not change this task's write.
+  const otherTask = row({ id: 5, task_id: 8, kind: "cidr", net: "203.0.113.7/32", approved_by_operator: true });
+  assert.deepEqual(scopeAddTarget("ip", "203.0.113.7/32", [otherTask], "7"), {
+    kind: "ip",
+    value: "203.0.113.7",
+  });
+});
+
+test("equivalent IPv6 spellings are one host", () => {
+  const approvedCidr = row({ id: 1, kind: "cidr", net: "2001:db8::1/128", approved_by_operator: true });
+  // Expanded, uppercase and zero-padded text all reach the stored spelling.
+  assert.deepEqual(scopeAddTarget("cidr", "2001:0db8:0:0:0:0:0:1/128", [approvedCidr], "7"), {
+    kind: "cidr",
+    value: "2001:db8::1/128",
+  });
+  assert.deepEqual(scopeAddTarget("ip", "2001:DB8::1/128", [approvedCidr], "7"), {
+    kind: "cidr",
+    value: "2001:db8::1/128",
+  });
+  assert.deepEqual(scopeAddTarget("ip", "2001:0DB8::1", [approvedCidr], "7"), {
+    kind: "cidr",
+    value: "2001:db8::1/128",
+  });
+
+  // The banner gets the same key for the same host in different spellings.
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "2001:DB8::1/128", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "2001:0db8:0:0:0:0:0:1/128" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(pending, []);
+});
+
+test("an equivalent mapped IPv6 spelling is one cidr host", () => {
+  const approved = row({ id: 1, kind: "cidr", net: "::ffff:203.0.113.7/128", approved_by_operator: true });
+  assert.deepEqual(scopeAddTarget("cidr", "::ffff:cb00:7107/128", [approved], "7"), {
+    kind: "cidr",
+    value: "::ffff:203.0.113.7/128",
+  });
+  assert.deepEqual(scopeAddTarget("cidr", "::FFFF:C000:201/128", [approved], "7"), {
+    kind: "cidr",
+    value: "::ffff:192.0.2.1/128",
+  });
 });
