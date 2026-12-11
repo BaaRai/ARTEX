@@ -1,11 +1,3 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
-import { setSlice } from "@/lib/reducers/slice";
 import type { Tool } from "@/lib/types";
 
 // ParamRow is one flattened schema.properties entry for editing.
@@ -29,15 +21,11 @@ export type ToolEditorForm = {
   rows: ParamRow[];
 };
 
-type ToolEditorRequest = "save";
-
 export type ToolEditorState = {
   form: ToolEditorForm;
-  requests: Requests<ToolEditorRequest>;
 };
 
 export type ToolEditorAction =
-  | RequestAction<ToolEditorRequest>
   | { type: "formFieldChanged"; patch: Partial<Pick<ToolEditorForm, "description" | "enabled">> }
   | { type: "agentToggled"; agent: string }
   | { type: "rowChanged"; index: number; patch: Partial<ParamRow> };
@@ -45,14 +33,10 @@ export type ToolEditorAction =
 export function createToolEditorState(tool: Tool, rows: ParamRow[]): ToolEditorState {
   return {
     form: { description: tool.description, bound: tool.agents, enabled: tool.enabled, rows },
-    requests: createRequests(["save"]),
   };
 }
 
 export function toolEditorReducer(state: ToolEditorState, action: ToolEditorAction): ToolEditorState {
-  if (isRequestAction<ToolEditorRequest>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
     case "formFieldChanged":
       return { ...state, form: { ...state.form, ...action.patch } };
