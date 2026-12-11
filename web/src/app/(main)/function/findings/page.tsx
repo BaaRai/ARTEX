@@ -624,7 +624,15 @@ export default function FindingsPage() {
     if (edit.vulnclass.trim() !== base.vulnclass) fields.vulnclass = edit.vulnclass.trim();
     if (edit.severity !== base.severity) fields.severity = edit.severity;
     if (Object.keys(fields).length === 0) return;
-    save.mutate({ finding: f, fields });
+    save.mutate(
+      { finding: f, fields },
+      {
+        onSuccess: (updated) => {
+          if (editBase.current !== base) return;
+          editBase.current = { name: updated.name ?? "", vulnclass: updated.vulnclass, severity: updated.severity };
+        },
+      },
+    );
   };
 
   // deleteFinding deletes one vulnerability (with confirmation): on success it removes it from the list, collapses the row, and refreshes stats.
