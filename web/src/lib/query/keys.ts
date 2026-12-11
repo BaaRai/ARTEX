@@ -65,9 +65,11 @@ export const queryKeys = {
   usageStats: (days: number) => ["usageStats", days] as const,
   ssStatus: () => ["ssStatus"] as const,
   ssProjectsAll: () => ["ssProjects"] as const,
-  ssProjects: (page: number, size: number, search: string) => ["ssProjects", page, size, search] as const,
+  ssProjects: (page: number, size: number, search: string, source: string) =>
+    ["ssProjects", source, page, size, search] as const,
   ssTasksAll: () => ["ssTasks"] as const,
-  ssTasks: (page: number, size: number, search: string) => ["ssTasks", page, size, search] as const,
+  ssTasks: (page: number, size: number, search: string, source: string) =>
+    ["ssTasks", source, page, size, search] as const,
   taskTemplates: () => ["taskTemplates"] as const,
   taskCategories: () => ["taskCategories"] as const,
   taskArchives: (q: { page: number; size: number; q: string; state?: string }) => ["taskArchives", q] as const,

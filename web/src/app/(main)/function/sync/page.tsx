@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type UseMutationResult, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircleIcon, CheckCircle2Icon, DownloadIcon, PlugZapIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -56,6 +56,8 @@ export default function AssetSyncPage() {
   );
 }
 
+type SyncMutation = UseMutationResult<Awaited<ReturnType<typeof api.ssSync>>, Error, Parameters<typeof api.ssSync>[0]>;
+
 function ScopeSentryPanel() {
   const queryClient = useQueryClient();
   const statusQuery = useQuery({
@@ -71,6 +73,15 @@ function ScopeSentryPanel() {
 
   const ready = !!status && status.exists && status.configured && status.enabled;
 
+  const sync = useMutation({
+    mutationFn: api.ssSync,
+    onSuccess: (r) => {
+      const total = Object.values(r.synced ?? {}).reduce((a, b) => a + b, 0);
+      toast.success(t("Sync finished; {count} assets ingested in total", { count: total }));
+    },
+    onError: (e) => toast.error(t("Sync failed: {error}", { error: e.message })),
+  });
+
   return (
     <div className="space-y-4">
       <DataSourceCard
@@ -84,7 +95,7 @@ function ScopeSentryPanel() {
         }}
       />
       {ready ? (
-        <SyncWorkbench key={status?.url ?? ""} />
+        <SyncWorkbench key={status?.url ?? ""} source={status?.url ?? ""} sync={sync} />
       ) : (
         <Card>
           <CardContent className="py-8 text-center text-muted-foreground text-sm">
@@ -227,7 +238,7 @@ function StatusBadge({ status, loading }: { status: SSStatus | null; loading: bo
 
 // ── Sync workbench (project / task dimension) ────────────────────────────────────────────────
 
-function SyncWorkbench() {
+function SyncWorkbench({ source, sync }: { source: string; sync: SyncMutation }) {
   const [state, dispatch] = React.useReducer(syncWorkbenchReducer, initialSyncWorkbenchState);
   const { dimension, search } = state.browse;
   const { page, size } = state.pagination;
@@ -239,20 +250,20 @@ function SyncWorkbench() {
     throw e;
   };
   const projectsQuery = useQuery({
-    queryKey: queryKeys.ssProjects(page, size, search),
+    queryKey: queryKeys.ssProjects(page, size, search, source),
     queryFn: () => api.ssProjects(page, size, search).catch(toastLoadError),
     select: (r) => r.projects,
     enabled: dimension === "project",
   });
   const tasksQuery = useQuery({
-    queryKey: queryKeys.ssTasks(page, size, search),
+    queryKey: queryKeys.ssTasks(page, size, search, source),
     queryFn: () => api.ssTasks(page, size, search).catch(toastLoadError),
     enabled: dimension === "task",
   });
   const projects = projectsQuery.data ?? [];
   const tasks = tasksQuery.data ?? [];
   const listQuery = dimension === "project" ? projectsQuery : tasksQuery;
-  const listReady = listQuery.isSuccess && !listQuery.isPlaceholderData;
+  const listReady = listQuery.isSuccess && !listQuery.isPlaceholderData && !listQuery.isFetching;
   const loading = listQuery.isFetching;
   const load = () => {
     dispatch({ type: "selection/cleared" });
@@ -271,14 +282,6 @@ function SyncWorkbench() {
 
   const chosenTypes = ASSET_TYPES.filter((t) => assetTypes[t.key]).map((t) => t.key);
 
-  const sync = useMutation({
-    mutationFn: api.ssSync,
-    onSuccess: (r) => {
-      const total = Object.values(r.synced ?? {}).reduce((a, b) => a + b, 0);
-      toast.success(t("Sync finished; {count} assets ingested in total", { count: total }));
-    },
-    onError: (e) => toast.error(t("Sync failed: {error}", { error: e.message })),
-  });
   const syncing = sync.isPending;
   const result = sync.data ?? null;
 

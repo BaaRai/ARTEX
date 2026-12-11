@@ -14,6 +14,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
 import {
@@ -199,6 +200,7 @@ export default function LLMRecordsPage() {
       void refreshQueries(queryClient, { queryKey: queryKeys.llmRecordsAll() });
       void refreshQueries(queryClient, { queryKey: queryKeys.llmTasks() });
     },
+    onError: (e) => toast.error(t("Delete failed: {error}", { error: e.message })),
   });
   const deleting = deleteTask.isPending;
 

@@ -40,7 +40,7 @@ export default function MCPPage() {
   });
   const toolsQuery = useQuery({
     queryKey: queryKeys.mcpTools(editing?.id ?? 0),
-    queryFn: () => api.mcpTools(editing?.id ?? 0).catch(() => []),
+    queryFn: () => api.mcpTools(editing?.id ?? 0),
     enabled: open && editing !== null,
   });
   const tools = editing ? (toolsQuery.data ?? []) : [];

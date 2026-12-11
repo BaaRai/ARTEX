@@ -48,11 +48,11 @@ export function RetestsTab({ taskId }: { taskId: string }) {
   const outOfRange = data?.page === page && page > lastPage;
 
   React.useEffect(() => {
-    if (!list.isPlaceholderData && data?.page === page) {
+    if (!list.isPlaceholderData && !list.isFetching && list.isSuccess && data?.page === page) {
       if (page > lastPage) dispatch({ type: "pagination/pageChanged", page: lastPage });
       else dispatch({ type: "pageLoaded", items: data.items });
     }
-  }, [list.isPlaceholderData, data, page, lastPage]);
+  }, [list.isPlaceholderData, list.isFetching, list.isSuccess, data, page, lastPage]);
 
   const loaded = data?.page === page && !outOfRange;
   const findings = loaded ? data.items : [];

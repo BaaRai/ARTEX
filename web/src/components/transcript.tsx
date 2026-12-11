@@ -233,7 +233,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
     queryFn: () => api.interceptGetOne(pendingId ?? 0),
     enabled: !!pendingId,
   });
-  const pending = approvalQuery.data ?? null;
+  const pending = approvalQuery.isError ? null : (approvalQuery.data ?? null);
   const statusError = approvalQuery.error ? approvalQuery.error.message || t("Failed to load approval details") : "";
   React.useEffect(() => {
     if (approvalQuery.data && approvalQuery.dataUpdatedAt)
@@ -246,7 +246,10 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
       dispatch({ type: "decided", decision });
       toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e) => {
+      toast.error(e.message);
+      void approvalQuery.refetch();
+    },
   });
   const deciding = decideRequest.isPending;
 

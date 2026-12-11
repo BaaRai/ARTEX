@@ -259,11 +259,13 @@ export default function TrafficPage() {
   React.useEffect(() => {
     dispatch({ type: "inspectorChanged", patch: { tab: "request" } });
   }, [selected?.id]);
+  const autoTabFor = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (detailQuery.data && detailQuery.dataUpdatedAt) {
-      dispatch({ type: "detailLoaded", streamKind: detailQuery.data.stream_kind });
-    }
-  }, [detailQuery.data, detailQuery.dataUpdatedAt]);
+    const id = selected?.id ?? null;
+    if (!id || !detailQuery.data || autoTabFor.current === id) return;
+    autoTabFor.current = id;
+    dispatch({ type: "detailLoaded", streamKind: detailQuery.data.stream_kind });
+  }, [selected?.id, detailQuery.data]);
 
   // Toggle direction when re-clicking the active column, else sort the new column
   // newest/largest-first.

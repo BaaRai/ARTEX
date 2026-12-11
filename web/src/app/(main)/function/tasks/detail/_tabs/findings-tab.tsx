@@ -14,7 +14,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { POLL, writeQueryData } from "@/lib/query/client";
+import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
@@ -175,6 +175,8 @@ export function FindingsTab({ taskId }: { taskId: string }) {
       } catch (e) {
         setStatus(prev);
         toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+      } finally {
+        void refreshQueries(queryClient, { queryKey: queryKeys.findings(taskId) });
       }
     },
     [queryClient, taskId],

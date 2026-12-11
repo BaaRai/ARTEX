@@ -507,6 +507,7 @@ export default function FindingsPage() {
       refreshAfterMutation(f);
     } catch (e) {
       setFindings((cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, status: prev } : x)));
+      refreshAfterMutation(f);
       toast.error(t("Update failed: {error}", { error: (e as Error).message }));
     }
   };
@@ -526,6 +527,7 @@ export default function FindingsPage() {
       refreshAfterMutation(f);
     } catch (e) {
       setFindings((cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, report_state: prev } : x)));
+      refreshAfterMutation(f);
       toast.error(t("Update failed: {error}", { error: (e as Error).message }));
     }
   };

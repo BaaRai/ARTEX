@@ -330,7 +330,8 @@ export default function TasksPage() {
     ...POLL,
   });
   const tasks = tasksQuery.data ?? NO_TASKS;
-  const tasksSettled = tasksQuery.isSuccess && !tasksQuery.isPlaceholderData;
+  const tasksSettled =
+    tasksQuery.isSuccess && !tasksQuery.isPlaceholderData && !tasksQuery.isFetching && tasksQuery.isFetchedAfterMount;
   const categoriesQuery = useQuery({ queryKey: queryKeys.taskCategories(), queryFn: api.taskCategories });
   const categories = categoriesQuery.data ?? NO_CATEGORIES;
   const [sortPreference, setSortPreference] = useStoredSortPreference(

@@ -166,6 +166,7 @@ export default function AssetsPage() {
   };
 
   const openDelete = (ids: number[]) => {
+    if (!listFresh) return;
     dispatch({ type: "assetDeleteChanged", patch: { ids, open: true } });
   };
 
@@ -200,7 +201,10 @@ export default function AssetsPage() {
   // Switching tabs resets query + page + selection, and tab, size and query changes reset the page,
   // inside the reducer. The company switcher lives outside it, so its page reset stays here.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a company change intentionally resets server pagination.
-  React.useEffect(() => dispatch({ type: "pagination/pageChanged", page: 0 }), [companyId]);
+  React.useEffect(() => {
+    dispatch({ type: "pagination/pageChanged", page: 0 });
+    dispatch({ type: "selection/cleared" });
+  }, [companyId]);
 
   const dslMode = query.trim() !== "";
 
@@ -223,11 +227,15 @@ export default function AssetsPage() {
         ? api.searchAssets(requested.dsl, requested.tab, requested.size, requested.offset, requested.companyId)
         : api.assets(requested.tab, requested.size, requested.offset, requested.companyId),
     enabled: requested.tab !== "company",
-    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === requested.tab ? previous : undefined),
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === requested.tab && previousQuery.queryKey[4] === requested.companyId
+        ? previous
+        : undefined,
   });
   const rows = (!listQuery.isError && listQuery.data?.assets) || [];
   const total = (!listQuery.isError && listQuery.data?.total) || 0;
   const dslError = listQuery.error ? String(listQuery.error.message ?? listQuery.error) : "";
+  const listFresh = settled && listQuery.isSuccess && !listQuery.isPlaceholderData && listQuery.isFetchedAfterMount;
   const loading = tab !== "company" && (!settled || listQuery.isFetching);
   const loaded = requested.tab === tab && !listQuery.isPending;
   const rowsTab = requested.tab === tab && listQuery.data ? tab : "";
@@ -715,7 +723,7 @@ export default function AssetsPage() {
                 e.preventDefault();
                 assetDeletion.mutate(deleteIds);
               }}
-              disabled={deleting}
+              disabled={deleting || !listFresh}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {deleting ? t("Deleting…") : t("Confirm delete")}
