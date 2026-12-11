@@ -909,7 +909,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)    // constraint management: edit a constraint
 	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.deleteConstraint) // constraint management: delete a constraint
 	s.handle(mux, "POST /api/tasks/{id}/control", perm.Authenticated, s.control)
-	s.handle(mux, "POST /api/tasks/{id}/canary/rotate", perm.Authenticated, s.rotateTaskCanary)       // rotate this task's canary token (new version, immediate reload)
+	s.handle(mux, "POST /api/tasks/{id}/canary/rotate", perm.Authenticated, s.rotateTaskCanary) // rotate this task's canary token (new version, immediate reload)
 	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Authenticated, s.retargetTaskHandler)
 	s.handle(mux, "POST /api/tasks/{id}/extend", perm.Authenticated, s.extendTaskHandler)
 	s.handle(mux, "PUT /api/tasks/{id}/llm", perm.Authenticated, s.updateTaskLLMProfiles)
