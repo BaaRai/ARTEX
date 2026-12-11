@@ -147,12 +147,14 @@ function PoolSheet({
   onReload: () => Promise<void>;
 }) {
   const [busy, setBusy] = React.useState(false);
+  const queryClient = useQueryClient();
 
   async function toggle(patch: { llm_pool_enabled?: boolean; llm_pool_bind_fallback?: boolean }) {
     if (busy) return;
     setBusy(true);
     try {
       await api.setSettings(patch);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.settings() });
       await onReload();
       if (patch.llm_pool_enabled !== undefined) {
         toast.success(patch.llm_pool_enabled ? t("LLM pool enabled") : t("LLM pool disabled"));

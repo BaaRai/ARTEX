@@ -359,8 +359,7 @@ export default function ToolsPage() {
   const { selectedKey, customEdit } = state.editing;
 
   const queryClient = useQueryClient();
-  const tools =
-    useQuery({ queryKey: queryKeys.tools(), queryFn: () => api.tools().catch((): Tool[] => []) }).data ?? [];
+  const tools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }).data ?? [];
   const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
   const captureOn =
     useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, select: (s) => !!s.traffic_capture }).data ??

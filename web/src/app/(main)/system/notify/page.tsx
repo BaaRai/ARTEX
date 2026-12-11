@@ -80,26 +80,23 @@ export default function NotifyPage() {
         ),
     }).data ?? null;
   // The two render limits are not part of /notify/meta; they are only exposed through /api/settings.
-  useQuery({
-    queryKey: queryKeys.settings(),
-    queryFn: () =>
-      api.settings().then(
-        (s) => {
-          dispatch({
-            type: "globalsChanged",
-            patch: {
-              summaryMax: String(s.notify_summary_max_runes ?? ""),
-              assetsMax: String(s.notify_assets_max_shown ?? ""),
-            },
-          });
-          return s;
-        },
-        (e: Error) => {
-          toast.error(t("Failed to load message limits: {error}", { error: e.message }));
-          throw e;
-        },
-      ),
-  });
+  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
+  React.useEffect(() => {
+    const s = settingsQuery.data;
+    if (!s || !settingsQuery.dataUpdatedAt) return;
+    dispatch({
+      type: "globalsChanged",
+      patch: {
+        summaryMax: String(s.notify_summary_max_runes ?? ""),
+        assetsMax: String(s.notify_assets_max_shown ?? ""),
+      },
+    });
+  }, [settingsQuery.data, settingsQuery.dataUpdatedAt]);
+  React.useEffect(() => {
+    if (settingsQuery.error && settingsQuery.errorUpdatedAt) {
+      toast.error(t("Failed to load message limits: {error}", { error: settingsQuery.error.message }));
+    }
+  }, [settingsQuery.error, settingsQuery.errorUpdatedAt]);
   // Channel-list load failures must be reported: failing silently would render as "no channels at all",
   // and users would think their config was lost — scarier than a straight-up error.
   const channels =
