@@ -38,9 +38,11 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    `ARTEX_TASK_DNS` can pin the proxy's resolver; the worker never resolves
    names. A `deny_rules` list (`exact_domain`, `domain_suffix`, `fuzzy_domain`,
    `exact_ip`, `cidr`) is applied **before** the allowlists and to resolved
-   addresses, so a rule denies even when the host is in scope. The runner and
-   both backends enforce it; the panel does not populate it yet. Logs one JSON
-   line per connection to `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
+   addresses, so a rule denies even when the host is in scope. Exec and stdio
+   MCP requests both carry the list to the runner, which hands it to the proxy;
+   the panel does not populate it yet, so no block rule is enforced here until
+   it does. Logs one JSON line per connection to
+   `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
 
 ## Running with the sandbox
 

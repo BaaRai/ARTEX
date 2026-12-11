@@ -62,7 +62,7 @@ func TestSandboxEgressPolicyRefreshesDenyRules(t *testing.T) {
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
 		TaskID:       "802-refresh",
 		ScopeDomains: []string{"example.com"},
-		ResolveDeny:  func() []sandbox.DenyRule { return deny },
+		ResolveDeny:  func(context.Context) ([]sandbox.DenyRule, error) { return deny, nil },
 	})
 	pol := SandboxEgressPolicy(ctx)
 	pol.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
@@ -109,7 +109,7 @@ func TestExecInSandboxPassesRefreshedDenyRules(t *testing.T) {
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
 		TaskID:       "802-exec",
 		ScopeDomains: []string{"example.com"},
-		ResolveDeny:  func() []sandbox.DenyRule { return deny },
+		ResolveDeny:  func(context.Context) ([]sandbox.DenyRule, error) { return deny, nil },
 	})
 	if _, err := ExecInSandbox(ctx, []string{"true"}, "", 1000, nil); err != nil {
 		t.Fatalf("ExecInSandbox: %v", err)
