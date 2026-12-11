@@ -87,11 +87,11 @@ func TestSandboxEgressPolicyRefreshesDenyRules(t *testing.T) {
 	}
 }
 
-type captureRunner struct {
+type denyCaptureRunner struct {
 	req sandbox.ExecRequest
 }
 
-func (r *captureRunner) Exec(_ context.Context, _ string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+func (r *denyCaptureRunner) Exec(_ context.Context, _ string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
 	r.req = req
 	return sandbox.ExecResponse{ExitCode: 0}, nil
 }
@@ -100,9 +100,9 @@ func (r *captureRunner) Exec(_ context.Context, _ string, req sandbox.ExecReques
 // receives carries the current block set, not the one captured when the run
 // started.
 func TestExecInSandboxPassesRefreshedDenyRules(t *testing.T) {
-	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: &captureRunner{}})
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: &denyCaptureRunner{}})
 	t.Cleanup(func() { SetSandboxExecutor(nil) })
-	runner := CurrentSandboxExecutor().Runner.(*captureRunner)
+	runner := CurrentSandboxExecutor().Runner.(*denyCaptureRunner)
 
 	rule := sandbox.DenyRule{Kind: "exact_domain", Pattern: "admin.example.com"}
 	deny := []sandbox.DenyRule{rule}
