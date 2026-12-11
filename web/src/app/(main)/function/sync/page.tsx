@@ -77,12 +77,17 @@ function ScopeSentryPanel() {
         loading={loadingStatus}
         onChanged={() => {
           void queryClient.invalidateQueries({ queryKey: queryKeys.ssStatus(), exact: true });
-          void queryClient.invalidateQueries({ queryKey: queryKeys.ssProjectsAll() });
-          void queryClient.invalidateQueries({ queryKey: queryKeys.ssTasksAll() });
+          void Promise.all([
+            queryClient.cancelQueries({ queryKey: queryKeys.ssProjectsAll() }),
+            queryClient.cancelQueries({ queryKey: queryKeys.ssTasksAll() }),
+          ]).then(() => {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.ssProjectsAll() });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.ssTasksAll() });
+          });
         }}
       />
       {ready ? (
-        <SyncWorkbench />
+        <SyncWorkbench key={status?.url ?? ""} />
       ) : (
         <Card>
           <CardContent className="py-8 text-center text-muted-foreground text-sm">

@@ -176,21 +176,18 @@ export default function NotifyPage() {
   }
 
   const save = useMutation({
-    mutationFn: async () => {
-      const payload = {
-        name: form.name.trim(),
-        kind: form.kind,
-        mode: form.mode,
-        enabled: form.enabled,
-        config: buildConfig(),
-        filter: buildFilter(),
-        rate_per_min: form.ratePerMin.trim() === "" ? undefined : Number(form.ratePerMin),
-      };
-      if (editing) await api.notifyUpdateChannel(editing.id, payload);
+    mutationFn: async ({
+      id,
+      payload,
+    }: {
+      id: number | null;
+      payload: Parameters<typeof api.notifyCreateChannel>[0];
+    }) => {
+      if (id !== null) await api.notifyUpdateChannel(id, payload);
       else await api.notifyCreateChannel(payload);
     },
-    onSuccess: () => {
-      toast.success(editing ? t("Saved") : t("Channel added"));
+    onSuccess: (_, { id }) => {
+      toast.success(id !== null ? t("Saved") : t("Channel added"));
       dispatch({ type: "editorOpenChanged", open: false });
       reload();
     },
@@ -202,7 +199,18 @@ export default function NotifyPage() {
       toast.error(t("Please fill in a channel name"));
       return;
     }
-    save.mutate();
+    save.mutate({
+      id: editing ? editing.id : null,
+      payload: {
+        name: form.name.trim(),
+        kind: form.kind,
+        mode: form.mode,
+        enabled: form.enabled,
+        config: buildConfig(),
+        filter: buildFilter(),
+        rate_per_min: form.ratePerMin.trim() === "" ? undefined : Number(form.ratePerMin),
+      },
+    });
   }
 
   const test = useMutation({

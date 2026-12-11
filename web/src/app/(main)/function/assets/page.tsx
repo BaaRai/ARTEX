@@ -169,7 +169,7 @@ export default function AssetsPage() {
   };
 
   const assetDeletion = useMutation({
-    mutationFn: () => api.deleteAssets(deleteIds),
+    mutationFn: (ids: number[]) => api.deleteAssets(ids),
     onSuccess: (res) => {
       toast.success(t("Deleted {count} assets", { count: res.deleted }));
       dispatch({ type: "selection/cleared" });
@@ -711,7 +711,7 @@ export default function AssetsPage() {
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
-                assetDeletion.mutate();
+                assetDeletion.mutate(deleteIds);
               }}
               disabled={deleting}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"

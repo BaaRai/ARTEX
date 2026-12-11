@@ -9,9 +9,12 @@ export function createQueryClient() {
       queries: {
         retry: false,
         refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
+        networkMode: "always",
       },
       mutations: {
         retry: false,
+        networkMode: "always",
       },
     },
   });
@@ -26,8 +29,7 @@ export async function writeQueryData<T>(
   queryKey: QueryKey,
   updater: Updater<T | undefined, T | undefined>,
 ) {
-  await client.cancelQueries({ queryKey, exact: true });
-  client.setQueryData<T>(queryKey, updater);
+  await writeQueriesData(client, { queryKey, exact: true }, updater);
 }
 
 export async function writeQueriesData<T>(
@@ -35,6 +37,11 @@ export async function writeQueriesData<T>(
   filters: QueryFilters,
   updater: Updater<T | undefined, T | undefined>,
 ) {
+  const interrupted = client
+    .getQueryCache()
+    .findAll(filters)
+    .filter((query) => query.state.fetchStatus === "fetching" && query.state.data === undefined);
   await client.cancelQueries(filters);
   client.setQueriesData<T>(filters, updater);
+  for (const query of interrupted) void client.refetchQueries({ queryKey: query.queryKey, exact: true });
 }

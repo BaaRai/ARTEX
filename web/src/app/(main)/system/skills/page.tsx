@@ -550,18 +550,16 @@ export default function SkillsPage() {
   }
 
   const skillCreate = useMutation({
-    mutationFn: async () => {
-      const name = newName.trim();
-      await api.createSkill({
-        name,
-        description: newDesc.trim(),
-        license: newLicense.trim() || undefined,
-        compatibility: newCompat.trim() || undefined,
-        mcps: newMcps.length ? newMcps : undefined,
-        instructions: newInst.trim() || undefined,
-      });
+    mutationFn: async ({
+      skill,
+      visibility,
+    }: {
+      skill: Parameters<typeof api.createSkill>[0];
+      visibility: string[];
+    }) => {
+      await api.createSkill(skill);
       // apply initial visibility (fire-and-forget per agent; best-effort)
-      await Promise.all(newVisibility.map((id) => api.toggleSkillVisibility(id, name, true)));
+      await Promise.all(visibility.map((id) => api.toggleSkillVisibility(id, skill.name, true)));
     },
     onSuccess: () => {
       toast.success(t("Skill created"));
@@ -580,7 +578,17 @@ export default function SkillsPage() {
       toast.error(t("description is required"));
       return;
     }
-    skillCreate.mutate();
+    skillCreate.mutate({
+      skill: {
+        name: newName.trim(),
+        description: newDesc.trim(),
+        license: newLicense.trim() || undefined,
+        compatibility: newCompat.trim() || undefined,
+        mcps: newMcps.length ? newMcps : undefined,
+        instructions: newInst.trim() || undefined,
+      },
+      visibility: newVisibility,
+    });
   }
 
   // ── Inline input JSX helper (NOT a React component — avoids remount on re-render) ──
