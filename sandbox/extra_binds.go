@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -27,7 +28,8 @@ import (
 //   - each such root must also be identity bind-mounted read-only into the runner
 //     (ROOT:ROOT:ro) so the runner can resolve the real source and prove it stays
 //     inside the root; a source the runner cannot see is refused (no fallback);
-//   - the resolved source may not be a socket/device/named pipe, and may not land
+//   - the resolved source may not be a socket/device/named pipe (and, when it is a
+//     directory, best effort, may not contain one at any depth), and may not land
 //     in the Docker socket, the device and kernel trees, /etc, /root or ARTEX's own
 //     data, keys, tasks and audit directories (nor an ancestor of any of these);
 //   - the container target must sit strictly under /workspace (the per-task
@@ -36,10 +38,12 @@ import (
 //     refused, so an extra bind cannot shadow a system path or the entrypoint.
 //
 // Because the leaf is fully symlink-resolved before it is emitted, the daemon has
-// no link left to follow at mount time. Invalid entries are dropped with a log line
-// that names the entry and the reason, so an operator mistake is loud and the rest
-// of the list is kept. Only the Docker backend honours these vars; the Kubernetes
-// backend ignores them.
+// no link left to follow at mount time; a source that resolves to a path containing
+// ':' is refused, as it could not be written as a HOST:CONTAINER:ro spec. Invalid
+// entries -- and any later entry whose container target an earlier one already
+// claimed -- are dropped with a log line that names the entry and the reason, so an
+// operator mistake is loud and the rest of the list is kept. Only the Docker backend
+// honours these vars; the Kubernetes backend ignores them.
 const (
 	EnvWorkerExtraBinds     = "ARTEX_WORKER_EXTRA_BINDS"
 	EnvWorkerExtraBindRoots = "ARTEX_WORKER_EXTRA_BIND_ROOTS"
@@ -106,15 +110,29 @@ func splitBindEntries(raw string) []string {
 }
 
 // filterExtraBinds normalizes each entry against the policy, dropping and logging
-// the invalid ones and returning the specs to mount.
+// the invalid ones and the ones whose container target an earlier entry already
+// claimed, and returns the specs to mount.
 func filterExtraBinds(entries []string, p extraBindPolicy) []string {
 	var out []string
+	seenTargets := make(map[string]bool)
 	for _, entry := range entries {
 		spec, reason := normalizeExtraBind(entry, p)
 		if reason != "" {
 			log.Printf("[runner] %s=%q skipped: %s", EnvWorkerExtraBinds, entry, reason)
 			continue
 		}
+		// Dedup on the destination, read back from the spec just built
+		// (source:container:ro, both colon-free), so the key is always what
+		// normalizeExtraBind actually emitted and not a second, independent parse of the
+		// raw entry. Two entries with the same destination would both reach
+		// HostConfig.Binds; Docker rejects the duplicate and fails the whole worker
+		// create, so keep the first and skip any repeat.
+		target := strings.Split(strings.TrimSuffix(spec, ":ro"), ":")[1]
+		if seenTargets[target] {
+			log.Printf("[runner] %s=%q skipped: container target %s already mounted by an earlier entry", EnvWorkerExtraBinds, entry, target)
+			continue
+		}
+		seenTargets[target] = true
 		out = append(out, spec)
 	}
 	return out
@@ -224,6 +242,22 @@ func normalizeExtraBind(entry string, p extraBindPolicy) (spec, reason string) {
 	if r := unsafeFileModeReason(fi.Mode()); r != "" {
 		return "", r
 	}
+	// The mode check above only sees the top-level source. A directory is mounted
+	// whole, so walk it for a socket/device/named pipe hidden inside (dirHoldsUnsafeInode).
+	// The scan is point-in-time over a live mount: it cannot catch an inode created
+	// after it, so the operator must still name only trees that hold none, and keep
+	// them modest, as the walk runs on each worker creation.
+	if fi.IsDir() {
+		if r := dirHoldsUnsafeInode(realSource); r != "" {
+			return "", r
+		}
+	}
+	// A ':' in the resolved source (reachable via a symlink whose target holds one)
+	// would make the HOST:CONTAINER:ro spec parse as extra fields, and Docker rejects
+	// the whole bind list. Refuse it rather than emit a spec Docker cannot use.
+	if strings.ContainsRune(realSource, ':') {
+		return "", fmt.Sprintf("host path %s resolves to %s, which contains ':' and cannot be expressed as a bind spec", host, realSource)
+	}
 
 	return realSource + ":" + container + ":ro", ""
 }
@@ -295,4 +329,27 @@ func unsafeFileModeReason(m os.FileMode) string {
 		return "host path is a named pipe"
 	}
 	return ""
+}
+
+// dirHoldsUnsafeInode best-effort walks dir and returns a non-empty reason if any
+// descendant is a socket, device or named pipe: a read-only bind does not stop
+// connect() on a socket inode, so such a file inside a mounted directory would still
+// be reachable from the worker. It fails closed -- a subtree it cannot read is
+// treated as unsafe -- and does not follow symlinks (WalkDir reports them without
+// descending), so an in-tree symlink resolves inside the worker's own read-only
+// mount, not to a host inode.
+func dirHoldsUnsafeInode(dir string) string {
+	var reason string
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			reason = fmt.Sprintf("host directory %s cannot be fully examined (at %s), so it may hide a socket/device/named pipe", dir, path)
+			return filepath.SkipAll
+		}
+		if d.Type()&(os.ModeSocket|os.ModeDevice|os.ModeNamedPipe) != 0 {
+			reason = fmt.Sprintf("host directory %s contains %s, a socket/device/named pipe a read-only bind would still expose", dir, path)
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return reason
 }
