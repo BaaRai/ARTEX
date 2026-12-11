@@ -17,13 +17,14 @@ import (
 // UnlockSkill unlocks a named skill's MCPs — hosts call it to rebuild the unlock set
 // from history on a resumed session (design doc C2).
 type DeferredInfo struct {
-	DNSLogGuidance  string            // code-owned global callback policy, independent of skills
-	FindingGuidance string            // derived from the final permitted tools, including DB overrides
-	SkillIndex      string            // names-only skill index for the system prompt ("" when no skills)
-	Deferred        []string          // all MCP tool names (schema withheld)
-	GlobalNames     []string          // MCP names to list in the system-prompt block
-	Unlock          *actool.UnlockSet // shared call-gate; nil when no MCP tools
-	UnlockSkill     func(skillName string)
+	DNSLogGuidance           string            // code-owned global callback policy, independent of skills
+	SSRFVerificationGuidance string            // operator-configured verification destination, independent of skills
+	FindingGuidance          string            // derived from the final permitted tools, including DB overrides
+	SkillIndex               string            // names-only skill index for the system prompt ("" when no skills)
+	Deferred                 []string          // all MCP tool names (schema withheld)
+	GlobalNames              []string          // MCP names to list in the system-prompt block
+	Unlock                   *actool.UnlockSet // shared call-gate; nil when no MCP tools
+	UnlockSkill              func(skillName string)
 }
 
 // ToolAugmentFunc is the ToolAugment hook. If set, it returns the EXTRA tools

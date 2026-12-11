@@ -2896,5 +2896,10 @@
   "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.": "已开启：此任务的审批会被自动通过并记录为 Turbo 决策。阻止规则和网络控制仍然生效；持久化变更以及可能命中拒绝规则的命令的审批仍需等待操作员处理。",
   "Off: approvals of this task wait for an operator.": "已关闭：此任务的审批需等待操作员处理。",
   "Turbo mode accepts approvals automatically for {count} unfinished tasks. Block rules and other network controls still apply.": "Turbo 模式正在为 {count} 个未完成任务自动通过审批。阻止规则和其他网络控制仍然生效。",
-  "Turbo": "Turbo"
+  "Turbo": "Turbo",
+  "SSRF verification": "SSRF 验证",
+  "Use the exact HTTP(S) verification URL required by your SRC program. This global setting applies to new agent runs, including tasks for other programs. Clear it to restore default behavior.": "使用 SRC 项目要求的完整 HTTP(S) 验证地址。此全局设置适用于新启动的 agent，包括其他项目的任务。清空可恢复默认行为。",
+  "Verification URL": "验证地址",
+  "The complete URL is shared with agents; do not include credentials. Saving does not contact the URL or verify SSRF. This guides agents, not network access controls.": "完整地址会提供给 agent，请勿包含凭据。保存不会访问该地址或验证 SSRF。此设置用于指导 agent，不是网络访问控制。",
+  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "LLM 录制可能在请求历史中保留此 URL。清空此设置不会删除已有录制。"
 }

@@ -2896,5 +2896,10 @@
   "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.": "Ligado: as aprovações desta tarefa são aceitas automaticamente e registradas como decisões Turbo. Regras de bloqueio e controles de rede continuam valendo; aprovações de alterações persistentes e de comandos que uma regra de negação possa abranger continuam aguardando um operador.",
   "Off: approvals of this task wait for an operator.": "Desligado: as aprovações desta tarefa aguardam um operador.",
   "Turbo mode accepts approvals automatically for {count} unfinished tasks. Block rules and other network controls still apply.": "O modo Turbo aceita aprovações automaticamente em {count} tarefas não concluídas. Regras de bloqueio e os demais controles de rede continuam valendo.",
-  "Turbo": "Turbo"
+  "Turbo": "Turbo",
+  "SSRF verification": "Verificação de SSRF",
+  "Use the exact HTTP(S) verification URL required by your SRC program. This global setting applies to new agent runs, including tasks for other programs. Clear it to restore default behavior.": "Use a URL HTTP(S) exata exigida pelo seu programa SRC. Esta configuração global se aplica às novas execuções dos agentes, inclusive às tarefas de outros programas. Limpe o campo para restaurar o comportamento padrão.",
+  "Verification URL": "URL de verificação",
+  "The complete URL is shared with agents; do not include credentials. Saving does not contact the URL or verify SSRF. This guides agents, not network access controls.": "A URL completa é compartilhada com os agentes; não inclua credenciais. Salvar não acessa a URL nem verifica SSRF. Esta configuração orienta os agentes, mas não controla o acesso à rede.",
+  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "A gravação de LLM pode reter esta URL no histórico de solicitações. Limpar esta configuração não exclui gravações anteriores."
 }
