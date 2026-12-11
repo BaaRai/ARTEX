@@ -531,24 +531,22 @@ func Redact(dsn string) string {
 		if end := strings.IndexAny(dsn[i+3:], "/?#"); end >= 0 {
 			authEnd = i + 3 + end
 		}
+		if strings.IndexByte(dsn[authEnd:], '@') >= 0 {
+			// Any '@' after '/', '?' or '#' may terminate a split password or a
+			// trailing URL with credentials and cannot be told from a harmless
+			// '@' in the path, query or fragment. Keep text before the scheme
+			// with its keyword secrets masked.
+			return redactKeywordPasswords(strings.TrimSpace(dsn[:i]) + "://[redacted]")
+		}
 		tailStart := i + 3
 		if at := strings.LastIndexByte(dsn[:authEnd], '@'); at > i {
 			if c := strings.IndexByte(dsn[i+3:at], ':'); c >= 0 {
-				if strings.IndexByte(dsn[authEnd:], '@') >= 0 {
-					// A password may hold an '@' before a '/', '?' or '#': it
-					// then runs past the authority, to an '@' that cannot be
-					// told from one in the path, query or fragment.
-					return redactKeywordPasswords(strings.TrimSpace(dsn[:i]) + "://[redacted]")
-				}
 				dsn = dsn[:i+3+c+1] + "****" + dsn[at:]
 				tailStart = i + 3 + c + 1 + len("****") + 1
 			} else {
 				dsn = dsn[:i+3] + "****" + dsn[at:]
 				tailStart = i + 3 + len("****") + 1
 			}
-		} else if strings.IndexByte(dsn[authEnd:], '@') >= 0 {
-			// The text before the scheme is kept: mask its keyword secrets.
-			return redactKeywordPasswords(strings.TrimSpace(dsn[:i]) + "://[redacted]")
 		}
 		prefix, tail := dsn[:tailStart], dsn[tailStart:]
 		beforeFrag, frag, hasFrag := strings.Cut(tail, "#")
