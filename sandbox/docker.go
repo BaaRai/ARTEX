@@ -666,6 +666,49 @@ func taskResolverFile(servers []string) []byte {
 	return []byte(rb.String())
 }
 
+// resolverDirName is the runner-only directory, under the audit root, of the
+// resolver file bound into the egress proxies. A task ID starts with a letter
+// or a digit (isValidTaskID), so it is never a task's audit directory.
+const (
+	resolverDirName  = "_resolver"
+	resolverFileName = "resolv.conf"
+)
+
+// writeTaskResolverFile writes the resolver file of the egress proxies. The
+// file is the same for every task (ARTEX_TASK_DNS), and it is kept out of the
+// tasks' audit directories: a task's proxy has its audit directory mounted
+// read-write and owns it (10001:10001), so a file the runner wrote there by
+// name and bound by path could be swapped for a link, for the runner (root)
+// to write through or for Docker to bind from anywhere on the host. The file
+// is replaced by rename and never opened by name for writing.
+func (b *DockerBackend) writeTaskResolverFile() error {
+	dir := filepath.Join(b.cfg.AuditRoot, resolverDirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	tmp, err := os.CreateTemp(dir, ".resolv-*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(taskResolverFile(b.cfg.TaskDNS))
+	if err == nil {
+		err = tmp.Chmod(0o644)
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), filepath.Join(dir, resolverFileName))
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
+}
+
 func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, epoch *uint64) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
@@ -768,11 +811,11 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 			// which never answers under the gVisor runtime: mount a resolver
 			// file so the proxy's name lookups go straight to the configured
 			// servers. The proxy is the task's only name-resolving container.
-			if err := os.WriteFile(filepath.Join(b.localAuditDir(taskID), "resolv.conf"), taskResolverFile(b.cfg.TaskDNS), 0o644); err != nil {
+			if err := b.writeTaskResolverFile(); err != nil {
 				return nil, fmt.Errorf("write task resolver file: %w", err)
 			}
 			hostCfg := proxySpec["HostConfig"].(map[string]any)
-			hostCfg["Binds"] = append(hostCfg["Binds"].([]string), b.hostAuditDir(ctx, taskID)+"/resolv.conf:/etc/resolv.conf:ro")
+			hostCfg["Binds"] = append(hostCfg["Binds"].([]string), filepath.Join(b.resolveHostAuditRoot(ctx), resolverDirName, resolverFileName)+":/etc/resolv.conf:ro")
 		}
 		pid, err := b.createContainer(ctx, proxyName, proxySpec)
 		if err != nil {
