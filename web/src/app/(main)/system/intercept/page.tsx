@@ -804,10 +804,7 @@ export default function InterceptPage() {
                 onValueChange={(v) => {
                   const match_type = v as RuleForm["match_type"];
                   // An argv rule always matches the Bash command in tool_input.
-                  dispatch({
-                    type: "formFieldChanged",
-                    patch: match_type === "argv" ? { match_type, match_target: "tool_input" } : { match_type },
-                  });
+                  set(match_type === "argv" ? { match_type, match_target: "tool_input" } : { match_type });
                 }}
               >
                 <SelectTrigger>
