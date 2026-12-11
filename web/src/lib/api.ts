@@ -1052,6 +1052,9 @@ export const api = {
       apply_rules: Boolean(req.apply_rules),
     });
   },
+  // Runs the configured traffic retention sweep once and reports how many
+  // exchanges were deleted. 400 when retention is disabled (0 days).
+  trafficPrune: () => post<{ deleted: number }>(`/traffic/retention/run`, {}),
   // Imports a raw HAR 1.2 JSON document into the traffic store.
   trafficImportHAR: async (rawJSON: string): Promise<TrafficHARImportResult> => {
     if (MOCK) throw new Error(t("HAR import is not available in mock mode"));

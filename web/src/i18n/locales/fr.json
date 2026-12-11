@@ -2901,5 +2901,16 @@
   "Use the exact HTTP(S) verification URL required by your SRC program. This global setting applies to new agent runs, including tasks for other programs. Clear it to restore default behavior.": "Utilisez l’URL HTTP(S) exacte exigée par votre programme SRC. Ce réglage global s’applique aux nouvelles exécutions des agents, y compris aux tâches d’autres programmes. Videz le champ pour rétablir le comportement par défaut.",
   "Verification URL": "URL de vérification",
   "The complete URL is shared with agents; do not include credentials. Saving does not contact the URL or verify SSRF. This guides agents, not network access controls.": "L’URL complète est transmise aux agents ; n’y incluez aucun identifiant secret. L’enregistrement ne contacte pas l’URL et ne vérifie pas la SSRF. Ce réglage guide les agents, sans contrôler les accès réseau.",
-  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "L’enregistrement LLM peut conserver cette URL dans l’historique des requêtes. Effacer ce réglage ne supprime pas les enregistrements antérieurs."
+  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "L’enregistrement LLM peut conserver cette URL dans l’historique des requêtes. Effacer ce réglage ne supprime pas les enregistrements antérieurs.",
+  "Traffic retention": "Rétention du trafic",
+  "Delete recorded HTTP traffic older than the retention window to bound disk growth. Findings keep their bound evidence copies. 0 keeps traffic forever.": "Supprime le trafic HTTP enregistré plus ancien que la fenêtre de rétention pour limiter la croissance du disque. Les constats conservent leurs copies de preuves liées. 0 conserve le trafic indéfiniment.",
+  "Retention (days)": "Rétention (jours)",
+  "Prune now": "Purger maintenant",
+  "Prune now uses the saved retention window.": "Purger maintenant utilise la fenêtre de rétention enregistrée.",
+  "Retention must be a whole number of days (0 keeps traffic forever)": "La rétention doit être un nombre entier de jours (0 conserve le trafic indéfiniment)",
+  "Traffic retention disabled; recorded traffic is kept forever": "Rétention du trafic désactivée ; le trafic enregistré est conservé indéfiniment",
+  "Traffic older than {days} days will be deleted": "Le trafic de plus de {days} jours sera supprimé",
+  "Deleted {count} traffic records older than the retention window": "{count} enregistrements de trafic plus anciens que la fenêtre de rétention supprimés",
+  "Prune failed: {error}": "Échec de la purge : {error}",
+  "Pruning…": "Purge en cours…"
 }

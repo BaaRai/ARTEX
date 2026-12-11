@@ -1780,6 +1780,48 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 	return n, nil
 }
 
+// DeleteOlderThan removes every recorded exchange with ts < cutoffUnix (Unix
+// seconds) — the retention sweep. Bound finding evidence is unaffected: those
+// bodies were copied into the evidence store when they were bound. Returns the
+// number of exchange rows deleted.
+func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
+	if cutoffUnix <= 0 {
+		return 0, errors.New("traffic retention cutoff must be positive")
+	}
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	// Only a host whose every exchange is expired may have its legacy tree
+	// staged: a directory shared with a retained row still holds its bodies.
+	legacy, err := t.hostTrees(`ts < ? AND host NOT IN (SELECT host FROM exchanges WHERE ts >= ?)`, cutoffUnix, cutoffUnix)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := t.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	n, err := t.deleteWhere(tx, `ts < ?`, cutoffUnix)
+	if err != nil {
+		return 0, err
+	}
+	stageDir, moves, err := t.stageTrees(legacy)
+	if err != nil {
+		return 0, errors.Join(err, restoreTrees(stageDir, moves))
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, errors.Join(fmt.Errorf("commit traffic retention deletion: %w", err), restoreTrees(stageDir, moves))
+	}
+	t.reapStage(stageDir)
+	if n > 0 {
+		t.reclaim()
+		if err := t.gcBlobs(); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
 // DeleteAll removes every recorded exchange — the page's clear-everything
 // action. It differs from the host-scoped deletions in two ways. It sweeps host
 // directories without consulting the index, because "clear everything" should
