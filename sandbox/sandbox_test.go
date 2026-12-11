@@ -478,9 +478,14 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sock := filepath.Join(t.TempDir(), "docker.sock")
+			root, err := os.MkdirTemp("", "artex-dk")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sock := filepath.Join(root, "docker.sock")
 			ln, err := net.Listen("unix", sock)
 			if err != nil {
+				_ = os.RemoveAll(root)
 				t.Fatal(err)
 			}
 			srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -498,6 +503,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 			t.Cleanup(func() {
 				_ = srv.Close()
 				_ = ln.Close()
+				_ = os.RemoveAll(root)
 			})
 
 			b := NewDockerBackend(DockerConfig{SocketPath: sock})
