@@ -19,7 +19,10 @@ from disposable per-task **worker** containers (`artex-worker:local`).
 3. **`artex-worker-<id>` (`artex-worker:local`)**: Runs as `10001:10001`,
    `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`,
    `--pids-limit 512`, `--memory 2g`, `--cpus 2`, bounded `tmpfs` on `/tmp` and
-   `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw`, and
+   `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw` (plus
+   optional operator-allowlisted read-only binds strictly under `/mnt/extra/<subpath>`,
+   a root-owned prefix on the read-only rootfs outside `/workspace`, when
+   `ARTEX_WORKER_EXTRA_BINDS` and `ARTEX_WORKER_EXTRA_BIND_ROOTS` are configured), and
    attached **only** to the per-task `internal: true` network `artex-task-<id>`.
 4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
    `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR

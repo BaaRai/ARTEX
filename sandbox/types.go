@@ -85,6 +85,13 @@ const (
 
 	// WorkerPycachePrefix is prebuilt by Dockerfile.worker on the read-only rootfs.
 	WorkerPycachePrefix = "/usr/local/lib/artex-pycache"
+
+	// WorkerExtraBindRoot is the dedicated, root-owned, read-only container
+	// prefix under which operator-configured extra bind mounts may land. Keeping
+	// extra binds strictly outside /workspace prevents unprivileged workers and
+	// MCP containers (which can write to /workspace) from planting symlinks on
+	// mount targets across worker restarts or concurrent container launches.
+	WorkerExtraBindRoot = "/mnt/extra"
 )
 
 // Typed client / runner errors.

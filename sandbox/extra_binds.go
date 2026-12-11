@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -32,22 +33,26 @@ import (
 //     directory, best effort, may not contain one at any depth), and may not land
 //     in the Docker socket, the device and kernel trees, /etc, /root or ARTEX's own
 //     data, keys, tasks and audit directories (nor an ancestor of any of these);
-//   - the container target must sit strictly under /workspace (the per-task
-//     workspace); every other path -- the exec wrap at /usr/local/bin, the
-//     read-only rootfs, the kernel trees and the /tmp and /home/exec tmpfs -- is
-//     refused, so an extra bind cannot shadow a system path or the entrypoint;
-//   - that target is also checked in the task's own workspace each time a worker
-//     is created: /workspace is writable by the task, and a symlink planted on
-//     the target's path there would make the daemon mount the bind wherever the
-//     link points inside the worker (workspaceTargetReason).
+//   - the container target must sit strictly under WorkerExtraBindRoot (/mnt/extra),
+//     a dedicated, root-owned prefix on the worker's read-only rootfs outside
+//     /workspace. /workspace (and /workspace/...) and every other path -- the exec
+//     wrap at /usr/local/bin, /etc, /opt/wordlists, the kernel trees and the /tmp
+//     and /home/exec tmpfs -- are refused. Because neither the unprivileged UID
+//     10001 worker nor any stateful MCP container (which only mounts /workspace:rw)
+//     can create, rename or replace any path under /mnt/extra, no symlink can be
+//     planted on an extra-bind target across worker restarts or concurrent runs;
+//   - overlapping container targets (a later target equal to, nested under, or
+//     wrapping an earlier one) are dropped so the daemon never traverses into an
+//     already-mounted extra-bind directory (which may hold internal symlinks) to
+//     mount a later bind.
 //
 // Because the leaf is fully symlink-resolved before it is emitted, the daemon has
 // no link left to follow at mount time; a source that resolves to a path containing
 // ':' is refused, as it could not be written as a HOST:CONTAINER:ro spec. Invalid
-// entries -- and any later entry whose container target an earlier one already
-// claimed -- are dropped with a log line that names the entry and the reason, so an
-// operator mistake is loud and the rest of the list is kept. Only the Docker backend
-// honours these vars; the Kubernetes backend ignores them.
+// entries -- and any later entry whose container target duplicates or overlaps an
+// earlier one -- are dropped with a log line that names the entry and the reason,
+// so an operator mistake is loud and the rest of the list is kept. Only the Docker
+// backend honours these vars; the Kubernetes backend ignores them.
 const (
 	EnvWorkerExtraBinds     = "ARTEX_WORKER_EXTRA_BINDS"
 	EnvWorkerExtraBindRoots = "ARTEX_WORKER_EXTRA_BIND_ROOTS"
@@ -71,15 +76,6 @@ var staticRefusedHostRoots = []string{
 	"/root",
 }
 
-// workerWorkspace is the only container subtree an extra bind may target: the
-// per-task /workspace mount. Everything else in the worker is off limits -- the
-// exec wrap at /usr/local/bin, the read-only rootfs (/etc, /bin, /usr, /lib, ...),
-// the kernel pseudo-filesystems, and the /tmp and /home/exec tmpfs the worker spec
-// owns -- so an extra bind can never shadow a system path or the worker's own
-// entrypoint. Confining it to /workspace mirrors validate.go, which already pins
-// the exec workdir to /workspace.
-const workerWorkspace = "/workspace"
-
 // extraBindPolicy is the validated-against state for one spawn: the operator
 // allowlist (canonicalized, longest root first), the subset of those roots the
 // runner can actually see (identity-mounted into it, root -> in-runner path), and
@@ -91,76 +87,14 @@ type extraBindPolicy struct {
 }
 
 // workerExtraBinds parses EnvWorkerExtraBinds on each worker spawn and returns the
-// normalized, read-only bind specs to append to the HostConfig.Binds of taskID's
-// worker. An empty or unset value returns nil before any Docker call.
-func (b *DockerBackend) workerExtraBinds(ctx context.Context, taskID string) []string {
+// normalized, read-only bind specs to append to the worker's HostConfig.Binds. An
+// empty or unset value returns nil before any Docker call.
+func (b *DockerBackend) workerExtraBinds(ctx context.Context) []string {
 	raw := strings.TrimSpace(os.Getenv(EnvWorkerExtraBinds))
 	if raw == "" {
 		return nil
 	}
-	specs := filterExtraBinds(splitBindEntries(raw), b.buildExtraBindPolicy(ctx))
-	return dropLinkedTargets(specs, b.localTaskDir(taskID))
-}
-
-// dropLinkedTargets drops, with a log line, every spec whose container target
-// cannot be mounted safely in the workspace the runner sees at taskDir
-// (workspaceTargetReason), and returns the rest.
-func dropLinkedTargets(specs []string, taskDir string) []string {
-	var out []string
-	for _, spec := range specs {
-		target := strings.Split(strings.TrimSuffix(spec, ":ro"), ":")[1]
-		if reason := workspaceTargetReason(taskDir, target); reason != "" {
-			log.Printf("[runner] %s container target %s skipped: %s", EnvWorkerExtraBinds, target, reason)
-			continue
-		}
-		out = append(out, spec)
-	}
-	return out
-}
-
-// workspaceTargetReason returns why an extra bind may not be mounted at
-// container, a cleaned path strictly under /workspace, in the task whose
-// workspace the runner sees at taskDir, or "" when it may.
-//
-// /workspace is the task's own writable directory and outlives its workers. The
-// daemon resolves a bind target inside the new worker's root filesystem and
-// follows symlinks there, so a link left in the workspace on the target's path
-// (/workspace/kb -> /usr/local/bin) would mount the bind over the path the link
-// names, outside /workspace, when the worker is created again. Every existing
-// component of the target must therefore be a real directory, and the target
-// itself a real directory or file; what does not exist yet is created by the
-// daemon and cannot be a link.
-//
-// The check is made when the worker is created, not at mount time: a writer to
-// the same workspace that is still running then (a stdio MCP container of the
-// task, a panel file tool) could plant a link between the two.
-func workspaceTargetReason(taskDir, container string) string {
-	rel, err := filepath.Rel(workerWorkspace, container)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Sprintf("it is not strictly under %s", workerWorkspace)
-	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	cur := taskDir
-	for i, part := range parts {
-		cur = filepath.Join(cur, part)
-		fi, err := os.Lstat(cur)
-		if os.IsNotExist(err) {
-			return ""
-		}
-		if err != nil {
-			return fmt.Sprintf("%s cannot be examined in the task workspace", filepath.Join(workerWorkspace, filepath.Join(parts[:i+1]...)))
-		}
-		at := filepath.Join(workerWorkspace, filepath.Join(parts[:i+1]...))
-		switch last := i == len(parts)-1; {
-		case fi.Mode()&os.ModeSymlink != 0:
-			return fmt.Sprintf("%s is a symlink in the task workspace", at)
-		case !last && !fi.IsDir():
-			return fmt.Sprintf("%s is not a directory in the task workspace", at)
-		case last && !fi.IsDir() && !fi.Mode().IsRegular():
-			return fmt.Sprintf("%s is neither a directory nor a regular file in the task workspace", at)
-		}
-	}
-	return ""
+	return filterExtraBinds(splitBindEntries(raw), b.buildExtraBindPolicy(ctx))
 }
 
 // splitBindEntries splits the comma-separated env value into trimmed, non-empty
@@ -176,29 +110,33 @@ func splitBindEntries(raw string) []string {
 }
 
 // filterExtraBinds normalizes each entry against the policy, dropping and logging
-// the invalid ones and the ones whose container target an earlier entry already
-// claimed, and returns the specs to mount.
+// the invalid ones and any entry whose container target duplicates or overlaps an
+// earlier one, and returns the specs to mount.
 func filterExtraBinds(entries []string, p extraBindPolicy) []string {
 	var out []string
-	seenTargets := make(map[string]bool)
+	var seenTargets []string
 	for _, entry := range entries {
 		spec, reason := normalizeExtraBind(entry, p)
 		if reason != "" {
 			log.Printf("[runner] %s=%q skipped: %s", EnvWorkerExtraBinds, entry, reason)
 			continue
 		}
-		// Dedup on the destination, read back from the spec just built
-		// (source:container:ro, both colon-free), so the key is always what
-		// normalizeExtraBind actually emitted and not a second, independent parse of the
-		// raw entry. Two entries with the same destination would both reach
-		// HostConfig.Binds; Docker rejects the duplicate and fails the whole worker
-		// create, so keep the first and skip any repeat.
+		// Check duplicates and overlaps on the destination read back from the
+		// spec just built (source:container:ro, both colon-free), so the check
+		// always uses what normalizeExtraBind actually emitted. Two entries with
+		// the same destination fail container create in Docker, and nested
+		// targets (/mnt/extra/a and /mnt/extra/a/b) would let the daemon follow
+		// an internal symlink inside the first mount when mounting the second.
 		target := strings.Split(strings.TrimSuffix(spec, ":ro"), ":")[1]
-		if seenTargets[target] {
-			log.Printf("[runner] %s=%q skipped: container target %s already mounted by an earlier entry", EnvWorkerExtraBinds, entry, target)
+		if prev, overlap := posixPathOverlaps(target, seenTargets); overlap {
+			if prev == target {
+				log.Printf("[runner] %s=%q skipped: container target %s already mounted by an earlier entry", EnvWorkerExtraBinds, entry, target)
+			} else {
+				log.Printf("[runner] %s=%q skipped: container target %s overlaps earlier target %s", EnvWorkerExtraBinds, entry, target, prev)
+			}
 			continue
 		}
-		seenTargets[target] = true
+		seenTargets = append(seenTargets, target)
 		out = append(out, spec)
 	}
 	return out
@@ -226,11 +164,63 @@ func parseBindRoots(raw string) []string {
 	return roots
 }
 
+// hasControlChar reports whether s contains an ASCII control character (0x00-0x1f or 0x7f).
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanExtraBindTarget validates and canonicalizes a container mount target.
+// It accepts only clean absolute POSIX paths strictly under WorkerExtraBindRoot
+// (/mnt/extra), with non-empty relative segments, no "." or ".." segments, no
+// control characters, no backslashes and no ':'. A single trailing slash is
+// trimmed so /mnt/extra/kb/ normalizes to /mnt/extra/kb.
+func cleanExtraBindTarget(raw string) (string, string) {
+	if raw == "" {
+		return "", "host and container paths must be absolute"
+	}
+	if hasControlChar(raw) {
+		return "", "container path must not contain control characters"
+	}
+	if strings.ContainsAny(raw, `\:`) {
+		return "", fmt.Sprintf("container path %q contains a disallowed character", raw)
+	}
+	if !strings.HasPrefix(raw, "/") {
+		return "", "host and container paths must be absolute"
+	}
+	if raw == "/" {
+		return "", "mounting / is not allowed"
+	}
+	trimmed := strings.TrimSuffix(raw, "/")
+	if trimmed == "" {
+		return "", fmt.Sprintf("container path %q is not clean", raw)
+	}
+	segs := strings.Split(trimmed[1:], "/")
+	for _, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Sprintf("container path %q must contain only clean relative segments under %s", raw, WorkerExtraBindRoot)
+		}
+	}
+	clean := "/" + strings.Join(segs, "/")
+	if clean == WorkerExtraBindRoot || !posixPathWithin(WorkerExtraBindRoot, clean) {
+		return "", fmt.Sprintf("container path %s must sit strictly under %s (outside /workspace)", clean, WorkerExtraBindRoot)
+	}
+	return clean, ""
+}
+
 // normalizeExtraBind validates one HOST:CONTAINER[:ro] spec against the policy. On
 // success it returns the canonical spec to mount -- the symlink-resolved host
-// source, the cleaned container path, and an explicit ro mode -- and an empty
-// reason. Otherwise it returns an empty spec and a short reason.
+// source, the cleaned container path under WorkerExtraBindRoot, and an explicit
+// ro mode -- and an empty reason. Otherwise it returns an empty spec and a short
+// reason.
 func normalizeExtraBind(entry string, p extraBindPolicy) (spec, reason string) {
+	if hasControlChar(entry) {
+		return "", "bind spec must not contain control characters"
+	}
 	parts := strings.Split(entry, ":")
 	if len(parts) < 2 || len(parts) > 3 {
 		return "", "want HOST:CONTAINER[:ro]"
@@ -246,21 +236,21 @@ func normalizeExtraBind(entry string, p extraBindPolicy) (spec, reason string) {
 	}
 
 	host := filepath.Clean(parts[0])
-	container := filepath.Clean(parts[1])
-
-	if !filepath.IsAbs(host) || !filepath.IsAbs(container) {
+	if !filepath.IsAbs(host) {
 		return "", "host and container paths must be absolute"
 	}
-	if host == "/" || container == "/" {
+	if host == "/" {
 		return "", "mounting / is not allowed"
 	}
 
-	// Container target: an extra bind may only land strictly under the per-task
-	// /workspace mount. Refuse /workspace itself (it would shadow the whole task
-	// workspace) and anything outside it (system paths, the exec wrap, the tmpfs
-	// mounts, /).
-	if container == workerWorkspace || !bindWithin(workerWorkspace, container) {
-		return "", fmt.Sprintf("container path %s must sit strictly under %s", container, workerWorkspace)
+	// Container target: an extra bind may only land strictly under the
+	// dedicated, root-owned, read-only prefix WorkerExtraBindRoot (/mnt/extra).
+	// /workspace (and /workspace/...) and every system or tmpfs path are
+	// refused so neither the worker nor an MCP container can plant a symlink
+	// on any component of the mount target.
+	container, reason := cleanExtraBindTarget(parts[1])
+	if reason != "" {
+		return "", reason
 	}
 
 	// Cheap name check before touching the filesystem.
@@ -318,14 +308,43 @@ func normalizeExtraBind(entry string, p extraBindPolicy) (spec, reason string) {
 			return "", r
 		}
 	}
-	// A ':' in the resolved source (reachable via a symlink whose target holds one)
-	// would make the HOST:CONTAINER:ro spec parse as extra fields, and Docker rejects
-	// the whole bind list. Refuse it rather than emit a spec Docker cannot use.
+	// A ':' or control char in the resolved source (reachable via a symlink whose
+	// target holds one) would break the HOST:CONTAINER:ro spec Docker parses.
+	// Refuse it rather than emit a spec Docker cannot use.
 	if strings.ContainsRune(realSource, ':') {
 		return "", fmt.Sprintf("host path %s resolves to %s, which contains ':' and cannot be expressed as a bind spec", host, realSource)
 	}
+	if hasControlChar(realSource) {
+		return "", fmt.Sprintf("host path %s resolves to a path containing control characters", host)
+	}
 
 	return realSource + ":" + container + ":ro", ""
+}
+
+// posixPathWithin reports whether clean POSIX path p equals or sits strictly
+// beneath root. Used for Linux container paths regardless of host OS.
+func posixPathWithin(root, p string) bool {
+	root = path.Clean(root)
+	p = path.Clean(p)
+	if p == root {
+		return true
+	}
+	if root == "/" {
+		return strings.HasPrefix(p, "/")
+	}
+	return strings.HasPrefix(p, root+"/")
+}
+
+// posixPathOverlaps returns the first path in existing that p equals, sits
+// beneath, or wraps as a parent, and whether any overlapped.
+func posixPathOverlaps(p string, existing []string) (string, bool) {
+	p = path.Clean(p)
+	for _, prev := range existing {
+		if posixPathWithin(prev, p) || posixPathWithin(p, prev) {
+			return prev, true
+		}
+	}
+	return "", false
 }
 
 // bindWithin reports whether p is equal to or strictly beneath root. Both are
