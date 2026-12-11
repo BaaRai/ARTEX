@@ -1,14 +1,4 @@
 import { type AgentFilterOption, resolveDraftAgentKey } from "@/lib/chat-agent-filter";
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
-import { setSlice } from "@/lib/reducers/slice";
-
-export type DraftChatRequest = "send" | "upload";
 
 export type DraftChatForm = {
   agentKey: string;
@@ -19,16 +9,9 @@ export type DraftChatForm = {
 
 export type DraftChatState = {
   form: DraftChatForm;
-  /**
-   * `send` creates the conversation and sends the first message; `upload` creates it
-   * and uploads the picked files. Both stay pending on success, because the parent
-   * switches to the new conversation; only a failure finishes them.
-   */
-  requests: Requests<DraftChatRequest>;
 };
 
 export type DraftChatAction =
-  | RequestAction<DraftChatRequest>
   | { type: "agentChanged"; agentKey: string }
   /** The agent list or the sidebar filter changed: keep, default or fall back the picked agent. */
   | {
@@ -42,7 +25,6 @@ export type DraftChatAction =
 
 export const initialDraftChatState: DraftChatState = {
   form: { agentKey: "", llmProfileId: null, input: "" },
-  requests: createRequests<DraftChatRequest>(["send", "upload"]),
 };
 
 function patchForm(state: DraftChatState, patch: Partial<DraftChatForm>): DraftChatState {
@@ -53,9 +35,6 @@ function patchForm(state: DraftChatState, patch: Partial<DraftChatForm>): DraftC
 }
 
 export function draftChatReducer(state: DraftChatState, action: DraftChatAction): DraftChatState {
-  if (isRequestAction<DraftChatRequest>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
     case "agentChanged":
       return patchForm(state, { agentKey: action.agentKey });

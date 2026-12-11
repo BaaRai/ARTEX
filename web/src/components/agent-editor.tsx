@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { type QueryObserverResult, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { EyeIcon, GitCompareIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -37,7 +38,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { Agent, AgentTrigger, Tool } from "@/lib/types";
+import { queryKeys } from "@/lib/query/keys";
+import type { Agent, AgentDetail, AgentTrigger, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 // Renders a translated string, turning <b>…</b> spans into bold elements, so a sentence with emphasis stays one key.
@@ -49,19 +51,46 @@ function rich(s: string): React.ReactNode[] {
 // only usable when capture is on. Keep this list in sync with traffic.SeedToolMetas.
 const TRAFFIC_TOOL_KEYS = new Set(["traffic_search", "traffic_get"]);
 
+// biome-ignore-start lint/suspicious/noUnnecessaryConditions: the backend may send null for nil slices/strings despite the type.
+function agentLists(d: AgentDetail | undefined) {
+  return { versions: d?.versions ?? [], variables: d?.variables ?? [], llmProfiles: d?.llm_profiles ?? [] };
+}
+
+function agentDefaults(d: AgentDetail | undefined) {
+  return {
+    wrapup: d?.wrapup_default ?? "",
+    wrapupTurns: d?.wrapup_max_turns_default ?? 5,
+    ttSupported: !!d?.task_timeout_wrapup_supported,
+    ttWrapup: d?.task_timeout_wrapup_default ?? "",
+    ttTurns: d?.task_timeout_wrapup_max_turns_default ?? 5,
+  };
+}
+// biome-ignore-end lint/suspicious/noUnnecessaryConditions: see above.
+
+function useLoadFailedToast(query: Pick<QueryObserverResult, "error" | "errorUpdatedAt">) {
+  const { error, errorUpdatedAt } = query;
+  React.useEffect(() => {
+    if (error && errorUpdatedAt) toast.error(t("Load failed: {error}", { error: error.message }));
+  }, [error, errorUpdatedAt]);
+}
+
 // AgentEditor is the tabbed editor for one agent, used inside the agents-page
 // drawer (and reused full-page for deep links). Tabs: Config & Prompt / MCP / Skill /
 // Tools. Config + prompt save as before; visibility + tool bindings toggle live.
 export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?: () => void }) {
   const [state, dispatch] = React.useReducer(agentEditorReducer, initialAgentEditorState);
-  const { detail, loaded, versions, variables, llmProfiles } = state.agent;
+  const queryClient = useQueryClient();
+  const agentQuery = useQuery({ queryKey: queryKeys.getAgent(agentKey), queryFn: () => api.getAgent(agentKey) });
+  const detail = agentQuery.isError ? null : (agentQuery.data ?? null);
+  const loaded = !agentQuery.isPending;
+  const { versions, variables, llmProfiles } = agentLists(agentQuery.data);
   const {
     wrapup: wrapupDefault,
     wrapupTurns: wrapupTurnsDefault,
     ttSupported,
     ttWrapup: ttWrapupDefault,
     ttTurns: ttTurnsDefault,
-  } = state.defaults;
+  } = agentDefaults(agentQuery.data);
   const {
     prompt,
     maxTurns,
@@ -75,43 +104,30 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     ttTurns,
   } = state.form;
   const { mcp: mcpVisible, skill: skillVisible } = state.visibility;
-  const { mcp, skills, tools, settings } = state.catalog;
   const { viewing: viewVer, diffing: diffVer } = state.versionDialogs;
   const { preview } = state;
   const setForm = (patch: Partial<AgentEditorForm>) => dispatch({ type: "formFieldChanged", patch });
 
-  React.useEffect(() => {
-    api
-      .mcpServers()
-      .then((v) => dispatch({ type: "catalogLoaded", patch: { mcp: v } }))
-      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
-    api
-      .skills()
-      .then((v) => dispatch({ type: "catalogLoaded", patch: { skills: v } }))
-      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
-    api
-      .tools()
-      .then((v) => dispatch({ type: "catalogLoaded", patch: { tools: v } }))
-      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
-    api
-      .settings()
-      .then((v) => dispatch({ type: "catalogLoaded", patch: { settings: v } }))
-      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
-  }, []);
+  const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
+  const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
+  const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
+  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
+  useLoadFailedToast(mcpQuery);
+  useLoadFailedToast(skillsQuery);
+  useLoadFailedToast(toolsQuery);
+  useLoadFailedToast(settingsQuery);
+  const mcp = mcpQuery.data ?? [];
+  const skills = skillsQuery.data ?? [];
+  const tools = toolsQuery.data ?? [];
+  const settings = settingsQuery.data ?? null;
   // global gates: traffic tools need traffic capture, web search needs the master switch.
   const captureOn = !!settings?.traffic_capture;
   const webSearchGlobalOn = !!settings?.web_search_enabled;
 
-  const reload = React.useCallback(() => {
-    api
-      .getAgent(agentKey)
-      .then((d) => dispatch({ type: "agentLoaded", detail: d }))
-      .catch(() => dispatch({ type: "agentLoadFailed" }))
-      .finally(() => dispatch({ type: "agentLoadFinished" }));
-  }, [agentKey]);
   React.useEffect(() => {
-    reload();
-  }, [reload]);
+    if (agentQuery.data && agentQuery.dataUpdatedAt) dispatch({ type: "agentLoaded", detail: agentQuery.data });
+  }, [agentQuery.data, agentQuery.dataUpdatedAt]);
+  const reload = () => void queryClient.invalidateQueries({ queryKey: queryKeys.getAgent(agentKey) });
 
   async function doPreview() {
     try {
@@ -240,7 +256,9 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     const on = tool.agents.includes(agentKey);
     const nextAgents = on ? tool.agents.filter((k) => k !== agentKey) : [...tool.agents, agentKey];
     // optimistic update
-    dispatch({ type: "toolAgentsChanged", key: tool.key, agents: nextAgents });
+    queryClient.setQueryData<Tool[]>(queryKeys.tools(), (cur) =>
+      cur?.map((x) => (x.key === tool.key ? { ...x, agents: nextAgents } : x)),
+    );
     try {
       await api.saveTool(tool.key, {
         description: tool.description,
@@ -253,10 +271,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     } catch (e) {
       toast.error(t("Failed to save tool bindings: {error}", { error: (e as Error).message }));
       reload();
-      api
-        .tools()
-        .then((v) => dispatch({ type: "catalogLoaded", patch: { tools: v } }))
-        .catch((error) => console.error("Failed to reload tools after saving bindings:", error));
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tools() });
     }
   }
 
@@ -906,7 +921,10 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
 // in parallel with the base user message + auto context appended by the backend.
 function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent }) {
   const [state, dispatch] = React.useReducer(agentTriggersTabReducer, agent, createAgentTriggersTabState);
-  const { triggers, tools } = state;
+  const queryClient = useQueryClient();
+  const triggers =
+    useQuery({ queryKey: queryKeys.agentTriggers(agentKey), queryFn: () => api.agentTriggers(agentKey) }).data ?? [];
+  const tools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }).data ?? [];
   // post-trigger handling policy (per agent); initial value comes from agent detail, saved on change.
   const { runMode, mergeMode, maxParallel } = state.behavior;
   const { editingId, form } = state.editor;
@@ -926,7 +944,6 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     taskCreateMsg,
     toolNames,
   } = form;
-  const saving = state.requests.save.pending;
   const setForm = (patch: Partial<TriggerForm>) => dispatch({ type: "formFieldChanged", patch });
   React.useEffect(() => {
     dispatch({
@@ -951,24 +968,37 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     }
   }
 
-  const reload = React.useCallback(() => {
-    api
-      .agentTriggers(agentKey)
-      .then((v) => dispatch({ type: "triggersLoaded", triggers: v }))
-      .catch(() => dispatch({ type: "triggersLoaded", triggers: [] }));
-  }, [agentKey]);
-  React.useEffect(() => {
-    reload();
-  }, [reload]);
-  React.useEffect(() => {
-    api
-      .tools()
-      .then((v) => dispatch({ type: "toolsLoaded", tools: v }))
-      .catch(() => dispatch({ type: "toolsLoaded", tools: [] }));
-  }, []);
+  const reload = () => void queryClient.invalidateQueries({ queryKey: queryKeys.agentTriggers(agentKey) });
+
+  const save = useMutation({
+    mutationFn: async ({
+      id,
+      body,
+    }: {
+      id: number | null;
+      body: Omit<Parameters<typeof api.createTrigger>[1], "enabled">;
+    }) => {
+      if (id != null) {
+        const cur = triggers.find((x) => x.id === id);
+        await api.updateTrigger(id, { ...body, enabled: cur?.enabled ?? true });
+      } else {
+        await api.createTrigger(agentKey, { ...body, enabled: true });
+      }
+    },
+    onSuccess: (_, { id }) => {
+      toast.success(id != null ? t("Changes saved") : t("Trigger added"));
+      dispatch({ type: "formReset" });
+      reload();
+    },
+    onError: (e, { id }) => {
+      const error = e.message;
+      toast.error(id != null ? t("Save failed: {error}", { error }) : t("Add failed: {error}", { error }));
+    },
+  });
+  const saving = save.isPending;
 
   // submit creates or saves changes based on editingId; editing keeps the trigger's enabled state.
-  async function submit() {
+  function submit() {
     const n = onInterval ? Math.max(1, Math.floor(Number(intervalSec) || 0)) : 0;
     if (n === 0 && !onFinding && !onGoalMet && !onTaskTimeout && !onToolCall && !onTaskCreate) {
       toast.error(t("Select at least one trigger condition"));
@@ -993,24 +1023,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       task_create_message: taskCreateMsg.trim(),
       tool_names: onToolCall ? toolNames : [],
     };
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      if (editingId != null) {
-        const cur = triggers.find((x) => x.id === editingId);
-        await api.updateTrigger(editingId, { ...body, enabled: cur?.enabled ?? true });
-        toast.success(t("Changes saved"));
-      } else {
-        await api.createTrigger(agentKey, { ...body, enabled: true });
-        toast.success(t("Trigger added"));
-      }
-      dispatch({ type: "formReset" });
-      reload();
-    } catch (e) {
-      const error = (e as Error).message;
-      toast.error(editingId != null ? t("Save failed: {error}", { error }) : t("Add failed: {error}", { error }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+    save.mutate({ id: editingId, body });
   }
   async function toggleEnabled(trg: AgentTrigger) {
     try {

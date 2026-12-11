@@ -40,4 +40,7 @@ export const queryKeys = {
   ssTasks: (page: number, size: number, search: string) => ["ssTasks", page, size, search] as const,
   taskTemplates: () => ["taskTemplates"] as const,
   taskCategories: () => ["taskCategories"] as const,
+  conversations: () => ["conversations"] as const,
+  getAgent: (key: string) => ["getAgent", key] as const,
+  agentTriggers: (key: string) => ["agentTriggers", key] as const,
 };
