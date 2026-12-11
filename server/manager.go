@@ -570,6 +570,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 					log.Printf("[traffic/transparent] opt-in transparent TCP listener on %s (Linux IPv4 SO_ORIGINAL_DST)", bound)
 				}
 			}
+			// In sandbox required mode WebFetch and the http tools dial this
+			// proxy while capture is on: the sandbox dialer opens this exact
+			// address as a proxy hop instead of checking it as a target, and
+			// pins the connection so the proxy's own dial of the target is
+			// made by the task egress policy.
+			agent.SetSandboxRecordingProxy(tr.ProxyAddr(), tr.PinUpstream)
 			go func() {
 				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
 				if err := tr.Start(); err != nil {
@@ -1003,6 +1009,16 @@ func (m *Manager) ProxyCACert() string {
 		return ""
 	}
 	return m.traffic.CACertPath()
+}
+
+// ProxyCaptureToken is the recording proxy's capture token while traffic
+// capture is on, "" while it is off: the secret a sandbox egress proxy
+// presents to open the capture chain (traffic.CaptureMarkerUser).
+func (m *Manager) ProxyCaptureToken() string {
+	if m.traffic == nil || !m.TrafficEnabled() {
+		return ""
+	}
+	return m.traffic.CaptureToken()
 }
 
 // globalProxyReader is the slice of *db.DB needed to load global_proxy at

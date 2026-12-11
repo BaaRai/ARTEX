@@ -237,16 +237,127 @@ function equivalentApprovedHostRow(rows: TaskScopeRow[], taskId: string | undefi
   return null;
 }
 
+type ScopeNetwork = { family: 4 | 6; bytes: number[]; bits: number; mapped: boolean };
+
+function maskedBytes(bytes: number[], bits: number): number[] {
+  const masked = [...bytes];
+  const wholeBytes = Math.floor(bits / 8);
+  const remaining = bits % 8;
+  if (remaining !== 0) masked[wholeBytes] &= (0xff << (8 - remaining)) & 0xff;
+  masked.fill(0, Math.ceil(bits / 8));
+  return masked;
+}
+
+// Parse the address forms PostgreSQL can return for task_scope.net. Coverage is
+// checked on bytes so IPv4 and IPv6 stay separate, as they do in netip.Prefix.
+function parseScopeNetwork(value: string): ScopeNetwork | null {
+  const v = value.trim();
+  const slash = v.lastIndexOf("/");
+  if (slash !== v.indexOf("/")) return null;
+  const address = slash < 0 ? v : v.slice(0, slash);
+  const prefix = slash < 0 ? null : v.slice(slash + 1);
+  if (!address || /\s/.test(address) || (prefix !== null && !/^\d+$/.test(prefix))) return null;
+
+  const ipv4 = canonicalIPv4(address);
+  if (ipv4) {
+    const bits = prefix === null ? 32 : Number(prefix);
+    if (!Number.isInteger(bits) || bits < 0 || bits > 32) return null;
+    const bytes = ipv4.split(".").map(Number);
+    return { family: 4, bytes: maskedBytes(bytes, bits), bits, mapped: false };
+  }
+
+  const groups = parseIPv6(address);
+  if (!groups) return null;
+  const bits = prefix === null ? 128 : Number(prefix);
+  if (!Number.isInteger(bits) || bits < 0 || bits > 128) return null;
+  const bytes = groups.flatMap((group) => [group >> 8, group & 0xff]);
+  const masked = maskedBytes(bytes, bits);
+  const mapped = masked.slice(0, 10).every((byte) => byte === 0) && masked[10] === 0xff && masked[11] === 0xff;
+  return { family: 6, bytes: masked, bits, mapped };
+}
+
+function networkContains(grant: ScopeNetwork, pending: ScopeNetwork): boolean {
+  // The sandbox converts mapped prefixes of /96 or narrower to IPv4, but the
+  // target gate does not unmap the grant. Such a grant is not safe to hide.
+  if (grant.mapped) return false;
+  if (pending.mapped && (grant.family !== 4 || pending.bits < 96)) return false;
+  const target: ScopeNetwork = pending.mapped
+    ? { family: 4, bytes: pending.bytes.slice(12), bits: pending.bits - 96, mapped: false }
+    : pending;
+  if (grant.family !== target.family || grant.bits > target.bits) return false;
+  const wholeBytes = Math.floor(grant.bits / 8);
+  for (let i = 0; i < wholeBytes; i++) {
+    if (grant.bytes[i] !== target.bytes[i]) return false;
+  }
+  const remaining = grant.bits % 8;
+  if (remaining === 0) return true;
+  const mask = (0xff << (8 - remaining)) & 0xff;
+  return (grant.bytes[wholeBytes] & mask) === (target.bytes[wholeBytes] & mask);
+}
+
+function networkOverlaps(a: ScopeNetwork, b: ScopeNetwork): boolean {
+  return a.family === b.family && (networkContains(a, b) || networkContains(b, a));
+}
+
+// Keep this list in sync with sandbox/policy.go defaultDeniedPrefixes. Without
+// ARTEX_KUBE_CLUSTER_CIDRS, the Kubernetes backend drops a scope network that
+// overlaps any of these prefixes, so such a grant cannot safely cover another row.
+const defaultDeniedPrefixes = [
+  "0.0.0.0/8",
+  "10.0.0.0/8",
+  "100.64.0.0/10",
+  "100.100.100.200/32",
+  "127.0.0.0/8",
+  "168.63.129.16/32",
+  "169.254.0.0/16",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "224.0.0.0/4",
+  "240.0.0.0/4",
+  "::/128",
+  "::1/128",
+  "fc00::/7",
+  "fe80::/10",
+  "fd00:ec2::254/128",
+  "ff00::/8",
+  "2001::/23",
+  "2001:db8::/32",
+  "3fff::/20",
+  "2002::/16",
+].map((value) => parseScopeNetwork(value) as ScopeNetwork);
+
+// Both sandbox backends refuse the NAT64 form (sandbox/never.go nat64Prefix,
+// policy.go ipInScopeCIDR) of any denied IPv4 address, and configured Never
+// ranges are not known here, so a grant overlapping the NAT64 well-known
+// prefix cannot safely cover another row.
+const coverageUnsafePrefixes = [...defaultDeniedPrefixes, parseScopeNetwork("64:ff9b::/96") as ScopeNetwork];
+
+// Mirrors intercept/target_gate.go scopeGrantCover and sandbox egress CIDR
+// containment for ip/cidr grants. Company snapshots and domain coverage are
+// deliberately not considered; when enforcement differs, the row stays pending.
+function scopeGrantCovers(grants: ScopeNetwork[], pending: TaskScopeRow): boolean {
+  if (pending.kind !== "ip" && pending.kind !== "cidr") return false;
+  const pendingNet = parseScopeNetwork(pending.net ?? "");
+  return pendingNet !== null && grants.some((grant) => networkContains(grant, pendingNet));
+}
+
 // Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go);
 // an approved row inherited from a source task grants nothing, so it must not mask a pending
 // own row. A key approved here still clears identical inherited rows from the list.
 export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): ScopeApproval[] {
   const ownTaskID = Number(taskId);
   const approved = new Set<string>();
+  const grants: ScopeNetwork[] = [];
   for (const row of rows) {
     if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
-    if (target) approved.add(`${target.kind}:${target.value}`);
+    if (!target) continue;
+    approved.add(`${target.kind}:${target.value}`);
+    if (row.kind !== "ip" && row.kind !== "cidr") continue;
+    const grant = parseScopeNetwork(row.net ?? "");
+    if (grant !== null && !grant.mapped && !coverageUnsafePrefixes.some((denied) => networkOverlaps(grant, denied))) {
+      grants.push(grant);
+    }
   }
   const seen = new Set<string>();
   const pending: ScopeApproval[] = [];
@@ -255,7 +366,7 @@ export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): Sco
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     const key = `${target.kind}:${target.value}`;
-    if (approved.has(key) || seen.has(key)) continue;
+    if (approved.has(key) || scopeGrantCovers(grants, row) || seen.has(key)) continue;
     seen.add(key);
     pending.push({
       key,
