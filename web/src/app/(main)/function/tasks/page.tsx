@@ -127,7 +127,7 @@ import { api } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
-import { POLL } from "@/lib/query/client";
+import { POLL, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
@@ -458,7 +458,8 @@ export default function TasksPage() {
 
   const applyTaskCategoryMove = React.useCallback(
     (taskID: string, category: TaskCategory | null) => {
-      queryClient.setQueryData(
+      void writeQueryData(
+        queryClient,
         queryKeys.tasks(companyId),
         (current: Awaited<ReturnType<typeof api.tasks>> | undefined) =>
           current && { ...current, tasks: moveTaskCategory(current.tasks, taskID, category) },

@@ -47,7 +47,7 @@ import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
-import { POLL } from "@/lib/query/client";
+import { POLL, writeQueriesData, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { statusMeta } from "@/lib/status";
 import type {
@@ -380,16 +380,18 @@ export default function FindingsPage() {
 
   // setFindings rewrites the same finding in every cached page of both views at once, so switching views never shows stale state.
   const setFindings = (update: (current: Finding[]) => Finding[]) => {
-    queryClient.setQueriesData<FindingsPageData>({ queryKey: queryKeys.findingsPage(resultFilters) }, (current) =>
-      current ? { ...current, items: update(current.items) } : current,
+    void writeQueriesData<FindingsPageData>(
+      queryClient,
+      { queryKey: queryKeys.findingsPage(resultFilters) },
+      (current) => (current ? { ...current, items: update(current.items) } : current),
     );
   };
 
   const decrementFindingTotals = () => {
-    queryClient.setQueryData<FindingsPageData>(flatKey, (current) =>
+    void writeQueryData<FindingsPageData>(queryClient, flatKey, (current) =>
       current ? { ...current, total: Math.max(0, current.total - 1) } : current,
     );
-    queryClient.setQueryData<FindingGroupsPage>(queryKeys.findingGroups(groupsParams), (current) =>
+    void writeQueryData<FindingGroupsPage>(queryClient, queryKeys.findingGroups(groupsParams), (current) =>
       current ? { ...current, finding_total: Math.max(0, current.finding_total - 1) } : current,
     );
   };
@@ -659,7 +661,7 @@ export default function FindingsPage() {
 
   const markRetestStarted = async (retest: ActiveFindingRetest) => {
     await queryClient.cancelQueries({ queryKey: queryKeys.activeFindingRetests() });
-    queryClient.setQueryData<ActiveFindingRetest[]>(queryKeys.activeFindingRetests(), (rows = []) => [
+    void writeQueryData<ActiveFindingRetest[]>(queryClient, queryKeys.activeFindingRetests(), (rows = []) => [
       ...rows.filter((item) => item.finding_id !== retest.finding_id),
       retest,
     ]);

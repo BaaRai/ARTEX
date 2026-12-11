@@ -23,6 +23,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { InterceptAction, InterceptRule, JudgeConfig, JudgeDayUsage, Tool } from "@/lib/types";
 
@@ -163,13 +164,16 @@ function JudgeCard() {
   const configQuery = useQuery({ queryKey: queryKeys.interceptGetJudgeConfig(), queryFn: api.interceptGetJudgeConfig });
   const profilesQuery = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles });
   const profiles = profilesQuery.data ?? [];
-  const loading = configQuery.isPending || profilesQuery.isPending;
+  const loading = !configQuery.isFetchedAfterMount || profilesQuery.isPending;
   const loadError = configQuery.error ?? profilesQuery.error;
   const judgeConfig = configQuery.data;
 
+  const seeded = React.useRef(false);
   React.useEffect(() => {
-    if (judgeConfig) dispatch({ type: "configLoaded", cfg: judgeConfig });
-  }, [judgeConfig]);
+    if (seeded.current || !judgeConfig || !configQuery.isFetchedAfterMount) return;
+    seeded.current = true;
+    dispatch({ type: "configLoaded", cfg: judgeConfig });
+  }, [judgeConfig, configQuery.isFetchedAfterMount]);
 
   React.useEffect(() => {
     if (loadError) toast.error(t("Failed to load model fallback config: {error}", { error: loadError.message }));
@@ -193,6 +197,7 @@ function JudgeCard() {
     onSuccess: async () => {
       toast.success(t("Model fallback config saved"));
       // read back: if the prompt was cleared, the built-in template is refilled
+      await queryClient.cancelQueries({ queryKey: queryKeys.interceptGetJudgeConfig() });
       await Promise.all([
         queryClient
           .fetchQuery({ queryKey: queryKeys.interceptGetJudgeConfig(), queryFn: api.interceptGetJudgeConfig })
@@ -213,7 +218,7 @@ function JudgeCard() {
       return api.interceptGetJudgeConfig();
     },
     onSuccess: (j) => {
-      queryClient.setQueryData(queryKeys.interceptGetJudgeConfig(), j);
+      void writeQueryData(queryClient, queryKeys.interceptGetJudgeConfig(), j);
       dispatch({ type: "configLoaded", cfg: j });
       toast.success(t("Built-in default template restored"));
     },
@@ -545,7 +550,7 @@ export default function InterceptPage() {
     mutationFn: (tools: string[]) => api.interceptSetToolConfig(tools),
     onSuccess: (_, tools) => {
       toast.success(t("Interception scope saved"));
-      queryClient.setQueryData(queryKeys.interceptGetToolConfig(), { enabled_tools: tools });
+      void writeQueryData(queryClient, queryKeys.interceptGetToolConfig(), { enabled_tools: tools });
       dispatch({ type: "scopeOpenChanged", open: false });
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),

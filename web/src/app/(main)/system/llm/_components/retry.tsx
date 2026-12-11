@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { LLMRetryOverride, LLMRetryPolicy, LLMRetryRule } from "@/lib/types";
 
@@ -310,7 +311,7 @@ export function RetryPolicyPanel() {
   const saveMutation = useMutation({
     mutationFn: api.saveLLMRetryPolicy,
     onSuccess: (saved) => {
-      queryClient.setQueryData(queryKeys.llmRetryPolicy(), saved);
+      void writeQueryData(queryClient, queryKeys.llmRetryPolicy(), saved);
       toast.success(t("Saved; takes effect immediately (calls already in flight still use the old parameters)"));
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),

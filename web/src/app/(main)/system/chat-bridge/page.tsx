@@ -15,7 +15,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { POLL } from "@/lib/query/client";
+import { POLL, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { ChatBridge, ChatBridgeStatus } from "@/lib/types";
 
@@ -94,7 +94,7 @@ export default function ChatBridgePage() {
       });
     },
     onSuccess: (saved) => {
-      queryClient.setQueryData<ChatBridge[]>(queryKeys.chatBridges(), (list = []) =>
+      void writeQueryData<ChatBridge[]>(queryClient, queryKeys.chatBridges(), (list = []) =>
         list.some((x) => x.kind === KIND) ? list.map((x) => (x.kind === KIND ? saved : x)) : [...list, saved],
       );
       dispatch({ type: "formReset", bridge: saved });

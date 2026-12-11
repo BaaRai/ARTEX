@@ -40,7 +40,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
-import { POLL } from "@/lib/query/client";
+import { POLL, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type {
   InterceptApprovalFilter,
@@ -959,17 +959,17 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       // Optimistically mark the history row decided and drop it from the independent
       // pending queue for instant feedback; the re-fetch below reconciles with server truth.
       const at = new Date().toISOString();
-      queryClient.setQueryData(historyKey, (old: typeof historyQuery.data) =>
+      void writeQueryData(queryClient, historyKey, (old: typeof historyQuery.data) =>
         old
           ? {
               ...old,
               items: old.items.map((row) =>
-                row.id === id ? { ...row, status: decision, decided_by: "human", decided_at: at } : row,
+                row.id === id ? { ...row, status: decision, decided_by: "human" as const, decided_at: at } : row,
               ),
             }
           : old,
       );
-      queryClient.setQueryData(queryKeys.interceptPending(), (old: InterceptPending[] | undefined) =>
+      void writeQueryData(queryClient, queryKeys.interceptPending(), (old: InterceptPending[] | undefined) =>
         old?.filter((row) => row.id !== id),
       );
       dispatch({ type: "revisionBumped" });

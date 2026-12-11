@@ -18,7 +18,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { POLL } from "@/lib/query/client";
+import { POLL, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { FindingRetest } from "@/lib/types";
 
@@ -167,7 +167,7 @@ export function FindingRetestPanel({
           onClose={() => setOpen(false)}
           onStarted={async (retest) => {
             await queryClient.cancelQueries({ queryKey: retestsKey });
-            queryClient.setQueryData<FindingRetest[]>(retestsKey, (rows = []) => [
+            void writeQueryData<FindingRetest[]>(queryClient, retestsKey, (rows = []) => [
               retest,
               ...rows.filter((item) => item.id !== retest.id),
             ]);

@@ -50,7 +50,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
     }
   }
 
-  const maxPage = Math.max(1, Math.ceil(total / pageSize));
+  const maxPage = Math.max(1, page, Math.ceil(total / pageSize));
 
   return (
     <div className="flex flex-col gap-3">

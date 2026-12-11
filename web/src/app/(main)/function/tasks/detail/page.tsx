@@ -49,7 +49,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { POLL } from "@/lib/query/client";
+import { POLL, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { InterceptPendingSummary, LLMProfile, Stats, Task } from "@/lib/types";
 
@@ -288,8 +288,8 @@ function TaskDetailInner() {
   };
 
   const setPaused = (next: boolean) => {
-    queryClient.setQueryData<Task>(queryKeys.task(id), (cur) => cur && { ...cur, paused: next });
-    queryClient.setQueryData<Stats>(queryKeys.stats(id), (cur) =>
+    void writeQueryData<Task>(queryClient, queryKeys.task(id), (cur) => cur && { ...cur, paused: next });
+    void writeQueryData<Stats>(queryClient, queryKeys.stats(id), (cur) =>
       cur?.active_task ? { ...cur, active_task: { ...cur.active_task, paused: next } } : cur,
     );
   };

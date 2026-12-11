@@ -33,7 +33,7 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { canSubmitWaiver, frontierProgressPct, MAX_WAIVER_REASON_LEN } from "@/lib/coverage-frontier";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
-import { POLL } from "@/lib/query/client";
+import { POLL, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
@@ -222,7 +222,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const removeGoal = async (g: TaskGoal) => {
-    queryClient.setQueryData<{ goals: TaskGoal[] }>(
+    void writeQueryData<{ goals: TaskGoal[] }>(
+      queryClient,
       queryKeys.taskGoals(taskId),
       (cur) => cur && { goals: cur.goals.filter((x) => x.id !== g.id) },
     );
@@ -259,7 +260,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const removeConstraint = async (c: TaskConstraint) => {
-    queryClient.setQueryData<{ constraints: TaskConstraint[] }>(
+    void writeQueryData<{ constraints: TaskConstraint[] }>(
+      queryClient,
       queryKeys.taskConstraints(taskId),
       (cur) => cur && { constraints: cur.constraints.filter((x) => x.id !== c.id) },
     );
@@ -286,7 +288,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const removeScope = async (row: TaskScopeRow) => {
-    queryClient.setQueryData<{ scope: TaskScopeRow[] }>(
+    void writeQueryData<{ scope: TaskScopeRow[] }>(
+      queryClient,
       queryKeys.taskScope(taskId),
       (cur) => cur && { scope: cur.scope.filter((s) => s.id !== row.id) },
     );
@@ -298,7 +301,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const reopenIntents = (reopen: (intent: TaskNode) => boolean) =>
-    queryClient.setQueryData<TaskNode[]>(queryKeys.intents(taskId), (cur) =>
+    void writeQueryData<TaskNode[]>(queryClient, queryKeys.intents(taskId), (cur) =>
       cur?.map((i) => (reopen(i) ? { ...i, state: "open" } : i)),
     );
 
@@ -342,10 +345,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         waiveReason.trim(),
       ),
     onSuccess: (resp) => {
-      queryClient.setQueryData<TaskCoverage>(queryKeys.taskCoverage(taskId), (cur) =>
+      void writeQueryData<TaskCoverage>(queryClient, queryKeys.taskCoverage(taskId), (cur) =>
         cur?.frontier ? { ...cur, frontier: resp.frontier } : cur,
       );
-      queryClient.setQueryData(queryKeys.taskCoverageFrontier(taskId), resp.frontier);
+      void writeQueryData(queryClient, queryKeys.taskCoverageFrontier(taskId), resp.frontier);
       dispatch({ type: "frontierWaiveClosed" });
     },
   });
@@ -1443,7 +1446,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   }
 
   async function remove(r: AssetInterceptRule) {
-    queryClient.setQueryData<AssetInterceptRule[]>(queryKeys.taskInterceptRules(taskId), (cur) =>
+    void writeQueryData<AssetInterceptRule[]>(queryClient, queryKeys.taskInterceptRules(taskId), (cur) =>
       cur?.filter((x) => x.id !== r.id),
     );
     try {
@@ -1454,7 +1457,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   }
 
   async function toggle(r: AssetInterceptRule) {
-    queryClient.setQueryData<AssetInterceptRule[]>(queryKeys.taskInterceptRules(taskId), (cur) =>
+    void writeQueryData<AssetInterceptRule[]>(queryClient, queryKeys.taskInterceptRules(taskId), (cur) =>
       cur?.map((x) => (x.id === r.id ? { ...x, enabled: !x.enabled } : x)),
     );
     try {

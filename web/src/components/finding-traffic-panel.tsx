@@ -31,6 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { FindingTraffic, TrafficEvidenceRole } from "@/lib/types";
 
@@ -65,7 +66,7 @@ export function FindingTrafficPanel({
   const change = useMutation({
     mutationFn: (action: () => Promise<FindingTraffic>) => action(),
     onSuccess: (next) => {
-      queryClient.setQueryData(trafficKey, next);
+      void writeQueryData(queryClient, trafficKey, next);
       dispatch({ type: "editorChanged", patch: { binding: null } });
       onChanged();
       toast.success(t("Traffic evidence updated"));

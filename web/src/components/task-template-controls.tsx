@@ -44,6 +44,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { AssetInterceptRuleInput, TaskTemplate } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -352,7 +353,7 @@ export function TaskTemplateControls({
   const loading = templatesQuery.isPending;
 
   const upsertTemplate = (template: TaskTemplate) =>
-    queryClient.setQueryData<TaskTemplate[]>(queryKeys.taskTemplates(), (items = []) => [
+    void writeQueryData<TaskTemplate[]>(queryClient, queryKeys.taskTemplates(), (items = []) => [
       template,
       ...items.filter((item) => item.id !== template.id),
     ]);
@@ -389,7 +390,7 @@ export function TaskTemplateControls({
   };
 
   const deleteTemplate = (id: number) => {
-    queryClient.setQueryData<TaskTemplate[]>(queryKeys.taskTemplates(), (items) =>
+    void writeQueryData<TaskTemplate[]>(queryClient, queryKeys.taskTemplates(), (items) =>
       items?.filter((template) => template.id !== id),
     );
     if (selectedTemplateID === id) onSelectedTemplateIDChange(null);

@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { FindingTrafficDetail } from "@/lib/types";
 
@@ -39,7 +40,8 @@ export function TrafficEvidenceViewer({
     mutationFn: ({ binding, side, offset }: { binding: string; side: "request" | "response"; offset: number }) =>
       api.findingTrafficBody(findingId, binding, side, offset, contextTask),
     onSuccess: (next, { binding, side }) =>
-      queryClient.setQueryData<FindingTrafficDetail>(
+      void writeQueryData<FindingTrafficDetail>(
+        queryClient,
         queryKeys.findingTrafficDetail(findingId, binding, contextTask),
         (current) =>
           current ? { ...current, [side]: { ...next, content: current[side].content + next.content } } : current,

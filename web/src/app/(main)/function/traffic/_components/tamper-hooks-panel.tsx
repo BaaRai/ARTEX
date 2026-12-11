@@ -53,6 +53,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import {
   buildMatchers,
@@ -150,7 +151,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
   const toggle = useMutation({
     mutationFn: ({ hook, next }: { hook: TamperHook; next: boolean }) => api.toggleTrafficHook(hook.id, next),
     onSuccess: (updated, { hook, next }) => {
-      queryClient.setQueryData<TamperHooksListResp>(queryKeys.trafficHooks(), (prev) =>
+      void writeQueryData<TamperHooksListResp>(queryClient, queryKeys.trafficHooks(), (prev) =>
         prev ? { ...prev, hooks: (prev.hooks ?? []).map((h) => (h.id === updated.id ? updated : h)) } : prev,
       );
       toast.success(

@@ -37,6 +37,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { LLMRecordItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -140,7 +141,7 @@ export default function LLMRecordsPage() {
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
   const setRecording = useMutation({
     mutationFn: (on: boolean) => api.setSettings({ llm_record: on }),
-    onSuccess: (s) => queryClient.setQueryData(queryKeys.settings(), s),
+    onSuccess: (s) => writeQueryData(queryClient, queryKeys.settings(), s),
   });
   const recKnown = settingsQuery.data !== undefined;
   // Optimistic: show the new value while the request is in flight.

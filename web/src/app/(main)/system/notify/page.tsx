@@ -19,6 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { NotificationChannel, NotificationFilter, NotificationMeta } from "@/lib/types";
 
@@ -61,24 +62,23 @@ export default function NotifyPage() {
   const { baseURL, digestMin, summaryMax, assetsMax } = state.globals;
 
   const queryClient = useQueryClient();
-  const meta =
-    useQuery({
-      queryKey: queryKeys.notifyMeta(),
-      queryFn: () =>
-        api.notifyMeta().then(
-          (m) => {
-            dispatch({
-              type: "globalsChanged",
-              patch: { baseURL: m.public_base_url, digestMin: m.digest_interval_min },
-            });
-            return m;
-          },
-          (e: Error) => {
-            toast.error(t("Failed to load notification settings: {error}", { error: e.message }));
-            throw e;
-          },
-        ),
-    }).data ?? null;
+  const metaQuery = useQuery({ queryKey: queryKeys.notifyMeta(), queryFn: api.notifyMeta });
+  const meta = metaQuery.data ?? null;
+  const switchWrote = React.useRef(false);
+  React.useEffect(() => {
+    const m = metaQuery.data;
+    if (!m || !metaQuery.dataUpdatedAt) return;
+    if (switchWrote.current) {
+      switchWrote.current = false;
+      return;
+    }
+    dispatch({ type: "globalsChanged", patch: { baseURL: m.public_base_url, digestMin: m.digest_interval_min } });
+  }, [metaQuery.data, metaQuery.dataUpdatedAt]);
+  React.useEffect(() => {
+    if (metaQuery.error && metaQuery.errorUpdatedAt) {
+      toast.error(t("Failed to load notification settings: {error}", { error: metaQuery.error.message }));
+    }
+  }, [metaQuery.error, metaQuery.errorUpdatedAt]);
   // The two render limits are not part of /notify/meta; they are only exposed through /api/settings.
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
   React.useEffect(() => {
@@ -235,7 +235,11 @@ export default function NotifyPage() {
   const toggleGlobal = useMutation({
     mutationFn: (on: boolean) => api.setSettings({ notify_enabled: on }),
     onSuccess: (_, on) => {
-      queryClient.setQueryData<NotificationMeta>(queryKeys.notifyMeta(), (m) => m && { ...m, enabled: on });
+      void writeQueryData<NotificationMeta>(queryClient, queryKeys.notifyMeta(), (m) => {
+        if (!m) return m;
+        switchWrote.current = true;
+        return { ...m, enabled: on };
+      });
       toast.success(on ? t("Push enabled") : t("Push paused"));
     },
     onError: (e) => toast.error(t("Operation failed: {error}", { error: e.message })),

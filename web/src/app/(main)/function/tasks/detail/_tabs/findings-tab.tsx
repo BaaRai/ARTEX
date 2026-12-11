@@ -14,7 +14,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { POLL } from "@/lib/query/client";
+import { POLL, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
@@ -162,7 +162,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
       if (f.inherited || !f.finding_id || next === f.status) return;
       const prev = f.status;
       const setStatus = (status: FindingStatus) =>
-        queryClient.setQueryData<Finding[]>(queryKeys.findings(taskId), (cur) =>
+        void writeQueryData<Finding[]>(queryClient, queryKeys.findings(taskId), (cur) =>
           cur?.map((x) => (x.id === f.id ? { ...x, status } : x)),
         );
       setStatus(next);

@@ -18,6 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { MCPServer } from "@/lib/types";
 
@@ -40,7 +41,7 @@ export default function MCPPage() {
   const toolsQuery = useQuery({
     queryKey: queryKeys.mcpTools(editing?.id ?? 0),
     queryFn: () => api.mcpTools(editing?.id ?? 0).catch(() => []),
-    enabled: editing !== null,
+    enabled: open && editing !== null,
   });
   const tools = editing ? (toolsQuery.data ?? []) : [];
   const toolsLoading = editing !== null && toolsQuery.isPending;
@@ -91,37 +92,10 @@ export default function MCPPage() {
   }
 
   const save = useMutation({
-    mutationFn: async () => {
-      const base =
-        form.transport !== "stdio"
-          ? {
-              transport: form.transport,
-              url: form.url.trim(),
-              command: "",
-              args: [] as string[],
-              env: parseEnv(form.env), // in remote mode env holds request headers
-              insecure: form.insecure,
-              ...(Number.isFinite(Number(form.timeoutSeconds)) && Number(form.timeoutSeconds) > 0
-                ? { timeout_seconds: Number(form.timeoutSeconds) }
-                : {}),
-            }
-          : {
-              transport: "stdio" as const,
-              command: form.command.trim(),
-              args: form.args.trim() ? form.args.trim().split(/\s+/) : [],
-              env: parseEnv(form.env),
-              insecure: false,
-            };
-      await api.saveMcpServer({
-        ...(editing ? { id: editing.id } : {}),
-        name: form.name.trim(),
-        enabled: editing ? editing.enabled : true,
-        ...base,
-      });
-    },
-    onSuccess: () => {
-      toast.success(editing ? t("Saved") : t("MCP server added"));
-      if (!editing) dispatch({ type: "editorChanged", patch: { open: false } });
+    mutationFn: (server: Parameters<typeof api.saveMcpServer>[0]) => api.saveMcpServer(server),
+    onSuccess: (_, server) => {
+      toast.success(server.id !== undefined ? t("Saved") : t("MCP server added"));
+      if (server.id === undefined) dispatch({ type: "editorChanged", patch: { open: false } });
       reload();
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
@@ -140,13 +114,38 @@ export default function MCPPage() {
       toast.error(t("Please fill in the remote URL"));
       return;
     }
-    save.mutate();
+    const base =
+      form.transport !== "stdio"
+        ? {
+            transport: form.transport,
+            url: form.url.trim(),
+            command: "",
+            args: [] as string[],
+            env: parseEnv(form.env), // in remote mode env holds request headers
+            insecure: form.insecure,
+            ...(Number.isFinite(Number(form.timeoutSeconds)) && Number(form.timeoutSeconds) > 0
+              ? { timeout_seconds: Number(form.timeoutSeconds) }
+              : {}),
+          }
+        : {
+            transport: "stdio" as const,
+            command: form.command.trim(),
+            args: form.args.trim() ? form.args.trim().split(/\s+/) : [],
+            env: parseEnv(form.env),
+            insecure: false,
+          };
+    save.mutate({
+      ...(editing ? { id: editing.id } : {}),
+      name: form.name.trim(),
+      enabled: editing ? editing.enabled : true,
+      ...base,
+    });
   }
 
   const refresh = useMutation({
     mutationFn: (id: number) => api.refreshMcpServer(id),
     onSuccess: (found, id) => {
-      queryClient.setQueryData(queryKeys.mcpTools(id), found);
+      void writeQueryData(queryClient, queryKeys.mcpTools(id), found);
       toast.success(t("Found {count} tools", { count: found.length }));
       reload();
     },

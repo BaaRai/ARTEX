@@ -40,6 +40,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { MissingSkill, SkillItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -410,15 +411,24 @@ export default function SkillsPage() {
   }, [selected, skills]);
 
   const fileLoadedFor = React.useRef<Selected | null>(null);
+  const selectedAt = React.useRef(0);
   React.useEffect(() => {
     if (!selected || selected.path === null) {
       dispatch({ type: "fileCleared" });
       return;
     }
-    if (fileQuery.data === undefined || fileLoadedFor.current === selected) return;
+    selectedAt.current = Date.now();
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.readSkillFile(selected.skill, selected.path),
+      exact: true,
+    });
+  }, [selected, queryClient]);
+  React.useEffect(() => {
+    if (!selected || selected.path === null || fileQuery.data === undefined) return;
+    if (fileLoadedFor.current === selected || fileQuery.dataUpdatedAt < selectedAt.current) return;
     fileLoadedFor.current = selected;
     dispatch({ type: "fileLoaded", content: fileQuery.data });
-  }, [selected, fileQuery.data]);
+  }, [selected, fileQuery.data, fileQuery.dataUpdatedAt]);
 
   // ── Inline create ─────────────────────────────────────────────────────────
   function startCreate(skill: string, inDir: string, kind: "file" | "dir") {
@@ -498,7 +508,7 @@ export default function SkillsPage() {
   const fileSave = useMutation({
     mutationFn: (f: { skill: string; path: string; content: string }) => api.writeSkillFile(f.skill, f.path, f.content),
     onSuccess: (_, f) => {
-      queryClient.setQueryData(queryKeys.readSkillFile(f.skill, f.path), f.content);
+      void writeQueryData(queryClient, queryKeys.readSkillFile(f.skill, f.path), f.content);
       toast.success(t("Saved"));
       dispatch({ type: "fileSaved" });
     },
@@ -533,7 +543,7 @@ export default function SkillsPage() {
           ? t('Revoked visibility to "{name}"', { name: agentName })
           : t('Granted visibility to "{name}"', { name: agentName }),
       );
-      queryClient.setQueryData(queryKeys.skillVisibility(skillName), await api.skillVisibility(skillName));
+      void writeQueryData(queryClient, queryKeys.skillVisibility(skillName), await api.skillVisibility(skillName));
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
     }

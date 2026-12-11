@@ -63,7 +63,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
-import { POLL } from "@/lib/query/client";
+import { POLL, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
@@ -1498,7 +1498,7 @@ export default function ChatPage() {
                 // Insert the new conversation immediately so `selected` resolves to
                 // it on this render (switching to ChatView right away, before the
                 // async reloadConvs lands); reloadConvs then reconciles titles etc.
-                queryClient.setQueryData<Conversation[]>(queryKeys.conversations(), (items) =>
+                void writeQueryData<Conversation[]>(queryClient, queryKeys.conversations(), (items) =>
                   withStartedConversation(items ?? [], c),
                 );
                 dispatch({ type: "conversationStarted", conversation: c, pending });

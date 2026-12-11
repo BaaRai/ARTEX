@@ -61,7 +61,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatDurationMs, formatTokens } from "@/lib/format";
 import { MOCK } from "@/lib/mock/enabled";
 import { setVisibleInterval } from "@/lib/polling";
-import { POLL } from "@/lib/query/client";
+import { POLL, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
@@ -612,7 +612,7 @@ export function SessionsTab({
       api.chat(v.text, taskId, v.atts.length > 0 ? v.atts : undefined, v.seg),
     onSuccess: ({ mode }) => {
       void queryClient.cancelQueries({ queryKey: queryKeys.chatStatus(taskId) });
-      queryClient.setQueryData(queryKeys.chatStatus(taskId), { running: mode === "llm" });
+      void writeQueryData(queryClient, queryKeys.chatStatus(taskId), { running: mode === "llm" });
     },
     onError: (e, v) => {
       dispatch({ type: "messageSendFailed", input: v.text, attachments: v.atts }); // restore so the user doesn't lose their text / attachments

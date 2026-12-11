@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircleIcon, CheckCircle2Icon, DownloadIcon, PlugZapIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -56,6 +56,7 @@ export default function AssetSyncPage() {
 }
 
 function ScopeSentryPanel() {
+  const queryClient = useQueryClient();
   const statusQuery = useQuery({
     queryKey: queryKeys.ssStatus(),
     queryFn: () =>
@@ -66,7 +67,7 @@ function ScopeSentryPanel() {
   });
   const status: SSStatus | null = statusQuery.data ?? null;
   const loadingStatus = statusQuery.isFetching;
-  const loadStatus = () => void statusQuery.refetch();
+  const loadStatus = () => void queryClient.invalidateQueries({ queryKey: queryKeys.ssStatus(), exact: true });
 
   const ready = !!status && status.exists && status.configured && status.enabled;
 
@@ -248,6 +249,13 @@ function SyncWorkbench() {
 
   const rows = dimension === "project" ? projects : tasks;
   const idOf = (row: SSProject | SSTask) => (dimension === "project" ? (row as SSProject).id : (row as SSTask).name);
+  const listData = listQuery.data;
+  React.useEffect(() => {
+    if (!listData) return;
+    const keep =
+      dimension === "project" ? (listData as SSProject[]).map((p) => p.id) : (listData as SSTask[]).map((t) => t.name);
+    dispatch({ type: "selection/pruned", keep });
+  }, [dimension, listData]);
 
   const chosenTypes = ASSET_TYPES.filter((t) => assetTypes[t.key]).map((t) => t.key);
 

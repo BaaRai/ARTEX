@@ -27,6 +27,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { findingReturnHref } from "@/lib/navigation";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingReportState, FindingStatus, Severity } from "@/lib/types";
@@ -85,7 +86,7 @@ function FindingDetailInner() {
   const loaded = !id || !findingQuery.isPending;
   const patchFinding = React.useCallback(
     (patch: Partial<Finding>) =>
-      queryClient.setQueryData<Finding>(findingKey, (current) => current && { ...current, ...patch }),
+      void writeQueryData<Finding>(queryClient, findingKey, (current) => current && { ...current, ...patch }),
     [findingKey, queryClient],
   );
   const load = React.useCallback(
@@ -100,7 +101,7 @@ function FindingDetailInner() {
       patchFinding({ severity: next });
       try {
         const updated = await api.setFindingSeverity(id, next);
-        queryClient.setQueryData(findingKey, updated);
+        void writeQueryData(queryClient, findingKey, updated);
         toast.success(t('Severity changed to "{label}"', { label: statusMeta("severity", next).label }));
       } catch (e) {
         patchFinding({ severity: prev });
@@ -117,7 +118,7 @@ function FindingDetailInner() {
       patchFinding({ status: next });
       try {
         const updated = await api.setFindingStatus(id, next);
-        queryClient.setQueryData(findingKey, updated);
+        void writeQueryData(queryClient, findingKey, updated);
         toast.success(t('Status changed to "{label}"', { label: statusMeta("finding", next).label }));
       } catch (e) {
         patchFinding({ status: prev });
@@ -134,7 +135,7 @@ function FindingDetailInner() {
       patchFinding({ report_state: next });
       try {
         const updated = await api.setFindingReportState(id, next);
-        queryClient.setQueryData(findingKey, updated);
+        void writeQueryData(queryClient, findingKey, updated);
         toast.success(t('Report stage changed to "{label}"', { label: REPORT_STATE_META[next].label }));
       } catch (e) {
         patchFinding({ report_state: prev });

@@ -38,6 +38,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { Agent, AgentDetail, AgentTrigger, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -256,7 +257,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     const on = tool.agents.includes(agentKey);
     const nextAgents = on ? tool.agents.filter((k) => k !== agentKey) : [...tool.agents, agentKey];
     // optimistic update
-    queryClient.setQueryData<Tool[]>(queryKeys.tools(), (cur) =>
+    void writeQueryData<Tool[]>(queryClient, queryKeys.tools(), (cur) =>
       cur?.map((x) => (x.key === tool.key ? { ...x, agents: nextAgents } : x)),
     );
     try {

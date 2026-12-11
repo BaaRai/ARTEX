@@ -15,6 +15,7 @@ import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { Settings } from "@/lib/types";
 
@@ -57,7 +58,7 @@ export default function SystemSettingsPage() {
     dispatch({ type: "settingsLoaded", settings: s });
   }, [settingsQuery.data, settingsQuery.dataUpdatedAt]);
 
-  const apply = (s: Settings) => queryClient.setQueryData(queryKeys.settings(), s);
+  const apply = (s: Settings) => void writeQueryData(queryClient, queryKeys.settings(), s);
   const setSwitch = (key: SettingsSwitch, value: boolean) => dispatch({ type: "switchChanged", key, value });
   const saveFailed = (e: Error) => toast.error(t("Save failed: {error}", { error: e.message }));
 
