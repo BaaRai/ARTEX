@@ -141,7 +141,7 @@ test("taskChanged resets per-task state but keeps composer and list layout", () 
   assert.deepEqual(s.workers.assets, []);
   assert.deepEqual(s.workers.dirs, []);
   assert.equal(s.workers.hasLoadedOlderPage, false);
-  assert.equal(s.taskStatus.sseLive, false);
+  assert.equal(s.taskStatus.sseLive, null);
   assert.equal(s.composer.input, "hi");
   assert.equal(s.nav.listOpen, true);
 });
@@ -282,7 +282,7 @@ test("selecting a session collapses the list and drops the worker draft", () => 
 
 test("unchanged chat-running and SSE flags return the same state", () => {
   assert.equal(sessionsTabReducer(initial, { type: "mainChanged", patch: { chatRunning: null } }), initial);
-  assert.equal(sessionsTabReducer(initial, { type: "taskStatusChanged", patch: { sseLive: false } }), initial);
+  assert.equal(sessionsTabReducer(initial, { type: "taskStatusChanged", patch: { sseLive: null } }), initial);
   assert.equal(
     sessionsTabReducer(initial, { type: "mainChanged", patch: { chatRunning: false } }).main.chatRunning,
     false,
