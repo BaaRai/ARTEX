@@ -90,6 +90,10 @@ type SandboxRunInfo struct {
 	ResolveDeny func(context.Context) ([]sandbox.DenyRule, error)
 	// DenyRules are the block rules layered over the allowlists.
 	DenyRules []sandbox.DenyRule
+	// EgressProxy is the global proxy resolved for the sandbox (see
+	// sandbox.EgressProxyForSandbox): empty when targets should be dialed
+	// directly. It is the upstream of the task's egress proxy.
+	EgressProxy string
 }
 
 type sandboxCtxKey struct{}
@@ -195,6 +199,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
 		Capture:      sandboxCapture(ex),
+		EgressProxy:  info.EgressProxy,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {

@@ -50,6 +50,7 @@ func (s *Server) retestSandboxContext(ctx context.Context, r *db.FindingRetest) 
 	}
 	info.TaskID = "retest-" + strconv.FormatInt(*r.ConversationID, 10)
 	info.TaskDir = filepath.Join(s.m.dir, "tasks", info.TaskID)
+	info = withGlobalEgressProxy(s.m, info)
 	client := s.sandboxClient
 	cleanup = func() {
 		// The run context may already be cancelled. Delete stops the worker and

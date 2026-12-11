@@ -1129,6 +1129,11 @@ export interface Settings {
   // platform's four agent kinds (planner/worker/main agent/chat) have context compression
   // taken over by noa, replacing built-in compaction; read once per run, applying to runs started afterwards.
   noa_compaction?: boolean;
+  // Autonomous mode (off by default): agent-added task scope is approved without an
+  // operator click, and the sandbox egress allowlist is widened to any public host.
+  // The private/cloud-metadata denylist still applies. Read per scope change, so it
+  // applies to tasks started or re-scoped afterwards.
+  autonomous_mode?: boolean;
   // ---- Vulnerability IM push (channels are a standalone resource, see /api/notify/*; only three global settings live here) ----
   notify_enabled?: boolean; // master push switch, on by default; one-click kill switch for maintenance windows
   notify_public_base_url?: string; // external base URL for vulnerability detail links; empty = messages carry no link

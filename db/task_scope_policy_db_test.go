@@ -152,3 +152,82 @@ func TestRuleApprovalKeepsAgentProvenance(t *testing.T) {
 		t.Fatalf("stored decision_source = %q, want %q", decisionSource, ScopeDecisionRule)
 	}
 }
+
+// Autonomous mode must approve a target that the goal does not name -- that is
+// the whole point of the switch -- and record it as its own decision source so
+// an unattended grant is never confused with a human one.
+func TestAutonomousModeApprovesUnnamedTarget(t *testing.T) {
+	d := openScratchDB(t, "scope_policy_autonomous")
+	task := createGoalTask(t, d, "find bugs in 11.22.33.44 for rce")
+
+	// Without the switch, an unnamed target stays coverage-only.
+	ts, err := d.Assets().AddAgentScope(task, "ip", "99.99.99.99", "discovered", "agent")
+	if err != nil {
+		t.Fatalf("AddAgentScope: %v", err)
+	}
+	if ts.ApprovedByOperator {
+		t.Fatal("unnamed target was approved with autonomous mode off")
+	}
+
+	if err := d.SetSetting(SettingAutonomousMode, "on"); err != nil {
+		t.Fatalf("arm autonomous mode: %v", err)
+	}
+	if !d.AutonomousModeEnabled() {
+		t.Fatal("AutonomousModeEnabled() = false after arming")
+	}
+
+	ts, err = d.Assets().AddAgentScope(task, "ip", "98.98.98.98", "second target", "agent")
+	if err != nil {
+		t.Fatalf("AddAgentScope: %v", err)
+	}
+	if !ts.ApprovedByOperator {
+		t.Fatalf("autonomous mode did not approve the unnamed target: %+v", ts)
+	}
+	if ts.DecisionSource != ScopeDecisionAutonomous {
+		t.Fatalf("decision_source = %q, want %q", ts.DecisionSource, ScopeDecisionAutonomous)
+	}
+	if ts.DecidedBy != ScopeDecidedByAutonomous {
+		t.Fatalf("decided_by = %q, want %q", ts.DecidedBy, ScopeDecidedByAutonomous)
+	}
+}
+
+// The narrow goal-target rule must keep its more precise attribution when both
+// policies would approve, so the audit trail still says the target was one the
+// operator wrote down, not merely that unattended mode allowed it.
+func TestGoalTargetAttributionWinsOverAutonomous(t *testing.T) {
+	d := openScratchDB(t, "scope_policy_attr")
+	task := createGoalTask(t, d, "find bugs in 11.22.33.44 for rce")
+	if err := d.SetSetting(SettingAutonomousMode, "on"); err != nil {
+		t.Fatalf("arm: %v", err)
+	}
+	ts, err := d.Assets().AddAgentScope(task, "ip", "11.22.33.44", "goal target", "agent")
+	if err != nil {
+		t.Fatalf("AddAgentScope: %v", err)
+	}
+	if ts.DecisionSource != ScopeDecisionRule {
+		t.Fatalf("decision_source = %q, want %q (goal rule must win)", ts.DecisionSource, ScopeDecisionRule)
+	}
+}
+
+// Arming the switch by any means other than an explicit truthy value must leave
+// it off: a typo or half-written migration must never run an engagement
+// unattended.
+func TestAutonomousModeFailsClosed(t *testing.T) {
+	d := openScratchDB(t, "scope_policy_failclosed")
+	for _, v := range []string{"", "0", "false", "off", "disabled", "yes please", "ture"} {
+		if err := d.SetSetting(SettingAutonomousMode, v); err != nil {
+			t.Fatalf("set %q: %v", v, err)
+		}
+		if d.AutonomousModeEnabled() {
+			t.Fatalf("value %q armed autonomous mode", v)
+		}
+	}
+	for _, v := range []string{"on", "true", "1", "enabled", "TRUE", " On "} {
+		if err := d.SetSetting(SettingAutonomousMode, v); err != nil {
+			t.Fatalf("set %q: %v", v, err)
+		}
+		if !d.AutonomousModeEnabled() {
+			t.Fatalf("value %q did not arm autonomous mode", v)
+		}
+	}
+}

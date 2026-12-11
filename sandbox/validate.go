@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
@@ -157,6 +158,31 @@ func FilterPanelEnv(kvs []string) map[string]string {
 	return out
 }
 
+// ValidateEgressProxy checks and normalizes the optional per-task upstream proxy
+// URL (http, https or socks5, optional user:pass). Empty stays empty (direct).
+func ValidateEgressProxy(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if len(raw) > MaxEnvValueBytes {
+		return "", fmt.Errorf("%w: egress proxy URL is longer than %d bytes", ErrBadRequest, MaxEnvValueBytes)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("%w: egress proxy URL is not valid", ErrBadRequest)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5":
+	default:
+		return "", fmt.Errorf("%w: unsupported egress proxy scheme %q (want http, https or socks5)", ErrBadRequest, u.Scheme)
+	}
+	if u.Host == "" {
+		return "", fmt.Errorf("%w: egress proxy URL is missing a host", ErrBadRequest)
+	}
+	return raw, nil
+}
+
 // ValidateExecRequest validates and normalizes an ExecRequest in place.
 func ValidateExecRequest(req *ExecRequest) error {
 	if req == nil {
@@ -219,6 +245,11 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if err := validateCapture(req.Capture); err != nil {
 		return err
 	}
+	proxyURL, err := ValidateEgressProxy(req.EgressProxy)
+	if err != nil {
+		return err
+	}
+	req.EgressProxy = proxyURL
 	return ValidateEnv(req.Env)
 }
 
@@ -250,6 +281,9 @@ func joinedLen(entries []string) int {
 }
 
 func canonScopeDomain(d string) (string, bool) {
+	if d == ScopeSentinel {
+		return d, true
+	}
 	if len(d) == 0 || len(d) > 253 {
 		return d, false
 	}
@@ -291,6 +325,9 @@ func canonScopeDomain(d string) (string, bool) {
 // a zone is refused (the zone may hold any text, commas included), and an
 // IPv4-mapped IPv6 entry becomes the IPv4 range it maps.
 func canonScopeCIDR(c string) (string, bool) {
+	if c == ScopeSentinel {
+		return c, true
+	}
 	if strings.IndexByte(c, '/') >= 0 {
 		p, err := netip.ParsePrefix(c)
 		if err != nil {
@@ -346,3 +383,11 @@ func validateCapture(c *ExecCapture) error {
 	}
 	return nil
 }
+
+// ScopeSentinel is the single token that asks the egress proxy to admit any
+// host and any public address. It exists so autonomous mode can widen scope
+// without a 0.0.0.0/0 entry that would also cover loopback and cloud metadata:
+// the private denylist is consulted before the allowlist, so the sentinel
+// widens reachable targets without crossing that boundary. It is deliberately
+// not a valid domain or CIDR so it can never be confused with a real target.
+const ScopeSentinel = "*"

@@ -1,12 +1,15 @@
 package sandbox
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -18,6 +21,10 @@ import (
 
 	"github.com/Autumn-27/artex/internal/managementnet"
 	"golang.org/x/net/idna"
+
+	"crypto/tls"
+
+	"golang.org/x/net/proxy"
 )
 
 // Metadata and reserved private prefixes denied by default unless explicitly
@@ -143,6 +150,13 @@ type EgressPolicy struct {
 	CIDRs    []netip.Prefix
 	Resolver func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dialer   func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Upstream, when set, is a forward proxy (http, https or socks5) that every
+	// allowed connection is tunneled through instead of dialing the target
+	// directly. The allowlist check runs first and is unchanged: the upstream
+	// changes where traffic leaves from, not what may be reached. A socks5
+	// upstream receives the target by name so it resolves (needed for Tor, which
+	// also refuses to resolve .onion anywhere else).
+	Upstream *url.URL
 	Logger   *EgressLogger
 	// Never lists prefixes denied even when a scope CIDR covers them (the
 	// Kubernetes backend passes cluster and metadata ranges here).
@@ -159,6 +173,14 @@ type EgressPolicy struct {
 	denyDomains []DenyRule
 	denyIPs     []netip.Addr
 	denyCIDRs   []netip.Prefix
+
+	// AllowAllDomain and AllowAllCIDR carry the "*" sentinel: autonomous mode
+	// asks the proxy to admit any host and any public address. They are explicit
+	// flags rather than a 0.0.0.0/0 entry so the private/metadata denylist is
+	// still consulted -- widening scope must never reach loopback, link-local or
+	// cloud metadata endpoints.
+	AllowAllDomain bool
+	AllowAllCIDR   bool
 }
 
 // IsNeverAllowedIP checks the common runner hard denies without resolving a name.
@@ -212,6 +234,13 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 	}
 	for _, d := range domains {
 		d = strings.ToLower(strings.TrimSpace(d))
+		// "*" is the autonomous-mode sentinel: admit any host name. It is not a
+		// domain, so it must not be pushed as a suffix that could match a host
+		// literally named "*".
+		if d == ScopeSentinel {
+			p.AllowAllDomain = true
+			continue
+		}
 		d = strings.TrimPrefix(d, "*.")
 		d = strings.TrimPrefix(d, ".")
 		d = strings.TrimSuffix(d, ".")
@@ -227,6 +256,10 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 	for _, raw := range cidrs {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
+			continue
+		}
+		if raw == ScopeSentinel {
+			p.AllowAllCIDR = true
 			continue
 		}
 		if strings.IndexByte(raw, '/') >= 0 {
@@ -470,6 +503,9 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	if h == "" {
 		return false
 	}
+	if p.AllowAllDomain {
+		return true
+	}
 	if p.domainSet != nil && len(p.Domains) == p.domainSetLen {
 		for rem := h; ; {
 			if _, ok := p.domainSet[rem]; ok {
@@ -557,6 +593,22 @@ func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	if p.inNever(addr) {
 		return false
+	}
+	// Autonomous mode admits any address that reached this point, which means it
+	// already survived the Never list. Callers that must also block metadata
+	// addresses check isDefaultDeniedAddr separately and before this function.
+	if p.AllowAllCIDR {
+		// The one boundary widening must not cross. A literal-IP target reaches
+		// this branch on its own (no DNS step), so the private/metadata denylist
+		// has to be enforced here too, not only after resolution. Explicit human
+		// scope is unaffected: this guard sits inside the AllowAllCIDR branch.
+		if nat64WKP.Contains(addr) {
+			b := addr.As16()
+			if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) || isDefaultDeniedAddr(v4) {
+				return false
+			}
+		}
+		return !isDefaultDeniedAddr(addr)
 	}
 	if nat64WKP.Contains(addr) {
 		b := addr.As16()
@@ -773,18 +825,152 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 	if err != nil {
 		return nil, addr, err
 	}
+	up := p.Upstream
+	var conn net.Conn
+	// target is precomputed for the error path below, which reports what was
+	// attempted whether the dial went direct or through the upstream.
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
-	dialFn := p.Dialer
-	if dialFn == nil {
-		d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
-		dialFn = d.DialContext
+	if up != nil {
+		// The policy already verified the target, so the upstream only chooses the
+		// exit. Trust note: a socks5 upstream is handed the name and resolves it
+		// itself (Tor requires that, and refuses to resolve .onion elsewhere), so
+		// the IP is not pinned for that scheme. That is acceptable because the
+		// upstream is operator-configured: it is part of the deployment's
+		// trust boundary, not something a task can influence. http/https CONNECT
+		// to the verified address, keeping the pinned IP.
+		conn, err = dialUpstream(ctx, up, host, addr, port)
+	} else {
+		dialFn := p.Dialer
+		if dialFn == nil {
+			d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+			dialFn = d.DialContext
+		}
+		conn, err = dialFn(ctx, "tcp", target)
 	}
-	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
 		p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, 0)
 		return nil, addr, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
 	}
 	return conn, addr, nil
+}
+
+// EgressProxyForSandbox maps the configured global proxy URL to one the sandbox
+// containers can reach. A loopback host (a Tor SOCKS5 listener on the host, e.g.
+// 127.0.0.1:9050) is unreachable from inside a container, so it is rewritten to
+// gatewayHost, which the runner maps to the Docker host gateway (host-gateway).
+// Anything else is returned unchanged. An unparsable URL is returned as-is: the
+// runner's validation rejects it, and nothing here may hide the operator's value.
+func EgressProxyForSandbox(raw, gatewayHost string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || gatewayHost == "" {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	host := u.Hostname()
+	addr, err := netip.ParseAddr(host)
+	isLoopback := host == "localhost" || (err == nil && addr.Unmap().IsLoopback())
+	if !isLoopback {
+		return raw
+	}
+	if p := u.Port(); p != "" {
+		u.Host = net.JoinHostPort(gatewayHost, p)
+	} else {
+		u.Host = gatewayHost
+	}
+	return u.String()
+}
+
+// ParseUpstreamProxy parses a forward-proxy URL into an *url.URL, or nil when it
+// is empty (direct egress). Validation is shared with the runner's request
+// validation (ValidateEgressProxy) so a value one accepts the other accepts too.
+func ParseUpstreamProxy(raw string) (*url.URL, error) {
+	normalized, err := ValidateEgressProxy(raw)
+	if err != nil {
+		return nil, err
+	}
+	if normalized == "" {
+		return nil, nil
+	}
+	return url.Parse(normalized)
+}
+
+// dialUpstream opens a tunnel to host:port through the configured forward proxy.
+// socks5 hands the proxy the name (remote resolution: Tor needs it for .onion and
+// refuses to resolve names itself); http/https CONNECT to the verified address so
+// the pinned IP is what gets dialed. A proxy URL whose host is loopback still
+// works from inside a container when the deployment maps it to the gateway.
+func dialUpstream(ctx context.Context, up *url.URL, host string, addr netip.Addr, port int) (net.Conn, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	switch strings.ToLower(up.Scheme) {
+	case "socks5":
+		// Pass a nil auth when the URL has no credentials: x/net/proxy offers
+		// ONLY username/password when an Auth is given, which a proxy that
+		// accepts just "no auth" (Tor's default SocksPort) rejects with
+		// "invalid username/password".
+		var auth *proxy.Auth
+		if up.User != nil {
+			auth = &proxy.Auth{User: up.User.Username()}
+			auth.Password, _ = up.User.Password()
+		}
+		d, err := proxy.SOCKS5("tcp", up.Host, auth, &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second})
+		if err != nil {
+			return nil, err
+		}
+		cd, ok := d.(proxy.ContextDialer)
+		if !ok {
+			return nil, errors.New("socks5 upstream dialer has no context support")
+		}
+		target := net.JoinHostPort(host, strconv.Itoa(port))
+		if parsed := net.ParseIP(host); parsed != nil {
+			target = net.JoinHostPort(addr.String(), strconv.Itoa(port))
+		}
+		return cd.DialContext(dialCtx, "tcp", target)
+	case "http", "https":
+		addrStr := net.JoinHostPort(addr.String(), strconv.Itoa(port))
+		conn, err := (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext(dialCtx, "tcp", up.Host)
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(up.Scheme, "https") {
+			tlsConn := tls.Client(conn, &tls.Config{ServerName: up.Hostname(), MinVersion: tls.VersionTLS12})
+			if err := tlsConn.HandshakeContext(dialCtx); err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+			conn = tlsConn
+		}
+		req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: addrStr}, Host: addrStr, Header: http.Header{}}
+		if up.User != nil {
+			pw, _ := up.User.Password()
+			req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(up.User.Username()+":"+pw)))
+		}
+		if err := req.Write(conn); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		br := bufio.NewReader(conn)
+		resp, err := http.ReadResponse(br, req)
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			_ = conn.Close()
+			return nil, fmt.Errorf("upstream proxy CONNECT %s: %s", addrStr, resp.Status)
+		}
+		if br.Buffered() > 0 {
+			// Bytes the proxy sent after the CONNECT reply belong to the tunnel.
+			return &bufferedConn{Conn: conn, r: br}, nil
+		}
+		return conn, nil
+	default:
+		return nil, fmt.Errorf("unsupported upstream proxy scheme %q", up.Scheme)
+	}
 }
 
 func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64) {

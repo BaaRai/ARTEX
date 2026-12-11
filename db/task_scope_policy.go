@@ -249,3 +249,38 @@ func hostOfToken(tok string) (string, bool) {
 	t = strings.Trim(t, "[]")
 	return t, t != ""
 }
+
+// ScopeDecisionAutonomous marks a row granted by autonomous mode rather than by
+// a human or by the narrow goal-target rule. It is the riskiest decision source,
+// so it gets its own name: an auditor reading task_scope can see at a glance
+// that an engagement ran unattended.
+const ScopeDecisionAutonomous = "autonomous"
+
+// ScopeDecidedByAutonomous is the decided_by value written for a grant made by
+// autonomous mode, so the audit trail names the switch that allowed it.
+const ScopeDecidedByAutonomous = "policy:autonomous-mode"
+
+// SettingAutonomousMode is the settings key that arms autonomous mode. Unlike
+// the goal-target policy, this one is OFF unless explicitly switched on: free
+// mode removes the operator from the loop, so it must be a deliberate act.
+const SettingAutonomousMode = "autonomous_mode_v1"
+
+// AutonomousModeEnabled reports whether free mode is armed.
+//
+// Absent, empty, or anything other than a truthy value means off. Only an
+// explicit "on"/"true"/"1"/"enabled" arms it, so a typo or a half-written
+// migration can never silently run an engagement unattended.
+func (d *DB) AutonomousModeEnabled() bool {
+	if d == nil {
+		return false
+	}
+	var raw string
+	if err := d.QueryRow(`SELECT COALESCE(value,'') FROM settings WHERE key=$1`, SettingAutonomousMode).Scan(&raw); err != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "on", "true", "1", "enabled", "yes":
+		return true
+	}
+	return false
+}

@@ -4233,6 +4233,8 @@ func (s *Server) settingsPayload() map[string]any {
 		"notify_assets_max_shown":  limits.AssetsShown,
 		// Effective target noise profile (off by default): the stored setting, else ARTEX_NOISE_PROFILE.
 		"noise_profile": egress.CurrentProfile().Name,
+		// Autonomous mode: agent scope is auto-approved and sandbox egress widened.
+		"autonomous_mode": s.m.pg.AutonomousModeEnabled(),
 	}
 }
 
@@ -4315,6 +4317,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		notifySettingsPatch
 		// Target noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
 		NoiseProfile *string `json:"noise_profile"`
+		// Autonomous mode: on = agent scope auto-approves and sandbox egress is widened to
+		// any public host (private/metadata still denied). null = unchanged.
+		AutonomousMode *bool `json:"autonomous_mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -4338,6 +4343,20 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		egress.SetProfile(noise)
+	}
+	// Autonomous mode is a single switch: agent scope stops waiting for a click
+	// and the sandbox allowlist widens to any public host. Stored immediately;
+	// running tasks pick it up when their scope next changes or they restart,
+	// because the sandbox spec (and its allowlist) is immutable at creation.
+	if req.AutonomousMode != nil {
+		val := "off"
+		if *req.AutonomousMode {
+			val = "on"
+		}
+		if err := s.m.pg.SetSetting(settingAutonomousMode, val); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 	}
 	// Triage settings are checked before either is stored. A profile id that does
 	// not exist resolves to "off" at run time, which reads as a broken dedup rather

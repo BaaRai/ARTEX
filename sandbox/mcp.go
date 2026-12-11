@@ -81,6 +81,10 @@ type MCPRequest struct {
 	// DenyRules are the task's block rules, as an exec request carries them:
 	// both build the same proxy policy, so neither may leave them out.
 	DenyRules []DenyRule `json:"deny_rules,omitempty"`
+	// EgressProxy is the same upstream the exec path passes: both build the
+	// task's proxy policy, so a call without it would recreate the proxy with
+	// no upstream and silently drop the deployment's Tor/proxy chain.
+	EgressProxy string `json:"egress_proxy,omitempty"`
 }
 
 type MCPTool struct {

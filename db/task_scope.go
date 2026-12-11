@@ -327,6 +327,18 @@ func (s *AssetStore) addScopeInternalDecided(taskID int64, kind, value, reason, 
 			// A policy-approved target is scope, not an expansion of it.
 			ts.Expanded = false
 		}
+		// Autonomous mode approves everything the goal-target rule did not: an
+		// unattended run cannot wait for a click, so any discovered target is
+		// admitted rather than left coverage-only. It is deliberately checked
+		// after the narrow rule so a goal-named target keeps the more precise
+		// attribution ('rule'), and it stays off unless an operator armed it.
+		if !ts.ApprovedByOperator && s.db.AutonomousModeEnabled() {
+			ts.ApprovedByOperator = true
+			ts.DecisionSource = ScopeDecisionAutonomous
+			ts.DecidedBy = ScopeDecidedByAutonomous
+			ts.Reason = "auto-approved by autonomous mode: the operator armed unattended execution"
+			ts.Expanded = false
+		}
 	}
 	if err := s.upsertTaskScope(ts); err != nil {
 		return ts, err

@@ -137,6 +137,12 @@ type ExecRequest struct {
 	// worker trusts the recording CA; otherwise it only drops the panel's CA
 	// variables, whose paths do not exist in the worker.
 	Capture *ExecCapture `json:"capture,omitempty"`
+	// EgressProxy, when set, is a forward proxy (http/https/socks5, optional
+	// user:pass) the task's egress proxy tunnels every allowed connection
+	// through instead of dialing targets directly. It is the panel's global
+	// proxy resolved to an address the sandbox can reach (e.g. a Tor SOCKS5
+	// listener published on the Docker host). Empty = direct.
+	EgressProxy string `json:"egress_proxy,omitempty"`
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.

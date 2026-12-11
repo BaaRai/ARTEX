@@ -51,7 +51,11 @@ func TestDockerfileBaseImagesArePinnedByDigest(t *testing.T) {
 				continue
 			}
 			image := args[0]
-			if !stages[strings.ToLower(image)] && image != "scratch" && !digest.MatchString(image) {
+			// A local, repo-built image (no registry and no digest) is not a
+			// registry pull, so it is outside this test's scope: Dockerfile.patch
+			// layers the panel binary onto the artex:local image this repo builds.
+			localImage := !strings.Contains(image, "/") && !strings.Contains(image, "@")
+			if !stages[strings.ToLower(image)] && image != "scratch" && !localImage && !digest.MatchString(image) {
 				t.Errorf("%s:%d: FROM %s is not pinned as tag@sha256:<digest>", f, i+1, image)
 			}
 			if len(args) >= 3 && strings.EqualFold(args[1], "AS") {

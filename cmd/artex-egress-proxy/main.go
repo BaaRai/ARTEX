@@ -61,6 +61,17 @@ func main() {
 		log.Fatalf("[egress-proxy] invalid deny policy: %v", err)
 	}
 	proxy := sandbox.NewEgressProxy(policy)
+	// Optional upstream: every allowed connection leaves through it (a Tor
+	// SOCKS5 listener, a corporate proxy) instead of dialing targets directly.
+	// The task scope is still enforced first, so the upstream never widens it.
+	upstream, err := sandbox.ParseUpstreamProxy(os.Getenv("ARTEX_UPSTREAM_PROXY"))
+	if err != nil {
+		log.Fatalf("[egress-proxy] %v", err)
+	}
+	if upstream != nil {
+		policy.Upstream = upstream
+		log.Printf("[egress-proxy] task=%s upstream=%s", taskID, upstream.Redacted())
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

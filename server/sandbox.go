@@ -150,6 +150,34 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 	return info
 }
 
+// sandboxEgressGatewayHost is the name the per-task egress proxy container gets
+// for the Docker host gateway. The runner adds it as an extra host mapping
+// (host-gateway) so a proxy the operator configured on a host loopback address
+// (a Tor SOCKS5 listener on 127.0.0.1:9050) is reachable from inside the task.
+const sandboxEgressGatewayHost = "artex-host-gateway"
+
+// sandboxEgressProxyFor returns the global egress proxy as the sandbox should
+// use it, or "" when the sandbox should dial targets directly.
+//
+// With traffic capture on, the capture proxy is the agent's egress and already
+// forwards through the global proxy (SetUpstreamProxy), so the sandbox must not
+// stack a second hop; it stays direct inside its own allowlisted proxy. With
+// capture off, the global proxy would otherwise never apply to Bash/tools in the
+// worker, which is exactly the gap this closes.
+func sandboxEgressProxyFor(m *Manager) string {
+	if m == nil || m.TrafficEnabled() {
+		return ""
+	}
+	return sandbox.EgressProxyForSandbox(m.GlobalProxy(), sandboxEgressGatewayHost)
+}
+
+// withGlobalEgressProxy adds the global egress proxy (mapped for the sandbox) to a
+// run info, so the task's Bash and tools leave through it.
+func withGlobalEgressProxy(m *Manager, info agent.SandboxRunInfo) agent.SandboxRunInfo {
+	info.EgressProxy = sandboxEgressProxyFor(m)
+	return info
+}
+
 // taskSandboxRunInfoChecked is taskSandboxRunInfo plus the read errors it met.
 // The returned scope is the same either way; a caller that persists the scope
 // (the egress-guard export) uses the error to refuse a partial result.
@@ -311,6 +339,23 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		}
 		return info.DenyRules[i].Pattern < info.DenyRules[j].Pattern
 	})
+	// Autonomous mode: the operator took themselves out of the approval loop, so
+	// the sandbox must not keep enforcing a narrow allowlist that was only ever
+	// a reflection of approved scope. Widen egress to everything the request can
+	// name, otherwise an auto-approved target is immediately 403'd by the proxy
+	// and the engagement stalls in a different, more confusing way.
+	//
+	// The private/metadata denylist still applies: isDefaultDeniedAddr and the
+	// k8s Never list are checked before the allowlist in the dial path, so
+	// widening cannot reach loopback, link-local, or cloud metadata endpoints.
+	// That is the one boundary autonomous mode must not cross.
+	if pg.AutonomousModeEnabled() {
+		// "*" is a sentinel meaning "any host", never a real domain or range.
+		// It is resolved to AllowAll flags in NewEgressPolicy, not treated as a
+		// suffix or prefix, so it cannot accidentally match a literal host.
+		info.ScopeDomains = append(info.ScopeDomains, sandbox.ScopeSentinel)
+		info.ScopeCIDRs = append(info.ScopeCIDRs, sandbox.ScopeSentinel)
+	}
 	return info, errors.Join(errs...)
 }
 

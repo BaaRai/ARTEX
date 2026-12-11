@@ -376,6 +376,12 @@ const (
 	// Target noise profile (off|quiet|balanced|aggressive). When stored it wins over
 	// ARTEX_NOISE_PROFILE, which stays the fallback; applied at startup and on PUT.
 	settingNoiseProfile = "noise_profile"
+	// settingAutonomousMode arms unattended execution: agent-added task scope is
+	// auto-approved and the sandbox egress allowlist is widened to any public
+	// host. Off unless explicitly set to on/true/1/enabled. The private and
+	// cloud-metadata denylist still applies. See db/task_scope_policy.go and
+	// server/sandbox.go.
+	settingAutonomousMode = "autonomous_mode_v1"
 	// settingTriageProfile names an llm_profiles row that serves the decision-model
 	// (/v1/systemone) contract: the triage client for closed-list judgements such as
 	// the duplicate check in report_finding. Empty or 0 = triage off (main model

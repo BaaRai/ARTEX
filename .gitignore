@@ -75,3 +75,5 @@ benchmark-results/
 
 # Local deploy artifacts (binary built for the patch image layer)
 .deploy/
+scripts/.posture-scratch.json
+/artex-docker-gate
