@@ -570,6 +570,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 					log.Printf("[traffic/transparent] opt-in transparent TCP listener on %s (Linux IPv4 SO_ORIGINAL_DST)", bound)
 				}
 			}
+			// In sandbox required mode WebFetch and the http tools dial this
+			// proxy while capture is on: the sandbox dialer opens this exact
+			// address as a proxy hop instead of checking it as a target, and
+			// pins the connection so the proxy's own dial of the target is
+			// made by the task egress policy.
+			agent.SetSandboxRecordingProxy(tr.ProxyAddr(), tr.PinUpstream)
 			go func() {
 				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
 				if err := tr.Start(); err != nil {
@@ -1003,6 +1009,16 @@ func (m *Manager) ProxyCACert() string {
 		return ""
 	}
 	return m.traffic.CACertPath()
+}
+
+// ProxyCaptureToken is the recording proxy's capture token while traffic
+// capture is on, "" while it is off: the secret a sandbox egress proxy
+// presents to open the capture chain (traffic.CaptureMarkerUser).
+func (m *Manager) ProxyCaptureToken() string {
+	if m.traffic == nil || !m.TrafficEnabled() {
+		return ""
+	}
+	return m.traffic.CaptureToken()
 }
 
 // globalProxyReader is the slice of *db.DB needed to load global_proxy at
@@ -2383,6 +2399,25 @@ func (t *Task) NotifyGoalEdited(oldText, newText string) {
 	}
 	t.trigMu.Lock()
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal_edited", OldGoal: oldText, NewGoal: newText})
+	t.trigMu.Unlock()
+	t.Notify()
+}
+
+// NotifyGoalWaived records that the operator waived a goal (via overview goal
+// management, {"state":"abandoned"} sign-off), then wakes the planner so the next
+// round spells out which goal was signed off and why, instead of the planner
+// having to infer it from the goal's new state. The event survives an
+// early-returning terminal round (drain happens after the gate).
+func (t *Task) NotifyGoalWaived(text, reason string) {
+	text, reason = strings.TrimSpace(text), strings.TrimSpace(reason)
+	if text == "" {
+		return
+	}
+	if reason == "" {
+		reason = "no reason recorded"
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal_waived", Detail: text + " — operator sign-off reason: " + reason})
 	t.trigMu.Unlock()
 	t.Notify()
 }

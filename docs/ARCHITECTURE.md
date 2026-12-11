@@ -38,7 +38,7 @@ numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
 | `egress` | Noise governor | Per-host token bucket, jitter, concurrency caps, 429/503 backoff; default profile is strict passthrough |
 | `llmpool` / `llmrec` | Provider pool / recorder | Rotation, health, usage + raw wire capture |
 | `mcphttp` | MCP client | HTTP/SSE transport for configured MCP servers |
-| `notify` | Outbound notifications | Email, webhook, Telegram, Slack, Feishu, DingTalk, WeCom with masking and SSRF guards |
+| `notify` | Outbound notifications | Email, webhook, Telegram, Slack, Microsoft Teams, Feishu, DingTalk, WeCom with masking and SSRF guards |
 | `report` | Deliverables | Markdown, CSV and JSON rendering of findings |
 | `sidequestion` | Operator Q&A | Asks a human mid-run and suspends intent until answered |
 | `skills/` | Skill definitions | One `SKILL.md` per subdirectory, loaded from `SkillDir()` |
@@ -73,6 +73,17 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
    linked to captured traffic (`traffic/evidence.go`, `db/finding_traffic.go`).
 8. **Completion.** `prove_goal` marks a goal met; the last met goal completes the task.
    `goal_met` is deliberately unbound by default because it bypasses per-goal proof.
+
+### Traffic retention
+
+Recorded exchanges can outgrow the disk; bound finding evidence cannot. The
+`traffic_retention_days` setting (System → Settings, `0` = keep forever, the default)
+drives an hourly server-side sweep and an on-demand
+`POST /api/traffic/retention/run` ("Prune now"). The sweep calls
+`traffic.DeleteOlderThan(cutoff)` (`server/traffic_retention.go`), which reuses the
+staged host-tree deletion, blob GC and incremental index reclamation of the manual
+deletes. Evidence snapshots live in the evidence store and are untouched, so findings
+keep their receipts after the raw capture is gone.
 
 ## 4. Execution control
 

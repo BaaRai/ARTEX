@@ -49,7 +49,7 @@ import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-ed
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
-import { TaskTemplateControls } from "@/components/task-template-controls";
+import { TaskTemplateControls, type TaskTemplateDrafts } from "@/components/task-template-controls";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -144,7 +144,6 @@ import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
 import {
-  type CategoryManagementView,
   categoryManagementSheetReducer,
   initialCategoryManagementSheetState,
 } from "./_state/category-management-sheet.reducer";
@@ -2841,11 +2840,10 @@ function CategoryManagementSheet({
   const [state, dispatch] = React.useReducer(categoryManagementSheetReducer, initialCategoryManagementSheetState);
   const { open, deleteDialogOpen: deleteOpen } = state;
   const { view: selectedView, draftName } = state.editor;
+  const newCategoryDraft = React.useRef<string | null>(null);
   const { pending: saving } = state.requests.save;
   const { pending: deleting } = state.requests.delete;
   const { movingTaskID, activeTaskID } = state.drag;
-  const selectView = (view: CategoryManagementView, name: string) =>
-    dispatch({ type: "viewSelected", view, draftName: name });
   const wasOpen = React.useRef(false);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -2855,7 +2853,9 @@ function CategoryManagementSheet({
   React.useEffect(() => {
     if (open && !wasOpen.current) {
       const first = categories[0];
-      if (first) {
+      if (newCategoryDraft.current != null) {
+        dispatch({ type: "viewSelected", view: "new", draftName: newCategoryDraft.current });
+      } else if (first) {
         dispatch({ type: "viewSelected", view: first.id, draftName: first.name });
       } else if (tasks.some((task) => task.category_id == null)) {
         dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" });
@@ -2882,18 +2882,6 @@ function CategoryManagementSheet({
 
   const activeTask = React.useMemo(() => tasks.find((task) => task.id === activeTaskID) ?? null, [activeTaskID, tasks]);
 
-  const selectCategory = (category: TaskCategory) => {
-    selectView(category.id, category.name);
-  };
-
-  const selectUncategorized = () => {
-    selectView("uncategorized", "");
-  };
-
-  const startNew = () => {
-    selectView("new", "");
-  };
-
   async function saveCategory() {
     const name = draftName.trim();
     if (!name || saving || selectedView === "uncategorized") return;
@@ -2901,7 +2889,8 @@ function CategoryManagementSheet({
     try {
       if (selectedView === "new") {
         const created = await api.createTaskCategory(name);
-        selectView(created.id, created.name);
+        newCategoryDraft.current = null;
+        dispatch({ type: "viewSelected", view: created.id, draftName: created.name });
         toast.success(t("Category created"));
       } else {
         const updated = await api.renameTaskCategory(selectedView, name);
@@ -2927,8 +2916,8 @@ function CategoryManagementSheet({
     try {
       await api.deleteTaskCategory(deletedID);
       const next = categories.find((category) => category.id !== deletedID);
-      if (next) selectCategory(next);
-      else selectUncategorized();
+      if (next) dispatch({ type: "viewSelected", view: next.id, draftName: next.name });
+      else dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" });
       toast.success(t("Category deleted; its tasks moved to Uncategorized"));
       dispatch({ type: "deleteDialogOpenChanged", open: false });
       onChanged();
@@ -3009,7 +2998,14 @@ function CategoryManagementSheet({
           >
             <div className="grid min-h-0 overflow-y-auto lg:grid-cols-[15rem_minmax(0,1fr)] lg:overflow-hidden">
               <div className="flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0">
-                <Button type="button" variant="outline" className="w-full" onClick={startNew}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() =>
+                    dispatch({ type: "viewSelected", view: "new", draftName: newCategoryDraft.current ?? "" })
+                  }
+                >
                   <PlusIcon data-icon="inline-start" />
                   {t("New category")}
                 </Button>
@@ -3021,7 +3017,7 @@ function CategoryManagementSheet({
                       count={uncategorizedCount}
                       selected={selectedView === "uncategorized"}
                       disabled={movingTaskID != null}
-                      onSelect={selectUncategorized}
+                      onSelect={() => dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" })}
                     />
                     {categories.map((category) => (
                       <CategoryDropTarget
@@ -3031,7 +3027,7 @@ function CategoryManagementSheet({
                         count={category.task_count}
                         selected={selectedView === category.id}
                         disabled={movingTaskID != null}
-                        onSelect={() => selectCategory(category)}
+                        onSelect={() => dispatch({ type: "viewSelected", view: category.id, draftName: category.name })}
                       />
                     ))}
                   </div>
@@ -3045,7 +3041,11 @@ function CategoryManagementSheet({
                       <Input
                         id="task-category-name"
                         value={draftName}
-                        onChange={(event) => dispatch({ type: "draftNameChanged", draftName: event.target.value })}
+                        onChange={(event) => {
+                          if (selectedView === "new")
+                            newCategoryDraft.current = event.target.value.trim() ? event.target.value : null;
+                          dispatch({ type: "draftNameChanged", draftName: event.target.value });
+                        }}
                         placeholder={t("e.g. External assessment")}
                         maxLength={80}
                         onKeyDown={(event) => {
@@ -3208,10 +3208,11 @@ function CreateTaskSheet({
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const { pending: uploading } = state.requests.upload;
   const { count: uploadCount } = state.upload;
-  const setField = (patch: Partial<typeof form>) => dispatch({ type: "formFieldChanged", patch });
   const draftIdRef = React.useRef<string>("");
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const sheetContentRef = React.useRef<HTMLDivElement>(null);
+  // Template controls unmount with the sheet content; keep their drafts here.
+  const templateDrafts = React.useRef<TaskTemplateDrafts>({ newDraft: null, seedDraft: null });
 
   // load LLM profiles once for the create-task profile picker.
   React.useEffect(() => {
@@ -3326,12 +3327,15 @@ function CreateTaskSheet({
         <div className="flex-1 overflow-y-auto p-6">
           <div className="grid gap-5">
             <TaskTemplateControls
+              drafts={templateDrafts}
               description={description}
               goal={goal}
               categoryID={categoryID}
               interceptRules={interceptRules}
               selectedTemplateID={selectedTemplateID}
-              onSelectedTemplateIDChange={(id) => setField({ selectedTemplateID: id })}
+              onSelectedTemplateIDChange={(id) =>
+                dispatch({ type: "formFieldChanged", patch: { selectedTemplateID: id } })
+              }
               onApply={(template) => {
                 dispatch({
                   type: "templateApplied",
@@ -3351,7 +3355,7 @@ function CreateTaskSheet({
                 id="name"
                 placeholder={t("A recognizable name for the task, e.g. Acme website penetration test")}
                 value={name}
-                onChange={(e) => setField({ name: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { name: e.target.value } })}
               />
             </div>
             <Field>
@@ -3359,7 +3363,7 @@ function CreateTaskSheet({
               <CategoryPicker
                 categories={categories}
                 value={categoryID}
-                onValueChange={(id) => setField({ categoryID: id })}
+                onValueChange={(id) => dispatch({ type: "formFieldChanged", patch: { categoryID: id } })}
                 onCategoryCreated={onCategoriesChanged}
                 portalContainer={sheetContentRef}
               />
@@ -3376,7 +3380,7 @@ function CreateTaskSheet({
                 className="min-h-32"
                 placeholder={t("Test target and background, e.g. test the example.com site")}
                 value={description}
-                onChange={(e) => setField({ description: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { description: e.target.value } })}
               />
               {/* Upload files (multi-select): staged under drafts/, with absolute paths appended to the description above so the worker can open them with Read/Bash. */}
               <div className="flex flex-wrap items-center gap-2">
@@ -3418,7 +3422,7 @@ function CreateTaskSheet({
                 className="min-h-32"
                 placeholder={t("What to achieve, e.g. gain admin panel access or server privileges")}
                 value={goal}
-                onChange={(e) => setField({ goal: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { goal: e.target.value } })}
               />
             </div>
             <Field>
@@ -3426,7 +3430,7 @@ function CreateTaskSheet({
               <SourceTaskPicker
                 tasks={tasks}
                 value={sourceTaskIDs}
-                onValueChange={(ids) => setField({ sourceTaskIDs: ids })}
+                onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { sourceTaskIDs: ids } })}
                 portalContainer={sheetContentRef}
               />
               <FieldDescription>
@@ -3441,7 +3445,7 @@ function CreateTaskSheet({
               <CompanyPicker
                 companies={companies}
                 value={companyIDs}
-                onValueChange={(ids) => setField({ companyIDs: ids })}
+                onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { companyIDs: ids } })}
                 portalContainer={sheetContentRef}
               />
               <FieldDescription>
@@ -3456,7 +3460,7 @@ function CreateTaskSheet({
               </FieldLabel>
               <AssetInterceptRulesEditor
                 value={interceptRules}
-                onChange={(rules) => setField({ interceptRules: rules })}
+                onChange={(rules) => dispatch({ type: "formFieldChanged", patch: { interceptRules: rules } })}
               />
               <FieldDescription>
                 {t(
@@ -3470,8 +3474,8 @@ function CreateTaskSheet({
                 profiles={profiles}
                 value={llmProfileIDs}
                 rotate={llmRotate}
-                onRotateChange={(rotate) => setField({ llmRotate: rotate })}
-                onValueChange={(ids) => setField({ llmProfileIDs: ids })}
+                onRotateChange={(rotate) => dispatch({ type: "formFieldChanged", patch: { llmRotate: rotate } })}
+                onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { llmProfileIDs: ids } })}
                 inputId="llm-profiles"
                 portalContainer={sheetContentRef}
               />
@@ -3564,7 +3568,7 @@ function CreateTaskSheet({
                     className="w-40"
                     placeholder={t("Empty = no limit")}
                     value={timeoutMin}
-                    onChange={(e) => setField({ timeoutMin: e.target.value })}
+                    onChange={(e) => dispatch({ type: "formFieldChanged", patch: { timeoutMin: e.target.value } })}
                   />
                   <p className="text-muted-foreground text-xs">
                     {t(
@@ -3581,7 +3585,7 @@ function CreateTaskSheet({
                     className="w-40"
                     placeholder={t("Default 10")}
                     value={heartbeatMin}
-                    onChange={(e) => setField({ heartbeatMin: e.target.value })}
+                    onChange={(e) => dispatch({ type: "formFieldChanged", patch: { heartbeatMin: e.target.value } })}
                   />
                   <p className="text-muted-foreground text-xs">
                     {t(
@@ -3594,7 +3598,7 @@ function CreateTaskSheet({
                     <Checkbox
                       id="seed-first-intent"
                       checked={seedFirstIntent}
-                      onCheckedChange={(v) => setField({ seedFirstIntent: !!v })}
+                      onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { seedFirstIntent: !!v } })}
                     />
                     {t("Dispatch the first intent directly (description + goal)")}
                   </label>
@@ -3609,7 +3613,7 @@ function CreateTaskSheet({
                     <Checkbox
                       id="coverage-enabled"
                       checked={coverageEnabled}
-                      onCheckedChange={(v) => setField({ coverageEnabled: !!v })}
+                      onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { coverageEnabled: !!v } })}
                     />
                     {t("Asset coverage feature")}
                   </label>
@@ -3625,7 +3629,9 @@ function CreateTaskSheet({
                     id="task-mode"
                     className="w-80"
                     value={taskMode}
-                    onChange={(e) => setField({ taskMode: e.target.value as TaskMode })}
+                    onChange={(e) =>
+                      dispatch({ type: "formFieldChanged", patch: { taskMode: e.target.value as TaskMode } })
+                    }
                   >
                     <NativeSelectOption value="goal">{t("Goal (stop once goals are proven)")}</NativeSelectOption>
                     <NativeSelectOption value="coverage">
@@ -3645,7 +3651,12 @@ function CreateTaskSheet({
                       id="coverage-profile"
                       className="w-80"
                       value={coverageProfile}
-                      onChange={(e) => setField({ coverageProfile: e.target.value as CoverageProfile })}
+                      onChange={(e) =>
+                        dispatch({
+                          type: "formFieldChanged",
+                          patch: { coverageProfile: e.target.value as CoverageProfile },
+                        })
+                      }
                     >
                       <NativeSelectOption value="web_api">{t("Web / API")}</NativeSelectOption>
                       <NativeSelectOption value="auth_access">{t("Auth & Access")}</NativeSelectOption>
@@ -3664,7 +3675,12 @@ function CreateTaskSheet({
                     id="target-gate-mode"
                     className="w-72"
                     value={targetGateMode}
-                    onChange={(e) => setField({ targetGateMode: e.target.value as "auto" | "on" | "off" })}
+                    onChange={(e) =>
+                      dispatch({
+                        type: "formFieldChanged",
+                        patch: { targetGateMode: e.target.value as "auto" | "on" | "off" },
+                      })
+                    }
                   >
                     <NativeSelectOption value="auto">{t("Auto (on when the task is scoped)")}</NativeSelectOption>
                     <NativeSelectOption value="on">{t("On (approve every outbound target)")}</NativeSelectOption>
@@ -3690,7 +3706,7 @@ function CreateTaskSheet({
                       id="task-turbo"
                       aria-describedby="task-turbo-note"
                       checked={turbo}
-                      onCheckedChange={(checked) => setField({ turbo: checked })}
+                      onCheckedChange={(checked) => dispatch({ type: "formFieldChanged", patch: { turbo: checked } })}
                     />
                     <Label htmlFor="task-turbo">{t("Turbo mode (accept approvals automatically)")}</Label>
                   </div>
