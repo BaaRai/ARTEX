@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlusIcon, RefreshCwIcon, ServerIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -17,40 +18,37 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 import type { MCPServer } from "@/lib/types";
 
 import { type FormState, initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
 
 export default function MCPPage() {
   const [state, dispatch] = React.useReducer(mcpPageReducer, initialMCPPageState);
-  const { servers, agents, visibility } = state;
-
   const { open, editing, tab, form } = state.editor; // editing null = add mode
-  const saving = state.requests.save.pending;
-  const { items: tools, loading: toolsLoading } = state.tools;
-  const refreshing = state.requests.refresh.pending;
 
-  const load = React.useCallback(() => {
-    api
-      .agents()
-      .then((agents) => dispatch({ type: "agentsLoaded", agents }))
-      .catch((error) => console.error("Failed to load agents for MCP server visibility:", error));
-    api
-      .mcpServers()
-      .then((ss) => {
-        dispatch({ type: "serversLoaded", servers: ss });
-        ss.forEach((s) => {
-          void api
-            .resourceVisibility("mcp", s.id)
-            .then((ids) => dispatch({ type: "visibilityLoaded", serverId: s.id, agentIds: ids }))
-            .catch((error) => console.error(`Failed to load visibility for MCP server ${s.id}:`, error));
-        });
-      })
-      .catch((error) => console.error("Failed to load MCP servers:", error));
-  }, []);
-  React.useEffect(() => {
-    load();
-  }, [load]);
+  const queryClient = useQueryClient();
+  const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
+  const servers = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers }).data ?? [];
+  const visibility = useQueries({
+    queries: servers.map((s) => ({
+      queryKey: queryKeys.resourceVisibility("mcp", s.id),
+      queryFn: () => api.resourceVisibility("mcp", s.id),
+    })),
+    combine: (results) => Object.fromEntries(servers.map((s, i) => [s.id, results[i]?.data ?? []])),
+  });
+  const toolsQuery = useQuery({
+    queryKey: queryKeys.mcpTools(editing?.id ?? 0),
+    queryFn: () => api.mcpTools(editing?.id ?? 0).catch(() => []),
+    enabled: editing !== null,
+  });
+  const tools = editing ? (toolsQuery.data ?? []) : [];
+  const toolsLoading = editing !== null && toolsQuery.isPending;
+
+  const reload = () => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.mcpServers() });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.resourceVisibilityOf("mcp") });
+  };
 
   function setF(patch: Partial<FormState>) {
     dispatch({ type: "formFieldChanged", patch });
@@ -90,35 +88,10 @@ export default function MCPPage() {
         timeoutSeconds: s.timeout_seconds ? String(s.timeout_seconds) : "",
       },
     });
-    void loadTools(s.id);
   }
 
-  async function loadTools(id: number) {
-    dispatch({ type: "list/loadStarted" });
-    try {
-      dispatch({ type: "list/loaded", items: await api.mcpTools(id) });
-    } catch {
-      dispatch({ type: "list/loaded", items: [] });
-    } finally {
-      dispatch({ type: "list/loadFinished" });
-    }
-  }
-
-  async function saveForm() {
-    if (!form.name.trim()) {
-      toast.error(t("Please fill in the name"));
-      return;
-    }
-    if (form.transport === "stdio" && !form.command.trim()) {
-      toast.error(t("Please fill in the command"));
-      return;
-    }
-    if (form.transport !== "stdio" && !form.url.trim()) {
-      toast.error(t("Please fill in the remote URL"));
-      return;
-    }
-    dispatch({ type: "request/started", key: "save" });
-    try {
+  const save = useMutation({
+    mutationFn: async () => {
       const base =
         form.transport !== "stdio"
           ? {
@@ -145,37 +118,47 @@ export default function MCPPage() {
         enabled: editing ? editing.enabled : true,
         ...base,
       });
+    },
+    onSuccess: () => {
       toast.success(editing ? t("Saved") : t("MCP server added"));
       if (!editing) dispatch({ type: "editorChanged", patch: { open: false } });
-      load();
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
+      reload();
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
+
+  function saveForm() {
+    if (!form.name.trim()) {
+      toast.error(t("Please fill in the name"));
+      return;
     }
+    if (form.transport === "stdio" && !form.command.trim()) {
+      toast.error(t("Please fill in the command"));
+      return;
+    }
+    if (form.transport !== "stdio" && !form.url.trim()) {
+      toast.error(t("Please fill in the remote URL"));
+      return;
+    }
+    save.mutate();
   }
 
-  async function refreshTools() {
-    if (!editing) return;
-    dispatch({ type: "request/started", key: "refresh" });
-    try {
-      const found = await api.refreshMcpServer(editing.id);
-      dispatch({ type: "list/loaded", items: found });
+  const refresh = useMutation({
+    mutationFn: (id: number) => api.refreshMcpServer(id),
+    onSuccess: (found, id) => {
+      queryClient.setQueryData(queryKeys.mcpTools(id), found);
       toast.success(t("Found {count} tools", { count: found.length }));
-      load();
-    } catch (e) {
-      toast.error(t("Refresh failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "refresh" });
-    }
-  }
+      reload();
+    },
+    onError: (e) => toast.error(t("Refresh failed: {error}", { error: e.message })),
+  });
 
   async function removeServer(s: MCPServer) {
     try {
       await api.deleteMcpServer(s.id);
       toast.success(t("Deleted: {name}", { name: s.name }));
       dispatch({ type: "editorChanged", patch: { open: false } });
-      load();
+      reload();
     } catch (e) {
       toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
     }
@@ -184,7 +167,7 @@ export default function MCPPage() {
   async function toggleEnabled(s: MCPServer) {
     try {
       await api.saveMcpServer({ ...s, enabled: !s.enabled });
-      load();
+      reload();
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
     }
@@ -199,7 +182,7 @@ export default function MCPPage() {
           ? t('Revoked visibility from "{agent}"', { agent: agentName })
           : t('Granted visibility to "{agent}"', { agent: agentName }),
       );
-      load();
+      reload();
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
     }
@@ -318,8 +301,13 @@ export default function MCPPage() {
       <div className="flex flex-col gap-3 py-4">
         <div className="flex items-center justify-between">
           <span className="text-muted-foreground text-sm">{t("{count} tools", { count: tools.length })}</span>
-          <Button size="sm" variant="outline" disabled={refreshing} onClick={refreshTools}>
-            <RefreshCwIcon className={refreshing ? "animate-spin" : ""} /> {t("Refresh")}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={refresh.isPending}
+            onClick={() => editing && refresh.mutate(editing.id)}
+          >
+            <RefreshCwIcon className={refresh.isPending ? "animate-spin" : ""} /> {t("Refresh")}
           </Button>
         </div>
         {toolsLoading ? (
@@ -452,7 +440,7 @@ export default function MCPPage() {
               <TabsContent value="config" className="min-h-0 flex-1 overflow-y-auto">
                 {renderForm()}
                 <div className="flex gap-2 pt-2 pb-6">
-                  <Button onClick={saveForm} disabled={saving}>
+                  <Button onClick={saveForm} disabled={save.isPending}>
                     {t("Save")}
                   </Button>
                 </div>
@@ -465,7 +453,7 @@ export default function MCPPage() {
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4">
               {renderForm()}
               <div className="pt-2 pb-6">
-                <Button onClick={saveForm} disabled={saving}>
+                <Button onClick={saveForm} disabled={save.isPending}>
                   <PlusIcon /> {t("Add")}
                 </Button>
               </div>
