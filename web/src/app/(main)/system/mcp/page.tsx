@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type Query, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlusIcon, RefreshCwIcon, ServerIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -19,8 +19,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { type ReadState, watchFreshRead } from "@/lib/query/fresh-read";
 import { queryKeys } from "@/lib/query/keys";
-import { useFreshRead } from "@/lib/query/use-fresh-read";
+import { retryToast, useFreshRead } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { MCPServer } from "@/lib/types";
 
@@ -38,9 +39,8 @@ export default function MCPPage() {
   useQueryErrorToast(agentsQuery, (message) => t("Load failed: {error}", { error: message }));
   const serversQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
   const servers = serversQuery.data ?? [];
-  const serversFresh = useFreshRead(queryKeys.mcpServers());
-  const [readSince, setReadSince] = React.useState<number | null>(null);
-  const lastFailure = React.useRef(new Map<number, string>());
+  const serversRead = useFreshRead(queryKeys.mcpServers());
+  const serversFresh = serversRead.fresh;
   const visibilityQueries = useQueries({
     queries: servers.map((s) => ({
       queryKey: queryKeys.resourceVisibility("mcp", s.id),
@@ -48,44 +48,51 @@ export default function MCPPage() {
     })),
   });
   const visibility: Record<number, string[]> = {};
-  const visibilityConfirmed: Record<number, boolean> = {};
-  const visibilityFailures: string[] = [];
   servers.forEach((s, i) => {
-    const result = visibilityQueries[i];
-    visibility[s.id] = result?.data ?? [];
-    visibilityConfirmed[s.id] =
-      readSince !== null && !!result?.isSuccess && !result.isFetching && result.dataUpdatedAt > readSince;
-    if (result?.error) lastFailure.current.set(s.id, result.error.message);
-    if (result && result.errorUpdatedAt > result.dataUpdatedAt) {
-      visibilityFailures.push(`${s.name}: ${lastFailure.current.get(s.id) ?? ""}`);
-    }
+    visibility[s.id] = visibilityQueries[i]?.data ?? [];
   });
-  const visibilityFailure = visibilityFailures.join("; ");
+  const [visibilityRead, setVisibilityRead] = React.useState<Record<number, ReadState>>({});
+  const [visibilityFailed, setVisibilityFailed] = React.useState<Record<number, string>>({});
   React.useEffect(() => {
-    setReadSince(Date.now());
-    void refreshQueries(queryClient, { queryKey: queryKeys.resourceVisibilityOf("mcp") });
+    const watch = watchFreshRead(
+      queryClient,
+      queryKeys.resourceVisibilityOf("mcp"),
+      {
+        onChange: (key, read) => {
+          const id = Number(key[2]);
+          setVisibilityRead((current) => ({ ...current, [id]: read }));
+          if (read.fresh) {
+            setVisibilityFailed((current) =>
+              Object.fromEntries(Object.entries(current).filter(([k]) => Number(k) !== id)),
+            );
+          }
+        },
+        onFailed: (key, error) => setVisibilityFailed((current) => ({ ...current, [Number(key[2])]: error.message })),
+      },
+      { exact: false },
+    );
+    return () => {
+      watch.stop();
+      toast.dismiss(VISIBILITY_TOAST);
+    };
   }, [queryClient]);
+  const failedServers = servers.filter((s) => visibilityFailed[s.id] !== undefined);
+  const failedIds = failedServers.map((s) => s.id).join(",");
+  const visibilityFailure = failedServers.map((s) => `${s.name}: ${visibilityFailed[s.id]}`).join("; ");
   React.useEffect(() => {
     if (!visibilityFailure) {
       toast.dismiss(VISIBILITY_TOAST);
       return;
     }
-    toast.error(t("Load failed: {error}", { error: visibilityFailure }), {
-      id: VISIBILITY_TOAST,
-      duration: Number.POSITIVE_INFINITY,
-      action: {
-        label: t("Retry"),
-        onClick: (event) => {
-          event.preventDefault();
-          void queryClient.refetchQueries({
-            queryKey: queryKeys.resourceVisibilityOf("mcp"),
-            predicate: (query) => query.state.status === "error",
-          });
-        },
-      },
+    const failed = {
+      queryKey: queryKeys.resourceVisibilityOf("mcp"),
+      predicate: (query: Query) => failedIds.split(",").includes(String(query.queryKey[2])),
+    };
+    retryToast(VISIBILITY_TOAST, visibilityFailure, async () => {
+      await queryClient.cancelQueries(failed);
+      await queryClient.refetchQueries(failed);
     });
-  }, [visibilityFailure, queryClient]);
-  React.useEffect(() => () => void toast.dismiss(VISIBILITY_TOAST), []);
+  }, [visibilityFailure, failedIds, queryClient]);
   const toolsQuery = useQuery({
     queryKey: queryKeys.mcpTools(editing?.id ?? 0),
     queryFn: () => api.mcpTools(editing?.id ?? 0),
@@ -222,7 +229,7 @@ export default function MCPPage() {
   });
 
   async function removeServer(s: MCPServer) {
-    if (!serversFresh) return;
+    if (!serversRead.seen) return;
     try {
       await api.deleteMcpServer(s.id);
       toast.success(t("Deleted: {name}", { name: s.name }));
@@ -243,8 +250,8 @@ export default function MCPPage() {
     }
   }
 
-  const canToggleVisibility = (serverId: number, on: boolean) => visibilityConfirmed[serverId] && (on || serversFresh);
-
+  const canToggleVisibility = (serverId: number, on: boolean) =>
+    on ? !!visibilityRead[serverId]?.seen : !!visibilityRead[serverId]?.fresh && serversFresh;
   async function toggleVisibility(serverId: number, agentId: string, agentName: string) {
     const on = (visibility[serverId] ?? []).includes(agentId);
     if (!canToggleVisibility(serverId, on)) return;
@@ -444,7 +451,7 @@ export default function MCPPage() {
                     size="icon"
                     variant="outline"
                     aria-label={t("Delete")}
-                    disabled={!serversFresh}
+                    disabled={!serversRead.seen}
                     onClick={() => removeServer(s)}
                   >
                     <Trash2Icon className="text-destructive" />
