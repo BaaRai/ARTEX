@@ -4,6 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   ActivityIcon,
   ArrowUpRightIcon,
@@ -24,7 +25,8 @@ import { Progress } from "@/components/ui/progress";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
+import { POLL } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import type { Activity } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompany } from "@/stores/company/company-store";
@@ -118,126 +120,45 @@ export default function DashboardPage() {
   // company (server-side `company` filter). Undefined means all companies.
   const company = useActiveCompany();
   const [state, dispatch] = React.useReducer(dashboardPageReducer, initialDashboardPageState);
-  const { tasks, live, system, tokenView } = state;
-  const { findings, stats, settings, pending, activity, convTokens } = live;
-  const { traffic, assetCounts, tools, llmProfiles, usageStats } = system;
-  const { version: tokenVersion, tab: tokenTab, days: tokenDays } = tokenView;
+  const { version: tokenVersion, tab: tokenTab, days: tokenDays } = state.tokenView;
 
-  // The task list is the most expensive dashboard source. Poll it independently
-  // so a large history cannot hold back every other dashboard panel.
-  React.useEffect(() => {
-    let alive = true;
-    let loading = false;
-    let signature = "";
-    const load = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const tr = await api.tasks();
-        if (!alive) return;
-        const nextSignature = JSON.stringify(tr.tasks);
-        if (nextSignature !== signature) {
-          signature = nextSignature;
-          dispatch({ type: "tasksLoaded", tasks: tr.tasks });
-        }
-      } catch {
-        /* transient errors — next poll retries */
-      } finally {
-        loading = false;
-      }
-    };
-    void load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, []);
-
-  // The remaining fast sources stay batched so one poll causes a single render.
-  React.useEffect(() => {
-    let alive = true;
-    let loading = false;
-    const load = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const [findings, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
-          api.findings(undefined, company),
-          api.stats(),
-          api.settings(),
-          api.interceptPending(),
-          api.activity(undefined, { limit: 30 }),
-          api.tokenStats(),
-          api.conversationTokens(),
-        ]);
-        if (!alive) return;
-        dispatch({
-          type: "liveLoaded",
-          live: {
-            findings,
-            stats,
-            settings,
-            pending,
-            activity: activity.items,
-            tokens: tokens.total ?? null,
-            convTokens: conversationTokens,
-          },
-        });
-      } catch {
-        // Preserve stale data and retry on the next interval.
-      } finally {
-        loading = false;
-      }
-    };
-    void load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, [company]);
-
-  // slow poll: traffic, assets, system-static (every 15s)
-  React.useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage] = await Promise.all([
-          api.traffic(0, 50),
-          api.assetCounts(),
-          api.agents(),
-          api.mcpServers(),
-          api.skills(),
-          api.tools(),
-          api.llmProfiles(),
-          api.usageStats(365),
-        ]);
-        if (!alive) return;
-        dispatch({
-          type: "systemLoaded",
-          system: {
-            traffic: traf.exchanges ?? [],
-            assetCounts: counts ?? {},
-            agents: agentList,
-            mcpServers: mcpList,
-            skills: skillList,
-            tools: toolList,
-            llmProfiles: profileList,
-            usageStats: usage,
-          },
-        });
-      } catch {
-        /* transient errors */
-      }
-    };
-    void load();
-    const stopPolling = setVisibleInterval(load, 15000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, []);
+  const fast = { refetchInterval: 5000, ...POLL };
+  const slow = { refetchInterval: 15000, ...POLL };
+  const tasks =
+    useQuery({ queryKey: queryKeys.tasks(), queryFn: () => api.tasks(), select: (r) => r.tasks, ...fast }).data ?? [];
+  const findings =
+    useQuery({
+      queryKey: queryKeys.findings(undefined, company),
+      queryFn: () => api.findings(undefined, company),
+      placeholderData: keepPreviousData,
+      ...fast,
+    }).data ?? [];
+  const stats = useQuery({ queryKey: queryKeys.stats(), queryFn: () => api.stats(), ...fast }).data ?? null;
+  const settings = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, ...fast }).data ?? null;
+  const pending =
+    useQuery({ queryKey: queryKeys.interceptPending(), queryFn: api.interceptPending, ...fast }).data ?? [];
+  const activity =
+    useQuery({
+      queryKey: queryKeys.activity(undefined, { limit: 30 }),
+      queryFn: () => api.activity(undefined, { limit: 30 }),
+      select: (r) => r.items,
+      ...fast,
+    }).data ?? [];
+  const convTokens =
+    useQuery({ queryKey: queryKeys.conversationTokens(), queryFn: api.conversationTokens, ...fast }).data ?? [];
+  const traffic =
+    useQuery({
+      queryKey: queryKeys.traffic(0, 50),
+      queryFn: () => api.traffic(0, 50),
+      select: (r) => r.exchanges ?? [],
+      ...slow,
+    }).data ?? [];
+  const assetCounts =
+    useQuery({ queryKey: queryKeys.assetCounts(), queryFn: () => api.assetCounts(), ...slow }).data ?? {};
+  const tools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools, ...slow }).data ?? [];
+  const llmProfiles = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles, ...slow }).data ?? [];
+  const usageStats =
+    useQuery({ queryKey: queryKeys.usageStats(365), queryFn: () => api.usageStats(365), ...slow }).data ?? null;
 
   // ── derived ───────────────────────────────────────────────────────────────
 

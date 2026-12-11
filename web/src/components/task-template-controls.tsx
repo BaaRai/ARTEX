@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LibraryIcon, PlusIcon, SaveIcon, Settings2Icon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -43,8 +44,13 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 import type { AssetInterceptRuleInput, TaskTemplate } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+type TemplateInput = Parameters<typeof api.createTaskTemplate>[0];
+
+const NO_TEMPLATES: TaskTemplate[] = [];
 
 interface TaskTemplateManagerProps {
   open: boolean;
@@ -67,25 +73,52 @@ function TaskTemplateManager({
 }: TaskTemplateManagerProps) {
   const [state, dispatch] = React.useReducer(taskTemplateManagerReducer, initialTaskTemplateManagerState);
   const { selectedID, draft } = state.editor;
-  const { categories, deleteOpen } = state;
-  const saving = state.requests.save.pending;
-  const deleting = state.requests.delete.pending;
+  const { deleteOpen } = state;
   const wasOpen = React.useRef(false);
 
-  React.useEffect(() => {
-    if (!open) return;
-    api
-      .taskCategories()
-      .then((loaded) => dispatch({ type: "categoriesLoaded", categories: loaded }))
-      .catch(() => dispatch({ type: "categoriesLoaded", categories: [] }));
-  }, [open]);
+  const categories =
+    useQuery({
+      queryKey: queryKeys.taskCategories(),
+      queryFn: () => api.taskCategories().catch(() => []),
+      enabled: open,
+    }).data ?? [];
 
   React.useEffect(() => {
     if (open && !wasOpen.current) dispatch({ type: "managerOpened", seed, templates });
     wasOpen.current = open;
   }, [open, seed, templates]);
 
-  async function save() {
+  const saveMutation = useMutation({
+    mutationFn: ({ id, input }: { id: number | null; input: TemplateInput }) =>
+      id == null ? api.createTaskTemplate(input) : api.updateTaskTemplate(id, input),
+    onSuccess: (template, { id }) => {
+      if (id == null) {
+        onCreated(template);
+        dispatch({ type: "templateCreated", template });
+        toast.success(t("Template created"));
+      } else {
+        onUpdated(template);
+        dispatch({ type: "templateUpdated", template });
+        toast.success(t("Template updated"));
+      }
+    },
+    onError: (error) => toast.error(t("Save failed: {error}", { error: error.message })),
+  });
+
+  const removeMutation = useMutation({
+    mutationFn: (id: number) => api.deleteTaskTemplate(id),
+    onSuccess: (_, id) => {
+      onDeleted(id);
+      dispatch({ type: "templateDeleted", id, templates });
+      toast.success(t("Template deleted"));
+    },
+    onError: (error) => toast.error(t("Delete failed: {error}", { error: error.message })),
+  });
+
+  const saving = saveMutation.isPending;
+  const deleting = removeMutation.isPending;
+
+  function save() {
     const input = {
       name: draft.name.trim(),
       description: draft.description.trim(),
@@ -99,40 +132,12 @@ function TaskTemplateManager({
       toast.error(t("Fill in the template name, description, and goal"));
       return;
     }
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      if (selectedID == null) {
-        const created = await api.createTaskTemplate(input);
-        onCreated(created);
-        dispatch({ type: "templateCreated", template: created });
-        toast.success(t("Template created"));
-      } else {
-        const updated = await api.updateTaskTemplate(selectedID, input);
-        onUpdated(updated);
-        dispatch({ type: "templateUpdated", template: updated });
-        toast.success(t("Template updated"));
-      }
-    } catch (error) {
-      toast.error(t("Save failed: {error}", { error: (error as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+    saveMutation.mutate({ id: selectedID, input });
   }
 
-  async function remove() {
+  function remove() {
     if (selectedID == null) return;
-    const deletedID = selectedID;
-    dispatch({ type: "request/started", key: "delete" });
-    try {
-      await api.deleteTaskTemplate(deletedID);
-      onDeleted(deletedID);
-      dispatch({ type: "templateDeleted", id: deletedID, templates });
-      toast.success(t("Template deleted"));
-    } catch (error) {
-      toast.error(t("Delete failed: {error}", { error: (error as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "delete" });
-    }
+    removeMutation.mutate(selectedID);
   }
 
   let saveLabel = saving ? t("Saving") : t("Save changes");
@@ -269,7 +274,7 @@ function TaskTemplateManager({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               {t("Close")}
             </Button>
-            <Button type="button" disabled={saving} onClick={() => void save()}>
+            <Button type="button" disabled={saving} onClick={save}>
               {saving ? <Spinner data-icon="inline-start" /> : <SaveIcon data-icon="inline-start" />}
               {saveLabel}
             </Button>
@@ -296,7 +301,7 @@ function TaskTemplateManager({
               disabled={deleting}
               onClick={(event) => {
                 event.preventDefault();
-                void remove();
+                remove();
               }}
             >
               {deleting && <Spinner data-icon="inline-start" />}
@@ -331,25 +336,26 @@ export function TaskTemplateControls({
   portalContainer,
 }: TaskTemplateControlsProps) {
   const [state, dispatch] = React.useReducer(taskTemplateControlsReducer, initialTaskTemplateControlsState);
-  const { items: templates, loading } = state.templates;
   const { inputValue: templateInputValue, pending: pendingTemplate } = state.picker;
   const { open: managerOpen, seed: managerSeed } = state.manager;
 
-  const loadTemplates = React.useCallback(async () => {
-    dispatch({ type: "list/loadStarted" });
-    try {
-      dispatch({ type: "list/loaded", items: await api.taskTemplates() });
-    } catch (error) {
-      dispatch({ type: "list/loaded", items: [] });
-      toast.error(t("Failed to load templates: {error}", { error: (error as Error).message }));
-    } finally {
-      dispatch({ type: "list/loadFinished" });
-    }
-  }, []);
+  const queryClient = useQueryClient();
+  const templatesQuery = useQuery({
+    queryKey: queryKeys.taskTemplates(),
+    queryFn: () =>
+      api.taskTemplates().catch((error) => {
+        toast.error(t("Failed to load templates: {error}", { error: error.message }));
+        throw error;
+      }),
+  });
+  const templates = templatesQuery.data ?? NO_TEMPLATES;
+  const loading = templatesQuery.isPending;
 
-  React.useEffect(() => {
-    void loadTemplates();
-  }, [loadTemplates]);
+  const upsertTemplate = (template: TaskTemplate) =>
+    queryClient.setQueryData<TaskTemplate[]>(queryKeys.taskTemplates(), (items = []) => [
+      template,
+      ...items.filter((item) => item.id !== template.id),
+    ]);
 
   const selectedTemplate = React.useMemo(
     () => templates.find((template) => template.id === selectedTemplateID) ?? null,
@@ -383,7 +389,9 @@ export function TaskTemplateControls({
   };
 
   const deleteTemplate = (id: number) => {
-    dispatch({ type: "templateRemoved", id });
+    queryClient.setQueryData<TaskTemplate[]>(queryKeys.taskTemplates(), (items) =>
+      items?.filter((template) => template.id !== id),
+    );
     if (selectedTemplateID === id) onSelectedTemplateIDChange(null);
   };
 
@@ -495,8 +503,8 @@ export function TaskTemplateControls({
         onOpenChange={(open) => dispatch({ type: "managerOpenChanged", open })}
         templates={templates}
         seed={managerSeed}
-        onCreated={(template) => dispatch({ type: "templateUpserted", template })}
-        onUpdated={(template) => dispatch({ type: "templateUpserted", template })}
+        onCreated={upsertTemplate}
+        onUpdated={upsertTemplate}
         onDeleted={deleteTemplate}
       />
     </>
