@@ -5,6 +5,8 @@
   "-1 = no rerun; the intent is marked blocked outright": "-1 = yeniden çalıştırma yok; niyet doğrudan engellendi olarak işaretlenir",
   "-1 = no retries at all; the failure bubbles up immediately": "-1 = hiç yeniden deneme yok; hata hemen yukarı iletilir",
   "-1 = transient failures never trip (deterministic failures still do)": "-1 = geçici hatalar asla devre kesmez (kesin hatalar yine keser)",
+  "Captured from": "Yakalama başlangıcı",
+  "Captured until": "Yakalama bitişi",
   "Downloading and verifying": "İndiriliyor ve doğrulanıyor",
   "Local storage": "Yerel depolama",
   "Object storage": "Nesne depolama",

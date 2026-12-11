@@ -5,6 +5,8 @@
   "-1 = no rerun; the intent is marked blocked outright": "-1 = 不重跑，该意图直接判为 blocked",
   "-1 = no retries at all; the failure bubbles up immediately": "-1 = 一次都不重试，失败立刻上抛",
   "-1 = transient failures never trip (deterministic failures still do)": "-1 = 瞬时失败永不熔断（确定性失败仍然熔断）",
+  "Captured from": "捕获开始时间",
+  "Captured until": "捕获结束时间",
   "Downloading and verifying": "正在下载并校验",
   "Local storage": "本地存储",
   "Object storage": "对象存储",
