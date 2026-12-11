@@ -10,7 +10,7 @@ import (
 // own name is swapped for the file, and a link in place of its directory is
 // refused.
 func TestWriteTaskResolverFileNeverFollowsALink(t *testing.T) {
-	b, _ := newResolverBackend(t)
+	b, _ := newResolverBackend(t, "runsc", "/usr/bin/runsc")
 	dir := filepath.Join(b.cfg.AuditRoot, resolverDirName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -48,6 +48,37 @@ func TestWriteTaskResolverFileNeverFollowsALink(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
 		t.Fatalf("files were written through the directory link: %v", entries)
+	}
+
+	// An in-root symlink from _resolver to a task audit directory is also refused.
+	inRootTask := filepath.Join(b.cfg.AuditRoot, "task1")
+	if err := os.MkdirAll(inRootTask, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("task1", dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.writeTaskResolverFile(); err == nil {
+		t.Fatal("an in-root link in place of the resolver directory was followed")
+	}
+	if entries, _ := os.ReadDir(inRootTask); len(entries) != 0 {
+		t.Fatalf("files were written through the in-root directory link: %v", entries)
+	}
+
+	// A symlink in place of AuditRoot itself is refused.
+	auditLink := filepath.Join(t.TempDir(), "audit-link")
+	if err := os.Symlink(elsewhere, auditLink); err != nil {
+		t.Fatal(err)
+	}
+	b.cfg.AuditRoot = auditLink
+	if err := b.writeTaskResolverFile(); err == nil {
+		t.Fatal("a link in place of AuditRoot was followed")
+	}
+	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+		t.Fatalf("files were written through the AuditRoot link: %v", entries)
 	}
 }
 
