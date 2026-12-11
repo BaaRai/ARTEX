@@ -2499,6 +2499,42 @@ ORDER BY en.id DESC`, assetID, s.expID)
 	return out, rows.Err()
 }
 
+// NodeIDsAnchoredToAssets returns the set of fact/finding node IDs in this
+// exploration anchored to any of assetIDs.
+func (s *ExplorationStore) NodeIDsAnchoredToAssets(assetIDs []int64) (map[int64]bool, error) {
+	out := make(map[int64]bool)
+	if s == nil || s.db == nil || len(assetIDs) == 0 {
+		return out, nil
+	}
+	clean := make([]int64, 0, len(assetIDs))
+	for _, id := range assetIDs {
+		if id > 0 {
+			clean = append(clean, id)
+		}
+	}
+	if len(clean) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.Query(`
+SELECT DISTINCT ea.node_id
+FROM exploration_anchors ea
+JOIN exploration_nodes en ON en.id = ea.node_id
+WHERE ea.asset_id = ANY($1::bigint[]) AND en.exploration_id = $2 AND en.kind IN ('fact','finding')`,
+		clean, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 // ActivityTraceSearchExcluding keyword-searches every node's steps in this
 // exploration EXCEPT one node's own (excludeNodeID) — so a worker's
 // search_all_worker_traces doesn't return its own in-progress trace (which is
