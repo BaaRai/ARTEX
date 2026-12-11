@@ -1,69 +1,44 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { setVisibleInterval } from "@/lib/polling";
+import { POLL } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import { pendingScopeApprovals, type ScopeApproval } from "@/lib/scope-approval";
-import type { TaskScopeRow } from "@/lib/types";
 
 // Agent-added scope rows only cover the task until an operator promotes them;
 // without this banner the worker just 403s.
 export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
-  const [rows, setRows] = useState<TaskScopeRow[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const loadedTaskID = useRef<string | null>(null);
+  const queryClient = useQueryClient();
+  const scope = useQuery({
+    queryKey: queryKeys.taskScope(taskId),
+    queryFn: () => api.taskScope(taskId),
+    select: (result) => (Array.isArray(result.scope) ? result.scope : []),
+    refetchInterval: 15_000,
+    ...POLL,
+  });
+  // A 503 without an asset store is expected; an unknown list renders nothing.
+  const rows = scope.isError ? [] : (scope.data ?? null);
 
-  useEffect(() => {
-    let live = true;
-    if (loadedTaskID.current !== taskId) {
-      loadedTaskID.current = taskId;
-      setRows(null);
-    }
-    const load = () => {
-      api
-        .taskScope(taskId)
-        .then((result) => {
-          if (live) setRows(Array.isArray(result.scope) ? result.scope : []);
-        })
-        // A 503 without an asset store is expected; an unknown list renders nothing.
-        .catch(() => {
-          if (live) setRows([]);
-        });
-    };
-    void load();
-    const stop = setVisibleInterval(load, 15_000);
-    return () => {
-      live = false;
-      stop();
-    };
-  }, [taskId]);
+  const approve = useMutation({
+    mutationFn: async (targets: ScopeApproval[]) => {
+      for (const target of targets) await api.addTaskScope(taskId, target.kind, target.value);
+    },
+    onSuccess: () => toast.success(t("Scope approved. Worker egress opens on the task's next command.")),
+    onError: () => toast.error(t("Failed to approve scope.")),
+    // Approve all can fail part way; always show what the server now holds, and a
+    // failed refresh must not turn a successful approval into an error toast.
+    onSettled: () => queryClient.refetchQueries({ queryKey: queryKeys.taskScope(taskId) }),
+  });
+  const busy = approve.isPending;
 
   const pending = rows ? pendingScopeApprovals(rows, taskId) : [];
   if (!rows || pending.length === 0) return null;
-
-  const approve = async (targets: ScopeApproval[]) => {
-    setBusy(true);
-    try {
-      for (const target of targets) await api.addTaskScope(taskId, target.kind, target.value);
-      toast.success(t("Scope approved. Worker egress opens on the task's next command."));
-    } catch {
-      toast.error(t("Failed to approve scope."));
-    } finally {
-      // Approve all can fail part way; always show what the server now holds, and a
-      // failed refresh must not turn a successful approval into an error toast.
-      await api.taskScope(taskId).then(
-        (result) => setRows(Array.isArray(result.scope) ? result.scope : []),
-        () => undefined,
-      );
-      setBusy(false);
-    }
-  };
 
   return (
     <div
@@ -90,7 +65,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
               variant="outline"
               disabled={busy}
               aria-label={t("Approve {value}", { value: target.label })}
-              onClick={() => void approve([target])}
+              onClick={() => approve.mutate([target])}
             >
               {t("Approve")}
             </Button>
@@ -98,7 +73,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
         ))}
       </div>
       {pending.length > 1 && (
-        <Button size="xs" disabled={busy} onClick={() => void approve(pending)}>
+        <Button size="xs" disabled={busy} onClick={() => approve.mutate(pending)}>
           {t("Approve all")}
         </Button>
       )}
