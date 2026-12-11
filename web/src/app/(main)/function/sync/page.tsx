@@ -75,7 +75,11 @@ function ScopeSentryPanel() {
       <DataSourceCard
         status={status}
         loading={loadingStatus}
-        onChanged={() => void queryClient.invalidateQueries({ queryKey: queryKeys.ssStatus(), exact: true })}
+        onChanged={() => {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.ssStatus(), exact: true });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.ssProjectsAll() });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.ssTasksAll() });
+        }}
       />
       {ready ? (
         <SyncWorkbench />
