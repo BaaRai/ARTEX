@@ -24,6 +24,7 @@ func TestSandboxDockerfilesCopyEveryModulePackageTheyBuild(t *testing.T) {
 	}{
 		{"Dockerfile.runner", []string{"cmd/artex-runner"}},
 		{"Dockerfile.egress-proxy", []string{"cmd/artex-egress-proxy"}},
+		{"Dockerfile.mcp-rea", []string{"cmd/artex-mcp-bridge", "cmd/artex-exec-wrap"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.dockerfile, func(t *testing.T) {
