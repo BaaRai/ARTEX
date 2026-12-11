@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useQuery } from "@tanstack/react-query";
 import { ArrowDownIcon, ArrowUpIcon, XIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -21,6 +22,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 import type { LLMProfile } from "@/lib/types";
 
 interface TaskLLMProfileChainProps {
@@ -61,14 +63,9 @@ export function TaskLLMProfileChain({
   portalContainer,
 }: TaskLLMProfileChainProps) {
   const rotationID = React.useId();
-  const [workerBinding, setWorkerBinding] = React.useState<number | null>(null);
-  const [bindingCheckFailed, setBindingCheckFailed] = React.useState(false);
-  React.useEffect(() => {
-    api
-      .agents()
-      .then((agents) => setWorkerBinding(agents.find((a) => a.key === "worker")?.llm_profile_id ?? null))
-      .catch(() => setBindingCheckFailed(true));
-  }, []);
+  const agentsQuery = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents });
+  const workerBinding = agentsQuery.data?.find((a) => a.key === "worker")?.llm_profile_id ?? null;
+  const bindingCheckFailed = agentsQuery.isError;
   const profilesByID = React.useMemo(() => new Map(profiles.map((profile) => [profile.id, profile])), [profiles]);
   const itemIDs = React.useMemo(() => profiles.map((profile) => profile.id), [profiles]);
   const profilesUnavailable = profiles.length === 0;

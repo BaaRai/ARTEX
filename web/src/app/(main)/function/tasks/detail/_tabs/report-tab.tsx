@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useQuery } from "@tanstack/react-query";
 import { CheckIcon, CopyIcon, FileTextIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -11,31 +12,14 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 import { copyText } from "@/lib/utils";
 
 export function ReportTab({ taskId }: { taskId: string }) {
-  const [report, setReport] = React.useState<string>("");
-  const [loading, setLoading] = React.useState(true);
+  const reportQuery = useQuery({ queryKey: queryKeys.report(taskId), queryFn: () => api.report(taskId) });
+  const report = reportQuery.data ?? "";
+  const loading = reportQuery.isPending;
   const [copied, setCopied] = React.useState(false);
-
-  React.useEffect(() => {
-    let active = true;
-    setLoading(true);
-    api
-      .report(taskId)
-      .then((text) => {
-        if (active) setReport(text);
-      })
-      .catch(() => {
-        if (active) setReport("");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [taskId]);
 
   async function copy() {
     if (!report) return;

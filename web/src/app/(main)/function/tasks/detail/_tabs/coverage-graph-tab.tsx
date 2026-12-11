@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import type { Graph as G6Graph } from "@antv/g6";
+import { useQuery } from "@tanstack/react-query";
 import { AppWindow, Building2, Globe, Link2, type LucideIcon, Radio, RefreshCw, Server, Waypoints } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -12,8 +13,9 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 import { statusMeta } from "@/lib/status";
-import type { CoverageAssetRef, CoverageAssetRefs, CoverageGraphEdge, CoverageGraphNode } from "@/lib/types";
+import type { CoverageAssetRef, CoverageGraphData, CoverageGraphEdge, CoverageGraphNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { coverageGraphReducer, initCoverageGraphState } from "../_state/coverage-graph.reducer";
@@ -303,24 +305,13 @@ function AssetSheet({
   const meta = node ? kindMeta[node.kind] : null;
   const Icon = meta?.icon;
   const raw = node ? JSON.stringify(node, null, 2) : "";
-  const [refs, setRefs] = React.useState<CoverageAssetRefs | null>(null);
-
-  React.useEffect(() => {
-    setRefs(null);
-    if (!node?.asset_id) return;
-    let cancelled = false;
-    api
-      .taskAssetRefs(taskId, node.asset_id)
-      .then((r) => {
-        if (!cancelled) setRefs(r);
-      })
-      .catch(() => {
-        /* no refs or an error occurred: skip this section */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [node, taskId]);
+  const assetId = node?.asset_id ?? 0;
+  const refs =
+    useQuery({
+      queryKey: queryKeys.taskAssetRefs(taskId, assetId),
+      queryFn: () => api.taskAssetRefs(taskId, assetId),
+      enabled: !!assetId,
+    }).data ?? null;
   return (
     <Sheet open={node !== null} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 data-[side=right]:sm:max-w-md">
@@ -459,7 +450,7 @@ function FoldSheet({
 // ---------------------------------------------------------------------------
 function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; coverageEnabled?: boolean }) {
   const [state, dispatch] = React.useReducer(coverageGraphReducer, undefined, initCoverageGraphState);
-  const { data, expanded, loading } = state;
+  const { expanded } = state;
   const { asset: selectedAsset, foldId: selectedFoldId } = state.selection;
 
   const containerRef = React.useRef<HTMLDivElement>(null);
@@ -471,25 +462,22 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
     edges: [],
   });
 
-  const fetchGraph = React.useCallback(() => {
-    dispatch({ type: "fetchStarted" });
-    api
-      .taskCoverageGraph(taskId)
-      .then((g) => {
-        // Asset coverage disabled (B1): the graph still renders (in-scope assets/company links remain visible), but
-        // tested state is flattened away — no test progress and no tested highlight.
-        const nodes = coverageEnabled ? (g.nodes ?? []) : (g.nodes ?? []).map((n) => ({ ...n, tested: false }));
-        dispatch({ type: "fetched", data: { nodes, edges: g.edges ?? [] } });
-      })
-      .catch(() => {
-        /* keep the previous data */
-      })
-      .finally(() => dispatch({ type: "fetchFinished" }));
-  }, [taskId, coverageEnabled]);
-
-  React.useEffect(() => {
-    fetchGraph();
-  }, [fetchGraph]);
+  const selectGraph = React.useCallback(
+    (g: Partial<CoverageGraphData>) => {
+      // Asset coverage disabled (B1): the graph still renders (in-scope assets/company links remain visible), but
+      // tested state is flattened away — no test progress and no tested highlight.
+      const nodes = coverageEnabled ? (g.nodes ?? []) : (g.nodes ?? []).map((n) => ({ ...n, tested: false }));
+      return { nodes, edges: g.edges ?? [] };
+    },
+    [coverageEnabled],
+  );
+  const graphQuery = useQuery({
+    queryKey: queryKeys.taskCoverageGraph(taskId),
+    queryFn: () => api.taskCoverageGraph(taskId),
+    select: selectGraph,
+  });
+  const data = graphQuery.data ?? null;
+  const loading = graphQuery.isFetching;
 
   const { renderNodes, renderEdges } = React.useMemo(
     () =>
@@ -653,7 +641,13 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
               {loading ? t("Loading…") : t("No in-scope assets yet (anchor the task scope first)")}
             </span>
           )}
-          <Button variant="ghost" size="icon" className="size-6" onClick={fetchGraph} title={t("Refresh")}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-6"
+            onClick={() => void graphQuery.refetch()}
+            title={t("Refresh")}
+          >
             <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
           </Button>
         </div>

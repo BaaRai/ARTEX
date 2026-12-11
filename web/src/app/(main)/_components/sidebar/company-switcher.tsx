@@ -4,6 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
+import { useQuery } from "@tanstack/react-query";
 import { BuildingIcon, CheckIcon, ChevronsUpDown, LayersIcon } from "lucide-react";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -21,7 +22,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { Company } from "@/lib/types";
+import { queryKeys } from "@/lib/query/keys";
 import { cn } from "@/lib/utils";
 import { useCompanyStore } from "@/stores/company/company-store";
 
@@ -35,31 +36,19 @@ export function CompanySwitcher() {
   const setCompany = useCompanyStore((s) => s.setCompany);
 
   const [open, setOpen] = React.useState(false);
-  const [companies, setCompanies] = React.useState<Company[]>([]);
-  const [error, setError] = React.useState<string | null>(null);
+  const companiesQuery = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies });
+  const companies = companiesQuery.data ?? [];
+  const error = companiesQuery.isError;
 
   // Loaded on mount for the trigger label, and again on open and after a switch
   // so a company created on the assets page shows up without a reload. open and
   // companyId are triggers here, hence the voids.
+  const refetchCompanies = companiesQuery.refetch;
   React.useEffect(() => {
     void open;
     void companyId;
-    let disposed = false;
-    api
-      .companies()
-      .then((rows) => {
-        if (disposed) return;
-        setCompanies(rows);
-        setError(null);
-      })
-      .catch((e) => {
-        if (disposed) return;
-        setError(String((e as Error)?.message ?? e));
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [open, companyId]);
+    void refetchCompanies({ cancelRefetch: false });
+  }, [open, companyId, refetchCompanies]);
 
   const active = companyId === null ? null : (companies.find((c) => c.id === companyId) ?? null);
 

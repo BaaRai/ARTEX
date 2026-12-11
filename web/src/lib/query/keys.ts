@@ -118,4 +118,12 @@ export const queryKeys = {
   findingTrafficDetail: (id: string, bindingId: string | null, contextTask?: string) =>
     ["findingTrafficDetail", id, bindingId, contextTask] as const,
   trafficExchange: (id: string | null) => ["trafficExchange", id] as const,
+  commands: (q: { task?: string; q?: string; page: number; size: number }) => ["commands", q] as const,
+  taskAssetRefs: (taskId: string, assetId: number) => ["taskAssetRefs", taskId, assetId] as const,
+  taskCoverageGraph: (id: string) => ["taskCoverageGraph", id] as const,
+  report: (task?: string) => ["report", task] as const,
+  findingLineage: (id: string) => ["findingLineage", id] as const,
+  workspaceTail: (path: string, maxBytes: number) => ["workspaceTail", path, maxBytes] as const,
+  health: () => ["health"] as const,
+  commandStats: (q: { task?: string; q?: string }) => ["commandStats", q] as const,
 };
