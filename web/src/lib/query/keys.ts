@@ -1,3 +1,5 @@
+import type { FindingQuery } from "@/lib/types";
+
 export const queryKeys = {
   agents: () => ["agents"] as const,
   settings: () => ["settings"] as const,
@@ -40,4 +42,17 @@ export const queryKeys = {
   ssTasks: (page: number, size: number, search: string) => ["ssTasks", page, size, search] as const,
   taskTemplates: () => ["taskTemplates"] as const,
   taskCategories: () => ["taskCategories"] as const,
+  task: (id: string) => ["task", id] as const,
+  intents: (task?: string) => ["intents", task] as const,
+  findingsPage: (q: FindingQuery) => ["findingsPage", q] as const,
+  interceptTaskPendingSummary: (taskId: string) => ["interceptTaskPendingSummary", taskId] as const,
+  taskScope: (id: string) => ["taskScope", id] as const,
+  taskCredentials: (id: string) => ["taskCredentials", id] as const,
+  taskCoverage: (id: string) => ["taskCoverage", id] as const,
+  taskCoverageFrontier: (id: string, limit = 50) => ["taskCoverageFrontier", id, limit] as const,
+  taskGoals: (id: string) => ["taskGoals", id] as const,
+  taskConstraints: (id: string) => ["taskConstraints", id] as const,
+  taskEgress: (id: string) => ["taskEgress", id] as const,
+  taskInterceptRules: (id: string) => ["taskInterceptRules", id] as const,
+  tokensByModel: (task: string) => ["tokensByModel", task] as const,
 };

@@ -4,6 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownIcon, ArrowUpIcon, ArrowUpRightIcon, ChevronRightIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -13,7 +14,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { setVisibleInterval } from "@/lib/polling";
+import { POLL } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus } from "@/lib/types";
@@ -140,7 +142,14 @@ function Row({
 }
 
 export function FindingsTab({ taskId }: { taskId: string }) {
-  const [findings, setFindings] = React.useState<Finding[]>([]);
+  const queryClient = useQueryClient();
+  const findings =
+    useQuery({
+      queryKey: queryKeys.findings(taskId),
+      queryFn: () => api.findings(taskId),
+      refetchInterval: 3000,
+      ...POLL,
+    }).data ?? [];
   const [sortPreference, setSortPreference] = useStoredSortPreference(
     FINDING_SORT_PREFERENCE_KEY,
     FINDING_SORT_FIELDS,
@@ -148,38 +157,25 @@ export function FindingsTab({ taskId }: { taskId: string }) {
     "desc",
   );
 
-  React.useEffect(() => {
-    let active = true;
-    const load = () => {
-      api
-        .findings(taskId)
-        .then((fs) => {
-          if (active) setFindings(fs);
-        })
-        .catch(() => {
-          // Keep the last successful snapshot during transient refresh failures.
-        });
-    };
-    load();
-    const stopPolling = setVisibleInterval(load, 3000);
-    return () => {
-      active = false;
-      stopPolling();
-    };
-  }, [taskId]);
-
-  const onStatus = React.useCallback(async (f: Finding, next: FindingStatus) => {
-    if (f.inherited || !f.finding_id || next === f.status) return;
-    const prev = f.status;
-    setFindings((cur) => cur.map((x) => (x.id === f.id ? { ...x, status: next } : x)));
-    try {
-      await api.setFindingStatus(f.finding_id, next);
-      toast.success(t('Marked as "{status}"', { status: statusMeta("finding", next).label }));
-    } catch (e) {
-      setFindings((cur) => cur.map((x) => (x.id === f.id ? { ...x, status: prev } : x)));
-      toast.error(t("Update failed: {error}", { error: (e as Error).message }));
-    }
-  }, []);
+  const onStatus = React.useCallback(
+    async (f: Finding, next: FindingStatus) => {
+      if (f.inherited || !f.finding_id || next === f.status) return;
+      const prev = f.status;
+      const setStatus = (status: FindingStatus) =>
+        queryClient.setQueryData<Finding[]>(queryKeys.findings(taskId), (cur) =>
+          cur?.map((x) => (x.id === f.id ? { ...x, status } : x)),
+        );
+      setStatus(next);
+      try {
+        await api.setFindingStatus(f.finding_id, next);
+        toast.success(t('Marked as "{status}"', { status: statusMeta("finding", next).label }));
+      } catch (e) {
+        setStatus(prev);
+        toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+      }
+    },
+    [queryClient, taskId],
+  );
 
   const items = findings
     .filter((f) => f.task_id === taskId || f.inherited)

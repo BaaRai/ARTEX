@@ -5,6 +5,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveIcon,
   ArrowLeftIcon,
@@ -48,11 +49,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { setVisibleInterval } from "@/lib/polling";
-import type { LLMProfile, Task } from "@/lib/types";
+import { POLL } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import type { InterceptPendingSummary, LLMProfile, Stats, Task } from "@/lib/types";
 
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
-import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
@@ -80,6 +81,8 @@ const TABS = [
   { value: "report", label: t("Report") },
 ];
 
+const NO_PENDING_INTERCEPTS: InterceptPendingSummary = { total: 0, agents: [] };
+
 function taskProfileIDs(task: Task): string[] {
   if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
     return task.llm_profile_ids.map(String);
@@ -96,12 +99,24 @@ function taskLLMDraft(task: Task): TaskLLMDraft {
   };
 }
 
+function withActiveTask(task: Task, stats: Stats | undefined): Task {
+  const at = stats?.active_task;
+  if (!at) return task;
+  return {
+    ...task,
+    in_flight: at.in_flight,
+    goals_total: at.goals_total,
+    goals_met: at.goals_met,
+    engine_mode: stats.engine_mode ?? at.engine_mode,
+    paused: at.paused,
+  };
+}
+
 function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: LLMProfile[]; onUpdated: () => void }) {
   const [state, dispatch] = React.useReducer(taskLLMControlReducer, task, (initialTask) =>
     initTaskLLMControlState(taskLLMDraft(initialTask)),
   );
   const { open } = state;
-  const saving = state.requests.save.pending;
   const { profileIDs, rotate: llmRotate, activeProfileID } = state.draft;
   const popoverContentRef = React.useRef<HTMLDivElement>(null);
 
@@ -135,28 +150,15 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
     "Rotation changes apply to new worker intents. Profile changes apply to subsequent LLM calls; in-flight calls keep their provider. Saving resets exhausted profiles.",
   );
   if (terminal) editorDescription = t("The task has ended; changes only affect subsequent main agent conversations.");
-  let saveLabel = t("Save");
-  if (exhausted) saveLabel = t("Save and reset");
-  if (saving) saveLabel = t("Saving");
-
-  const syncDraft = React.useCallback(() => {
-    dispatch({ type: "draftReset", draft: taskLLMDraft(task) });
-  }, [task]);
-
-  const handleOpenChange = (next: boolean) => {
-    dispatch({ type: "openChanged", open: next });
-    if (next) syncDraft();
-  };
-
-  const save = async () => {
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      const result = await api.updateTaskLLMProfiles(
+  const save = useMutation({
+    mutationFn: () =>
+      api.updateTaskLLMProfiles(
         task.id,
         profileIDs.map(Number),
         activeProfileID ? Number(activeProfileID) : undefined,
         llmRotate,
-      );
+      ),
+    onSuccess: (result) => {
       if (result.switch_event) {
         toast.info(result.switch_event.summary, { id: `task-${task.id}-llm-${result.switch_event.seq}` });
       } else {
@@ -168,11 +170,21 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
       }
       dispatch({ type: "openChanged", open: false });
       onUpdated();
-    } catch (error) {
-      toast.error(t("Update failed: {error}", { error: (error as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+    },
+    onError: (error) => toast.error(t("Update failed: {error}", { error: error.message })),
+  });
+  const saving = save.isPending;
+  let saveLabel = t("Save");
+  if (exhausted) saveLabel = t("Save and reset");
+  if (saving) saveLabel = t("Saving");
+
+  const syncDraft = React.useCallback(() => {
+    dispatch({ type: "draftReset", draft: taskLLMDraft(task) });
+  }, [task]);
+
+  const handleOpenChange = (next: boolean) => {
+    dispatch({ type: "openChanged", open: next });
+    if (next) syncDraft();
   };
 
   return (
@@ -232,7 +244,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
           >
             {t("Close")}
           </Button>
-          <Button type="button" size="sm" onClick={save} disabled={saving}>
+          <Button type="button" size="sm" onClick={() => save.mutate()} disabled={saving}>
             {saving && <Spinner data-icon="inline-start" />}
             {saveLabel}
           </Button>
@@ -246,92 +258,48 @@ function TaskDetailInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
-  const [state, dispatch] = React.useReducer(taskDetailReducer, initialTaskDetailState);
-  const { task, paused, loaded } = state.detail;
   const [tab, setTab] = useQueryState(
     "tab",
     "sessions",
     TABS.map((tab) => tab.value),
   );
-  const { pendingSummary, profiles } = state;
+  const queryClient = useQueryClient();
+  const poll = { refetchInterval: 5000, ...POLL };
+
+  const profiles = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles }).data ?? [];
+  const pendingSummary =
+    useQuery({
+      queryKey: queryKeys.interceptTaskPendingSummary(id),
+      queryFn: ({ signal }) => api.interceptTaskPendingSummary(id, signal),
+      ...poll,
+    }).data ?? NO_PENDING_INTERCEPTS;
   const interceptPendingCount = pendingSummary.total;
-  const archiving = state.requests.archive.pending;
-  const resumingPlanning = state.requests.resumePlanning.pending;
 
-  React.useEffect(() => {
-    api
-      .llmProfiles()
-      .then((items) => dispatch({ type: "profilesLoaded", profiles: items }))
-      .catch(() => dispatch({ type: "profilesLoaded", profiles: [] }));
-  }, []);
+  const taskQuery = useQuery({ queryKey: queryKeys.task(id), queryFn: () => api.task(id), ...poll });
+  const statsQuery = useQuery({ queryKey: queryKeys.stats(id), queryFn: () => api.stats(id), ...poll });
+  const loaded = !taskQuery.isPending && !statsQuery.isPending;
+  const stats = statsQuery.isError ? undefined : statsQuery.data;
+  const task = loaded && taskQuery.data ? withActiveTask(taskQuery.data, stats) : null;
+  const paused = stats?.active_task?.paused ?? task?.paused ?? false;
 
-  React.useEffect(() => {
-    let alive = true;
-    let inFlight = false;
-    const controller = new AbortController();
-    dispatch({ type: "pendingSummaryLoaded", summary: { total: 0, agents: [] } });
-    const load = async () => {
-      // The initial load and a visibility refresh must not overlap.
-      if (inFlight || !alive) return;
-      inFlight = true;
-      try {
-        const summary = await api.interceptTaskPendingSummary(id, controller.signal);
-        if (alive) dispatch({ type: "pendingSummaryLoaded", summary });
-      } catch {
-        // Keep the last snapshot; the next visible poll retries.
-      } finally {
-        inFlight = false;
-      }
-    };
-    void load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return () => {
-      alive = false;
-      controller.abort();
-      stopPolling();
-    };
-  }, [id]);
+  const reloadTask = () => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.task(id) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.stats(id) });
+  };
 
-  const taskLoadInFlight = React.useRef<string | null>(null);
-  const load = React.useCallback(() => {
-    if (taskLoadInFlight.current === id) return;
-    taskLoadInFlight.current = id;
-    Promise.all([api.task(id), api.stats(id).catch(() => null)])
-      .then(([task, s]) => {
-        if (taskLoadInFlight.current !== id) return;
-        const base = { ...task };
-        const at = s?.active_task;
-        if (at) {
-          base.in_flight = at.in_flight;
-          base.goals_total = at.goals_total;
-          base.goals_met = at.goals_met;
-          base.engine_mode = s?.engine_mode ?? at.engine_mode;
-          base.paused = at.paused;
-        }
-        dispatch({ type: "detailChanged", patch: { task: base, paused: at?.paused ?? base.paused ?? false } });
-      })
-      .catch(() => {
-        // Keep the last rendered task state during a transient poll failure.
-      })
-      .finally(() => {
-        if (taskLoadInFlight.current === id) {
-          taskLoadInFlight.current = null;
-          dispatch({ type: "detailChanged", patch: { loaded: true } });
-        }
-      });
-  }, [id]);
-  React.useEffect(() => {
-    load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return stopPolling;
-  }, [load]);
+  const setPaused = (next: boolean) => {
+    queryClient.setQueryData<Task>(queryKeys.task(id), (cur) => cur && { ...cur, paused: next });
+    queryClient.setQueryData<Stats>(queryKeys.stats(id), (cur) =>
+      cur?.active_task ? { ...cur, active_task: { ...cur.active_task, paused: next } } : cur,
+    );
+  };
 
   async function togglePause() {
     if (task && ["done", "failed", "timeout"].includes(task.status)) return;
     const next = !paused;
     try {
       await api.controlTask(id, next ? "pause" : "resume");
-      dispatch({ type: "detailChanged", patch: { paused: next } });
+      setPaused(next);
       toast.success(next ? t("Exploration paused") : t("Exploration resumed"));
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
@@ -340,42 +308,41 @@ function TaskDetailInner() {
 
   // resume_planning clears the planner recovery state of a running task; the
   // server turns it into the full resume for a paused one.
-  async function resumePlanning() {
-    dispatch({ type: "request/started", key: "resumePlanning" });
-    try {
-      await api.controlTask(id, "resume_planning");
-      dispatch({ type: "detailChanged", patch: { paused: false } });
+  const resumePlanning = useMutation({
+    mutationFn: () => api.controlTask(id, "resume_planning"),
+    onSuccess: () => {
+      setPaused(false);
       toast.success(t("Exploration resumed"));
-      load();
-    } catch (e) {
-      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "resumePlanning" });
-    }
-  }
+      reloadTask();
+    },
+    onError: (e) => toast.error(t("Operation failed: {error}", { error: e.message })),
+  });
+  const resumingPlanning = resumePlanning.isPending;
 
   async function extendTaskTimeout(seconds: number) {
     if (!task || ["done", "failed", "timeout"].includes(task.status)) return;
     try {
       await api.extendTask(id, seconds);
       toast.success(t("Task extended by +{minutes}m", { minutes: Math.round(seconds / 60) }));
-      load();
+      reloadTask();
     } catch (e) {
       toast.error(t("Extend failed: {error}", { error: (e as Error).message }));
     }
   }
 
-  async function archiveTask() {
-    if (!task || archiving) return;
-    dispatch({ type: "request/started", key: "archive" });
-    try {
-      await api.archiveTask(task.id);
+  const archive = useMutation({
+    mutationFn: (taskId: string) => api.archiveTask(taskId),
+    onSuccess: () => {
       toast.success(t("Task queued for archiving"));
       router.push("/function/tasks");
-    } catch (error) {
-      toast.error(t("Archive failed: {error}", { error: (error as Error).message }));
-      dispatch({ type: "request/finished", key: "archive" });
-    }
+    },
+    onError: (error) => toast.error(t("Archive failed: {error}", { error: error.message })),
+  });
+  const archiving = archive.isPending || archive.isSuccess;
+
+  function archiveTask() {
+    if (!task || archiving) return;
+    archive.mutate(task.id);
   }
 
   if (!task) {
@@ -455,7 +422,7 @@ function TaskDetailInner() {
             {task.id}
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
-          <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+          <TaskLLMControl task={task} profiles={profiles} onUpdated={reloadTask} />
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
           {planning && (
             <>
@@ -469,7 +436,7 @@ function TaskDetailInner() {
               </Tooltip>
               {/* A paused task has the normal resume in the control button. */}
               {!paused && (
-                <Button size="sm" variant="outline" onClick={() => void resumePlanning()} disabled={resumingPlanning}>
+                <Button size="sm" variant="outline" onClick={() => resumePlanning.mutate()} disabled={resumingPlanning}>
                   {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
                   {t("Resume planning")}
                 </Button>
@@ -504,7 +471,7 @@ function TaskDetailInner() {
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => void archiveTask()}>{t("Confirm archive")}</AlertDialogAction>
+                  <AlertDialogAction onClick={archiveTask}>{t("Confirm archive")}</AlertDialogAction>
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlusIcon, TrashIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -12,7 +13,8 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { setVisibleInterval } from "@/lib/polling";
+import { POLL } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 
 import { credentialsTabReducer, initialCredentialsTabState } from "../_state/credentials-tab.reducer";
 
@@ -21,46 +23,53 @@ import { credentialsTabReducer, initialCredentialsTabState } from "../_state/cre
 // Passwords are masked server-side and never sent to the browser.
 export function CredentialsTab({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(credentialsTabReducer, initialCredentialsTabState);
-  const { items, error, form } = state;
-  const adding = state.requests.add.pending;
+  const { error, form } = state;
   const { domain, username, password, note } = form;
+  const queryClient = useQueryClient();
 
-  const load = React.useCallback(() => {
-    api
-      .taskCredentials(taskId)
-      .then((r) => dispatch({ type: "listLoaded", items: r }))
-      .catch((e) => dispatch({ type: "failed", error: (e as Error).message }));
-  }, [taskId]);
-
+  // Agent runs can record credentials mid-task; a light poll keeps the tab current.
+  const credentials = useQuery({
+    queryKey: queryKeys.taskCredentials(taskId),
+    queryFn: () => api.taskCredentials(taskId),
+    refetchInterval: 15000,
+    ...POLL,
+  });
+  const items = credentials.data ?? null;
   React.useEffect(() => {
-    load();
-    // Agent runs can record credentials mid-task; a light poll keeps the tab current.
-    return setVisibleInterval(load, 15000);
-  }, [load]);
+    if (credentials.dataUpdatedAt) dispatch({ type: "errorCleared" });
+  }, [credentials.dataUpdatedAt]);
+  React.useEffect(() => {
+    if (credentials.error && credentials.errorUpdatedAt) {
+      dispatch({ type: "failed", error: credentials.error.message });
+    }
+  }, [credentials.error, credentials.errorUpdatedAt]);
+  const reload = () => void queryClient.invalidateQueries({ queryKey: queryKeys.taskCredentials(taskId) });
 
-  async function add() {
-    if (!domain.trim() || !username.trim()) return;
-    dispatch({ type: "request/started", key: "add" });
-    try {
-      await api.addTaskCredential(taskId, {
+  const addCredential = useMutation({
+    mutationFn: () =>
+      api.addTaskCredential(taskId, {
         domain: domain.trim(),
         username: username.trim(),
         password, // empty = "agent generates and records it"
         note: note.trim(),
-      });
+      }),
+    onSuccess: () => {
       dispatch({ type: "credentialAdded" });
-      load();
-    } catch (e) {
-      dispatch({ type: "failed", error: (e as Error).message });
-    } finally {
-      dispatch({ type: "request/finished", key: "add" });
-    }
+      reload();
+    },
+    onError: (e) => dispatch({ type: "failed", error: e.message }),
+  });
+  const adding = addCredential.isPending;
+
+  function add() {
+    if (!domain.trim() || !username.trim()) return;
+    addCredential.mutate();
   }
 
   async function remove(id: number) {
     try {
       await api.deleteTaskCredential(taskId, id);
-      load();
+      reload();
     } catch (e) {
       dispatch({ type: "failed", error: (e as Error).message });
     }
