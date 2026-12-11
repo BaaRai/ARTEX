@@ -76,6 +76,7 @@ function ScopeSentryPanel() {
       <DataSourceCard
         status={status}
         loading={loadingStatus}
+        onRefresh={() => void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true })}
         onChanged={() => {
           void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true });
           void queryClient.resetQueries({ queryKey: queryKeys.ssProjectsAll() });
@@ -101,10 +102,12 @@ function DataSourceCard({
   status,
   loading,
   onChanged,
+  onRefresh,
 }: {
   status: SSStatus | null;
   loading: boolean;
   onChanged: () => void;
+  onRefresh: () => void;
 }) {
   const [url, setUrl] = React.useState("");
   const [apiKey, setApiKey] = React.useState("");
@@ -146,7 +149,7 @@ function DataSourceCard({
           <PlugZapIcon className="size-4" /> {t("Data source status")}
           <StatusBadge status={status} loading={loading} />
         </CardTitle>
-        <Button variant="ghost" size="sm" onClick={onChanged} disabled={loading}>
+        <Button variant="ghost" size="sm" onClick={onRefresh} disabled={loading}>
           <RefreshCwIcon className={loading ? "size-4 animate-spin" : "size-4"} /> {t("Refresh")}
         </Button>
       </CardHeader>
@@ -249,6 +252,7 @@ function SyncWorkbench() {
   const projects = projectsQuery.data ?? [];
   const tasks = tasksQuery.data ?? [];
   const listQuery = dimension === "project" ? projectsQuery : tasksQuery;
+  const listReady = listQuery.isSuccess && !listQuery.isPlaceholderData;
   const loading = listQuery.isFetching;
   const load = () => {
     dispatch({ type: "selection/cleared" });
@@ -417,7 +421,7 @@ function SyncWorkbench() {
           </Button>
           <div className="flex-1" />
           <span className="text-muted-foreground text-xs">{t("{count} selected", { count: selected.size })}</span>
-          <Button onClick={runSync} disabled={syncing || selected.size === 0}>
+          <Button onClick={runSync} disabled={syncing || selected.size === 0 || !listReady}>
             <DownloadIcon className={syncing ? "size-4 animate-pulse" : "size-4"} /> {t("Sync selected")}
           </Button>
         </div>

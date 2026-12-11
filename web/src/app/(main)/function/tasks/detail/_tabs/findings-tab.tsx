@@ -162,8 +162,11 @@ export function FindingsTab({ taskId }: { taskId: string }) {
       if (f.inherited || !f.finding_id || next === f.status) return;
       const prev = f.status;
       const setStatus = (status: FindingStatus) =>
-        void writeQueryData<Finding[]>(queryClient, queryKeys.findings(taskId), (cur) =>
-          cur?.map((x) => (x.id === f.id ? { ...x, status } : x)),
+        void writeQueryData<Finding[]>(
+          queryClient,
+          queryKeys.findings(taskId),
+          (cur) => cur?.map((x) => (x.id === f.id ? { ...x, status } : x)),
+          { restart: false },
         );
       setStatus(next);
       try {

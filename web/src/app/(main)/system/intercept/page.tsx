@@ -531,11 +531,16 @@ export default function InterceptPage() {
   // ---- scope handlers ----
 
   const scopeLoadRequest = useMutation({
-    mutationFn: () =>
-      Promise.all([
+    mutationFn: async () => {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: queryKeys.tools() }),
+        queryClient.cancelQueries({ queryKey: queryKeys.interceptGetToolConfig() }),
+      ]);
+      return Promise.all([
         queryClient.fetchQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }),
         queryClient.fetchQuery({ queryKey: queryKeys.interceptGetToolConfig(), queryFn: api.interceptGetToolConfig }),
-      ]),
+      ]);
+    },
     onSuccess: ([, cfg]) => dispatch({ type: "scopeLoaded", enabledTools: cfg.enabled_tools }),
     onError: (e) => toast.error(t("Load failed: {error}", { error: e.message })),
   });

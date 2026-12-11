@@ -302,10 +302,15 @@ function TaskDetailInner() {
     void refreshQueries(queryClient, { queryKey: queryKeys.stats(taskId) });
   };
 
-  const setPaused = (next: boolean, taskId = id) => {
-    void writeQueryData<Task>(queryClient, queryKeys.task(taskId), (cur) => cur && { ...cur, paused: next });
+  const applyControl = (result: { paused: boolean; status: string }, taskId = id) => {
+    const status = result.status as Task["status"];
+    void writeQueryData<Task>(
+      queryClient,
+      queryKeys.task(taskId),
+      (cur) => cur && { ...cur, paused: result.paused, status: status || cur.status },
+    );
     void writeQueryData<Stats>(queryClient, queryKeys.stats(taskId), (cur) =>
-      cur?.active_task ? { ...cur, active_task: { ...cur.active_task, paused: next } } : cur,
+      cur?.active_task ? { ...cur, active_task: { ...cur.active_task, paused: result.paused } } : cur,
     );
   };
 
@@ -313,8 +318,7 @@ function TaskDetailInner() {
     if (task && ["done", "failed", "timeout"].includes(task.status)) return;
     const next = !paused;
     try {
-      await api.controlTask(id, next ? "pause" : "resume");
-      setPaused(next);
+      applyControl(await api.controlTask(id, next ? "pause" : "resume"));
       toast.success(next ? t("Exploration paused") : t("Exploration resumed"));
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
@@ -325,8 +329,8 @@ function TaskDetailInner() {
   // server turns it into the full resume for a paused one.
   const resumePlanning = useMutation({
     mutationFn: (taskId: string) => api.controlTask(taskId, "resume_planning"),
-    onSuccess: (_, taskId) => {
-      setPaused(false, taskId);
+    onSuccess: (result, taskId) => {
+      applyControl(result, taskId);
       toast.success(t("Exploration resumed"));
       reloadTask(taskId);
     },

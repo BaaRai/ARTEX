@@ -257,8 +257,11 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     const on = tool.agents.includes(agentKey);
     const nextAgents = on ? tool.agents.filter((k) => k !== agentKey) : [...tool.agents, agentKey];
     // optimistic update
-    void writeQueryData<Tool[]>(queryClient, queryKeys.tools(), (cur) =>
-      cur?.map((x) => (x.key === tool.key ? { ...x, agents: nextAgents } : x)),
+    void writeQueryData<Tool[]>(
+      queryClient,
+      queryKeys.tools(),
+      (cur) => cur?.map((x) => (x.key === tool.key ? { ...x, agents: nextAgents } : x)),
+      { restart: false },
     );
     try {
       await api.saveTool(tool.key, {
@@ -272,6 +275,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     } catch (e) {
       toast.error(t("Failed to save tool bindings: {error}", { error: (e as Error).message }));
       reload();
+    } finally {
       void refreshQueries(queryClient, { queryKey: queryKeys.tools() });
     }
   }
@@ -823,7 +827,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 <Checkbox
                   aria-label={tool.key}
                   checked={tool.agents.includes(agentKey)}
-                  disabled={gated}
+                  disabled={gated || !toolsQuery.isFetchedAfterMount}
                   onCheckedChange={() => toggleTool(tool)}
                 />
                 <span className="font-mono text-xs">{tool.key}</span>

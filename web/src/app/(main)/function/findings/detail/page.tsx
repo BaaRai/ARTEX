@@ -87,7 +87,9 @@ function FindingDetailInner() {
   const loaded = !id || !findingQuery.isPending;
   const patchFinding = React.useCallback(
     (patch: Partial<Finding>) =>
-      void writeQueryData<Finding>(queryClient, findingKey, (current) => current && { ...current, ...patch }),
+      void writeQueryData<Finding>(queryClient, findingKey, (current) => current && { ...current, ...patch }, {
+        restart: false,
+      }),
     [findingKey, queryClient],
   );
   const load = React.useCallback(

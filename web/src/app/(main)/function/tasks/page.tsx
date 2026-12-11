@@ -1720,8 +1720,9 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const loading = archivesQuery.isPending;
 
   React.useEffect(() => {
+    if (!archivesQuery.isSuccess || archivesQuery.isPlaceholderData) return;
     dispatch({ type: "selection/pruned", keep: archives.map((archive) => archive.id) });
-  }, [archives]);
+  }, [archives, archivesQuery.isSuccess, archivesQuery.isPlaceholderData]);
 
   React.useEffect(() => {
     if (archivesQuery.error && archivesQuery.errorUpdatedAt) {

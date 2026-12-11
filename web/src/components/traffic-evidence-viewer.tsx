@@ -45,6 +45,7 @@ export function TrafficEvidenceViewer({
         queryKeys.findingTrafficDetail(findingId, binding, contextTask),
         (current) =>
           current ? { ...current, [side]: { ...next, content: current[side].content + next.content } } : current,
+        { restart: false },
       ),
     onError: (e) => toast.error(e.message),
   });

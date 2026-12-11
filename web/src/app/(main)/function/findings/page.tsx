@@ -385,6 +385,7 @@ export default function FindingsPage() {
       queryClient,
       { queryKey: queryKeys.findingsPage(resultFilters) },
       (current) => (current ? { ...current, items: update(current.items) } : current),
+      { restart: false },
     );
   };
 
@@ -468,11 +469,12 @@ export default function FindingsPage() {
       dispatch({ type: "groupPagination", action: { type: "pagination/pageChanged", page: lastPage } });
   }, [groupTotal, groupsSettled, page, pageSize]);
 
+  const flatSettled = flatQuery.isSuccess && !flatQuery.isPlaceholderData && !flatQuery.isFetching;
   React.useEffect(() => {
-    if (!flatQuery.data) return;
+    if (!flatSettled) return;
     const lastPage = Math.max(1, Math.ceil(flatTotal / flatPageSize));
     if (flatPage > lastPage) dispatch({ type: "pagination/pageChanged", page: lastPage });
-  }, [flatQuery.data, flatTotal, flatPage, flatPageSize]);
+  }, [flatSettled, flatTotal, flatPage, flatPageSize]);
 
   React.useEffect(() => {
     if (!statsLoaded) return;

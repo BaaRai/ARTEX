@@ -31,18 +31,26 @@ export const POLL = {
   refetchOnWindowFocus: true,
 } as const;
 
+export type WriteOptions = {
+  /** Restart reads the write cancelled. Pass false for optimistic writes (the caller refreshes once the
+   * mutation settles) and for caches the server cannot rebuild, such as appended chunks. */
+  restart?: boolean;
+};
+
 export async function writeQueryData<T>(
   client: QueryClient,
   queryKey: QueryKey,
   updater: Updater<T | undefined, T | undefined>,
+  options?: WriteOptions,
 ) {
-  await writeQueriesData(client, { queryKey, exact: true }, updater);
+  await writeQueriesData(client, { queryKey, exact: true }, updater, options);
 }
 
 export async function writeQueriesData<T>(
   client: QueryClient,
   filters: QueryFilters,
   updater: Updater<T | undefined, T | undefined>,
+  { restart = true }: WriteOptions = {},
 ) {
   const interrupted = client
     .getQueryCache()
@@ -50,6 +58,7 @@ export async function writeQueriesData<T>(
     .filter((query) => query.state.fetchStatus === "fetching");
   await client.cancelQueries(filters);
   client.setQueriesData<T>(filters, updater);
+  if (!restart) return;
   for (const query of interrupted) void client.refetchQueries({ queryKey: query.queryKey, exact: true });
 }
 

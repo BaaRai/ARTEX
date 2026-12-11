@@ -193,8 +193,7 @@ export default function LLMRecordsPage() {
         { queryKey: queryKeys.llmRecordsAll() },
         (cur) => {
           if (!cur) return cur;
-          const records = cur.records.filter((r) => r.task_id !== task);
-          return { records, total: Math.max(0, cur.total - (cur.records.length - records.length)) };
+          return { ...cur, records: cur.records.filter((r) => r.task_id !== task) };
         },
       );
       void refreshQueries(queryClient, { queryKey: queryKeys.llmRecordsAll() });

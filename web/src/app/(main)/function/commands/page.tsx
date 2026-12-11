@@ -56,8 +56,8 @@ export default function CommandsPage() {
     queryFn: () => api.commands({ ...filterParams, page, size }),
     placeholderData: keepPreviousData,
   });
-  const commands = listQuery.data?.commands ?? [];
-  const total = listQuery.data?.total ?? 0;
+  const commands = (!listQuery.isError && listQuery.data?.commands) || [];
+  const total = (!listQuery.isError && listQuery.data?.total) || 0;
   const loading = listQuery.isFetching;
 
   // Selected execution is tracked in the URL (back/forward) and synced into the reducer.
@@ -88,7 +88,7 @@ export default function CommandsPage() {
     enabled: stats.open,
     placeholderData: keepPreviousData,
   });
-  const statsItems = statsQuery.data?.stats ?? [];
+  const statsItems = (!statsQuery.isError && statsQuery.data?.stats) || [];
   const statsLoading = statsQuery.isFetching;
 
   const statsTotal = statsItems.reduce((n, s) => n + s.total, 0);

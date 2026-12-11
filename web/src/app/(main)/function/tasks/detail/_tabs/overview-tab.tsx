@@ -227,11 +227,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       queryClient,
       queryKeys.taskGoals(taskId),
       (cur) => cur && { goals: cur.goals.filter((x) => x.id !== g.id) },
+      { restart: false },
     );
     try {
       await api.deleteGoal(taskId, g.id);
-    } catch {
-      await refreshQueries(queryClient, { queryKey: queryKeys.taskGoals(taskId) }); // delete failed: re-fetch to restore
+    } finally {
+      await refreshQueries(queryClient, { queryKey: queryKeys.taskGoals(taskId) });
     }
   };
 
@@ -265,11 +266,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       queryClient,
       queryKeys.taskConstraints(taskId),
       (cur) => cur && { constraints: cur.constraints.filter((x) => x.id !== c.id) },
+      { restart: false },
     );
     try {
       await api.deleteConstraint(taskId, c.id);
-    } catch {
-      await refreshQueries(queryClient, { queryKey: queryKeys.taskConstraints(taskId) }); // delete failed: re-fetch to restore
+    } finally {
+      await refreshQueries(queryClient, { queryKey: queryKeys.taskConstraints(taskId) });
     }
   };
 
@@ -301,11 +303,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       queryClient,
       queryKeys.taskScope(taskId),
       (cur) => cur && { scope: cur.scope.filter((s) => s.id !== row.id) },
+      { restart: false },
     );
     try {
       await api.deleteTaskScope(taskId, row.id);
-    } catch {
-      await refreshQueries(queryClient, { queryKey: queryKeys.taskScope(taskId) }); // delete failed: re-fetch to restore
+    } finally {
+      await refreshQueries(queryClient, { queryKey: queryKeys.taskScope(taskId) });
     }
   };
 
@@ -1455,23 +1458,29 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   }
 
   async function remove(r: AssetInterceptRule) {
-    void writeQueryData<AssetInterceptRule[]>(queryClient, queryKeys.taskInterceptRules(taskId), (cur) =>
-      cur?.filter((x) => x.id !== r.id),
+    void writeQueryData<AssetInterceptRule[]>(
+      queryClient,
+      queryKeys.taskInterceptRules(taskId),
+      (cur) => cur?.filter((x) => x.id !== r.id),
+      { restart: false },
     );
     try {
       await api.deleteTaskInterceptRule(taskId, r.id);
-    } catch {
+    } finally {
       await reloadRules();
     }
   }
 
   async function toggle(r: AssetInterceptRule) {
-    void writeQueryData<AssetInterceptRule[]>(queryClient, queryKeys.taskInterceptRules(taskId), (cur) =>
-      cur?.map((x) => (x.id === r.id ? { ...x, enabled: !x.enabled } : x)),
+    void writeQueryData<AssetInterceptRule[]>(
+      queryClient,
+      queryKeys.taskInterceptRules(taskId),
+      (cur) => cur?.map((x) => (x.id === r.id ? { ...x, enabled: !x.enabled } : x)),
+      { restart: false },
     );
     try {
       await api.toggleTaskInterceptRule(taskId, r.id, !r.enabled);
-    } catch {
+    } finally {
       await reloadRules();
     }
   }
