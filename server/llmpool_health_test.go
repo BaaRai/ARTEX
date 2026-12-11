@@ -76,7 +76,7 @@ func TestHealthSyncRetriesFailedSave(t *testing.T) {
 	var mu sync.Mutex
 	calls := 0
 	done := make(chan struct{})
-	h := newHealthSync(ctx,
+	h := newHealthSyncRetry(ctx,
 		func(row db.LLMHealth) error {
 			mu.Lock()
 			calls++
@@ -91,8 +91,8 @@ func TestHealthSyncRetriesFailedSave(t *testing.T) {
 			return nil
 		},
 		func(int64) error { return nil },
+		20*time.Millisecond,
 	)
-	h.retryAfter = 20 * time.Millisecond
 	h.enqueue(3, healthOp{st: llmpool.State{Fails: 2, LastError: "blip"}})
 	select {
 	case <-done:
