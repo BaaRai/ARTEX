@@ -65,8 +65,10 @@ type SandboxRunInfo struct {
 	NetworkAccessRules NetworkAccessRuleReader
 	// ResolveDeny, when non-nil, refreshes DenyRules on each sandbox execution
 	// or policy check, so a block rule saved mid-task applies to calls already
-	// in flight instead of waiting for a new run.
-	ResolveDeny func() []sandbox.DenyRule
+	// in flight instead of waiting for a new run. An error means the rules
+	// could not be read: the run info is then unavailable, never the last
+	// rules read and never an empty list.
+	ResolveDeny func(context.Context) ([]sandbox.DenyRule, error)
 	// DenyRules are the block rules layered over the allowlists.
 	DenyRules []sandbox.DenyRule
 }
@@ -99,7 +101,11 @@ func CurrentSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
 	// Block rules refresh on the same path as scope, so a rule saved while a
 	// task is running applies to the next policy check instead of the next run.
 	if info.ResolveDeny != nil {
-		info.DenyRules = info.ResolveDeny()
+		deny, err := info.ResolveDeny(ctx)
+		if err != nil {
+			return SandboxRunInfo{}, fmt.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot read block rules: %w", err)
+		}
+		info.DenyRules = deny
 	}
 	return info, nil
 }

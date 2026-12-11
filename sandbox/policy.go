@@ -177,6 +177,9 @@ func IsNeverAllowedIP(addr netip.Addr) bool {
 // HostInScope checks a declaration without DNS. Runtime address checks still apply.
 func (p *EgressPolicy) HostInScope(host string) bool {
 	if addr, err := netip.ParseAddr(host); err == nil {
+		if _, hit := p.deniedAddr(addr); hit {
+			return false
+		}
 		return p.ipInScopeCIDR(addr)
 	}
 	if _, hit := p.deniedDomain(host); hit {
