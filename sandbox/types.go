@@ -38,6 +38,22 @@ const (
 	DefaultProxyPort = 3128
 	DefaultSocksPort = 1080
 
+	// Traffic capture through the egress proxy (docs/SANDBOX.md). The runner
+	// chains a task's egress proxy to the recording proxy at
+	// EnvCaptureUpstream (host:port on the egress network) while capture is on.
+	EnvCaptureUpstream = "ARTEX_CAPTURE_UPSTREAM"
+	// DefaultCaptureDirectPort is the egress proxy's direct leg: the recording
+	// proxy sends a chained connection back here, and it is checked, pinned
+	// and dialled like any other connection of the proxy.
+	DefaultCaptureDirectPort = 3129
+	// CaptureMarkerUser is the Proxy-Authorization user the egress proxy sends
+	// to the recording proxy; the password is the direct leg's port.
+	CaptureMarkerUser = "artex-capture"
+	// WorkerCaptureDir holds the recording proxy CA in the worker (read-only).
+	WorkerCaptureDir = "/etc/artex-capture"
+	// MaxCaptureCAPEMBytes bounds ExecCapture.CACertPEM.
+	MaxCaptureCAPEMBytes = 16 << 10
+
 	DefaultTimeoutMS = 600000
 	MaxTimeoutMS     = 3600000
 	MaxOutputBytes   = 1 << 20 // 1 MiB per stream
@@ -80,10 +96,22 @@ type ExecRequest struct {
 	Env          map[string]string `json:"env,omitempty"`
 	ScopeDomains []string          `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
+	// Capture is set while traffic capture is on. A runner configured with a
+	// capture upstream then records the task's proxied HTTP(S) traffic and the
+	// worker trusts the recording CA; otherwise it only drops the panel's CA
+	// variables, whose paths do not exist in the worker.
+	Capture *ExecCapture `json:"capture,omitempty"`
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.
 	droppedScope []string
+}
+
+// ExecCapture is the traffic capture state of an exec request.
+type ExecCapture struct {
+	// CACertPEM is the recording proxy's CA certificate (PEM, certificates
+	// only; ValidateExecRequest refuses anything else).
+	CACertPEM string `json:"ca_cert_pem"`
 }
 
 // ExecResponse is the response body for POST /v1/tasks/{id}/exec.

@@ -277,6 +277,9 @@ type Traffic struct {
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
+	// chained maps the peer address of a client connection a sandbox egress
+	// proxy marked (capture.go) to the *url.URL of that proxy's direct leg.
+	chained sync.Map
 	// rewriteRules is the compiled snapshot of the rewrite rules, replaced as a
 	// whole by SetRewriteRules and applied by the sink (rewrite_flow.go).
 	rewriteRules atomic.Pointer[rewrite.Set]
@@ -383,7 +386,16 @@ func Open(dir, addr string) (*Traffic, error) {
 	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	//
+	// A connection from a sandbox egress proxy (capture.go) goes back through
+	// that proxy's direct leg instead, whatever the global proxy: the target is
+	// then dialled by the egress proxy under its task policy, not from here.
+	p.SetUpstreamProxy(func(req *http.Request) (*url.URL, error) {
+		if leg := t.directLeg(req); leg != nil {
+			return leg, nil
+		}
+		return t.upstream.Load(), nil
+	})
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
