@@ -403,6 +403,13 @@ func (t *Traffic) persistStream(st *streamState, rows []streamRow) {
 
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	// The exchange may have been removed by retention while the stream was
+	// still open. Its rows and blob references would be orphans no later
+	// sweep selects, so drop the rest of this stream.
+	var live int
+	if err := t.db.QueryRow(`SELECT 1 FROM exchanges WHERE id=?`, st.id).Scan(&live); err != nil {
+		return
+	}
 	// Sequence numbers and blob writes come first, as in record(): blob writes are
 	// filesystem work and must not sit inside the SQLite transaction. Holding wmu
 	// keeps gcBlobs from collecting a blob before its reference is committed.

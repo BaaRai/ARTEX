@@ -329,6 +329,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[retester] seed: %v", err)
 		}
 		go s.evidenceStore().RunGC(s.ctx)
+		go s.runTrafficRetention(s.ctx)
 		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
 		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
 		// Vulnerability IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
@@ -976,6 +977,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/traffic", perm.Authenticated, s.deleteTraffic)
 	s.handle(mux, "DELETE /api/traffic/hosts", perm.Authenticated, s.deleteTrafficHosts)
 	s.handle(mux, "DELETE /api/traffic/all", perm.Authenticated, s.deleteAllTraffic)
+	s.handle(mux, "POST /api/traffic/retention/run", perm.Authenticated, s.pruneTrafficRetention)
 	s.handle(mux, "GET /api/traffic/exchange", perm.Authenticated, s.getTrafficExchange)
 	s.handle(mux, "GET /api/traffic/stream", perm.Authenticated, s.getTrafficStream)
 	s.handle(mux, "GET /api/traffic/blob", perm.Authenticated, s.getTrafficBlob)
@@ -4139,6 +4141,7 @@ func (s *Server) settingsPayload() map[string]any {
 	limits := notifyLimits(s.m.pg)
 	return map[string]any{
 		"traffic_capture":          s.m.TrafficEnabled(),
+		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
 		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, false),
 		"triage_profile_id":        s.triageProfileID(),
 		"triage_min_confidence":    s.triageMinConfidence(),
@@ -4221,7 +4224,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TrafficCapture      *bool `json:"traffic_capture"`
 		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
-		LLMRecord           *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
+		// Traffic retention window in days; 0 keeps recorded traffic forever.
+		TrafficRetentionDays *int  `json:"traffic_retention_days"`
+		LLMRecord            *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.
@@ -4306,6 +4311,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
 	req.WebSearchProxy, req.GlobalProxy = keepIfMasked(req.WebSearchProxy), keepIfMasked(req.GlobalProxy)
+	if req.TrafficRetentionDays != nil {
+		if *req.TrafficRetentionDays < 0 || *req.TrafficRetentionDays > maxTrafficRetentionDays {
+			writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
+			return
+		}
+		if err := s.m.pg.SetSetting(settingTrafficRetentionDays, strconv.Itoa(*req.TrafficRetentionDays)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
 	if req.ConstraintsInjectPlanner != nil {
 		if err := s.m.pg.SetBool(settingConstraintsInjectPlanner, *req.ConstraintsInjectPlanner); err != nil {
 			writeErr(w, 500, err.Error())

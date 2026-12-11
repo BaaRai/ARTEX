@@ -2,9 +2,18 @@
 
 import * as React from "react";
 
-import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
+import {
+  CpuIcon,
+  EraserIcon,
+  FlaskConicalIcon,
+  KeyboardIcon,
+  RadioTowerIcon,
+  SearchIcon,
+  ShieldAlertIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -40,6 +49,8 @@ export default function SystemSettingsPage() {
     apiKeys,
     globalProxy: globalProxyInput,
     runtime,
+    trafficRetention,
+    loadError,
     requests,
   } = state;
   const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
@@ -55,6 +66,8 @@ export default function SystemSettingsPage() {
   const savingProxy = requests.proxy.pending;
   const savingGlobalProxy = requests.globalProxy.pending;
   const savingWorkers = requests.workers.pending;
+  const savingRetention = requests.retention.pending;
+  const pruning = requests.prune.pending;
   const testing = requests.test.pending;
   const testingGlobalProxy = requests.globalProxyTest.pending;
   // Pure frontend preference: bypasses /api/settings, reads and writes localStorage directly.
@@ -79,6 +92,40 @@ export default function SystemSettingsPage() {
       .finally(() => dispatch({ type: "request/finished", key: "workers" }));
   };
 
+  const saveRetention = () => {
+    const raw = trafficRetention.trim();
+    const days = Number(raw);
+    if (!raw || !Number.isInteger(days) || days < 0) {
+      toast.error(t("Retention must be a whole number of days (0 keeps traffic forever)"));
+      return;
+    }
+    dispatch({ type: "request/started", key: "retention" });
+    api
+      .setSettings({ traffic_retention_days: days })
+      .then((s) => {
+        apply(s);
+        dispatch({ type: "retentionSaved", days: s.traffic_retention_days ?? 0 });
+        toast.success(
+          days === 0
+            ? t("Traffic retention disabled; recorded traffic is kept forever")
+            : t("Traffic older than {days} days will be deleted", { days }),
+        );
+      })
+      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
+      .finally(() => dispatch({ type: "request/finished", key: "retention" }));
+  };
+
+  const pruneTraffic = () => {
+    dispatch({ type: "request/started", key: "prune" });
+    api
+      .trafficPrune()
+      .then((r) =>
+        toast.success(t("Deleted {count} traffic records older than the retention window", { count: r.deleted })),
+      )
+      .catch((e) => toast.error(t("Prune failed: {error}", { error: (e as Error).message })))
+      .finally(() => dispatch({ type: "request/finished", key: "prune" }));
+  };
+
   const savePython = () => {
     dispatch({ type: "request/started", key: "save" });
     api
@@ -99,13 +146,15 @@ export default function SystemSettingsPage() {
       .finally(() => dispatch({ type: "request/finished", key: "save" }));
   };
 
-  React.useEffect(() => {
+  const loadSettings = React.useCallback(() => {
     api
       .settings()
       .then(apply)
-      .catch(() => undefined)
+      .catch((e: Error) => dispatch({ type: "loadFailed", error: e.message }))
       .finally(() => dispatch({ type: "loadFinished" }));
   }, [apply]);
+
+  React.useEffect(loadSettings, [loadSettings]);
 
   const toggleTraffic = (v: boolean) => {
     dispatch({ type: "switchChanged", key: "trafficCapture", value: v }); // optimistic
@@ -346,6 +395,64 @@ export default function SystemSettingsPage() {
                 )}
               </p>
             )}
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <EraserIcon className="size-4" />
+              {t("Traffic retention")}
+            </CardTitle>
+            <CardDescription>
+              {t(
+                "Delete recorded HTTP traffic older than the retention window to bound disk growth. Findings keep their bound evidence copies. 0 keeps traffic forever.",
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex items-end gap-2">
+              <div className="flex flex-1 flex-col gap-1.5">
+                <Label htmlFor="traffic-retention" className="text-sm font-normal text-muted-foreground">
+                  {t("Retention (days)")}
+                </Label>
+                <Input
+                  id="traffic-retention"
+                  type="number"
+                  min={0}
+                  value={trafficRetention}
+                  disabled={!loaded || !!loadError || savingRetention || pruning}
+                  onChange={(e) => dispatch({ type: "retentionChanged", value: e.target.value })}
+                />
+              </div>
+              <Button
+                variant="outline"
+                disabled={!loaded || !!loadError || savingRetention || pruning}
+                onClick={saveRetention}
+              >
+                {savingRetention ? t("Saving…") : t("Save")}
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">{t("Prune now uses the saved retention window.")}</span>
+              <Button
+                variant="outline"
+                disabled={!loaded || !!loadError || savingRetention || pruning}
+                onClick={pruneTraffic}
+              >
+                {pruning ? t("Pruning…") : t("Prune now")}
+              </Button>
+            </div>
+            {loadError ? (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  {loadError}
+                  <Button variant="link" onClick={loadSettings}>
+                    {t("Retry")}
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            ) : null}
           </CardContent>
         </Card>
 

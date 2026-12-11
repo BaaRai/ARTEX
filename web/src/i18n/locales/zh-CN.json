@@ -2901,5 +2901,16 @@
   "Use the exact HTTP(S) verification URL required by your SRC program. This global setting applies to new agent runs, including tasks for other programs. Clear it to restore default behavior.": "使用 SRC 项目要求的完整 HTTP(S) 验证地址。此全局设置适用于新启动的 agent，包括其他项目的任务。清空可恢复默认行为。",
   "Verification URL": "验证地址",
   "The complete URL is shared with agents; do not include credentials. Saving does not contact the URL or verify SSRF. This guides agents, not network access controls.": "完整地址会提供给 agent，请勿包含凭据。保存不会访问该地址或验证 SSRF。此设置用于指导 agent，不是网络访问控制。",
-  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "LLM 录制可能在请求历史中保留此 URL。清空此设置不会删除已有录制。"
+  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "LLM 录制可能在请求历史中保留此 URL。清空此设置不会删除已有录制。",
+  "Traffic retention": "流量保留",
+  "Delete recorded HTTP traffic older than the retention window to bound disk growth. Findings keep their bound evidence copies. 0 keeps traffic forever.": "删除超过保留期的已记录 HTTP 流量，以限制磁盘增长。发现保留其绑定的证据副本。0 表示永久保留流量。",
+  "Retention (days)": "保留期（天）",
+  "Prune now": "立即清理",
+  "Prune now uses the saved retention window.": "立即清理使用已保存的保留期。",
+  "Retention must be a whole number of days (0 keeps traffic forever)": "保留期必须是非负整数天（0 表示永久保留流量）",
+  "Traffic retention disabled; recorded traffic is kept forever": "流量保留已关闭；已记录流量将永久保留",
+  "Traffic older than {days} days will be deleted": "超过 {days} 天的流量将被删除",
+  "Deleted {count} traffic records older than the retention window": "已删除 {count} 条超过保留期的流量记录",
+  "Prune failed: {error}": "清理失败：{error}",
+  "Pruning…": "清理中…"
 }
