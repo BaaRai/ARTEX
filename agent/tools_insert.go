@@ -427,6 +427,15 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						svcIP = item.IP
 					}
 					_ = t.as.AddAutoScope(taskID, typ, item.Domain, item.URL, svcIP)
+					if taskID > 0 && !t.coverageDisabled {
+						_, _, _ = t.as.SeedFrontierSurfaces(taskID, []*db.Asset{{
+							ID:     id,
+							Type:   typ,
+							Domain: item.Domain,
+							URL:    item.URL,
+							IP:     svcIP,
+						}})
+					}
 				}
 			}
 
