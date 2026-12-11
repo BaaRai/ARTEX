@@ -184,21 +184,265 @@ test("an ip row already approved as a host cidr stops being pending", () => {
   assert.deepEqual(pending, []);
 });
 
-test("a broader cidr does not mask a different host", () => {
+test("the issue repro hides hosts covered by an approved IPv4 CIDR", () => {
   const pending = pendingScopeApprovals(
     [
-      row({ id: 1, kind: "ip", net: "198.51.100.5/32" }),
-      row({ id: 2, kind: "cidr", net: "198.51.100.0/24", approved_by_operator: true }),
+      row({ id: 1, kind: "cidr", net: "198.51.100.0/24", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "198.51.100.7/32" }),
+      row({ id: 3, kind: "ip", net: "198.51.100.200/32" }),
+      row({ id: 4, kind: "ip", net: "198.51.101.1/32" }),
     ],
     "7",
   );
   assert.deepEqual(
     pending.map((p) => p.key),
-    ["ip:198.51.100.5"],
+    ["ip:198.51.101.1"],
   );
 });
 
-test("an IPv6 /32 network is not a host mask", () => {
+test("an approved IPv6 CIDR hides only covered IPv6 hosts", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "2a00:1450::/32", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "2a00:1450:4000::7/128" }),
+      row({ id: 3, kind: "ip", net: "2a00:1451::1/128" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.key),
+    ["ip:2a00:1451::1"],
+  );
+});
+
+test("a narrower grant does not hide a wider pending CIDR", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "198.51.100.128/25", approved_by_operator: true }),
+      row({ id: 2, kind: "cidr", net: "198.51.100.0/24" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.key),
+    ["cidr:198.51.100.0/24"],
+  );
+});
+
+test("expanded and inherited approvals do not cover pending rows", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "198.51.100.0/24", approved_by_operator: true, expanded: true }),
+      row({ id: 2, task_id: 3, kind: "cidr", net: "203.0.113.0/24", approved_by_operator: true }),
+      row({ id: 3, kind: "ip", net: "198.51.100.7/32" }),
+      row({ id: 4, kind: "ip", net: "203.0.113.7/32" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["198.51.100.7", "203.0.113.7"],
+  );
+});
+
+test("a grant never covers a pending row from another address family", () => {
+  const ipv6 = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "198.51.100.0/24", approved_by_operator: true }),
+      row({ id: 2, kind: "cidr", net: "2a00:1450::/32" }),
+    ],
+    "7",
+  );
+  const ipv4 = pendingScopeApprovals(
+    [
+      row({ id: 3, kind: "cidr", net: "2a00:1450::/32", approved_by_operator: true }),
+      row({ id: 4, kind: "ip", net: "198.51.100.7/32" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    ipv6.map((p) => p.key),
+    ["cidr:2a00:1450::/32"],
+  );
+  assert.deepEqual(
+    ipv4.map((p) => p.key),
+    ["ip:198.51.100.7"],
+  );
+});
+
+test("malformed networks never cover or become covered", () => {
+  const malformedGrant = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "not-a-network", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "198.51.100.7/32" }),
+    ],
+    "7",
+  );
+  const malformedPending = pendingScopeApprovals(
+    [
+      row({ id: 3, kind: "cidr", net: "198.51.100.0/24", approved_by_operator: true }),
+      row({ id: 4, kind: "cidr", net: "198.51.100.7/garbage" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    malformedGrant.map((p) => p.key),
+    ["ip:198.51.100.7"],
+  );
+  assert.deepEqual(
+    malformedPending.map((p) => p.key),
+    ["cidr:198.51.100.7/garbage"],
+  );
+});
+
+test("host bits are masked consistently with scopeGrantCover", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "198.51.100.5/24", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "198.51.100.7/32" }),
+      row({ id: 3, kind: "cidr", net: "198.51.100.200/25" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(pending, []);
+});
+
+test("IPv4 grants cover mapped hosts only as far as both server paths do", () => {
+  const broad = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "198.51.100.0/24", approved_by_operator: true }),
+      row({ id: 2, kind: "cidr", net: "::ffff:198.51.100.7/128" }),
+      row({ id: 3, kind: "cidr", net: "::ffff:198.51.100.0/120" }),
+    ],
+    "7",
+  );
+  const narrow = pendingScopeApprovals(
+    [
+      row({ id: 4, kind: "cidr", net: "198.51.100.7/32", approved_by_operator: true }),
+      row({ id: 5, kind: "cidr", net: "::ffff:198.51.100.0/120" }),
+    ],
+    "7",
+  );
+  const sameBase = pendingScopeApprovals(
+    [
+      row({ id: 6, kind: "cidr", net: "198.51.100.0/32", approved_by_operator: true }),
+      row({ id: 7, kind: "cidr", net: "::ffff:198.51.100.0/120" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(broad, []);
+  assert.deepEqual(
+    narrow.map((p) => p.key),
+    ["cidr:::ffff:198.51.100.0/120"],
+  );
+  assert.deepEqual(
+    sameBase.map((p) => p.key),
+    ["cidr:::ffff:198.51.100.0/120"],
+  );
+});
+
+test("a mapped IPv6 grant does not hide a row the target gate still blocks", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "::ffff:198.51.100.0/120", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "198.51.100.7/32" }),
+      row({ id: 3, kind: "cidr", net: "::ffff:198.51.100.7/128" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["198.51.100.7", "::ffff:198.51.100.7/128"],
+  );
+});
+
+test("an approved mapped CIDR exact key clears an inherited copy", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "::ffff:198.51.100.7/128", approved_by_operator: true }),
+      row({ id: 2, task_id: 3, kind: "cidr", net: "::ffff:198.51.100.7/128" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(pending, []);
+});
+
+test("an approved non-ASCII root domain exact key clears an inherited copy", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "bücher.example", approved_by_operator: true }),
+      row({ id: 2, task_id: 3, kind: "root_domain", domain: "bücher.example" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(pending, []);
+});
+
+test("an approved trailing-dot root domain exact key clears an inherited copy", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "example.com.", approved_by_operator: true }),
+      row({ id: 2, task_id: 3, kind: "root_domain", domain: "example.com." }),
+    ],
+    "7",
+  );
+  assert.deepEqual(pending, []);
+});
+
+test("an approved root domain does not hide a pending subdomain", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "example.com", approved_by_operator: true }),
+      row({ id: 2, kind: "subdomain", domain: "api.example.com" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["api.example.com"],
+  );
+});
+
+test("default-denied overlap prevents a grant from covering other rows", () => {
+  const cgnatOverlap = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "100.0.0.0/8", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "100.1.2.3/32" }),
+    ],
+    "7",
+  );
+  const catchAlls = pendingScopeApprovals(
+    [
+      row({ id: 3, kind: "cidr", net: "0.0.0.0/0", approved_by_operator: true }),
+      row({ id: 4, kind: "cidr", net: "::/0", approved_by_operator: true }),
+      row({ id: 5, kind: "ip", net: "198.51.100.7/32" }),
+      row({ id: 6, kind: "ip", net: "2a00:1450::7/128" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    cgnatOverlap.map((p) => p.key),
+    ["ip:100.1.2.3"],
+  );
+  assert.deepEqual(
+    catchAlls.map((p) => p.key),
+    ["ip:198.51.100.7", "ip:2a00:1450::7"],
+  );
+});
+
+test("a grant overlapping the NAT64 prefix does not cover other rows", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "64:ff9b::/96", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "64:ff9b::a00:1/128" }),
+      row({ id: 3, kind: "ip", net: "64:ff9b::c633:6407/128" }),
+    ],
+    "7",
+  );
+  assert.equal(pending.length, 2);
+});
+
+test("an IPv6 /32 network is not a host mask and denied coverage does not alias kinds", () => {
   assert.deepEqual(scopeApprovalTarget(row({ kind: "ip", net: "2001:db8::/32" })), {
     kind: "ip",
     value: "2001:db8::/32",
