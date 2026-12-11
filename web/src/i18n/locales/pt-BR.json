@@ -5,6 +5,8 @@
   "-1 = no rerun; the intent is marked blocked outright": "-1 = sem nova execução; a intenção é marcada como bloqueada imediatamente",
   "-1 = no retries at all; the failure bubbles up immediately": "-1 = nenhuma tentativa; a falha é propagada imediatamente",
   "-1 = transient failures never trip (deterministic failures still do)": "-1 = falhas transitórias nunca disparam (falhas determinísticas ainda disparam)",
+  "Captured from": "Capturado a partir de",
+  "Captured until": "Capturado até",
   "Downloading and verifying": "Baixando e verificando",
   "Local storage": "Armazenamento local",
   "Object storage": "Armazenamento de objetos",
