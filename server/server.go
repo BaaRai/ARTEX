@@ -2145,31 +2145,71 @@ func trimURLTail(s string) string {
 
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
+//
+// The earliest candidate in the text wins, whatever its form. A URL used to win
+// over an earlier bare domain, so a goal that names its target as a domain and
+// later mentions a reference URL (a DoH resolver, an OSINT service) seeded that
+// URL as the target. A "domain" that is a file name (report.md, scope.txt) is
+// not a candidate.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
 	text = strings.TrimSpace(text)
-	if m := reURL.FindString(text); m != "" {
-		m = trimURLTail(m)
+	best := -1
+	consider := func(at int, sch, h string, p int) {
+		if at < 0 || h == "" || (best >= 0 && at >= best) {
+			return
+		}
+		best, scheme, host, port = at, sch, h, p
+	}
+	for _, loc := range reURL.FindAllStringIndex(text, -1) {
+		m := trimURLTail(text[loc[0]:loc[1]])
 		if u, err := url.Parse(m); err == nil && u.Hostname() != "" {
-			scheme = strings.ToLower(u.Scheme)
-			host = strings.ToLower(u.Hostname())
-			port = portOr(u.Port(), defaultPort(scheme))
-			return scheme, host, port, true
+			sch := strings.ToLower(u.Scheme)
+			consider(loc[0], sch, strings.ToLower(u.Hostname()), portOr(u.Port(), defaultPort(sch)))
+			break // later URLs start later
 		}
 	}
-	if m := reIPPort.FindStringSubmatch(text); m != nil {
-		host = m[1]
-		port = portOr(m[2], 80)
-		return schemeForPort(port), host, port, true
+	if m := reIPPort.FindStringSubmatchIndex(text); m != nil {
+		p := portOr(submatch(text, m, 2), 80)
+		consider(m[0], schemeForPort(p), text[m[2]:m[3]], p)
 	}
-	if m := reDomain.FindStringSubmatch(text); m != nil {
-		host = strings.ToLower(m[1])
-		if m[2] == "" {
-			return "https", host, 443, true
+	for _, m := range reDomain.FindAllStringSubmatchIndex(text, -1) {
+		h := strings.ToLower(text[m[2]:m[3]])
+		if looksLikeFileName(h) {
+			continue
 		}
-		port = portOr(m[2], 443)
-		return schemeForPort(port), host, port, true
+		if pstr := submatch(text, m, 2); pstr == "" {
+			consider(m[0], "https", h, 443)
+		} else {
+			p := portOr(pstr, 443)
+			consider(m[0], schemeForPort(p), h, p)
+		}
+		break
 	}
-	return "", "", 0, false
+	return scheme, host, port, best >= 0
+}
+
+// submatch returns capture group n of a FindStringSubmatchIndex result, or "".
+func submatch(text string, m []int, n int) string {
+	if 2*n+1 >= len(m) || m[2*n] < 0 {
+		return ""
+	}
+	return text[m[2*n]:m[2*n+1]]
+}
+
+// fileNameSuffixes are last labels that, in free task text, name a file rather
+// than a top-level domain. Real TLDs among them (.md, .sh, .py, .zip) are rare
+// as penetration-testing targets written without a scheme.
+var fileNameSuffixes = map[string]bool{
+	"md": true, "txt": true, "pdf": true, "doc": true, "docx": true, "xls": true, "xlsx": true,
+	"csv": true, "json": true, "yml": true, "yaml": true, "xml": true, "log": true, "sh": true,
+	"py": true, "js": true, "ts": true, "go": true, "html": true, "htm": true, "zip": true,
+	"tgz": true, "gz": true, "tar": true, "png": true, "jpg": true, "jpeg": true, "gif": true,
+	"svg": true, "har": true, "pcap": true, "conf": true, "ini": true, "env": true,
+}
+
+func looksLikeFileName(host string) bool {
+	i := strings.LastIndexByte(host, '.')
+	return i >= 0 && fileNameSuffixes[host[i+1:]]
 }
 
 func portOr(s string, d int) int {
