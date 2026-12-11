@@ -2048,6 +2048,7 @@
   "Scope approval needed": "Kapsam onayı gerekli",
   "Scope approved. Worker egress opens on the task's next command.": "Kapsam onaylandı. Worker çıkışı görevin bir sonraki komutunda açılır.",
   "Scope updated, {count} entries in total": "Kapsam güncellendi, toplam {count} giriş",
+  "Scope was already approved or is no longer pending.": "Kapsam zaten onaylanmıştı veya artık beklemede değil.",
   "ScopeSentry data source created; fill in the URL and key": "ScopeSentry veri kaynağı oluşturuldu; URL'yi ve anahtarı girin",
   "script (Python script)": "script (Python betiği)",
   "Scroll": "Kaydır",

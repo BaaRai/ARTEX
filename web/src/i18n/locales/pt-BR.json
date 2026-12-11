@@ -2048,6 +2048,7 @@
   "Scope approval needed": "Aprovação de escopo necessária",
   "Scope approved. Worker egress opens on the task's next command.": "Escopo aprovado. A saída do worker abre no próximo comando da tarefa.",
   "Scope updated, {count} entries in total": "Escopo atualizado, {count} entradas no total",
+  "Scope was already approved or is no longer pending.": "O escopo já estava aprovado ou não está mais pendente.",
   "ScopeSentry data source created; fill in the URL and key": "Fonte de dados ScopeSentry criada; preencha a URL e a chave",
   "script (Python script)": "script (script Python)",
   "Scroll": "Rolar",
