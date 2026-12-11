@@ -16,8 +16,13 @@ import (
 // vLLM uses) reject a newline inside a character class, failing the whole
 // request — some gateways even wrap that compile error in HTTP 200 with an
 // in-stream error chunk, which a client then reads as an empty successful
-// completion. The handler still refuses every whitespace-only summary via
-// strings.TrimSpace (full Unicode), so the pattern loses no enforcement.
+// completion. One gap is deliberate: with a newline barred from classes and
+// every escaped form rejected outside one, no in-subset pattern can turn
+// away a whitespace-ONLY summary ("\n", "\v\f", NBSP runs) while still
+// admitting a newline mid-summary, so such a summary passes the schema and
+// recordOneFact's strings.TrimSpace refuses it at runtime — the handler
+// stays the guard, and the schema keeps guiding models toward non-empty
+// summaries without failing every grammar-compiling request.
 const factASCIISpace = "\t "
 
 // factHSpace adds the Unicode horizontal whitespace Go trims, for the asset
