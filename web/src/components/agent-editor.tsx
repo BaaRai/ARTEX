@@ -933,8 +933,12 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
 function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent }) {
   const [state, dispatch] = React.useReducer(agentTriggersTabReducer, agent, createAgentTriggersTabState);
   const queryClient = useQueryClient();
-  const triggers =
-    useQuery({ queryKey: queryKeys.agentTriggers(agentKey), queryFn: () => api.agentTriggers(agentKey) }).data ?? [];
+  const triggersQuery = useQuery({
+    queryKey: queryKeys.agentTriggers(agentKey),
+    queryFn: () => api.agentTriggers(agentKey),
+  });
+  const triggers = triggersQuery.data ?? [];
+  const triggersFresh = triggersQuery.isSuccess && triggersQuery.isFetchedAfterMount && !triggersQuery.isFetching;
   const tools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }).data ?? [];
   // post-trigger handling policy (per agent); initial value comes from agent detail, saved on change.
   const { runMode, mergeMode, maxParallel } = state.behavior;
@@ -1037,6 +1041,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     save.mutate({ id: editingId, body });
   }
   async function toggleEnabled(trg: AgentTrigger) {
+    if (!triggersFresh) return;
     try {
       await api.updateTrigger(trg.id, {
         enabled: !trg.enabled,
@@ -1391,7 +1396,12 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               editingId === trg.id && "border-primary bg-primary/5",
             )}
           >
-            <Switch checked={trg.enabled} onCheckedChange={() => toggleEnabled(trg)} className="mt-0.5" />
+            <Switch
+              checked={trg.enabled}
+              disabled={!triggersFresh}
+              onCheckedChange={() => toggleEnabled(trg)}
+              className="mt-0.5"
+            />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-medium">{condLabel(trg)}</span>
@@ -1436,6 +1446,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               size="icon-sm"
               className="text-muted-foreground hover:text-foreground"
               onClick={() => dispatch({ type: "editStarted", trigger: trg })}
+              disabled={!triggersFresh}
               title={t("Edit")}
               aria-label={t("Edit")}
             >

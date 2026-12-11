@@ -516,8 +516,9 @@ export function SessionsTab({
     refetchInterval: 2000,
     ...POLL,
   });
+  const [mountedAt] = React.useState(Date.now);
   const mainChatRunning =
-    chatStatusQuery.isSuccess && chatStatusQuery.isFetchedAfterMount ? (chatStatusQuery.data?.running ?? null) : null;
+    chatStatusQuery.data && chatStatusQuery.dataUpdatedAt >= mountedAt ? chatStatusQuery.data.running : null;
   const llmResolutions =
     useQuery({
       queryKey: queryKeys.taskLLMResolution(taskId),

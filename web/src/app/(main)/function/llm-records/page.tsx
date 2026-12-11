@@ -289,7 +289,7 @@ export default function LLMRecordsPage() {
             size="sm"
             checked={recEnabled}
             onCheckedChange={(on) => setRecording.mutate(on)}
-            disabled={recBusy || !settingsQuery.isFetchedAfterMount}
+            disabled={recBusy || !settingsQuery.isSuccess || !settingsQuery.isFetchedAfterMount}
           />
           <label
             htmlFor="llm-rec-toggle"

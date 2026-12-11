@@ -74,6 +74,7 @@ function ScopeSentryPanel() {
   const ready =
     statusQuery.isSuccess &&
     statusQuery.isFetchedAfterMount &&
+    !statusQuery.isFetching &&
     !!status &&
     status.exists &&
     status.configured &&

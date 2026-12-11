@@ -145,7 +145,9 @@ export default function AssetsPage() {
   );
 
   // Companies + per-type counts (tab badges) — loaded on demand, no background polling.
-  const companies = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies }).data ?? [];
+  const companiesQuery = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies });
+  const companies = companiesQuery.data ?? [];
+  const companiesFresh = companiesQuery.isSuccess && companiesQuery.isFetchedAfterMount && !companiesQuery.isFetching;
   const counts = useQuery({ queryKey: queryKeys.assetCounts(), queryFn: () => api.assetCounts() }).data ?? {};
 
   // Manual refresh: reload counts/companies and re-fetch the current page.
@@ -355,7 +357,7 @@ export default function AssetsPage() {
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end gap-1.5">
-                          <EditScopeDialog company={c} onSaved={refresh} />
+                          <EditScopeDialog company={c} ready={companiesFresh} onSaved={refresh} />
                           <AppendScopeDialog company={c} onSaved={refresh} />
                           <Button
                             variant="ghost"
@@ -1040,7 +1042,7 @@ function CompanyDialog({ onSaved }: { onSaved: () => void }) {
 }
 
 // Edit (overwrite) asset scope dialog
-function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () => void }) {
+function EditScopeDialog({ company, ready, onSaved }: { company: Company; ready: boolean; onSaved: () => void }) {
   const [open, setOpen] = React.useState(false);
   const [scopeText, setScopeText] = React.useState("");
   const [reason, setReason] = React.useState("");
@@ -1052,6 +1054,7 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
   );
 
   const changeOpen = (next: boolean) => {
+    if (next && !ready) return;
     if (next) {
       setScopeText(savedScopeText(company));
       setReason("");
@@ -1083,7 +1086,7 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm" className="h-7">
+        <Button variant="outline" size="sm" className="h-7" disabled={!ready}>
           {t("Edit")}
         </Button>
       </DialogTrigger>
