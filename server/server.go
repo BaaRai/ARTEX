@@ -49,9 +49,10 @@ var BuildVersion = "dev"
 // Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
-	m      *Manager
-	engine *Engine
-	ctx    context.Context
+	dnslogService dnslogService
+	m             *Manager
+	engine        *Engine
+	ctx           context.Context
 
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
@@ -236,6 +237,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			Mode:          s.sandboxMode,
 			Runner:        s.sandboxClient,
 			OnUnavailable: s.pauseTaskForSandboxFailure,
+			CaptureCACert: m.ProxyCACert,
+			CaptureToken:  m.ProxyCaptureToken,
 		})
 	}
 	s.initSetupToken()
@@ -318,7 +321,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireTools(m.pg, domainReg)   // built-in tools table: filter per agent + override description/schema + inject defaults
 		seedPrompts(m.pg)            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
 		warnBrokenSkills(s.skillDir) // surface skills whose frontmatter silently failed to parse
-		s.seedOrchestrationTools()   // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		if err := s.seedDNSLog(); err != nil {
+			log.Printf("[tools] seed DNSLog failed: %v", err)
+		}
+		s.seedOrchestrationTools() // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -985,6 +991,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/llm/records/tasks", perm.Authenticated, s.pgLLMTasks)
 	s.handle(mux, "GET /api/llm/records/by-model", perm.Authenticated, s.pgTokenByModel) // aggregate this task's token usage by model
 	s.handle(mux, "GET /api/llm/records/{id}", perm.Authenticated, s.pgGetLLMRecord)
+	s.handle(mux, "GET /api/settings/dnslog", perm.Authenticated, s.getDNSLog)
+	s.handle(mux, "PUT /api/settings/dnslog", perm.Authenticated, s.putDNSLog)
+	s.handle(mux, "POST /api/settings/dnslog/test", perm.Authenticated, s.testDNSLog)
 	s.handle(mux, "GET /api/settings", perm.Authenticated, s.getSettings)
 	s.handle(mux, "PUT /api/settings", perm.Authenticated, s.putSettings)
 	s.handle(mux, "GET /api/settings/noise", perm.Authenticated, s.noiseStatus) // current noise profile + per-host counters (no reset)
@@ -1923,6 +1932,7 @@ type createTaskReq struct {
 	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
 	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
+	Turbo                *bool    `json:"turbo,omitempty"`             // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/false = off. It does not change target_gate, block rules or sandbox egress.
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
 	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default) or "coverage" (Active-SLAM frontier mode)
@@ -2010,6 +2020,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		InterceptRules:      interceptRules,
 		LLMRotate:           req.LLMRotate,
 		TargetGate:          req.TargetGate,
+		Turbo:               req.Turbo != nil && *req.Turbo,
+		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -3815,7 +3827,11 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	pq := parseTrafficPageQuery(q)
+	pq, err := parseTrafficPageQuery(q)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	pq.Hosts = hosts
 	pq.MatchNone = q.Get("company") != "" && len(hosts) == 0 // a company owning no host matches nothing
 	ex, matched, _ := tr.Page(pq, page, size)

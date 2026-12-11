@@ -49,7 +49,7 @@ import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-ed
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
-import { TaskTemplateControls } from "@/components/task-template-controls";
+import { TaskTemplateControls, type TaskTemplateDrafts } from "@/components/task-template-controls";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -2840,6 +2840,7 @@ function CategoryManagementSheet({
   const [state, dispatch] = React.useReducer(categoryManagementSheetReducer, initialCategoryManagementSheetState);
   const { open, deleteDialogOpen: deleteOpen } = state;
   const { view: selectedView, draftName } = state.editor;
+  const newCategoryDraft = React.useRef<string | null>(null);
   const { pending: saving } = state.requests.save;
   const { pending: deleting } = state.requests.delete;
   const { movingTaskID, activeTaskID } = state.drag;
@@ -2852,7 +2853,9 @@ function CategoryManagementSheet({
   React.useEffect(() => {
     if (open && !wasOpen.current) {
       const first = categories[0];
-      if (first) {
+      if (newCategoryDraft.current != null) {
+        dispatch({ type: "viewSelected", view: "new", draftName: newCategoryDraft.current });
+      } else if (first) {
         dispatch({ type: "viewSelected", view: first.id, draftName: first.name });
       } else if (tasks.some((task) => task.category_id == null)) {
         dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" });
@@ -2886,6 +2889,7 @@ function CategoryManagementSheet({
     try {
       if (selectedView === "new") {
         const created = await api.createTaskCategory(name);
+        newCategoryDraft.current = null;
         dispatch({ type: "viewSelected", view: created.id, draftName: created.name });
         toast.success(t("Category created"));
       } else {
@@ -2998,7 +3002,9 @@ function CategoryManagementSheet({
                   type="button"
                   variant="outline"
                   className="w-full"
-                  onClick={() => dispatch({ type: "viewSelected", view: "new", draftName: "" })}
+                  onClick={() =>
+                    dispatch({ type: "viewSelected", view: "new", draftName: newCategoryDraft.current ?? "" })
+                  }
                 >
                   <PlusIcon data-icon="inline-start" />
                   {t("New category")}
@@ -3035,7 +3041,11 @@ function CategoryManagementSheet({
                       <Input
                         id="task-category-name"
                         value={draftName}
-                        onChange={(event) => dispatch({ type: "draftNameChanged", draftName: event.target.value })}
+                        onChange={(event) => {
+                          if (selectedView === "new")
+                            newCategoryDraft.current = event.target.value.trim() ? event.target.value : null;
+                          dispatch({ type: "draftNameChanged", draftName: event.target.value });
+                        }}
                         placeholder={t("e.g. External assessment")}
                         maxLength={80}
                         onKeyDown={(event) => {
@@ -3190,6 +3200,7 @@ function CreateTaskSheet({
     coverageProfile,
     interceptRules,
     targetGateMode,
+    turbo,
     credentials,
   } = form;
   const { profiles, companies } = state.options;
@@ -3200,6 +3211,8 @@ function CreateTaskSheet({
   const draftIdRef = React.useRef<string>("");
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const sheetContentRef = React.useRef<HTMLDivElement>(null);
+  // Template controls unmount with the sheet content; keep their drafts here.
+  const templateDrafts = React.useRef<TaskTemplateDrafts>({ newDraft: null, seedDraft: null });
 
   // load LLM profiles once for the create-task profile picker.
   React.useEffect(() => {
@@ -3266,6 +3279,7 @@ function CreateTaskSheet({
         taskMode: taskMode === "coverage" ? "coverage" : undefined,
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
+        turbo: turbo ? true : undefined, // omitted when off, so an untouched form sends the same payload as before
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3313,6 +3327,7 @@ function CreateTaskSheet({
         <div className="flex-1 overflow-y-auto p-6">
           <div className="grid gap-5">
             <TaskTemplateControls
+              drafts={templateDrafts}
               description={description}
               goal={goal}
               categoryID={categoryID}
@@ -3684,6 +3699,22 @@ function CreateTaskSheet({
                         )}
                       </p>
                     )}
+                </div>
+                <div className="grid gap-2">
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      id="task-turbo"
+                      aria-describedby="task-turbo-note"
+                      checked={turbo}
+                      onCheckedChange={(checked) => dispatch({ type: "formFieldChanged", patch: { turbo: checked } })}
+                    />
+                    <Label htmlFor="task-turbo">{t("Turbo mode (accept approvals automatically)")}</Label>
+                  </div>
+                  <p id="task-turbo-note" className="text-muted-foreground text-xs">
+                    {t(
+                      "Off by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.",
+                    )}
+                  </p>
                 </div>
               </CollapsibleContent>
             </Collapsible>

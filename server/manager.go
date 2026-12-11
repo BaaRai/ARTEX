@@ -84,7 +84,12 @@ type Task struct {
 	llmMu                sync.RWMutex
 	// targetGate is the task's opt-in to the approval gate for asset targets.
 	// Atomic: it is switched through the API while tool calls read it.
-	targetGate  atomic.Bool
+	targetGate atomic.Bool
+	// turbo is the task's Turbo mode: its approval requests are accepted
+	// automatically while it is on. Atomic and separate from targetGate, which
+	// it never changes; the database flag is the one a decision is checked
+	// against (db.ResolveTargetRequestTurbo, db.ResolveInterceptTurbo).
+	turbo       atomic.Bool
 	interceptor *intercept.Interceptor // owner of the target gate, handed to the scope
 
 	assessmentIdentity config.AssessmentIdentity // assigned by the manager before publishing the task
@@ -565,6 +570,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 					log.Printf("[traffic/transparent] opt-in transparent TCP listener on %s (Linux IPv4 SO_ORIGINAL_DST)", bound)
 				}
 			}
+			// In sandbox required mode WebFetch and the http tools dial this
+			// proxy while capture is on: the sandbox dialer opens this exact
+			// address as a proxy hop instead of checking it as a target, and
+			// pins the connection so the proxy's own dial of the target is
+			// made by the task egress policy.
+			agent.SetSandboxRecordingProxy(tr.ProxyAddr(), tr.PinUpstream)
 			go func() {
 				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
 				if err := tr.Start(); err != nil {
@@ -1000,6 +1011,16 @@ func (m *Manager) ProxyCACert() string {
 	return m.traffic.CACertPath()
 }
 
+// ProxyCaptureToken is the recording proxy's capture token while traffic
+// capture is on, "" while it is off: the secret a sandbox egress proxy
+// presents to open the capture chain (traffic.CaptureMarkerUser).
+func (m *Manager) ProxyCaptureToken() string {
+	if m.traffic == nil || !m.TrafficEnabled() {
+		return ""
+	}
+	return m.traffic.CaptureToken()
+}
+
 // globalProxyReader is the slice of *db.DB needed to load global_proxy at
 // manager startup, kept small so load failures are unit-testable without Postgres.
 type globalProxyReader interface {
@@ -1185,6 +1206,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		interceptor: ic,
 	}
 	t.targetGate.Store(pt.TargetGate)
+	t.turbo.Store(pt.Turbo)
 	return t
 }
 
@@ -1197,10 +1219,11 @@ func (m *Manager) taskFromPG(pt *pgdb.Task) *Task {
 // targetScope is the approval scope of this task's tool calls for the target
 // gate. wait bounds how long a gated call may wait for a human decision.
 // Enabled reads the task's opt-in flag on every call, so a switch through the
-// API takes effect on the next tool call.
+// API takes effect on the next tool call. Turbo reads the task's Turbo mode
+// the same way, and a call that is already waiting sees it on its next poll.
 func (t *Task) targetScope(wait time.Duration) intercept.TargetScope {
 	return intercept.TargetScope{
-		TaskID: t.ID, Enabled: t.targetGate.Load, WaitBound: wait, Interceptor: t.interceptor,
+		TaskID: t.ID, Enabled: t.targetGate.Load, Turbo: t.turbo.Load, WaitBound: wait, Interceptor: t.interceptor,
 		AssessmentIdentity: t.assessmentIdentity,
 	}
 }
@@ -1258,6 +1281,9 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	// Live switch (#86): runRound reads the flag per round, so the next
 	// planning round (edge or heartbeat) already respects the new value.
 	task.PlanQuietMode = updated.PlanQuietMode
+	// Turbo: the committed flag is what a decision is checked against, so a
+	// switch off holds from the commit above even before this store.
+	task.turbo.Store(updated.Turbo)
 	wasTargetGateEnabled := task.targetGate.Load()
 	task.targetGate.Store(updated.TargetGate)
 	if wasTargetGateEnabled && !updated.TargetGate {
