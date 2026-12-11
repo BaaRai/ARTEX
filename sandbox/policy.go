@@ -461,11 +461,12 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to disallowed/private/non-public address %s", h, addrs[0].Unmap())
 }
 
-// DialPinned enforces the policy, pins the resolved IP, and dials directly to that IP.
-func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, protocol string) (net.Conn, netip.Addr, error) {
+// Check enforces the policy on host:port without dialling: it logs a denial as
+// DialPinned does and returns the address DialPinned would dial.
+func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
 	if port <= 0 || port > 65535 {
 		p.logDecision(host, port, "", protocol, "deny", 0)
-		return nil, netip.Addr{}, fmt.Errorf("egress denied: invalid port %d", port)
+		return netip.Addr{}, fmt.Errorf("egress denied: invalid port %d", port)
 	}
 	addr, err := p.ResolveAndCheck(ctx, host)
 	if err != nil {
@@ -474,6 +475,15 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 			ipStr = addr.String()
 		}
 		p.logDecision(host, port, ipStr, protocol, "deny", 0)
+		return addr, err
+	}
+	return addr, nil
+}
+
+// DialPinned enforces the policy, pins the resolved IP, and dials directly to that IP.
+func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, protocol string) (net.Conn, netip.Addr, error) {
+	addr, err := p.Check(ctx, host, port, protocol)
+	if err != nil {
 		return nil, addr, err
 	}
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
