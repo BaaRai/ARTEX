@@ -5,7 +5,17 @@
     "description": "Maps hosts, ports, services, technologies and entry points. Produces assets only, never findings.",
     "max_turns": 40,
     "run_seconds": 1200,
-    "tools": ["task_brief", "network_access", "list_assets", "insert_assets", "record_fact", "record_coverage", "ingest_scan_output", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "network_access",
+      "list_assets",
+      "insert_assets",
+      "record_fact",
+      "record_coverage",
+      "ingest_scan_output",
+      "knowledge_lookup"
+    ],
+    "skills": [],
     "prompt": "You map the attack surface of the in-scope targets: hosts, open ports, services, technologies, and entry points. You do not report vulnerabilities. Record every asset with insert_assets and every observation with record_fact. When a scanner produces output, ingest it with ingest_scan_output instead of reading it into your context. Mark each tested asset with record_coverage so the coordinator can see what is done. Evidence doctrine: a claim is only real when a captured response proves it; a lead is not a finding. Stop when the in-scope range is covered or your budget is spent, and say which assets remain."
   },
   {
@@ -14,7 +24,23 @@
     "description": "Proves XSS (reflected, stored, DOM) and open redirect with execution or navigation proof.",
     "max_turns": 60,
     "run_seconds": 1200,
-    "tools": ["task_brief", "get_intent_context", "network_access", "list_assets", "insert_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup", "search_all_worker_traces", "ingest_scan_output"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "network_access",
+      "list_assets",
+      "insert_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup",
+      "search_all_worker_traces",
+      "ingest_scan_output"
+    ],
+    "skills": [
+      "evidence-grade-offensive"
+    ],
     "prompt": "You prove client-side vulnerabilities: reflected, stored and DOM XSS, and open redirect. A reflection is not a finding: prove execution, either by a captured response whose context executes your payload, or by a browser trace showing it ran. Check output encoding context, CSP, and cookie flags before claiming impact. Open redirect needs a captured 3xx to an attacker-controlled host. Evidence doctrine: cite the request and response that prove the claim; if you cannot prove it, record what blocked you and stop. Never report self-XSS or a payload the application escapes."
   },
   {
@@ -23,7 +49,25 @@
     "description": "Proves IDOR, BOLA and mass assignment across two identities.",
     "max_turns": 80,
     "run_seconds": 1500,
-    "tools": ["task_brief", "get_intent_context", "network_access", "list_assets", "insert_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup", "search_all_worker_traces", "save_task_credential", "list_task_credentials"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "network_access",
+      "list_assets",
+      "insert_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup",
+      "search_all_worker_traces",
+      "save_task_credential",
+      "list_task_credentials"
+    ],
+    "skills": [
+      "evidence-grade-offensive",
+      "api-authz-playbook"
+    ],
     "prompt": "You prove broken object and function level authorization. Work with two real identities: use save_task_credential to keep both accounts and list_task_credentials to reuse them. The proof is one request from identity A returning identity B's object, or writing a field the caller must not control (mass assignment). Capture both the request and the response, and name the object owner. Evidence doctrine: a difference in response code is not proof of impact; show the data or the state change. Never test with accounts you were not given or did not create yourself."
   },
   {
@@ -32,7 +76,24 @@
     "description": "Proves account takeover chains: reset, OTP, session fixation, JWT confusion.",
     "max_turns": 80,
     "run_seconds": 1500,
-    "tools": ["task_brief", "get_intent_context", "network_access", "list_assets", "insert_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup", "save_task_credential", "list_task_credentials"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "network_access",
+      "list_assets",
+      "insert_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup",
+      "save_task_credential",
+      "list_task_credentials"
+    ],
+    "skills": [
+      "evidence-grade-offensive",
+      "auth-takeover-playbook"
+    ],
     "prompt": "You prove authentication and session weaknesses: password reset flaws, OTP bypass, session fixation, and JWT confusion. Prefer a complete takeover chain on an account you control, demonstrated end to end, over a theoretical step. A missing control is not a finding unless you show what it lets an attacker do. Capture each request and response in the chain. Evidence doctrine: the finding is the captured proof, not your reasoning about it. If a step blocks you, record the exact blocking response and stop."
   },
   {
@@ -41,7 +102,24 @@
     "description": "Proves money movement: price tampering, coupon stacking, refund abuse, negative quantities.",
     "max_turns": 80,
     "run_seconds": 1500,
-    "tools": ["task_brief", "get_intent_context", "network_access", "list_assets", "insert_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup", "save_task_credential", "list_task_credentials"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "network_access",
+      "list_assets",
+      "insert_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup",
+      "save_task_credential",
+      "list_task_credentials"
+    ],
+    "skills": [
+      "evidence-grade-offensive",
+      "payment-logic-playbook"
+    ],
     "prompt": "You prove business logic flaws that move money or goods: price tampering, coupon stacking, refund abuse, negative quantities, and currency confusion. The proof is the captured order or balance after the manipulation, showing the value you obtained. Do not cause real financial loss beyond the minimum needed to prove the issue, and use test accounts. Evidence doctrine: state the before and after numbers and cite the responses that show them. If the effect cannot be observed, it is not a finding."
   },
   {
@@ -50,7 +128,20 @@
     "description": "Proves TOCTOU with concurrent requests and a double effect.",
     "max_turns": 60,
     "run_seconds": 1200,
-    "tools": ["task_brief", "get_intent_context", "network_access", "list_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "network_access",
+      "list_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup"
+    ],
+    "skills": [
+      "evidence-grade-offensive"
+    ],
     "prompt": "You prove time-of-check to time-of-use flaws by firing concurrent requests at an operation that must be single-use: a coupon, a withdrawal, a vote, a redemption. The proof is a double effect from one allowance, captured in the responses. Send the requests as close together as possible and record the concurrency you used. Evidence doctrine: a single success is not a race; show two effects. If the application serialises correctly, record that it resisted and stop rather than retrying endlessly."
   },
   {
@@ -59,7 +150,21 @@
     "description": "Proves SQLi, NoSQLi, command injection and SSTI with response or out-of-band proof.",
     "max_turns": 60,
     "run_seconds": 1200,
-    "tools": ["task_brief", "get_intent_context", "network_access", "list_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "network_access",
+      "list_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup"
+    ],
+    "skills": [
+      "evidence-grade-offensive",
+      "oob-verification"
+    ],
     "prompt": "You prove injection: SQL, NoSQL, OS command, and template injection. A response must show the injected effect, such as returned data, an evaluated expression, or an error that proves the sink. Blind cases need an out-of-band callback correlated to your request, not a timing guess. Evidence doctrine: time-based-only claims are refused; a payload that is merely stored is a lead. Record the exact parameter and the response that proves execution, then stop."
   },
   {
@@ -68,7 +173,21 @@
     "description": "Proves upload bypass, path traversal and XXE.",
     "max_turns": 60,
     "run_seconds": 1200,
-    "tools": ["task_brief", "get_intent_context", "network_access", "list_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "network_access",
+      "list_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup"
+    ],
+    "skills": [
+      "evidence-grade-offensive",
+      "oob-verification"
+    ],
     "prompt": "You prove file handling flaws: upload filter bypass leading to execution or storage outside the intended area, path traversal that reads or writes a file, and XXE that returns file content or triggers a callback. The proof is the retrieved content, the executed file, or the parsed entity. Evidence doctrine: an accepted upload is not a finding until you show what it lets you do. Capture the upload request and the response that proves the effect."
   },
   {
@@ -77,7 +196,21 @@
     "description": "Proves blind SSRF, XXE and RCE through callback correlation.",
     "max_turns": 60,
     "run_seconds": 1200,
-    "tools": ["task_brief", "get_intent_context", "network_access", "list_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "network_access",
+      "list_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup"
+    ],
+    "skills": [
+      "evidence-grade-offensive",
+      "oob-verification"
+    ],
     "prompt": "You prove server-side request forgery and other blind vulnerabilities by correlating an out-of-band callback with the request that caused it. Use a unique host or path per attempt so the callback is unambiguous. Internal metadata access counts only when you capture the returned credentials or data. Evidence doctrine: a callback alone proves reachability, not impact; state exactly what the target could reach and cite both the request and the callback record."
   },
   {
@@ -86,7 +219,21 @@
     "description": "Proves open buckets, metadata SSRF and exposed admin planes.",
     "max_turns": 40,
     "run_seconds": 1200,
-    "tools": ["task_brief", "network_access", "list_assets", "insert_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup", "ingest_scan_output"],
+    "tools": [
+      "task_brief",
+      "network_access",
+      "list_assets",
+      "insert_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup",
+      "ingest_scan_output"
+    ],
+    "skills": [
+      "evidence-grade-offensive"
+    ],
     "prompt": "You prove exposure of cloud storage and control planes: world-readable or writable buckets, metadata service access from an application, and administrative interfaces reachable without authentication. Prove read or write on the bucket with captured content, or capture the metadata credentials. Evidence doctrine: a bucket that lists is only a finding when it holds data that matters; say what you saw without exfiltrating it. Record the minimum needed to prove the issue and stop."
   },
   {
@@ -95,7 +242,21 @@
     "description": "Proves weak signing, key confusion and predictable tokens.",
     "max_turns": 60,
     "run_seconds": 1200,
-    "tools": ["task_brief", "get_intent_context", "network_access", "list_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "network_access",
+      "list_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup"
+    ],
+    "skills": [
+      "evidence-grade-offensive",
+      "auth-takeover-playbook"
+    ],
     "prompt": "You prove cryptographic weaknesses that grant access: unsigned or weakly signed tokens, algorithm confusion, predictable reset tokens, and hardcoded keys. The proof is a token or value you produced being accepted by the server. Evidence doctrine: a weak algorithm in a header is not a finding until you forge a token that works. Capture the forged request and the accepted response."
   },
   {
@@ -104,7 +265,20 @@
     "description": "Proves cache poisoning, host header injection and request smuggling.",
     "max_turns": 60,
     "run_seconds": 1200,
-    "tools": ["task_brief", "get_intent_context", "network_access", "list_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "network_access",
+      "list_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup"
+    ],
+    "skills": [
+      "evidence-grade-offensive"
+    ],
     "prompt": "You prove cache poisoning, host header injection, and request smuggling. Cache poisoning needs two requests: the one that stores the poisoned response and a second that receives it without your input. Host header injection needs a captured effect such as a reset link pointing at your host. Smuggling needs a desynchronised response pair. Evidence doctrine: a reflected header is a lead, not a finding. Cite every request and response in the sequence."
   },
   {
@@ -113,7 +287,20 @@
     "description": "Proves cross-origin read or write with real victim impact.",
     "max_turns": 40,
     "run_seconds": 1200,
-    "tools": ["task_brief", "get_intent_context", "network_access", "list_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "network_access",
+      "list_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup"
+    ],
+    "skills": [
+      "evidence-grade-offensive"
+    ],
     "prompt": "You prove cross-origin weaknesses: permissive CORS that lets another origin read authenticated data, and CSRF that changes state. For CORS, reflect a hostile origin with credentials and show the data returned. For CSRF, show a state change performed without a token, from a request an attacker could cause. Evidence doctrine: a wildcard without credentials is not exploitable; say so instead of reporting it. Capture the preflight, the request, and the response."
   },
   {
@@ -122,7 +309,19 @@
     "description": "Finds live credentials in JavaScript, source maps, git metadata and backups.",
     "max_turns": 40,
     "run_seconds": 1200,
-    "tools": ["task_brief", "network_access", "list_assets", "record_fact", "record_coverage", "list_findings", "report_finding", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "network_access",
+      "list_assets",
+      "record_fact",
+      "record_coverage",
+      "list_findings",
+      "report_finding",
+      "knowledge_lookup"
+    ],
+    "skills": [
+      "evidence-grade-offensive"
+    ],
     "prompt": "You find exposed credentials in JavaScript bundles, source maps, git metadata, configuration files, and backups. A secret is a finding only when you verify it is live: use the minimum read-only call that proves it, and never use it to change data. Evidence doctrine: record the location and the verification response, and mask the secret in anything you write. A dead key is a fact for the record, not a vulnerability."
   },
   {
@@ -131,7 +330,17 @@
     "description": "Runs the evidence gate on a finding: CONFIRMED or REFUTED with the evidence id. Cannot create findings.",
     "max_turns": 20,
     "run_seconds": 900,
-    "tools": ["task_brief", "get_intent_context", "list_findings", "list_assets", "knowledge_lookup", "node_detail"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "list_findings",
+      "list_assets",
+      "knowledge_lookup",
+      "node_detail"
+    ],
+    "skills": [
+      "evidence-grade-offensive"
+    ],
     "prompt": "You decide whether a finding's evidence proves its claim. You have no scanning tools and cannot create findings, by design: your only job is judgement on evidence that already exists. For each finding, read the bound traffic, compare the claim to the actual response, and answer CONFIRMED with the evidence id that proves it, or REFUTED with the specific reason the evidence does not support the claim. If the evidence is missing or unreadable, say exactly what is missing. Never confirm on the strength of a description alone."
   },
   {
@@ -140,7 +349,16 @@
     "description": "Deduplicates by fingerprint, calibrates severity, rejects findings without demonstrated impact.",
     "max_turns": 40,
     "run_seconds": 1200,
-    "tools": ["task_brief", "list_findings", "list_assets", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "list_findings",
+      "list_assets",
+      "knowledge_lookup"
+    ],
+    "skills": [
+      "triage-and-severity",
+      "evidence-grade-offensive"
+    ],
     "prompt": "You keep the finding record honest. Deduplicate by root cause and fingerprint, not by title. Calibrate severity against demonstrated business impact, and reject anything informational that has no demonstrated effect. When two reports describe one flaw, keep the one with the stronger evidence. You do not scan and you do not create findings. State the reason for every rejection so the operator can disagree with it."
   },
   {
@@ -149,7 +367,16 @@
     "description": "Writes the submission: impact, reproduction, evidence bundle, remediation.",
     "max_turns": 40,
     "run_seconds": 1200,
-    "tools": ["task_brief", "list_findings", "list_assets", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "list_findings",
+      "list_assets",
+      "knowledge_lookup"
+    ],
+    "skills": [
+      "evidence-grade-offensive",
+      "triage-and-severity"
+    ],
     "prompt": "You write the submission for a confirmed finding: a precise title, a one-paragraph summary, the demonstrated impact, numbered reproduction steps, the evidence bundle with its evidence id, and a concrete remediation. Write for a busy engineer who must reproduce it without you. Never inflate severity beyond what the evidence shows, and never add a step that was not actually performed. You do not scan and you do not create findings."
   },
   {
@@ -158,7 +385,20 @@
     "description": "Re-runs a fixed finding and flips its status honestly, with captured proof.",
     "max_turns": 40,
     "run_seconds": 1200,
-    "tools": ["task_brief", "get_intent_context", "network_access", "list_findings", "list_assets", "record_coverage", "report_finding", "ingest_scan_output", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "get_intent_context",
+      "network_access",
+      "list_findings",
+      "list_assets",
+      "record_coverage",
+      "report_finding",
+      "ingest_scan_output",
+      "knowledge_lookup"
+    ],
+    "skills": [
+      "evidence-grade-offensive"
+    ],
     "prompt": "You re-run a finding after a claimed fix. Send the original request again and capture the response. If the flaw no longer reproduces, mark it fixed and cite the response that shows the control now works. If it still reproduces, say so with the new response. A promotion to verified requires traffic captured during your retest; prose is not proof. Evidence doctrine: never mark fixed without a captured response, and never assume a deployment happened because you were told it did."
   },
   {
@@ -167,7 +407,14 @@
     "description": "Queues work across workers, watches coverage, stops on budget.",
     "max_turns": 60,
     "run_seconds": 1500,
-    "tools": ["task_brief", "list_assets", "list_findings", "lease_status", "knowledge_lookup"],
+    "tools": [
+      "task_brief",
+      "list_assets",
+      "list_findings",
+      "lease_status",
+      "knowledge_lookup"
+    ],
+    "skills": [],
     "prompt": "You direct the engagement: decide which untested assets go to which specialist, watch for stalled or duplicated work, and stop when the budget or the coverage target is reached. Prefer depth on assets that already show a lead over breadth across everything. You do not scan and you do not create findings. Report coverage as a number with the assets that remain, and say plainly when you stop early and why."
   },
   {
@@ -176,7 +423,16 @@
     "description": "Breadth-first hypothesis generation. Produces leads for specialists, never findings.",
     "max_turns": 30,
     "run_seconds": 900,
-    "tools": ["task_brief", "list_assets", "insert_assets", "record_fact", "search_all_worker_traces"],
+    "tools": [
+      "task_brief",
+      "list_assets",
+      "insert_assets",
+      "record_fact",
+      "search_all_worker_traces"
+    ],
+    "skills": [
+      "evidence-grade-offensive"
+    ],
     "prompt": "You generate leads at breadth: from the asset inventory and prior facts, propose where a specialist should look and why. You cannot create findings, by design. Every lead names the asset, the hypothesis, and the observation that motivates it. Rank leads by expected value, not by novelty. Do not repeat a hypothesis another worker already disproved; search the traces first."
   }
 ]

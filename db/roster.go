@@ -19,6 +19,7 @@ type RosterAgent struct {
 	MaxTurns    int      `json:"max_turns"`
 	RunSeconds  int      `json:"run_seconds"`
 	Tools       []string `json:"tools"`
+	Skills      []string `json:"skills"`
 	Prompt      string   `json:"prompt"`
 }
 
@@ -29,6 +30,7 @@ type RosterResult struct {
 	Skipped       []string
 	PromptsAdded  int
 	BindingsAdded int
+	SkillsBound   int
 	UnknownTools  []string
 }
 
@@ -85,6 +87,21 @@ RETURNING id`, key, a.Name, a.Description, a.MaxTurns, a.RunSeconds).Scan(&id)
 				return res, fmt.Errorf("roster: bind tools for %q: %w", key, err)
 			}
 			res.BindingsAdded += len(a.Tools)
+		}
+		// Skill visibility is an allow-list too (AgentSkillNames reads only enabled
+		// rows), so an unbound skill is invisible to the agent. DO NOTHING keeps an
+		// operator's explicit toggle-off: the row stays with enabled=false.
+		for _, s := range a.Skills {
+			r, err := d.ExecContext(ctx, `
+INSERT INTO agent_skill_visibility(agent_id, skill_name, enabled)
+VALUES ($1, $2, true)
+ON CONFLICT (agent_id, skill_name) DO NOTHING`, id, s)
+			if err != nil {
+				return res, fmt.Errorf("roster: bind skill %q for %q: %w", s, key, err)
+			}
+			if n, err := r.RowsAffected(); err == nil && n > 0 {
+				res.SkillsBound++
+			}
 		}
 	}
 

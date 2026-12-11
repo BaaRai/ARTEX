@@ -33,15 +33,15 @@ ON CONFLICT (key) DO NOTHING`); err != nil {
 
 	spec := []RosterAgent{{
 		Key: key, Name: "Probe", Description: "probe", MaxTurns: 5, RunSeconds: 60,
-		Tools: []string{"task_brief"}, Prompt: "probe prompt",
+		Tools: []string{"task_brief"}, Skills: []string{"evidence-grade-offensive"}, Prompt: "probe prompt",
 	}}
 
 	res, err := d.SeedRoster(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Created) != 1 || len(res.Skipped) != 0 || res.PromptsAdded != 1 {
-		t.Fatalf("first run = %+v, want 1 created, 1 prompt", res)
+	if len(res.Created) != 1 || len(res.Skipped) != 0 || res.PromptsAdded != 1 || res.SkillsBound != 1 {
+		t.Fatalf("first run = %+v, want 1 created, 1 prompt, 1 skill", res)
 	}
 	if len(res.UnknownTools) != 0 {
 		t.Fatalf("unknown tools: %v", res.UnknownTools)
@@ -52,8 +52,8 @@ ON CONFLICT (key) DO NOTHING`); err != nil {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res2.Created) != 0 || len(res2.Skipped) != 1 || res2.PromptsAdded != 0 {
-		t.Fatalf("second run = %+v, want 0 created, 1 skipped, 0 prompts", res2)
+	if len(res2.Created) != 0 || len(res2.Skipped) != 1 || res2.PromptsAdded != 0 || res2.SkillsBound != 0 {
+		t.Fatalf("second run = %+v, want 0 created, 1 skipped, 0 prompts, 0 skills", res2)
 	}
 
 	var version int
@@ -87,5 +87,20 @@ WHERE a.key=$1`, key).Scan(&version, &text); err != nil {
 	}
 	if text != "edited by operator" {
 		t.Fatalf("prompt was overwritten by the seed: %q", text)
+	}
+
+	// An operator's explicit toggle-off must survive a re-seed.
+	if _, err := d.ExecContext(ctx, `UPDATE agent_skill_visibility SET enabled=false WHERE skill_name='evidence-grade-offensive' AND agent_id=(SELECT id FROM agents WHERE key=$1)`, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SeedRoster(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	var enabled bool
+	if err := d.QueryRowContext(ctx, `SELECT enabled FROM agent_skill_visibility WHERE skill_name='evidence-grade-offensive' AND agent_id=(SELECT id FROM agents WHERE key=$1)`, key).Scan(&enabled); err != nil {
+		t.Fatal(err)
+	}
+	if enabled {
+		t.Fatal("the seed resurrected a skill the operator turned off")
 	}
 }

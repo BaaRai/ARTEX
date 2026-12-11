@@ -11,14 +11,18 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 
+	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 )
 
 func main() {
 	rosterPath := flag.String("roster", "scripts/roster.json", "path to the roster JSON")
 	dryRun := flag.Bool("dry-run", false, "validate the roster and print the plan, change nothing")
+	skillsDir := flag.String("skills-dir", "", "skills directory (default: ARTEX_SKILL_DIR, config, then ./skills)")
 	flag.Parse()
 
 	spec, err := loadRoster(*rosterPath)
@@ -30,11 +34,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, "artex-roster:", err)
 		os.Exit(1)
 	}
+	if *skillsDir == "" {
+		*skillsDir = resolveSkillsDir()
+	}
+	// A skill the roster names but the disk does not have would bind nothing and
+	// leave the agent without the doctrine it is supposed to cite.
+	if err := validateSkills(spec, *skillsDir); err != nil {
+		fmt.Fprintln(os.Stderr, "artex-roster:", err)
+		os.Exit(1)
+	}
 
 	if *dryRun {
-		fmt.Printf("roster: %d agents, all valid\n", len(spec))
+		fmt.Printf("roster: %d agents, all valid (skills dir %s)\n", len(spec), *skillsDir)
 		for _, a := range spec {
-			fmt.Printf("  %-20s turns=%-3d tools=%d\n", a.Key, a.MaxTurns, len(a.Tools))
+			fmt.Printf("  %-20s turns=%-3d tools=%-2d skills=%d\n", a.Key, a.MaxTurns, len(a.Tools), len(a.Skills))
 		}
 		return
 	}
@@ -62,6 +75,7 @@ func main() {
 	fmt.Printf("skipped:    %d %s\n", len(res.Skipped), strings.Join(res.Skipped, " "))
 	fmt.Printf("prompts:    %d added\n", res.PromptsAdded)
 	fmt.Printf("bindings:   %d tool bindings applied\n", res.BindingsAdded)
+	fmt.Printf("skills:     %d skill bindings added\n", res.SkillsBound)
 	if len(res.UnknownTools) > 0 {
 		fmt.Printf("warning:    %d tool keys do not exist in the tools table: %s\n", len(res.UnknownTools), strings.Join(res.UnknownTools, " "))
 	}
@@ -103,6 +117,68 @@ func validate(spec []db.RosterAgent) error {
 		if len(a.Tools) == 0 {
 			return fmt.Errorf("%s: no tools; an agent with no binding sees no tools at all", a.Key)
 		}
+	}
+	return nil
+}
+
+// resolveSkillsDir picks the skills directory. An explicit ARTEX_SKILL_DIR is
+// honoured even when it is wrong, so the operator's mistake fails loudly. The
+// remaining candidates are tried in order and the first that actually holds a
+// skill pack wins: under `go run` the configured directory resolves to a
+// temporary build directory that exists but is empty.
+func resolveSkillsDir() string {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_SKILL_DIR")); v != "" {
+		return v
+	}
+	candidates := []string{"skills"}
+	if d, err := config.SkillDir(); err == nil {
+		candidates = append(candidates, d)
+	}
+	for _, c := range candidates {
+		if hasSkillPack(c) {
+			return c
+		}
+	}
+	return candidates[len(candidates)-1]
+}
+
+// hasSkillPack reports whether dir holds at least one <name>/SKILL.md.
+func hasSkillPack(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(dir, e.Name(), "SKILL.md")); err == nil && !fi.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// validateSkills refuses a roster that names a skill the skills directory does
+// not contain: the binding would succeed while the agent silently lacks it.
+func validateSkills(spec []db.RosterAgent, dir string) error {
+	seen := map[string]bool{}
+	var missing []string
+	for _, a := range spec {
+		for _, s := range a.Skills {
+			if seen[s] {
+				continue
+			}
+			seen[s] = true
+			fi, err := os.Stat(filepath.Join(dir, s, "SKILL.md"))
+			if err != nil || fi.IsDir() {
+				missing = append(missing, s)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return fmt.Errorf("skills not found under %s: %s", dir, strings.Join(missing, ", "))
 	}
 	return nil
 }
