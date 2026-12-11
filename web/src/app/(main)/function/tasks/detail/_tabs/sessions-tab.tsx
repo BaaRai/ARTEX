@@ -517,8 +517,10 @@ export function SessionsTab({
     refetchInterval: 2000,
     ...POLL,
   });
-  const chatStatusFresh = useFreshRead(queryKeys.chatStatus(taskId));
-  const mainChatRunning = chatStatusFresh && chatStatusQuery.data ? chatStatusQuery.data.running : null;
+  const chatStatusFresh = useFreshRead(queryKeys.chatStatus(taskId), { keepAfterError: true });
+  const sentFor = React.useRef<string | null>(null);
+  const mainChatRunning =
+    (chatStatusFresh || sentFor.current === taskId) && chatStatusQuery.data ? chatStatusQuery.data.running : null;
   const llmResolutions =
     useQuery({
       queryKey: queryKeys.taskLLMResolution(taskId),
@@ -616,6 +618,7 @@ export function SessionsTab({
     mutationFn: (v: { task: string; text: string; atts: ChatAttachment[]; seg: number }) =>
       api.chat(v.text, v.task, v.atts.length > 0 ? v.atts : undefined, v.seg),
     onSuccess: ({ mode }, v) => {
+      sentFor.current = v.task;
       void writeQueryData(queryClient, queryKeys.chatStatus(v.task), { running: mode === "llm" });
     },
     onError: (e, v) => {

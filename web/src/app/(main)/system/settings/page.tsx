@@ -15,7 +15,7 @@ import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
-import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { Settings } from "@/lib/types";
@@ -165,9 +165,18 @@ export default function SystemSettingsPage() {
       apply(s);
       toast.success(t("Saved web search config"));
     },
-    onError: (e) => {
+    onError: async (e) => {
       saveFailed(e);
-      void refreshQueries(queryClient, { queryKey: queryKeys.settings() });
+      await queryClient.cancelQueries({ queryKey: queryKeys.settings(), exact: true });
+      const s = await queryClient
+        .fetchQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, staleTime: 0 })
+        .catch(() => null);
+      if (s) {
+        dispatch({
+          type: "webSearchChanged",
+          patch: { enabled: !!s.web_search_enabled, backend: s.web_search_backend || "ddgs" },
+        });
+      }
     },
   });
 

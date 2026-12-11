@@ -123,12 +123,16 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const captureOn = !!settings?.traffic_capture;
   const webSearchGlobalOn = !!settings?.web_search_enabled;
 
-  const reseed = React.useRef(true);
+  const seededFor = React.useRef<string | null>(null);
+  const reseed = React.useRef(false);
+  const formReady = agentFresh && seededFor.current === agentKey;
   React.useEffect(() => {
-    if (!agentFresh || !agentQuery.data || !reseed.current) return;
+    if (!agentFresh || !agentQuery.data || !agentQuery.dataUpdatedAt) return;
+    if (seededFor.current === agentKey && !reseed.current) return;
+    seededFor.current = agentKey;
     reseed.current = false;
     dispatch({ type: "agentLoaded", detail: agentQuery.data });
-  }, [agentFresh, agentQuery.data]);
+  }, [agentFresh, agentKey, agentQuery.data, agentQuery.dataUpdatedAt]);
   const reload = () => {
     reseed.current = true;
     void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) });
@@ -207,7 +211,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     }
   }
   async function saveConfig() {
-    if (!agentFresh) return;
+    if (!formReady) return;
     try {
       // Only submit the fields this agent actually displays, to avoid overwriting hidden items (such as max_turns for goals) with defaults.
       const patch: Parameters<typeof api.saveAgentConfig>[1] = {
@@ -387,7 +391,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     </div>
                   </>
                 )}
-                <Button size="sm" variant="outline" onClick={saveConfig} disabled={!agentFresh}>
+                <Button size="sm" variant="outline" onClick={saveConfig} disabled={!formReady}>
                   <SaveIcon /> {t("Save config")}
                 </Button>
               </div>

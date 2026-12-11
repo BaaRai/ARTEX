@@ -5,7 +5,10 @@ import { toast } from "sonner";
 
 import { t } from "@/i18n";
 
-export function useFreshRead(queryKey: QueryKey, { enabled = true }: { enabled?: boolean } = {}) {
+export function useFreshRead(
+  queryKey: QueryKey,
+  { enabled = true, keepAfterError = false }: { enabled?: boolean; keepAfterError?: boolean } = {},
+) {
   const queryClient = useQueryClient();
   const keyHash = hashKey(queryKey);
   const keyRef = React.useRef(queryKey);
@@ -28,7 +31,10 @@ export function useFreshRead(queryKey: QueryKey, { enabled = true }: { enabled?:
         fresh = true;
         toast.dismiss(keyHash);
         setFreshFor(keyHash);
-      } else if (action.type === "error" && started && !fresh && !isCancelledError(action.error)) {
+      } else if (action.type === "error" && started && !isCancelledError(action.error)) {
+        if (fresh && keepAfterError) return;
+        fresh = false;
+        setFreshFor(null);
         toast.error(t("Load failed: {error}", { error: action.error.message }), {
           id: keyHash,
           action: { label: t("Retry"), onClick: () => void read() },
@@ -40,6 +46,6 @@ export function useFreshRead(queryKey: QueryKey, { enabled = true }: { enabled?:
       unsubscribe();
       toast.dismiss(keyHash);
     };
-  }, [queryClient, keyHash, enabled]);
+  }, [queryClient, keyHash, enabled, keepAfterError]);
   return enabled && freshFor === keyHash;
 }

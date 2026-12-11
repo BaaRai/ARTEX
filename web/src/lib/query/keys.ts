@@ -117,6 +117,7 @@ export const queryKeys = {
   workspaceList: (path = "") => ["workspaceList", path] as const,
   interceptGetOne: (id: number) => ["interceptGetOne", id] as const,
   findingGroups: (q: Partial<FindingQuery>) => ["findingGroups", q] as const,
+  findingAssetTreeAll: () => ["findingAssetTree"] as const,
   findingAssetTree: (q: Partial<FindingQuery>) => ["findingAssetTree", q] as const,
   findingStats: (company?: string) => ["findingStats", company] as const,
   activeFindingRetests: () => ["activeFindingRetests"] as const,

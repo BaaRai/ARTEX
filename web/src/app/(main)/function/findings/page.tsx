@@ -378,10 +378,14 @@ export default function FindingsPage() {
   }, [search]);
 
   // setFindings rewrites the same finding in every cached page of both views at once, so switching views never shows stale state.
-  const setFindings = (update: (current: Finding[]) => Finding[]) => {
+  const setFindings = (finding: Finding, update: (current: Finding[]) => Finding[]) => {
     void writeQueriesData<FindingsPageData>(
       queryClient,
-      { queryKey: queryKeys.findingsPage(resultFilters) },
+      {
+        queryKey: queryKeys.findingsPageAll(),
+        predicate: (query) =>
+          !!(query.state.data as FindingsPageData | undefined)?.items.some((x) => isSameFinding(x, finding)),
+      },
       (current) => (current ? { ...current, items: update(current.items) } : current),
       { restart: false },
     );
@@ -427,13 +431,13 @@ export default function FindingsPage() {
   const refreshAfterMutation = (finding: Finding, removed = false) => {
     if (view === "asset") {
       // The asset view doesn't poll, so recount the tree after a mutation too.
-      void refreshQueries(queryClient, { queryKey: flatKey });
-      void refreshQueries(queryClient, { queryKey: queryKeys.findingAssetTree(filterQuery) });
+      void refreshQueries(queryClient, { queryKey: queryKeys.findingsPageAll() });
+      void refreshQueries(queryClient, { queryKey: queryKeys.findingAssetTreeAll() });
       return;
     }
     if (view === "flat") {
       // When the last page is emptied, the out-of-range correction effect rolls the page number back and reloads.
-      void refreshQueries(queryClient, { queryKey: flatKey });
+      void refreshQueries(queryClient, { queryKey: queryKeys.findingsPageAll() });
       return;
     }
     void refreshQueries(queryClient, { queryKey: queryKeys.findingGroups(groupsParams) });
@@ -492,19 +496,19 @@ export default function FindingsPage() {
   const updateStatus = async (f: Finding, next: FindingStatus) => {
     if (!f.finding_id || next === f.status) return;
     const prev = f.status;
-    setFindings((cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, status: next } : x)));
+    setFindings(f, (cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, status: next } : x)));
     try {
       await api.setFindingStatus(f.finding_id, next);
       toast.success(t('Marked as "{label}"', { label: statusMeta("finding", next).label }));
       // refresh stat cards (pending count) and drop the row if it no longer matches the status filter
       refreshStats();
       if (status !== "all" && next !== status) {
-        setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
+        setFindings(f, (cur) => cur.filter((x) => !isSameFinding(x, f)));
         decrementFindingTotals();
       }
       refreshAfterMutation(f);
     } catch (e) {
-      setFindings((cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, status: prev } : x)));
+      setFindings(f, (cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, status: prev } : x)));
       refreshAfterMutation(f);
       toast.error(t("Update failed: {error}", { error: (e as Error).message }));
     }
@@ -513,18 +517,18 @@ export default function FindingsPage() {
   const updateReportState = async (f: Finding, next: FindingReportState) => {
     if (!f.finding_id || next === (f.report_state ?? "none")) return;
     const prev = f.report_state ?? "none";
-    setFindings((cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, report_state: next } : x)));
+    setFindings(f, (cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, report_state: next } : x)));
     try {
       await api.setFindingReportState(f.finding_id, next);
       toast.success(t('Report stage set to "{label}"', { label: REPORT_STATE_META[next].label }));
       refreshStats();
       if (reportState !== "all" && next !== reportState) {
-        setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
+        setFindings(f, (cur) => cur.filter((x) => !isSameFinding(x, f)));
         decrementFindingTotals();
       }
       refreshAfterMutation(f);
     } catch (e) {
-      setFindings((cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, report_state: prev } : x)));
+      setFindings(f, (cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, report_state: prev } : x)));
       refreshAfterMutation(f);
       toast.error(t("Update failed: {error}", { error: (e as Error).message }));
     }
@@ -588,7 +592,7 @@ export default function FindingsPage() {
     mutationFn: ({ finding, fields }: { finding: Finding; fields: FindingEdit }) =>
       api.updateFinding(finding.finding_id as string, fields),
     onSuccess: (updated, { finding: f }) => {
-      setFindings((cur) =>
+      setFindings(f, (cur) =>
         cur.map((x) =>
           isSameFinding(x, f)
             ? { ...x, name: updated.name, vulnclass: updated.vulnclass, severity: updated.severity }
