@@ -236,7 +236,9 @@ worker remains confined to the intent it claimed.
 ### Evidence, not chat logs
 
 - **Recording MITM proxy** (`:8788`) with a generated CA: every Bash/HTTP tool call is traced, and
-  request/response evidence can be bound to a finding.
+  request/response evidence can be bound to a finding. In sandbox mode a worker's proxied HTTP(S)
+  traffic is recorded too: the task's egress proxy checks each request against the task scope, then
+  hands it to the recording proxy ([docs/SANDBOX.md](docs/SANDBOX.md#traffic-capture-of-worker-commands)).
 - **Browser extension** (`extension/`) for authenticated targets: log in once (captcha, email OTP,
   2FA included), capture the session, and the requests/responses land in the same traffic store.
 
