@@ -26,7 +26,6 @@ import {
   type CustomToolForm,
   type CustomToolKind,
   customToolDialogReducer,
-  type ExecState,
   initialCustomToolDialogState,
 } from "./_state/custom-tool-dialog.reducer";
 import { createToolEditorState, type ParamRow, toolEditorReducer } from "./_state/tool-editor.reducer";
@@ -553,8 +552,6 @@ function CustomToolDialog({
   const { paramsText, result: testResult } = state.test;
   const saving = state.requests.save.pending;
   const testing = state.requests.test.pending;
-  const setField = (patch: Partial<Omit<CustomToolForm, "ex">>) => dispatch({ type: "formFieldChanged", patch });
-  const setExField = (patch: Partial<ExecState>) => dispatch({ type: "execFieldChanged", patch });
 
   // (re)load form state when opening.
   React.useEffect(() => {
@@ -714,17 +711,24 @@ function CustomToolDialog({
               placeholder={t("e.g. nmap_scan")}
               value={key}
               disabled={!isNew}
-              onChange={(e) => setField({ key: e.target.value })}
+              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { key: e.target.value } })}
             />
           </div>
           <div className="grid gap-1.5">
             <Label className="text-xs">{t("Description (sent to the model)")}</Label>
-            <Textarea rows={2} value={description} onChange={(e) => setField({ description: e.target.value })} />
+            <Textarea
+              rows={2}
+              value={description}
+              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { description: e.target.value } })}
+            />
           </div>
 
           <div className="grid gap-1.5">
             <Label className="text-xs">{t("Type")}</Label>
-            <Select value={kind} onValueChange={(v) => setField({ kind: v as CustomToolKind })}>
+            <Select
+              value={kind}
+              onValueChange={(v) => dispatch({ type: "formFieldChanged", patch: { kind: v as CustomToolKind } })}
+            >
               <SelectTrigger className="w-56">
                 <SelectValue />
               </SelectTrigger>
@@ -753,7 +757,7 @@ function CustomToolDialog({
                 className="font-mono text-xs"
                 rows={2}
                 value={ex.command}
-                onChange={(e) => setExField({ command: e.target.value })}
+                onChange={(e) => dispatch({ type: "execFieldChanged", patch: { command: e.target.value } })}
               />
             </div>
           )}
@@ -767,7 +771,7 @@ function CustomToolDialog({
                 rows={10}
                 value={ex.code}
                 placeholder={"import json,sys\nargs=json.load(sys.stdin)\nprint(...)"}
-                onChange={(e) => setExField({ code: e.target.value })}
+                onChange={(e) => dispatch({ type: "execFieldChanged", patch: { code: e.target.value } })}
               />
             </div>
           )}
@@ -776,14 +780,18 @@ function CustomToolDialog({
               <div className="flex gap-2">
                 <div className="grid gap-1.5">
                   <Label className="text-xs">{t("Method")}</Label>
-                  <Input className="w-24" value={ex.method} onChange={(e) => setExField({ method: e.target.value })} />
+                  <Input
+                    className="w-24"
+                    value={ex.method}
+                    onChange={(e) => dispatch({ type: "execFieldChanged", patch: { method: e.target.value } })}
+                  />
                 </div>
                 <div className="grid flex-1 gap-1.5">
                   <Label className="text-xs">{t("URL (may contain {param})")}</Label>
                   <Input
                     className="font-mono text-xs"
                     value={ex.url}
-                    onChange={(e) => setExField({ url: e.target.value })}
+                    onChange={(e) => dispatch({ type: "execFieldChanged", patch: { url: e.target.value } })}
                   />
                 </div>
               </div>
@@ -794,7 +802,7 @@ function CustomToolDialog({
                   rows={2}
                   value={ex.headers}
                   placeholder={'{"Authorization": "Bearer {token}"}'}
-                  onChange={(e) => setExField({ headers: e.target.value })}
+                  onChange={(e) => dispatch({ type: "execFieldChanged", patch: { headers: e.target.value } })}
                 />
               </div>
               <div className="grid gap-1.5">
@@ -803,7 +811,7 @@ function CustomToolDialog({
                   className="font-mono text-xs"
                   rows={2}
                   value={ex.body}
-                  onChange={(e) => setExField({ body: e.target.value })}
+                  onChange={(e) => dispatch({ type: "execFieldChanged", patch: { body: e.target.value } })}
                 />
               </div>
               <div className="flex items-center gap-4">
@@ -812,14 +820,14 @@ function CustomToolDialog({
                   <Input
                     className="font-mono text-xs w-56"
                     value={ex.proxy}
-                    onChange={(e) => setExField({ proxy: e.target.value })}
+                    onChange={(e) => dispatch({ type: "execFieldChanged", patch: { proxy: e.target.value } })}
                   />
                 </div>
                 <div className="mt-4 flex items-center gap-2 text-sm">
                   <Checkbox
                     aria-label={t("Use recording proxy")}
                     checked={ex.use_recording_proxy}
-                    onCheckedChange={(v) => setExField({ use_recording_proxy: !!v })}
+                    onCheckedChange={(v) => dispatch({ type: "execFieldChanged", patch: { use_recording_proxy: !!v } })}
                   />
                   {t("Use recording proxy")}
                 </div>
@@ -835,7 +843,7 @@ function CustomToolDialog({
                   type="number"
                   className="w-32"
                   value={ex.timeout_ms}
-                  onChange={(e) => setExField({ timeout_ms: e.target.value })}
+                  onChange={(e) => dispatch({ type: "execFieldChanged", patch: { timeout_ms: e.target.value } })}
                 />
               </div>
             </div>
@@ -853,7 +861,7 @@ function CustomToolDialog({
                 rows={4}
                 value={schemaText}
                 placeholder={'{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}'}
-                onChange={(e) => setField({ schemaText: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { schemaText: e.target.value } })}
               />
             </div>
           )}
@@ -877,7 +885,11 @@ function CustomToolDialog({
 
           <div className="flex items-center gap-6">
             <div className="flex items-center gap-2 text-sm">
-              <Switch aria-label={t("Enable")} checked={enabled} onCheckedChange={(v) => setField({ enabled: v })} />
+              <Switch
+                aria-label={t("Enable")}
+                checked={enabled}
+                onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { enabled: v } })}
+              />
               {t("Enable")}
             </div>
             {kind !== "shell" && (
@@ -885,7 +897,7 @@ function CustomToolDialog({
                 <Switch
                   aria-label={t("deferred (enable only for many rarely-used tools)")}
                   checked={deferred}
-                  onCheckedChange={(v) => setField({ deferred: v })}
+                  onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { deferred: v } })}
                 />
                 {t("deferred (enable only for many rarely-used tools)")}
               </div>
