@@ -49,7 +49,13 @@ func (s *Server) sweepTrafficRetention(now time.Time) {
 	if days <= 0 {
 		return
 	}
-	n, err := tr.DeleteOlderThan(trafficRetentionCutoff(days, now))
+	cutoff := trafficRetentionCutoff(days, now)
+	if cutoff <= 0 {
+		// A window longer than the Unix epoch cannot select a recorded
+		// exchange; treat it as a no-op, not a failed sweep.
+		return
+	}
+	n, err := tr.DeleteOlderThan(cutoff)
 	if err != nil {
 		slog.Error("[traffic] retention sweep failed", "days", days, "err", err)
 		return
@@ -62,6 +68,9 @@ func (s *Server) sweepTrafficRetention(now time.Time) {
 // runTrafficRetention applies retention at startup and then hourly, so a
 // restart enforces a newly shortened window without waiting for the ticker.
 func (s *Server) runTrafficRetention(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	s.sweepTrafficRetention(time.Now())
 	ticker := time.NewTicker(trafficRetentionInterval)
 	defer ticker.Stop()
@@ -88,7 +97,13 @@ func (s *Server) pruneTrafficRetention(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "traffic retention is disabled (set traffic_retention_days)")
 		return
 	}
-	n, err := tr.DeleteOlderThan(trafficRetentionCutoff(days, time.Now()))
+	cutoff := trafficRetentionCutoff(days, time.Now())
+	if cutoff <= 0 {
+		// Accepted window, but no exchange can be older than the epoch.
+		writeJSON(w, 200, map[string]any{"deleted": 0, "days": days})
+		return
+	}
+	n, err := tr.DeleteOlderThan(cutoff)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

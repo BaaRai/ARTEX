@@ -64,6 +64,10 @@ export type SystemSettingsPageState = {
   runtime: RuntimeSettings;
   /** Traffic retention in days, as typed; "0" keeps traffic forever. */
   trafficRetention: string;
+  /** True while the retention input holds an edit not yet saved. */
+  retentionDirty: boolean;
+  /** First settings-load error; the retention actions stay disabled until a retry succeeds. */
+  loadError: string;
   requests: Requests<SettingsRequest>;
 };
 
@@ -77,6 +81,8 @@ export type SystemSettingsPageAction =
   | { type: "apiKeySaved"; provider: ApiKeyProvider; settings: Settings }
   | { type: "globalProxyChanged"; value: string }
   | { type: "retentionChanged"; value: string }
+  | { type: "retentionSaved"; days: number }
+  | { type: "loadFailed"; error: string }
   | { type: "runtimeChanged"; patch: Partial<RuntimeSettings> };
 
 export const initialSystemSettingsPageState: SystemSettingsPageState = {
@@ -97,6 +103,8 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
   globalProxy: "",
   runtime: { pythonInterpreter: "", workers: "3" },
   trafficRetention: "0",
+  retentionDirty: false,
+  loadError: "",
   requests: createRequests<SettingsRequest>([
     "save",
     "braveKey",
@@ -143,7 +151,10 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
   next = setApiKey(next, "tavily", { set: !!s.tavily_key_set });
   next = setApiKey(next, "keenable", { set: !!s.keenable_key_set });
   next = setSlice(next, "globalProxy", s.global_proxy ?? "");
-  next = setSlice(next, "trafficRetention", String(s.traffic_retention_days ?? 0));
+  if (!state.retentionDirty) {
+    next = setSlice(next, "trafficRetention", String(s.traffic_retention_days ?? 0));
+  }
+  next = setSlice(next, "loadError", "");
   return setSlice(
     next,
     "runtime",
@@ -167,8 +178,16 @@ export function systemSettingsPageReducer(
       return setSlice(state, "switches", mergePatch(state.switches, { [action.key]: action.value }));
     case "webSearchChanged":
       return setSlice(state, "webSearch", mergePatch(state.webSearch, action.patch));
-    case "retentionChanged":
-      return setSlice(state, "trafficRetention", action.value);
+    case "retentionChanged": {
+      const next = setSlice(state, "trafficRetention", action.value);
+      return setSlice(next, "retentionDirty", true);
+    }
+    case "retentionSaved": {
+      const next = setSlice(state, "trafficRetention", String(action.days));
+      return setSlice(next, "retentionDirty", false);
+    }
+    case "loadFailed":
+      return setSlice(state, "loadError", action.error);
     case "apiKeyInputChanged":
       return setApiKey(state, action.provider, { input: action.input });
     case "apiKeySaved":

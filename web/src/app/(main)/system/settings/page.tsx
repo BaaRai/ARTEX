@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -53,6 +54,7 @@ export default function SystemSettingsPage() {
     globalProxy: globalProxyInput,
     runtime,
     trafficRetention,
+    loadError,
     requests,
   } = state;
   const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
@@ -96,8 +98,9 @@ export default function SystemSettingsPage() {
   };
 
   const saveRetention = () => {
-    const days = Number(trafficRetention);
-    if (!Number.isInteger(days) || days < 0) {
+    const raw = trafficRetention.trim();
+    const days = Number(raw);
+    if (!raw || !Number.isInteger(days) || days < 0) {
       toast.error(t("Retention must be a whole number of days (0 keeps traffic forever)"));
       return;
     }
@@ -106,6 +109,7 @@ export default function SystemSettingsPage() {
       .setSettings({ traffic_retention_days: days })
       .then((s) => {
         apply(s);
+        dispatch({ type: "retentionSaved", days: s.traffic_retention_days ?? 0 });
         toast.success(
           days === 0
             ? t("Traffic retention disabled; recorded traffic is kept forever")
@@ -147,13 +151,15 @@ export default function SystemSettingsPage() {
       .finally(() => dispatch({ type: "request/finished", key: "save" }));
   };
 
-  React.useEffect(() => {
+  const loadSettings = React.useCallback(() => {
     api
       .settings()
       .then(apply)
-      .catch(() => undefined)
+      .catch((e: Error) => dispatch({ type: "loadFailed", error: e.message }))
       .finally(() => dispatch({ type: "loadFinished" }));
   }, [apply]);
+
+  React.useEffect(loadSettings, [loadSettings]);
 
   const toggleTraffic = (v: boolean) => {
     setSwitch("trafficCapture", v); // optimistic
@@ -420,20 +426,30 @@ export default function SystemSettingsPage() {
                   type="number"
                   min={0}
                   value={trafficRetention}
-                  disabled={!loaded || savingRetention || pruning}
+                  disabled={!loaded || !!loadError || savingRetention || pruning}
                   onChange={(e) => dispatch({ type: "retentionChanged", value: e.target.value })}
                 />
               </div>
-              <Button variant="outline" disabled={!loaded || savingRetention || pruning} onClick={saveRetention}>
+              <Button variant="outline" disabled={!loaded || !!loadError || savingRetention || pruning} onClick={saveRetention}>
                 {savingRetention ? t("Saving…") : t("Save")}
               </Button>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">{t("Prune now uses the saved retention window.")}</span>
-              <Button variant="outline" disabled={!loaded || savingRetention || pruning} onClick={pruneTraffic}>
+              <Button variant="outline" disabled={!loaded || !!loadError || savingRetention || pruning} onClick={pruneTraffic}>
                 {pruning ? t("Pruning…") : t("Prune now")}
               </Button>
             </div>
+            {loadError ? (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  {loadError}
+                  <Button variant="link" onClick={loadSettings}>
+                    {t("Retry")}
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            ) : null}
           </CardContent>
         </Card>
 
