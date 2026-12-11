@@ -2,9 +2,11 @@
 # =============================================================================
 # ARTEX admin password reset script
 #
-# The login username is fixed as ARTEX; the password is stored as a bcrypt hash in
-# the auth.password_hash key of the settings table. The same transaction increments
-# auth.password_version and revokes the account's sessions. This script uses pgcrypto to generate the bcrypt hash
+# The login username is fixed as ARTEX; the password is stored as a bcrypt hash on
+# the ARTEX row of the users table (in the auth.password_hash setting on a database
+# from before that table, which the server moves at its next start). The same
+# transaction increments auth.password_version and revokes the account's sessions.
+# This script uses pgcrypto to generate the bcrypt hash
 # in-database, compatible with the backend (x/crypto/bcrypt). The running process
 # reads that version only at startup, so ARTEX must be restarted after a reset.
 #
@@ -153,6 +155,23 @@ BEGIN;
 INSERT INTO settings(key, value)
 VALUES ('$PASS_KEY', crypt(:'newpw', gen_salt('bf', $BCRYPT_COST)))
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
+-- Login reads the password from the ARTEX row of users (#790): move the hash
+-- there. On a database without the users table yet (before migration 0029)
+-- the setting stays; the server moves it at its next start. The row is
+-- written before the version, in the order the server locks them.
+DO \$\$
+BEGIN
+  IF to_regclass('users') IS NOT NULL THEN
+    UPDATE users SET password_hash = s.value, updated_at = now()
+    FROM settings s
+    WHERE s.key = '$PASS_KEY' AND lower(users.username) = 'artex';
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'user ARTEX is missing from the users table';
+    END IF;
+    DELETE FROM settings WHERE key = '$PASS_KEY';
+  END IF;
+END
+\$\$;
 INSERT INTO settings(key, value)
 VALUES ('$VERSION_KEY', '1')
 ON CONFLICT (key) DO UPDATE
