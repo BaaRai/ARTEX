@@ -2924,5 +2924,16 @@
   "Original excerpt": "Trích đoạn gốc",
   "Source unavailable": "Nguồn không khả dụng",
   "Older candidates": "Thông tin ứng viên cũ hơn",
-  "Activity": "Hoạt động"
+  "Activity": "Hoạt động",
+  "Could not load Dreamer settings. Reload to retry.": "Không thể tải cài đặt Dreamer. Hãy tải lại để thử lại.",
+  "Could not save Dreamer settings. Your change is still here.": "Không thể lưu cài đặt Dreamer. Thay đổi của bạn vẫn được giữ lại.",
+  "Recover overlooked information from existing records for display only. Candidates are not supplied to the planner or task tools.": "Tìm lại thông tin bị bỏ sót trong các bản ghi hiện có, chỉ để hiển thị. Nội dung đề xuất không được chuyển cho bộ lập kế hoạch hoặc công cụ tác vụ.",
+  "Enable Dreamer for this task": "Bật Dreamer cho tác vụ này",
+  "Off by default. Runs only while the task is active, with at least five minutes between attempts and up to 48 attempts per day.": "Mặc định tắt. Chỉ chạy khi tác vụ đang hoạt động, cách nhau ít nhất năm phút và tối đa 48 lần mỗi ngày.",
+  "Attempts today: {count}": "Số lần thử hôm nay: {count}",
+  "Dreamer tokens: {input} input / {output} output": "Token Dreamer: {input} đầu vào / {output} đầu ra",
+  "Last completed pass: {time}": "Lần xử lý hoàn tất gần nhất: {time}",
+  "Configure an available LLM profile to run Dreamer.": "Hãy cấu hình một hồ sơ LLM khả dụng để chạy Dreamer.",
+  "The last attempt did not complete. It will retry within the normal limits.": "Lần thử gần nhất chưa hoàn tất. Hệ thống sẽ thử lại trong giới hạn thông thường.",
+  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer"
 }

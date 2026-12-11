@@ -2924,5 +2924,16 @@
   "Original excerpt": "原始摘录",
   "Source unavailable": "来源不可用",
   "Older candidates": "更早的候选信息",
-  "Activity": "活动"
+  "Activity": "活动",
+  "Could not load Dreamer settings. Reload to retry.": "无法加载 Dreamer 设置，请重新加载。",
+  "Could not save Dreamer settings. Your change is still here.": "无法保存 Dreamer 设置，你的修改已保留。",
+  "Recover overlooked information from existing records for display only. Candidates are not supplied to the planner or task tools.": "从已有记录中找回遗漏的信息，仅供界面查看。候选内容不会提供给 planner 或任务工具。",
+  "Enable Dreamer for this task": "为此任务启用 Dreamer",
+  "Off by default. Runs only while the task is active, with at least five minutes between attempts and up to 48 attempts per day.": "默认关闭。仅在任务运行时整理，两次尝试至少间隔五分钟，每天最多 48 次。",
+  "Attempts today: {count}": "今日尝试：{count} 次",
+  "Dreamer tokens: {input} input / {output} output": "Dreamer 用量：输入 {input} / 输出 {output} token",
+  "Last completed pass: {time}": "上次完成整理：{time}",
+  "Configure an available LLM profile to run Dreamer.": "请配置可用的 LLM 以运行 Dreamer。",
+  "The last attempt did not complete. It will retry within the normal limits.": "上次尝试未完成，将按常规频率和额度重试。",
+  "View Dreamer candidates": "查看 Dreamer 候选"
 }

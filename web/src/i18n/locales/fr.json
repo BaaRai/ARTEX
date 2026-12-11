@@ -2924,5 +2924,16 @@
   "Original excerpt": "Extrait original",
   "Source unavailable": "Source indisponible",
   "Older candidates": "Candidats plus anciens",
-  "Activity": "Activité"
+  "Activity": "Activité",
+  "Could not load Dreamer settings. Reload to retry.": "Impossible de charger les paramètres de Dreamer. Rechargez pour réessayer.",
+  "Could not save Dreamer settings. Your change is still here.": "Impossible d’enregistrer les paramètres de Dreamer. Votre modification est conservée.",
+  "Recover overlooked information from existing records for display only. Candidates are not supplied to the planner or task tools.": "Retrouve les informations négligées dans les enregistrements existants, uniquement pour consultation. Les éléments proposés ne sont transmis ni au planificateur ni aux outils de la tâche.",
+  "Enable Dreamer for this task": "Activer Dreamer pour cette tâche",
+  "Off by default. Runs only while the task is active, with at least five minutes between attempts and up to 48 attempts per day.": "Désactivé par défaut. Fonctionne uniquement pendant l’activité de la tâche, avec au moins cinq minutes entre les tentatives et au maximum 48 tentatives par jour.",
+  "Attempts today: {count}": "Tentatives aujourd’hui : {count}",
+  "Dreamer tokens: {input} input / {output} output": "Jetons Dreamer : {input} en entrée / {output} en sortie",
+  "Last completed pass: {time}": "Dernier passage terminé : {time}",
+  "Configure an available LLM profile to run Dreamer.": "Configurez un profil LLM disponible pour exécuter Dreamer.",
+  "The last attempt did not complete. It will retry within the normal limits.": "La dernière tentative n’a pas abouti. Une nouvelle tentative respectera les limites habituelles.",
+  "View Dreamer candidates": "Voir les propositions de Dreamer"
 }
