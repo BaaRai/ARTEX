@@ -1,3 +1,5 @@
+import type { FindingQuery } from "@/lib/types";
+
 export const queryKeys = {
   agents: () => ["agents"] as const,
   settings: () => ["settings"] as const,
@@ -32,7 +34,8 @@ export const queryKeys = {
   activity: (task?: string, opts?: { intent?: string; since?: number; limit?: number }) =>
     ["activity", task, opts] as const,
   conversationTokens: () => ["conversationTokens"] as const,
-  traffic: (page: number, size: number) => ["traffic", page, size] as const,
+  traffic: (page: number, size: number, host = "", method = "", q = "") =>
+    ["traffic", page, size, host, method, q] as const,
   assetCounts: (taskId = "") => ["assetCounts", taskId] as const,
   usageStats: (days: number) => ["usageStats", days] as const,
   ssStatus: () => ["ssStatus"] as const,
@@ -40,4 +43,15 @@ export const queryKeys = {
   ssTasks: (page: number, size: number, search: string) => ["ssTasks", page, size, search] as const,
   taskTemplates: () => ["taskTemplates"] as const,
   taskCategories: () => ["taskCategories"] as const,
+  findingsPage: (q: Partial<FindingQuery>) => ["findingsPage", q] as const,
+  findingGroups: (q: Partial<FindingQuery>) => ["findingGroups", q] as const,
+  findingAssetTree: (q: Partial<FindingQuery>) => ["findingAssetTree", q] as const,
+  findingStats: (company?: string) => ["findingStats", company] as const,
+  activeFindingRetests: () => ["activeFindingRetests"] as const,
+  findingRetests: (id: string) => ["findingRetests", id] as const,
+  getFinding: (id: string, contextTaskId?: string) => ["getFinding", id, contextTaskId] as const,
+  findingTraffic: (id: string, contextTask?: string) => ["findingTraffic", id, contextTask] as const,
+  findingTrafficDetail: (id: string, bindingId: string | null, contextTask?: string) =>
+    ["findingTrafficDetail", id, bindingId, contextTask] as const,
+  trafficExchange: (id: string | null) => ["trafficExchange", id] as const,
 };
