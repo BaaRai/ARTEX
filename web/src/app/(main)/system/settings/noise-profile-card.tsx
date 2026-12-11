@@ -53,16 +53,10 @@ function validNoiseStatus(status: NoiseStatus) {
 export function NoiseProfileCard() {
   const queryClient = useQueryClient();
   const noise = useQuery({ queryKey: queryKeys.noiseStatus(), queryFn: api.noiseStatus, select: validNoiseStatus });
-  const refresh = () => noise.refetch();
-
-  const save = useMutation({
-    mutationFn: (value: NoiseProfileName) => api.setSettings({ noise_profile: value }),
-    onSuccess: (_, value) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.settings(), refetchType: "none" });
       toast.success(
         t("Noise profile set to {profile}", { profile: profiles.find((p) => p.value === value)?.label ?? value }),
       );
-      return refresh();
+      return noise.refetch();
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
   });
@@ -123,7 +117,7 @@ export function NoiseProfileCard() {
           <span className="font-medium text-sm">
             {status && !ready ? t("Last available host counters") : t("Hosts, current minute")}
           </span>
-          <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={loading || saving}>
+          <Button variant="outline" size="sm" onClick={() => void noise.refetch()} disabled={loading || saving}>
             <RefreshCwIcon data-icon="inline-start" className={loading ? "animate-spin" : undefined} />
             {t("Refresh")}
           </Button>

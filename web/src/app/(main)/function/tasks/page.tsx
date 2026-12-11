@@ -1107,10 +1107,6 @@ function ConcurrencySettingsDialog() {
   });
   const saving = saveMutation.isPending;
 
-  function save() {
-    saveMutation.mutate({ enabled, limit: Math.max(1, Math.floor(Number(limit) || 5)) });
-  }
-
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => dispatch({ type: "openChanged", open: nextOpen })}>
       <DialogTrigger asChild>
@@ -1159,7 +1155,10 @@ function ConcurrencySettingsDialog() {
           <DialogClose asChild>
             <Button variant="outline">{t("Cancel")}</Button>
           </DialogClose>
-          <Button onClick={save} disabled={loading || saving}>
+          <Button
+            onClick={() => saveMutation.mutate({ enabled, limit: Math.max(1, Math.floor(Number(limit) || 5)) })}
+            disabled={loading || saving}
+          >
             {saving && <Loader2Icon className="animate-spin" />} {t("Save")}
           </Button>
         </DialogFooter>

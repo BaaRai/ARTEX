@@ -557,10 +557,6 @@ export default function InterceptPage() {
   });
   const scopeSaving = scopeSaveRequest.isPending;
 
-  function saveScope() {
-    scopeSaveRequest.mutate([...enabledTools]);
-  }
-
   const toolGroups = React.useMemo(() => groupTools(allTools), [allTools]);
 
   // ---- render ----
@@ -985,7 +981,11 @@ export default function InterceptPage() {
             <Button variant="outline" size="sm" onClick={() => dispatch({ type: "scopeOpenChanged", open: false })}>
               {t("Cancel")}
             </Button>
-            <Button size="sm" onClick={saveScope} disabled={scopeSaving || scopeLoading}>
+            <Button
+              size="sm"
+              onClick={() => scopeSaveRequest.mutate([...enabledTools])}
+              disabled={scopeSaving || scopeLoading}
+            >
               {scopeSaving ? t("Saving…") : t("Save")}
             </Button>
           </div>

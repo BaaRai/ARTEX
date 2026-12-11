@@ -175,12 +175,6 @@ export default function LLMRecordsPage() {
   // Per-task delete (task picker + confirm dialog)
   const deleteOpen = state.deleteDialogOpen;
 
-  const toggleRecording = (on: boolean) => setRecording.mutate(on);
-
-  // Debounce session filter.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the reducer reads the latest session; re-arm on every keystroke.
-  React.useEffect(() => {
-    const t = setTimeout(() => dispatch({ type: "sessionDebounced" }), 300);
     return () => clearTimeout(t);
   }, [session]);
 
@@ -195,9 +189,6 @@ export default function LLMRecordsPage() {
     },
   });
   const deleting = deleteTask.isPending;
-  const confirmDelete = () => deleteTask.mutate(pickedTask);
-
-  const totalPages = Math.max(1, Math.ceil(total / size));
   const rangeStart = total === 0 ? 0 : page * size + 1;
   const rangeEnd = page * size + records.length;
 
@@ -281,7 +272,7 @@ export default function LLMRecordsPage() {
             id="llm-rec-toggle"
             size="sm"
             checked={recEnabled}
-            onCheckedChange={toggleRecording}
+            onCheckedChange={(on) => setRecording.mutate(on)}
             disabled={recBusy}
           />
           <label
@@ -523,7 +514,7 @@ export default function LLMRecordsPage() {
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
-                confirmDelete();
+                deleteTask.mutate(pickedTask);
               }}
               disabled={deleting}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"

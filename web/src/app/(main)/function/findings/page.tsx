@@ -423,8 +423,6 @@ export default function FindingsPage() {
   const groupKeyOf = (key: string, groupPage: GroupPage) =>
     queryKeys.findingsPage({ ...groupPage, ...filterQuery, task: key });
 
-  const toggleGroup = (key: string) => {
-    dispatch({ type: "groupToggled", key, open: !expandedGroups.has(key) });
   };
 
   // Refresh the current view after an inline mutation: the flat view reloads its page, the grouped view refreshes group headers + the finding's group.
@@ -1045,7 +1043,7 @@ export default function FindingsPage() {
                         type="button"
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                         aria-expanded={groupOpen}
-                        onClick={() => toggleGroup(key)}
+                        onClick={() => dispatch({ type: "groupToggled", key, open: !expandedGroups.has(key) })}
                       >
                         <ChevronRightIcon
                           className={cn(
