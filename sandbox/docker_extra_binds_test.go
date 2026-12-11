@@ -208,7 +208,7 @@ func TestWorkerExtraBindsAppendsResolvedReadOnly(t *testing.T) {
 		{Type: "bind", Source: kbRoot, Destination: kbRoot}, // identity-mounted allow root
 	}))
 
-	got := b.workerExtraBinds(context.Background())
+	got := b.workerExtraBinds(context.Background(), "t1")
 	want := []string{realKB + ":/workspace/kb:ro"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("workerExtraBinds = %#v, want %#v", got, want)
@@ -229,7 +229,7 @@ func TestWorkerExtraBindsDropsWritable(t *testing.T) {
 		{Type: "bind", Source: kbRoot, Destination: kbRoot},
 	}))
 
-	if got := b.workerExtraBinds(context.Background()); got != nil {
+	if got := b.workerExtraBinds(context.Background(), "t1"); got != nil {
 		t.Fatalf("a :rw extra bind must be dropped, got %#v", got)
 	}
 }
@@ -245,7 +245,7 @@ func TestWorkerExtraBindsUnsetIsNil(t *testing.T) {
 		t.Errorf("unexpected Docker call %s %s for empty %s", r.Method, r.URL.Path, EnvWorkerExtraBinds)
 		http.NotFound(w, r)
 	}))
-	if got := b.workerExtraBinds(context.Background()); got != nil {
+	if got := b.workerExtraBinds(context.Background(), "t1"); got != nil {
 		t.Fatalf("empty %s must yield nil, got %#v", EnvWorkerExtraBinds, got)
 	}
 }

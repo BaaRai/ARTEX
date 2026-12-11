@@ -79,6 +79,24 @@ type DockerBackend struct {
 	http  *http.Client
 	mu    sync.Mutex
 	tasks map[string]*taskContainers
+	// hostRootMu guards cfg.HostWorkspaceRoot, cfg.HostAuditRoot and
+	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
+	// record a host root discovered from the runner's own mounts.
+	hostRootMu sync.Mutex
+}
+
+// hostRoot reads one of the host roots hostRootMu guards.
+func (b *DockerBackend) hostRoot(field *string) string {
+	b.hostRootMu.Lock()
+	defer b.hostRootMu.Unlock()
+	return *field
+}
+
+// setHostRoot records a discovered host root in a field hostRootMu guards.
+func (b *DockerBackend) setHostRoot(field *string, v string) {
+	b.hostRootMu.Lock()
+	defer b.hostRootMu.Unlock()
+	*field = v
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -605,33 +623,35 @@ func (b *DockerBackend) hostPathForDest(ctx context.Context, dest string) string
 }
 
 func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostWorkspaceRoot) && b.cfg.HostWorkspaceRoot != b.cfg.WorkspaceRoot {
-		return b.cfg.HostWorkspaceRoot
+	cur := b.hostRoot(&b.cfg.HostWorkspaceRoot)
+	if filepath.IsAbs(cur) && cur != b.cfg.WorkspaceRoot {
+		return cur
 	}
 	// When running inside Docker (artex-runner container), inspect our own container
 	// mounts via the Docker API to discover the exact host path backing WorkspaceRoot.
 	if h := b.hostPathForDest(ctx, b.cfg.WorkspaceRoot); h != "" {
-		b.cfg.HostWorkspaceRoot = h
+		b.setHostRoot(&b.cfg.HostWorkspaceRoot, h)
 		return h
 	}
-	if abs, err := filepath.Abs(b.cfg.HostWorkspaceRoot); err == nil {
+	if abs, err := filepath.Abs(cur); err == nil {
 		return abs
 	}
-	return b.cfg.HostWorkspaceRoot
+	return cur
 }
 
 func (b *DockerBackend) resolveHostAuditRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostAuditRoot) && b.cfg.HostAuditRoot != b.cfg.AuditRoot {
-		return b.cfg.HostAuditRoot
+	cur := b.hostRoot(&b.cfg.HostAuditRoot)
+	if filepath.IsAbs(cur) && cur != b.cfg.AuditRoot {
+		return cur
 	}
 	if h := b.hostPathForDest(ctx, b.cfg.AuditRoot); h != "" {
-		b.cfg.HostAuditRoot = h
+		b.setHostRoot(&b.cfg.HostAuditRoot, h)
 		return h
 	}
-	if abs, err := filepath.Abs(b.cfg.HostAuditRoot); err == nil {
+	if abs, err := filepath.Abs(cur); err == nil {
 		return abs
 	}
-	return b.cfg.HostAuditRoot
+	return cur
 }
 
 // resolveHostKeysRoot returns the host path backing the key dir, used only to refuse
@@ -649,17 +669,17 @@ func (b *DockerBackend) resolveHostAuditRoot(ctx context.Context) string {
 //  4. "" when nothing locates it -- the default-deny allowlist already refuses every
 //     extra bind, and an in-container path would not be a host path.
 func (b *DockerBackend) resolveHostKeysRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostKeysRoot) && b.cfg.HostKeysRoot != b.cfg.KeysRoot {
-		return b.cfg.HostKeysRoot
+	if cur := b.hostRoot(&b.cfg.HostKeysRoot); filepath.IsAbs(cur) && cur != b.cfg.KeysRoot {
+		return cur
 	}
 	if h := b.hostPathForDest(ctx, b.cfg.KeysRoot); h != "" {
-		b.cfg.HostKeysRoot = h
+		b.setHostRoot(&b.cfg.HostKeysRoot, h)
 		return h
 	}
 	if hostWS := b.resolveHostWorkspaceRoot(ctx); hostWS != b.cfg.WorkspaceRoot {
 		if rel, err := filepath.Rel(b.cfg.WorkspaceRoot, b.cfg.KeysRoot); err == nil {
 			if h := filepath.Clean(filepath.Join(hostWS, rel)); filepath.IsAbs(h) {
-				b.cfg.HostKeysRoot = h
+				b.setHostRoot(&b.cfg.HostKeysRoot, h)
 				return h
 			}
 		}
@@ -931,7 +951,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				},
 				"Binds": append(
 					[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
-					b.workerExtraBinds(ctx)...,
+					b.workerExtraBinds(ctx, taskID)...,
 				),
 				"NetworkMode": netName,
 			},
