@@ -165,10 +165,20 @@ seeded=$(sql "SELECT count(*) FROM agents WHERE key='verifier'")
 if [ "$seeded" = "0" ]; then
   note "roster not seeded in this dump: isolation check skipped"
 else
-  leak=$(sql "SELECT COALESCE(string_agg(key,','),'') FROM tools WHERE agents ? 'verifier' AND key IN ('network_access','report_finding')")
-  [ -z "$leak" ] && pass "verifier has no network_access and no report_finding" || fail "verifier holds $leak"
-  swarm=$(sql "SELECT COALESCE(string_agg(key,','),'') FROM tools WHERE agents ? 'pentest_swarm' AND key='report_finding'")
+  # Network reach is task-scoped and ambient, so the enforceable separation is
+  # the server-side tool surface: who may create findings, and who may
+  # manufacture the evidence a finding rests on.
+  leak=$(sql "SELECT COALESCE(string_agg(key,','),'') FROM tools WHERE agents ? 'verifier' AND key IN ('report_finding','bind_finding_traffic','ingest_scan_output','ingest_bbot')")
+  [ -z "$leak" ] && pass "verifier cannot create findings or bind evidence" || fail "verifier holds $leak"
+  swarm=$(sql "SELECT COALESCE(string_agg(key,','),'') FROM tools WHERE agents ? 'pentest_swarm' AND key IN ('report_finding','bind_finding_traffic')")
   [ -z "$swarm" ] && pass "swarm cannot create findings" || fail "swarm holds $swarm"
+  # A role that cannot reach its own tools is silently crippled, which a
+  # count-only check would never notice.
+  for pair in "verifier:get_finding_traffic" "reporter:update_finding_report" "reporter:bind_finding_traffic" "retester:get_finding_retest_context" "retester:record_finding_retest_result"; do
+    a=${pair%%:*}; t=${pair##*:}
+    have=$(sql "SELECT count(*) FROM tools WHERE key='$t' AND agents ? '$a'")
+    [ "$have" = "1" ] && pass "$a can reach $t" || fail "$a is missing $t"
+  done
   n=$(sql "SELECT count(*) FROM agents WHERE builtin=false")
   note "$n roster agent(s) restored"
 fi
