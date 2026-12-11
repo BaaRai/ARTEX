@@ -605,6 +605,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                         title={[g.waiver_reason, g.waived_by, g.waived_at].filter(Boolean).join(" · ")}
                       >
                         {g.waiver_reason ? `${t("Abandoned")}: ${g.waiver_reason}` : t("Abandoned")}
+                        {g.waived_by ? ` — ${g.waived_by}` : ""}
+                        {g.waived_at ? `, ${g.waived_at}` : ""}
                       </span>
                     )}
                     {g.state === "open" && (
