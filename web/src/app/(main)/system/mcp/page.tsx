@@ -21,7 +21,7 @@ import { api } from "@/lib/api";
 import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { type ReadState, watchFreshRead } from "@/lib/query/fresh-read";
 import { queryKeys } from "@/lib/query/keys";
-import { retryToast, useFreshRead } from "@/lib/query/use-fresh-read";
+import { retryToast, useReadState } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { MCPServer } from "@/lib/types";
 
@@ -39,7 +39,7 @@ export default function MCPPage() {
   useQueryErrorToast(agentsQuery, (message) => t("Load failed: {error}", { error: message }));
   const serversQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
   const servers = serversQuery.data ?? [];
-  const serversRead = useFreshRead(queryKeys.mcpServers());
+  const serversRead = useReadState(queryKeys.mcpServers());
   const serversFresh = serversRead.fresh;
   const visibilityQueries = useQueries({
     queries: servers.map((s) => ({

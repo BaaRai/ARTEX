@@ -23,7 +23,7 @@ export function retryToast(id: string, message: string, retry: () => Promise<voi
   });
 }
 
-export function useFreshRead(queryKey: QueryKey, { enabled = true }: { enabled?: boolean } = {}): ReadState {
+export function useReadState(queryKey: QueryKey, { enabled = true }: { enabled?: boolean } = {}): ReadState {
   const queryClient = useQueryClient();
   const keyHash = hashKey(queryKey);
   const keyRef = React.useRef(queryKey);
@@ -45,4 +45,8 @@ export function useFreshRead(queryKey: QueryKey, { enabled = true }: { enabled?:
     };
   }, [queryClient, keyHash, enabled]);
   return enabled && state?.key === keyHash ? state.read : NOT_READ;
+}
+
+export function useFreshRead(queryKey: QueryKey, options?: { enabled?: boolean }): boolean {
+  return useReadState(queryKey, options).fresh;
 }
