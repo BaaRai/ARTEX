@@ -41,7 +41,9 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	}
 	epoch := tc.mcpEpoch
 	b.mu.Unlock()
-	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, &epoch); err != nil {
+	// MCPRequest carries no block rules in this change; the proxy policy for the
+	// task is rebuilt by the next Exec that does.
+	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, nil, &epoch); err != nil {
 		return out, err
 	}
 	tc.cleanupMu.Lock()
