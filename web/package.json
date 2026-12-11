@@ -34,7 +34,8 @@
     "test:format": "node --test src/lib/format.test.mjs",
     "test:http-href": "node --test src/lib/http-href.test.mjs",
     "test:markdown": "node --import ./scripts/register-alias.mjs --test src/components/markdown.test.mjs",
-    "test:scroll-to-bottom": "node --import ./scripts/register-alias.mjs --test src/components/scroll-to-bottom-button.test.mjs"
+    "test:scroll-to-bottom": "node --import ./scripts/register-alias.mjs --test src/components/scroll-to-bottom-button.test.mjs",
+    "test:query": "node --import ./scripts/register-alias.mjs --test src/lib/query/query.test.mjs"
   },
   "lint-staged": {
     "*.{js,ts,jsx,tsx}": ["biome check --write --no-errors-on-unmatched"]
@@ -43,6 +44,7 @@
     "@antv/g6": "^5.1.1",
     "@base-ui/react": "^1.6.0",
     "@dnd-kit/core": "^6.3.1",
+    "@tanstack/react-query": "5.108.4",
     "@xyflow/react": "^13.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
