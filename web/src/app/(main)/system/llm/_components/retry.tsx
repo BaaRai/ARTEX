@@ -11,6 +11,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon, SaveIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -19,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 import type { LLMRetryOverride, LLMRetryPolicy, LLMRetryRule } from "@/lib/types";
 
 export const ZERO_RULE: LLMRetryRule = { attempts: 0, interval_ms: 0 };
@@ -290,38 +292,34 @@ export function ProfileRetryFields({
 /** The "Retry & backoff" tab: global defaults for the five layers. */
 export function RetryPolicyPanel() {
   const [policy, setPolicy] = React.useState<LLMRetryPolicy>(ZERO_POLICY);
-  const [loading, setLoading] = React.useState(true);
-  const [saving, setSaving] = React.useState(false);
-
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    try {
-      const p = await api.llmRetryPolicy();
-      setPolicy({ ...ZERO_POLICY, ...p });
-    } catch (e) {
-      toast.error(t("Failed to load retry policy: {error}", { error: (e as Error).message }));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
+  const queryClient = useQueryClient();
+  const policyQuery = useQuery({ queryKey: queryKeys.llmRetryPolicy(), queryFn: api.llmRetryPolicy });
+  const loading = policyQuery.isPending;
   React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  async function save() {
-    if (saving) return;
-    setSaving(true);
-    try {
-      // The backend clamps out-of-range values back into the interval and returns them; refresh straight from the reply so what you see is what is stored.
-      const saved = await api.saveLLMRetryPolicy(policy);
-      setPolicy({ ...ZERO_POLICY, ...saved });
-      toast.success(t("Saved; takes effect immediately (calls already in flight still use the old parameters)"));
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      setSaving(false);
+    const p = policyQuery.data;
+    if (!p || !policyQuery.dataUpdatedAt) return;
+    setPolicy({ ...ZERO_POLICY, ...p });
+  }, [policyQuery.data, policyQuery.dataUpdatedAt]);
+  React.useEffect(() => {
+    if (policyQuery.error && policyQuery.errorUpdatedAt) {
+      toast.error(t("Failed to load retry policy: {error}", { error: policyQuery.error.message }));
     }
+  }, [policyQuery.error, policyQuery.errorUpdatedAt]);
+
+  // The backend clamps out-of-range values back into the interval and returns them; refresh straight from the reply so what you see is what is stored.
+  const saveMutation = useMutation({
+    mutationFn: api.saveLLMRetryPolicy,
+    onSuccess: (saved) => {
+      queryClient.setQueryData(queryKeys.llmRetryPolicy(), saved);
+      toast.success(t("Saved; takes effect immediately (calls already in flight still use the old parameters)"));
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
+  const saving = saveMutation.isPending;
+
+  function save() {
+    if (saving) return;
+    saveMutation.mutate(policy);
   }
 
   const set = (k: LayerKey) => (r: LLMRetryRule) => setPolicy((p) => ({ ...p, [k]: r }));

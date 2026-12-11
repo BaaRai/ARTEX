@@ -1,3 +1,5 @@
+import type { InterceptApprovalFilter } from "@/lib/types";
+
 export const queryKeys = {
   agents: () => ["agents"] as const,
   settings: () => ["settings"] as const,
@@ -40,4 +42,18 @@ export const queryKeys = {
   ssTasks: (page: number, size: number, search: string) => ["ssTasks", page, size, search] as const,
   taskTemplates: () => ["taskTemplates"] as const,
   taskCategories: () => ["taskCategories"] as const,
+  interceptHistoryPage: (page: number, size: number, filter: InterceptApprovalFilter) =>
+    ["interceptHistoryPage", page, size, filter] as const,
+  interceptTaskPage: (taskId: string, page: number, size: number, filter: InterceptApprovalFilter) =>
+    ["interceptTaskPage", taskId, page, size, filter] as const,
+  companies: () => ["companies"] as const,
+  noiseStatus: () => ["noiseStatus"] as const,
+  llmRetryPolicy: () => ["llmRetryPolicy"] as const,
+  previewLLMPolicy: (input: string) => ["previewLLMPolicy", input] as const,
+  assetsAll: () => ["assets"] as const,
+  assets: (type: string, limit: number, offset: number, companyId: number | null) =>
+    ["assets", type, limit, offset, companyId] as const,
+  searchAssetsAll: () => ["searchAssets"] as const,
+  searchAssets: (dsl: string, type: string, limit: number, offset: number, companyId: number | null) =>
+    ["searchAssets", type, limit, offset, companyId, dsl] as const,
 };

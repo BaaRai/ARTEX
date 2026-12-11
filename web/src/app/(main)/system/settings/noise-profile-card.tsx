@@ -1,7 +1,6 @@
 "use client";
 
-import * as React from "react";
-
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { GaugeIcon, RefreshCwIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -12,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 import type { NoiseProfileName, NoiseStatus } from "@/lib/types";
 
 // Mirrors egress.Profiles in egress/egress.go; the jitter of one send is
@@ -41,57 +41,37 @@ const profiles: { value: NoiseProfileName; label: string; limits: string }[] = [
   },
 ];
 
-type NoiseReading =
-  | { state: "loading"; status: NoiseStatus | null }
-  | { state: "ready"; status: NoiseStatus }
-  | { state: "error"; status: NoiseStatus | null; message: string };
+function validNoiseStatus(status: NoiseStatus) {
+  if (!status || !profiles.some((profile) => profile.value === status.profile) || !Array.isArray(status.hosts)) {
+    throw new Error(t("Invalid noise status response."));
+  }
+  return status;
+}
 
 // NoiseProfileCard sets the target noise profile and shows the per-host
 // counters of the current minute.
 export function NoiseProfileCard() {
-  const [reading, setReading] = React.useState<NoiseReading>({ state: "loading", status: null });
-  const [saving, setSaving] = React.useState(false);
-  const latestRequest = React.useRef(0);
+  const queryClient = useQueryClient();
+  const noise = useQuery({ queryKey: queryKeys.noiseStatus(), queryFn: api.noiseStatus, select: validNoiseStatus });
+  const refresh = () => noise.refetch();
 
-  const refresh = React.useCallback(async () => {
-    const request = ++latestRequest.current;
-    setReading(({ status }) => ({ state: "loading", status }));
-    try {
-      const status = await api.noiseStatus();
-      if (!status || !profiles.some((profile) => profile.value === status.profile) || !Array.isArray(status.hosts)) {
-        throw new Error(t("Invalid noise status response."));
-      }
-      if (request === latestRequest.current) setReading({ state: "ready", status });
-    } catch (error) {
-      if (request === latestRequest.current) {
-        const message = error instanceof Error ? error.message : String(error);
-        setReading(({ status }) => ({ state: "error", status, message }));
-      }
-    }
-  }, []);
-  React.useEffect(() => {
-    void refresh();
-    return () => {
-      latestRequest.current += 1;
-    };
-  }, [refresh]);
+  const save = useMutation({
+    mutationFn: (value: NoiseProfileName) => api.setSettings({ noise_profile: value }),
+    onSuccess: (_, value) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.settings(), refetchType: "none" });
+      toast.success(
+        t("Noise profile set to {profile}", { profile: profiles.find((p) => p.value === value)?.label ?? value }),
+      );
+      return refresh();
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
+  const saving = save.isPending;
 
-  const save = (value: NoiseProfileName) => {
-    setSaving(true);
-    api
-      .setSettings({ noise_profile: value })
-      .then(() => {
-        toast.success(
-          t("Noise profile set to {profile}", { profile: profiles.find((p) => p.value === value)?.label ?? value }),
-        );
-        return refresh();
-      })
-      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
-      .finally(() => setSaving(false));
-  };
-
-  const { status } = reading;
-  const loading = reading.state === "loading";
+  const status = noise.data ?? null;
+  const loading = noise.isFetching;
+  const ready = !loading && noise.isSuccess;
+  const failed = !loading && noise.isError;
   const current = profiles.find((p) => p.value === status?.profile);
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
@@ -113,8 +93,8 @@ export function NoiseProfileCard() {
           </Label>
           <Select
             value={status?.profile ?? ""}
-            disabled={reading.state !== "ready" || saving}
-            onValueChange={(v) => save(v as NoiseProfileName)}
+            disabled={!ready || saving}
+            onValueChange={(v) => save.mutate(v as NoiseProfileName)}
           >
             <SelectTrigger id="noise-profile" className="w-48 shrink-0">
               <SelectValue placeholder={loading ? t("Loading…") : t("Noise status unavailable")} />
@@ -128,12 +108,12 @@ export function NoiseProfileCard() {
             </SelectContent>
           </Select>
         </div>
-        {reading.state === "error" && (
+        {failed && (
           <p className="text-destructive text-xs" role="alert">
-            {t("Failed to load the noise counters: {error}", { error: reading.message })}
+            {t("Failed to load the noise counters: {error}", { error: noise.error.message })}
           </p>
         )}
-        {status && reading.state !== "ready" && (
+        {status && !ready && (
           <p className="text-muted-foreground text-xs" role="status">
             {t("Showing the last successfully loaded noise profile and counters.")}
           </p>
@@ -141,9 +121,9 @@ export function NoiseProfileCard() {
         {current && <p className="text-muted-foreground text-xs">{current.limits}</p>}
         <div className="flex items-center justify-between gap-4">
           <span className="font-medium text-sm">
-            {status && reading.state !== "ready" ? t("Last available host counters") : t("Hosts, current minute")}
+            {status && !ready ? t("Last available host counters") : t("Hosts, current minute")}
           </span>
-          <Button variant="outline" size="sm" onClick={refresh} disabled={loading || saving}>
+          <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={loading || saving}>
             <RefreshCwIcon data-icon="inline-start" className={loading ? "animate-spin" : undefined} />
             {t("Refresh")}
           </Button>
@@ -175,9 +155,9 @@ export function NoiseProfileCard() {
               ))}
             </TableBody>
           </Table>
-        ) : reading.state === "ready" ? (
+        ) : ready && status ? (
           <p className="text-muted-foreground text-sm">
-            {reading.status.profile === "off" ? t("Off counts no request.") : t("No paced request yet.")}
+            {status.profile === "off" ? t("Off counts no request.") : t("No paced request yet.")}
           </p>
         ) : null}
       </CardContent>

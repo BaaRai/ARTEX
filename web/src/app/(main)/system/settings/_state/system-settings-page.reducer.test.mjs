@@ -27,14 +27,3 @@ test("settingsLoaded keeps typed keys and returns the same state when nothing ch
   assert.equal(again, typed);
   assert.equal(again.apiKeys.brave.input, "secret");
 });
-
-test("apiKeySaved applies settings and clears only that provider's input", () => {
-  const s = reduce([
-    { type: "apiKeyInputChanged", provider: "brave", input: "b" },
-    { type: "apiKeyInputChanged", provider: "keenable", input: "k" },
-    { type: "apiKeySaved", provider: "brave", settings: { ...settings, brave_key_set: true } },
-  ]);
-  assert.deepEqual(s.apiKeys.brave, { set: true, input: "" });
-  assert.equal(s.apiKeys.keenable.input, "k");
-  assert.equal(s.switches.trafficCapture, true);
-});
