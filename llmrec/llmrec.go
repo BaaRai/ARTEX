@@ -10,6 +10,7 @@ import (
 	"iter"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -108,6 +109,12 @@ type Recorder struct {
 	thinkingType    string
 	reasoningEffort string
 	enabled         func() bool // reports whether recording is currently on; nil = always record
+	// mismatchMu guards mismatchLogged: the set of (requested, served) pairs that
+	// already logged a served-model mismatch. Onda 21: the sticky pin (opus→sonnet)
+	// reproduces the SAME pair every turn, so logging once per pair keeps the
+	// floor-confidence signal without N copies of the same WARN (was 251x in logs).
+	mismatchMu     sync.Mutex
+	mismatchLogged map[string]bool
 }
 
 // Wrap returns a Provider that records calls to pg when enabled() reports true.
@@ -376,7 +383,21 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		servedModel = r.model
 	}
 	if r.model != "" && servedModel != r.model {
-		slog.Warn("[llmrec] served-model mismatch", "requested", r.model, "served", servedModel)
+		// Onda 21: loga só a 1ª vez por par (requested, served). O sticky pin
+		// reproduz o mesmo par todo turn; o dedup mantém o sinal floor-confidence
+		// sem os N logs de ruído.
+		key := r.model + "|" + servedModel
+		r.mismatchMu.Lock()
+		if r.mismatchLogged == nil {
+			r.mismatchLogged = make(map[string]bool)
+		}
+		if !r.mismatchLogged[key] {
+			r.mismatchLogged[key] = true
+			r.mismatchMu.Unlock()
+			slog.Warn("[llmrec] served-model mismatch", "requested", r.model, "served", servedModel)
+		} else {
+			r.mismatchMu.Unlock()
+		}
 	}
 	if sink, _ := ctx.Value(usageSinkContextKey{}).(func(llm.Usage)); sink != nil {
 		sink(usage)

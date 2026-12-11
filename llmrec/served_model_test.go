@@ -134,3 +134,25 @@ func TestStreamPersistedServedModelDefaultsToRequested(t *testing.T) {
 		t.Errorf("no mismatch expected when nothing was stamped; got: %s", logs)
 	}
 }
+
+// TestServedModelMismatchLogsOncePerPair — onda 21: o sticky pin (opus→sonnet)
+// reproduz o MESMO par (requested, served) em N turns, então o mismatch logava
+// uma linha por call (251x nos logs). O dedup mantém o sinal floor-confidence
+// sem o ruído: o par (requested, served) loga só a 1ª vez; depois, silencioso.
+func TestServedModelMismatchLogsOncePerPair(t *testing.T) {
+	// O mismatch loga ANTES do pg check, então roda sem PostgreSQL (pg=nil).
+	var logBuf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	r := Wrap(servedModelProvider{served: "rung-model"}, nil, "fixture", "mismatch-dedup", "", "", func() bool { return false })
+	// O sticky pin reproduz o mesmo par (requested=fixture, served=rung-model) em
+	// N turns — o dedup loga só a 1ª vez.
+	for i := 0; i < 3; i++ {
+		drainRecorderStream(t, t.Context(), r)
+	}
+	if n := strings.Count(logBuf.String(), "served-model mismatch"); n != 1 {
+		t.Errorf("mismatch logs=%d; want 1 (dedup por par requested/served)", n)
+	}
+}
