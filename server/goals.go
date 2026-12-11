@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -436,6 +437,18 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	s.engine.BeginLLMCall(t.ID)
 	goalRuntime := s.agentsForTask(t).runtime
 	decomposed, err := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
+	if errors.Is(err, agent.ErrGoalDecompositionRefused) && ctx.Err() == nil {
+		// The provider declined the request and produced nothing, so no tool
+		// ran. Rerun the decomposition once on the next provider, if any.
+		if fbCtx, fbRuntime, from, to, ok := s.goalRefusalFallback(ctx, t, goalRuntime); ok {
+			log.Printf("[goals] task %s: %s refused goal decomposition; retrying once on %s", t.ID, from, to)
+			if emit != nil {
+				emit(db.Activity{Worker: "planner", Kind: "text",
+					Summary: fmt.Sprintf("Goal decomposition was refused by %s (%v); retrying once on %s", from, err, to)})
+			}
+			decomposed, err = agent.DecomposeGoalsWithProvider(fbCtx, fbRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, fbRuntime.nonStreaming(), fbRuntime.maxTokens(), emit)
+		}
+	}
 	s.engine.EndLLMCall(t.ID)
 	if err != nil {
 		if errors.Is(err, agent.ErrGoalDecompositionNoProvider) {
@@ -467,4 +480,56 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		return nil, fmt.Errorf("goal decomposition produced no valid goals")
 	}
 	return specs, nil
+}
+
+// goalRefusalFallback picks the provider the goal decomposer retries on after
+// the current one refused the request. A role bound to a profile falls back to
+// what the role would use without the binding (the task chain head, else the
+// global profile). A task chain falls back to its next ready profile. ok is
+// false when there is no different provider to try. from and to name the
+// profiles for the log and the task activity.
+func (s *Server) goalRefusalFallback(ctx context.Context, t *Task, current *taskLLMRuntime) (context.Context, *taskLLMRuntime, string, string, bool) {
+	if current == nil || t == nil {
+		return ctx, nil, "", "", false
+	}
+	if _, _, boundID, bound := current.binding(); bound {
+		fb := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: current.agentKey, skipBinding: true}
+		sel, err := fb.currentFor(ctx)
+		if err != nil || sel.provider == nil {
+			return ctx, nil, "", "", false
+		}
+		toID := sel.profileID
+		if toID == 0 {
+			toID = sel.healthProfileID
+		}
+		if toID != 0 && toID == boundID {
+			return ctx, nil, "", "", false
+		}
+		return ctx, fb, profileLabel(boundID), profileLabel(toID), true
+	}
+	taskNum, err := parseTaskID(t.ID)
+	if err != nil {
+		return ctx, nil, "", "", false
+	}
+	pt, err := s.m.pg.GetTask(taskNum)
+	if err != nil || pt == nil || pt.ActiveLLMProfileID == nil {
+		return ctx, nil, "", "", false
+	}
+	active := *pt.ActiveLLMProfileID
+	if pin, ok := llmProfilePinFrom(ctx); ok && slices.Contains(pt.ReadyLLMProfileIDs, pin) {
+		active = pin
+	}
+	for _, id := range pt.ReadyLLMProfileIDs {
+		if id != active {
+			return withLLMProfilePin(ctx, id), current, profileLabel(active), profileLabel(id), true
+		}
+	}
+	return ctx, nil, "", "", false
+}
+
+func profileLabel(id int64) string {
+	if id == 0 {
+		return "the configured LLM"
+	}
+	return fmt.Sprintf("LLM profile #%d", id)
 }

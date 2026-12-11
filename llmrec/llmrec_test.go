@@ -198,3 +198,18 @@ FROM llm_usage WHERE profile_name=$1`, profile).Scan(&count, &input, &output, &w
 		}
 	}
 }
+
+func TestUsageStatusMarksRefusal(t *testing.T) {
+	cases := []struct{ status, stop, want string }{
+		{"ok", "end_turn", "ok"},
+		{"ok", "", "ok"},
+		{"ok", "refusal", UsageStatusRefusal},
+		{"ok", "content_filter", UsageStatusRefusal},
+		{"error", "refusal", "error"},
+	}
+	for _, c := range cases {
+		if got := usageStatus(c.status, c.stop); got != c.want {
+			t.Fatalf("usageStatus(%q,%q) = %q, want %q", c.status, c.stop, got, c.want)
+		}
+	}
+}

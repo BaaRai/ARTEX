@@ -88,6 +88,21 @@ func WithStopSink(ctx context.Context, sink func(stopReason string)) context.Con
 	return context.WithValue(ctx, stopSinkContextKey{}, sink)
 }
 
+// UsageStatusRefusal is the llm_usage status of a call that completed with a
+// provider refusal stop reason (Anthropic "refusal", OpenAI-compatible
+// "content_filter"): the model produced no output because the provider's
+// safety system declined the request.
+const UsageStatusRefusal = "refusal"
+
+// usageStatus returns the llm_usage status for a call: status, or "refusal"
+// when an otherwise successful call ended with a refusal stop reason.
+func usageStatus(status, stopReason string) string {
+	if status == "ok" && (stopReason == "refusal" || stopReason == "content_filter") {
+		return UsageStatusRefusal
+	}
+	return status
+}
+
 // reportStop hands stopReason to the ctx stop sink, if one is attached.
 func reportStop(ctx context.Context, stopReason string) {
 	if sink, _ := ctx.Value(stopSinkContextKey{}).(func(string)); sink != nil {
@@ -209,8 +224,9 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			if err != nil {
 				status = "error"
 			}
-			// Lightweight metering row — always written.
-			r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+			// Lightweight metering row — always written. A provider refusal is
+			// otherwise indistinguishable from an empty "ok" reply here.
+			r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), usageStatus(status, stopReason))
 			// Context size telemetry (on by default) — independent of recordBodies.
 			if collectContext {
 				r.recordContext(taskID, worker, ctxMetrics, usage, status)
@@ -314,7 +330,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	} else {
 		reportStop(ctx, stopReason)
 	}
-	r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+	r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), usageStatus(status, stopReason))
 	if collectContext {
 		r.recordContext(taskID, worker, ctxMetrics, usage, status)
 	}
