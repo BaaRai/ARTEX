@@ -47,6 +47,7 @@ export interface Task {
   coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
+  turbo?: boolean; // Turbo mode (off by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -1555,7 +1556,7 @@ export interface InterceptPending {
   decision_source?: "rule" | "model" | "unknown" | "";
   // Actor that settled the request, exactly as stored: "" while pending and on
   // rows decided before the column existed (shown as "Legacy").
-  decided_by?: "human" | "rule" | "model" | "system" | "";
+  decided_by?: "human" | "rule" | "model" | "system" | "turbo" | "";
   id: number;
   rule_id?: number;
   conversation_id?: number;
@@ -1615,7 +1616,7 @@ export interface JudgeUsage {
 export interface InterceptApprovalFilter {
   status?: InterceptPending["status"];
   decision_source?: "rule" | "model" | "unknown";
-  decided_by?: "human" | "rule" | "model" | "system";
+  decided_by?: "human" | "rule" | "model" | "system" | "turbo";
 }
 
 // InterceptApprovalRow enriches InterceptPending with conversation/task and rule context.

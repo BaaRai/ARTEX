@@ -498,6 +498,21 @@ export default function InterceptPage() {
 
   // ---- rule handlers ----
 
+  const draft = React.useRef<RuleForm | null>(null);
+  React.useEffect(() => {
+    if (open && !editing) draft.current = form;
+  }, [open, editing, form]);
+
+  function set(patch: Partial<RuleForm>) {
+    if (!editing) draft.current = { ...form, ...patch };
+    dispatch({ type: "formFieldChanged", patch });
+  }
+
+  function openNew() {
+    dispatch({ type: "newRuleOpened" });
+    if (draft.current) dispatch({ type: "formFieldChanged", patch: draft.current });
+  }
+
   async function handleSave() {
     if (!form.name.trim()) {
       toast.error(t("Name cannot be empty"));
@@ -515,6 +530,7 @@ export default function InterceptPage() {
       } else {
         await api.createInterceptRule(form);
         toast.success(t("Rule created"));
+        draft.current = null;
       }
       dispatch({ type: "editorChanged", patch: { open: false } });
       void load();
@@ -638,7 +654,7 @@ export default function InterceptPage() {
             <p className="text-xs text-muted-foreground">
               {t("Rules are matched one by one in priority order (higher numbers first); the first match wins")}
             </p>
-            <Button onClick={() => dispatch({ type: "newRuleOpened" })} size="sm" className="shrink-0">
+            <Button onClick={openNew} size="sm" className="shrink-0">
               <PlusIcon className="h-4 w-4" />
               {t("Create rule")}
             </Button>
@@ -652,7 +668,7 @@ export default function InterceptPage() {
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
                   <ShieldAlertIcon className="h-8 w-8 text-muted-foreground/40" />
                   <p className="text-sm text-muted-foreground">{t("No rules yet")}</p>
-                  <Button size="sm" variant="outline" onClick={() => dispatch({ type: "newRuleOpened" })}>
+                  <Button size="sm" variant="outline" onClick={openNew}>
                     <PlusIcon className="h-4 w-4" />
                     {t("Create the first rule")}
                   </Button>
@@ -753,7 +769,7 @@ export default function InterceptPage() {
               <Input
                 placeholder={t("Give the rule a name")}
                 value={form.name}
-                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { name: e.target.value } })}
+                onChange={(e) => set({ name: e.target.value })}
               />
             </Field>
 
@@ -761,9 +777,7 @@ export default function InterceptPage() {
               <Input
                 type="number"
                 value={form.priority}
-                onChange={(e) =>
-                  dispatch({ type: "formFieldChanged", patch: { priority: parseInt(e.target.value) || 0 } })
-                }
+                onChange={(e) => set({ priority: parseInt(e.target.value) || 0 })}
               />
             </Field>
 
@@ -772,9 +786,7 @@ export default function InterceptPage() {
             <Field label={t("Match target")}>
               <Select
                 value={form.match_target}
-                onValueChange={(v) =>
-                  dispatch({ type: "formFieldChanged", patch: { match_target: v as RuleForm["match_target"] } })
-                }
+                onValueChange={(v) => set({ match_target: v as RuleForm["match_target"] })}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -815,7 +827,7 @@ export default function InterceptPage() {
                   form.match_type === "regex" ? "^Bash$" : form.match_type === "argv" ? '["git","push"]' : "rm -rf"
                 }
                 value={form.pattern}
-                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { pattern: e.target.value } })}
+                onChange={(e) => set({ pattern: e.target.value })}
               />
               {regexWarn && (
                 <p className="text-xs text-amber-600 mt-1">
@@ -844,10 +856,7 @@ export default function InterceptPage() {
             <Separator />
 
             <Field label={t("Interception policy")}>
-              <Select
-                value={form.action}
-                onValueChange={(v) => dispatch({ type: "formFieldChanged", patch: { action: v as InterceptAction } })}
-              >
+              <Select value={form.action} onValueChange={(v) => set({ action: v as InterceptAction })}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -872,7 +881,7 @@ export default function InterceptPage() {
                 <Textarea
                   placeholder={form.action === "deny" ? t("Blocked by the security policy") : ""}
                   value={form.message}
-                  onChange={(e) => dispatch({ type: "formFieldChanged", patch: { message: e.target.value } })}
+                  onChange={(e) => set({ message: e.target.value })}
                   rows={2}
                   className="resize-none"
                 />
@@ -889,10 +898,7 @@ export default function InterceptPage() {
                       {t("Handle automatically after the timeout instead of waiting")}
                     </p>
                   </div>
-                  <Switch
-                    checked={form.timeout_enabled}
-                    onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { timeout_enabled: v } })}
-                  />
+                  <Switch checked={form.timeout_enabled} onCheckedChange={(v) => set({ timeout_enabled: v })} />
                 </div>
                 {form.timeout_enabled && (
                   <div className="flex items-end gap-3">
@@ -904,16 +910,14 @@ export default function InterceptPage() {
                         value={form.timeout_seconds}
                         onChange={(e) => {
                           const n = parseInt(e.target.value, 10);
-                          if (n > 0) dispatch({ type: "formFieldChanged", patch: { timeout_seconds: n } });
+                          if (n > 0) set({ timeout_seconds: n });
                         }}
                       />
                     </Field>
                     <Field label={t("Timeout action")}>
                       <Select
                         value={form.timeout_action}
-                        onValueChange={(v) =>
-                          dispatch({ type: "formFieldChanged", patch: { timeout_action: v as "deny" | "allow" } })
-                        }
+                        onValueChange={(v) => set({ timeout_action: v as "deny" | "allow" })}
                       >
                         <SelectTrigger className="w-32">
                           <SelectValue />
@@ -932,11 +936,7 @@ export default function InterceptPage() {
             <Separator />
 
             <div className="flex items-center gap-3">
-              <Switch
-                id="rule-enabled"
-                checked={form.enabled}
-                onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { enabled: v } })}
-              />
+              <Switch id="rule-enabled" checked={form.enabled} onCheckedChange={(v) => set({ enabled: v })} />
               <Label htmlFor="rule-enabled" className="cursor-pointer">
                 {t("Enable this rule")}
               </Label>
@@ -944,7 +944,13 @@ export default function InterceptPage() {
           </div>
 
           <SheetFooter className="border-t px-6 py-4 flex-row justify-end gap-2">
-            <Button variant="outline" onClick={() => dispatch({ type: "editorChanged", patch: { open: false } })}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (!editing) draft.current = null;
+                dispatch({ type: "editorChanged", patch: { open: false } });
+              }}
+            >
               {t("Cancel")}
             </Button>
             <Button onClick={handleSave} disabled={saving}>

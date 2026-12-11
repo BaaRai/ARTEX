@@ -18,6 +18,7 @@ const executeExtraTool = "ExecuteExtraTool"
 // domain tools, which read and write the platform's own records. Every name
 // that is not listed here is scanned, so a tool added later is gated by default.
 var noTargetTools = strSet(
+	"dnslog",
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
 	"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
@@ -45,8 +46,11 @@ var noTargetTools = strSet(
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	// the operator runs the command, not the platform
 	"ask_operator",
+	// noa context compaction: the input is a summary of the block, and the hosts
+	// it mentions are the ones the task already worked with, not a request.
+	"Compress",
 	// recorded traffic
-	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages",
+	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity",
 )
 
 // ExtractTargets returns the network targets a tool call declares in its
