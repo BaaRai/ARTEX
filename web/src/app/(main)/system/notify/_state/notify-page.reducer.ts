@@ -1,12 +1,4 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
-import { setSlice } from "@/lib/reducers/slice";
-import type { NotificationChannel, NotificationMeta } from "@/lib/types";
+import type { NotificationChannel } from "@/lib/types";
 
 import type { ChannelForm } from "../_components/channel-fields";
 
@@ -25,36 +17,24 @@ export type GlobalSettings = {
   assetsMax: string;
 };
 
-export type NotifyRequestKey = "save" | "test" | "globalSave";
-
 export type NotifyPageState = {
-  meta: NotificationMeta | null;
-  channels: NotificationChannel[];
   editor: ChannelEditor;
   globals: GlobalSettings;
-  requests: Requests<NotifyRequestKey>;
 };
 
 export type NotifyPageAction =
-  | RequestAction<NotifyRequestKey>
-  | { type: "metaLoaded"; meta: NotificationMeta }
-  | { type: "channelsLoaded"; channels: NotificationChannel[] }
   | { type: "newChannelOpened"; form: ChannelForm }
   | { type: "editChannelOpened"; channel: NotificationChannel }
   | { type: "editorOpenChanged"; open: boolean }
   | { type: "formFieldChanged"; patch: Partial<ChannelForm> }
   | { type: "formConfigChanged"; key: string; value: unknown }
-  | { type: "globalsChanged"; patch: Partial<GlobalSettings> }
-  | { type: "pushToggled"; enabled: boolean };
+  | { type: "globalsChanged"; patch: Partial<GlobalSettings> };
 
 /** `emptyForm` lives with the channel field table (which needs i18n), so the page passes the initial form in. */
 export function initNotifyPageState(form: ChannelForm): NotifyPageState {
   return {
-    meta: null,
-    channels: [],
     editor: { open: false, editing: null, form },
     globals: { baseURL: "", digestMin: "", summaryMax: "", assetsMax: "" },
-    requests: createRequests(["save", "test", "globalSave"]),
   };
 }
 
@@ -80,16 +60,7 @@ function formFromChannel(ch: NotificationChannel): ChannelForm {
 }
 
 export function notifyPageReducer(state: NotifyPageState, action: NotifyPageAction): NotifyPageState {
-  if (isRequestAction<NotifyRequestKey>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
-    case "metaLoaded": {
-      const { public_base_url: baseURL, digest_interval_min: digestMin } = action.meta;
-      return { ...state, meta: action.meta, globals: { ...state.globals, baseURL, digestMin } };
-    }
-    case "channelsLoaded":
-      return { ...state, channels: action.channels };
     case "newChannelOpened":
       return { ...state, editor: { open: true, editing: null, form: action.form } };
     case "editChannelOpened":
@@ -108,7 +79,5 @@ export function notifyPageReducer(state: NotifyPageState, action: NotifyPageActi
     }
     case "globalsChanged":
       return { ...state, globals: { ...state.globals, ...action.patch } };
-    case "pushToggled":
-      return state.meta ? { ...state, meta: { ...state.meta, enabled: action.enabled } } : state;
   }
 }
