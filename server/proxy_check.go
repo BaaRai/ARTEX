@@ -576,6 +576,13 @@ func (s *Server) proxyPoolCheck(w http.ResponseWriter, r *http.Request) {
 			res = proxyCheckResult{Mode: mode, Error: msgProxyCheckTimeout}
 		}
 	}
+	// The client went away: no check completed, so the entry keeps the result
+	// of the last one. A timeout is a failed check and is stored.
+	if errors.Is(r.Context().Err(), context.Canceled) {
+		log.Printf("[proxy-pool] check of entry %d cancelled; result not stored", id)
+		writeErr(w, 503, msgProxyCheckCancelled)
+		return
+	}
 	var egressIP *string
 	if res.EgressIP != "" {
 		egressIP = &res.EgressIP
