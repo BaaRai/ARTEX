@@ -30,7 +30,7 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
-	s.seed(t, seedText)
+	s.seed(t, s.seedTargetText(t, seedText))
 	s.fingerprintTaskAsync(t, seedText)
 	if seedFirstIntent {
 		s.seedFirstIntent(t)
@@ -467,4 +467,57 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		return nil, fmt.Errorf("goal decomposition produced no valid goals")
 	}
 	return specs, nil
+}
+
+// seedTargetText returns the text the root target is seeded from. An operator's
+// enabled task allow rule that names one target exactly (exact_url,
+// exact_domain, exact_ip, first by id) is the explicit scope and wins over the
+// free text, where the goal may mention other hosts (resolvers, OSINT
+// services) before or after the target. Otherwise the free text is used.
+func (s *Server) seedTargetText(t *Task, text string) string {
+	if t == nil || s.m == nil {
+		return text
+	}
+	as := s.m.Assets()
+	if as == nil {
+		return text
+	}
+	taskID, err := parseTaskID(t.ID)
+	if err != nil {
+		return text
+	}
+	rules, err := as.ListTaskInterceptRules(taskID)
+	if err != nil {
+		return text
+	}
+	if target := seedTargetFromRules(rules); target != "" {
+		return target
+	}
+	return text
+}
+
+// seedTargetFromRules picks the first enabled allow rule that names one target
+// exactly and renders it as seedable text, or "" when there is none.
+func seedTargetFromRules(rules []db.AssetInterceptRule) string {
+	sort.SliceStable(rules, func(i, j int) bool { return rules[i].ID < rules[j].ID })
+	for _, r := range rules {
+		if !r.Enabled || r.Action != "allow" {
+			continue
+		}
+		p := strings.TrimSpace(r.Pattern)
+		if p == "" {
+			continue
+		}
+		switch r.Kind {
+		case "exact_url":
+			if _, _, _, ok := parseTarget(p); ok {
+				return p
+			}
+		case "exact_domain":
+			return "https://" + p
+		case "exact_ip":
+			return p
+		}
+	}
+	return ""
 }
