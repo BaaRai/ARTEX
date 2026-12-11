@@ -130,8 +130,8 @@ func TestGateConfirmedNeedsValidation(t *testing.T) {
 	})
 
 	for name, outcome := range map[string]validators.Outcome{
-		"passes with confirmed row":     validators.Confirmed,
-		"passes with inconclusive row":  validators.Inconclusive,
+		"passes with confirmed row":    validators.Confirmed,
+		"passes with inconclusive row": validators.Inconclusive,
 	} {
 		t.Run(name, func(t *testing.T) {
 			fid := validationTestFixture(t, d, "Path Traversal")

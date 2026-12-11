@@ -86,7 +86,9 @@ func (d *DB) HasPassingValidation(ctx context.Context, findingID int64) (bool, e
 //   - the ctx carries no operator override.
 //
 // qer is the *sql.Tx (or *DB) the lock was already taken on.
-func gateFindingConfirmed(ctx context.Context, qer interface{ QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row }, id int64, status, vulnclass string) error {
+func gateFindingConfirmed(ctx context.Context, qer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, id int64, status, vulnclass string) error {
 	if status != FindingConfirmed {
 		return nil
 	}
