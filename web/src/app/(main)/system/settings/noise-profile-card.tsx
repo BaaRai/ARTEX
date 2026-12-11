@@ -53,6 +53,11 @@ function validNoiseStatus(status: NoiseStatus) {
 export function NoiseProfileCard() {
   const queryClient = useQueryClient();
   const noise = useQuery({ queryKey: queryKeys.noiseStatus(), queryFn: api.noiseStatus, select: validNoiseStatus });
+
+  const save = useMutation({
+    mutationFn: (value: NoiseProfileName) => api.setSettings({ noise_profile: value }),
+    onSuccess: (_, value) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.settings(), refetchType: "none" });
       toast.success(
         t("Noise profile set to {profile}", { profile: profiles.find((p) => p.value === value)?.label ?? value }),
       );

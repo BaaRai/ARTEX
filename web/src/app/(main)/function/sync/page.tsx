@@ -68,6 +68,8 @@ function ScopeSentryPanel() {
   const status: SSStatus | null = statusQuery.data ?? null;
   const loadingStatus = statusQuery.isFetching;
 
+  const ready = !!status && status.exists && status.configured && status.enabled;
+
   return (
     <div className="space-y-4">
       <DataSourceCard

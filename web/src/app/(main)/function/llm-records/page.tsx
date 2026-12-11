@@ -175,6 +175,10 @@ export default function LLMRecordsPage() {
   // Per-task delete (task picker + confirm dialog)
   const deleteOpen = state.deleteDialogOpen;
 
+  // Debounce session filter.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the reducer reads the latest session; re-arm on every keystroke.
+  React.useEffect(() => {
+    const t = setTimeout(() => dispatch({ type: "sessionDebounced" }), 300);
     return () => clearTimeout(t);
   }, [session]);
 
@@ -189,6 +193,8 @@ export default function LLMRecordsPage() {
     },
   });
   const deleting = deleteTask.isPending;
+
+  const totalPages = Math.max(1, Math.ceil(total / size));
   const rangeStart = total === 0 ? 0 : page * size + 1;
   const rangeEnd = page * size + records.length;
 

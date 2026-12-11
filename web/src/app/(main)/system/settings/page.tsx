@@ -87,6 +87,16 @@ export default function SystemSettingsPage() {
     },
     onError: saveFailed,
   });
+  const pythonDetect = useMutation({
+    mutationFn: api.detectPython,
+    onSuccess: (r) => dispatch({ type: "runtimeChanged", patch: { pythonInterpreter: r.python_interpreter } }),
+  });
+
+  const trafficSave = useMutation({
+    mutationFn: (v: boolean) => api.setSettings({ traffic_capture: v }),
+    onSuccess: apply,
+    onError: (_, v) => setSwitch("trafficCapture", !v), // revert on failure
+  });
   const toggleTraffic = (v: boolean) => {
     setSwitch("trafficCapture", v); // optimistic
     trafficSave.mutate(v);
@@ -154,29 +164,60 @@ export default function SystemSettingsPage() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.settings() });
     },
   });
+
+  const braveKeySave = useMutation({
+    mutationFn: () => api.setSettings({ brave_search_api_key: braveKeyInput }),
+    onSuccess: (s) => {
+      apply(s);
       dispatch({ type: "apiKeyInputChanged", provider: "brave", input: "" });
       toast.success(t("Saved Brave API Key"));
     },
     onError: saveFailed,
   });
+
+  const tavilyKeySave = useMutation({
+    mutationFn: () => api.setSettings({ tavily_search_api_key: tavilyKeyInput }),
+    onSuccess: (s) => {
+      apply(s);
       dispatch({ type: "apiKeyInputChanged", provider: "tavily", input: "" });
       toast.success(t("Saved Tavily API Key"));
     },
     onError: saveFailed,
   });
+
+  const keenableKeySave = useMutation({
+    mutationFn: () => api.setSettings({ keenable_search_api_key: keenableKeyInput }),
+    onSuccess: (s) => {
+      apply(s);
       dispatch({ type: "apiKeyInputChanged", provider: "keenable", input: "" });
       toast.success(t("Saved Keenable API Key"));
     },
     onError: saveFailed,
   });
+
+  const proxySave = useMutation({
+    mutationFn: (proxy: string) => api.setSettings({ web_search_proxy: proxy }),
+    onSuccess: (s, proxy) => {
+      apply(s);
       toast.success(proxy ? t("Saved egress proxy") : t("Cleared egress proxy (direct connection)"));
     },
     onError: saveFailed,
   });
+
+  const globalProxySave = useMutation({
+    mutationFn: (proxy: string) => api.setSettings({ global_proxy: proxy }),
+    onSuccess: (s, proxy) => {
+      apply(s);
       toast.success(proxy ? t("Saved global proxy") : t("Cleared global proxy (direct connection)"));
     },
     onError: saveFailed,
   });
+
+  // Test the proxy currently in the field (the masked placeholder means the saved one). Saves nothing.
+  const globalProxyTest = useMutation({
+    mutationFn: api.testGlobalProxy,
+    onSuccess: (r) => {
+      if (!r.ok) toast.error(t("Proxy test failed: {error}", { error: r.error || t("unknown error") }));
       else if (r.ip)
         toast.success(
           t("Proxy test succeeded · {latency} ms · egress IP {ip}", { latency: r.latency_ms ?? 0, ip: r.ip }),
@@ -185,10 +226,37 @@ export default function SystemSettingsPage() {
     },
     onError: (e) => toast.error(t("Proxy test failed: {error}", { error: e.message })),
   });
+
+  // Run a real "test" search ("test") against the CURRENT form values (backend +
+  // proxy + entered key), falling back to saved values server-side. Toasts result.
+  const searchTest = useMutation({
+    mutationFn: () =>
+      api.testWebSearch({
+        web_search_backend: backend,
+        web_search_proxy: proxyInput.trim(),
+        brave_search_api_key: braveKeyInput,
+        tavily_search_api_key: tavilyKeyInput,
+        keenable_search_api_key: keenableKeyInput,
+      }),
+    onSuccess: (r) => {
+      if (r.ok)
+        toast.success(
+          t("Search test succeeded · {backend} returned {count} results", {
+            backend: r.backend ?? "",
+            count: r.count ?? 0,
+          }),
+        );
       else toast.error(t("Search test failed: {error}", { error: r.error || t("unknown error") }));
     },
     onError: (e) => toast.error(t("Search test failed: {error}", { error: e.message })),
   });
+
+  const saving =
+    pythonSave.isPending ||
+    pythonDetect.isPending ||
+    trafficSave.isPending ||
+    bindingSave.isPending ||
+    webSearchSave.isPending;
   const savingKey = braveKeySave.isPending;
   const savingTavilyKey = tavilyKeySave.isPending;
   const savingKeenableKey = keenableKeySave.isPending;
@@ -337,7 +405,11 @@ export default function SystemSettingsPage() {
               >
                 {testingGlobalProxy ? t("Testing…") : t("Test connection")}
               </Button>
-              <Button type="button" onClick={() => globalProxySave.mutate(globalProxyInput.trim())} disabled={!loaded || savingGlobalProxy}>
+              <Button
+                type="button"
+                onClick={() => globalProxySave.mutate(globalProxyInput.trim())}
+                disabled={!loaded || savingGlobalProxy}
+              >
                 {t("Save")}
               </Button>
             </div>
@@ -646,7 +718,11 @@ export default function SystemSettingsPage() {
                     disabled={!loaded || savingProxy}
                     onChange={(e) => dispatch({ type: "webSearchChanged", patch: { proxy: e.target.value } })}
                   />
-                  <Button type="button" onClick={() => proxySave.mutate(proxyInput.trim())} disabled={!loaded || savingProxy}>
+                  <Button
+                    type="button"
+                    onClick={() => proxySave.mutate(proxyInput.trim())}
+                    disabled={!loaded || savingProxy}
+                  >
                     {t("Save")}
                   </Button>
                 </div>

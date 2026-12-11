@@ -213,8 +213,6 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
     if (deleteTarget) remove.mutate(deleteTarget);
   };
 
-  };
-
   const rollback = useMutation({
     mutationFn: ({ hook, version }: { hook: TamperHook; version: TamperHookVersion }) =>
       api.rollbackTrafficHook(hook.id, version.version),
@@ -460,7 +458,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                         size="icon-xs"
                         title={t("Versions")}
                         aria-label={t("Versions")}
-                        onClick={() => dispatch({ type: "versionsOpened", hook })}
+                        onClick={() => dispatch({ type: "versionsOpened", hook: hook })}
                       >
                         <HistoryIcon className="size-3.5" />
                       </Button>
