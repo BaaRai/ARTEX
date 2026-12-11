@@ -1,12 +1,5 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
-import type { Agent, AgentTrigger, Tool } from "@/lib/types";
+import type { Agent, AgentTrigger } from "@/lib/types";
 
 export type TriggerRunMode = "serial" | "parallel";
 export type TriggerMergeMode = "by_task" | "all" | "none";
@@ -41,22 +34,14 @@ export type TriggerEditor = {
   form: TriggerForm;
 };
 
-export type AgentTriggersTabRequest = "save";
-
 export type TriggerPolicy = Pick<Agent, "trigger_run_mode" | "trigger_merge_mode" | "trigger_max_parallel">;
 
 export type AgentTriggersTabState = {
-  triggers: AgentTrigger[];
-  tools: Tool[];
   behavior: TriggerBehavior;
   editor: TriggerEditor;
-  requests: Requests<AgentTriggersTabRequest>;
 };
 
 export type AgentTriggersTabAction =
-  | RequestAction<AgentTriggersTabRequest>
-  | { type: "triggersLoaded"; triggers: AgentTrigger[] }
-  | { type: "toolsLoaded"; tools: Tool[] }
   /** The agent's saved policy changed (new agent or reload); replaces the local values. */
   | { type: "behaviorSynced"; policy: TriggerPolicy }
   | { type: "behaviorChanged"; patch: Partial<TriggerBehavior> }
@@ -92,11 +77,8 @@ function behaviorOf(agent?: TriggerPolicy): TriggerBehavior {
 
 export function createAgentTriggersTabState(agent?: TriggerPolicy): AgentTriggersTabState {
   return {
-    triggers: [],
-    tools: [],
     behavior: behaviorOf(agent),
     editor: { editingId: null, form: emptyTriggerForm },
-    requests: createRequests(["save"]),
   };
 }
 
@@ -128,14 +110,7 @@ export function agentTriggersTabReducer(
   state: AgentTriggersTabState,
   action: AgentTriggersTabAction,
 ): AgentTriggersTabState {
-  if (isRequestAction<AgentTriggersTabRequest>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
-    case "triggersLoaded":
-      return { ...state, triggers: action.triggers };
-    case "toolsLoaded":
-      return { ...state, tools: action.tools };
     case "behaviorSynced":
       return setSlice(state, "behavior", mergePatch(state.behavior, behaviorOf(action.policy)));
     case "behaviorChanged":

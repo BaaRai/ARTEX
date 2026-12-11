@@ -42,4 +42,7 @@ export const queryKeys = {
   taskCategories: () => ["taskCategories"] as const,
   taskArchives: (q: { page: number; size: number; q: string; state?: string }) => ["taskArchives", q] as const,
   companies: () => ["companies"] as const,
+  conversations: () => ["conversations"] as const,
+  getAgent: (key: string) => ["getAgent", key] as const,
+  agentTriggers: (key: string) => ["agentTriggers", key] as const,
 };

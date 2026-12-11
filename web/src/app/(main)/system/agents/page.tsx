@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -35,6 +36,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 import type { Agent } from "@/lib/types";
 
 import { createAgentDialogReducer, initialCreateAgentDialogState } from "./_state/create-agent-dialog.reducer";
@@ -118,21 +120,16 @@ function CreateAgentDialog({ onCreated }: { onCreated: (key: string) => void }) 
   const [state, dispatch] = React.useReducer(createAgentDialogReducer, initialCreateAgentDialogState);
   const { open, form } = state;
   const { key, name, description } = form;
-  const busy = state.requests.create.pending;
-
-  async function create() {
-    dispatch({ type: "request/started", key: "create" });
-    try {
-      const a = await api.createAgent(key.trim(), name.trim(), description.trim());
+  const createAgent = useMutation({
+    mutationFn: () => api.createAgent(key.trim(), name.trim(), description.trim()),
+    onSuccess: (a) => {
       toast.success(t('Agent "{name}" created', { name: a.name }));
       dispatch({ type: "created" });
       onCreated(a.key);
-    } catch (e) {
-      toast.error(t("Create failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "create" });
-    }
-  }
+    },
+    onError: (e) => toast.error(t("Create failed: {error}", { error: e.message })),
+  });
+  const busy = createAgent.isPending;
 
   const keyOk = /^[a-z][a-z0-9_]*$/.test(key.trim());
   const canCreate = keyOk && name.trim().length > 0 && !busy;
@@ -190,7 +187,7 @@ function CreateAgentDialog({ onCreated }: { onCreated: (key: string) => void }) 
           </div>
         </div>
         <DialogFooter>
-          <Button onClick={create} disabled={!canCreate}>
+          <Button onClick={() => createAgent.mutate()} disabled={!canCreate}>
             {t("Create")}
           </Button>
         </DialogFooter>
@@ -200,18 +197,13 @@ function CreateAgentDialog({ onCreated }: { onCreated: (key: string) => void }) 
 }
 
 export default function AgentsPage() {
-  const [agents, setAgents] = React.useState<Agent[]>([]);
   const [editKey, setEditKey] = React.useState<string | null>(null);
 
+  const queryClient = useQueryClient();
+  const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
   const reload = React.useCallback(() => {
-    api
-      .agents()
-      .then(setAgents)
-      .catch(() => setAgents([]));
-  }, []);
-  React.useEffect(() => {
-    reload();
-  }, [reload]);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.agents() });
+  }, [queryClient]);
 
   const editing = agents.find((a) => a.key === editKey) ?? null;
 
