@@ -83,6 +83,10 @@ services:
       # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}
       ARTEX_TARGET_USER_AGENT: ${ARTEX_TARGET_USER_AGENT:-}
+      # Opt-in shared browser with live view and operator take-over (Function -> Browser),
+      # for CAPTCHAs, 2FA and interactive logins. Default off; see README.
+      ARTEX_SHARED_BROWSER: ${ARTEX_SHARED_BROWSER:-}
+      ARTEX_SHARED_BROWSER_LOCK_TIMEOUT: ${ARTEX_SHARED_BROWSER_LOCK_TIMEOUT:-}
       # Hierarchical run budgets: unset or 0 = unlimited. See README.
       ARTEX_TASK_BUDGET_TOKENS: ${ARTEX_TASK_BUDGET_TOKENS:-}
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
@@ -104,6 +108,16 @@ services:
 
   artex-runner:
     image: ghcr.io/baarai/artex-runner:${ARTEX_IMAGE_TAG:-0.7.1}
+    # The runner dials the engine socket (it is the one service that holds it)
+    # and chowns each task's workspace and audit directories to the worker
+    # (sandbox/docker.go), so it keeps CHOWN only, as the Helm runner does,
+    # and must never gain privileges.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
     networks:
       - runner-net
     volumes:

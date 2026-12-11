@@ -35,6 +35,7 @@ import { canSubmitWaiver, frontierProgressPct, MAX_WAIVER_REASON_LEN } from "@/l
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { scopeAddTarget } from "@/lib/scope-approval";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
   egressEntryKey,
@@ -273,18 +274,26 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const scopeAdd = useMutation({
-    mutationFn: () => api.addTaskScope(taskId, scopeKind, scopeValueInput.trim()),
-    onSuccess: () => {
-      dispatch({ type: "scopeAdded" });
-      return refreshQueries(queryClient, { queryKey: queryKeys.taskScope(taskId) });
+    mutationFn: async (v: { task: string; kind: typeof scopeKind; value: string }) => {
+      // Read scope first: the banner may have approved a host since this tab
+      // loaded, and reusing a stale row would create a second grant because the
+      // server's conflict key includes kind.
+      const current = (await api.taskScope(v.task)).scope;
+      const target = scopeAddTarget(v.kind, v.value, current, v.task);
+      return api.addTaskScope(v.task, target.kind, target.value);
+    },
+    onSuccess: (_, v) => {
+      if (v.task === taskId) dispatch({ type: "scopeAdded" });
+      return refreshQueries(queryClient, { queryKey: queryKeys.taskScope(v.task) });
     },
   });
   const scopeBusy = scopeAdd.isPending;
   const scopeErr = scopeAdd.isError ? errorText(scopeAdd.error, t("Failed to add")) : "";
 
   const addScope = () => {
-    if (!scopeValueInput.trim()) return;
-    scopeAdd.mutate();
+    const value = scopeValueInput.trim();
+    if (!value) return;
+    scopeAdd.mutate({ task: taskId, kind: scopeKind, value });
   };
 
   const removeScope = async (row: TaskScopeRow) => {

@@ -27,9 +27,28 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
 
   const approve = useMutation({
     mutationFn: async ({ task, targets }: { task: string; targets: ScopeApproval[] }) => {
-      for (const target of targets) await api.addTaskScope(task, target.kind, target.value);
+      // Another operator may have approved the host since this banner loaded.
+      // Posting the stale canonical target would then create an ip/cidr twin,
+      // because the server conflict key includes kind. Read the current scope
+      // first; if the read fails, abort the approval so the operator can retry
+      // instead of writing from a stale snapshot.
+      const fresh = await api.taskScope(task);
+      const current = Array.isArray(fresh.scope) ? fresh.scope : [];
+      const stillPending = new Set(pendingScopeApprovals(current, task).map((entry) => entry.key));
+      let wrote = false;
+      for (const target of targets) {
+        if (!stillPending.has(target.key)) continue;
+        await api.addTaskScope(task, target.kind, target.value);
+        wrote = true;
+      }
+      return wrote;
     },
-    onSuccess: () => toast.success(t("Scope approved. Worker egress opens on the task's next command.")),
+    onSuccess: (wrote) => {
+      if (wrote) toast.success(t("Scope approved. Worker egress opens on the task's next command."));
+      // Another operator approved or removed every selected entry before the
+      // fresh read; do not claim a grant this click did not create.
+      else toast.info(t("Scope was already approved or is no longer pending."));
+    },
     onError: () => toast.error(t("Failed to approve scope.")),
     // Approve all can fail part way; always show what the server now holds, and a
     // failed refresh must not turn a successful approval into an error toast.
