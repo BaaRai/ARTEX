@@ -503,7 +503,11 @@ func dnslogDialControl(_, address string, _ syscall.RawConn) error {
 		return nil
 	}
 	blocked := ip.Zone() != "" || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified()
-	for _, prefix := range []string{"100.100.100.200/32", "168.63.129.16/32", "fd00:ec2::254/128", "fd20:ce::254/128", "64:ff9b::/96", "64:ff9b:1::/48"} {
+	// 0.0.0.0/8 is this host or this network, not only 0.0.0.0, and 240.0.0.0/4
+	// is reserved (it ends with the broadcast address). 6to4 (2002::/16) and
+	// the protocol assignments block with Teredo (2001::/23) carry an IPv4
+	// address this check would not see.
+	for _, prefix := range []string{"0.0.0.0/8", "240.0.0.0/4", "2002::/16", "2001::/23", "100.100.100.200/32", "168.63.129.16/32", "fd00:ec2::254/128", "fd20:ce::254/128", "64:ff9b::/96", "64:ff9b:1::/48"} {
 		blocked = blocked || netip.MustParsePrefix(prefix).Contains(ip)
 	}
 	if blocked {
