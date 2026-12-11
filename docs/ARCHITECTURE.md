@@ -87,8 +87,8 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 
 | File | Lines | Domain |
 |------|-------|--------|
-| `server/server.go` | 2506 | task lifecycle, orchestration core |
-| `server/routes.go` | 421 | tabela de rotas apiRoutes (registro perm-aware — movida byte-exato de server.go na onda 17/A10) |
+| `server/server.go` | 2516 | task lifecycle, orchestration core |
+| `server/routes.go` | 422 | tabela de rotas apiRoutes (registro perm-aware — movida byte-exato de server.go na onda 17/A10) |
 | `server/server_mgmt.go` | 762 | task-delete flow + prompt template helpers (shared by all agent sections) |
 | `server/findings_api.go` | 628 | findings HTTP API |
 | `server/chat_api.go` | 299 | chat/sessions HTTP API |
