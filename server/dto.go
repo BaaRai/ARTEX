@@ -362,6 +362,7 @@ type FindingDTO struct {
 	VerificationNote      string                     `json:"verification_note"`
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
+	CanaryMatched         bool                       `json:"canary_matched"`                 // captured evidence cites this task's own canary token (explicit false = never echoed)
 
 	ID          string `json:"id"`
 	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
@@ -508,7 +509,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		TrafficCount: f.TrafficCount, EvidenceVersion: f.EvidenceVersion, ReportEvidenceVersion: f.ReportEvidenceVersion,
 		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
-		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
+		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale, CanaryMatched: f.CanaryMatched,
 		VulnClass:   f.VulnClass,
 		Name:        f.Name,
 		Severity:    f.Severity,

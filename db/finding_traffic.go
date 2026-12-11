@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/canary"
 	"github.com/Autumn-27/artex/notify"
 )
 
@@ -71,7 +72,7 @@ func NormalizeTrafficRefs(refs []TrafficRef) ([]TrafficRef, error) {
 }
 
 func ValidTrafficRole(role string) bool {
-	return role == "baseline" || role == "proof" || role == "verification" || role == "supporting"
+	return role == "baseline" || role == "proof" || role == "verification" || role == "sibling" || role == "supporting"
 }
 
 type TrafficEvidenceSnapshot struct {
@@ -379,13 +380,21 @@ type RecordFindingInput struct {
 	TaskID, ExplorationID, IntentID                      int64
 	VulnClass, Name, Severity, Summary, Evidence, Worker string
 	Counterevidence, ConfidenceRationale                 string // optional; "" = not given
+	Canary                                               string // R2 canary token (IDOR/business-logic boundary leak); "" = none declared
 	AssetIDs                                             []int64
+	// FactIDs (wave 22): fact nodes this finding synthesizes. Each valid id
+	// becomes a fact --derived_from--> finding edge, which is what makes the
+	// finding's parents (lineage) measurable in graph queries.
+	FactIDs []int64
 }
 
 type RecordedFinding struct {
 	FindingID int64           `json:"finding_id,string"`
 	NodeID    int64           `json:"finding_node_id,string"`
 	Traffic   *FindingTraffic `json:"traffic"`
+	// CanaryMatched (onda 2.1): true when the finding text carries THIS task's
+	// canary token — proof the text was reflected from the live target.
+	CanaryMatched bool `json:"canary_matched"`
 }
 
 // ctx is passed in by the caller for this transaction (rather than taking
@@ -434,14 +443,56 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 			return nil, err
 		}
 	}
+	// Wave 22 lineage: the facts this finding synthesizes. Each valid fact id
+	// becomes a fact --derived_from--> finding edge; without it a finding has
+	// no measurable parents (the arm-C severity gauge reads exactly this).
+	// Validation mirrors intent_id above: unknown or non-fact nodes are a
+	// caller error, not a silent drop. The PK (exploration_id,src_id,rel,dst_id)
+	// plus ON CONFLICT DO NOTHING makes repeated ids idempotent.
+	for _, factID := range in.FactIDs {
+		var ok bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='fact')`, factID, in.ExplorationID).Scan(&ok); err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("fact_ids: node %d is not a fact of this task", factID)
+		}
+		if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, in.ExplorationID, factID, RelDerivedFrom, out.NodeID); err != nil {
+			return nil, err
+		}
+	}
 	assets := in.AssetIDs
 	if assets == nil {
 		assets = []int64{}
 	}
 	raw, _ := json.Marshal(assets)
-	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale)
-VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale).Scan(&out.FindingID); err != nil {
+	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale,canary)
+VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.Canary).Scan(&out.FindingID); err != nil {
 		return nil, err
+	}
+	// Canary mark (onda 2.1): the token is random per task and only exists in
+	// the target's own HTML responses, so a finding quoting THIS task's token
+	// proves the text was reflected from live traffic, not model memory. Only
+	// the task's own token counts — another task's token must not mark it.
+	// Best-effort by design: the mark is enrichment, never a reason to lose the
+	// finding write. On a pre-0028 schema the SELECT fails; rolling back to
+	// the savepoint restores the aborted transaction (a plain swallowed error
+	// would leave every later statement in the txn failing with SQLSTATE 25P02).
+	if in.TaskID > 0 {
+		if _, sperr := tx.Exec(`SAVEPOINT canary_mark`); sperr == nil {
+			var tok string
+			if terr := tx.QueryRow(`SELECT token FROM task_canaries WHERE task_id=$1`, in.TaskID).Scan(&tok); terr == nil {
+				text := strings.Join([]string{in.Name, in.Summary, in.Evidence, in.Counterevidence}, "\n")
+				if canary.Contains(text, tok) {
+					if _, uerr := tx.Exec(`UPDATE findings SET canary_matched=true WHERE id=$1`, out.FindingID); uerr == nil {
+						out.CanaryMatched = true
+					}
+				}
+				_, _ = tx.Exec(`RELEASE SAVEPOINT canary_mark`)
+			} else {
+				_, _ = tx.Exec(`ROLLBACK TO SAVEPOINT canary_mark`)
+			}
+		}
 	}
 	// Register a push event in the **same transaction**: committing guarantees
 	// "finding persisted" and "push task exists" are atomic — there is no window

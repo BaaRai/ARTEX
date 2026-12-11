@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/notify"
+	"github.com/Autumn-27/artex/validators"
 )
 
 // Every case in this file connects to a real PostgreSQL (skipped when unavailable).
@@ -637,6 +638,12 @@ func TestSetFindingStatusesWithNotify(t *testing.T) {
 		return fi.FindingID
 	}
 	first, second := record("bulk one"), record("bulk two")
+	// Onda 2.4: bulk-confirming top-5-class findings needs passing validations.
+	for _, fid := range []int64{first, second} {
+		if err := d.RecordFindingValidation(ctx, fid, validators.ProbeResult{Class: "xss", Outcome: validators.Confirmed}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const missingID = int64(999999999)
 
 	results, err := d.SetFindingStatusesWithNotify(ctx, []int64{first, second, missingID}, FindingConfirmed)
