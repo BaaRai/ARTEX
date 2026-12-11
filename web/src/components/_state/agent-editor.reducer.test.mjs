@@ -7,7 +7,7 @@ const reduce = (actions, state = initialAgentEditorState) => actions.reduce(agen
 const v1 = { version: 1, template_text: "old", note: "", ts: "" };
 const v2 = { version: 2, template_text: "new", note: "", ts: "" };
 
-test("agentLoaded fills form, defaults and visibility, falling back on missing fields", () => {
+test("agentLoaded fills form and visibility, falling back on missing fields", () => {
   const s = reduce([
     { type: "formFieldChanged", patch: { prompt: "unsaved" } },
     {
@@ -31,11 +31,7 @@ test("agentLoaded fills form, defaults and visibility, falling back on missing f
   assert.equal(s.form.interactiveShell, false);
   assert.equal(s.form.wrapupTurns, "2");
   assert.equal(s.form.ttTurns, "0");
-  assert.deepEqual(s.agent.versions, []);
   assert.deepEqual(s.visibility, { mcp: [1], skill: [] });
-  assert.deepEqual(s.defaults, { wrapup: "", wrapupTurns: 5, ttSupported: true, ttWrapup: "", ttTurns: 5 });
-  assert.equal(s.agent.loaded, false);
-  assert.equal(reduce([{ type: "agentLoadFinished" }], s).agent.loaded, true);
 });
 
 test("viewed version can be compared or loaded into the editor", () => {

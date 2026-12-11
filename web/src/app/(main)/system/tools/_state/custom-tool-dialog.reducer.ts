@@ -1,11 +1,3 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
-import { setSlice } from "@/lib/reducers/slice";
 import type { Tool } from "@/lib/types";
 
 export type CustomToolKind = "shell" | "command" | "script" | "http";
@@ -40,22 +32,17 @@ export type CustomToolTest = {
   result: CustomToolTestResult | null;
 };
 
-type CustomToolRequest = "save" | "test";
-
 export type CustomToolDialogState = {
   form: CustomToolForm;
   test: CustomToolTest;
-  requests: Requests<CustomToolRequest>;
 };
 
 export type CustomToolDialogAction =
-  | RequestAction<CustomToolRequest>
   | { type: "editLoaded"; edit: Tool | "new" }
   | { type: "formFieldChanged"; patch: Partial<Omit<CustomToolForm, "ex">> }
   | { type: "execFieldChanged"; patch: Partial<ExecState> }
   | { type: "agentToggled"; agent: string }
-  | { type: "testChanged"; patch: Partial<CustomToolTest> }
-  | { type: "testStarted" };
+  | { type: "testChanged"; patch: Partial<CustomToolTest> };
 
 const EMPTY_EXEC: ExecState = {
   command: "",
@@ -83,7 +70,6 @@ const EMPTY_FORM: CustomToolForm = {
 export const initialCustomToolDialogState: CustomToolDialogState = {
   form: EMPTY_FORM,
   test: { paramsText: "", result: null },
-  requests: createRequests(["save", "test"]),
 };
 
 function formFromTool(tool: Tool): CustomToolForm {
@@ -116,12 +102,8 @@ export function customToolDialogReducer(
   state: CustomToolDialogState,
   action: CustomToolDialogAction,
 ): CustomToolDialogState {
-  if (isRequestAction<CustomToolRequest>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
     case "editLoaded":
-      // Busy flags are left alone: they belong to requests that may still be in flight.
       return {
         ...state,
         form: action.edit === "new" ? EMPTY_FORM : formFromTool(action.edit),
@@ -138,11 +120,5 @@ export function customToolDialogReducer(
     }
     case "testChanged":
       return { ...state, test: { ...state.test, ...action.patch } };
-    case "testStarted":
-      return {
-        ...state,
-        test: { ...state.test, result: null },
-        requests: requestReducer<CustomToolRequest>(state.requests, { type: "request/started", key: "test" }),
-      };
   }
 }
