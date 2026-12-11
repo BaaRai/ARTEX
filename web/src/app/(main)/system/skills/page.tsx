@@ -40,7 +40,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
-import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { isFreshRead, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { MissingSkill, SkillItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -331,7 +331,9 @@ export default function SkillsPage() {
   const mcpOptions = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers }).data ?? [];
   // missing = skills invoked by name that do not exist (wanted but absent).
   const missing = useQuery({ queryKey: queryKeys.missingSkills(), queryFn: () => api.missingSkills() }).data ?? [];
-  const skills = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills }).data ?? NO_SKILLS;
+  const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
+  const skills = skillsQuery.data ?? NO_SKILLS;
+  const skillsFresh = isFreshRead(skillsQuery);
   const visibility = useQueries({
     queries: skills.map((s) => ({
       queryKey: queryKeys.skillVisibility(s.name),
@@ -521,6 +523,7 @@ export default function SkillsPage() {
   }
 
   async function toggleSkillMcp(skillName: string, mcpName: string, mcpOn: boolean) {
+    if (!skillsFresh) return;
     const next = mcpOn ? [...detailMcps, mcpName] : detailMcps.filter((n) => n !== mcpName);
     dispatch({ type: "detailMcpsSet", mcps: next });
     try {
@@ -1073,6 +1076,7 @@ export default function SkillsPage() {
                             <Checkbox
                               aria-label={m.name}
                               checked={detailMcps.includes(m.name)}
+                              disabled={!skillsFresh}
                               onCheckedChange={(on) => toggleSkillMcp(selectedSkill.name, m.name, !!on)}
                             />
                             {m.name}

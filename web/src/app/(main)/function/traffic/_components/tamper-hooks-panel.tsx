@@ -53,8 +53,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
-import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { isFreshRead, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import {
   buildMatchers,
   DEFAULT_REQUEST_HOOK_SOURCE,
@@ -133,6 +134,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
   const hooks = hooksQuery.data?.hooks ?? [];
   const enabledByEnv = hooksQuery.data ? Boolean(hooksQuery.data.enabled_by_env) : true;
   const loading = hooksQuery.isFetching;
+  const hooksFresh = isFreshRead(hooksQuery);
   const listError = hooksQuery.isFetching ? null : (hooksQuery.error?.message ?? null);
   const reloadHooks = () => refreshQueries(queryClient, { queryKey: queryKeys.trafficHooks() });
 
@@ -144,9 +146,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
     gcTime: 0,
   });
   const versions = versionsQuery.data ?? [];
-  React.useEffect(() => {
-    if (versionsQuery.error && versionsQuery.errorUpdatedAt) toast.error(versionsQuery.error.message);
-  }, [versionsQuery.error, versionsQuery.errorUpdatedAt]);
+  useQueryErrorToast(versionsQuery, (message) => message);
 
   const toggle = useMutation({
     mutationFn: ({ hook, next }: { hook: TamperHook; next: boolean }) => api.toggleTrafficHook(hook.id, next),
@@ -468,6 +468,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                         title={t("Edit")}
                         aria-label={t("Edit")}
                         onClick={() => openEditor(editorFromHook(hook))}
+                        disabled={!hooksFresh}
                       >
                         <PencilIcon className="size-3.5" />
                       </Button>

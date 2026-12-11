@@ -19,8 +19,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { isFreshRead, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { NotificationChannel, NotificationFilter, NotificationMeta } from "@/lib/types";
 
 import {
@@ -74,11 +75,7 @@ export default function NotifyPage() {
     }
     dispatch({ type: "globalsChanged", patch: { baseURL: m.public_base_url, digestMin: m.digest_interval_min } });
   }, [metaQuery.data, metaQuery.dataUpdatedAt]);
-  React.useEffect(() => {
-    if (metaQuery.error && metaQuery.errorUpdatedAt) {
-      toast.error(t("Failed to load notification settings: {error}", { error: metaQuery.error.message }));
-    }
-  }, [metaQuery.error, metaQuery.errorUpdatedAt]);
+  useQueryErrorToast(metaQuery, (message) => t("Failed to load notification settings: {error}", { error: message }));
   // The two render limits are not part of /notify/meta; they are only exposed through /api/settings.
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
   React.useEffect(() => {
@@ -92,22 +89,19 @@ export default function NotifyPage() {
       },
     });
   }, [settingsQuery.data, settingsQuery.dataUpdatedAt]);
-  React.useEffect(() => {
-    if (settingsQuery.error && settingsQuery.errorUpdatedAt) {
-      toast.error(t("Failed to load message limits: {error}", { error: settingsQuery.error.message }));
-    }
-  }, [settingsQuery.error, settingsQuery.errorUpdatedAt]);
+  useQueryErrorToast(settingsQuery, (message) => t("Failed to load message limits: {error}", { error: message }));
   // Channel-list load failures must be reported: failing silently would render as "no channels at all",
   // and users would think their config was lost — scarier than a straight-up error.
-  const channels =
-    useQuery({
-      queryKey: queryKeys.notifyChannels(),
-      queryFn: () =>
-        api.notifyChannels().catch((e: Error) => {
-          toast.error(t("Failed to load channels: {error}", { error: e.message }));
-          throw e;
-        }),
-    }).data ?? [];
+  const channelsQuery = useQuery({
+    queryKey: queryKeys.notifyChannels(),
+    queryFn: () =>
+      api.notifyChannels().catch((e: Error) => {
+        toast.error(t("Failed to load channels: {error}", { error: e.message }));
+        throw e;
+      }),
+  });
+  const channels = channelsQuery.data ?? [];
+  const channelsFresh = isFreshRead(channelsQuery);
 
   const reload = () => {
     void refreshQueries(queryClient, { queryKey: queryKeys.notifyMeta() });
@@ -435,7 +429,7 @@ export default function NotifyPage() {
             {channels.map((ch) => (
               <Card
                 key={ch.id}
-                onClick={() => dispatch({ type: "editChannelOpened", channel: ch })}
+                onClick={() => channelsFresh && dispatch({ type: "editChannelOpened", channel: ch })}
                 className="hover:border-primary/60 cursor-pointer gap-3 transition hover:shadow-sm"
               >
                 <CardHeader>

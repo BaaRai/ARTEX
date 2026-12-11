@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { type QueryObserverResult, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { EyeIcon, GitCompareIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -38,8 +38,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { isFreshRead, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { Agent, AgentDetail, AgentTrigger, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -68,13 +69,6 @@ function agentDefaults(d: AgentDetail | undefined) {
 }
 // biome-ignore-end lint/suspicious/noUnnecessaryConditions: see above.
 
-function useLoadFailedToast(query: Pick<QueryObserverResult, "error" | "errorUpdatedAt">) {
-  const { error, errorUpdatedAt } = query;
-  React.useEffect(() => {
-    if (error && errorUpdatedAt) toast.error(t("Load failed: {error}", { error: error.message }));
-  }, [error, errorUpdatedAt]);
-}
-
 // AgentEditor is the tabbed editor for one agent, used inside the agents-page
 // drawer (and reused full-page for deep links). Tabs: Config & Prompt / MCP / Skill /
 // Tools. Config + prompt save as before; visibility + tool bindings toggle live.
@@ -83,7 +77,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const queryClient = useQueryClient();
   const agentQuery = useQuery({ queryKey: queryKeys.getAgent(agentKey), queryFn: () => api.getAgent(agentKey) });
   const detail = agentQuery.isError ? null : (agentQuery.data ?? null);
-  const visibilityFresh = agentQuery.isSuccess && agentQuery.isFetchedAfterMount;
+  const visibilityFresh = isFreshRead(agentQuery);
   const loaded = !agentQuery.isPending;
   const { versions, variables, llmProfiles } = agentLists(agentQuery.data);
   const {
@@ -114,10 +108,11 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
   const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
-  useLoadFailedToast(mcpQuery);
-  useLoadFailedToast(skillsQuery);
-  useLoadFailedToast(toolsQuery);
-  useLoadFailedToast(settingsQuery);
+  const loadFailed = (message: string) => t("Load failed: {error}", { error: message });
+  useQueryErrorToast(mcpQuery, loadFailed);
+  useQueryErrorToast(skillsQuery, loadFailed);
+  useQueryErrorToast(toolsQuery, loadFailed);
+  useQueryErrorToast(settingsQuery, loadFailed);
   const mcp = mcpQuery.data ?? [];
   const skills = skillsQuery.data ?? [];
   const tools = toolsQuery.data ?? [];
@@ -833,7 +828,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 <Checkbox
                   aria-label={tool.key}
                   checked={tool.agents.includes(agentKey)}
-                  disabled={gated || !toolsQuery.isFetchedAfterMount}
+                  disabled={gated || !isFreshRead(toolsQuery)}
                   onCheckedChange={() => toggleTool(tool)}
                 />
                 <span className="font-mono text-xs">{tool.key}</span>
@@ -938,7 +933,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     queryFn: () => api.agentTriggers(agentKey),
   });
   const triggers = triggersQuery.data ?? [];
-  const triggersFresh = triggersQuery.isSuccess && triggersQuery.isFetchedAfterMount && !triggersQuery.isFetching;
+  const triggersFresh = isFreshRead(triggersQuery);
   const tools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }).data ?? [];
   // post-trigger handling policy (per agent); initial value comes from agent detail, saved on change.
   const { runMode, mergeMode, maxParallel } = state.behavior;

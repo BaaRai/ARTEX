@@ -45,6 +45,7 @@ import { parseCompanyScopeText } from "@/lib/company-scope";
 import { formatBytes } from "@/lib/format";
 import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import { httpStatusTone } from "@/lib/status";
 import { taskAssetSourceLabel } from "@/lib/task-assets";
 import type { Asset, NewAssetType } from "@/lib/types";
@@ -393,14 +394,9 @@ export function AssetsTab({ taskId }: { taskId: string }) {
     !(refreshing && (listQuery.isFetching || countsQuery.isFetching)) && !listQuery.isPending && !countsQuery.isPending;
   const loading = listQuery.isFetching || countsQuery.isFetching;
 
-  React.useEffect(() => {
-    if (!listQuery.error || !listQuery.errorUpdatedAt || dsl) return;
-    toast.error(t("Failed to load task assets: {error}", { error: listQuery.error.message }));
-  }, [listQuery.error, listQuery.errorUpdatedAt, dsl]);
-  React.useEffect(() => {
-    if (!countsQuery.error || !countsQuery.errorUpdatedAt) return;
-    toast.error(t("Failed to load task assets: {error}", { error: countsQuery.error.message }));
-  }, [countsQuery.error, countsQuery.errorUpdatedAt]);
+  const assetsLoadFailed = (message: string) => t("Failed to load task assets: {error}", { error: message });
+  useQueryErrorToast(listQuery, assetsLoadFailed, !dsl);
+  useQueryErrorToast(countsQuery, assetsLoadFailed);
 
   const totalSettled = listQuery.isSuccess && !listQuery.isPlaceholderData && !listQuery.isFetching;
   React.useEffect(() => {
@@ -409,24 +405,27 @@ export function AssetsTab({ taskId }: { taskId: string }) {
     if (page > maxPage) dispatch({ type: "pagination/pageChanged", page: maxPage });
   }, [page, size, total, totalSettled]);
 
+  const refreshTask = React.useCallback(
+    (task: string) =>
+      Promise.all([
+        refreshQueries(queryClient, { queryKey: ["taskAssets", task] }),
+        refreshQueries(queryClient, { queryKey: ["searchTaskAssets", task] }),
+        refreshQueries(queryClient, { queryKey: queryKeys.assetCounts(task) }),
+      ]),
+    [queryClient],
+  );
   const refresh = React.useCallback(async () => {
     dispatch({ type: "refreshStarted" });
-    await Promise.all([
-      refreshQueries(queryClient, { queryKey: ["taskAssets", taskId] }),
-      refreshQueries(queryClient, { queryKey: ["searchTaskAssets", taskId] }),
-      refreshQueries(queryClient, { queryKey: queryKeys.assetCounts(taskId) }),
-    ]);
+    await refreshTask(taskId);
     dispatch({ type: "refreshFinished" });
-  }, [queryClient, taskId]);
+  }, [refreshTask, taskId]);
 
   const removeRequest = useMutation({
     mutationFn: ({ task, asset }: { task: string; asset: Asset }) => api.detachTaskAsset(task, asset.id),
     onSuccess: (_r, { task, asset }) => {
       toast.success(t("Removed {label} from the current task", { label: assetLabel(asset) }));
       dispatch({ type: "dialogsChanged", patch: { removeTarget: null } });
-      void refreshQueries(queryClient, { queryKey: ["taskAssets", task] });
-      void refreshQueries(queryClient, { queryKey: ["searchTaskAssets", task] });
-      void refreshQueries(queryClient, { queryKey: queryKeys.assetCounts(task) });
+      void refreshTask(task);
     },
     onError: (reason) => toast.error(t("Failed to remove: {error}", { error: reason.message })),
   });

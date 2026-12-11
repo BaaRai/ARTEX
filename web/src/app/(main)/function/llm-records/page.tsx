@@ -38,7 +38,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
-import { refreshQueries, writeQueriesData, writeQueryData } from "@/lib/query/client";
+import { isFreshRead, refreshQueries, writeQueriesData, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { LLMRecordItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -289,7 +289,7 @@ export default function LLMRecordsPage() {
             size="sm"
             checked={recEnabled}
             onCheckedChange={(on) => setRecording.mutate(on)}
-            disabled={recBusy || !settingsQuery.isSuccess || !settingsQuery.isFetchedAfterMount}
+            disabled={recBusy || !isFreshRead(settingsQuery)}
           />
           <label
             htmlFor="llm-rec-toggle"

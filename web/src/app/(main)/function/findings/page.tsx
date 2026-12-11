@@ -49,6 +49,7 @@ import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.
 import { updateQuery } from "@/lib/navigation";
 import { POLL, refreshQueries, writeQueriesData, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import { statusMeta } from "@/lib/status";
 import type {
   ActiveFindingRetest,
@@ -245,11 +246,7 @@ export default function FindingsPage() {
     enabled: preferencesHydrated && view === "asset",
   });
   const assetTree = assetTreeQuery.data;
-  React.useEffect(() => {
-    if (assetTreeQuery.error && assetTreeQuery.errorUpdatedAt) {
-      toast.error(t("Failed to load the asset tree: {error}", { error: assetTreeQuery.error.message }));
-    }
-  }, [assetTreeQuery.error, assetTreeQuery.errorUpdatedAt]);
+  useQueryErrorToast(assetTreeQuery, (message) => t("Failed to load the asset tree: {error}", { error: message }));
 
   const groupsParams = { page, pageSize, ...filterQuery };
   const groupsQuery = useQuery({

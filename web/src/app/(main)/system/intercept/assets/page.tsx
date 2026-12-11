@@ -19,7 +19,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { refreshQueries } from "@/lib/query/client";
+import { isFreshRead, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { AssetInterceptKind, AssetInterceptRule } from "@/lib/types";
 
@@ -104,6 +104,7 @@ export default function AssetInterceptPage() {
   });
   const rules = rulesQuery.data ?? [];
   const loading = rulesQuery.isPending;
+  const rulesFresh = isFreshRead(rulesQuery);
   const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.assetInterceptRules() });
 
   const save = useMutation({
@@ -238,6 +239,7 @@ export default function AssetInterceptPage() {
                           variant="ghost"
                           className="h-7 w-7"
                           onClick={() => dispatch({ type: "editRuleOpened", rule })}
+                          disabled={!rulesFresh}
                         >
                           <PencilIcon className="h-3.5 w-3.5" />
                         </Button>

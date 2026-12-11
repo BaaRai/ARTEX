@@ -115,10 +115,12 @@ function withActiveTask(task: Task, stats: Stats | undefined): Task {
 function TaskLLMControl({
   task,
   profiles,
+  ready,
   onUpdated,
 }: {
   task: Task;
   profiles: LLMProfile[];
+  ready: boolean;
   onUpdated: (taskId: string) => void;
 }) {
   const [state, dispatch] = React.useReducer(taskLLMControlReducer, task, (initialTask) =>
@@ -186,6 +188,7 @@ function TaskLLMControl({
   }, [task]);
 
   const handleOpenChange = (next: boolean) => {
+    if (next && !ready) return;
     dispatch({ type: "openChanged", open: next });
     if (next) syncDraft();
   };
@@ -441,7 +444,13 @@ function TaskDetailInner() {
             {task.id}
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
-          <TaskLLMControl key={task.id} task={task} profiles={profiles} onUpdated={reloadTask} />
+          <TaskLLMControl
+            key={task.id}
+            task={task}
+            profiles={profiles}
+            ready={taskQuery.isSuccess && taskQuery.isFetchedAfterMount}
+            onUpdated={reloadTask}
+          />
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
           {planning && (
             <>

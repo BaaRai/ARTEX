@@ -73,10 +73,10 @@ export default function ChatBridgePage() {
 
   // Only the status is refreshed; the form keeps what the operator is typing.
   React.useEffect(() => {
-    if (!loaded && bridges.isFetchedAfterMount && bridges.data) {
+    if (!loaded && bridges.isSuccess && bridges.isFetchedAfterMount && bridges.data) {
       dispatch({ type: "formReset", bridge: bridges.data.find((x) => x.kind === KIND) });
     }
-  }, [loaded, bridges.isFetchedAfterMount, bridges.data]);
+  }, [loaded, bridges.isSuccess, bridges.isFetchedAfterMount, bridges.data]);
 
   const storedToken = typeof bridge?.config.bot_token === "string" ? bridge.config.bot_token : "";
 

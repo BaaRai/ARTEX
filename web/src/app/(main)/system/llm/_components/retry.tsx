@@ -22,6 +22,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { LLMRetryOverride, LLMRetryPolicy, LLMRetryRule } from "@/lib/types";
 
 export const ZERO_RULE: LLMRetryRule = { attempts: 0, interval_ms: 0 };
@@ -301,11 +302,7 @@ export function RetryPolicyPanel() {
     if (!p || !policyQuery.dataUpdatedAt) return;
     setPolicy({ ...ZERO_POLICY, ...p });
   }, [policyQuery.data, policyQuery.dataUpdatedAt]);
-  React.useEffect(() => {
-    if (policyQuery.error && policyQuery.errorUpdatedAt) {
-      toast.error(t("Failed to load retry policy: {error}", { error: policyQuery.error.message }));
-    }
-  }, [policyQuery.error, policyQuery.errorUpdatedAt]);
+  useQueryErrorToast(policyQuery, (message) => t("Failed to load retry policy: {error}", { error: message }));
 
   // The backend clamps out-of-range values back into the interval and returns them; refresh straight from the reply so what you see is what is stored.
   const saveMutation = useMutation({

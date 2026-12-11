@@ -23,7 +23,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
-import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { isFreshRead, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { InterceptAction, InterceptRule, JudgeConfig, JudgeDayUsage, Tool } from "@/lib/types";
 
@@ -451,6 +451,7 @@ export default function InterceptPage() {
   const rulesQuery = useQuery({ queryKey: queryKeys.interceptRules(), queryFn: api.interceptRules });
   const rules = rulesQuery.data ?? [];
   const loading = rulesQuery.isPending;
+  const rulesFresh = isFreshRead(rulesQuery);
   const rulesError = rulesQuery.error;
   // header info bar: tools currently under interception
   const scopeTools =
@@ -700,6 +701,7 @@ export default function InterceptPage() {
                               variant="ghost"
                               className="h-7 w-7"
                               onClick={() => dispatch({ type: "editRuleOpened", rule })}
+                              disabled={!rulesFresh}
                             >
                               <PencilIcon className="h-3.5 w-3.5" />
                             </Button>

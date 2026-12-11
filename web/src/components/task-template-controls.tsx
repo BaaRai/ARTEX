@@ -44,7 +44,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { writeQueryData } from "@/lib/query/client";
+import { isFreshRead, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { AssetInterceptRuleInput, TaskTemplate } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -351,6 +351,7 @@ export function TaskTemplateControls({
   });
   const templates = templatesQuery.data ?? NO_TEMPLATES;
   const loading = templatesQuery.isPending;
+  const templatesFresh = isFreshRead(templatesQuery);
 
   const upsertTemplate = (template: TaskTemplate) =>
     void writeQueryData<TaskTemplate[]>(queryClient, queryKeys.taskTemplates(), (items = []) => [
@@ -409,6 +410,7 @@ export function TaskTemplateControls({
               type="button"
               variant="ghost"
               size="sm"
+              disabled={!templatesFresh}
               onClick={() => dispatch({ type: "managerOpened", seed: null })}
             >
               <Settings2Icon data-icon="inline-start" />
@@ -418,7 +420,7 @@ export function TaskTemplateControls({
               type="button"
               variant="ghost"
               size="sm"
-              disabled={!description.trim() || !goal.trim()}
+              disabled={!templatesFresh || !description.trim() || !goal.trim()}
               onClick={() =>
                 dispatch({
                   type: "managerOpened",

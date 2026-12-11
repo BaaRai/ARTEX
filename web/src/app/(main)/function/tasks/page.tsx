@@ -127,8 +127,9 @@ import { api } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
-import { POLL, refreshQueries, writeQueriesData } from "@/lib/query/client";
+import { isFreshRead, POLL, refreshQueries, writeQueriesData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
   Company,
@@ -474,8 +475,7 @@ export default function TasksPage() {
   );
 
   const loadedCategories = categoriesQuery.data;
-  const categoriesFresh =
-    categoriesQuery.isSuccess && categoriesQuery.isFetchedAfterMount && !categoriesQuery.isFetching;
+  const categoriesFresh = isFreshRead(categoriesQuery);
   React.useEffect(() => {
     if (!loadedCategories || !categoriesFresh) return;
     if (categoryFilter === "all" || categoryFilter === UNCATEGORIZED_VALUE) return;
@@ -1163,7 +1163,7 @@ function ConcurrencySettingsDialog() {
           </DialogClose>
           <Button
             onClick={() => saveMutation.mutate({ enabled, limit: Math.max(1, Math.floor(Number(limit) || 5)) })}
-            disabled={loading || saving}
+            disabled={loading || saving || !isFreshRead(settingsQuery)}
           >
             {saving && <Loader2Icon className="animate-spin" />} {t("Save")}
           </Button>
@@ -1723,22 +1723,14 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const archives = archivesQuery.data?.items ?? NO_ARCHIVES;
   const total = archivesQuery.data?.total ?? 0;
   const loading = archivesQuery.isPending;
-  const archivesFresh =
-    archivesQuery.isSuccess &&
-    !archivesQuery.isPlaceholderData &&
-    archivesQuery.isFetchedAfterMount &&
-    !archivesQuery.isFetching;
+  const archivesFresh = isFreshRead(archivesQuery) && !archivesQuery.isPlaceholderData;
 
   React.useEffect(() => {
     if (!archivesFresh) return;
     dispatch({ type: "selection/pruned", keep: archives.map((archive) => archive.id) });
   }, [archives, archivesFresh]);
 
-  React.useEffect(() => {
-    if (archivesQuery.error && archivesQuery.errorUpdatedAt) {
-      toast.error(t("Failed to load the archive list: {error}", { error: archivesQuery.error.message }));
-    }
-  }, [archivesQuery.error, archivesQuery.errorUpdatedAt]);
+  useQueryErrorToast(archivesQuery, (message) => t("Failed to load the archive list: {error}", { error: message }));
 
   React.useEffect(() => {
     if (!archivesQuery.dataUpdatedAt) return;

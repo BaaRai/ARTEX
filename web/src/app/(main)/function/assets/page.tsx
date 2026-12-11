@@ -64,7 +64,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { httpHref } from "@/lib/http-href";
-import { refreshQueries } from "@/lib/query/client";
+import { isFreshRead, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { httpStatusTone } from "@/lib/status";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
@@ -147,7 +147,7 @@ export default function AssetsPage() {
   // Companies + per-type counts (tab badges) — loaded on demand, no background polling.
   const companiesQuery = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies });
   const companies = companiesQuery.data ?? [];
-  const companiesFresh = companiesQuery.isSuccess && companiesQuery.isFetchedAfterMount && !companiesQuery.isFetching;
+  const companiesFresh = isFreshRead(companiesQuery);
   const counts = useQuery({ queryKey: queryKeys.assetCounts(), queryFn: () => api.assetCounts() }).data ?? {};
 
   // Manual refresh: reload counts/companies and re-fetch the current page.
