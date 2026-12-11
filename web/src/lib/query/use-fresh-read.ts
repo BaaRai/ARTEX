@@ -5,39 +5,44 @@ import { toast } from "sonner";
 
 import { t } from "@/i18n";
 
-import { watchFreshRead } from "./fresh-read";
+import { type ReadState, watchFreshRead } from "./fresh-read";
 
-export function useFreshRead(queryKey: QueryKey, { enabled = true }: { enabled?: boolean } = {}) {
+const NOT_READ: ReadState = { fresh: false, seen: false };
+
+export function retryToast(id: string, message: string, retry: () => Promise<void>) {
+  toast.error(t("Load failed: {error}", { error: message }), {
+    id,
+    duration: Number.POSITIVE_INFINITY,
+    action: {
+      label: t("Retry"),
+      onClick: (event) => {
+        event.preventDefault();
+        void retry();
+      },
+    },
+  });
+}
+
+export function useFreshRead(queryKey: QueryKey, { enabled = true }: { enabled?: boolean } = {}): ReadState {
   const queryClient = useQueryClient();
   const keyHash = hashKey(queryKey);
   const keyRef = React.useRef(queryKey);
   keyRef.current = queryKey;
-  const [freshFor, setFreshFor] = React.useState<string | null>(null);
+  const [state, setState] = React.useState<{ key: string; read: ReadState } | null>(null);
   React.useEffect(() => {
-    setFreshFor(null);
+    setState(null);
     if (!enabled) return;
     const watch = watchFreshRead(queryClient, keyRef.current, {
-      onChange: (fresh) => {
-        setFreshFor(fresh ? keyHash : null);
-        if (fresh) toast.dismiss(keyHash);
+      onChange: (_key, read) => {
+        setState({ key: keyHash, read });
+        if (read.fresh) toast.dismiss(keyHash);
       },
-      onFailed: (error, retry) =>
-        toast.error(t("Load failed: {error}", { error: error.message }), {
-          id: keyHash,
-          duration: Number.POSITIVE_INFINITY,
-          action: {
-            label: t("Retry"),
-            onClick: (event) => {
-              event.preventDefault();
-              void retry();
-            },
-          },
-        }),
+      onFailed: (_key, error, retry) => retryToast(keyHash, error.message, retry),
     });
     return () => {
       watch.stop();
       toast.dismiss(keyHash);
     };
   }, [queryClient, keyHash, enabled]);
-  return enabled && freshFor === keyHash;
+  return enabled && state?.key === keyHash ? state.read : NOT_READ;
 }

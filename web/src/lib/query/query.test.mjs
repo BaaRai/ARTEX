@@ -31,17 +31,24 @@ function observe(client, queryKey, queryFn) {
   return observer.subscribe(() => undefined);
 }
 
-function track(client, queryKey) {
-  const seen = { fresh: false, failed: 0, retry: null };
-  const watch = watchFreshRead(client, queryKey, {
-    onChange: (fresh) => {
-      seen.fresh = fresh;
+function track(client, queryKey, options) {
+  const seen = { fresh: false, seen: false, failed: 0, retry: null, byKey: new Map() };
+  const watch = watchFreshRead(
+    client,
+    queryKey,
+    {
+      onChange: (key, state) => {
+        seen.fresh = state.fresh;
+        seen.seen = state.seen;
+        seen.byKey.set(JSON.stringify(key), state);
+      },
+      onFailed: (_key, _error, retry) => {
+        seen.failed++;
+        seen.retry = retry;
+      },
     },
-    onFailed: (_error, retry) => {
-      seen.failed++;
-      seen.retry = retry;
-    },
-  });
+    options,
+  );
   return { seen, watch };
 }
 
@@ -175,4 +182,38 @@ test("refreshQueries replaces an in-flight read with a new one", async () => {
   assert.equal(client.getQueryData(key), "new");
   assert.equal(server.calls, 2);
   unsubscribe();
+});
+
+test("seen stays true after a later failure; fresh does not", async () => {
+  const client = newClient();
+  const key = ["seen"];
+  const server = fakeServer("v1");
+  const unsubscribe = observe(client, key, server.queryFn);
+  const { seen, watch } = track(client, key);
+  await sleep(80);
+  server.failures = 1;
+  await client.refetchQueries({ queryKey: key });
+  assert.equal(seen.fresh, false);
+  assert.equal(seen.seen, true);
+  watch.stop();
+  unsubscribe();
+});
+
+test("a prefix watch tracks each key on its own", async () => {
+  const client = newClient();
+  const ok = fakeServer("a");
+  const bad = fakeServer("b");
+  bad.failures = 2;
+  const unsubscribeA = observe(client, ["vis", 1], ok.queryFn);
+  const unsubscribeB = observe(client, ["vis", 2], bad.queryFn);
+  const { seen, watch } = track(client, ["vis"], { exact: false });
+  await sleep(80);
+  assert.deepEqual(seen.byKey.get(JSON.stringify(["vis", 1])), { fresh: true, seen: true });
+  assert.deepEqual(seen.byKey.get(JSON.stringify(["vis", 2])), { fresh: false, seen: false });
+  await seen.retry();
+  await sleep(10);
+  assert.deepEqual(seen.byKey.get(JSON.stringify(["vis", 2])), { fresh: true, seen: true });
+  watch.stop();
+  unsubscribeA();
+  unsubscribeB();
 });
