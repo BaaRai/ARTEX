@@ -184,8 +184,11 @@ function TaskLLMControl({
   if (exhausted) saveLabel = t("Save and reset");
   if (saving) saveLabel = t("Saving");
 
+  const openedWith = React.useRef("");
   const syncDraft = React.useCallback(() => {
-    dispatch({ type: "draftReset", draft: taskLLMDraft(task) });
+    const draft = taskLLMDraft(task);
+    openedWith.current = JSON.stringify(draft);
+    dispatch({ type: "draftReset", draft });
   }, [task]);
 
   const handleOpenChange = (next: boolean) => {
@@ -254,14 +257,18 @@ function TaskLLMControl({
           <Button
             type="button"
             size="sm"
-            onClick={() =>
+            onClick={() => {
+              if (JSON.stringify(taskLLMDraft(task)) !== openedWith.current) {
+                syncDraft();
+                return;
+              }
               save.mutate({
                 taskId: task.id,
                 profileIDs: profileIDs.map(Number),
                 activeProfileID: activeProfileID ? Number(activeProfileID) : undefined,
                 rotate: llmRotate,
-              })
-            }
+              });
+            }}
             disabled={saving || !ready}
           >
             {saving && <Spinner data-icon="inline-start" />}

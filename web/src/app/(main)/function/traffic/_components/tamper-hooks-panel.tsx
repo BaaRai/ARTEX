@@ -197,7 +197,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
   };
 
   const handleSave = () => {
-    if (editor) save.mutate(editor);
+    if (editor && hooksFresh) save.mutate(editor);
   };
 
   const remove = useMutation({
@@ -749,7 +749,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
               <Button type="button" variant="outline" onClick={closeEditor} disabled={save.isPending}>
                 {t("Cancel")}
               </Button>
-              <Button type="button" onClick={handleSave} disabled={save.isPending}>
+              <Button type="button" onClick={handleSave} disabled={save.isPending || !hooksFresh}>
                 {save.isPending && <Loader2Icon className="size-3.5 animate-spin" />}
                 {editor?.mode === "edit" ? t("Save changes") : t("Create hook")}
               </Button>

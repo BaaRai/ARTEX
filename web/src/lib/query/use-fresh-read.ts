@@ -38,6 +38,7 @@ export function useFreshRead(
         setFreshFor(null);
         toast.error(t("Load failed: {error}", { error: action.error.message }), {
           id: keyHash,
+          duration: Number.POSITIVE_INFINITY,
           action: { label: t("Retry"), onClick: () => void read() },
         });
       }

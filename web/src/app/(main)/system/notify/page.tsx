@@ -66,6 +66,7 @@ export default function NotifyPage() {
   const queryClient = useQueryClient();
   const metaQuery = useQuery({ queryKey: queryKeys.notifyMeta(), queryFn: api.notifyMeta });
   const meta = metaQuery.data ?? null;
+  const metaFresh = useFreshRead(queryKeys.notifyMeta());
   const switchWrote = React.useRef(false);
   React.useEffect(() => {
     const m = metaQuery.data;
@@ -276,6 +277,7 @@ export default function NotifyPage() {
   });
 
   function submitGlobal() {
+    if (!metaFresh) return;
     // Checked before anything is sent: the backend applies the fields of one PUT in order,
     // so a 400 on a limit would leave the URL and digest interval already saved.
     if (limitInvalid(summaryMax, SUMMARY_LIMIT_MAX)) {
@@ -412,7 +414,7 @@ export default function NotifyPage() {
             </p>
           </div>
           <div className="sm:col-span-2">
-            <Button onClick={submitGlobal} disabled={globalSaving}>
+            <Button onClick={submitGlobal} disabled={globalSaving || !metaFresh}>
               {t("Save global settings")}
             </Button>
           </div>

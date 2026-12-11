@@ -627,9 +627,9 @@ export default function FindingsPage() {
     save.mutate(
       { finding: f, fields },
       {
-        onSuccess: (updated) => {
+        onSuccess: () => {
           if (editBase.current !== base) return;
-          editBase.current = { name: updated.name ?? "", vulnclass: updated.vulnclass, severity: updated.severity };
+          editBase.current = { ...base, ...fields };
         },
       },
     );

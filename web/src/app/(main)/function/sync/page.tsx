@@ -86,6 +86,7 @@ function ScopeSentryPanel() {
   return (
     <div className="space-y-4">
       <DataSourceCard
+        ready={statusFresh}
         status={status}
         loading={loadingStatus}
         onRefresh={() => void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true })}
@@ -116,11 +117,13 @@ function ScopeSentryPanel() {
 // ── Data source status card ─────────────────────────────────────────────────────────────
 
 function DataSourceCard({
+  ready,
   status,
   loading,
   onChanged,
   onRefresh,
 }: {
+  ready: boolean;
   status: SSStatus | null;
   loading: boolean;
   onChanged: () => void;
@@ -155,6 +158,7 @@ function DataSourceCard({
   const busy = createMutation.isPending || saveMutation.isPending;
   const create = () => createMutation.mutate();
   const save = () => {
+    if (!ready) return;
     if (!url.trim()) return toast.error(t("Please enter the MCP URL"));
     saveMutation.mutate();
   };
@@ -208,7 +212,7 @@ function DataSourceCard({
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <Button onClick={save} disabled={busy}>
+              <Button onClick={save} disabled={busy || !ready}>
                 {t("Save & enable")}
               </Button>
               {status.enabled && status.tools.length > 0 && (

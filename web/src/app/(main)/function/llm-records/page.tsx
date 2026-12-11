@@ -142,13 +142,16 @@ export default function LLMRecordsPage() {
   // claim "recording is off" while the answer is still in flight.
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
   const settingsFresh = useFreshRead(queryKeys.settings());
+  const latestRecording = React.useRef(0);
   const setRecording = useMutation({
-    mutationFn: (on: boolean) => api.setSettings({ llm_record: on }),
-    onSuccess: (s) => writeQueryData(queryClient, queryKeys.settings(), s),
+    mutationFn: ({ on }: { on: boolean; seq: number }) => api.setSettings({ llm_record: on }),
+    onSuccess: (s, { seq }) => {
+      if (seq === latestRecording.current) void writeQueryData(queryClient, queryKeys.settings(), s);
+    },
   });
   const recKnown = settingsQuery.data !== undefined;
   // Optimistic: show the new value while the request is in flight.
-  const recEnabled = setRecording.isPending ? setRecording.variables : !!settingsQuery.data?.llm_record;
+  const recEnabled = setRecording.isPending ? setRecording.variables.on : !!settingsQuery.data?.llm_record;
   const recBusy = setRecording.isPending;
 
   // Inline detail panel (Burp-style split, not a dialog), tracked in the URL.
@@ -291,7 +294,7 @@ export default function LLMRecordsPage() {
             id="llm-rec-toggle"
             size="sm"
             checked={recEnabled}
-            onCheckedChange={(on) => setRecording.mutate(on)}
+            onCheckedChange={(on) => setRecording.mutate({ on, seq: ++latestRecording.current })}
             disabled={recBusy || !settingsFresh}
           />
           <label
