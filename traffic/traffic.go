@@ -7,6 +7,7 @@ package traffic
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -277,6 +278,23 @@ type Traffic struct {
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
+	// Upstream routes of the client connections (capture.go). conns maps the
+	// peer address of each live client connection to its ClientConn.Id, and
+	// routes maps that id to the connection's *upstreamRoute once its first
+	// request decided it. pinned holds the route PinUpstream registered for
+	// a connection that has not sent a request yet, by the same address, and
+	// pinTickets the upstreamPin of each pin by its ticket.
+	conns      sync.Map
+	routes     sync.Map
+	pinned     sync.Map
+	pinTickets sync.Map
+	// captureToken authenticates the capture marker of a sandbox egress
+	// proxy (CaptureToken).
+	captureToken string
+	// The loopback leg of PinUpstream, started on first use.
+	pinLegOnce sync.Once
+	pinLegAddr string
+	pinLegErr  error
 	// rewriteRules is the compiled snapshot of the rewrite rules, replaced as a
 	// whole by SetRewriteRules and applied by the sink (rewrite_flow.go).
 	rewriteRules atomic.Pointer[rewrite.Set]
@@ -333,7 +351,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable()}
+	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), captureToken: rand.Text()}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err
@@ -383,7 +401,25 @@ func Open(dir, addr string) (*Traffic, error) {
 	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	//
+	// A connection from a sandbox egress proxy, or one a panel tool pinned
+	// (capture.go), goes through its leg instead: the target is then dialled
+	// under the task policy. The egress proxy dials it from the sandbox,
+	// whatever the global proxy; a pin opens the address its policy approved
+	// from here, through the global proxy when one is set (openUpstream). The
+	// route is decided by admit on the connection's first request, which is
+	// also where a capture marker without the capture token is refused.
+	p.SetAuthProxy(t.admit)
+	p.SetUpstreamProxy(func(req *http.Request) (*url.URL, error) {
+		route, err := t.route(req)
+		if err != nil {
+			return nil, err
+		}
+		if route.leg != nil {
+			return route.leg, nil
+		}
+		return t.upstream.Load(), nil
+	})
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
