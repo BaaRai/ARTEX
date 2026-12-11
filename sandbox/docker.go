@@ -654,6 +654,18 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 }
 
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
+// taskResolverFile renders the per-task resolver file bound into the egress
+// proxy. Docker's Dns option only feeds the embedded resolver (127.0.0.11),
+// which never answers under the gVisor runtime.
+func taskResolverFile(servers []string) []byte {
+	var rb strings.Builder
+	for _, d := range servers {
+		rb.WriteString("nameserver " + d + "\n")
+	}
+	rb.WriteString("options edns0\n")
+	return []byte(rb.String())
+}
+
 func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, epoch *uint64) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
@@ -752,6 +764,15 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		// to the pre-feature form for ARTEX_TASK_DNS-less deployments.
 		if len(b.cfg.TaskDNS) > 0 {
 			proxySpec["HostConfig"].(map[string]any)["Dns"] = b.cfg.TaskDNS
+			// Docker's Dns option only feeds the embedded resolver (127.0.0.11),
+			// which never answers under the gVisor runtime: mount a resolver
+			// file so the proxy's name lookups go straight to the configured
+			// servers. The proxy is the task's only name-resolving container.
+			if err := os.WriteFile(filepath.Join(b.localAuditDir(taskID), "resolv.conf"), taskResolverFile(b.cfg.TaskDNS), 0o644); err != nil {
+				return nil, fmt.Errorf("write task resolver file: %w", err)
+			}
+			hostCfg := proxySpec["HostConfig"].(map[string]any)
+			hostCfg["Binds"] = append(hostCfg["Binds"].([]string), b.hostAuditDir(ctx, taskID)+"/resolv.conf:/etc/resolv.conf:ro")
 		}
 		pid, err := b.createContainer(ctx, proxyName, proxySpec)
 		if err != nil {
