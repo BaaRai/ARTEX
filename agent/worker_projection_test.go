@@ -248,3 +248,112 @@ func TestWorkerIntentProjectionKeepsTaskCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerIntentProjectionIncludesAssetAnchoredFactsFrontierAndCapabilities(t *testing.T) {
+	d, ts, taskID := impactFixture(t)
+	as := d.Assets()
+	tools := NewToolSet(ts, "worker")
+	tools.SetTaskID(taskID)
+	tools.SetAssetStore(as, as.Companies())
+	tools.SetCoverageEnabled(true)
+
+	sharedAssetID, err := as.UpsertEndpoint(db.UpsertEndpointReq{
+		URL:    "https://api.alpha.test/admin",
+		Method: "POST",
+		TaskID: taskID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelatedAssetID, err := as.UpsertEndpoint(db.UpsertEndpointReq{
+		URL:    "https://other.beta.test/items",
+		Method: "GET",
+		TaskID: taskID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Fact anchored to sharedAssetID without repeating the hostname in prose.
+	if _, err := ts.AddNode(db.KindFact, map[string]any{
+		"summary": "POST /admin returned 403 for anon",
+		"outcome": "negative",
+	}, 5, "confirmed", "worker-1", []int64{sharedAssetID}); err != nil {
+		t.Fatal(err)
+	}
+	// Unrelated fact on another asset and host must still be omitted.
+	if _, err := ts.AddNode(db.KindFact, map[string]any{
+		"summary": "GET /status returned 200 on https://other.beta.test",
+	}, 5, "confirmed", "worker-2", []int64{unrelatedAssetID}); err != nil {
+		t.Fatal(err)
+	}
+	// Cross-host held capability must be surfaced in HeldCapabilities, while a
+	// closed capability is not.
+	if _, err := ts.AddNode(db.KindFact, map[string]any{
+		"subtype":    db.FactSubtypeCapability,
+		"status":     "held",
+		"holder":     "member_session",
+		"verb":       "read_export",
+		"object":     "billing_reports",
+		"confidence": "observed",
+		"verified":   true,
+		"evidence":   "HTTP 200 export JSON",
+	}, 7, "confirmed", "worker-3", []int64{unrelatedAssetID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ts.AddNode(db.KindFact, map[string]any{
+		"subtype":    db.FactSubtypeCapability,
+		"status":     "closed",
+		"holder":     "anon",
+		"verb":       "write_admin",
+		"object":     "settings",
+		"confidence": "observed",
+		"evidence":   "HTTP 403",
+	}, 5, "confirmed", "worker-3", []int64{unrelatedAssetID}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Coverage frontier has one matching cell (by asset_id), one matching cell
+	// (by target host), and one unrelated cell that must be filtered out.
+	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return db.BuildFrontierSummary(db.TaskModeCoverage, "web_api", []string{"idor_bola", "injection"}, []db.FrontierCell{
+			{Surface: "/admin", RiskArea: "idor_bola", Actor: "alice", State: db.FrontierStateUntested, AssetID: sharedAssetID},
+			{Surface: "https://api.alpha.test/orders", RiskArea: "injection", State: db.FrontierStateUntested},
+			{Surface: "https://other.beta.test/items", RiskArea: "idor_bola", State: db.FrontierStateUntested, AssetID: unrelatedAssetID},
+		}, 20), nil
+	}
+
+	intentID, err := ts.AddNode(db.KindIntent, map[string]any{
+		"summary":   "Check authorization on https://api.alpha.test",
+		"asset_ids": []int64{sharedAssetID},
+	}, 8, "running", "planner", []int64{sharedAssetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := ts.GetNode(intentID)
+	if err != nil || intent == nil {
+		t.Fatalf("GetNode intent: %v", err)
+	}
+
+	proj := tools.buildWorkerIntentProjection(context.Background(), intent)
+	if len(proj.TargetFacts) != 1 || proj.OmittedFacts != 1 {
+		t.Fatalf("expected 1 asset-anchored fact and 1 omitted, got %d facts / %d omitted (%+v)", len(proj.TargetFacts), proj.OmittedFacts, proj.TargetFacts)
+	}
+	if len(proj.HeldCapabilities) != 1 || proj.HeldCapabilities[0]["verb"] != "read_export" {
+		t.Fatalf("expected 1 held capability, got %+v", proj.HeldCapabilities)
+	}
+	if len(proj.FrontierCells) != 2 {
+		t.Fatalf("expected 2 matching frontier cells, got %d (%+v)", len(proj.FrontierCells), proj.FrontierCells)
+	}
+	env := newDataEnvelope()
+	rendered := renderWorkerIntentProjection(proj, env)
+	inside, outside := splitFrames(t, rendered, env.nonce)
+	for _, want := range []string{"POST /admin returned 403 for anon", "read_export", "https://api.alpha.test/orders", `"actor":"alice"`} {
+		if !strings.Contains(inside, want) || strings.Contains(outside, want) {
+			t.Errorf("expected %q strictly inside data envelope frame:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "other.beta.test") {
+		t.Fatalf("unrelated host leaked into projection:\n%s", rendered)
+	}
+}
