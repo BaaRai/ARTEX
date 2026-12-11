@@ -154,3 +154,43 @@ func TestRenderCoverageFrontierEnvelope(t *testing.T) {
 		t.Fatalf("goal mode must render empty frontier block, got %q", goalOut)
 	}
 }
+
+func TestInsertAssetsSeedsCoverageFrontier(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("insert frontier seed", "check coverage seed on insert_assets", db.TaskCreateOptions{
+		TaskMode:            db.TaskModeCoverage,
+		CoverageRiskClasses: []string{"route_discovery", "idor_bola"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	as := d.Assets()
+	tools := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
+	tools.SetTaskID(task.ID)
+	tools.SetAssetStore(as, as.Companies())
+	tools.SetCoverageEnabled(true)
+
+	res := callGuardTool(t, tools.insertAssets(), `{"assets":[{"type":"endpoint","url":"https://api.example.test/v2/invoices","method":"GET"}]}`)
+	if res.IsError {
+		t.Fatalf("insert_assets failed: %s", res.Flatten())
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.OpenCount != 2 {
+		t.Fatalf("expected 2 seeded frontier cells after insert_assets, got %d (%+v)", rep.OpenCount, rep.TopUncovered)
+	}
+	if rep.TopUncovered[0].RiskArea != "route_discovery" || rep.TopUncovered[0].Surface != "https://api.example.test/v2/invoices" {
+		t.Fatalf("expected route_discovery ranked first for inserted endpoint, got %+v", rep.TopUncovered)
+	}
+}
