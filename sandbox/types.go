@@ -19,6 +19,7 @@ const (
 	EnvProxyImage    = "ARTEX_EGRESS_PROXY_IMAGE"
 	EnvWorkspaceRoot = "ARTEX_WORKSPACE_ROOT"
 	EnvAuditRoot     = "ARTEX_AUDIT_ROOT"
+	EnvKeysRoot      = "ARTEX_KEYS_ROOT"
 	EnvTaskNetPrefix = "ARTEX_TASK_NET_PREFIX"
 	EnvEgressNet     = "ARTEX_EGRESS_NET"
 	EnvRunnerBackend = "ARTEX_RUNNER_BACKEND"
@@ -32,6 +33,7 @@ const (
 	DefaultProxyImage    = "artex-egress-proxy:local"
 	DefaultWorkspaceRoot = "/app/data/tasks"
 	DefaultAuditRoot     = "/app/data/egress-audit"
+	DefaultKeysRoot      = "/app/keys"
 	DefaultTaskNetPrefix = "artex-task-"
 	DefaultEgressNet     = "egress-net"
 
@@ -94,6 +96,13 @@ const (
 
 	// WorkerPycachePrefix is prebuilt by Dockerfile.worker on the read-only rootfs.
 	WorkerPycachePrefix = "/usr/local/lib/artex-pycache"
+
+	// WorkerExtraBindRoot is the dedicated, root-owned, read-only container
+	// prefix under which operator-configured extra bind mounts may land. Keeping
+	// extra binds strictly outside /workspace prevents unprivileged workers and
+	// MCP containers (which can write to /workspace) from planting symlinks on
+	// mount targets across worker restarts or concurrent container launches.
+	WorkerExtraBindRoot = "/mnt/extra"
 )
 
 // Typed client / runner errors.
