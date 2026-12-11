@@ -360,7 +360,11 @@ export default function AssetsPage() {
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end gap-1.5">
-                          <EditScopeDialog company={c} ready={companiesFresh} onSaved={refresh} />
+                          <EditScopeDialog
+                            company={c}
+                            ready={companiesFresh && !companiesQuery.isFetching}
+                            onSaved={refresh}
+                          />
                           <AppendScopeDialog company={c} onSaved={refresh} />
                           <Button
                             variant="ghost"

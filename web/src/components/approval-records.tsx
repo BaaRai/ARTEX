@@ -943,6 +943,10 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
 
   const reload = useMutation({
     mutationFn: async () => {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: historyKey, exact: true }),
+        queryClient.cancelQueries({ queryKey: queryKeys.interceptPending(), exact: true }),
+      ]);
       await Promise.all([historyQuery.refetch(), pendingQuery.refetch()]);
       dispatch({ type: "revisionBumped" });
     },

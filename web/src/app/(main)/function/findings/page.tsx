@@ -591,17 +591,15 @@ export default function FindingsPage() {
       dispatch({ type: "rowCollapsed" });
       return;
     }
-    dispatch({
-      type: "rowExpanded",
-      key,
-      findingId: f.finding_id ?? null,
-      edit: { name: f.name ?? "", vulnclass: f.vulnclass, severity: f.severity },
-    });
+    const edit = { name: f.name ?? "", vulnclass: f.vulnclass, severity: f.severity };
+    editBase.current = edit;
+    dispatch({ type: "rowExpanded", key, findingId: f.finding_id ?? null, edit });
   };
 
   // saveEdit saves the expanded row's name/category/severity, writes back to the local list and refreshes stats (the category dropdown / severity counts may change).
+  const editBase = React.useRef<FindingEdit | null>(null);
   const save = useMutation({
-    mutationFn: ({ finding, fields }: { finding: Finding; fields: FindingEdit }) =>
+    mutationFn: ({ finding, fields }: { finding: Finding; fields: Partial<FindingEdit> }) =>
       api.updateFinding(finding.finding_id as string, fields),
     onSuccess: (updated, { finding: f }) => {
       setFindings(f, (cur) =>
@@ -619,11 +617,14 @@ export default function FindingsPage() {
   });
   const saving = save.isPending;
   const saveEdit = (f: Finding) => {
-    if (!f.finding_id || !edit) return;
-    save.mutate({
-      finding: f,
-      fields: { name: edit.name.trim(), vulnclass: edit.vulnclass.trim(), severity: edit.severity },
-    });
+    const base = editBase.current;
+    if (!f.finding_id || !edit || !base) return;
+    const fields: Partial<FindingEdit> = {};
+    if (edit.name.trim() !== base.name) fields.name = edit.name.trim();
+    if (edit.vulnclass.trim() !== base.vulnclass) fields.vulnclass = edit.vulnclass.trim();
+    if (edit.severity !== base.severity) fields.severity = edit.severity;
+    if (Object.keys(fields).length === 0) return;
+    save.mutate({ finding: f, fields });
   };
 
   // deleteFinding deletes one vulnerability (with confirmation): on success it removes it from the list, collapses the row, and refreshes stats.

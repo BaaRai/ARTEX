@@ -410,8 +410,8 @@ export default function SkillsPage() {
     dispatch({ type: "detailMcpsSet", mcps: sk?.mcps ?? [] });
   }, [selected, skills]);
 
-  const fileLoadedFor = React.useRef<Selected | null>(null);
-  const fileLoading = openFile !== null && fileLoadedFor.current !== selected && !fileQuery.isError;
+  const [fileLoadedFor, setFileLoadedFor] = React.useState<Selected | null>(null);
+  const fileLoading = openFile !== null && fileLoadedFor !== selected && !fileQuery.isError;
   const selectedAt = React.useRef(0);
   React.useEffect(() => {
     if (!selected || selected.path === null) {
@@ -426,10 +426,10 @@ export default function SkillsPage() {
   }, [selected, queryClient]);
   React.useEffect(() => {
     if (!selected || selected.path === null || fileQuery.data === undefined) return;
-    if (fileLoadedFor.current === selected || fileQuery.dataUpdatedAt < selectedAt.current) return;
-    fileLoadedFor.current = selected;
+    if (fileLoadedFor === selected || fileQuery.dataUpdatedAt < selectedAt.current) return;
+    setFileLoadedFor(selected);
     dispatch({ type: "fileLoaded", content: fileQuery.data });
-  }, [selected, fileQuery.data, fileQuery.dataUpdatedAt]);
+  }, [selected, fileQuery.data, fileQuery.dataUpdatedAt, fileLoadedFor]);
 
   // ── Inline create ─────────────────────────────────────────────────────────
   function startCreate(skill: string, inDir: string, kind: "file" | "dir") {

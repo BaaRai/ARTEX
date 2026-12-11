@@ -874,7 +874,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       {/* Triggers (P3, custom agents only) */}
       {isCustom && (
         <TabsContent value="triggers" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-          <AgentTriggersTab agentKey={agentKey} agent={detail?.agent} />
+          <AgentTriggersTab agentKey={agentKey} agent={formReady ? detail?.agent : undefined} />
         </TabsContent>
       )}
     </Tabs>
@@ -984,6 +984,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     trigger_merge_mode?: "by_task" | "all" | "none";
     trigger_max_parallel?: number;
   }) {
+    if (!agent) return;
     try {
       await api.saveAgentConfig(agentKey, patch);
     } catch (e) {
@@ -1022,6 +1023,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
 
   // submit creates or saves changes based on editingId; editing keeps the trigger's enabled state.
   function submit() {
+    if (!triggersFresh) return;
     const n = onInterval ? Math.max(1, Math.floor(Number(intervalSec) || 0)) : 0;
     if (n === 0 && !onFinding && !onGoalMet && !onTaskTimeout && !onToolCall && !onTaskCreate) {
       toast.error(t("Select at least one trigger condition"));
@@ -1381,7 +1383,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
         </div>
 
         <div className="flex items-center gap-2">
-          <Button size="sm" onClick={submit} disabled={saving}>
+          <Button size="sm" onClick={submit} disabled={saving || !triggersFresh}>
             <SaveIcon /> {editingId != null ? t("Save changes") : t("Add trigger")}
           </Button>
           {editingId != null && (
