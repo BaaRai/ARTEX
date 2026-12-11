@@ -25,7 +25,8 @@ import (
 // egress governor (see governedFetch). tools is not modified.
 // In ARTEX_SANDBOX=required mode each redirect hop is first checked against the
 // task's egress policy (sandboxRedirectCheck): through a proxy the sandbox
-// dialer only sees the proxy.
+// dialer only sees the proxy. When that proxy is the recording proxy
+// (SandboxProxyHop) the dialer opens it without the egress check.
 func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert string) []actool.CoreTool {
 	scope, scoped := intercept.TargetScopeFromContext(ctx)
 	gated := scoped && scope.Enabled != nil && scope.Enabled()
@@ -40,7 +41,7 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 			}
 			return SandboxEgressPolicy(ctx)
 		}
-		dialer = sandboxScopeDialContextDynamic("WebFetch", policyFn, dialer)
+		dialer = sandboxScopeDialContextDynamic("WebFetch", policyFn, SandboxProxyHop(proxy), dialer)
 		checkRedirect = sandboxRedirectCheckDynamic(policyFn, checkRedirect)
 		disableDirect = true
 	}
