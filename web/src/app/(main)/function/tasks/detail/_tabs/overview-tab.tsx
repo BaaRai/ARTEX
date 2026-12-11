@@ -126,6 +126,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const { pending: goalBusy, error: goalErr } = state.requests.goals;
   const { text: goalText, vulnclass: goalVuln } = state.goals.form;
   const { id: editingGoalId, text: editText, vulnclass: editVuln } = state.goals.editor;
+  // Inline operator-waiver form for a single goal (see waiveGoal below).
+  const [goalWaiveId, setGoalWaiveId] = React.useState<string | null>(null);
+  const [goalWaiveReason, setGoalWaiveReason] = React.useState("");
+  const [goalWaiveBusy, setGoalWaiveBusy] = React.useState(false);
+  const [goalWaiveErr, setGoalWaiveErr] = React.useState("");
   // Constraint management: constraint list + add form + inline edit state.
   const { items: constraints } = state.constraints;
   const { pending: conBusy, error: conErr } = state.requests.constraints;
@@ -195,6 +200,25 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       await api.deleteGoal(taskId, g.id);
     } catch {
       await loadGoals(); // delete failed: re-fetch to restore
+    }
+  };
+
+  // Operator waiver of a single goal. Kept in local state: it is a transient
+  // inline form, unlike the add/edit forms the reducer owns.
+  const waiveGoal = async (g: TaskGoal) => {
+    const reason = goalWaiveReason.trim();
+    if (!reason || goalWaiveBusy) return;
+    setGoalWaiveBusy(true);
+    setGoalWaiveErr("");
+    try {
+      await api.waiveGoal(taskId, g.id, reason);
+      setGoalWaiveId(null);
+      setGoalWaiveReason("");
+      await loadGoals();
+    } catch (e) {
+      setGoalWaiveErr(e instanceof Error ? e.message : t("Failed to save"));
+    } finally {
+      setGoalWaiveBusy(false);
     }
   };
 
@@ -489,7 +513,41 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           {goals.length > 0 ? (
             <div className="flex flex-col gap-1.5">
               {goals.map((g) =>
-                editingGoalId === g.id ? (
+                goalWaiveId === g.id ? (
+                  <div key={g.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
+                    <Input
+                      className="h-7 flex-1 text-sm"
+                      maxLength={MAX_WAIVER_REASON_LEN}
+                      placeholder={t("Reason for waiving (required, max 500 chars)")}
+                      value={goalWaiveReason}
+                      disabled={goalWaiveBusy}
+                      onChange={(e) => setGoalWaiveReason(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && canSubmitWaiver(goalWaiveReason)) void waiveGoal(g);
+                        if (e.key === "Escape") setGoalWaiveId(null);
+                      }}
+                      autoFocus
+                    />
+                    <Button
+                      size="sm"
+                      className="h-7 px-2.5 text-xs"
+                      disabled={goalWaiveBusy || !canSubmitWaiver(goalWaiveReason)}
+                      onClick={() => void waiveGoal(g)}
+                    >
+                      {t("Confirm waive")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      disabled={goalWaiveBusy}
+                      onClick={() => setGoalWaiveId(null)}
+                    >
+                      {t("Cancel")}
+                    </Button>
+                    {goalWaiveErr && <span className="text-xs text-red-500">{goalWaiveErr}</span>}
+                  </div>
+                ) : editingGoalId === g.id ? (
                   <div key={g.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
                     <Input
                       className="h-7 min-w-56 flex-1 text-sm"
@@ -541,15 +599,43 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                         {g.vulnclass}
                       </span>
                     )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy}
-                      onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
-                    >
-                      <PencilIcon className="size-3.5" />
-                    </Button>
+                    {g.state === "abandoned" && (g.waiver_reason || g.waived_by || g.waived_at) && (
+                      <span
+                        className="text-muted-foreground max-w-64 shrink-0 truncate text-xs"
+                        title={[g.waiver_reason, g.waived_by, g.waived_at].filter(Boolean).join(" · ")}
+                      >
+                        {g.waiver_reason ? `${t("Abandoned")}: ${g.waiver_reason}` : t("Abandoned")}
+                        {g.waived_by ? ` — ${g.waived_by}` : ""}
+                        {g.waived_at ? `, ${g.waived_at}` : ""}
+                      </span>
+                    )}
+                    {g.state === "open" && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 shrink-0 px-1.5"
+                        disabled={goalBusy}
+                        title={t("Waive")}
+                        onClick={() => {
+                          setGoalWaiveId(g.id);
+                          setGoalWaiveReason("");
+                          setGoalWaiveErr("");
+                        }}
+                      >
+                        <ShieldCheckIcon className="size-3.5 text-amber-500" />
+                      </Button>
+                    )}
+                    {g.state === "open" && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 shrink-0 px-1.5"
+                        disabled={goalBusy}
+                        onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
+                      >
+                        <PencilIcon className="size-3.5" />
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="ghost"

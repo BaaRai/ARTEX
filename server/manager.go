@@ -2403,6 +2403,25 @@ func (t *Task) NotifyGoalEdited(oldText, newText string) {
 	t.Notify()
 }
 
+// NotifyGoalWaived records that the operator waived a goal (via overview goal
+// management, {"state":"abandoned"} sign-off), then wakes the planner so the next
+// round spells out which goal was signed off and why, instead of the planner
+// having to infer it from the goal's new state. The event survives an
+// early-returning terminal round (drain happens after the gate).
+func (t *Task) NotifyGoalWaived(text, reason string) {
+	text, reason = strings.TrimSpace(text), strings.TrimSpace(reason)
+	if text == "" {
+		return
+	}
+	if reason == "" {
+		reason = "no reason recorded"
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal_waived", Detail: text + " — operator sign-off reason: " + reason})
+	t.trigMu.Unlock()
+	t.Notify()
+}
+
 // NotifyCancelled records that the human deleted intentID (reason = deletion reason), then
 // wakes the planner so the next round spells out which intent was removed and why.
 // summary is the intent's text captured before deletion — needed for hard delete,
