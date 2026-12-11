@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"golang.org/x/net/http/httpguts"
 )
 
 // ExternalExchange is one captured request/response pair handed in from
@@ -38,7 +39,7 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	if method == "" {
 		return fmt.Errorf("empty method for %q", e.URL)
 	}
-	if !validHeaderName(method) {
+	if !httpguts.ValidHeaderFieldName(method) {
 		return fmt.Errorf("invalid method %q", e.Method)
 	}
 	if err := validateExternalHeaders(e.RequestHeaders); err != nil {
@@ -131,7 +132,7 @@ VALUES(?,?,?,?,?,?,?)`,
 
 func validateExternalHeaders(h map[string]string) error {
 	for k, v := range h {
-		if !validHeaderName(k) {
+		if !httpguts.ValidHeaderFieldName(k) {
 			return fmt.Errorf("invalid header name %q", k)
 		}
 		if strings.ContainsAny(v, "\r\n\x00") {

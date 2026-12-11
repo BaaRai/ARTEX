@@ -971,12 +971,6 @@ function CompanyDialog({ onSaved }: { onSaved: () => void }) {
   const [busy, setBusy] = React.useState(false);
   const parsedScope = React.useMemo(() => parseCompanyScopeText(scopeText), [scopeText]);
 
-  React.useEffect(() => {
-    if (!open) return;
-    setName("");
-    setScopeText("");
-  }, [open]);
-
   const submit = async () => {
     if (!name.trim()) {
       toast.error(t("Please enter a company name"));
@@ -995,6 +989,8 @@ function CompanyDialog({ onSaved }: { onSaved: () => void }) {
         toast.warning(t("Company created, {added} scopes added; {invalid} invalid lines", { added, invalid }));
       else toast.success(t("Company created, {added} scopes added", { added }));
       setOpen(false);
+      setName("");
+      setScopeText("");
       onSaved();
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
@@ -1036,7 +1032,15 @@ function CompanyDialog({ onSaved }: { onSaved: () => void }) {
           </FieldGroup>
         </div>
         <SheetFooter className="flex-row justify-end gap-2 border-t p-4">
-          <Button variant="outline" onClick={() => setOpen(false)} disabled={busy}>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setName("");
+              setScopeText("");
+              setOpen(false);
+            }}
+            disabled={busy}
+          >
             {t("Cancel")}
           </Button>
           <Button onClick={submit} disabled={busy || !name.trim() || parsedScope.errors.length > 0}>

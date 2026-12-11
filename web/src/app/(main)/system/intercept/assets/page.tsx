@@ -107,12 +107,13 @@ export default function AssetInterceptPage() {
   const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.assetInterceptRules() });
 
   const save = useMutation({
-    mutationFn: async (payload: RuleForm) => {
-      if (editing) await api.updateAssetInterceptRule(editing.id, payload);
+    mutationFn: async ({ id, payload }: { id: number | null; payload: RuleForm }) => {
+      if (id !== null) await api.updateAssetInterceptRule(id, payload);
       else await api.createAssetInterceptRule(payload);
     },
-    onSuccess: () => {
-      toast.success(editing ? t("Rule updated") : t("Rule created"));
+    onSuccess: (_, { id }) => {
+      toast.success(id !== null ? t("Rule updated") : t("Rule created"));
+      if (id === null) draft.current = null;
       dispatch({ type: "editorOpenChanged", open: false });
       reload();
     },
@@ -120,13 +121,23 @@ export default function AssetInterceptPage() {
   });
   const saving = save.isPending;
 
+  const draft = React.useRef<RuleForm | null>(null);
+  React.useEffect(() => {
+    if (open && !editing) draft.current = form;
+  }, [open, editing, form]);
+
+  function openNew() {
+    dispatch({ type: "newRuleOpened" });
+    if (draft.current) dispatch({ type: "formFieldChanged", patch: draft.current });
+  }
+
   function handleSave() {
     const err = frontValidate(form);
     if (err) {
       toast.error(err);
       return;
     }
-    save.mutate({ ...form, pattern: form.pattern.trim() });
+    save.mutate({ id: editing?.id ?? null, payload: { ...form, pattern: form.pattern.trim() } });
   }
 
   async function handleDelete(rule: AssetInterceptRule) {
@@ -177,7 +188,7 @@ export default function AssetInterceptPage() {
             "Supports exact and fuzzy matching for domains / IPs / URLs, plus CIDR networks; ships with built-in fuzzy blocks for government (.gov / .gov.cn) and education (.edu / .edu.cn) sites",
           )}
         </p>
-        <Button onClick={() => dispatch({ type: "newRuleOpened" })} size="sm" className="shrink-0">
+        <Button onClick={openNew} size="sm" className="shrink-0">
           <PlusIcon className="h-4 w-4" />
           {t("Create rule")}
         </Button>
@@ -191,7 +202,7 @@ export default function AssetInterceptPage() {
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
               <BanIcon className="h-8 w-8 text-muted-foreground/40" />
               <p className="text-sm text-muted-foreground">{t("No asset interception rules yet")}</p>
-              <Button size="sm" variant="outline" onClick={() => dispatch({ type: "newRuleOpened" })}>
+              <Button size="sm" variant="outline" onClick={openNew}>
                 <PlusIcon className="h-4 w-4" />
                 {t("Create the first rule")}
               </Button>
@@ -338,7 +349,13 @@ export default function AssetInterceptPage() {
           </div>
 
           <SheetFooter className="border-t px-6 py-4 flex-row justify-end gap-2">
-            <Button variant="outline" onClick={() => dispatch({ type: "editorOpenChanged", open: false })}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (!editing) draft.current = null;
+                dispatch({ type: "editorOpenChanged", open: false });
+              }}
+            >
               {t("Cancel")}
             </Button>
             <Button onClick={handleSave} disabled={saving}>

@@ -48,6 +48,8 @@ export const queryKeys = {
       rewritten?: string;
       respMin?: string;
       respMax?: string;
+      since?: string;
+      until?: string;
       sort?: string;
       order?: string;
       company?: number | null;

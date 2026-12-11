@@ -12,6 +12,7 @@ import {
 } from "@/components/_state/task-template-controls.reducer";
 import {
   initialTaskTemplateManagerState,
+  type TemplateDraft,
   type TemplateSeed,
   taskTemplateManagerReducer,
 } from "@/components/_state/task-template-manager.reducer";
@@ -55,7 +56,13 @@ type TemplateInput = Parameters<typeof api.createTaskTemplate>[0];
 
 const NO_TEMPLATES: TaskTemplate[] = [];
 
+export type TaskTemplateDrafts = {
+  newDraft: TemplateDraft | null;
+  seedDraft: { key: string; draft: TemplateDraft } | null;
+};
+
 interface TaskTemplateManagerProps {
+  drafts: React.RefObject<TaskTemplateDrafts>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   templates: TaskTemplate[];
@@ -66,6 +73,7 @@ interface TaskTemplateManagerProps {
 }
 
 function TaskTemplateManager({
+  drafts,
   open,
   onOpenChange,
   templates,
@@ -76,6 +84,7 @@ function TaskTemplateManager({
 }: TaskTemplateManagerProps) {
   const [state, dispatch] = React.useReducer(taskTemplateManagerReducer, initialTaskTemplateManagerState);
   const { selectedID, draft } = state.editor;
+  const activeSeed = React.useRef("");
   const { deleteOpen } = state;
   const wasOpen = React.useRef(false);
 
@@ -87,21 +96,74 @@ function TaskTemplateManager({
     }).data ?? [];
 
   React.useEffect(() => {
-    if (open && !wasOpen.current) dispatch({ type: "managerOpened", seed, templates });
+    if (open && !wasOpen.current) {
+      activeSeed.current = seed ? JSON.stringify(seed) : "";
+      dispatch({ type: "managerOpened", seed, templates });
+      if (seed && drafts.current.seedDraft?.key === activeSeed.current)
+        dispatch({ type: "draftChanged", patch: drafts.current.seedDraft.draft });
+      if (!seed && drafts.current.newDraft) {
+        dispatch({ type: "newStarted" });
+        dispatch({ type: "draftChanged", patch: drafts.current.newDraft });
+      }
+    }
     wasOpen.current = open;
-  }, [open, seed, templates]);
+  }, [open, seed, templates, drafts]);
+
+  const stashDraft = () => {
+    if (selectedID != null) return;
+    if (activeSeed.current) {
+      drafts.current.seedDraft = { key: activeSeed.current, draft };
+      return;
+    }
+    drafts.current.newDraft =
+      draft.name.trim() ||
+      draft.description.trim() ||
+      draft.goal.trim() ||
+      draft.categoryID != null ||
+      draft.interceptRules.length
+        ? draft
+        : null;
+  };
+  const changeOpen = (next: boolean) => {
+    if (!next) stashDraft();
+    onOpenChange(next);
+  };
+
+  const selectTemplate = (template: TaskTemplate) => {
+    stashDraft();
+    activeSeed.current = "";
+    dispatch({ type: "templateSelected", template });
+  };
+
+  const startNew = () => {
+    stashDraft();
+    activeSeed.current = "";
+    dispatch({ type: "newStarted" });
+    if (drafts.current.newDraft) dispatch({ type: "draftChanged", patch: drafts.current.newDraft });
+  };
 
   const saveMutation = useMutation({
-    mutationFn: ({ id, input }: { id: number | null; input: TemplateInput }) =>
-      id == null ? api.createTaskTemplate(input) : api.updateTaskTemplate(id, input),
-    onSuccess: (template, { id }) => {
+    mutationFn: ({
+      id,
+      input,
+    }: {
+      id: number | null;
+      input: TemplateInput;
+      submitted: typeof state.editor;
+      submittedSeed: string;
+    }) => (id == null ? api.createTaskTemplate(input) : api.updateTaskTemplate(id, input)),
+    onSuccess: (template, { id, submitted, submittedSeed }) => {
       if (id == null) {
+        if (submittedSeed) {
+          if (drafts.current.seedDraft?.key === submittedSeed && drafts.current.seedDraft.draft === submitted.draft)
+            drafts.current.seedDraft = null;
+        } else if (drafts.current.newDraft === submitted.draft) drafts.current.newDraft = null;
         onCreated(template);
-        dispatch({ type: "templateCreated", template });
+        dispatch({ type: "templateCreated", template, submitted });
         toast.success(t("Template created"));
       } else {
         onUpdated(template);
-        dispatch({ type: "templateUpdated", template });
+        dispatch({ type: "templateUpdated", template, submitted });
         toast.success(t("Template updated"));
       }
     },
@@ -135,7 +197,10 @@ function TaskTemplateManager({
       toast.error(t("Fill in the template name, description, and goal"));
       return;
     }
-    saveMutation.mutate({ id: selectedID, input });
+    const submitted = state.editor;
+    const submittedSeed = activeSeed.current;
+    stashDraft();
+    saveMutation.mutate({ id: selectedID, input, submitted, submittedSeed });
   }
 
   function remove() {
@@ -148,7 +213,7 @@ function TaskTemplateManager({
 
   return (
     <>
-      <Sheet open={open} onOpenChange={onOpenChange}>
+      <Sheet open={open} onOpenChange={changeOpen}>
         <SheetContent className="grid h-full w-full! max-w-none! grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:w-[48rem]! sm:max-w-[48rem]!">
           <SheetHeader className="border-b px-6 py-5">
             <SheetTitle>{t("Task template management")}</SheetTitle>
@@ -160,12 +225,7 @@ function TaskTemplateManager({
           </SheetHeader>
           <div className="grid min-h-0 overflow-y-auto lg:grid-cols-[15rem_minmax(0,1fr)] lg:overflow-hidden">
             <div className="flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0">
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full"
-                onClick={() => dispatch({ type: "newStarted" })}
-              >
+              <Button type="button" variant="outline" className="w-full" onClick={startNew}>
                 <PlusIcon data-icon="inline-start" />
                 {t("Create template")}
               </Button>
@@ -182,7 +242,7 @@ function TaskTemplateManager({
                         "min-w-0 rounded-md px-2.5 py-2 text-left transition-colors",
                         selectedID === template.id ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
                       )}
-                      onClick={() => dispatch({ type: "templateSelected", template })}
+                      onClick={() => selectTemplate(template)}
                     >
                       <span className="block truncate font-medium text-sm">{template.name}</span>
                       <span className="block truncate text-muted-foreground text-xs">{template.description}</span>
@@ -274,7 +334,7 @@ function TaskTemplateManager({
                 {t("Delete template")}
               </Button>
             )}
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" onClick={() => changeOpen(false)}>
               {t("Close")}
             </Button>
             <Button type="button" disabled={saving} onClick={save}>
@@ -318,6 +378,7 @@ function TaskTemplateManager({
 }
 
 interface TaskTemplateControlsProps {
+  drafts: React.RefObject<TaskTemplateDrafts>;
   description: string;
   goal: string;
   categoryID?: number;
@@ -329,6 +390,7 @@ interface TaskTemplateControlsProps {
 }
 
 export function TaskTemplateControls({
+  drafts,
   description,
   goal,
   categoryID,
@@ -501,6 +563,7 @@ export function TaskTemplateControls({
       </AlertDialog>
 
       <TaskTemplateManager
+        drafts={drafts}
         open={managerOpen}
         onOpenChange={(open) => dispatch({ type: "managerOpenChanged", open })}
         templates={templates}

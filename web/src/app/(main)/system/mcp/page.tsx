@@ -54,7 +54,13 @@ export default function MCPPage() {
     void refreshQueries(queryClient, { queryKey: queryKeys.resourceVisibilityOf("mcp") });
   };
 
+  const draft = React.useRef<FormState | null>(null);
+  React.useEffect(() => {
+    if (open && !editing) draft.current = form;
+  }, [open, editing, form]);
+
   function setF(patch: Partial<FormState>) {
+    if (!editing) draft.current = { ...form, ...patch };
     dispatch({ type: "formFieldChanged", patch });
   }
 
@@ -75,6 +81,11 @@ export default function MCPPage() {
     return Object.entries(env ?? {})
       .map(([k, v]) => `${k}=${v}`)
       .join("\n");
+  }
+
+  function openAdd() {
+    dispatch({ type: "newServerOpened" });
+    if (draft.current) dispatch({ type: "formFieldChanged", patch: draft.current });
   }
 
   function openEdit(s: MCPServer) {
@@ -99,6 +110,7 @@ export default function MCPPage() {
     mutationFn: (server: Parameters<typeof api.saveMcpServer>[0]) => api.saveMcpServer(server),
     onSuccess: (_, server) => {
       toast.success(server.id !== undefined ? t("Saved") : t("MCP server added"));
+      if (server.id === undefined) draft.current = null;
       if (server.id === undefined) dispatch({ type: "editorChanged", patch: { open: false } });
       reload();
     },
@@ -344,7 +356,7 @@ export default function MCPPage() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <button
           type="button"
-          onClick={() => dispatch({ type: "newServerOpened" })}
+          onClick={openAdd}
           className="text-foreground/70 border-foreground/70 hover:bg-muted/60 hover:shadow-sm flex min-h-[116px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed transition"
         >
           <PlusIcon className="size-6" />

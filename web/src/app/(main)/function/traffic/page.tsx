@@ -112,6 +112,9 @@ export default function TrafficPage() {
 
   const queryClient = useQueryClient();
   const { applied } = filters;
+  // datetime-local uses the operator's timezone; the API always receives an explicit UTC offset.
+  const since = applied.since ? new Date(applied.since).toISOString() : "";
+  const until = applied.until ? new Date(applied.until).toISOString() : "";
   const listQuery = {
     host: applied.host,
     method: filters.method,
@@ -122,6 +125,8 @@ export default function TrafficPage() {
     rewritten: filters.rewritten,
     respMin: applied.respMin,
     respMax: applied.respMax,
+    since,
+    until,
     sort: sort.field,
     order: sort.direction,
     company: companyId,
@@ -179,10 +184,12 @@ export default function TrafficPage() {
     filters.input.path,
     filters.input.respMin,
     filters.input.respMax,
+    filters.input.since,
+    filters.input.until,
   ]);
 
   const hasAdvancedFilter =
-    Boolean(applied.body || applied.path || applied.respMin || applied.respMax) ||
+    Boolean(applied.body || applied.path || applied.respMin || applied.respMax || applied.since || applied.until) ||
     filters.status !== "all" ||
     filters.rewritten !== "all";
 
@@ -325,6 +332,8 @@ export default function TrafficPage() {
         rewritten: filters.rewritten,
         respMin: applied.respMin,
         respMax: applied.respMax,
+        since,
+        until,
       }),
     onSuccess: (meta) => {
       if (meta.truncated) {
@@ -726,6 +735,36 @@ export default function TrafficPage() {
                 className="h-8 w-24"
               />
             </div>
+            <label htmlFor="traffic-since" className="flex flex-wrap items-center gap-1 text-muted-foreground text-xs">
+              {t("Captured from")}
+              <Input
+                id="traffic-since"
+                type="datetime-local"
+                step={1}
+                max="9999-12-31T23:59:59"
+                value={filters.input.since}
+                onChange={(e) => {
+                  if (e.target.validity.valid)
+                    dispatch({ type: "filterInputChanged", field: "since", value: e.target.value });
+                }}
+                className="h-8 w-auto"
+              />
+            </label>
+            <label htmlFor="traffic-until" className="flex flex-wrap items-center gap-1 text-muted-foreground text-xs">
+              {t("Captured until")}
+              <Input
+                id="traffic-until"
+                type="datetime-local"
+                step={1}
+                max="9999-12-31T23:59:59"
+                value={filters.input.until}
+                onChange={(e) => {
+                  if (e.target.validity.valid)
+                    dispatch({ type: "filterInputChanged", field: "until", value: e.target.value });
+                }}
+                className="h-8 w-auto"
+              />
+            </label>
             {hasAdvancedFilter ? (
               <Button
                 variant="ghost"

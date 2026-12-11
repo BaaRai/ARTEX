@@ -484,7 +484,13 @@ export default function InterceptPage() {
 
   // ---- rule handlers ----
 
+  const draft = React.useRef<RuleForm | null>(null);
+  React.useEffect(() => {
+    if (open && !editing) draft.current = form;
+  }, [open, editing, form]);
+
   function set(patch: Partial<RuleForm>) {
+    if (!editing) draft.current = { ...form, ...patch };
     dispatch({ type: "formFieldChanged", patch });
   }
 
@@ -493,12 +499,18 @@ export default function InterceptPage() {
       rule ? api.updateInterceptRule(rule.id, form) : api.createInterceptRule(form),
     onSuccess: (_, rule) => {
       toast.success(rule ? t("Rule updated") : t("Rule created"));
+      if (!rule) draft.current = null;
       dispatch({ type: "editorChanged", patch: { open: false } });
       void load();
     },
     onError: (e) => toast.error(e.message),
   });
   const saving = saveRequest.isPending;
+
+  function openNew() {
+    dispatch({ type: "newRuleOpened" });
+    if (draft.current) dispatch({ type: "formFieldChanged", patch: draft.current });
+  }
 
   function handleSave() {
     if (!form.name.trim()) {
@@ -631,7 +643,7 @@ export default function InterceptPage() {
             <p className="text-xs text-muted-foreground">
               {t("Rules are matched one by one in priority order (higher numbers first); the first match wins")}
             </p>
-            <Button onClick={() => dispatch({ type: "newRuleOpened" })} size="sm" className="shrink-0">
+            <Button onClick={openNew} size="sm" className="shrink-0">
               <PlusIcon className="h-4 w-4" />
               {t("Create rule")}
             </Button>
@@ -645,7 +657,7 @@ export default function InterceptPage() {
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
                   <ShieldAlertIcon className="h-8 w-8 text-muted-foreground/40" />
                   <p className="text-sm text-muted-foreground">{t("No rules yet")}</p>
-                  <Button size="sm" variant="outline" onClick={() => dispatch({ type: "newRuleOpened" })}>
+                  <Button size="sm" variant="outline" onClick={openNew}>
                     <PlusIcon className="h-4 w-4" />
                     {t("Create the first rule")}
                   </Button>
@@ -919,7 +931,13 @@ export default function InterceptPage() {
           </div>
 
           <SheetFooter className="border-t px-6 py-4 flex-row justify-end gap-2">
-            <Button variant="outline" onClick={() => dispatch({ type: "editorChanged", patch: { open: false } })}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (!editing) draft.current = null;
+                dispatch({ type: "editorChanged", patch: { open: false } });
+              }}
+            >
               {t("Cancel")}
             </Button>
             <Button onClick={handleSave} disabled={saving}>

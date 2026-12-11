@@ -10,6 +10,8 @@ test("debounce applies every input trimmed and resets to the first page", () => 
     { type: "pagination/pageChanged", page: 3 },
     input("host", " example.test "),
     input("respMax", "1024 "),
+    input("since", "2026-06-01T08:00:00"),
+    input("until", "2026-06-01T09:00:00"),
     { type: "filtersDebounced" },
   ]);
   assert.deepEqual(s.filters.applied, {
@@ -19,6 +21,8 @@ test("debounce applies every input trimmed and resets to the first page", () => 
     path: "",
     respMin: "",
     respMax: "1024",
+    since: "2026-06-01T08:00:00",
+    until: "2026-06-01T09:00:00",
   });
   assert.equal(s.filters.input.host, " example.test ");
   assert.equal(s.pagination.page, 0);
@@ -39,6 +43,8 @@ test("clearing advanced filters keeps host/query and resets the page only if som
   const filtered = reduce([
     input("host", "a.test"),
     input("body", "token"),
+    input("since", "2026-06-01T08:00:00"),
+    input("until", "2026-06-01T09:00:00"),
     { type: "filtersDebounced" },
     { type: "statusFilterChanged", status: "4xx" },
     { type: "pagination/pageChanged", page: 2 },
@@ -47,6 +53,10 @@ test("clearing advanced filters keeps host/query and resets the page only if som
   assert.equal(cleared.filters.applied.host, "a.test");
   assert.equal(cleared.filters.input.body, "");
   assert.equal(cleared.filters.applied.body, "");
+  for (const slice of [cleared.filters.input, cleared.filters.applied]) {
+    assert.equal(slice.since, "");
+    assert.equal(slice.until, "");
+  }
   assert.equal(cleared.filters.status, "all");
   assert.equal(cleared.pagination.page, 0);
 
