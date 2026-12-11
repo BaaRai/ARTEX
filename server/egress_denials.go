@@ -24,13 +24,23 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 {
 		return nil
 	}
-	written, _, _, entries, _ := tailEgressLogN(s.m.dir, strconv.FormatInt(taskID, 10), egressDenialScanEntries)
+	id := strconv.FormatInt(taskID, 10)
+	written, _, _, entries, _ := tailEgressLogN(s.m.dir, id, egressDenialScanEntries)
 	if !written || len(entries) == 0 {
 		return nil
 	}
-	grants, err := s.m.pg.TaskEgressGrants(taskID)
-	if err != nil {
-		grants = nil
+	// The scope the task's proxy is given now (taskSandboxRunInfoChecked): the
+	// operator-approved grants and the task's enabled allow rules. A host is
+	// approved now when that scope covers it, whichever of the two opened it.
+	// A read error marks nothing approved.
+	var grants []db.ScopeEgress
+	if info, err := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, id); err == nil {
+		for _, d := range info.ScopeDomains {
+			grants = append(grants, db.ScopeEgress{Kind: "domain", Value: d})
+		}
+		for _, c := range info.ScopeCIDRs {
+			grants = append(grants, db.ScopeEgress{Kind: "cidr", Value: c})
+		}
 	}
 	return egressDenials(entries, grants)
 }
@@ -43,8 +53,10 @@ func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []
 	}
 	latest := map[string]last{}
 	for _, e := range entries {
-		h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(e.Host)), ".")
-		if h == "" {
+		// The proxy logs the destination as the worker sent it: a record
+		// whose host is not a host name never reaches the planner.
+		h, ok := agent.EgressDenialHost(e.Host)
+		if !ok {
 			continue
 		}
 		latest[h] = last{decision: e.Decision, ts: e.TS}
@@ -69,8 +81,14 @@ func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []
 
 // egressGranted reports whether host falls inside an approved grant: a domain
 // grant covers the domain and its subdomains, a CIDR grant covers literal IPs.
+// An address the proxy never connects to, whatever the scope
+// (sandbox.IsNeverAllowedIP: loopback, link-local, cloud metadata), is never
+// granted: marking it approved would have the planner retry it for ever.
 func egressGranted(host string, grants []db.ScopeEgress) bool {
 	ip, ipErr := netip.ParseAddr(strings.Trim(host, "[]"))
+	if ipErr == nil && sandbox.IsNeverAllowedIP(ip) {
+		return false
+	}
 	for _, g := range grants {
 		switch g.Kind {
 		case "domain":
