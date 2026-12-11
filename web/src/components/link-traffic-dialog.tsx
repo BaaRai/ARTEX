@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import {
@@ -23,6 +24,7 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 
 export function LinkTrafficDialog({
   trafficIds,
@@ -34,52 +36,44 @@ export function LinkTrafficDialog({
   onBound: () => void;
 }) {
   const [state, dispatch] = React.useReducer(linkTrafficReducer, initialLinkTrafficState);
-  const { query, selected, saving: busy, error } = state;
+  const { query, selected } = state;
   const { page } = state.pagination;
-  const { items, total, loading } = state.list;
-  React.useEffect(() => {
-    let active = true;
-    dispatch({ type: "list/loadStarted" });
-    const timer = setTimeout(() => {
-      api
-        .findingsPage({ page, pageSize: PAGE_SIZE, query })
-        .then((d) => {
-          if (active) dispatch({ type: "list/loaded", items: d.items, total: d.total });
-        })
-        .catch((e: Error) => {
-          if (active) dispatch({ type: "loadFailed", error: e.message });
-        })
-        .finally(() => {
-          if (active) dispatch({ type: "list/loadFinished" });
-        });
-    }, 250);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [query, page]);
-  async function save() {
-    if (!selected?.finding_id) return;
-    dispatch({ type: "saveStarted" });
-    try {
-      await api.bindFindingTraffic(
-        selected.finding_id,
+  const save = useMutation({
+    mutationFn: (findingId: string) =>
+      api.bindFindingTraffic(
+        findingId,
         trafficIds.map((traffic_id) => ({ traffic_id })),
-      );
+      ),
+    onSuccess: (_, findingId) => {
       toast.success(
         t("Linked {count} traffic records to vulnerability #{id}", {
           count: trafficIds.length,
-          id: selected.finding_id,
+          id: findingId,
         }),
       );
       onBound();
       onClose();
-    } catch (e) {
-      dispatch({ type: "saveFailed", error: (e as Error).message });
-    } finally {
-      dispatch({ type: "saveFinished" });
-    }
-  }
+    },
+  });
+  const busy = save.isPending;
+  const { reset: resetSave } = save;
+  const [requested, setRequested] = React.useState<{ page: number; query: string }>();
+  React.useEffect(() => {
+    resetSave();
+    const timer = setTimeout(() => setRequested({ page, query }), 250);
+    return () => clearTimeout(timer);
+  }, [query, page, resetSave]);
+  const findingQuery = { page: requested?.page ?? 1, pageSize: PAGE_SIZE, query: requested?.query ?? "" };
+  const findings = useQuery({
+    queryKey: queryKeys.findingsPage(findingQuery),
+    queryFn: () => api.findingsPage(findingQuery),
+    enabled: requested !== undefined,
+    placeholderData: keepPreviousData,
+  });
+  const items = findings.data?.items ?? [];
+  const total = findings.data?.total ?? 0;
+  const loading = findings.isFetching || requested?.page !== page || requested.query !== query;
+  const error = busy ? "" : save.error?.message || (!loading && findings.isError ? findings.error.message : "");
   return (
     <Dialog
       open
@@ -164,7 +158,12 @@ export function LinkTrafficDialog({
           <Button variant="outline" disabled={busy} onClick={onClose}>
             {t("Cancel")}
           </Button>
-          <Button disabled={busy || !selected} onClick={() => void save()}>
+          <Button
+            disabled={busy || !selected}
+            onClick={() => {
+              if (selected?.finding_id) save.mutate(selected.finding_id);
+            }}
+          >
             {busy ? t("Saving…") : t("Link")}
           </Button>
         </DialogFooter>

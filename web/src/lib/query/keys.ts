@@ -1,5 +1,4 @@
-import type { FindingQuery } from "@/lib/types";
-import type { InterceptApprovalFilter } from "@/lib/types";
+import type { FindingQuery, InterceptApprovalFilter } from "@/lib/types";
 
 export const queryKeys = {
   agents: () => ["agents"] as const,
@@ -42,15 +41,15 @@ export const queryKeys = {
       host: string;
       method: string;
       q: string;
-      body: string;
-      path: string;
-      status: string;
-      rewritten: string;
-      respMin: string;
-      respMax: string;
-      sort: string;
-      order: string;
-      company: number | null;
+      body?: string;
+      path?: string;
+      status?: string;
+      rewritten?: string;
+      respMin?: string;
+      respMax?: string;
+      sort?: string;
+      order?: string;
+      company?: number | null;
     },
   ) => ["traffic", page, size, q] as const,
   trafficHosts: () => ["trafficHosts"] as const,
@@ -58,7 +57,6 @@ export const queryKeys = {
     ["llmRecords", q] as const,
   llmRecordDetail: (id: number) => ["llmRecordDetail", id] as const,
   llmTasks: () => ["llmTasks"] as const,
-  trafficExchange: (id: string) => ["trafficExchange", id] as const,
   trafficHooks: () => ["trafficHooks"] as const,
   trafficHookVersions: (id: number) => ["trafficHookVersions", id] as const,
   assetCounts: (taskId = "") => ["assetCounts", taskId] as const,
@@ -75,7 +73,7 @@ export const queryKeys = {
   agentTriggers: (key: string) => ["agentTriggers", key] as const,
   task: (id: string) => ["task", id] as const,
   intents: (task?: string) => ["intents", task] as const,
-  findingsPage: (q: FindingQuery) => ["findingsPage", q] as const,
+  findingsPage: (q: Partial<FindingQuery>) => ["findingsPage", q] as const,
   interceptTaskPendingSummary: (taskId: string) => ["interceptTaskPendingSummary", taskId] as const,
   taskScope: (id: string) => ["taskScope", id] as const,
   taskCredentials: (id: string) => ["taskCredentials", id] as const,
@@ -110,4 +108,14 @@ export const queryKeys = {
   taskIntentAssets: (taskId: string) => ["taskIntentAssets", taskId] as const,
   workspaceList: (path = "") => ["workspaceList", path] as const,
   interceptGetOne: (id: number) => ["interceptGetOne", id] as const,
+  findingGroups: (q: Partial<FindingQuery>) => ["findingGroups", q] as const,
+  findingAssetTree: (q: Partial<FindingQuery>) => ["findingAssetTree", q] as const,
+  findingStats: (company?: string) => ["findingStats", company] as const,
+  activeFindingRetests: () => ["activeFindingRetests"] as const,
+  findingRetests: (id: string) => ["findingRetests", id] as const,
+  getFinding: (id: string, contextTaskId?: string) => ["getFinding", id, contextTaskId] as const,
+  findingTraffic: (id: string, contextTask?: string) => ["findingTraffic", id, contextTask] as const,
+  findingTrafficDetail: (id: string, bindingId: string | null, contextTask?: string) =>
+    ["findingTrafficDetail", id, bindingId, contextTask] as const,
+  trafficExchange: (id: string | null) => ["trafficExchange", id] as const,
 };
