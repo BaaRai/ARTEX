@@ -385,6 +385,23 @@ func WithResolver(ctx context.Context, fn func(ctx context.Context, host string)
 	return context.WithValue(ctx, resolverCtxKey{}, fn)
 }
 
+// ErrEgressDNS marks an in-scope host whose name did not resolve to any
+// address: the policy allowed it, but there is nothing to connect to. It is not
+// a scope refusal, and the proxy reports it as such (decision resolve_failed, HTTP
+// 502, SOCKS host unreachable), so an agent does not mistake a host without a
+// public address for one waiting on operator approval, or the reverse.
+var ErrEgressDNS = errors.New("dns lookup failed")
+
+// ErrEgressUpstream marks an allowed, resolved destination the proxy could not
+// connect to (refused, timed out, unreachable).
+var ErrEgressUpstream = errors.New("upstream connection failed")
+
+// Egress audit decisions besides allow and deny.
+const (
+	EgressDecisionResolveFailed = "resolve_failed"
+	EgressDecisionError         = "error"
+)
+
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if p.Resolver != nil {
 		return p.Resolver(ctx, host)
@@ -437,7 +454,10 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 
 	addrs, err := p.resolve(ctx, h)
 	if err != nil || len(addrs) == 0 {
-		return netip.Addr{}, fmt.Errorf("egress denied: dns lookup failed for %q: %v", h, err)
+		if err == nil {
+			err = errors.New("no addresses")
+		}
+		return netip.Addr{}, fmt.Errorf("TARGET_RESOLVE_FAILED: %q is in task scope but %w (%v); the host has no address to connect to, which is not a scope refusal", h, ErrEgressDNS, err)
 	}
 	// Prefer an allowed IPv4 address over IPv6 so dual-stack domains work on
 	// IPv4-only Docker/Kubernetes egress networks where DialPinned dials once.
@@ -473,7 +493,11 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 		if addr.IsValid() {
 			ipStr = addr.String()
 		}
-		p.logDecision(host, port, ipStr, protocol, "deny", 0)
+		decision := "deny"
+		if errors.Is(err, ErrEgressDNS) {
+			decision = EgressDecisionResolveFailed
+		}
+		p.logDecision(host, port, ipStr, protocol, decision, 0)
 		return nil, addr, err
 	}
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
@@ -484,8 +508,8 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 	}
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
-		p.logDecision(host, port, addr.String(), protocol, "error", 0)
-		return nil, addr, err
+		p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, 0)
+		return nil, addr, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
 	}
 	return conn, addr, nil
 }
