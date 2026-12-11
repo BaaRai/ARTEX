@@ -24,7 +24,7 @@ type LLMUsage struct {
 	OutputTokens  int    `json:"output_tokens"`
 	CacheRead     int    `json:"cache_read"`
 	CacheWrite    int    `json:"cache_write"`
-	Status        string `json:"status"` // ok | error
+	Status        string `json:"status"` // ok | error | refusal (provider safety stop)
 }
 
 // EnsureLLMUsageTable creates the llm_usage metering table if it does not exist,

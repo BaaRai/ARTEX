@@ -288,3 +288,79 @@ func TestDecomposeGoalsNoProviderReturnsSentinel(t *testing.T) {
 		t.Fatalf("expected no goals returned, got %+v", got)
 	}
 }
+
+func refusalTurn(stop string) []llm.StreamEvent {
+	return []llm.StreamEvent{
+		{Type: llm.SEMessageStart},
+		{Type: llm.SEMessageDelta, StopReason: stop},
+		{Type: llm.SEMessageStop},
+	}
+}
+
+func TestDecomposeGoalsProviderRefusalSkipsRetry(t *testing.T) {
+	for _, stop := range []string{"refusal", "content_filter"} {
+		t.Run(stop, func(t *testing.T) {
+			ts := guardTaskStore(t)
+			prov := &scriptedDecomposerProvider{
+				turns: [][]llm.StreamEvent{refusalTurn(stop), plainTextTurn("should never be reached")},
+			}
+			got, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Full assessment of lab.local", "", nil, ts, 0, nil)
+			if !errors.Is(err, ErrGoalDecompositionRefused) {
+				t.Fatalf("expected ErrGoalDecompositionRefused, got goals=%+v err=%v", got, err)
+			}
+			if errors.Is(err, ErrGoalDecompositionContract) {
+				t.Fatalf("a refusal must not be reported as a tool-call contract failure: %v", err)
+			}
+			if !strings.Contains(err.Error(), "stop_reason "+stop) {
+				t.Fatalf("error does not name the stop reason: %v", err)
+			}
+			if prov.calls() != 1 {
+				t.Fatalf("expected 1 LLM call (no strict retry after a refusal), got %d", prov.calls())
+			}
+		})
+	}
+}
+
+func TestDecomposeGoalsRefusalOnStrictRetry(t *testing.T) {
+	ts := guardTaskStore(t)
+	prov := &scriptedDecomposerProvider{
+		turns: [][]llm.StreamEvent{
+			plainTextTurn("I will think about it."),
+			refusalTurn("refusal"),
+		},
+	}
+	_, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Full assessment of lab.local", "", nil, ts, 0, nil)
+	if !errors.Is(err, ErrGoalDecompositionRefused) {
+		t.Fatalf("expected ErrGoalDecompositionRefused on the strict retry, got %v", err)
+	}
+	if prov.calls() != 2 {
+		t.Fatalf("expected 2 LLM calls, got %d", prov.calls())
+	}
+}
+
+func TestDecomposeGoalsEmptyReplyNamesStopReason(t *testing.T) {
+	ts := guardTaskStore(t)
+	prov := &scriptedDecomposerProvider{
+		turns: [][]llm.StreamEvent{refusalTurn("end_turn")},
+	}
+	_, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Full assessment of lab.local", "", nil, ts, 0, nil)
+	if !errors.Is(err, ErrGoalDecompositionContract) {
+		t.Fatalf("expected ErrGoalDecompositionContract for an empty end_turn reply, got %v", err)
+	}
+	if !strings.Contains(err.Error(), `stop_reason "end_turn"`) {
+		t.Fatalf("error does not name the last stop reason: %v", err)
+	}
+}
+
+func TestStopObservingProviderKeepsLastStop(t *testing.T) {
+	inner := &scriptedDecomposerProvider{turns: [][]llm.StreamEvent{toolCallTurn("t1", "x", "{}"), refusalTurn("refusal")}}
+	p := &stopObservingProvider{Provider: inner}
+	for range p.Stream(t.Context(), llm.CompletionRequest{}) {
+	}
+	if p.Last() != "tool_use" {
+		t.Fatalf("Last() = %q after a tool_use turn", p.Last())
+	}
+	if _, stop, _, err := p.Complete(t.Context(), llm.CompletionRequest{}); err != nil || stop != "refusal" || p.Last() != "refusal" {
+		t.Fatalf("Complete stop=%q last=%q err=%v", stop, p.Last(), err)
+	}
+}
