@@ -35,7 +35,11 @@ import (
 //   - the container target must sit strictly under /workspace (the per-task
 //     workspace); every other path -- the exec wrap at /usr/local/bin, the
 //     read-only rootfs, the kernel trees and the /tmp and /home/exec tmpfs -- is
-//     refused, so an extra bind cannot shadow a system path or the entrypoint.
+//     refused, so an extra bind cannot shadow a system path or the entrypoint;
+//   - that target is also checked in the task's own workspace each time a worker
+//     is created: /workspace is writable by the task, and a symlink planted on
+//     the target's path there would make the daemon mount the bind wherever the
+//     link points inside the worker (workspaceTargetReason).
 //
 // Because the leaf is fully symlink-resolved before it is emitted, the daemon has
 // no link left to follow at mount time; a source that resolves to a path containing
@@ -87,14 +91,76 @@ type extraBindPolicy struct {
 }
 
 // workerExtraBinds parses EnvWorkerExtraBinds on each worker spawn and returns the
-// normalized, read-only bind specs to append to the worker's HostConfig.Binds. An
-// empty or unset value returns nil before any Docker call.
-func (b *DockerBackend) workerExtraBinds(ctx context.Context) []string {
+// normalized, read-only bind specs to append to the HostConfig.Binds of taskID's
+// worker. An empty or unset value returns nil before any Docker call.
+func (b *DockerBackend) workerExtraBinds(ctx context.Context, taskID string) []string {
 	raw := strings.TrimSpace(os.Getenv(EnvWorkerExtraBinds))
 	if raw == "" {
 		return nil
 	}
-	return filterExtraBinds(splitBindEntries(raw), b.buildExtraBindPolicy(ctx))
+	specs := filterExtraBinds(splitBindEntries(raw), b.buildExtraBindPolicy(ctx))
+	return dropLinkedTargets(specs, b.localTaskDir(taskID))
+}
+
+// dropLinkedTargets drops, with a log line, every spec whose container target
+// cannot be mounted safely in the workspace the runner sees at taskDir
+// (workspaceTargetReason), and returns the rest.
+func dropLinkedTargets(specs []string, taskDir string) []string {
+	var out []string
+	for _, spec := range specs {
+		target := strings.Split(strings.TrimSuffix(spec, ":ro"), ":")[1]
+		if reason := workspaceTargetReason(taskDir, target); reason != "" {
+			log.Printf("[runner] %s container target %s skipped: %s", EnvWorkerExtraBinds, target, reason)
+			continue
+		}
+		out = append(out, spec)
+	}
+	return out
+}
+
+// workspaceTargetReason returns why an extra bind may not be mounted at
+// container, a cleaned path strictly under /workspace, in the task whose
+// workspace the runner sees at taskDir, or "" when it may.
+//
+// /workspace is the task's own writable directory and outlives its workers. The
+// daemon resolves a bind target inside the new worker's root filesystem and
+// follows symlinks there, so a link left in the workspace on the target's path
+// (/workspace/kb -> /usr/local/bin) would mount the bind over the path the link
+// names, outside /workspace, when the worker is created again. Every existing
+// component of the target must therefore be a real directory, and the target
+// itself a real directory or file; what does not exist yet is created by the
+// daemon and cannot be a link.
+//
+// The check is made when the worker is created, not at mount time: a writer to
+// the same workspace that is still running then (a stdio MCP container of the
+// task, a panel file tool) could plant a link between the two.
+func workspaceTargetReason(taskDir, container string) string {
+	rel, err := filepath.Rel(workerWorkspace, container)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Sprintf("it is not strictly under %s", workerWorkspace)
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	cur := taskDir
+	for i, part := range parts {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if os.IsNotExist(err) {
+			return ""
+		}
+		if err != nil {
+			return fmt.Sprintf("%s cannot be examined in the task workspace", filepath.Join(workerWorkspace, filepath.Join(parts[:i+1]...)))
+		}
+		at := filepath.Join(workerWorkspace, filepath.Join(parts[:i+1]...))
+		switch last := i == len(parts)-1; {
+		case fi.Mode()&os.ModeSymlink != 0:
+			return fmt.Sprintf("%s is a symlink in the task workspace", at)
+		case !last && !fi.IsDir():
+			return fmt.Sprintf("%s is not a directory in the task workspace", at)
+		case last && !fi.IsDir() && !fi.Mode().IsRegular():
+			return fmt.Sprintf("%s is neither a directory nor a regular file in the task workspace", at)
+		}
+	}
+	return ""
 }
 
 // splitBindEntries splits the comma-separated env value into trimmed, non-empty
