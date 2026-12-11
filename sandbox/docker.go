@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -77,6 +78,25 @@ type DockerBackend struct {
 	http  *http.Client
 	mu    sync.Mutex
 	tasks map[string]*taskContainers
+
+	// The API version is cached only after a successful fetch (guarded by mu),
+	// so a transient failure is retried by the next mount. The self mounts are
+	// inspected once; mountsKnown records whether the daemon described the
+	// runner container at all.
+	apiVersion      string
+	apiVersionKnown bool
+	warnVersionOnce sync.Once
+	mountOnce       sync.Once
+	mounts          []dockerMount
+	mountsKnown     bool
+}
+
+// dockerMount is one entry of a container inspect's Mounts list.
+type dockerMount struct {
+	Type        string `json:"Type"`
+	Name        string `json:"Name"`
+	Source      string `json:"Source"`
+	Destination string `json:"Destination"`
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -548,86 +568,250 @@ func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec
 	return info.ID, errReclaimName
 }
 
-func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostWorkspaceRoot) && b.cfg.HostWorkspaceRoot != b.cfg.WorkspaceRoot {
-		return b.cfg.HostWorkspaceRoot
+// dockerAPIVersion returns the daemon's API version ("1.45"). Only a
+// successful response is cached: a transient failure returns "" for this call
+// (mountPlan treats it as too old) and is retried by the next mount.
+func (b *DockerBackend) dockerAPIVersion(ctx context.Context) string {
+	b.mu.Lock()
+	version, known := b.apiVersion, b.apiVersionKnown
+	b.mu.Unlock()
+	if known {
+		return version
 	}
-	// When running inside Docker (artex-runner container), inspect our own container
-	// mounts via the Docker API to discover the exact host path backing WorkspaceRoot.
-	hostname, err := os.Hostname()
-	if err == nil && hostname != "" {
-		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var info struct {
-					Mounts []struct {
-						Source      string `json:"Source"`
-						Destination string `json:"Destination"`
-					} `json:"Mounts"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&info) == nil {
-					cleanWS := filepath.Clean(b.cfg.WorkspaceRoot)
-					for _, m := range info.Mounts {
-						if filepath.Clean(m.Destination) == cleanWS && m.Source != "" {
-							b.cfg.HostWorkspaceRoot = m.Source
-							return m.Source
-						}
-					}
-				}
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/version", nil)
+	if err == nil {
+		defer resp.Body.Close()
+		var v struct {
+			ApiVersion string `json:"ApiVersion"`
+		}
+		if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&v) == nil && v.ApiVersion != "" {
+			b.mu.Lock()
+			if !b.apiVersionKnown {
+				b.apiVersion, b.apiVersionKnown = v.ApiVersion, true
 			}
+			version = b.apiVersion
+			b.mu.Unlock()
+			return version
 		}
 	}
-	if abs, err := filepath.Abs(b.cfg.HostWorkspaceRoot); err == nil {
-		return abs
-	}
-	return b.cfg.HostWorkspaceRoot
+	b.warnVersionOnce.Do(func() {
+		log.Printf("[runner] docker version unavailable, assuming API < 1.45 until it responds")
+	})
+	return ""
 }
 
-func (b *DockerBackend) resolveHostAuditRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostAuditRoot) && b.cfg.HostAuditRoot != b.cfg.AuditRoot {
-		return b.cfg.HostAuditRoot
-	}
-	hostname, err := os.Hostname()
-	if err == nil && hostname != "" {
+// selfMounts returns the runner container's own mounts, inspected once.
+// known is false when the daemon could not describe the runner container:
+// the runner is then not containerized, so its local roots are host paths.
+func (b *DockerBackend) selfMounts(ctx context.Context) (mounts []dockerMount, known bool) {
+	b.mountOnce.Do(func() {
+		hostname, err := os.Hostname()
+		if err != nil || hostname == "" {
+			return
+		}
 		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var info struct {
-					Mounts []struct {
-						Source      string `json:"Source"`
-						Destination string `json:"Destination"`
-					} `json:"Mounts"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&info) == nil {
-					cleanAudit := filepath.Clean(b.cfg.AuditRoot)
-					for _, m := range info.Mounts {
-						if filepath.Clean(m.Destination) == cleanAudit && m.Source != "" {
-							b.cfg.HostAuditRoot = m.Source
-							return m.Source
-						}
-					}
-				}
-			}
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		var info struct {
+			Mounts []dockerMount `json:"Mounts"`
+		}
+		if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&info) == nil {
+			b.mounts, b.mountsKnown = info.Mounts, true
+		}
+	})
+	return b.mounts, b.mountsKnown
+}
+
+// volumeMountpoint resolves a named volume's host directory (API 1.21+).
+func (b *DockerBackend) volumeMountpoint(ctx context.Context, name string) string {
+	if name == "" {
+		return ""
+	}
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/volumes/"+url.PathEscape(name), nil)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var out struct {
+		Mountpoint string `json:"Mountpoint"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return ""
+	}
+	return out.Mountpoint
+}
+
+// posixPath normalizes a mount path. Mount destinations and the bind sources
+// handed to the daemon are POSIX; a test host may supply backslashes.
+func posixPath(p string) string {
+	return path.Clean(strings.ReplaceAll(p, `\`, "/"))
+}
+
+// deepestMount returns the deepest mount whose destination equals local or is
+// a path-segment prefix of it, plus local relative to that destination. Both
+// are container paths, so they use POSIX separators on every host.
+func deepestMount(local string, mounts []dockerMount) (dockerMount, string, bool) {
+	clean := posixPath(local)
+	best := -1
+	bestDst, bestRel := "", ""
+	for i, m := range mounts {
+		dst := posixPath(m.Destination)
+		var rel string
+		switch {
+		case dst == clean:
+			rel = "."
+		case dst == "/":
+			rel = strings.TrimPrefix(clean, "/")
+		case strings.HasPrefix(clean, dst+"/"):
+			rel = strings.TrimPrefix(clean, dst+"/")
+		default:
+			continue
+		}
+		// A longer destination is a deeper mount for the same local root.
+		if best < 0 || len(dst) > len(bestDst) {
+			best, bestDst, bestRel = i, dst, rel
 		}
 	}
-	if abs, err := filepath.Abs(b.cfg.HostAuditRoot); err == nil {
-		return abs
+	if best < 0 {
+		return dockerMount{}, "", false
 	}
-	return b.cfg.HostAuditRoot
+	return mounts[best], bestRel, true
 }
 
-func (b *DockerBackend) hostTaskDir(ctx context.Context, taskID string) string {
-	return filepath.Join(b.resolveHostWorkspaceRoot(ctx), taskID)
+// hostPathUnderMount resolves local to the path backing it through its deepest
+// self mount: a bind's Source, or a volume's Source/mountpoint plus the
+// relative path. It reports false when nothing matches or the path is unknown.
+func hostPathUnderMount(local string, mounts []dockerMount, mountpoint func(string) string) (string, bool) {
+	m, rel, ok := deepestMount(local, mounts)
+	if !ok {
+		return "", false
+	}
+	src := m.Source
+	if src == "" && m.Type == "volume" {
+		src = mountpoint(m.Name)
+	}
+	if src == "" {
+		return "", false
+	}
+	return path.Join(posixPath(src), rel), true
+}
+
+// mountPlan returns the HostConfig fields that mount the task data at target.
+// Docker API 1.45+ mounts a volume subpath, which keeps every other task's
+// data out of the container; older daemons silently ignore Subpath and would
+// mount the whole volume, so they get a bind of the resolved host path.
+func mountPlan(m dockerMount, hostPath, target, subpath, apiVersion string) map[string]any {
+	if m.Type == "volume" && m.Name != "" && apiVersionAtLeast(apiVersion, "1.45") {
+		return map[string]any{"Mounts": []map[string]any{{
+			"Type":          "volume",
+			"Source":        m.Name,
+			"Target":        target,
+			"VolumeOptions": map[string]any{"Subpath": subpath},
+		}}}
+	}
+	return map[string]any{"Binds": []string{hostPath + ":" + target + ":rw"}}
+}
+
+// apiVersionAtLeast reports whether the daemon version v ("1.45.0", "1.45.3+")
+// is at least min ("1.45"). Unparseable versions compare as too old.
+func apiVersionAtLeast(v, min string) bool {
+	vMajor, vMinor, ok := parseAPIVersion(v)
+	if !ok {
+		return false
+	}
+	mMajor, mMinor, ok := parseAPIVersion(min)
+	if !ok {
+		return false
+	}
+	return vMajor > mMajor || (vMajor == mMajor && vMinor >= mMinor)
+}
+
+func parseAPIVersion(v string) (int, int, bool) {
+	major, minor, _ := strings.Cut(v, ".")
+	maj, ok := leadingInt(major)
+	if !ok {
+		return 0, 0, false
+	}
+	min, ok := leadingInt(minor)
+	if !ok {
+		return 0, 0, false
+	}
+	return maj, min, true
+}
+
+func leadingInt(s string) (int, bool) {
+	end := 0
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s[:end])
+	return n, err == nil
+}
+
+// errUnmountedRoot reports a task data root that neither an explicit host
+// override nor a Docker mount the daemon can bind. The message never includes
+// a host path: the value the runner sees is internal to its own container.
+var errUnmountedRoot = errors.New("task data root is not backed by a docker mount")
+
+// mountSubpath is the task directory relative to the mount destination, as a
+// POSIX path for VolumeOptions.Subpath.
+func mountSubpath(rel, taskID string) string {
+	if rel == "." {
+		rel = ""
+	}
+	return path.Join(rel, taskID)
+}
+
+// applyMount mounts local at target in host: through the backing volume's
+// subpath when the daemon supports it, as a bind of the resolved host path
+// otherwise. An explicit host root always wins and is always a bind.
+//
+// A runner the daemon describes but no mount of which backs local has no host
+// path to bind: that is a deployment error, not a fallback to the runner's own
+// filesystem, so it fails closed. When the daemon cannot describe the runner
+// at all (not containerized), the local root already is the host path.
+func (b *DockerBackend) applyMount(ctx context.Context, host map[string]any, local, explicit, target, taskID, envVar string) error {
+	if filepath.IsAbs(explicit) && explicit != local {
+		for k, v := range mountPlan(dockerMount{}, path.Join(posixPath(explicit), taskID), target, "", "") {
+			host[k] = v
+		}
+		return nil
+	}
+	mounts, known := b.selfMounts(ctx)
+	m, rel, found := deepestMount(local, mounts)
+	version := b.dockerAPIVersion(ctx)
+	if found && m.Type == "volume" && m.Name != "" && apiVersionAtLeast(version, "1.45") {
+		for k, v := range mountPlan(m, "", target, mountSubpath(rel, taskID), version) {
+			host[k] = v
+		}
+		return nil
+	}
+	hostPath, ok := hostPathUnderMount(local, mounts, func(name string) string {
+		return b.volumeMountpoint(ctx, name)
+	})
+	if !ok {
+		if known {
+			return fmt.Errorf("%w: set %s to a host path the docker daemon can bind", errUnmountedRoot, envVar)
+		}
+		hostPath, _ = filepath.Abs(explicit)
+		hostPath = posixPath(hostPath)
+	}
+	for k, v := range mountPlan(m, path.Join(hostPath, taskID), target, mountSubpath(rel, taskID), version) {
+		host[k] = v
+	}
+	return nil
 }
 
 func (b *DockerBackend) localTaskDir(taskID string) string {
 	return filepath.Join(b.cfg.WorkspaceRoot, taskID)
-}
-
-func (b *DockerBackend) hostAuditDir(ctx context.Context, taskID string) string {
-	return filepath.Join(b.resolveHostAuditRoot(ctx), taskID)
 }
 
 func (b *DockerBackend) localAuditDir(taskID string) string {
@@ -720,6 +904,23 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		if err != nil {
 			return nil, err
 		}
+		proxyHost := map[string]any{
+			"ReadonlyRootfs": true,
+			"CapDrop":        []string{"ALL"},
+			"SecurityOpt":    []string{"no-new-privileges:true"},
+			"PidsLimit":      int64(128),
+			"Memory":         int64(256 << 20),
+			"NanoCpus":       int64(500_000_000),
+			"NetworkMode":    netName,
+		}
+		// Omit "Dns" when unset so the serialized spec stays byte-identical
+		// to the pre-feature form for ARTEX_TASK_DNS-less deployments.
+		if len(b.cfg.TaskDNS) > 0 {
+			proxyHost["Dns"] = b.cfg.TaskDNS
+		}
+		if err := b.applyMount(ctx, proxyHost, b.cfg.AuditRoot, b.cfg.HostAuditRoot, "/audit", taskID, "ARTEX_HOST_AUDIT_ROOT"); err != nil {
+			return nil, err
+		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
@@ -737,21 +938,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				LabelComponent: ComponentProxy,
 				LabelManagedBy: ManagedByRunner,
 			},
-			"HostConfig": map[string]any{
-				"ReadonlyRootfs": true,
-				"CapDrop":        []string{"ALL"},
-				"SecurityOpt":    []string{"no-new-privileges:true"},
-				"PidsLimit":      int64(128),
-				"Memory":         int64(256 << 20),
-				"NanoCpus":       int64(500_000_000),
-				"NetworkMode":    netName,
-				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
-			},
-		}
-		// Omit "Dns" when unset so the serialized spec stays byte-identical
-		// to the pre-feature form for ARTEX_TASK_DNS-less deployments.
-		if len(b.cfg.TaskDNS) > 0 {
-			proxySpec["HostConfig"].(map[string]any)["Dns"] = b.cfg.TaskDNS
+			"HostConfig": proxyHost,
 		}
 		pid, err := b.createContainer(ctx, proxyName, proxySpec)
 		if err != nil {
@@ -781,6 +968,28 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		b.removeContainer(ctx, workerName)
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
+		workerHost := map[string]any{
+			"ReadonlyRootfs": true,
+			"CapDrop":        []string{"ALL"},
+			"SecurityOpt":    []string{"no-new-privileges:true"},
+			"PidsLimit":      int64(512),
+			"Memory":         int64(2 << 30),
+			"NanoCpus":       int64(2_000_000_000),
+			// The pycache prefix mirrors absolute source paths. Only the subtrees for
+			// writable source directories are writable, so py_compile still works and
+			// the prebuilt stdlib entries stay on the read-only rootfs.
+			"Tmpfs": map[string]string{
+				"/tmp":                             "rw,noexec,nosuid,size=512m",
+				"/home/exec":                       fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+				WorkerPycachePrefix + "/workspace": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+				WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+				WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+			},
+			"NetworkMode": netName,
+		}
+		if err := b.applyMount(ctx, workerHost, b.cfg.WorkspaceRoot, b.cfg.HostWorkspaceRoot, "/workspace", taskID, "ARTEX_HOST_WORKSPACE_ROOT"); err != nil {
+			return nil, err
+		}
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
@@ -808,26 +1017,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				LabelComponent: ComponentWorker,
 				LabelManagedBy: ManagedByRunner,
 			},
-			"HostConfig": map[string]any{
-				"ReadonlyRootfs": true,
-				"CapDrop":        []string{"ALL"},
-				"SecurityOpt":    []string{"no-new-privileges:true"},
-				"PidsLimit":      int64(512),
-				"Memory":         int64(2 << 30),
-				"NanoCpus":       int64(2_000_000_000),
-				// The pycache prefix mirrors absolute source paths. Only the subtrees for
-				// writable source directories are writable, so py_compile still works and
-				// the prebuilt stdlib entries stay on the read-only rootfs.
-				"Tmpfs": map[string]string{
-					"/tmp":                             "rw,noexec,nosuid,size=512m",
-					"/home/exec":                       fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/workspace": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-				},
-				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
-				"NetworkMode": netName,
-			},
+			"HostConfig": workerHost,
 		}
 		wid, err := b.createContainer(ctx, workerName, workerSpec)
 		if err != nil {
