@@ -272,6 +272,10 @@ type DeleteTaskResult struct {
 // Manager owns the PostgreSQL data source (asset graph + every task's exploration
 // graph + config) and the in-memory set of task handles.
 type Manager struct {
+	// onTerminal, when set, runs after a task's status becomes terminal
+	// (done, failed, timeout). It must not block: the caller holds taskStateMu.
+	onTerminal func(taskID string)
+
 	dir         string
 	pg          *pgdb.DB
 	assets      *pgdb.AssetStore
@@ -1816,7 +1820,18 @@ func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, 
 	}
 	m.mu.Unlock()
 	m.extractLessons(n)
+	m.notifyTerminal(id)
 	return true, nil
+}
+
+// SetTerminalHook installs the function run after a task reaches a terminal
+// status. It is set once at startup, before any task runs.
+func (m *Manager) SetTerminalHook(fn func(taskID string)) { m.onTerminal = fn }
+
+func (m *Manager) notifyTerminal(id string) {
+	if m.onTerminal != nil {
+		m.onTerminal(id)
+	}
 }
 
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
@@ -1849,6 +1864,7 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	m.mu.Unlock()
 	if pgdb.IsTerminal(status) {
 		m.extractLessons(n)
+		m.notifyTerminal(id)
 	}
 	return nil
 }
