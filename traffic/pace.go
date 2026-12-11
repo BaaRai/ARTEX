@@ -32,7 +32,13 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		return
 	}
 	id := f.ConnContext.ClientConn.Id
-	if egress.IsPaceMarker(f.Request.Header.Get("Proxy-Authorization")) {
+	auth := f.Request.Header.Get("Proxy-Authorization")
+	if egress.IsPaceMarker(auth) {
+		s.paced.Store(id, struct{}{})
+	}
+	if s.t != nil && s.t.markChained(f.ConnContext.ClientConn, auth) {
+		// Bash in a sandbox worker reaches the recording proxy through its
+		// task's egress proxy: paced as local Bash with the marker is.
 		s.paced.Store(id, struct{}{})
 	}
 	f.Request.Header.Del("Proxy-Authorization")
@@ -74,6 +80,9 @@ func otherUpstream(f *mproxy.Flow) bool {
 func (s *sink) ClientDisconnected(c *mproxy.ClientConn) {
 	if c != nil {
 		s.paced.Delete(c.Id)
+		if s.t != nil && c.Conn != nil {
+			s.t.chained.Delete(c.Conn.RemoteAddr().String())
+		}
 	}
 	if s.t != nil {
 		s.t.snaps.requestSweep()
