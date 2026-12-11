@@ -7,6 +7,7 @@ package traffic
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -277,6 +278,23 @@ type Traffic struct {
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
+	// Upstream routes of the client connections (capture.go). conns maps the
+	// peer address of each live client connection to its ClientConn.Id, and
+	// routes maps that id to the connection's *upstreamRoute once its first
+	// request decided it. pinned holds the route PinUpstream registered for
+	// a connection that has not sent a request yet, by the same address, and
+	// pinTickets the upstreamPin of each pin by its ticket.
+	conns      sync.Map
+	routes     sync.Map
+	pinned     sync.Map
+	pinTickets sync.Map
+	// captureToken authenticates the capture marker of a sandbox egress
+	// proxy (CaptureToken).
+	captureToken string
+	// The loopback leg of PinUpstream, started on first use.
+	pinLegOnce sync.Once
+	pinLegAddr string
+	pinLegErr  error
 	// rewriteRules is the compiled snapshot of the rewrite rules, replaced as a
 	// whole by SetRewriteRules and applied by the sink (rewrite_flow.go).
 	rewriteRules atomic.Pointer[rewrite.Set]
@@ -333,7 +351,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable()}
+	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), captureToken: rand.Text()}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err
@@ -383,7 +401,25 @@ func Open(dir, addr string) (*Traffic, error) {
 	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	//
+	// A connection from a sandbox egress proxy, or one a panel tool pinned
+	// (capture.go), goes through its leg instead: the target is then dialled
+	// under the task policy. The egress proxy dials it from the sandbox,
+	// whatever the global proxy; a pin opens the address its policy approved
+	// from here, through the global proxy when one is set (openUpstream). The
+	// route is decided by admit on the connection's first request, which is
+	// also where a capture marker without the capture token is refused.
+	p.SetAuthProxy(t.admit)
+	p.SetUpstreamProxy(func(req *http.Request) (*url.URL, error) {
+		route, err := t.route(req)
+		if err != nil {
+			return nil, err
+		}
+		if route.leg != nil {
+			return route.leg, nil
+		}
+		return t.upstream.Load(), nil
+	})
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
@@ -1329,7 +1365,7 @@ ORDER BY ts DESC LIMIT 8`, fromTS, toTS, arg)
 			if gerr != nil {
 				continue
 			}
-			if strings.Contains(resp, line) || t.decodedResponseContains(cand, line) {
+			if strings.Contains(resp, line) || t.decodedResponseContains(cand, line) || t.spilledResponseContains(cand, line) {
 				return cand, true, nil
 			}
 		}
@@ -1343,6 +1379,26 @@ ORDER BY ts DESC LIMIT 8`, fromTS, toTS, arg)
 func (t *Traffic) decodedResponseContains(id, line string) bool {
 	_, dec, ok := t.decodedResponse(id)
 	return ok && strings.Contains(string(dec), line)
+}
+
+// spilledResponseContains reports whether the spilled body of a response
+// contains line, within the first maxIndexBody bytes the index covers. Get
+// returns only the inline preview of a body that went to the blob store, so a
+// line past the preview is found by the index but missed by the check on Get.
+// A compressed body holds encoded bytes here; decodedResponseContains covers it.
+func (t *Traffic) spilledResponseContains(id, line string) bool {
+	var respBlob sql.NullString
+	if err := t.db.QueryRow(`SELECT resp_blob FROM exchange_bodies WHERE id=?`, id).Scan(&respBlob); err != nil ||
+		!respBlob.Valid || respBlob.String == "" {
+		return false
+	}
+	f, _, err := t.Blob(respBlob.String)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	body, err := io.ReadAll(io.LimitReader(f, maxIndexBody))
+	return err == nil && bytes.Contains(body, []byte(line))
 }
 
 // decodedResponse returns the stored head and the decoded body of a compressed
@@ -1425,6 +1481,8 @@ type PageQuery struct {
 	Rewritten string   // all (default) | rewritten (or true) | original (or false)
 	RespMin   int64    // minimum resp_len, or -1 when unset
 	RespMax   int64    // maximum resp_len, or -1 when unset
+	Since     *int64   // inclusive minimum ts (Unix seconds), nil when unset
+	Until     *int64   // inclusive maximum ts (Unix seconds), nil when unset
 	Sort      string   // ts | status | resp_len (default ts)
 	Order     string   // asc | desc (default desc)
 }
@@ -1509,6 +1567,12 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 	}
 	if f.RespMax >= 0 {
 		add("resp_len<=?", f.RespMax)
+	}
+	if f.Since != nil {
+		add("ts>=?", *f.Since)
+	}
+	if f.Until != nil {
+		add("ts<=?", *f.Until)
 	}
 	if s := strings.TrimSpace(f.Query); s != "" {
 		like := "%" + s + "%"
@@ -1705,6 +1769,48 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
+	}
+	t.reapStage(stageDir)
+	if n > 0 {
+		t.reclaim()
+		if err := t.gcBlobs(); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+// DeleteOlderThan removes every recorded exchange with ts < cutoffUnix (Unix
+// seconds) — the retention sweep. Bound finding evidence is unaffected: those
+// bodies were copied into the evidence store when they were bound. Returns the
+// number of exchange rows deleted.
+func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
+	if cutoffUnix <= 0 {
+		return 0, errors.New("traffic retention cutoff must be positive")
+	}
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	// Only a host whose every exchange is expired may have its legacy tree
+	// staged: a directory shared with a retained row still holds its bodies.
+	legacy, err := t.hostTrees(`ts < ? AND host NOT IN (SELECT host FROM exchanges WHERE ts >= ?)`, cutoffUnix, cutoffUnix)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := t.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	n, err := t.deleteWhere(tx, `ts < ?`, cutoffUnix)
+	if err != nil {
+		return 0, err
+	}
+	stageDir, moves, err := t.stageTrees(legacy)
+	if err != nil {
+		return 0, errors.Join(err, restoreTrees(stageDir, moves))
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, errors.Join(fmt.Errorf("commit traffic retention deletion: %w", err), restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
 	if n > 0 {
@@ -2874,7 +2980,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob, messages}
+	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool()}
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the

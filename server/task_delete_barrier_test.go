@@ -14,6 +14,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func TestEngineDeleteBarrierRejectsNewTaskOperations(t *testing.T) {
@@ -343,6 +344,49 @@ func TestTaskChatUploadRejectsDeleteBarrierBeforeCreatingDirectory(t *testing.T)
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, "tasks", "7")); !os.IsNotExist(err) {
 		t.Fatalf("upload must not recreate task directory, stat err=%v", err)
+	}
+}
+
+func TestDeleteTaskRetriesSandboxCleanupBeforeRemovingTask(t *testing.T) {
+	s, task, id, file := newArchiveSandboxFixture(t)
+	runnerErr := errors.New("worker still attached")
+	client := &archiveSandboxClient{deleteFn: func(_ context.Context, gotID string) error {
+		if gotID != task.ID {
+			t.Fatalf("runner delete for task %s, want %s", gotID, task.ID)
+		}
+		return runnerErr
+	}}
+	s.sandboxClient = client
+	deleteTask := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, "/api/tasks/"+task.ID, strings.NewReader(`{"delete_files":true}`))
+		req.SetPathValue("id", task.ID)
+		rec := httptest.NewRecorder()
+		s.pgDeleteTask(rec, req)
+		return rec
+	}
+
+	if rec := deleteTask(); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("cleanup failure: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if got, err := s.m.pg.GetTask(id); err != nil || got == nil || !got.Paused {
+		t.Fatalf("expected paused task after cleanup failure: %+v, %v", got, err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("task file after cleanup failure: %v", err)
+	}
+
+	runnerErr = sandbox.ErrNotFound
+	if rec := deleteTask(); rec.Code != http.StatusOK {
+		t.Fatalf("retry: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if got, err := s.m.pg.GetTask(id); err != nil || got != nil {
+		t.Fatalf("expected task deleted after retry: %+v, %v", got, err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("expected task file deleted after retry, got %v", err)
+	}
+	if len(client.deletes) != 2 {
+		t.Fatalf("expected both requests to call the runner, got %v", client.deletes)
 	}
 }
 
