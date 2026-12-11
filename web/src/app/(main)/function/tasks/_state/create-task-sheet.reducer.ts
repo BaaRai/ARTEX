@@ -1,19 +1,4 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
-import { setSlice } from "@/lib/reducers/slice";
-import type {
-  AssetInterceptRuleInput,
-  Company,
-  CoverageProfile,
-  LLMProfile,
-  TaskCredentialInput,
-  TaskMode,
-} from "@/lib/types";
+import type { AssetInterceptRuleInput, CoverageProfile, TaskCredentialInput, TaskMode } from "@/lib/types";
 
 // UPLOAD_MARKER labels the auto-appended block of uploaded-file paths inside the task
 // description, so re-uploads append under the same block instead of adding a new header.
@@ -67,38 +52,26 @@ export type CreateTaskForm = {
   credentials: TaskCredentialInput[];
 };
 
-export type CreateTaskOptions = {
-  profiles: LLMProfile[];
-  companies: Company[];
-};
-
 /** File upload (method 1): files are staged under drafts/<draftId>/uploads/ before the task is created. */
 export type CreateTaskUpload = {
   count: number;
 };
 
-export type CreateTaskRequest = "upload" | "create";
-
 export type CreateTaskSheetState = {
   open: boolean;
   form: CreateTaskForm;
-  options: CreateTaskOptions;
   upload: CreateTaskUpload;
-  requests: Requests<CreateTaskRequest>;
 };
 
 export type CreateTaskTemplate = Pick<CreateTaskForm, "description" | "goal" | "categoryID" | "interceptRules">;
 
 export type CreateTaskSheetAction =
-  | RequestAction<CreateTaskRequest>
   | { type: "openChanged"; open: boolean }
   | { type: "formFieldChanged"; patch: Partial<CreateTaskForm> }
   | { type: "templateApplied"; template: CreateTaskTemplate }
   | { type: "credentialAdded" }
   | { type: "credentialChanged"; index: number; patch: Partial<TaskCredentialInput> }
   | { type: "credentialRemoved"; index: number }
-  | { type: "profilesLoaded"; profiles: LLMProfile[] }
-  | { type: "companiesLoaded"; companies: Company[] }
   | { type: "filesUploaded"; manifestLines: string[] }
   | { type: "taskCreated" };
 
@@ -127,9 +100,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
 export const initialCreateTaskSheetState: CreateTaskSheetState = {
   open: false,
   form: initialCreateTaskForm,
-  options: { profiles: [], companies: [] },
   upload: { count: 0 },
-  requests: createRequests(["upload", "create"]),
 };
 
 function withForm(state: CreateTaskSheetState, patch: Partial<CreateTaskForm>): CreateTaskSheetState {
@@ -140,8 +111,6 @@ export function createTaskSheetReducer(
   state: CreateTaskSheetState,
   action: CreateTaskSheetAction,
 ): CreateTaskSheetState {
-  if (isRequestAction<CreateTaskRequest>(action))
-    return setSlice(state, "requests", requestReducer(state.requests, action));
   switch (action.type) {
     case "openChanged":
       if (action.open === state.open) return state;
@@ -170,10 +139,6 @@ export function createTaskSheetReducer(
       });
     case "credentialRemoved":
       return withForm(state, { credentials: state.form.credentials.filter((_, i) => i !== action.index) });
-    case "profilesLoaded":
-      return { ...state, options: { ...state.options, profiles: action.profiles } };
-    case "companiesLoaded":
-      return { ...state, options: { ...state.options, companies: action.companies } };
     case "filesUploaded":
       return {
         ...withForm(state, { description: appendUploads(state.form.description, action.manifestLines) }),

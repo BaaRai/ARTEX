@@ -79,7 +79,7 @@ function TaskTemplateManager({
   const categories =
     useQuery({
       queryKey: queryKeys.taskCategories(),
-      queryFn: () => api.taskCategories().catch(() => []),
+      queryFn: api.taskCategories,
       enabled: open,
     }).data ?? [];
 
