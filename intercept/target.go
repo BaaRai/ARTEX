@@ -38,7 +38,7 @@ var hostProfile = idna.Lookup
 
 // NormalizeTarget parses one target written as a URL with a scheme, or as a
 // host, host:port, [IPv6]:port, IP literal or CIDR. The name is lower-cased, its
-// trailing dot, userinfo and IPv6 brackets are removed, the host of a URL is
+// trailing dots, userinfo and IPv6 brackets are removed, the host of a URL is
 // percent-decoded, an IPv4-mapped IPv6 address is unmapped, the decimal, hex, octal and short forms of an IPv4
 // address become dotted, and a Unicode name becomes punycode. The port is the
 // explicit one, else the default of the scheme, else 0.
@@ -47,7 +47,7 @@ func NormalizeTarget(raw string) (Target, bool) {
 	def, isURL := 0, false
 	if i := strings.Index(raw, "://"); i > 0 {
 		isURL = true
-		def = schemePorts[strings.ToLower(raw[:i])]
+		def = schemePorts[toLowerFast(raw[:i])]
 		raw = raw[i+3:]
 		if end := strings.IndexAny(raw, "/?#"); end >= 0 {
 			raw = raw[:end]
@@ -71,7 +71,7 @@ func NormalizeTarget(raw string) (Target, bool) {
 	case strings.Count(raw, ":") == 1:
 		host, port, _ = strings.Cut(raw, ":")
 	}
-	if isURL && !strings.HasPrefix(raw, "[") {
+	if isURL && !strings.HasPrefix(raw, "[") && strings.IndexByte(host, '%') >= 0 {
 		// A client decodes a percent-encoded host before it resolves it.
 		if decoded, err := url.PathUnescape(host); err == nil {
 			host = decoded
@@ -90,16 +90,58 @@ func NormalizeTarget(raw string) (Target, bool) {
 	return t, ok
 }
 
+// toLowerFast avoids allocating when s is already lowercase ASCII.
+func toLowerFast(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' || c >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
+// isPlainLowerASCIIHost reports whether h is a non-empty lowercase ASCII DNS
+// name containing no punycode labels ("xn--"), for which idna.Lookup.ToASCII is
+// guaranteed to be the identity function.
+func isPlainLowerASCIIHost(h string) bool {
+	if len(h) == 0 || len(h) > 253 {
+		return false
+	}
+	labelStart := 0
+	for i := 0; i <= len(h); i++ {
+		if i == len(h) || h[i] == '.' {
+			labelLen := i - labelStart
+			if labelLen == 0 || labelLen > 63 {
+				return false
+			}
+			if h[labelStart] == '-' || h[i-1] == '-' {
+				return false
+			}
+			if labelLen >= 4 && h[labelStart] == 'x' && h[labelStart+1] == 'n' && h[labelStart+2] == '-' && h[labelStart+3] == '-' {
+				return false
+			}
+			labelStart = i + 1
+			continue
+		}
+		c := h[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 // normalizeHost returns the kind and the canonical form of a host. numeric
 // accepts the forms of an IPv4 address that are not dotted decimal
 // (2130706433, 0x7f000001, 0177.0.0.1, 127.1), which a URL host may use; in
 // free text they would turn every number into an address.
 func normalizeHost(raw string, numeric bool) (kind, host string, ok bool) {
-	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
+	h := strings.TrimRight(toLowerFast(strings.TrimSpace(raw)), ".")
 	if h == "" {
 		return "", "", false
 	}
-	if strings.Contains(h, "/") {
+	if strings.IndexByte(h, '/') >= 0 {
 		p, err := netip.ParsePrefix(h)
 		if err != nil {
 			return "", "", false
@@ -109,10 +151,13 @@ func normalizeHost(raw string, numeric bool) (kind, host string, ok bool) {
 	if a, err := netip.ParseAddr(h); err == nil {
 		return TargetIP, a.Unmap().WithZone("").String(), true
 	}
-	if numeric {
+	if numeric && h[0] >= '0' && h[0] <= '9' {
 		if a, ok := parseIPv4Forms(h); ok {
 			return TargetIP, a.String(), true
 		}
+	}
+	if isPlainLowerASCIIHost(h) {
+		return TargetDomain, h, true
 	}
 	// A name the profile refuses is kept as written: it then fails to resolve and
 	// the call is blocked, instead of passing as a call without a target.
@@ -126,12 +171,29 @@ func normalizeHost(raw string, numeric bool) (kind, host string, ok bool) {
 // parts, each decimal, hex (0x) or octal (leading 0), the last one filling the
 // remaining bytes.
 func parseIPv4Forms(s string) (netip.Addr, bool) {
-	parts := strings.Split(s, ".")
-	if len(parts) > 4 {
+	if s == "" || s[0] < '0' || s[0] > '9' {
 		return netip.Addr{}, false
 	}
+	var parts [4]string
+	nParts := 0
+	rem := s
+	for {
+		if nParts == 4 {
+			return netip.Addr{}, false
+		}
+		dot := strings.IndexByte(rem, '.')
+		if dot < 0 {
+			parts[nParts] = rem
+			nParts++
+			break
+		}
+		parts[nParts] = rem[:dot]
+		nParts++
+		rem = rem[dot+1:]
+	}
 	var v uint64
-	for n, p := range parts {
+	for n := 0; n < nParts; n++ {
+		p := parts[n]
 		base := 10
 		switch {
 		case strings.HasPrefix(p, "0x"):
@@ -143,7 +205,7 @@ func parseIPv4Forms(s string) (netip.Addr, bool) {
 		if err != nil {
 			return netip.Addr{}, false
 		}
-		if n < len(parts)-1 {
+		if n < nParts-1 {
 			if x > 255 {
 				return netip.Addr{}, false
 			}

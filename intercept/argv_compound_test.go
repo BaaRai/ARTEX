@@ -158,8 +158,6 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		{"taskset pid mode", "taskset -p 1234"},
 		{"chrt pid mode", "chrt -p 1234"},
 		{"xargs -l echo nmap does not match nmap", "xargs -l echo nmap"},
-		{"shell unknown option before -c", "bash --unknown-opt -c 'nmap -p 80 x'"},
-		{"shell opaque option before -c", "bash $OPT -c 'nmap -p 80 x'"},
 		{"shell script mode with -x", "bash -x nmap"},
 		{"shell script file", "bash nmap"},
 		{"shell -- before -c treats -c as script", "bash -- -c 'nmap -p 80 x'"},
@@ -172,9 +170,6 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		{"parallel :::+ separator", "parallel :::+ nmap"},
 		{"chroot without command", "chroot /"},
 		{"busybox list mode", "busybox --list"},
-		{"eval opaque leading arg", "eval $CMD nmap"},
-		{"opaque command token", "$CMD -p 80 x"},
-		{"nested payload depth 4 exceeds limit", `bash -c "sh -c \"bash -c 'eval \\\"nmap -p 80 x\\\"'\""`},
 		{"unparsable single quote", "nmap 'unterminated"},
 		{"unparsable subst", "nmap $("},
 		{"empty command", ""},
@@ -185,6 +180,31 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 			t.Run(action+"/nomatch/"+tc.name, func(t *testing.T) {
 				if dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(tc.cmd)); ok {
 					t.Errorf("%s [\"nmap\"] on %q unexpectedly matched: %+v", action, tc.cmd, dec)
+				}
+			})
+		}
+	}
+
+	// A program word, payload or option built at run time, or a payload nested
+	// past the limit, may run nmap: the rule asks, and a deny rule's ask
+	// times out to deny.
+	nmapMayMatch := []struct {
+		name string
+		cmd  string
+	}{
+		{"shell unknown option before -c", "bash --unknown-opt -c 'nmap -p 80 x'"},
+		{"shell opaque option before -c", "bash $OPT -c 'nmap -p 80 x'"},
+		{"eval opaque leading arg", "eval $CMD nmap"},
+		{"opaque command token", "$CMD -p 80 x"},
+		{"nested payload depth 4 exceeds limit", `bash -c "sh -c \"bash -c 'eval \\\"nmap -p 80 x\\\"'\""`},
+	}
+
+	for _, action := range []string{"deny", "ask"} {
+		for _, tc := range nmapMayMatch {
+			t.Run(action+"/maymatch/"+tc.name, func(t *testing.T) {
+				dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(tc.cmd))
+				if !ok || dec.Action != "ask" || (action == "deny" && dec.TimeoutAction != "deny") {
+					t.Errorf("%s [\"nmap\"] on %q: got (%+v, %v), want an ask", action, tc.cmd, dec, ok)
 				}
 			})
 		}
@@ -206,7 +226,7 @@ func TestArgvDenyMultiTokenAndPathRules(t *testing.T) {
 		{"git config path qualified with flag", `["git","config"]`, "/usr/bin/git config --list", true},
 		{"git config via command", `["git","config"]`, "command git config --list", true},
 		{"git config via sudo", `["git","config"]`, "sudo git config user.name foo", true},
-		{"git config opaque subcommand", `["git","config"]`, "git $SUB --list", false},
+		{"git config opaque subcommand may match", `["git","config"]`, "git $SUB --list", true},
 		{"git status does not match git config", `["git","config"]`, "git status", false},
 		{"exact path rule matches exact path", `["/usr/bin/nmap"]`, "/usr/bin/nmap -p 80 x", true},
 		{"exact path rule does not match bare name", `["/usr/bin/nmap"]`, "nmap -p 80 x", false},
@@ -385,5 +405,29 @@ func TestTextRulesMatchShellDecodedCommand(t *testing.T) {
 		MatchTarget: "tool_input", MatchType: "regex", Pattern: rmrf, Action: "deny"}})
 	if _, ok := ic.Match("Write", []byte(`{"command":"r\\m -rf ./x"}`)); ok {
 		t.Error("a non-Bash tool input was shell-decoded")
+	}
+
+	// JSON keys match case-insensitively and the last duplicate wins, just as
+	// encoding/json decodes the Bash tool input struct.
+	for _, typ := range []string{"regex", "string"} {
+		pattern := rmrf
+		if typ == "string" {
+			pattern = "rm -rf"
+		}
+		ic.SetRulesForTest([]db.InterceptRule{{ID: 1, Name: "deny rm", Enabled: true, Priority: 100,
+			MatchTarget: "tool_input", MatchType: typ, Pattern: pattern, Action: "deny"}})
+		for _, raw := range []string{
+			`{"COMMAND":"r\\m -rf ./x"}`,
+			`{"Command":"r''m -rf ./x"}`,
+			`{"command":"echo ok","Command":"r\\m -rf ./x"}`,
+		} {
+			if _, ok := ic.Match("Bash", []byte(raw)); !ok {
+				t.Errorf("deny %s rule missed %s", typ, raw)
+			}
+		}
+		// When the last duplicate is benign, the shadowed earlier command does not run.
+		if _, ok := ic.Match("Bash", []byte(`{"command":"r\\m -rf ./x","Command":"echo ok"}`)); ok {
+			t.Errorf("deny %s rule matched shadowed earlier command", typ)
+		}
 	}
 }

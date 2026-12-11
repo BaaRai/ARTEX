@@ -101,11 +101,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go).
 				dial, shared := m, false
-				if agent.SandboxRequired() && (m.Transport == "" || m.Transport == "stdio") {
-					log.Printf("[sandbox] skipping local stdio MCP %q on panel (ARTEX_SANDBOX=required: panel never runs local agent subprocesses)", m.Name)
-					continue
-				}
-				if browser != nil && isSharedBrowserMCP(m) {
+				if browser != nil && !sandboxBlocksStdioMCP(m) && isSharedBrowserMCP(m) {
 					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
 						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
 						continue
@@ -181,6 +177,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 						}
 					}
 				}
+				slices.Sort(reveal)
 				return actool.RenderDeferredToolsBlock(reveal)
 			}
 			// Attribution for the usage ledger: ToolAugment only gets (ctx, agentKey),
@@ -227,6 +224,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				skillNames = append(skillNames, s.Name)
 			}
 		}
+		slices.Sort(allNames)
+		slices.Sort(globalNames)
 		def := agent.DeferredInfo{
 			Deferred:    allNames,
 			GlobalNames: globalNames,
@@ -379,16 +378,30 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			}
 		}
 		// interactive shell: gated purely by the agent's interactive_shell flag (like
-		// web_search), NOT by tools-table binding. Orchestration-only agents (auto,
-		// mainagent) have no shell execution tools and never receive shell_* even if
-		// an older DB had interactive_shell=true. See docs/interactive-shell-design.md §14.2.
-		if agentKey != "auto" && agentKey != "mainagent" && !actool.InteractiveShellDisabled() && !agent.SandboxRequired() {
+		// web_search), NOT by tools-table binding. Orchestration-only and reporting
+		// agents (auto, mainagent, reporter) have no shell execution tools and never
+		// receive shell_* even if an older DB had interactive_shell=true.
+		// In ARTEX_SANDBOX=required mode, sandbox interactive shell is opt-in via
+		// ARTEX_SANDBOX_INTERACTIVE_SHELL=1 (and excludes planner) so default
+		// sandbox deployments keep the Bash-only interception surface unchanged.
+		if agentKey != "auto" && agentKey != "mainagent" && agentKey != "reporter" && !actool.InteractiveShellDisabled() {
 			if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil && a.InteractiveShell {
-				out = append(out, actool.ShellSessionTools()...)
-				for i, t := range out {
-					if t.Name() == "Bash" {
-						out[i] = agent.DecorateTool(t, t.Description()+bashInteractiveShellNote, t.InputSchema())
-						break
+				attached := false
+				if agent.SandboxRequired() {
+					if agentKey != "planner" && agent.SandboxInteractiveShellEnabled() {
+						out = append(out, agent.SandboxShellSessionTools()...)
+						attached = true
+					}
+				} else {
+					out = append(out, actool.ShellSessionTools()...)
+					attached = true
+				}
+				if attached {
+					for i, t := range out {
+						if t.Name() == "Bash" {
+							out[i] = agent.DecorateTool(t, t.Description()+bashInteractiveShellNote, t.InputSchema())
+							break
+						}
 					}
 				}
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -26,11 +27,62 @@ func replaceHostCaseInsensitive(text, oldHost, newHost string) (string, bool) {
 	if oldHost == "" || newHost == "" || strings.EqualFold(oldHost, newHost) {
 		return text, false
 	}
-	re := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(oldHost))
-	if !re.MatchString(text) {
+	matches := wholeHostMatches(text, oldHost)
+	if len(matches) == 0 {
 		return text, false
 	}
-	return re.ReplaceAllString(text, newHost), true
+	var b strings.Builder
+	last := 0
+	for _, m := range matches {
+		b.WriteString(text[last:m[0]])
+		b.WriteString(newHost)
+		last = m[1]
+	}
+	b.WriteString(text[last:])
+	return b.String(), true
+}
+
+// wholeHostMatches returns the case-insensitive matches of host in text that
+// are a whole host: 10.0.0.1 must not match in 10.0.0.10, nor example.com in
+// notexample.com or example.com.evil.net. A subdomain (api.example.com)
+// matches, since it is under the host.
+func wholeHostMatches(text, host string) [][]int {
+	if host == "" {
+		return nil
+	}
+	re := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(host))
+	// An IP has no subdomains, and in an IPv6 address a colon joins groups.
+	ip := net.ParseIP(host) != nil
+	v6 := ip && strings.Contains(host, ":")
+	inHost := func(c byte) bool { return hostLabelByte(c) || v6 && c == ':' }
+	var out [][]int
+	for _, m := range re.FindAllStringIndex(text, -1) {
+		if m[0] > 0 && (inHost(text[m[0]-1]) || ip && text[m[0]-1] == '.') {
+			continue
+		}
+		if rest := text[m[1]:]; rest != "" && (inHost(rest[0]) || rest[0] == '.' && len(rest) > 1 && hostLabelByte(rest[1])) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// retargetGoal rewrites oldHost to newHost in a task goal. When the goal
+// names neither host, it appends the new target. Both checks match whole
+// hosts only, so a goal naming 10.0.0.10 still gets the suffix for 10.0.0.1.
+func retargetGoal(goal, oldHost, newHost, newBaseURL string) string {
+	if updated, ok := replaceHostCaseInsensitive(goal, oldHost, newHost); ok {
+		return updated
+	}
+	if len(wholeHostMatches(goal, newHost)) > 0 {
+		return goal
+	}
+	return strings.TrimSpace(goal) + " [Target: " + strings.TrimSpace(newBaseURL) + "]"
+}
+
+func hostLabelByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
 }
 
 // RetargetTask updates tasks.goal, explorations.goal, open goal node payloads,
@@ -59,10 +111,7 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 		return nil, err
 	}
 
-	newGoal, replaced := replaceHostCaseInsensitive(curGoal, oldH, newH)
-	if !replaced && !strings.Contains(strings.ToLower(curGoal), newH) {
-		newGoal = strings.TrimSpace(curGoal) + " [Target: " + strings.TrimSpace(newBaseURL) + "]"
-	}
+	newGoal := retargetGoal(curGoal, oldH, newH, newBaseURL)
 	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET goal=$1 WHERE id=$2`, newGoal, taskID); err != nil {
 		return nil, err
 	}

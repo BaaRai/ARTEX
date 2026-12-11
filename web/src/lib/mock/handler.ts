@@ -45,10 +45,11 @@ const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
 
 export function getMockTargetGatePosture(
-  tasks: readonly (Pick<Task, "status" | "target_gate"> & { target_gate_opt_out?: boolean })[],
+  tasks: readonly (Pick<Task, "status" | "target_gate" | "turbo"> & { target_gate_opt_out?: boolean })[],
 ) {
   let ungated = 0;
   let explicitOptOut = 0;
+  let turbo = 0;
   for (const task of tasks) {
     if (task.status === "done" || task.status === "failed" || task.status === "timeout") continue;
     if (typeof task.target_gate !== "boolean" || typeof task.target_gate_opt_out !== "boolean") {
@@ -58,10 +59,13 @@ export function getMockTargetGatePosture(
       ungated++;
       if (task.target_gate_opt_out) explicitOptOut++;
     }
+    // Turbo is counted on its own: a Turbo task with the gate on is in neither count above.
+    if (task.turbo === true) turbo++;
   }
   return {
     ungated_unfinished_tasks: ungated,
     explicit_opt_out_tasks: explicitOptOut,
+    turbo_unfinished_tasks: turbo,
     observed_at: new Date().toISOString(),
   };
 }
@@ -1228,6 +1232,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       status: "created",
       target_gate: requestedTargetGate ?? hasScope,
       target_gate_opt_out: requestedTargetGate === false,
+      turbo: b.turbo === true,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
@@ -1403,6 +1408,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       task.target_gate = b.target_gate;
       task.target_gate_opt_out = !b.target_gate;
     }
+    if (typeof b.turbo === "boolean") task.turbo = b.turbo;
     if (typeof b.pinned === "boolean") {
       task.pinned = b.pinned;
       task.pinned_at = b.pinned ? (task.pinned_at ?? new Date().toISOString()) : null;
@@ -1563,6 +1569,29 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── Coverage / coverage graph / asset links (per task) ──
   if (seg[0] === "tasks" && seg[2] === "coverage" && seg.length === 3) return D.coverage;
+  if (seg[0] === "tasks" && seg[2] === "coverage" && seg[3] === "frontier" && seg.length === 4) {
+    return {
+      task_mode: "goal",
+      coverage_risk_classes: [],
+      counts_by_state: {},
+      open_count: 0,
+      total_count: 0,
+      top_uncovered: [],
+    };
+  }
+  if (seg[0] === "tasks" && seg[2] === "coverage" && seg[3] === "waive" && seg.length === 4 && m === "POST") {
+    return {
+      waived: 0,
+      frontier: {
+        task_mode: "goal",
+        coverage_risk_classes: [],
+        counts_by_state: {},
+        open_count: 0,
+        total_count: 0,
+        top_uncovered: [],
+      },
+    };
+  }
   if (seg[0] === "tasks" && seg[2] === "coverage-graph") return D.coverageGraph;
   if (seg[0] === "tasks" && seg[2] === "asset-refs") return D.assetRefsFor(Number(q.get("asset_id") ?? 0));
 
@@ -1579,6 +1608,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       task_id: mockTaskAssetID(seg[1]) ?? Number(seg[1]),
       kind,
       source: "manual",
+      approved_by_operator: true,
     };
     if (kind === "root_domain" || kind === "subdomain") row.domain = value;
     else if (kind === "ip" || kind === "cidr") row.net = value;
@@ -1747,6 +1777,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
           kind: rule.kind === "domain" ? "root_domain" : rule.kind,
           source: "manual",
           reason: "manually added by the user on the test assets page",
+          approved_by_operator: true,
         };
         if (rule.kind === "domain") scope.domain = normalized;
         else if (rule.kind === "ip") scope.net = `${normalized}/${normalized.includes(":") ? 128 : 32}`;
@@ -2329,6 +2360,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/settings" && m === "GET") return D.settings;
   if (path === "/settings" && m === "PUT") return { ...D.settings, ...b };
   if (path === "/settings/web-search/test") return { ok: true, count: 5, backend: D.settings.web_search_backend };
+  if (path === "/settings/global-proxy/test") return { ok: true, latency_ms: 120, ip: "203.0.113.7" };
   if (path === "/settings/python/detect") return { python_interpreter: "/usr/bin/python3" };
   if (path === "/chat")
     return {
@@ -2549,7 +2581,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (decisionSource && !["model", "rule", "unknown"].includes(decisionSource))
       throw new Error("invalid decision source");
     const decidedBy = q.get("decided_by") || "";
-    if (decidedBy && !["human", "rule", "model", "system"].includes(decidedBy)) throw new Error("invalid decided_by");
+    if (decidedBy && !["human", "rule", "model", "system", "turbo"].includes(decidedBy))
+      throw new Error("invalid decided_by");
     const filtered = mockInterceptHistory.filter((row) => {
       const source =
         row.decision_source || (row.rule_id ? "rule" : row.reason?.startsWith("[model]") ? "model" : "unknown");

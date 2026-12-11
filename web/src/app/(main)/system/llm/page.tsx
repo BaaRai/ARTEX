@@ -39,12 +39,14 @@ import { setVisibleInterval } from "@/lib/polling";
 import type { LLMPoolMember, LLMPoolStatus, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { CachePolicyPreview } from "./_components/cache-policy-preview";
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
 import { initialLLMPageState, llmPageReducer } from "./_state/llm-page.reducer";
 import {
   createProfileSheetState,
   type ProfileForm,
   type ProfileFormat,
+  profileAffinityModes,
   profileSheetReducer,
 } from "./_state/profile-sheet.reducer";
 
@@ -371,6 +373,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     streaming: profile?.streaming ?? true,
     maxTokens: String(profile?.max_tokens ?? 0),
     maxTokensField: fromStore(profile?.max_tokens_field),
+    ...profileAffinityModes(profile),
     sessionHeaderKey: profile?.session_header_key ?? "",
     userAgent: profile?.user_agent ?? "",
     customHeaders: "",
@@ -414,6 +417,9 @@ function ProfileSheet({
     streaming,
     maxTokens,
     maxTokensField,
+    sessionHeaderMode,
+    sessionRecoveryMode,
+    promptCacheKeyMode,
     sessionHeaderKey,
     userAgent,
     customHeaders,
@@ -483,13 +489,30 @@ function ProfileSheet({
         customHeaders,
         // Test with the output-cap key the profile would actually send (OpenAI reasoning models reject max_tokens).
         format === "openai" ? toStore(maxTokensField) : "",
+        {
+          session_header_mode: sessionHeaderMode,
+          session_recovery_mode: sessionRecoveryMode,
+          prompt_cache_key_mode: promptCacheKeyMode,
+        },
       );
       // Show the reply too: only when the model demonstrably spoke is this the same as working inside a session.
       if (r.ok)
         toast.success(
           t("Connected · {latency}ms · {model}", { latency: r.latency_ms ?? "?", model: r.model ?? model }),
           {
-            description: r.reply ? t("Reply: {reply}", { reply: r.reply }) : undefined,
+            description: [
+              r.reply ? t("Reply: {reply}", { reply: r.reply }) : "",
+              r.policy
+                ? t("Platform: {platform}; session header: {header}; cache key: {key}; recovery: {recovery}", {
+                    platform: r.policy.platform,
+                    header: r.policy.session_header || t("none"),
+                    key: r.policy.prompt_cache_key ? t("on") : t("off"),
+                    recovery: r.policy.recover_session ? t("on") : t("off"),
+                  })
+                : "",
+            ]
+              .filter(Boolean)
+              .join("\n"),
           },
         );
       else toast.error(t("Connection failed: {error}", { error: r.error ?? t("unknown") }));
@@ -540,6 +563,9 @@ function ProfileSheet({
         user_agent: userAgent.trim(),
         custom_headers: format === "bedrock-gateway" ? customHeaders : "",
         clear_custom_headers: clearCustomHeaders,
+        session_header_mode: sessionHeaderMode,
+        session_recovery_mode: sessionRecoveryMode,
+        prompt_cache_key_mode: promptCacheKeyMode,
         retry,
       });
       if (isNew)
@@ -581,7 +607,7 @@ function ProfileSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="flex flex-col gap-0 p-0 data-[side=right]:min-w-[420px] data-[side=right]:sm:max-w-xl"
+        className="flex flex-col gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-xl"
       >
         <SheetHeader className="px-4">
           <SheetTitle className="flex items-center gap-2">
@@ -764,19 +790,75 @@ function ProfileSheet({
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="p-session-header">{t("Custom session header (optional)")}</Label>
-            <Input
-              id="p-session-header"
-              className="font-mono"
-              placeholder={t("e.g. x-session-id (empty = not sent)")}
-              value={sessionHeaderKey}
-              onChange={(e) => setField({ sessionHeaderKey: e.target.value })}
-            />
+            <Label htmlFor="p-session-header-mode">{t("Session routing header")}</Label>
+            <Select
+              value={sessionHeaderMode}
+              onValueChange={(v) => setField({ sessionHeaderMode: v as typeof sessionHeaderMode })}
+            >
+              <SelectTrigger id="p-session-header-mode">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">{t("Automatic")}</SelectItem>
+                <SelectItem value="custom">{t("Custom")}</SelectItem>
+                <SelectItem value="off">{t("Off")}</SelectItem>
+              </SelectContent>
+            </Select>
             <p className="text-muted-foreground text-xs">
-              {rich(
-                t(
-                  "Once a header name is set, every request carries this HTTP header, with the value filled in automatically as the <b>current session's session id</b> (chat sessions like conv-12, workers like exp3-worker-i87). Meant for gateways that do prompt caching / sticky routing on a session-id header; stable across turns of one session, distinct across sessions. Leave empty to not send it.",
-                ),
+              {t(
+                "Automatic uses verified defaults for the endpoint and API format. Unknown endpoints send no routing header.",
+              )}
+            </p>
+            {sessionHeaderMode === "custom" && (
+              <Input
+                id="p-session-header"
+                className="font-mono"
+                placeholder={t("e.g. x-session-id")}
+                value={sessionHeaderKey}
+                onChange={(e) => setField({ sessionHeaderKey: e.target.value })}
+              />
+            )}
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="p-session-recovery-mode">{t("Expired session recovery")}</Label>
+            <Select
+              value={sessionRecoveryMode}
+              onValueChange={(v) => setField({ sessionRecoveryMode: v as typeof sessionRecoveryMode })}
+            >
+              <SelectTrigger id="p-session-recovery-mode">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">{t("Automatic")}</SelectItem>
+                <SelectItem value="off">{t("Off")}</SelectItem>
+              </SelectContent>
+            </Select>
+            <p className="text-muted-foreground text-xs">
+              {t("Known expired bindings can recover once per call. Your conversation stays the same.")}
+            </p>
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="p-prompt-cache-key-mode">{t("Prompt cache key")}</Label>
+            <Select
+              value={promptCacheKeyMode}
+              onValueChange={(v) => setField({ promptCacheKeyMode: v as typeof promptCacheKeyMode })}
+            >
+              <SelectTrigger id="p-prompt-cache-key-mode">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">{t("Automatic")}</SelectItem>
+                <SelectItem value="session" disabled={format === "anthropic" || format === "bedrock-gateway"}>
+                  {t("Use session key")}
+                </SelectItem>
+                <SelectItem value="off">{t("Off")}</SelectItem>
+              </SelectContent>
+            </Select>
+            <p className="text-muted-foreground text-xs">
+              {t(
+                "Automatic sends a stable key only for verified endpoints. Use session key for a compatible Chat or Responses gateway. Off disables this field, not the provider cache.",
               )}
             </p>
           </div>
@@ -798,6 +880,18 @@ function ProfileSheet({
               )}
             </p>
           </div>
+
+          <CachePolicyPreview
+            enabled={open}
+            input={{
+              provider: format,
+              base_url: baseUrl,
+              session_header_key: sessionHeaderKey,
+              session_header_mode: sessionHeaderMode,
+              session_recovery_mode: sessionRecoveryMode,
+              prompt_cache_key_mode: promptCacheKeyMode,
+            }}
+          />
 
           <div className="grid gap-2">
             <Label htmlFor="p-api-key">{keyLabel}</Label>

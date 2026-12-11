@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import Link from "next/link";
+
 import {
   ArrowUpIcon,
   BrainIcon,
@@ -10,6 +12,7 @@ import {
   CircleSlashIcon,
   CircleXIcon,
   ClockIcon,
+  FolderOpenIcon,
   HistoryIcon,
   Loader2Icon,
   PaperclipIcon,
@@ -29,6 +32,7 @@ import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { MentionTextarea } from "@/components/mention-textarea";
+import { ScrollToBottomButton, useStickyBottomScroll } from "@/components/scroll-to-bottom-button";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
 import { Transcript } from "@/components/transcript";
@@ -299,6 +303,7 @@ function SessionItem({
   onCancel,
   controlling,
   deleted,
+  filesHref,
 }: {
   s: Session;
   active: boolean;
@@ -309,6 +314,8 @@ function SessionItem({
   onCancel?: () => void;
   controlling?: boolean;
   deleted?: boolean;
+  /** Workspace link to the worker's folder, set once the folder exists. */
+  filesHref?: string;
 }) {
   const icon = deleted ? (
     <Trash2Icon className="size-3.5 text-destructive" />
@@ -370,20 +377,33 @@ function SessionItem({
           </span>
         )}
       </button>
-      {cancellable && (
+      {(filesHref !== undefined || cancellable) && (
         <div className="flex shrink-0 items-center gap-0.5 pr-1 opacity-100 sm:opacity-0 sm:transition-opacity sm:group-hover/session:opacity-100 sm:group-focus-within/session:opacity-100">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={onCancel}
-            disabled={controlling}
-            title={t("Delete this intent (reason required; soft or hard delete)")}
-            aria-label={t("Delete this intent (reason required; soft or hard delete)")}
-            className="text-destructive hover:text-destructive"
-          >
-            <Trash2Icon />
-          </Button>
+          {filesHref !== undefined && (
+            <Button asChild variant="ghost" size="icon-xs">
+              <Link
+                href={filesHref}
+                title={t("Worker #{id} files", { id: s.intent_id ?? "" })}
+                aria-label={t("Worker #{id} files", { id: s.intent_id ?? "" })}
+              >
+                <FolderOpenIcon />
+              </Link>
+            </Button>
+          )}
+          {cancellable && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={onCancel}
+              disabled={controlling}
+              title={t("Delete this intent (reason required; soft or hard delete)")}
+              aria-label={t("Delete this intent (reason required; soft or hard delete)")}
+              className="text-destructive hover:text-destructive"
+            >
+              <Trash2Icon />
+            </Button>
+          )}
         </div>
       )}
     </div>
@@ -453,6 +473,7 @@ export function SessionsTab({
     hasLoadedOlderPage: hasLoadedOlderIntentsPage,
     loadingOlder: loadingOlderIntents,
     assets: intentAssets,
+    dirs: taskDirs,
   } = state.workers;
   const { input, attachments } = state.composer;
   const { message: workerMessage, requestId: workerMessageRequestId } = state.workerChat;
@@ -974,6 +995,37 @@ export function SessionsTab({
   }, [intentAssets]);
 
   const workerSessions = React.useMemo(() => allIntents.map(intentToSession), [allIntents]);
+
+  // A worker works in tasks/<task>/i<intent>, made when it starts. One listing of the
+  // task folder says which workers have one; while a started worker's folder is not
+  // there yet, list again every 10 s.
+  const workerDirs = React.useMemo(() => new Set(taskDirs), [taskDirs]);
+  const waitingForWorkerDir = workerSessions.some(
+    (s) => !s.inherited && (s.status === "running" || s.status === "paused") && !workerDirs.has(`i${s.intent_id}`),
+  );
+  React.useEffect(() => {
+    let alive = true;
+    const load = () =>
+      api
+        .workspaceList(`tasks/${taskId}`)
+        .then((r) => {
+          if (alive)
+            dispatch({ type: "workersChanged", patch: { dirs: r.entries.filter((e) => e.dir).map((e) => e.name) } });
+        })
+        .catch(() => {
+          // No task folder yet (nothing has run): no worker gets a link.
+        });
+    void load();
+    const stopPolling = waitingForWorkerDir ? setVisibleInterval(load, 10_000) : undefined;
+    return () => {
+      alive = false;
+      stopPolling?.();
+    };
+  }, [taskId, waitingForWorkerDir]);
+  const workerFilesHref = (s: Session) =>
+    s.role === "worker" && !s.inherited && workerDirs.has(`i${s.intent_id}`)
+      ? `/function/workspace?path=${encodeURIComponent(`tasks/${taskId}/i${s.intent_id}`)}`
+      : undefined;
   const intentsHasMore = hasLoadedOlderIntentsPage ? olderIntentsHasMore : firstIntentsHasMore;
 
   // For each worker session (intent), derive the display title from the intent
@@ -1263,54 +1315,36 @@ export function SessionsTab({
     () => (contentRef.current?.closest('[data-slot="scroll-area-viewport"]') as HTMLElement | null) ?? null,
     [],
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: activeId intentionally rebinds the scroll listener.
-  React.useEffect(() => {
-    const vp = viewport();
-    if (!vp) return;
-    const onScroll = () => {
+  const ignoreTranscriptScroll = React.useCallback(
+    () => Boolean(approvalFocus.state && !focusHistory.ready),
+    [approvalFocus.state, focusHistory.ready],
+  );
+  const handleTranscriptScroll = React.useCallback(
+    (vp: HTMLElement) => {
       if (approvalFocus.state && !focusHistory.ready) return;
-      atBottomRef.current = vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 60;
       if (vp.scrollTop <= 80) loadEarlier(activeKeyRef.current, viewport); // near top → older page
-    };
-    vp.addEventListener("scroll", onScroll, { passive: true });
-    return () => vp.removeEventListener("scroll", onScroll);
-  }, [viewport, activeId, loadEarlier, approvalFocus.state, focusHistory.ready]);
+    },
+    [approvalFocus.state, focusHistory.ready, loadEarlier, viewport],
+  );
+  const { showScrollToBottom, scrollToBottom, resetToBottom, syncBottom } = useStickyBottomScroll({
+    getViewport: viewport,
+    contentRef,
+    atBottomRef,
+    rebindKey: activeId,
+    suppressAutoScroll: Boolean(approvalFocus.state),
+    ignoreScroll: ignoreTranscriptScroll,
+    onScroll: handleTranscriptScroll,
+  });
   // open/switch a session → jump to the latest (bottom)
   // biome-ignore lint/correctness/useExhaustiveDependencies: activeId intentionally scrolls a newly selected session.
   React.useLayoutEffect(() => {
-    const vp = viewport();
-    if (vp && !approvalFocus.state) {
-      vp.scrollTop = vp.scrollHeight;
-      atBottomRef.current = true;
-    }
-  }, [activeId, viewport, approvalFocus.state]);
+    if (!approvalFocus.state) resetToBottom();
+  }, [activeId, approvalFocus.state, resetToBottom]);
   // new activity → stick to bottom only if the user is already pinned there
   // biome-ignore lint/correctness/useExhaustiveDependencies: activity growth intentionally drives live-edge scrolling.
   React.useLayoutEffect(() => {
-    if (approvalFocus.state || !atBottomRef.current) return;
-    const vp = viewport();
-    if (vp) vp.scrollTop = vp.scrollHeight;
-  }, [activity, viewport, approvalFocus.state]);
-  // Lazy detail loads (AnswerBlock / ToolBlock / Markdown) grow the content AFTER the
-  // activity array settles, WITHOUT changing its reference — so the layout effects
-  // above never re-fire and a freshly opened session would leave its last message
-  // scrolled partly off-screen (the final answer expands from a one-line summary to
-  // full markdown below the fold). A ResizeObserver re-pins to the bottom on any
-  // height change while the user is still at the bottom, so opening the main agent
-  // lands on the last message fully shown. contentRef's div is always mounted, so the
-  // observer catches the transcript mounting + each detail expanding.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: activeId intentionally rebinds the observer to the new session's content.
-  React.useEffect(() => {
-    const el = contentRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => {
-      if (approvalFocus.state || !atBottomRef.current) return;
-      const vp = viewport();
-      if (vp) vp.scrollTop = vp.scrollHeight;
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [activeId, viewport, approvalFocus.state]);
+    syncBottom();
+  }, [activity, syncBottom]);
 
   function stop() {
     if (stopping) return;
@@ -1526,6 +1560,7 @@ export function SessionsTab({
                           }}
                           controlling={controllingIntent === s.intent_id}
                           deleted={meta?.deleted}
+                          filesHref={workerFilesHref(s)}
                           onCancel={() => {
                             dispatch({ type: "workerControlChanged", patch: { cancelIntent: s } });
                           }}
@@ -1706,51 +1741,57 @@ export function SessionsTab({
             to block so wide/unbreakable steps (long commands, code, URLs) can't blow
             out the width and defeat the truncation below — the transcript wraps to
             the panel instead of overflowing horizontally. */}
-            <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
-              <div className="min-w-0 max-w-full p-4" ref={contentRef}>
-                {activeState?.loadingMore && (
-                  <div className="flex items-center justify-center gap-2 pb-2 text-xs text-muted-foreground">
-                    <Loader2Icon className="size-3.5 animate-spin" />
-                    {t("Loading earlier history…")}
-                  </div>
-                )}
-                {showLoader ? (
-                  <div className="flex items-center gap-2 pl-9 text-xs text-muted-foreground">
-                    <Loader2Icon className="size-3.5 animate-spin" />
-                    {t("Loading activity stream…")}
-                  </div>
-                ) : activeState?.error ? (
-                  <div className="flex items-center gap-2 pl-9 text-xs text-red-500">
-                    <CircleXIcon className="size-3.5" />
-                    {t("Failed to load: {error}", { error: activeState.error })}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 px-2 text-xs"
-                      onClick={() => loadSession(activeKey)}
-                    >
-                      {t("Retry")}
-                    </Button>
-                  </div>
-                ) : activity.length ? (
-                  <Transcript
-                    activity={activity}
-                    live={active.live}
-                    taskId={taskId}
-                    chat={isMain}
-                    focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
-                  />
-                ) : (
-                  <div className="pl-9 text-xs text-muted-foreground">
-                    {isMain
-                      ? t(
-                          "No conversation yet. Message the main agent below to steer exploration or step into the flow.",
-                        )
-                      : t("No activity records.")}
-                  </div>
-                )}
-              </div>
-            </ScrollArea>
+            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+              <ScrollArea
+                type="auto"
+                className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
+              >
+                <div className="min-w-0 max-w-full p-4" ref={contentRef}>
+                  {activeState?.loadingMore && (
+                    <div className="flex items-center justify-center gap-2 pb-2 text-xs text-muted-foreground">
+                      <Loader2Icon className="size-3.5 animate-spin" />
+                      {t("Loading earlier history…")}
+                    </div>
+                  )}
+                  {showLoader ? (
+                    <div className="flex items-center gap-2 pl-9 text-xs text-muted-foreground">
+                      <Loader2Icon className="size-3.5 animate-spin" />
+                      {t("Loading activity stream…")}
+                    </div>
+                  ) : activeState?.error ? (
+                    <div className="flex items-center gap-2 pl-9 text-xs text-red-500">
+                      <CircleXIcon className="size-3.5" />
+                      {t("Failed to load: {error}", { error: activeState.error })}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-2 text-xs"
+                        onClick={() => loadSession(activeKey)}
+                      >
+                        {t("Retry")}
+                      </Button>
+                    </div>
+                  ) : activity.length ? (
+                    <Transcript
+                      activity={activity}
+                      live={active.live}
+                      taskId={taskId}
+                      chat={isMain}
+                      focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
+                    />
+                  ) : (
+                    <div className="pl-9 text-xs text-muted-foreground">
+                      {isMain
+                        ? t(
+                            "No conversation yet. Message the main agent below to steer exploration or step into the flow.",
+                          )
+                        : t("No activity records.")}
+                    </div>
+                  )}
+                </div>
+              </ScrollArea>
+              <ScrollToBottomButton visible={showScrollToBottom} onClick={scrollToBottom} />
+            </div>
             {isMain ? (
               <div className="border-t p-3">
                 {attachments.length > 0 && (

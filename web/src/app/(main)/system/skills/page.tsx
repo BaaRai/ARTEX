@@ -434,14 +434,6 @@ export default function SkillsPage() {
       .finally(() => dispatch({ type: "editorChanged", patch: { loading: false } }));
   }, [selected]);
 
-  // ── Expand helpers ────────────────────────────────────────────────────────
-  function toggleExpanded(key: string) {
-    dispatch({ type: "nodeToggled", key });
-  }
-  function ensureExpanded(skill: string, dirPath: string) {
-    dispatch({ type: "pathExpanded", skill, dirPath });
-  }
-
   // ── Inline create ─────────────────────────────────────────────────────────
   function startCreate(skill: string, inDir: string, kind: "file" | "dir") {
     cancelRef.current = false;
@@ -474,12 +466,12 @@ export default function SkillsPage() {
       if (c.kind === "dir") {
         await api.createSkillDir(c.skill, fullPath);
         toast.success(t("Folder created: {path}", { path: fullPath }));
-        ensureExpanded(c.skill, fullPath);
+        dispatch({ type: "pathExpanded", skill: c.skill, dirPath: fullPath });
       } else {
         await api.writeSkillFile(c.skill, fullPath, "");
         toast.success(t("File created: {path}", { path: fullPath }));
         setSelected({ skill: c.skill, path: fullPath });
-        ensureExpanded(c.skill, c.inDir);
+        dispatch({ type: "pathExpanded", skill: c.skill, dirPath: c.inDir });
       }
       load();
     } catch (e) {
@@ -653,11 +645,11 @@ export default function SkillsPage() {
               tabIndex={0}
               className="group relative flex cursor-pointer select-none items-center gap-1 rounded py-0.5 pr-1 text-sm hover:bg-muted"
               style={{ paddingLeft: baseIndent }}
-              onClick={() => toggleExpanded(key)}
+              onClick={() => dispatch({ type: "nodeToggled", key })}
               onKeyDown={(e) => {
                 if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
                 e.preventDefault();
-                toggleExpanded(key);
+                dispatch({ type: "nodeToggled", key });
               }}
             >
               <ChevronRightIcon className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
@@ -864,13 +856,13 @@ export default function SkillsPage() {
                         isSkillSelected ? "bg-accent text-accent-foreground" : "hover:bg-muted",
                       )}
                       onClick={() => {
-                        toggleExpanded(s.name);
+                        dispatch({ type: "nodeToggled", key: s.name });
                         setSelected({ skill: s.name, path: null });
                       }}
                       onKeyDown={(e) => {
                         if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
                         e.preventDefault();
-                        toggleExpanded(s.name);
+                        dispatch({ type: "nodeToggled", key: s.name });
                         setSelected({ skill: s.name, path: null });
                       }}
                     >

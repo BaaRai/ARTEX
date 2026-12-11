@@ -30,6 +30,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Skeleton } from "@/components/ui/skeleton";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { formatFactScopeChips, parseFactScope } from "@/lib/coverage-frontier";
 import { setVisibleInterval } from "@/lib/polling";
 import { type Tone, toneClasses, toneDot } from "@/lib/status";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
@@ -352,6 +353,8 @@ function BroadcastRow({
   const Icon = meta.icon;
   const ts = Date.parse(node.ts);
   const summary = summaryOf(node);
+  const factScope = kind === "fact" ? parseFactScope(node.payload) : { scope: null, warning: null };
+  const factScopeChips = factScope.scope ? formatFactScopeChips(factScope.scope) : [];
   const upstream = edges.filter((e) => e.dst === node.id).map((e) => ({ rel: e.rel, id: e.src }));
   const downstream = edges.filter((e) => e.src === node.id).map((e) => ({ rel: e.rel, id: e.dst }));
 
@@ -402,6 +405,26 @@ function BroadcastRow({
               <span className="ml-auto shrink-0 text-xs text-muted-foreground">{node.origin || "system"}</span>
             </div>
             <p className={cn("mt-1 text-sm", !open && "line-clamp-2")}>{summary || t("Node #{id}", { id: node.id })}</p>
+            {(factScopeChips.length > 0 || factScope.warning) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {factScopeChips.map((chip) => (
+                  <span
+                    key={chip}
+                    className="rounded border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                  >
+                    {chip}
+                  </span>
+                ))}
+                {factScope.warning && (
+                  <span
+                    title={factScope.warning}
+                    className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                  >
+                    {t("Unscoped negative")}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </button>
 
@@ -521,14 +544,6 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
     };
   }, [taskId, page, size, kinds, query, order, live, atLive]);
 
-  const toggleKind = (kind: ExploreKind) => {
-    dispatch({ type: "kindToggled", kind });
-  };
-
-  const backToLive = () => {
-    dispatch({ type: "backToLive" });
-  };
-
   // Server-side refs only fill in "neighbors not on this page"; references between same-page nodes must fall back to items,
   // otherwise adjacent broadcasts referencing each other degrade to a bare "Node #id".
   const nodeIndex = React.useMemo(() => {
@@ -578,7 +593,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
               <button
                 key={kind}
                 type="button"
-                onClick={() => toggleKind(kind)}
+                onClick={() => dispatch({ type: "kindToggled", kind })}
                 aria-pressed={active}
                 className={cn(
                   "rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
@@ -636,7 +651,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
       {!atLive && pending > 0 && (
         <button
           type="button"
-          onClick={backToLive}
+          onClick={() => dispatch({ type: "backToLive" })}
           className="flex w-full items-center justify-center gap-1.5 border-b bg-primary/10 py-1.5 text-xs font-medium text-primary hover:bg-primary/15"
         >
           <ArrowUpToLineIcon className="size-3.5" />
