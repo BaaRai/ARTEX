@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BuildingIcon,
   ChevronLeftIcon,
@@ -63,6 +64,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { httpHref } from "@/lib/http-href";
+import { queryKeys } from "@/lib/query/keys";
 import { httpStatusTone } from "@/lib/status";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -121,21 +123,14 @@ export default function AssetsPage() {
   const tab = urlTab;
   const { query } = state.filters;
   const { page, size } = state.pagination;
-  const { items: rows, total, loading, loaded } = state.list;
-  const { rowsTab, dslError, refreshKey } = state.listInfo;
-  const { companies, counts } = state.meta;
-  const assetsRequestRef = React.useRef(0);
+  const queryClient = useQueryClient();
 
   // asset selection & delete
   const selected = state.selection;
-  const { ids: deleteIds, open: deleteOpen, deleting } = state.assetDelete;
+  const { ids: deleteIds, open: deleteOpen } = state.assetDelete;
 
   // company delete
-  const {
-    target: companyDeleteTarget,
-    deleteAssets: companyDeleteAssets,
-    deleting: companyDeleting,
-  } = state.companyDelete;
+  const { target: companyDeleteTarget, deleteAssets: companyDeleteAssets } = state.companyDelete;
 
   // Stable callbacks with the setter signatures the children expect.
   const setQuery = React.useCallback((q: string) => dispatch({ type: "queryChanged", query: q }), []);
@@ -149,26 +144,17 @@ export default function AssetsPage() {
   );
 
   // Companies + per-type counts (tab badges) — loaded on demand, no background polling.
-  const loadMeta = React.useCallback(() => {
-    api
-      .companies()
-      .then((c) => dispatch({ type: "companiesLoaded", companies: c }))
-      .catch(() => {
-        /* Keep the last successful company snapshot on a transient failure. */
-      });
-    api
-      .assetCounts()
-      .then((c) => dispatch({ type: "countsLoaded", counts: c }))
-      .catch(() => {
-        /* Keep the last successful counters on a transient failure. */
-      });
-  }, []);
+  const companies = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies }).data ?? [];
+  const counts = useQuery({ queryKey: queryKeys.assetCounts(), queryFn: () => api.assetCounts() }).data ?? {};
 
   // Manual refresh: reload counts/companies and re-fetch the current page.
   const refresh = React.useCallback(() => {
-    loadMeta();
-    dispatch({ type: "refreshRequested" });
-  }, [loadMeta]);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.companies() });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.assetCounts() });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.assetsAll() });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.searchAssetsAll() });
+    dispatch({ type: "selection/cleared" });
+  }, [queryClient]);
 
   const toggleSelect = (id: number) => {
     dispatch({ type: "selection/toggled", id });
@@ -182,41 +168,33 @@ export default function AssetsPage() {
     dispatch({ type: "assetDeleteChanged", patch: { ids, open: true } });
   };
 
-  const confirmDelete = async () => {
-    dispatch({ type: "assetDeleteStarted" });
-    try {
-      const res = await api.deleteAssets(deleteIds);
+  const assetDeletion = useMutation({
+    mutationFn: () => api.deleteAssets(deleteIds),
+    onSuccess: (res) => {
       toast.success(t("Deleted {count} assets", { count: res.deleted }));
       dispatch({ type: "selection/cleared" });
       refresh();
-    } catch (e) {
-      toast.error(t("Delete failed: {error}", { error: String((e as Error)?.message ?? e) }));
-    } finally {
-      dispatch({ type: "assetDeleteFinished" });
-    }
-  };
+    },
+    onError: (e) => toast.error(t("Delete failed: {error}", { error: String(e?.message ?? e) })),
+    onSettled: () => dispatch({ type: "assetDeleteChanged", patch: { open: false } }),
+  });
+  const deleting = assetDeletion.isPending;
 
-  const confirmDeleteCompany = async () => {
-    if (!companyDeleteTarget) return;
-    dispatch({ type: "companyDeleteStarted" });
-    try {
-      const res = await api.deleteCompany(companyDeleteTarget.id, companyDeleteAssets);
+  const companyDeletion = useMutation({
+    mutationFn: ({ company, deleteAssets }: { company: Company; deleteAssets: boolean }) =>
+      api.deleteCompany(company.id, deleteAssets),
+    onSuccess: (res, { deleteAssets }) => {
       const msg =
-        companyDeleteAssets && res.assets_deleted > 0
+        deleteAssets && res.assets_deleted > 0
           ? t("Company deleted, along with {count} assets", { count: res.assets_deleted })
           : t("Company deleted");
       toast.success(msg);
       refresh();
-    } catch (e) {
-      toast.error(t("Delete failed: {error}", { error: String((e as Error)?.message ?? e) }));
-    } finally {
-      dispatch({ type: "companyDeleteFinished" });
-    }
-  };
-
-  React.useEffect(() => {
-    loadMeta();
-  }, [loadMeta]);
+    },
+    onError: (e) => toast.error(t("Delete failed: {error}", { error: String(e?.message ?? e) })),
+    onSettled: () => dispatch({ type: "companyDeleteDismissed" }),
+  });
+  const companyDeleting = companyDeletion.isPending;
 
   // Switching tabs resets query + page + selection, and tab, size and query changes reset the page,
   // inside the reducer. The company switcher lives outside it, so its page reset stays here.
@@ -226,35 +204,32 @@ export default function AssetsPage() {
   const dslMode = query.trim() !== "";
 
   // Server-side paginated page loader for the active data tab (company tab excluded).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
+  const params = { tab, size, offset: page * size, companyId, dsl: query.trim() };
+  const paramsKey = JSON.stringify(params);
+  const [requested, setRequested] = React.useState(params);
   React.useEffect(() => {
-    if (tab === "company") return;
-    const request = ++assetsRequestRef.current;
-    const dsl = query.trim();
-    dispatch({ type: "list/loadStarted" });
-    const offset = page * size;
-    const run = async () => {
-      try {
-        const r = dsl
-          ? await api.searchAssets(dsl, tab, size, offset, companyId)
-          : await api.assets(tab, size, offset, companyId);
-        if (assetsRequestRef.current !== request) return;
-        dispatch({ type: "listLoaded", tab, rows: r.assets, total: r.total });
-      } catch (e) {
-        if (assetsRequestRef.current !== request) return;
-        dispatch({ type: "listLoadFailed", tab, error: String((e as Error)?.message ?? e) });
-      } finally {
-        if (assetsRequestRef.current === request) {
-          dispatch({ type: "list/loadFinished" });
-        }
-      }
-    };
-    const tid = setTimeout(run, dsl ? 400 : 0);
-    return () => {
-      clearTimeout(tid);
-      if (assetsRequestRef.current === request) assetsRequestRef.current++;
-    };
-  }, [tab, page, size, query, refreshKey, companyId]);
+    const next: typeof requested = JSON.parse(paramsKey);
+    const tid = setTimeout(() => setRequested(next), next.dsl ? 400 : 0);
+    return () => clearTimeout(tid);
+  }, [paramsKey]);
+  const settled = JSON.stringify(requested) === paramsKey;
+  const listQuery = useQuery({
+    queryKey: requested.dsl
+      ? queryKeys.searchAssets(requested.dsl, requested.tab, requested.size, requested.offset, requested.companyId)
+      : queryKeys.assets(requested.tab, requested.size, requested.offset, requested.companyId),
+    queryFn: () =>
+      requested.dsl
+        ? api.searchAssets(requested.dsl, requested.tab, requested.size, requested.offset, requested.companyId)
+        : api.assets(requested.tab, requested.size, requested.offset, requested.companyId),
+    enabled: requested.tab !== "company",
+    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === requested.tab ? previous : undefined),
+  });
+  const rows = (!listQuery.isError && listQuery.data?.assets) || [];
+  const total = (!listQuery.isError && listQuery.data?.total) || 0;
+  const dslError = listQuery.error ? String(listQuery.error.message ?? listQuery.error) : "";
+  const loading = tab !== "company" && (!settled || listQuery.isFetching);
+  const loaded = requested.tab === tab && !listQuery.isPending;
+  const rowsTab = requested.tab === tab && listQuery.data ? tab : "";
 
   React.useEffect(() => {
     if (tab === "company") return;
@@ -736,7 +711,7 @@ export default function AssetsPage() {
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
-                void confirmDelete();
+                assetDeletion.mutate();
               }}
               disabled={deleting}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
@@ -791,7 +766,8 @@ export default function AssetsPage() {
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
-                void confirmDeleteCompany();
+                if (companyDeleteTarget)
+                  companyDeletion.mutate({ company: companyDeleteTarget, deleteAssets: companyDeleteAssets });
               }}
               disabled={companyDeleting}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
