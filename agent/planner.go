@@ -52,6 +52,9 @@ type Planner struct {
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
 
+	// egressDenials reports the hosts the sandbox egress proxy refused (nil = off).
+	egressDenials func(taskID int64) []EgressDeniedHost
+
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
 	// session, but the shared store lets it record a serial exploit chain once and
@@ -644,6 +647,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// wrap-up round. Its agent-reported gap lines are framed with this message's env.
 	budgetRound := budgetRoundFrom(ctx)
 	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
+	// Hosts the sandbox egress proxy refused, and which the operator approved since.
+	situational += p.egressDenialsBlock(taskID, env)
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
