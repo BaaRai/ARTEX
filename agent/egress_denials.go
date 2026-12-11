@@ -2,7 +2,9 @@ package agent
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
+	"time"
 )
 
 // EgressDeniedHost is one destination the sandbox egress proxy refused, as the
@@ -36,6 +38,39 @@ func (p *Planner) egressDenialsBlock(taskID int64, env dataEnvelope) string {
 	return renderEgressDenials(p.egressDenials(taskID), env)
 }
 
+// EgressDenialHost returns the host of an egress audit record in the form the
+// planner block shows (lower case, no trailing dot, no brackets), and false
+// when it is not a host. The sandbox proxy logs the destination as the worker
+// sent it (a SOCKS5 domain is arbitrary bytes, an HTTP Host almost so) and the
+// planner reads the block line by line, with the state of each host as the
+// first word: only an IP literal or a DNS name (letters, digits, '-' and '_'
+// in dot-separated labels) is kept, so no record can add a line or a word of
+// its own, such as an approved_now line for an address of its choice.
+func EgressDenialHost(raw string) (string, bool) {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
+	if len(h) >= 2 && h[0] == '[' && h[len(h)-1] == ']' {
+		h = h[1 : len(h)-1]
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		return h, ip.Zone() == ""
+	}
+	if h == "" || len(h) > 253 {
+		return "", false
+	}
+	for _, label := range strings.Split(h, ".") {
+		if label == "" || len(label) > 63 {
+			return "", false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+				return "", false
+			}
+		}
+	}
+	return h, true
+}
+
 // renderEgressDenials tells the planner which hosts the sandbox proxy refused
 // and which of them the operator has approved since, so a refusal recorded
 // before an approval is retried instead of being reported as an unreachable
@@ -46,8 +81,15 @@ func renderEgressDenials(hosts []EgressDeniedHost, env dataEnvelope) string {
 	}
 	var approved, pending, unresolved []EgressDeniedHost
 	for _, h := range hosts {
-		if strings.TrimSpace(h.Host) == "" {
+		// One host, one line: a host that is not a host name is not shown,
+		// and a time that is not one is not repeated.
+		host, ok := EgressDenialHost(h.Host)
+		if !ok {
 			continue
+		}
+		h.Host = host
+		if _, err := time.Parse(time.RFC3339, h.LastDeny); err != nil {
+			h.LastDeny = "unknown"
 		}
 		if h.Unresolved {
 			unresolved = append(unresolved, h)
