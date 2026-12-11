@@ -51,6 +51,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { InterceptPendingSummary, LLMProfile, Stats, Task } from "@/lib/types";
 
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
@@ -294,6 +295,7 @@ function TaskDetailInner() {
   const interceptPendingCount = pendingSummary.total;
 
   const taskQuery = useQuery({ queryKey: queryKeys.task(id), queryFn: () => api.task(id), ...poll });
+  const taskFresh = useFreshRead(taskQuery, { key: id });
   const statsQuery = useQuery({ queryKey: queryKeys.stats(id), queryFn: () => api.stats(id), ...poll });
   const loaded = !taskQuery.isPending;
   const stats = statsQuery.isError ? undefined : statsQuery.data;
@@ -444,13 +446,7 @@ function TaskDetailInner() {
             {task.id}
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
-          <TaskLLMControl
-            key={task.id}
-            task={task}
-            profiles={profiles}
-            ready={taskQuery.isSuccess && taskQuery.isFetchedAfterMount}
-            onUpdated={reloadTask}
-          />
+          <TaskLLMControl key={task.id} task={task} profiles={profiles} ready={taskFresh} onUpdated={reloadTask} />
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
           {planning && (
             <>

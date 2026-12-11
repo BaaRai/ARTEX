@@ -36,8 +36,9 @@ import {
   openAICompatiblePresetMissingBaseURL,
   openAICompatiblePresetSelected,
 } from "@/lib/openai-compatible";
-import { isFreshRead, POLL, refreshQueries } from "@/lib/query/client";
+import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { LLMPoolMember, LLMPoolStatus, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -1146,7 +1147,7 @@ export default function LLMPage() {
   const queryClient = useQueryClient();
   const profilesQuery = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles });
   const profiles = profilesQuery.data ?? [];
-  const profilesFresh = isFreshRead(profilesQuery);
+  const profilesFresh = useFreshRead(profilesQuery);
   // The cooldown countdown is the remaining seconds computed by the backend — fetched on a timer only while the drawer is open and some profile is unhealthy, to keep it ticking.
   const pollPool = (p?: LLMPoolStatus) => poolOpen && !!p?.enabled && p.chain.some((m) => m.state !== "ok");
   const pool =

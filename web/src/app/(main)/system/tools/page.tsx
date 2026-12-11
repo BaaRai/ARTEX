@@ -21,8 +21,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { isFreshRead, refreshQueries } from "@/lib/query/client";
+import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { Agent, Tool } from "@/lib/types";
 
 import {
@@ -362,7 +363,7 @@ export default function ToolsPage() {
   const queryClient = useQueryClient();
   const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
   const tools = toolsQuery.data ?? [];
-  const toolsFresh = isFreshRead(toolsQuery);
+  const toolsFresh = useFreshRead(toolsQuery);
   const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
   const captureOn =
     useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, select: (s) => !!s.traffic_capture }).data ??

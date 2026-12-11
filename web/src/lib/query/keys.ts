@@ -57,6 +57,7 @@ export const queryKeys = {
   llmRecordsAll: () => ["llmRecords"] as const,
   llmRecords: (q: { model?: string; session?: string; task?: string; page: number; size: number }) =>
     ["llmRecords", q] as const,
+  llmRecordDetailAll: () => ["llmRecordDetail"] as const,
   llmRecordDetail: (id: number) => ["llmRecordDetail", id] as const,
   llmTasks: () => ["llmTasks"] as const,
   trafficHooks: () => ["trafficHooks"] as const,

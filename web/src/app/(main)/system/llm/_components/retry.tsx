@@ -22,6 +22,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { LLMRetryOverride, LLMRetryPolicy, LLMRetryRule } from "@/lib/types";
 
@@ -296,7 +297,8 @@ export function RetryPolicyPanel() {
   const [policy, setPolicy] = React.useState<LLMRetryPolicy>(ZERO_POLICY);
   const queryClient = useQueryClient();
   const policyQuery = useQuery({ queryKey: queryKeys.llmRetryPolicy(), queryFn: api.llmRetryPolicy });
-  const loading = policyQuery.isPending || !policyQuery.isFetchedAfterMount;
+  const policyFresh = useFreshRead(policyQuery);
+  const loading = !policyFresh && !policyQuery.isError;
   React.useEffect(() => {
     const p = policyQuery.data;
     if (!p || !policyQuery.dataUpdatedAt) return;
@@ -316,7 +318,7 @@ export function RetryPolicyPanel() {
   const saving = saveMutation.isPending;
 
   function save() {
-    if (saving) return;
+    if (saving || !policyFresh) return;
     saveMutation.mutate(policy);
   }
 
@@ -356,7 +358,7 @@ export function RetryPolicyPanel() {
       </div>
 
       <div className="flex gap-2">
-        <Button onClick={save} disabled={saving}>
+        <Button onClick={save} disabled={saving || !policyFresh}>
           {saving ? <Loader2Icon className="animate-spin" /> : <SaveIcon />}
           {t("Save")}
         </Button>

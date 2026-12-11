@@ -19,8 +19,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { isFreshRead, refreshQueries } from "@/lib/query/client";
+import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { AssetInterceptKind, AssetInterceptRule } from "@/lib/types";
 
 import {
@@ -104,7 +105,7 @@ export default function AssetInterceptPage() {
   });
   const rules = rulesQuery.data ?? [];
   const loading = rulesQuery.isPending;
-  const rulesFresh = isFreshRead(rulesQuery);
+  const rulesFresh = useFreshRead(rulesQuery);
   const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.assetInterceptRules() });
 
   const save = useMutation({

@@ -18,6 +18,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { SSProject, SSTask } from "@/lib/types";
 
 import { type Dimension, initialSyncWorkbenchState, syncWorkbenchReducer } from "./_state/sync-workbench.reducer";
@@ -69,16 +70,11 @@ function ScopeSentryPanel() {
       }),
   });
   const status: SSStatus | null = statusQuery.data ?? null;
+  const statusFresh = useFreshRead(statusQuery);
   const source = sourceIdentity(status?.url ?? "");
   const loadingStatus = statusQuery.isFetching;
 
-  const ready =
-    statusQuery.isSuccess &&
-    statusQuery.isFetchedAfterMount &&
-    !!status &&
-    status.exists &&
-    status.configured &&
-    status.enabled;
+  const ready = statusFresh && !!status && status.exists && status.configured && status.enabled;
 
   const sync = useMutation({
     mutationFn: api.ssSync,
@@ -102,7 +98,12 @@ function ScopeSentryPanel() {
         }}
       />
       {ready ? (
-        <SyncWorkbench key={source} source={source} confirmed={!statusQuery.isFetching} sync={sync} />
+        <SyncWorkbench
+          key={source}
+          source={source}
+          confirmed={!statusQuery.isFetching && !statusQuery.isError}
+          sync={sync}
+        />
       ) : (
         <Card>
           <CardContent className="py-8 text-center text-muted-foreground text-sm">

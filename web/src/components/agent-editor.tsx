@@ -38,8 +38,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { isFreshRead, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { Agent, AgentDetail, AgentTrigger, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -77,7 +78,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const queryClient = useQueryClient();
   const agentQuery = useQuery({ queryKey: queryKeys.getAgent(agentKey), queryFn: () => api.getAgent(agentKey) });
   const detail = agentQuery.isError ? null : (agentQuery.data ?? null);
-  const visibilityFresh = isFreshRead(agentQuery);
+  const agentFresh = useFreshRead(agentQuery);
   const loaded = !agentQuery.isPending;
   const { versions, variables, llmProfiles } = agentLists(agentQuery.data);
   const {
@@ -107,6 +108,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
   const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
   const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
+  const toolsFresh = useFreshRead(toolsQuery);
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
   const loadFailed = (message: string) => t("Load failed: {error}", { error: message });
   useQueryErrorToast(mcpQuery, loadFailed);
@@ -199,6 +201,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     }
   }
   async function saveConfig() {
+    if (!agentFresh) return;
     try {
       // Only submit the fields this agent actually displays, to avoid overwriting hidden items (such as max_turns for goals) with defaults.
       const patch: Parameters<typeof api.saveAgentConfig>[1] = {
@@ -234,7 +237,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     }
   }
   function toggleMcp(id: number) {
-    if (!visibilityFresh) return;
+    if (!agentFresh) return;
     const on = mcpVisible.includes(id);
     const name = mcp.find((m) => m.id === id)?.name ?? String(id);
     void applyVis(
@@ -244,7 +247,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     );
   }
   function toggleSkill(name: string) {
-    if (!visibilityFresh) return;
+    if (!agentFresh) return;
     const on = skillVisible.includes(name);
     void applyVis(
       mcpVisible,
@@ -378,7 +381,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     </div>
                   </>
                 )}
-                <Button size="sm" variant="outline" onClick={saveConfig}>
+                <Button size="sm" variant="outline" onClick={saveConfig} disabled={!agentFresh}>
                   <SaveIcon /> {t("Save config")}
                 </Button>
               </div>
@@ -782,7 +785,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               <Checkbox
                 aria-label={m.name}
                 checked={mcpVisible.includes(m.id)}
-                disabled={!visibilityFresh}
+                disabled={!agentFresh}
                 onCheckedChange={() => toggleMcp(m.id)}
               />
               {m.name}
@@ -802,7 +805,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               <Checkbox
                 aria-label={s.name}
                 checked={skillVisible.includes(s.name)}
-                disabled={!visibilityFresh}
+                disabled={!agentFresh}
                 onCheckedChange={() => toggleSkill(s.name)}
               />
               <span className="font-mono text-xs">{s.name}</span>
@@ -828,7 +831,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 <Checkbox
                   aria-label={tool.key}
                   checked={tool.agents.includes(agentKey)}
-                  disabled={gated || !isFreshRead(toolsQuery)}
+                  disabled={gated || !toolsFresh}
                   onCheckedChange={() => toggleTool(tool)}
                 />
                 <span className="font-mono text-xs">{tool.key}</span>
@@ -933,7 +936,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     queryFn: () => api.agentTriggers(agentKey),
   });
   const triggers = triggersQuery.data ?? [];
-  const triggersFresh = isFreshRead(triggersQuery);
+  const triggersFresh = useFreshRead(triggersQuery);
   const tools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }).data ?? [];
   // post-trigger handling policy (per agent); initial value comes from agent detail, saved on change.
   const { runMode, mergeMode, maxParallel } = state.behavior;

@@ -6,6 +6,7 @@ export type FindingTrafficEditor = {
   binding: FindingTrafficBinding | null;
   role: TrafficEvidenceRole;
   note: string;
+  version: number;
 };
 
 export type FindingTrafficPanelState = {
@@ -17,11 +18,11 @@ export type FindingTrafficPanelState = {
 export type FindingTrafficPanelAction =
   | { type: "addingChanged"; open: boolean }
   | { type: "previewChanged"; id: string | null }
-  | { type: "editStarted"; binding: FindingTrafficBinding }
+  | { type: "editStarted"; binding: FindingTrafficBinding; version: number }
   | { type: "editorChanged"; patch: Partial<FindingTrafficEditor> };
 
 export const initialFindingTrafficPanelState: FindingTrafficPanelState = {
-  editor: { binding: null, role: "supporting", note: "" },
+  editor: { binding: null, role: "supporting", note: "", version: 0 },
   adding: false,
   preview: null,
 };
@@ -36,7 +37,15 @@ export function findingTrafficPanelReducer(
     case "previewChanged":
       return setSlice(state, "preview", action.id);
     case "editStarted":
-      return { ...state, editor: { binding: action.binding, role: action.binding.role, note: action.binding.note } };
+      return {
+        ...state,
+        editor: {
+          binding: action.binding,
+          role: action.binding.role,
+          note: action.binding.note,
+          version: action.version,
+        },
+      };
     case "editorChanged":
       return setSlice(state, "editor", mergePatch(state.editor, action.patch));
   }

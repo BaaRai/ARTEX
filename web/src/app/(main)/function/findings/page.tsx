@@ -111,10 +111,11 @@ const RESULT_SET_KEYS = [
   "query",
   "sort",
   "company",
+  "assetScope",
 ] as const;
 
 function sameResultSet(a: Partial<FindingQuery>, b: Partial<FindingQuery>) {
-  return RESULT_SET_KEYS.every((key) => a[key] === b[key]);
+  return RESULT_SET_KEYS.every((key) => JSON.stringify(a[key]) === JSON.stringify(b[key]));
 }
 
 const NO_ACTIVE_RETESTS: Record<string, ActiveFindingRetest> = {};
@@ -231,7 +232,7 @@ export default function FindingsPage() {
     queryFn: () => api.findingsPage(flatParams),
     enabled: preferencesHydrated && view !== "grouped",
     placeholderData: (previous, previousQuery) =>
-      previousQuery && sameResultSet(previousQuery.queryKey[1], filterQuery) ? previous : undefined,
+      previousQuery && sameResultSet(previousQuery.queryKey[1], flatParams) ? previous : undefined,
     ...(view === "flat" ? { refetchInterval: 5000, ...POLL } : {}),
   });
   const flatItems = flatQuery.data?.items ?? [];

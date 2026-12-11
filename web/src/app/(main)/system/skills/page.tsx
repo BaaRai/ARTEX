@@ -40,8 +40,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
-import { isFreshRead, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { MissingSkill, SkillItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -333,7 +334,7 @@ export default function SkillsPage() {
   const missing = useQuery({ queryKey: queryKeys.missingSkills(), queryFn: () => api.missingSkills() }).data ?? [];
   const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
   const skills = skillsQuery.data ?? NO_SKILLS;
-  const skillsFresh = isFreshRead(skillsQuery);
+  const skillsFresh = useFreshRead(skillsQuery);
   const visibility = useQueries({
     queries: skills.map((s) => ({
       queryKey: queryKeys.skillVisibility(s.name),

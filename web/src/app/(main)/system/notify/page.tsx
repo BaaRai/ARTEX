@@ -19,8 +19,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { isFreshRead, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { NotificationChannel, NotificationFilter, NotificationMeta } from "@/lib/types";
 
@@ -101,7 +102,7 @@ export default function NotifyPage() {
       }),
   });
   const channels = channelsQuery.data ?? [];
-  const channelsFresh = isFreshRead(channelsQuery);
+  const channelsFresh = useFreshRead(channelsQuery);
 
   const reload = () => {
     void refreshQueries(queryClient, { queryKey: queryKeys.notifyMeta() });

@@ -23,8 +23,9 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
-import { isFreshRead, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { InterceptAction, InterceptRule, JudgeConfig, JudgeDayUsage, Tool } from "@/lib/types";
 
 import { initialInterceptPageState, interceptPageReducer, type RuleForm } from "./_state/intercept-page.reducer";
@@ -168,12 +169,13 @@ function JudgeCard() {
   const loading = !seeded || profilesQuery.isPending;
   const loadError = configQuery.error ?? profilesQuery.error;
   const judgeConfig = configQuery.data;
+  const configFresh = useFreshRead(configQuery);
 
   React.useEffect(() => {
-    if (seeded || !judgeConfig || !configQuery.isFetchedAfterMount || !configQuery.isSuccess) return;
+    if (seeded || !judgeConfig || !configFresh) return;
     setSeeded(true);
     dispatch({ type: "configLoaded", cfg: judgeConfig });
-  }, [seeded, judgeConfig, configQuery.isFetchedAfterMount, configQuery.isSuccess]);
+  }, [seeded, judgeConfig, configFresh]);
 
   React.useEffect(() => {
     if (loadError) toast.error(t("Failed to load model fallback config: {error}", { error: loadError.message }));
@@ -451,7 +453,7 @@ export default function InterceptPage() {
   const rulesQuery = useQuery({ queryKey: queryKeys.interceptRules(), queryFn: api.interceptRules });
   const rules = rulesQuery.data ?? [];
   const loading = rulesQuery.isPending;
-  const rulesFresh = isFreshRead(rulesQuery);
+  const rulesFresh = useFreshRead(rulesQuery);
   const rulesError = rulesQuery.error;
   // header info bar: tools currently under interception
   const scopeTools =

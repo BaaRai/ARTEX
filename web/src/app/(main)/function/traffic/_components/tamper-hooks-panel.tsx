@@ -53,8 +53,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
-import { isFreshRead, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import {
   buildMatchers,
@@ -134,7 +135,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
   const hooks = hooksQuery.data?.hooks ?? [];
   const enabledByEnv = hooksQuery.data ? Boolean(hooksQuery.data.enabled_by_env) : true;
   const loading = hooksQuery.isFetching;
-  const hooksFresh = isFreshRead(hooksQuery);
+  const hooksFresh = useFreshRead(hooksQuery);
   const listError = hooksQuery.isFetching ? null : (hooksQuery.error?.message ?? null);
   const reloadHooks = () => refreshQueries(queryClient, { queryKey: queryKeys.trafficHooks() });
 

@@ -64,8 +64,9 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { httpHref } from "@/lib/http-href";
-import { isFreshRead, refreshQueries } from "@/lib/query/client";
+import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import { httpStatusTone } from "@/lib/status";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -147,7 +148,7 @@ export default function AssetsPage() {
   // Companies + per-type counts (tab badges) — loaded on demand, no background polling.
   const companiesQuery = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies });
   const companies = companiesQuery.data ?? [];
-  const companiesFresh = isFreshRead(companiesQuery);
+  const companiesFresh = useFreshRead(companiesQuery);
   const counts = useQuery({ queryKey: queryKeys.assetCounts(), queryFn: () => api.assetCounts() }).data ?? {};
 
   // Manual refresh: reload counts/companies and re-fetch the current page.
@@ -239,7 +240,8 @@ export default function AssetsPage() {
   const rows = (!listQuery.isError && listQuery.data?.assets) || [];
   const total = (!listQuery.isError && listQuery.data?.total) || 0;
   const dslError = listQuery.error ? String(listQuery.error.message ?? listQuery.error) : "";
-  const listFresh = settled && listQuery.isSuccess && !listQuery.isPlaceholderData && listQuery.isFetchedAfterMount;
+  const listReadFresh = useFreshRead(listQuery, { key: requested });
+  const listFresh = settled && listReadFresh && !listQuery.isPlaceholderData;
   const loading = tab !== "company" && (!settled || listQuery.isFetching);
   const loaded = requested.tab === tab && !listQuery.isPending;
   const rowsTab = requested.tab === tab && listQuery.data ? tab : "";

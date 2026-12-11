@@ -127,8 +127,9 @@ import { api } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
-import { isFreshRead, POLL, refreshQueries, writeQueriesData } from "@/lib/query/client";
+import { POLL, refreshQueries, writeQueriesData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
@@ -326,9 +327,9 @@ export default function TasksPage() {
   companyIdRef.current = companyId;
   const tasksQuery = useQuery({
     queryKey: queryKeys.tasks(companyId),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const result = await api.tasks(companyId);
-      if (companyIdRef.current === companyId) {
+      if (!signal.aborted && companyIdRef.current === companyId) {
         dispatch({ type: "selection/pruned", keep: result.tasks.map((task) => task.id) });
       }
       return result;
@@ -475,7 +476,7 @@ export default function TasksPage() {
   );
 
   const loadedCategories = categoriesQuery.data;
-  const categoriesFresh = isFreshRead(categoriesQuery);
+  const categoriesFresh = useFreshRead(categoriesQuery);
   React.useEffect(() => {
     if (!loadedCategories || !categoriesFresh) return;
     if (categoryFilter === "all" || categoryFilter === UNCATEGORIZED_VALUE) return;
@@ -1084,9 +1085,11 @@ function ConcurrencySettingsDialog() {
   const { open } = state;
   const { enabled, limit } = state.form;
   const queryClient = useQueryClient();
-  // A failed load keeps the dialog usable with defaults; reopening retries the request.
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, enabled: open });
+  const [loadAttempt, setLoadAttempt] = React.useState(0);
+  const settingsFresh = useFreshRead(settingsQuery, { enabled: open, key: loadAttempt });
   const loading = settingsQuery.isFetching;
+  const loadFailed = open && settingsQuery.isError && !settingsFresh;
 
   React.useEffect(() => {
     const settings = settingsQuery.data;
@@ -1156,6 +1159,14 @@ function ConcurrencySettingsDialog() {
               />
             </div>
           )}
+          {loadFailed && (
+            <div className="flex items-center justify-between gap-3 text-destructive text-sm">
+              <span>{t("Load failed: {error}", { error: settingsQuery.error?.message ?? "" })}</span>
+              <Button variant="outline" size="sm" onClick={() => setLoadAttempt((n) => n + 1)}>
+                {t("Retry")}
+              </Button>
+            </div>
+          )}
         </div>
         <DialogFooter>
           <DialogClose asChild>
@@ -1163,7 +1174,7 @@ function ConcurrencySettingsDialog() {
           </DialogClose>
           <Button
             onClick={() => saveMutation.mutate({ enabled, limit: Math.max(1, Math.floor(Number(limit) || 5)) })}
-            disabled={loading || saving || !isFreshRead(settingsQuery)}
+            disabled={loading || saving || !settingsFresh}
           >
             {saving && <Loader2Icon className="animate-spin" />} {t("Save")}
           </Button>
@@ -1713,9 +1724,18 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
     q: query.trim(),
     state: stateFilter === "all" ? undefined : stateFilter,
   };
+  const archivesKeyText = JSON.stringify(archivesInput);
+  const archivesKeyRef = React.useRef(archivesKeyText);
+  archivesKeyRef.current = archivesKeyText;
   const archivesQuery = useQuery({
     queryKey: queryKeys.taskArchives(archivesInput),
-    queryFn: () => api.taskArchives(archivesInput),
+    queryFn: async ({ signal }) => {
+      const result = await api.taskArchives(archivesInput);
+      if (!signal.aborted && archivesKeyRef.current === archivesKeyText) {
+        dispatch({ type: "selection/pruned", keep: result.items.map((archive) => archive.id) });
+      }
+      return result;
+    },
     placeholderData: keepPreviousData,
     refetchInterval: 2_000,
     ...POLL,
@@ -1723,12 +1743,6 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const archives = archivesQuery.data?.items ?? NO_ARCHIVES;
   const total = archivesQuery.data?.total ?? 0;
   const loading = archivesQuery.isPending;
-  const archivesFresh = isFreshRead(archivesQuery) && !archivesQuery.isPlaceholderData;
-
-  React.useEffect(() => {
-    if (!archivesFresh) return;
-    dispatch({ type: "selection/pruned", keep: archives.map((archive) => archive.id) });
-  }, [archives, archivesFresh]);
 
   useQueryErrorToast(archivesQuery, (message) => t("Failed to load the archive list: {error}", { error: message }));
 

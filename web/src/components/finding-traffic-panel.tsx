@@ -54,7 +54,7 @@ export function FindingTrafficPanel({
   onChanged: () => void;
 }) {
   const [state, dispatch] = React.useReducer(findingTrafficPanelReducer, initialFindingTrafficPanelState);
-  const { binding: editing, role, note } = state.editor;
+  const { binding: editing, role, note, version: editVersion } = state.editor;
   const { adding, preview } = state;
   const queryClient = useQueryClient();
   const trafficKey = queryKeys.findingTraffic(findingId, contextTask);
@@ -169,7 +169,7 @@ export function FindingTrafficPanel({
                           variant="ghost"
                           size="sm"
                           disabled={busy}
-                          onClick={() => dispatch({ type: "editStarted", binding: b })}
+                          onClick={() => dispatch({ type: "editStarted", binding: b, version: data.version })}
                         >
                           {t("Edit note")}
                         </Button>
@@ -284,7 +284,7 @@ export function FindingTrafficPanel({
               onClick={() => {
                 if (editing && data)
                   change.mutate(() =>
-                    api.editFindingTraffic(findingId, editing.id, data.version, { role, note }, contextTask),
+                    api.editFindingTraffic(findingId, editing.id, editVersion, { role, note }, contextTask),
                   );
               }}
             >

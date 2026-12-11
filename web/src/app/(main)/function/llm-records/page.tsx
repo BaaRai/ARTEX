@@ -38,8 +38,9 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
-import { isFreshRead, refreshQueries, writeQueriesData, writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueriesData, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { LLMRecordItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -140,6 +141,7 @@ export default function LLMRecordsPage() {
   // recKnown flips once the settings call resolves, so the empty state does not
   // claim "recording is off" while the answer is still in flight.
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
+  const settingsFresh = useFreshRead(settingsQuery);
   const setRecording = useMutation({
     mutationFn: (on: boolean) => api.setSettings({ llm_record: on }),
     onSuccess: (s) => writeQueryData(queryClient, queryKeys.settings(), s),
@@ -188,6 +190,7 @@ export default function LLMRecordsPage() {
     mutationFn: (task: string) => api.llmRecordsDeleteTask(task),
     onSuccess: (_, task) => {
       selectRecord(null);
+      queryClient.removeQueries({ queryKey: queryKeys.llmRecordDetailAll() });
       dispatch({ type: "taskRecordsDeleted" });
       void writeQueriesData<{ records: LLMRecordItem[]; total: number }>(
         queryClient,
@@ -289,7 +292,7 @@ export default function LLMRecordsPage() {
             size="sm"
             checked={recEnabled}
             onCheckedChange={(on) => setRecording.mutate(on)}
-            disabled={recBusy || !isFreshRead(settingsQuery)}
+            disabled={recBusy || !settingsFresh}
           />
           <label
             htmlFor="llm-rec-toggle"

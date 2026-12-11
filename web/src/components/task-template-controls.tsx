@@ -44,8 +44,9 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { isFreshRead, writeQueryData } from "@/lib/query/client";
+import { writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { AssetInterceptRuleInput, TaskTemplate } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -351,7 +352,7 @@ export function TaskTemplateControls({
   });
   const templates = templatesQuery.data ?? NO_TEMPLATES;
   const loading = templatesQuery.isPending;
-  const templatesFresh = isFreshRead(templatesQuery);
+  const templatesFresh = useFreshRead(templatesQuery);
 
   const upsertTemplate = (template: TaskTemplate) =>
     void writeQueryData<TaskTemplate[]>(queryClient, queryKeys.taskTemplates(), (items = []) => [

@@ -17,6 +17,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { POLL, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { ChatBridge, ChatBridgeStatus } from "@/lib/types";
 
 import { chatBridgePageReducer, initialChatBridgePageState } from "./_state/chat-bridge-page.reducer";
@@ -70,13 +71,14 @@ export default function ChatBridgePage() {
     ...POLL,
   });
   const bridge = bridges.data?.find((x) => x.kind === KIND);
+  const bridgesFresh = useFreshRead(bridges);
 
   // Only the status is refreshed; the form keeps what the operator is typing.
   React.useEffect(() => {
-    if (!loaded && bridges.isSuccess && bridges.isFetchedAfterMount && bridges.data) {
+    if (!loaded && bridgesFresh && bridges.data) {
       dispatch({ type: "formReset", bridge: bridges.data.find((x) => x.kind === KIND) });
     }
-  }, [loaded, bridges.isSuccess, bridges.isFetchedAfterMount, bridges.data]);
+  }, [loaded, bridgesFresh, bridges.data]);
 
   const storedToken = typeof bridge?.config.bot_token === "string" ? bridge.config.bot_token : "";
 
