@@ -34,7 +34,7 @@ func TestWaiveGoalSettlesOpenGoalAndKeepsRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := task.Store.WaiveGoal(gid, "work complete; evidence lives in facts 9525/9526 and finding 9528", "ops@example.com"); err != nil {
+	if _, err := task.Store.WaiveGoal(gid, "work complete; evidence lives in facts 9525/9526 and finding 9528", "ops@example.com"); err != nil {
 		t.Fatalf("WaiveGoal: %v", err)
 	}
 	node, err := task.Store.GetNode(gid)
@@ -78,6 +78,11 @@ func TestWaiveGoalSettlesOpenGoalAndKeepsRecord(t *testing.T) {
 	if open {
 		t.Fatal("an abandoned goal must count as settled (HasOpenGoal=false)")
 	}
+	// The completion message reads this count so a waived goal is not reported as
+	// met.
+	if n, err := task.Store.CountAbandonedGoals(); err != nil || n != 1 {
+		t.Fatalf("CountAbandonedGoals = %d, %v; want 1, nil", n, err)
+	}
 }
 
 // TestWaiveGoalOnlyOpenGoals verifies the state guard: a met goal and a
@@ -102,10 +107,10 @@ func TestWaiveGoalOnlyOpenGoals(t *testing.T) {
 	if err := task.Store.SetNodeState(gid, "met"); err != nil {
 		t.Fatal(err)
 	}
-	if err := task.Store.WaiveGoal(gid, "already met, cannot waive", ""); err == nil {
+	if _, err := task.Store.WaiveGoal(gid, "already met, cannot waive", ""); err == nil {
 		t.Fatal("waiving a met goal must fail")
 	}
-	if err := task.Store.WaiveGoal(gid+9999, "no such goal", ""); err == nil {
+	if _, err := task.Store.WaiveGoal(gid+9999, "no such goal", ""); err == nil {
 		t.Fatal("waiving a nonexistent goal must fail")
 	}
 	// A fact node id must not be waivable as a goal.
@@ -113,7 +118,7 @@ func TestWaiveGoalOnlyOpenGoals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := task.Store.WaiveGoal(fid, "not a goal", ""); err == nil {
+	if _, err := task.Store.WaiveGoal(fid, "not a goal", ""); err == nil {
 		t.Fatal("waiving a fact node must fail")
 	}
 	// Open → abandoned works, and a second waiver of the abandoned goal fails.
@@ -121,10 +126,10 @@ func TestWaiveGoalOnlyOpenGoals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := task.Store.WaiveGoal(gid2, "settled by operator review", ""); err != nil {
+	if _, err := task.Store.WaiveGoal(gid2, "settled by operator review", ""); err != nil {
 		t.Fatalf("waiving an open goal must succeed: %v", err)
 	}
-	if err := task.Store.WaiveGoal(gid2, "waive again", ""); err == nil {
+	if _, err := task.Store.WaiveGoal(gid2, "waive again", ""); err == nil {
 		t.Fatal("waiving an already-abandoned goal must fail")
 	}
 }
@@ -181,6 +186,10 @@ func TestEditGoalWaiverRequest(t *testing.T) {
 	if rec := send(`{"state":"abandoned","reason":"done\u001b[31m"}`); rec.Code != 400 {
 		t.Fatalf("control characters in waiver reason: code=%d body=%s", rec.Code, rec.Body.String())
 	}
+	// C1 controls (U+0080-U+009F) are control characters too and must be refused.
+	if rec := send(`{"state":"abandoned","reason":"done\u009b31m"}`); rec.Code != 400 {
+		t.Fatalf("C1 control character in waiver reason: code=%d body=%s", rec.Code, rec.Body.String())
+	}
 	// Mixing waiver with a text edit → 400.
 	if rec := send(`{"state":"abandoned","reason":"ok","text":"new text"}`); rec.Code != 400 {
 		t.Fatalf("waiver with text edit: code=%d body=%s", rec.Code, rec.Body.String())
@@ -193,6 +202,11 @@ func TestEditGoalWaiverRequest(t *testing.T) {
 	if rec := send(`{"state":"met","reason":"trust me"}`); rec.Code != 400 {
 		t.Fatalf("operator-set met: code=%d body=%s", rec.Code, rec.Body.String())
 	}
+	// Stop the planner loops before the waiver: the handler revives the task, and a
+	// planner that drains the goal_waived trigger before the assertion below would
+	// make this test flaky. The handler path under test does not need the loop.
+	cancel()
+	time.Sleep(100 * time.Millisecond)
 	// Valid waiver → 200, state abandoned.
 	rec := send(`{"state":"abandoned","reason":"evidence lives in fact 9547"}`)
 	if rec.Code != 200 {
@@ -274,7 +288,7 @@ func TestUpdateGoalPayloadRefusesSettledGoal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := task.Store.WaiveGoal(gid, "settled by review", "ops@example.com"); err != nil {
+	if _, err := task.Store.WaiveGoal(gid, "settled by review", "ops@example.com"); err != nil {
 		t.Fatalf("WaiveGoal: %v", err)
 	}
 	if err := task.Store.UpdateGoalPayload(gid, "rewritten", ""); err == nil {
