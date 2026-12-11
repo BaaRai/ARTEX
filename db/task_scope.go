@@ -246,9 +246,13 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		if !strings.Contains(v, "/") {
 			v = ipToHostCIDR(stripHostPort(v))
 			ts.Kind = "ip"
-		} else {
-			ts.Kind = "cidr"
 		}
+		// A value that already carries a prefix length keeps the caller's
+		// explicit ip/cidr kind. The task_scope unique key includes the kind,
+		// and ip rows always store a /32 or /128 net, so rewriting ip to cidr
+		// here would make an operator approval of an existing ip row insert a
+		// cidr duplicate instead of promoting the listed row: the original
+		// stays unapproved and the scope-approval banner never clears.
 		if v == "" {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
