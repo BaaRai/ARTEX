@@ -144,13 +144,10 @@ func calcCSegment(ipStr string) string {
 	if ip == nil {
 		return ""
 	}
-	if ip.To4() != nil {
-		// IPv4 /24
-		parts := strings.Split(ipStr, ".")
-		if len(parts) == 4 {
-			return parts[0] + "." + parts[1] + "." + parts[2] + ".0/24"
-		}
-		return ""
+	if v4 := ip.To4(); v4 != nil {
+		// IPv4 /24, from the address itself: an IPv4-mapped IPv6 spelling
+		// (::ffff:10.1.2.3) has no dotted quad of its own to split.
+		return fmt.Sprintf("%d.%d.%d.0/24", v4[0], v4[1], v4[2])
 	}
 	// IPv6 /48
 	_, ipnet, err := net.ParseCIDR(ipStr + "/48")
@@ -335,6 +332,18 @@ var ErrAssetIPInvalid = errors.New("invalid asset ip")
 // attributed and nobody can tell why. The message states the fix rather than
 // just the fault, so an agent can correct the item on its next turn. An empty
 // value is accepted: the ip field is optional for service and endpoint assets.
+// canonicalAssetIP returns a valid address in the one form assets.ip stores:
+// an IPv4-mapped IPv6 address as its IPv4 address, IPv6 in lower case and
+// compressed. assets.ip is unique as text, so two spellings of one address
+// would be two assets. "" and invalid values are returned unchanged (callers
+// validate first).
+func canonicalAssetIP(value string) string {
+	if ip := net.ParseIP(value); ip != nil {
+		return ip.String()
+	}
+	return value
+}
+
 func ValidateAssetIP(value string) error {
 	if value == "" || net.ParseIP(value) != nil {
 		return nil
@@ -365,6 +374,7 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 	if err := ValidateAssetIP(req.IP); err != nil {
 		return 0, err
 	}
+	req.IP = canonicalAssetIP(req.IP)
 	if s.tx == nil {
 		return s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
 			return scoped.UpsertIP(req)
@@ -710,6 +720,7 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	if err := ValidateAssetIP(req.IP); err != nil {
 		return 0, err
 	}
+	req.IP = canonicalAssetIP(req.IP)
 	if s.tx == nil {
 		return s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
 			return scoped.UpsertHTTPService(req)
@@ -847,6 +858,7 @@ func (s *AssetStore) UpsertOtherService(req UpsertOtherServiceReq) (int64, error
 	if err := ValidateAssetIP(req.IP); err != nil {
 		return 0, err
 	}
+	req.IP = canonicalAssetIP(req.IP)
 	if req.Port == 0 {
 		return 0, fmt.Errorf("port is required")
 	}
@@ -993,6 +1005,7 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 	if err := ValidateAssetIP(req.IP); err != nil {
 		return 0, err
 	}
+	req.IP = canonicalAssetIP(req.IP)
 	if s.tx == nil {
 		return s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
 			return scoped.UpsertEndpoint(req)
