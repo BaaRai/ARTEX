@@ -98,7 +98,6 @@ func TestValidateMoneyInconclusiveOnUnstableBaseline(t *testing.T) {
 	}
 }
 
-
 // Reviewer R2: a bare "20" matched by raw Contains confirms against ANY "0"-
 // bearing noise ("120", "20.5"). Boundary-anchored matching must refute.
 func TestValidateMoneyRefutedOnNumericNoise(t *testing.T) {
