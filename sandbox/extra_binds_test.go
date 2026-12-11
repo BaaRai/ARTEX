@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -307,5 +309,197 @@ func TestFilterExtraBindsEmptyUnset(t *testing.T) {
 	}
 	if got := filterExtraBinds(splitBindEntries("   "), testPolicy("/srv")); got != nil {
 		t.Fatalf("whitespace-only value must yield nil, got %#v", got)
+	}
+}
+
+// A second entry that targets a container path an earlier one already claimed is
+// dropped: both would reach HostConfig.Binds and Docker rejects the duplicate
+// destination, failing the whole worker create. A trailing slash and an explicit :ro
+// on the duplicate still dedup, since the key is the cleaned destination.
+func TestFilterExtraBindsDuplicateContainerTarget(t *testing.T) {
+	root := t.TempDir()
+	skipIfUnderRefused(t, root)
+	a := filepath.Join(root, "a")
+	b := filepath.Join(root, "b")
+	for _, d := range []string{a, b} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realA, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realB, err := filepath.EvalSymlinks(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// b is valid on its own, so its drop below is attributable to dedup, not to some
+	// unrelated rejection.
+	if got, want := filterExtraBinds(splitBindEntries(b+":/workspace/kb"), testPolicy(root)), []string{realB + ":/workspace/kb:ro"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("entry b alone: got %#v, want %#v", got, want)
+	}
+	// The duplicate is written with a trailing slash and an explicit :ro to also cover
+	// the 3-field parse and the Clean normalization behind the dedup key.
+	raw := a + ":/workspace/kb, " + b + ":/workspace/kb/:ro"
+	got := filterExtraBinds(splitBindEntries(raw), testPolicy(root))
+	want := []string{realA + ":/workspace/kb:ro"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v (only the first entry for the target survives)", got, want)
+	}
+}
+
+// A directory source passes the top-level mode check, so a socket nested inside it is
+// caught only by the descendant walk (a read-only bind would not stop connect() on it).
+func TestExtraBindDirWithNestedSocketRefused(t *testing.T) {
+	root := t.TempDir()
+	skipIfUnderRefused(t, root)
+	kb := filepath.Join(root, "kb")
+	if err := os.Mkdir(kb, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A plain name (not *.sock) directly inside the exported dir: neither the name nor
+	// the top-level mode check sees it, only the walk.
+	sock := filepath.Join(kb, "control")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Skipf("cannot create unix socket: %v", err)
+	}
+	defer ln.Close()
+	spec, reason := normalizeExtraBind(kb+":/workspace/kb", testPolicy(root))
+	if reason == "" || spec != "" {
+		t.Fatalf("a directory containing a unix socket must be refused, got spec %q reason %q", spec, reason)
+	}
+	if !strings.Contains(reason, "socket/device/named pipe") {
+		t.Fatalf("want the descendant-walk reason, got %q", reason)
+	}
+}
+
+// A directory of ordinary files and subdirs still mounts: the descendant walk must not
+// over-reject.
+func TestExtraBindDirWithRegularFilesAllowed(t *testing.T) {
+	root := t.TempDir()
+	skipIfUnderRefused(t, root)
+	kb := filepath.Join(root, "kb")
+	if err := os.MkdirAll(filepath.Join(kb, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kb, "sub", "notes.md"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	realKB, err := filepath.EvalSymlinks(kb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, reason := normalizeExtraBind(kb+":/workspace/kb", testPolicy(root))
+	if reason != "" {
+		t.Fatalf("a directory of regular files must be allowed, got refused: %s", reason)
+	}
+	if want := realKB + ":/workspace/kb:ro"; spec != want {
+		t.Fatalf("got spec %q, want %q", spec, want)
+	}
+}
+
+// A symlink resolving to a path that contains ':' must be refused: the input host
+// field cannot carry a ':', but EvalSymlinks can produce one, and it would break the
+// HOST:CONTAINER:ro spec Docker parses.
+func TestExtraBindResolvedColonRefused(t *testing.T) {
+	root := t.TempDir()
+	skipIfUnderRefused(t, root)
+	target := filepath.Join(root, "release:2026")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Skipf("cannot create ':'-named dir (filesystem may forbid it): %v", err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	spec, reason := normalizeExtraBind(link+":/workspace/kb", testPolicy(root))
+	if reason == "" || spec != "" {
+		t.Fatalf("a resolved source containing ':' must be refused, got spec %q reason %q", spec, reason)
+	}
+	if !strings.Contains(reason, "contains ':'") {
+		t.Fatalf("want the ':' reason, got %q", reason)
+	}
+}
+
+// The fail-closed arm of the directory walk: a subtree the runner cannot read is
+// treated as unsafe, so the whole bind is refused rather than mounted blind.
+func TestExtraBindDirUnreadableSubtreeRefused(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions, so the walk can read the subtree")
+	}
+	root := t.TempDir()
+	skipIfUnderRefused(t, root)
+	kb := filepath.Join(root, "kb")
+	secret := filepath.Join(kb, "secret")
+	if err := os.MkdirAll(secret, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secret, "f"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Unreadable subtree holding only a regular file, so the sole possible refusal is
+	// the walk's error arm, not an unsafe-inode hit.
+	if err := os.Chmod(secret, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(secret, 0o755) // let t.TempDir cleanup remove it
+	spec, reason := normalizeExtraBind(kb+":/workspace/kb", testPolicy(root))
+	if reason == "" || spec != "" {
+		t.Fatalf("an unreadable subtree must be refused (fail closed), got spec %q reason %q", spec, reason)
+	}
+	if !strings.Contains(reason, "cannot be fully examined") {
+		t.Fatalf("want the fail-closed walk reason, got %q", reason)
+	}
+}
+
+// A named pipe nested inside the exported directory is refused by the same walk that
+// catches sockets.
+func TestExtraBindDirWithNestedFifoRefused(t *testing.T) {
+	root := t.TempDir()
+	skipIfUnderRefused(t, root)
+	kb := filepath.Join(root, "kb")
+	if err := os.Mkdir(kb, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(kb, "pipe"), 0o644); err != nil {
+		t.Skipf("cannot create fifo: %v", err)
+	}
+	spec, reason := normalizeExtraBind(kb+":/workspace/kb", testPolicy(root))
+	if reason == "" || spec != "" {
+		t.Fatalf("a directory containing a named pipe must be refused, got spec %q reason %q", spec, reason)
+	}
+	if !strings.Contains(reason, "socket/device/named pipe") {
+		t.Fatalf("want the descendant-walk reason, got %q", reason)
+	}
+}
+
+// WalkDir does not follow symlinks, so an in-tree symlink -- even one pointing at a
+// host socket path -- neither trips the walk nor is dereferenced: the directory still
+// mounts.
+func TestExtraBindDirWithInternalSymlinkAllowed(t *testing.T) {
+	root := t.TempDir()
+	skipIfUnderRefused(t, root)
+	kb := filepath.Join(root, "kb")
+	if err := os.Mkdir(kb, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/var/run/docker.sock", filepath.Join(kb, "abs")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	if err := os.Symlink("sub/thing", filepath.Join(kb, "rel")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	realKB, err := filepath.EvalSymlinks(kb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, reason := normalizeExtraBind(kb+":/workspace/kb", testPolicy(root))
+	if reason != "" {
+		t.Fatalf("in-tree symlinks must not block the mount, got refused: %s", reason)
+	}
+	if want := realKB + ":/workspace/kb:ro"; spec != want {
+		t.Fatalf("got spec %q, want %q", spec, want)
 	}
 }
