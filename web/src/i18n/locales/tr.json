@@ -2896,5 +2896,10 @@
   "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.": "Açık: bu görevin onayları otomatik olarak kabul edilir ve Turbo kararı olarak kaydedilir. Engelleme kuralları ve ağ denetimleri geçerliliğini korur; kalıcı değişikliklerin ve bir reddetme kuralının eşleşebileceği komutların onayları yine bir operatörü bekler.",
   "Off: approvals of this task wait for an operator.": "Kapalı: bu görevin onayları bir operatörü bekler.",
   "Turbo mode accepts approvals automatically for {count} unfinished tasks. Block rules and other network controls still apply.": "Turbo modu {count} tamamlanmamış görev için onayları otomatik olarak kabul ediyor. Engelleme kuralları ve diğer ağ denetimleri geçerliliğini korur.",
-  "Turbo": "Turbo"
+  "Turbo": "Turbo",
+  "SSRF verification": "SSRF doğrulaması",
+  "Use the exact HTTP(S) verification URL required by your SRC program. This global setting applies to new agent runs, including tasks for other programs. Clear it to restore default behavior.": "SRC programınızın gerektirdiği HTTP(S) doğrulama URL’sini aynen kullanın. Bu genel ayar, diğer programların görevleri dahil yeni ajan çalıştırmalarına uygulanır. Varsayılan davranışı geri yüklemek için alanı temizleyin.",
+  "Verification URL": "Doğrulama URL’si",
+  "The complete URL is shared with agents; do not include credentials. Saving does not contact the URL or verify SSRF. This guides agents, not network access controls.": "URL’nin tamamı ajanlarla paylaşılır; kimlik bilgileri eklemeyin. Kaydetmek URL’ye bağlanmaz veya SSRF doğrulaması yapmaz. Bu ayar ajanlara rehberlik eder, ağ erişimini denetlemez.",
+  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "LLM kaydı bu URL’yi istek geçmişinde saklayabilir. Bu ayarı temizlemek önceki kayıtları silmez."
 }

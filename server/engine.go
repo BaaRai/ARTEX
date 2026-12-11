@@ -1156,8 +1156,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
 					log.Printf("[goalless] task %s failed to settle into done: %v", t.ID, err)
 				} else if won {
-					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-						Summary: "All goals have been met, the direct-injected intents have finished executing, and the task is over"})
+					summary := "All goals have been met, the direct-injected intents have finished executing, and the task is over"
+					// An operator-waived goal is settled, not met. Saying "all goals met"
+					// would hide that a human signed off on the remaining work, which is
+					// exactly the audit trail this waiver path exists to keep honest.
+					if waived, werr := t.Store.CountAbandonedGoals(); werr == nil && waived > 0 {
+						summary = fmt.Sprintf("%d goal(s) were settled by operator sign-off (waived) rather than met; the direct-injected intents have finished executing, and the task is over", waived)
+					}
+					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 				}
 			}
 			return // the goalless branch never enters planner.Plan
