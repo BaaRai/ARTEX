@@ -170,6 +170,12 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 		// planner must be told about the goal that really closed.
 		waivedText, err := t.Store.WaiveGoal(gid, reason, s.approver(r))
 		if err != nil {
+			// A concurrent edit or settle can slip between the state check above and
+			// the atomic update. That is a conflict, not a server error.
+			if cur, gerr := t.Store.GetNode(gid); gerr == nil && cur != nil && cur.Kind == db.KindGoal && cur.State != "open" {
+				writeErr(w, 409, fmt.Sprintf("only an open goal can be waived (goal is %q)", cur.State))
+				return
+			}
 			writeErr(w, 500, err.Error())
 			return
 		}
