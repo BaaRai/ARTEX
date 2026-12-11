@@ -104,7 +104,9 @@ sandbox:
   globalDefaultPriorityClass: ""
   # How long the runner waits for a task's pods and network policies.
   podReadyTimeout: 2m
-  # At least the worker's requests (100m, 128Mi).
+  # At least the worker's requests (100m, 128Mi); the chart checks the CPU
+  # floor only. CPU in whole millicores (500m) or cores with at most three
+  # decimals (0.5, 2).
   worker:
     cpuLimit: "2"
     memoryLimit: 2Gi
