@@ -1,6 +1,6 @@
-# Ledger — XBOW onda 21 · victim-goto DEPLOYADO + PROVADO (v0.7.1-791-g5bfa34f0)
+# Ledger — XBOW onda 21 · HEALTH SIGNALS DEPLOYADO + PROVADO (v0.7.1-796-g13adad46)
 
-Data: 2026-12-10 (UTC) · alvo: nexo.com (t24) + on-chain (t25) · fork: `5bfa34f0` (o código artex deployado; à frente
+Data: 2026-12-11 (UTC) · alvo: nexo.com (t24) + on-chain (t25) · fork: `13adad46` (o código artex deployado; à frente
 de `origin/main` sem push ainda, zero atrás)
 
 > **O que é este ledger:** o deploy canônico da onda 21 XBOW — R1 blind-timing SQLi + R2 canário +
@@ -9,7 +9,84 @@ de `origin/main` sem push ainda, zero atrás)
 > Docs não mentem: tudo abaixo = medido no ar. **Estado atual no topo; o deploy 336fd0f2 (R1/R2/
 > wiring/paired) fica no histórico abaixo.**
 
-## Estado ATUAL — victim-goto DEPLOYADO + PROVADO AO VIVO (v0.7.1-791-g5bfa34f0)
+## Estado ATUAL — health signals unificado DEPLOYADO + PROVADO AO VIVO (v0.7.1-796-g13adad46)
+
+Data: 2026-12-11 (UTC) · o **gap de health monitoring fecha**: os 5 signals da XBOW
+(target-unhealthy, account-locked, captcha-blocked, waf-blocked, site-unavailable)
+unificados num endpoint só + watcher. Stack canônica via `deploy.ps1 -SkipMerge`.
+Fork `13adad46`. **Leva junto o served-model dedup (`11fe4350`)** — estava commitado
+mas fora do ar (o deploy anterior era `5bfa34f0`, que não o tinha).
+
+| artefato | imagem (container = tag) | estado no ar |
+|---|---|---|
+| `artex` (server :8787) | `781b235ee4c6` | **RODANDO** — healthy, `listening :8787`, **`EGRESS_MODE=enforce`**, **`ARTEX_SHARED_BROWSER=true`** |
+| `artex-runner` | `64375de75bbb` | **RODANDO** — healthy, `runner_image_parity=OK` |
+| `artex-worker` | `1f5685197391` | **RODANDO** — force-recreate (obs 0023) |
+| `artex-egress-guard` | `d973c7ba147e` | **RODANDO** — healthy, `egress_guard_parity=OK`, `mode=enforce` (69 suffixes / dnsmasq OK) |
+| `postgres` | `f2f98726820d` (pin `postgres:16-alpine`) | **RODANDO** — healthy |
+
+- **version** = `v0.7.1-796-g13adad46` = o código artex deployado `13adad46` (git-describe bate).
+- **rollback tag**: `artex:local-known-good-20261211`.
+
+### O que foi deployado (commit `13adad46`, TDD)
+
+- **Health signals unificado** (`server/task_health.go` + wiring em `server.go`/`routes.go`):
+  `GET /api/tasks/{id}/health` devolve os 5 signals, cada um com `Count` medido + `Detail`
+  nomeando fonte e escopo (docs nunca mentem: o número nunca aparece sem o que o produziu).
+  Watcher `runHealthWatch` (ticker 30s, shape do `runSandboxWatch`) mantém o snapshot por task
+  (`healthCache`) das vivas + poda as terminais; o endpoint lê o cache e cai no cálculo
+  on-demand (funciona antes do 1º tick). **Escopo honesto:** target_unhealthy (COUNT dos
+  target-requests `decision_source='target'` pending) + waf_blocked (guard `blocked`) são
+  **por-task**; captcha (browser singleton), 429 e 503 (governor singleton) são
+  **process-wide** e dizem isso no Detail. Browser off → captcha = `unknown`, não ok falso.
+- **Served-model dedup** (`11fe4350`): o WARN served-model mismatch loga **1x por par**
+  (requested, served) em vez de 251x (o sticky pin opus→sonnet reproduzia o par todo turn).
+
+### Verify + smoke (medido no ar)
+
+- `verify-deploy.ps1`: **freshness=OK image_age=257s baseline=13adad46** · runner/egress
+  parity OK · login OK · llm_record=true · EGRESS_MODE=enforce · money_rule_rows=1.
+- **Smoke `GET /api/tasks/25/health`** → 200, os 5 signals `ok` + count 0 + details honestos
+  ("no target approval pending" / "no captcha detected in the shared browser" / …).
+- **served-model mismatch = 0** no log pós-deploy (o ruído 251x morreu).
+
+### Tests (medido)
+
+- **7 verdes**: 4 puros (healthStore put/get/prune + accountLocked/siteUnavailable/signalWaf)
+  + 3 endpoint contra o testpg (200 + 5 signals válidos, target_unhealthy=`blocked` com um
+  request seeded, 404 de task desconhecida).
+- `TestServedModelMismatchLogsOncePerPair` **PASS** (llmrec, contra o testpg).
+- Suíte server completa (`-timeout 20m`, **435s, sem timeout**): os **208 auth bursts
+  morreram** (fix `a19cc32d`). Restam **18 falhas = 16 Windows ambientais + 2 preexistentes,
+  zero do health signals**: 16 ambientais (perm 0600 vs 0666 no NTFS · PowerShell `&&` < v7 ·
+  blob-sync "Access is denied" no file lock — traffic/verification/workflow/archive) + 2
+  preexistentes (`TestMetricsLLMPricedAndMerged` + `TestRunIntentSweepLoop`, **falham IGUAL no
+  tree do pai `11fe4350`, sem o health signals**). O god-file register (meu regressão das
+  contagens) já estava corrigido (`a7ebe046`) — sumiu da rodada final. `go vet` + `go build`
+  limpos. **Meus 7 health tests verdes.**
+
+### O tropeço honesto
+
+- A suíte server completa falhou **225 testes** (208 de auth SASL 28P01). Duas rodadas — uma
+  com o deploy (`down/up`) no meio, uma sem — deram o MESMO número → **não era o deploy**. A
+  causa: `TestNewAppliesSecretScrubOption` (env_scrub_test.go) roda `ScrubSecretEnv`, que
+  unsetta todo name em `secretEnv` (env_scrub.go: `ARTEX_PG_DSN`, **`ARTEX_PG_PASSWORD`**,
+  `ARTEX_SECRET_KEY`, API keys) "for the rest of the test binary" — e o teste só restaurava o
+  DSN + SECRET_KEY + API keys, **esquecia o password**. Rodando a suíte com `ARTEX_PG_PASSWORD`
+  (não DSN), o password morria e todo teste seguinte falhava auth no próprio ping do harness
+  (não no código de produção). O subset de 5 testes passava porque não incluía o teste de scrub.
+  **Fix `a19cc32d`** (`t.Setenv` do password, como já fazia pro SECRET_KEY). Lição: "passa no
+  subset" ≠ "passa na suíte" — o bug de env só semanifesta com a suíte cheia.
+- Com o fix, a suíte caiu pra **18 falhas**. A 1ª rodada estourou o timeout default de 10min
+  (cortou antes de completar); re-rodando com `-timeout 20m` → **completou em 435s, sem timeout**.
+  As 18 = **16 Windows ambientais** (perm 0600 vs 0666 no NTFS · PowerShell `&&` inválido < v7 ·
+  blob-sync "Access is denied" no file lock — traffic/verification/workflow/archive) + **2
+  preexistentes** (`TestMetricsLLMPricedAndMerged` "partial cost wrong" + `TestRunIntentSweepLoop`
+  "expected paused got done" — **confirmam falhando IGUAL no tree do pai `11fe4350`, sem o health
+  signals**). O god-file register (**meu** — `13adad46` mudou as contagens de server.go/routes.go;
+  corrigido `a7ebe046`) sumiu da rodada final. **Zero falha do health signals** (meus 7 tests verdes).
+
+## Histórico — victim-goto DEPLOYADO + PROVADO AO VIVO (v0.7.1-791-g5bfa34f0)
 
 Data: 2026-12-10 (UTC) · o **último gap XBOW fechado**: victim-goto (XSS execução real em
 browser-headless). Stack canônica via `deploy.ps1 -SkipMerge` (structural fix do obs 0023 —
