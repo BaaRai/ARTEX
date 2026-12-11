@@ -453,6 +453,21 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS session_header_key TEXT NOT NU
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS user_agent TEXT NOT NULL DEFAULT '';
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS custom_headers TEXT NOT NULL DEFAULT '';
 
+-- NULL marks only the first migration: preserve explicit modes on later startups.
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS session_header_mode TEXT
+    CHECK (session_header_mode IN ('auto','custom','off'));
+UPDATE llm_profiles SET session_header_mode=CASE WHEN btrim(session_header_key)='' THEN 'off' ELSE 'custom' END
+    WHERE session_header_mode IS NULL;
+ALTER TABLE llm_profiles ALTER COLUMN session_header_mode SET DEFAULT 'off';
+ALTER TABLE llm_profiles ALTER COLUMN session_header_mode SET NOT NULL;
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS session_recovery_mode TEXT NOT NULL DEFAULT 'off'
+    CHECK (session_recovery_mode IN ('auto','off'));
+ALTER TABLE llm_profiles ALTER COLUMN session_recovery_mode SET DEFAULT 'off';
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS prompt_cache_key_mode TEXT NOT NULL DEFAULT 'off'
+    CHECK (prompt_cache_key_mode IN ('auto','session','off'));
+ALTER TABLE llm_profiles ALTER COLUMN prompt_cache_key_mode SET DEFAULT 'off';
+
+
 -- Per-profile retry overrides (see the LLM retry design doc). Each of the three groups is a pair of
 -- "attempts + fixed interval" with unified semantics: attempts 0=use the global default, -1=disable this layer's
 -- retry, >0=use this value; interval 0=use this layer's default exponential backoff, >0=use this fixed millisecond
@@ -566,6 +581,9 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS plan_quiet_mode BOOLEAN NOT NULL DEFA
 -- Approval gate for asset targets, opt-in per task; backfills old databases. false (default) = no gate, behaviour unchanged.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_gate BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_gate_opt_out BOOLEAN NOT NULL DEFAULT false;
+-- Turbo mode, per task: its approval requests are accepted automatically and recorded as decided by
+-- turbo. false (default) = every request waits for an operator. Also added by migration 0031.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS turbo BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_rotate BOOLEAN NOT NULL DEFAULT false;
 -- Concurrency-limit hold state; backfills old databases. true=queued due to the concurrency limit, auto-starts when a slot frees up.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false;
@@ -1147,7 +1165,8 @@ UPDATE intercept_pending SET decision_source='model'
  WHERE decision_source='unknown' AND rule_id IS NULL
    AND (reason LIKE '[model]%' OR reason LIKE '[模型]%');
 -- Actor that settled the request: '' (pending, or decided before this column
--- existed) | human | rule | model | system. No backfill: readers fall back to
+-- existed) | human | rule | model | system | turbo (accepted automatically for
+-- a task in Turbo mode, migration 0031). No backfill: readers fall back to
 -- decision_source for legacy rows instead of rewriting history.
 ALTER TABLE intercept_pending ADD COLUMN IF NOT EXISTS decided_by TEXT NOT NULL DEFAULT '';
 -- Target approval requests. target_key = '<host>:<port>' of the asset target the row asks for;
@@ -1642,3 +1661,25 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+-- Active-SLAM coverage mode and frontier columns (mirrors migration 0030 for pre-migration schema tests).
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS task_mode TEXT NOT NULL DEFAULT 'goal';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_profile TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_risk_classes JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger_history ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS coverage_frontier (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    surface       TEXT NOT NULL,
+    risk_area     TEXT NOT NULL,
+    actor         TEXT NOT NULL DEFAULT '',
+    state         TEXT NOT NULL DEFAULT 'untested',
+    asset_id      BIGINT,
+    intent_id     BIGINT,
+    evidence      TEXT NOT NULL DEFAULT '',
+    waiver_reason TEXT NOT NULL DEFAULT '',
+    waived_by     TEXT NOT NULL DEFAULT '',
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, surface, risk_area, actor)
+);
+CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier(task_id, state, risk_area, surface);

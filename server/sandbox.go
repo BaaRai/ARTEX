@@ -83,6 +83,40 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 	// A read error leaves the scope narrower, which the deny-by-default proxy
 	// turns into a denial, so the error is not needed here.
 	info, _ := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+	info.RefreshScope = func(ctx context.Context) ([]string, []string, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		if err != nil {
+			return nil, nil, err
+		}
+		return fresh.ScopeDomains, fresh.ScopeCIDRs, nil
+	}
+	info.NetworkAccessRules = func(ctx context.Context) ([]db.AssetInterceptRule, error) {
+		if pg == nil {
+			return nil, errors.New("no database")
+		}
+		tid, err := strconv.ParseInt(taskID, 10, 64)
+		if err != nil || tid <= 0 {
+			return nil, fmt.Errorf("invalid task id %q", taskID)
+		}
+		var enabled bool
+		if err := pg.QueryRowContext(ctx, `SELECT target_gate FROM tasks WHERE id=$1`, tid).Scan(&enabled); err != nil {
+			return nil, err
+		}
+		// Declarations must not ask an operator to approve an explicitly blocked
+		// destination even when runtime target-gate enforcement is disabled.
+		rules, err := pg.ListAssetInterceptRules()
+		if err != nil {
+			return nil, err
+		}
+		block, _, err := pg.Assets().TaskInterceptRulesSplit(tid)
+		if err != nil {
+			return nil, err
+		}
+		return append(rules, block...), nil
+	}
 	return info
 }
 

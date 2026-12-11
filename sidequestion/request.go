@@ -90,31 +90,3 @@ func assemble(req llm.CompletionRequest, base []llm.Message, summary string, his
 	req.Messages = append(req.Messages, llm.UserText(instruction+"\n\nQuestion: "+strings.TrimSpace(question)))
 	return req
 }
-
-func BuildRequest(s Snapshot, history []Exchange, question string) (llm.CompletionRequest, error) {
-	req, err := CloneRequest(s.Request)
-	if err != nil {
-		return req, err
-	}
-	base := llm.MessagesForAPI(req.Messages)
-	req.MaxTokens = outputBudget(req, 0)
-	var success []Exchange
-	for _, e := range history {
-		if e.Status == "completed" {
-			success = append(success, e)
-		}
-	}
-	if len(success) > MaxRecentExchanges {
-		success = success[len(success)-MaxRecentExchanges:]
-	}
-	for {
-		req = assemble(req, base, "", success, question)
-		if EstimateInputTokens(req) <= inputBudget(s, req.MaxTokens) {
-			return req, nil
-		}
-		if len(success) == 0 {
-			return req, ErrContextBudget
-		}
-		success = success[1:]
-	}
-}

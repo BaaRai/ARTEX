@@ -561,8 +561,10 @@ func TestDenyRuleWinsBeforeRenderedTarget(t *testing.T) {
 	if code, body := g.do(t, "POST", fmt.Sprintf("/api/intercept/pending/%d/decide", id), `{"decision":"denied"}`); code != 200 {
 		t.Fatalf("deny: %d %v", code, body)
 	}
-	if r := p.next(t); !strings.Contains(r, "TARGET_DENIED") || hits.Load() != 0 || res.lookups() == 0 {
-		t.Fatalf("rendered target: %q, %d requests sent, %d lookups", r, hits.Load(), res.lookups())
+	// The rendered name is approved by nothing: it is requested by name and
+	// denied without ever being looked up.
+	if r := p.next(t); !strings.Contains(r, "TARGET_DENIED") || hits.Load() != 0 || res.lookups() != 0 {
+		t.Fatalf("rendered target: %q, %d requests sent, %d lookups; want no lookup", r, hits.Load(), res.lookups())
 	}
 	select {
 	case <-done:

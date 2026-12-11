@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -58,5 +59,9 @@ func truncateBody(s string) string {
 	if len(s) <= maxIngestBodySize {
 		return s
 	}
-	return s[:maxIngestBodySize] + "\n... [truncated by ingest]"
+	cut := maxIngestBodySize
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut-- // never split a multi-byte rune
+	}
+	return s[:cut] + "\n... [truncated by ingest]"
 }

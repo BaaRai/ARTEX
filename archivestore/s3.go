@@ -22,7 +22,8 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -179,35 +180,24 @@ func (s *Store) Upload(ctx context.Context, uri, filename, checksum string) erro
 	if err != nil {
 		return err
 	}
-	uploader := manager.NewUploader(s.client, func(u *manager.Uploader) {
-		u.PartSize = 8 << 20
-		u.Concurrency = 2
-		u.LeavePartsOnError = true // Abort below with a fresh, bounded cleanup context.
-		u.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+	uploader := transfermanager.New(s.client, func(o *transfermanager.Options) {
+		o.PartSizeBytes = 8 << 20
+		o.MultipartUploadThreshold = 8 << 20
+		o.Concurrency = 2
+		o.FailTimeout = 30 * time.Second
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 	})
-	input := &s3.PutObjectInput{
+	input := &transfermanager.UploadObjectInput{
 		Bucket: aws.String(s.bucket), Key: aws.String(key), Body: f,
 		ContentType: aws.String("application/zstd"), Metadata: map[string]string{"sha256": checksum},
-		ServerSideEncryption: s.encryption,
+		ServerSideEncryption: tmtypes.ServerSideEncryption(s.encryption),
 	}
 	if s.kmsKeyID != "" {
-		input.SSEKMSKeyId = aws.String(s.kmsKeyID)
+		input.SSEKMSKeyID = aws.String(s.kmsKeyID)
 	}
-	result, err := uploader.Upload(ctx, input)
+	result, err := uploader.UploadObject(ctx, input)
 	if err != nil {
-		uploadErr := fmt.Errorf("upload archive: %w", err)
-		var multipart manager.MultiUploadFailure
-		if errors.As(err, &multipart) {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			_, cleanupErr := s.client.AbortMultipartUpload(cleanupCtx, &s3.AbortMultipartUploadInput{
-				Bucket: aws.String(s.bucket), Key: aws.String(key), UploadId: aws.String(multipart.UploadID()),
-			})
-			if cleanupErr != nil {
-				return errors.Join(uploadErr, fmt.Errorf("abort archive multipart upload: %w", cleanupErr))
-			}
-		}
-		return uploadErr
+		return fmt.Errorf("upload archive: %w", err)
 	}
 	if err := s.readVerified(ctx, key, io.Discard, checksum, info.Size(), true); err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)

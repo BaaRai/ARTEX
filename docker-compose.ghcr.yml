@@ -1,12 +1,12 @@
 # ARTEX from the published GHCR image, with the same PostgreSQL service as
 # docker-compose.yml. Use this file to run and update without a git checkout:
 #
-#   docker compose -f docker-compose.ghcr.yml pull
+#   docker compose -f docker-compose.ghcr.yml --profile build-only pull
 #   docker compose -f docker-compose.ghcr.yml up -d
 #
-# The image is published from the next tagged release: v0.7.0 predates the
-# GHCR publish step, so the pull above fails with "denied" until then. Use
-# `docker compose up -d --build` with docker-compose.yml in the meantime.
+# The pull above also fetches artex-worker and artex-egress-proxy, which the
+# runner starts per task. A plain pull skips them, and the first task then fails
+# with "No such image".
 #
 # Set POSTGRES_PASSWORD in .env. The images default to 0.7.1: an upgrade is an
 # explicit ARTEX_IMAGE_TAG edit, not an implicit `pull` of a moving tag (set
@@ -25,7 +25,7 @@ x-logging: &default-logging
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
@@ -83,6 +83,10 @@ services:
       # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}
       ARTEX_TARGET_USER_AGENT: ${ARTEX_TARGET_USER_AGENT:-}
+      # Opt-in shared browser with live view and operator take-over (Function -> Browser),
+      # for CAPTCHAs, 2FA and interactive logins. Default off; see README.
+      ARTEX_SHARED_BROWSER: ${ARTEX_SHARED_BROWSER:-}
+      ARTEX_SHARED_BROWSER_LOCK_TIMEOUT: ${ARTEX_SHARED_BROWSER_LOCK_TIMEOUT:-}
       # Hierarchical run budgets: unset or 0 = unlimited. See README.
       ARTEX_TASK_BUDGET_TOKENS: ${ARTEX_TASK_BUDGET_TOKENS:-}
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
@@ -104,6 +108,16 @@ services:
 
   artex-runner:
     image: ghcr.io/baarai/artex-runner:${ARTEX_IMAGE_TAG:-0.7.1}
+    # The runner dials the engine socket (it is the one service that holds it)
+    # and chowns each task's workspace and audit directories to the worker
+    # (sandbox/docker.go), so it keeps CHOWN only, as the Helm runner does,
+    # and must never gain privileges.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
     networks:
       - runner-net
     volumes:

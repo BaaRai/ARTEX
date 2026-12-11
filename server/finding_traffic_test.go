@@ -18,6 +18,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/evidence/exportverify"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -240,6 +241,14 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 	}
 	if binaries != 3 || !linked {
 		t.Fatalf("missing attachments/links: %d %v", binaries, linked)
+	}
+	// The offline verifier accepts what the database-backed export produced.
+	exported := filepath.Join(t.TempDir(), "findings.zip")
+	if err = os.WriteFile(exported, w.Body.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := exportverify.VerifyFile(exported, "", exportverify.DefaultLimits()); res.Outcome != exportverify.OutcomePass || res.BindingsChecked != 3 {
+		t.Fatalf("offline verification of the export: %+v", res)
 	}
 	// Reports can use snapshots with capture stopped and original rows gone.
 	result, err := s.toolGetFindingTraffic().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"finding_id":"%d"}`, f.FindingID)), nil)

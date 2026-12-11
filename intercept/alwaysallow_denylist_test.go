@@ -53,6 +53,8 @@ func TestAlwaysAllowPrefix(t *testing.T) {
 		"python":         {"Bash", bash("python3.11 -c 'import os'")},
 		"path to python": {"Bash", bash("/usr/bin/python3 x.py")},
 		"find":           {"Bash", bash("find . -exec sh -c id ;")},
+		"tmux":           {"Bash", bash("tmux new-session -d -s x 'id'")},
+		"path to tmux":   {"Bash", bash("/usr/bin/tmux run-shell 'id'")},
 		"rm":             {"Bash", bash("rm -rf /")},
 		"docker":         {"Bash", bash("docker run --privileged x")},
 		"git":            {"Bash", bash("git status")},
@@ -68,6 +70,8 @@ func TestAlwaysAllowPrefix(t *testing.T) {
 		"sqlite3.exe":    {"Bash", bash("sqlite3.exe -version")},
 		"nmap":           {"Bash", bash("nmap -sV -p 80 127.0.0.1")},
 		"path to nmap":   {"Bash", bash("/usr/bin/nmap -p 80 127.0.0.1")},
+		"ffuf":           {"Bash", bash("ffuf -u http://127.0.0.1/FUZZ -w /opt/wordlists/api.txt")},
+		"path to ffuf":   {"Bash", bash("/usr/local/bin/ffuf -input-cmd 'id' -u http://127.0.0.1/FUZZ")},
 	} {
 		if got, err := AlwaysAllowPrefix(c.tool, c.input); err == nil {
 			t.Errorf("%s: prefix %q, want a refusal", name, got)

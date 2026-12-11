@@ -39,6 +39,15 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	ctx, cancelPoll := context.WithCancelCause(ctx)
 	defer cancelPoll(nil)
 	pollDet := newPollLoopDetector()
+	// The failure-loop guard is worker-only (WithFailLoopGuard): the engine
+	// settles a worker's ErrFailLoopDetected into an operator handoff and
+	// emits the result activity, but the other runs sharing this capture path
+	// (planner, chat, goals) have no such handling and would skip their
+	// KindResult bookkeeping on the early return.
+	var failDet *failLoopDetector
+	if failLoopGuardFromContext(ctx) {
+		failDet = newFailLoopDetector()
+	}
 	gateHooks, _ := gateConstantHooksFromContext(ctx)
 	gateDet := newGateConstantDetector(gateHooks)
 	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
@@ -109,6 +118,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
 			pollDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
+			failDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			gateDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
 				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in})
@@ -142,6 +152,10 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			if pollDet.onToolResult(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError) {
 				cancelPoll(ErrPollLoopDetected)
 				return finalText, reason, ErrPollLoopDetected
+			}
+			if ferr := failDet.onToolResult(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); ferr != nil {
+				cancelPoll(ferr)
+				return finalText, reason, ferr
 			}
 		case harness.KindText:
 			addDelta("text", ev.Text)

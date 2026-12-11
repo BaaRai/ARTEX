@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
+	shsyntax "mvdan.cc/sh/v3/syntax"
 )
 
 // ctxKey is the unexported context key type to avoid collisions.
@@ -62,10 +64,21 @@ type taskCtxInfo struct{ taskID, agentName string }
 // the task's exploration stream (making them appear inline in session transcripts).
 func WithTaskContext(ctx context.Context, taskID, agentName string, emit func(db.Activity)) context.Context {
 	ctx = context.WithValue(ctx, taskInfoCtxKey, taskCtxInfo{taskID, agentName})
-	if emit != nil {
-		ctx = context.WithValue(ctx, taskEmitCtxKey, emit)
+	// Rebinding a task without an emitter must not inherit the previous task's sink.
+	return context.WithValue(ctx, taskEmitCtxKey, emit)
+}
+
+// TaskActivityEmitter returns the runtime's sink only when both independently
+// attached task scopes name the same task and neither is a conversation.
+func TaskActivityEmitter(ctx context.Context) func(db.Activity) {
+	id, _ := taskInfoFromCtx(ctx)
+	scope, ok := TargetScopeFromContext(ctx)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if !ok || err != nil || n <= 0 || strconv.FormatInt(n, 10) != id || id != scope.TaskID ||
+		scope.ConversationID != 0 || ConvIDFromContext(ctx) != 0 {
+		return nil
 	}
-	return ctx
+	return taskEmitFromCtx(ctx)
 }
 
 func taskInfoFromCtx(ctx context.Context) (taskID, agentName string) {
@@ -93,10 +106,15 @@ const DefaultTargetWaitBound = 300 * time.Second
 // WaitBound caps the wait for a human decision; 0 means never wait.
 // Interceptor is the one that owns the gate of this session, so that code
 // holding only a context (an HTTP redirect callback) can reach it.
+// Turbo reports the Turbo mode of the task and is read live, like Enabled; nil
+// means off. It is separate from Enabled: with Turbo on the gate still checks
+// every call, and only the wait for an operator is replaced by an automatic
+// acceptance (see turboAccept). A conversation scope has no Turbo mode.
 type TargetScope struct {
 	TaskID         string
 	ConversationID int64
 	Enabled        func() bool
+	Turbo          func() bool
 	WaitBound      time.Duration
 	Interceptor    *Interceptor
 
@@ -120,15 +138,166 @@ func TargetScopeFromContext(ctx context.Context) (s TargetScope, ok bool) {
 // ask rule whose pattern does not compile: it matches every call, as a deny.
 type compiledRule struct {
 	db.InterceptRule
-	re   *regexp.Regexp
-	argv []string
-	bad  bool
+	re           *regexp.Regexp
+	reNeedles    []string // sound necessary lowercase-ASCII disjunction: if non-empty, a match must contain at least one needle
+	argv         []string
+	bad          bool
+	allowOK      bool
+	configDigest string
+}
+
+// extractRegexNeedles derives a sound necessary condition from a Perl regex:
+// if it returns a non-empty slice of lowercase ASCII strings, then any string
+// matched by the regex is guaranteed to contain at least one of those needles
+// when ASCII-lowercased. Returning nil means "unconstrained" (always run re).
+//
+// Soundness proof by structural induction on syntax.Regexp:
+//   - OpLiteral (pure ASCII, no non-ASCII fold targets like 'k'/'s' under FoldCase):
+//     every match must contain strings.ToLower(lit) (for FoldCase, only literals
+//     whose runes cannot fold from non-ASCII are used, or we check ASCII-only
+//     needles after full strings.ToLower). Since Go's strings.ToLower maps
+//     Kelvin 'K'→'k' and long-s 'ſ'→'ſ' (wait: 'ſ' does NOT map to 's' under
+//     strings.ToLower!), under FoldCase we skip literals containing 's' or 'k'
+//     only if non-ASCII exists; even simpler, matchState only applies the
+//     prefilter when the subject is pure ASCII (<0x80), where Unicode folding
+//     cannot match any non-ASCII rune!
+//   - OpCapture / OpPlus / OpRepeat(Min>=1): necessary condition of child holds.
+//   - OpConcat: every child must match, so the most selective child's necessary
+//     condition (fewest needles, breaking ties by longest min-needle) holds.
+//   - OpAlternate: one branch must match, so the union of all branches' needle
+//     sets holds (if every branch is constrained and total <= maxNeedles).
+//   - All other ops return nil (unconstrained).
+func extractRegexNeedles(pattern string) []string {
+	ast, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return nil
+	}
+	return regexASTNeedles(ast.Simplify())
+}
+
+const maxPrefilterNeedles = 12
+
+func regexASTNeedles(re *syntax.Regexp) []string {
+	if re == nil {
+		return nil
+	}
+	switch re.Op {
+	case syntax.OpLiteral:
+		if len(re.Rune) == 0 {
+			return nil
+		}
+		buf := make([]byte, 0, len(re.Rune))
+		for _, r := range re.Rune {
+			if r >= 0x80 {
+				return nil
+			}
+			c := byte(r)
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf = append(buf, c)
+		}
+		return []string{string(buf)}
+	case syntax.OpCapture, syntax.OpPlus:
+		if len(re.Sub) == 1 {
+			return regexASTNeedles(re.Sub[0])
+		}
+	case syntax.OpRepeat:
+		if re.Min >= 1 && len(re.Sub) == 1 {
+			return regexASTNeedles(re.Sub[0])
+		}
+	case syntax.OpConcat:
+		var best []string
+		bestScore := -1
+		for _, sub := range re.Sub {
+			ns := regexASTNeedles(sub)
+			if len(ns) == 0 {
+				continue
+			}
+			minLen := len(ns[0])
+			for _, n := range ns[1:] {
+				if len(n) < minLen {
+					minLen = len(n)
+				}
+			}
+			// Prefer single-needle filters first, then longer minimum needle length.
+			score := minLen*100 - len(ns)*20
+			if best == nil || score > bestScore {
+				best = ns
+				bestScore = score
+			}
+		}
+		return best
+	case syntax.OpAlternate:
+		if len(re.Sub) == 0 {
+			return nil
+		}
+		var union []string
+		for _, sub := range re.Sub {
+			ns := regexASTNeedles(sub)
+			if len(ns) == 0 {
+				return nil
+			}
+			for _, n := range ns {
+				if !slices.Contains(union, n) {
+					union = append(union, n)
+					if len(union) > maxPrefilterNeedles {
+						return nil
+					}
+				}
+			}
+		}
+		return union
+	}
+	return nil
+}
+
+func asciiLower(s string) (lower string, isASCII bool) {
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return "", false
+		}
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if !hasUpper {
+		return s, true
+	}
+	b := make([]byte, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b[i] = c
+	}
+	return string(b), true
+}
+
+func needlesMayMatch(lower string, needles []string) bool {
+	for _, n := range needles {
+		if strings.Contains(lower, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func ruleConfigDigest(r db.InterceptRule) string {
+	configJSON, _ := json.Marshal(r)
+	return digestInput(configJSON)
 }
 
 // compileRule prepares a rule for matching. ok is false for a rule whose
 // pattern does not compile; see loadLocked for what happens to it.
 func compileRule(r db.InterceptRule) (compiledRule, bool) {
-	cr := compiledRule{InterceptRule: r}
+	cr := compiledRule{
+		InterceptRule: r,
+		configDigest:  ruleConfigDigest(r),
+	}
 	switch r.MatchType {
 	case "regex":
 		re, err := regexp.Compile(r.Pattern)
@@ -136,12 +305,14 @@ func compileRule(r db.InterceptRule) (compiledRule, bool) {
 			return cr, false
 		}
 		cr.re = re
+		cr.reNeedles = extractRegexNeedles(r.Pattern)
 	case "argv":
 		tokens, err := ParseArgvPattern(r.Pattern)
 		if err != nil {
 			return cr, false
 		}
 		cr.argv = tokens
+		cr.allowOK = r.Action == "allow" && CheckArgvAllow(tokens) == nil
 	}
 	return cr, true
 }
@@ -238,7 +409,8 @@ type Interceptor struct {
 
 // SetUpstreamProxyCheck installs the function that reports whether an upstream
 // egress proxy is configured. Behind one the proxy chooses the address it
-// connects to, so a target approval given while it is set is name-only.
+// connects to, so a tool call checked while it is set uses its pins by name
+// only. A connection PinnedDialer opens itself is never name-only.
 func (i *Interceptor) SetUpstreamProxyCheck(f func() bool) {
 	i.mu.Lock()
 	i.upstreamProxy = f
@@ -247,7 +419,8 @@ func (i *Interceptor) SetUpstreamProxyCheck(f func() bool) {
 
 // SetToolProxyCheck installs the function that reports whether a tool sends its
 // own traffic through a proxy. The proxy then chooses the address it connects
-// to, so a target approval for that call is name-only. Passing nil disables it.
+// to, so the check of that call uses its pins by name only (a connection
+// PinnedDialer opens itself never is). Passing nil disables it.
 func (i *Interceptor) SetToolProxyCheck(f func(string) bool) {
 	i.mu.Lock()
 	i.toolProxy = f
@@ -328,6 +501,7 @@ func (i *Interceptor) loadLocked() error {
 			// A deny or ask rule that cannot be evaluated must not fail open.
 			cr.bad, cr.Action = true, "deny"
 			cr.Message = "intercept rule [" + r.Name + "] has a pattern that does not compile; calls are blocked until the rule is fixed or disabled"
+			cr.configDigest = ruleConfigDigest(cr.InterceptRule)
 		}
 		out = append(out, cr)
 	}
@@ -458,6 +632,11 @@ type Decision struct {
 	TimeoutSeconds   int
 	TimeoutAction    string           // "deny" | "allow"
 	JudgeAnswers     []db.JudgeAnswer // closed-mode judge answers, stored in the audit
+	// HumanOnly marks an ask Turbo never accepts: a deny rule matches or may
+	// match the command (the ask stands for it, or outranks it), or the ask is
+	// the built-in approval of a persistent change. Only an operator decides
+	// it, in a Turbo task too.
+	HumanOnly bool
 }
 
 // --- LLM fallback judge ---
@@ -706,34 +885,177 @@ func judgeActionLabel(action string) string {
 	}
 }
 
+// matchState caches per-call derived views of a tool invocation (raw string
+// subject, parsed Bash AST, decoded Bash JSON input, and argv allow prefix) so
+// evaluating N rules parses and decodes the call at most once.
+type matchState struct {
+	toolName    string
+	input       []byte
+	rawReady    bool
+	rawInput    string
+	rawLowerOK  bool
+	rawLower    string
+	toolLowerOK bool
+	toolLower   string
+	toolReady   bool
+	bashReady   bool
+	bashFile    *shsyntax.File
+	bashCmd     string
+	bashOK      bool
+	decReady    bool
+	decInput    string
+	decLowerOK  bool
+	decLower    string
+	decOK       bool
+	prefixReady bool
+	prefix      []string
+	prefixOK    bool
+}
+
+func (m *matchState) rawSubject() (string, string, bool) {
+	if !m.rawReady {
+		m.rawInput = string(m.input)
+		m.rawLower, m.rawLowerOK = asciiLower(m.rawInput)
+		m.rawReady = true
+	}
+	return m.rawInput, m.rawLower, m.rawLowerOK
+}
+
+func (m *matchState) toolSubject() (string, string, bool) {
+	if !m.toolReady {
+		m.toolLower, m.toolLowerOK = asciiLower(m.toolName)
+		m.toolReady = true
+	}
+	return m.toolName, m.toolLower, m.toolLowerOK
+}
+
+func (m *matchState) bashAST() (*shsyntax.File, bool) {
+	if !m.bashReady {
+		m.bashReady = true
+		if m.toolName == "Bash" {
+			m.bashFile, m.bashCmd, m.bashOK = parseBashCommand(m.input)
+		}
+	}
+	return m.bashFile, m.bashOK
+}
+
+func (m *matchState) decodedInput() (string, string, bool, bool) {
+	if !m.decReady {
+		m.decReady = true
+		if f, ok := m.bashAST(); ok {
+			m.decInput, m.decOK = bashDecodedInputFromAST(m.input, f)
+			if m.decOK {
+				m.decLower, m.decLowerOK = asciiLower(m.decInput)
+			}
+		}
+	}
+	return m.decInput, m.decLower, m.decLowerOK, m.decOK
+}
+
+func (m *matchState) argvAllowPrefix() ([]string, bool) {
+	if !m.prefixReady {
+		m.prefixReady = true
+		if _, ok := m.bashAST(); ok {
+			if p, err := ArgvPrefix(m.bashCmd); err == nil {
+				m.prefix, m.prefixOK = p, true
+			}
+		}
+	}
+	return m.prefix, m.prefixOK
+}
+
 // Match evaluates the rule list (priority DESC) against a tool call.
 // Returns (Decision, true) for the first matching enabled rule, or
 // (Decision{}, false) if no rule matches. When the rules cannot be loaded it
 // returns a deny.
+//
+// A deny or ask argv rule that may match (argvPossible) asks, see
+// possibleArgvDecision; a later rule that matches still decides when it
+// denies, since a deny is stricter than that ask.
 func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 	rules, err := i.rules()
 	if err != nil {
 		return storeUnreadableDecision(), true
 	}
-	for _, r := range rules {
-		if ruleMatches(r, toolName, input) {
-			msg := r.Message
-			if msg == "" {
-				msg = defaultMessage(r.Action, r.Name)
+	ms := matchState{toolName: toolName, input: input}
+	var possible *Decision
+	// possibleDeny: some deny rule may match, whichever rule answers the ask.
+	possibleDeny := false
+	for idx := range rules {
+		r := rules[idx]
+		m := ruleMatchState(r, &ms)
+		if m == argvPossible && possible == nil {
+			d := possibleArgvDecision(r)
+			possible = &d
+		}
+		if m == argvPossible && r.Action == "deny" {
+			possibleDeny = true
+		}
+		if m == argvMatched && (possible == nil || r.Action == "deny") {
+			d := persistenceDecision(r)
+			if r.Action == "ask" {
+				// Turbo never answers for a deny rule: an ask that outranks a
+				// deny rule which matches, or may match, stays with an operator.
+				d.HumanOnly = denyRuleAmong(rules[idx+1:], &ms)
 			}
-			configJSON, _ := json.Marshal(r.InterceptRule)
-			return Decision{
-				RuleName: r.Name, ConfigDigest: digestInput(configJSON),
-				Action:         r.Action,
-				Message:        msg,
-				RuleID:         r.ID,
-				TimeoutEnabled: r.TimeoutEnabled,
-				TimeoutSeconds: r.TimeoutSeconds,
-				TimeoutAction:  r.TimeoutAction,
-			}, true
+			return d, true
 		}
 	}
+	if possible != nil {
+		// Turbo never answers for a deny rule: the ask of one that may match
+		// stays with an operator.
+		possible.HumanOnly = possibleDeny
+		return *possible, true
+	}
 	return Decision{}, false
+}
+
+// denyRuleAmong reports whether a deny rule among rules matches, or may match,
+// the call. Match asks it about the rules an answering ask rule outranks: the
+// ask still decides, as it always did, and is marked human-only.
+func denyRuleAmong(rules []compiledRule, ms *matchState) bool {
+	for idx := range rules {
+		if r := rules[idx]; r.Action == "deny" && ruleMatchState(r, ms) != argvNoMatch {
+			return true
+		}
+	}
+	return false
+}
+
+// possibleArgvDecision answers a deny or ask argv rule that may match: a part
+// of the command that may run the rule's program is only known when it runs.
+// An ask rule asks as configured. A deny rule asks too, and its approval
+// times out to deny: denying would also refuse every ordinary command whose
+// program is a variable or that pipes a download into a shell, with no way
+// for an operator to let one through, while the ask still runs nothing
+// without an operator's approval.
+func possibleArgvDecision(r compiledRule) Decision {
+	d := persistenceDecision(r)
+	if r.Action == "deny" {
+		d.Action = "ask"
+		d.TimeoutAction = "deny"
+	}
+	d.Message = "intercept rule [" + r.Name + "] may match this command: part of it is only known when it runs, manual approval required"
+	return d
+}
+
+// ruleMatchState is ruleMatchesState, keeping apart a deny or ask argv rule
+// that may match from one that matches.
+func ruleMatchState(r compiledRule, ms *matchState) argvMatch {
+	if !r.bad && r.MatchType == "argv" && (r.Action == "deny" || r.Action == "ask") {
+		if r.MatchTarget != "tool_input" {
+			return argvNoMatch
+		}
+		f, ok := ms.bashAST()
+		if !ok {
+			return argvNoMatch
+		}
+		return argvCompoundMatchFile(r.argv, f)
+	}
+	if ruleMatchesState(r, ms) {
+		return argvMatched
+	}
+	return argvNoMatch
 }
 
 // builtinRulePrefix marks the rules seeded by the platform (db.seedDefaultInterceptRules
@@ -760,21 +1082,15 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 	if err != nil {
 		return storeUnreadableDecision(), true
 	}
-	for _, r := range rules {
-		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatches(r, toolName, input) {
+	ms := matchState{toolName: toolName, input: input}
+	for idx := range rules {
+		r := rules[idx]
+		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatchesState(r, &ms) {
 			continue
 		}
-		msg := r.Message
-		if msg == "" {
-			msg = defaultMessage(r.Action, r.Name)
-		}
-		configJSON, _ := json.Marshal(r.InterceptRule)
-		return Decision{
-			RuleName: r.Name, ConfigDigest: digestInput(configJSON),
-			Action:  r.Action,
-			Message: msg,
-			RuleID:  r.ID,
-		}, true
+		d := persistenceDecision(r)
+		d.TimeoutEnabled, d.TimeoutSeconds, d.TimeoutAction = false, 0, ""
+		return d, true
 	}
 	return Decision{}, false
 }
@@ -804,7 +1120,7 @@ func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule) {
 	i.mu.Unlock()
 }
 
-func ruleMatches(r compiledRule, toolName string, input []byte) bool {
+func ruleMatchesState(r compiledRule, ms *matchState) bool {
 	if r.bad {
 		return true
 	}
@@ -813,28 +1129,35 @@ func ruleMatches(r compiledRule, toolName string, input []byte) bool {
 		// Allow rules stay strictly limited to a single simple command with
 		// exact derived prefix and denylist enforcement. Deny and ask rules
 		// walk every call in a compound Bash command, stripping known wrappers
-		// and recursing into eval / shell -c payloads.
+		// and recursing into eval / shell -c payloads. One that may match
+		// counts as a match here; Match asks for it instead (ruleMatchState).
 		if r.Action == "allow" {
-			if CheckArgvAllow(r.argv) != nil {
+			if !r.allowOK || r.MatchTarget != "tool_input" {
 				return false
 			}
-			return r.MatchTarget == "tool_input" && argvRuleMatches(r.argv, toolName, input)
+			prefix, ok := ms.argvAllowPrefix()
+			return ok && slices.Equal(prefix, r.argv)
 		}
 		if r.Action == "deny" || r.Action == "ask" {
-			return r.MatchTarget == "tool_input" && argvCompoundMatches(r.argv, toolName, input)
+			if r.MatchTarget != "tool_input" {
+				return false
+			}
+			f, ok := ms.bashAST()
+			return ok && argvCompoundMatchFile(r.argv, f) != argvNoMatch
 		}
 		return false
 	}
-	var subject string
+	var subject, lower string
+	var lowerOK bool
 	switch r.MatchTarget {
 	case "tool_name":
-		subject = toolName
+		subject, lower, lowerOK = ms.toolSubject()
 	case "tool_input":
-		subject = string(input)
+		subject, lower, lowerOK = ms.rawSubject()
 	default:
 		return false
 	}
-	if textRuleMatches(r, subject) {
+	if textRuleMatchesFast(r, subject, lower, lowerOK) {
 		return true
 	}
 	// Bash runs a command only after it removes quotes and backslashes and
@@ -844,14 +1167,20 @@ func ruleMatches(r compiledRule, toolName string, input []byte) bool {
 	if r.MatchTarget != "tool_input" || (r.Action != "deny" && r.Action != "ask") {
 		return false
 	}
-	decoded, ok := bashDecodedInput(toolName, input)
-	return ok && textRuleMatches(r, decoded)
+	decoded, decLower, decLowerOK, ok := ms.decodedInput()
+	return ok && textRuleMatchesFast(r, decoded, decLower, decLowerOK)
 }
 
-// textRuleMatches matches a regex or string rule against subject.
-func textRuleMatches(r compiledRule, subject string) bool {
+// textRuleMatchesFast checks the sound ASCII needle prefilter before running RE2.
+func textRuleMatchesFast(r compiledRule, subject, lower string, lowerOK bool) bool {
 	if r.MatchType == "regex" {
-		return r.re != nil && r.re.MatchString(subject)
+		if r.re == nil {
+			return false
+		}
+		if lowerOK && len(r.reNeedles) > 0 && !needlesMayMatch(lower, r.reNeedles) {
+			return false
+		}
+		return r.re.MatchString(subject)
 	}
 	return strings.Contains(subject, r.Pattern)
 }
@@ -893,6 +1222,11 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 // pending record is still created (conversation_id = NULL) so the approvals
 // page shows it and the sidebar badge lights up. The worker thread blocks just
 // like in a chat session — the user must visit the approvals page to unblock it.
+//
+// In a task in Turbo mode the request is accepted at once, through the decision
+// an operator's click takes, and recorded as decided by turbo; a request that
+// is already waiting when the mode is switched on is accepted on the next poll.
+// A human-only ask (Decision.HumanOnly) waits for an operator as before.
 func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision, toolName string, input []byte) bool {
 	ruleID := dec.RuleID
 	taskID, agentName := taskInfoFromCtx(ctx)
@@ -934,10 +1268,56 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 		taskEmit(activity)
 	}
 
-	if !dec.TimeoutEnabled {
-		// No timeout: wait indefinitely until user decides or worker stops.
+	// Turbo: nil unless this is a task call whose ask Turbo may accept. The mode
+	// is read live, so the ask is accepted now if it is on, and on a later poll
+	// if it is switched on while the call waits.
+	var turbo func() bool
+	var turboPoll <-chan time.Time
+	if scope, ok := TargetScopeFromContext(ctx); ok && !dec.HumanOnly {
+		if turbo = scope.turbo(); turbo != nil {
+			if turbo() && i.turboAccept(pendingID) == nil {
+				return true
+			}
+			poll := time.NewTicker(targetPollInterval)
+			defer poll.Stop()
+			turboPoll = poll.C
+		}
+	}
+
+	// timeout stays nil without a rule timeout: the wait then lasts until the
+	// user decides or the worker stops.
+	var timeout <-chan time.Time
+	if dec.TimeoutEnabled {
+		secs := dec.TimeoutSeconds
+		if secs <= 0 {
+			secs = 60
+		}
+		timer := time.NewTimer(time.Duration(secs) * time.Second)
+		defer timer.Stop()
+		timeout = timer.C
+	}
+	for {
 		select {
 		case allowed := <-ch:
+			return allowed
+		case <-turboPoll:
+			if turbo() && i.turboAccept(pendingID) == nil {
+				return true
+			}
+		case <-timeout:
+			allowed := dec.TimeoutAction == "allow"
+			action := "deny"
+			if allowed {
+				action = "allow"
+			}
+			resolved, err := i.db.ResolveIntercept(pendingID, "timeout", action, "approval timed out, applying timeout policy", "system")
+			if err != nil {
+				return false
+			}
+			if !resolved {
+				detail, err := i.db.GetInterceptDetail(pendingID)
+				return err == nil && detail != nil && (detail.Status == "allowed" || (detail.Audit != nil && detail.Audit.EffectiveAction == "allow"))
+			}
 			return allowed
 		case <-ctx.Done():
 			_, _ = i.db.ResolveIntercept(pendingID, "denied", "deny", "work cancelled", "system")
@@ -945,46 +1325,53 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 			return false
 		}
 	}
-
-	secs := dec.TimeoutSeconds
-	if secs <= 0 {
-		secs = 60
-	}
-	timer := time.NewTimer(time.Duration(secs) * time.Second)
-	defer timer.Stop()
-	select {
-	case allowed := <-ch:
-		return allowed
-	case <-timer.C:
-		allowed := dec.TimeoutAction == "allow"
-		action := "deny"
-		if allowed {
-			action = "allow"
-		}
-		resolved, err := i.db.ResolveIntercept(pendingID, "timeout", action, "approval timed out, applying timeout policy", "system")
-		if err != nil {
-			return false
-		}
-		if !resolved {
-			detail, err := i.db.GetInterceptDetail(pendingID)
-			return err == nil && detail != nil && (detail.Status == "allowed" || (detail.Audit != nil && detail.Audit.EffectiveAction == "allow"))
-		}
-		return allowed
-	case <-ctx.Done():
-		_, _ = i.db.ResolveIntercept(pendingID, "denied", "deny", "work cancelled", "system")
-		_ = i.db.CompleteIntercept(pendingID, audit.RunID, audit.ToolUseID, "not_executed", "work cancelled before execution", false)
-		return false
-	}
 }
 
 var ErrAlreadyDecided = errors.New("approval already decided or does not exist; please refresh the list")
 
+// ErrTargetAddressBlocked reports an approval of a request raised by name whose
+// name resolved, on approval, to an address an asset block rule refuses. Nothing
+// is pinned and the request is closed as denied by the system; the error wraps
+// ErrAlreadyDecided, as a click the system turned into a denial does.
+var ErrTargetAddressBlocked = errors.New("the approved name resolves to an address an asset block rule refuses")
+
 // Decide resolves a pending request. Called by the HTTP decide endpoint.
 // approver (subject of the session token) and remoteAddr identify the human
 // behind the decision; they are recorded in the row's audit. On a target
-// request "allowed" also pins the addresses the request displayed, and both
-// values go to the pin: a human decision is the only thing that creates a pin.
+// request "allowed" also pins the addresses the request displayed (for a name
+// requested without addresses, the addresses it resolves to on approval), and
+// both values go to the pin: a decision is the only thing that creates a pin,
+// a human one here, an automatic one in turboAccept.
 func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr string) error {
+	return i.decide(pendingID, allowed, false, approver, remoteAddr)
+}
+
+// turboAccept accepts one pending request of a task in Turbo mode. It takes
+// the path of Decide: the name of a target request raised by name is resolved
+// and its addresses meet the asset block rules before anything is pinned, the
+// pin is written by the same transaction, and the waiters are woken the same
+// way. What differs is the actor: the row is recorded as decided by turbo, with
+// no approver, and the store accepts only while the task of the row is in Turbo
+// mode. A request Turbo does not decide (the mode is off, the request belongs
+// to no task, or it is human-only) is left as it was and returns
+// db.ErrTurboNotApplied. Turbo never denies and never creates a rule or an
+// exemption: its only effect is the one an operator's "allow" click has.
+func (i *Interceptor) turboAccept(pendingID int64) error {
+	// Read first, without a lock: a request Turbo will not decide costs nothing
+	// more, in particular no lookup of its name.
+	covers, err := i.db.TurboCovers(pendingID)
+	if err != nil {
+		return err
+	}
+	if !covers {
+		return db.ErrTurboNotApplied
+	}
+	return i.decide(pendingID, true, true, "", "")
+}
+
+// decide is Decide and turboAccept: one decision on one pending request, by a
+// human (approver, remoteAddr) or, with turbo set, by Turbo, which only allows.
+func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, remoteAddr string) error {
 	status := "denied"
 	if allowed {
 		status = "allowed"
@@ -999,7 +1386,19 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 	}
 	var resolved bool
 	if targetKey != "" {
-		_, resolved, err = i.db.ResolveTargetRequest(pendingID, allowed, approver, remoteAddr)
+		var addrs *db.TargetAddresses
+		if allowed {
+			if addrs, err = i.resolveApprovedName(pendingID); err != nil {
+				return err
+			}
+		}
+		if turbo {
+			_, resolved, err = i.db.ResolveTargetRequestTurbo(pendingID, addrs)
+		} else {
+			_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs)
+		}
+	} else if turbo {
+		resolved, err = i.db.ResolveInterceptTurbo(pendingID)
 	} else {
 		resolved, err = i.db.ResolveInterceptBy(pendingID, status, action, reason, "human", approver, remoteAddr)
 	}
@@ -1017,4 +1416,63 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 	}
 	i.pending.resolve(pendingID, allowed)
 	return nil
+}
+
+// resolveApprovedName resolves the name of a target request the gate raised by
+// name only, now that a human approved it, and returns the addresses to pin.
+// It returns nil for any other request: those pin the addresses they display.
+// A name that does not resolve is refused like a request without addresses,
+// and the request stays open.
+func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses, error) {
+	detail, err := i.db.GetInterceptDetail(pendingID)
+	if err != nil || detail == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 {
+		return nil, err
+	}
+	t := detail.Audit.Targets[0]
+	if t.Kind != TargetDomain || len(t.ResolvedIPs) != 0 {
+		return nil, nil
+	}
+	res, err := i.resolve.lookup(context.Background(), t.Host, true)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s did not resolve after the approval (%v)", db.ErrTargetPinEmpty, t.Host, err)
+	}
+	// The addresses meet the asset block rules before anything is pinned, as
+	// the gate matches every address it resolves. One blocked address refuses
+	// the whole approval: a pin never holds a blocked address, and a partial
+	// pin would cover a name that still answers it. A block is final in the
+	// gate (it opens no request), so the request is closed as denied by the
+	// system instead of left open for an approval that can never pin.
+	ref, err := detailScope(detail)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := i.targets.BlockRules(ref)
+	if err != nil {
+		return nil, fmt.Errorf("the asset rules could not be read: %w", err)
+	}
+	ct := &checkedTarget{Target: Target{Kind: t.Kind, Host: t.Host, Port: t.Port}, ips: res.ips}
+	if rule, hit := blockRule(rules, ct); hit {
+		reason := fmt.Sprintf("%s resolved on approval to %s, and an asset rule blocks it, so nothing was pinned. %s",
+			ct.Target, strings.Join(res.ips, ", "), rule.Reason())
+		if _, err := i.settleTargetRequest(pendingID, "denied", reason); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, ErrTargetAddressBlocked, reason)
+	}
+	return &db.TargetAddresses{IPs: res.ips, Resolver: i.resolve.name(), ResolvedAt: res.at}, nil
+}
+
+// detailScope is the scope of a target request row.
+func detailScope(d *db.InterceptDetail) (db.TargetScopeRef, error) {
+	if d.TaskID != nil {
+		id, err := strconv.ParseInt(*d.TaskID, 10, 64)
+		if err != nil {
+			return db.TargetScopeRef{}, fmt.Errorf("target request %d: task id %q: %w", d.ID, *d.TaskID, err)
+		}
+		return db.TargetScopeRef{TaskID: id}, nil
+	}
+	if d.ConversationID != nil {
+		return db.TargetScopeRef{ConversationID: *d.ConversationID}, nil
+	}
+	return db.TargetScopeRef{}, fmt.Errorf("target request %d names no scope", d.ID)
 }

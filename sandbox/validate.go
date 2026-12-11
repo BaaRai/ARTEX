@@ -9,11 +9,57 @@ import (
 )
 
 var (
-	taskIDRE  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
-	envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 	// A scope domain: labels of letters, digits, '-' or '_', optionally "*." first.
+	// Used as fallback for non-ASCII Unicode domains; ASCII domains use a zero-alloc fast path.
 	scopeDomainRE = regexp.MustCompile(`^(\*\.)?[\p{L}\p{N}_-]+(\.[\p{L}\p{N}_-]+)*\.?$`)
 )
+
+func isValidTaskID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	c0 := id[0]
+	if !(c0 >= 'a' && c0 <= 'z' || c0 >= 'A' && c0 <= 'Z' || c0 >= '0' && c0 <= '9') {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		c := id[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-') {
+			return false
+		}
+		if c == '.' && id[i-1] == '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidEnvName(k string) bool {
+	if len(k) == 0 || len(k) > 128 {
+		return false
+	}
+	c0 := k[0]
+	if !(c0 >= 'A' && c0 <= 'Z' || c0 >= 'a' && c0 <= 'z' || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(k); i++ {
+		c := k[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func toUpperFast(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= 0x80 {
+			return strings.ToUpper(s)
+		}
+	}
+	return s
+}
 
 // MaxScopeEntries caps scope_domains and scope_cidrs (each) in one request, and
 // MaxScopeBytes their comma-joined length: the egress proxy gets each list as one
@@ -26,7 +72,7 @@ const (
 // ValidateTaskID verifies a task ID is safe for Docker names, labels, and workspace paths.
 func ValidateTaskID(id string) error {
 	id = strings.TrimSpace(id)
-	if id == "" || !taskIDRE.MatchString(id) || strings.Contains(id, "..") {
+	if !isValidTaskID(id) {
 		return fmt.Errorf("%w: invalid task id %q", ErrBadRequest, id)
 	}
 	return nil
@@ -35,31 +81,27 @@ func ValidateTaskID(id string) error {
 // IsForbiddenEnvName reports whether name matches any forbidden secret/cloud/DB pattern
 // pinned in CONTRACT.md §3: ARTEX_*, *_KEY, *_TOKEN, *_PASSWORD, *_SECRET, PG*, AWS_*, GCP_*, AZURE_*.
 func IsForbiddenEnvName(name string) bool {
-	u := strings.ToUpper(strings.TrimSpace(name))
+	u := toUpperFast(strings.TrimSpace(name))
 	if u == "" {
 		return true
 	}
-	for _, prefix := range []string{"ARTEX_", "PG", "AWS_", "GCP_", "AZURE_"} {
-		if strings.HasPrefix(u, prefix) {
-			return true
-		}
+	if strings.HasPrefix(u, "ARTEX_") || strings.HasPrefix(u, "PG") ||
+		strings.HasPrefix(u, "AWS_") || strings.HasPrefix(u, "GCP_") || strings.HasPrefix(u, "AZURE_") {
+		return true
 	}
-	for _, suffix := range []string{"_KEY", "_TOKEN", "_PASSWORD", "_SECRET"} {
-		if strings.HasSuffix(u, suffix) {
-			return true
-		}
-	}
-	return false
+	return strings.HasSuffix(u, "_KEY") || strings.HasSuffix(u, "_TOKEN") ||
+		strings.HasSuffix(u, "_PASSWORD") || strings.HasSuffix(u, "_SECRET")
 }
 
 // isReservedEnvName reports whether name is set by the worker itself (proxy
-// routing, PATH) or makes a shell, the loader or Python run code the command did
-// not ask for (LD_*, BASH_ENV, ENV, GCONV_PATH, PYTHONPATH). A request may not
-// set these in either backend.
+// routing, PATH, where Python reads bytecode) or makes a shell, the loader or
+// Python run code the command did not ask for (LD_*, BASH_ENV, ENV, GCONV_PATH,
+// PYTHONPATH). A request may not set these in either backend.
 func isReservedEnvName(name string) bool {
-	u := strings.ToUpper(name)
+	u := toUpperFast(name)
 	switch u {
 	case "PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+		"PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE",
 		"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "PROMPT_COMMAND",
 		"GCONV_PATH", "GLIBC_TUNABLES", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME",
 		"NODE_OPTIONS", "PERL5OPT", "PERL5LIB", "RUBYOPT", "JAVA_TOOL_OPTIONS",
@@ -73,7 +115,7 @@ func isReservedEnvName(name string) bool {
 // Per CONTRACT.md §3 this is always a 400 validation error, never a silent drop.
 func ValidateEnv(env map[string]string) error {
 	for k, v := range env {
-		if !envNameRE.MatchString(k) {
+		if !isValidEnvName(k) {
 			return fmt.Errorf("%w: invalid env variable name %q", ErrBadRequest, k)
 		}
 		if IsForbiddenEnvName(k) || isReservedEnvName(k) {
@@ -82,7 +124,7 @@ func ValidateEnv(env map[string]string) error {
 		if len(v) > MaxEnvValueBytes {
 			return fmt.Errorf("%w: env variable %q exceeds %d bytes", ErrBadRequest, k, MaxEnvValueBytes)
 		}
-		if strings.ContainsRune(v, 0) {
+		if strings.IndexByte(v, 0) >= 0 {
 			return fmt.Errorf("%w: env variable %q contains NUL byte", ErrBadRequest, k)
 		}
 	}
@@ -95,11 +137,11 @@ func FilterPanelEnv(kvs []string) map[string]string {
 	out := make(map[string]string)
 	for _, kv := range kvs {
 		k, v, ok := strings.Cut(kv, "=")
-		if !ok || !envNameRE.MatchString(k) || IsForbiddenEnvName(k) || isReservedEnvName(k) || len(v) > MaxEnvValueBytes || strings.ContainsRune(v, 0) {
+		if !ok || !isValidEnvName(k) || IsForbiddenEnvName(k) || isReservedEnvName(k) || len(v) > MaxEnvValueBytes || strings.IndexByte(v, 0) >= 0 {
 			continue
 		}
 		// Never override worker home variables from panel process env.
-		switch strings.ToUpper(k) {
+		switch toUpperFast(k) {
 		case "HOME", "XDG_CACHE_HOME":
 			continue
 		}
@@ -157,7 +199,7 @@ func ValidateExecRequest(req *ExecRequest) error {
 // must not fail every command: a narrower scope fails closed at the
 // deny-by-default proxy.
 func filterScope(entries []string, canon func(string) (string, bool)) (kept, dropped []string) {
-	kept = entries[:0:0]
+	kept = make([]string, 0, len(entries))
 	for _, e := range entries {
 		if c, ok := canon(e); ok {
 			kept = append(kept, c)
@@ -177,14 +219,52 @@ func joinedLen(entries []string) int {
 }
 
 func canonScopeDomain(d string) (string, bool) {
-	return d, len(d) <= 253 && scopeDomainRE.MatchString(d)
+	if len(d) == 0 || len(d) > 253 {
+		return d, false
+	}
+	s := d
+	if strings.HasPrefix(s, "*.") {
+		s = s[2:]
+	}
+	if len(s) == 0 {
+		return d, false
+	}
+	if s[len(s)-1] == '.' {
+		s = s[:len(s)-1]
+	}
+	if len(s) == 0 {
+		return d, false
+	}
+	labelLen := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return d, scopeDomainRE.MatchString(d)
+		}
+		if c == '.' {
+			if labelLen == 0 {
+				return d, false
+			}
+			labelLen = 0
+			continue
+		}
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return d, false
+		}
+		labelLen++
+	}
+	return d, labelLen > 0
 }
 
 // canonScopeCIDR returns a prefix or address in canonical form. An address with
 // a zone is refused (the zone may hold any text, commas included), and an
 // IPv4-mapped IPv6 entry becomes the IPv4 range it maps.
 func canonScopeCIDR(c string) (string, bool) {
-	if p, err := netip.ParsePrefix(c); err == nil {
+	if strings.IndexByte(c, '/') >= 0 {
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			return "", false
+		}
 		if p.Addr().Is4In6() && p.Bits() >= 96 {
 			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
 		}

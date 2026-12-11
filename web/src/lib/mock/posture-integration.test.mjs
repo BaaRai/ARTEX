@@ -82,3 +82,48 @@ test("mock posture recomputes after gate changes and task removal", () => {
   tasks.pop();
   assert.equal(getMockTargetGatePosture(tasks).ungated_unfinished_tasks, 0);
 });
+
+test("mock Turbo is counted on its own and its PATCH refreshes posture", async () => {
+  const before = events.length;
+  const created = await http("/tasks", {
+    method: "POST",
+    body: JSON.stringify({
+      name: "turbo demo",
+      description: "turbo demo",
+      goal: "fixture",
+      target_gate: true,
+      turbo: true,
+    }),
+  });
+  assert.equal(created.turbo, true);
+  let posture = await http("/target-gate/posture");
+  assert.equal(posture.turbo_unfinished_tasks, 1);
+  assert.equal(posture.ungated_unfinished_tasks, 1);
+  assert.equal(posture.explicit_opt_out_tasks, 1);
+
+  const patched = await http(`/tasks/${created.id}`, { method: "PATCH", body: JSON.stringify({ turbo: false }) });
+  assert.equal(patched.turbo, false);
+  posture = await http("/target-gate/posture");
+  assert.equal(posture.turbo_unfinished_tasks, 0);
+  await http(`/tasks/${created.id}`, { method: "DELETE", body: JSON.stringify({}) });
+  assert.deepEqual(events.slice(before), Array(3).fill(TARGET_GATE_POSTURE_REFRESH_EVENT));
+
+  const plain = await http("/tasks", {
+    method: "POST",
+    body: JSON.stringify({ name: "plain", description: "plain", goal: "fixture" }),
+  });
+  assert.equal(plain.turbo, false);
+  await http(`/tasks/${plain.id}`, { method: "DELETE", body: JSON.stringify({}) });
+});
+
+test("mock posture counts unfinished Turbo tasks independently of the gate", () => {
+  const posture = getMockTargetGatePosture([
+    { status: "running", target_gate: true, target_gate_opt_out: false, turbo: true },
+    { status: "paused", target_gate: false, target_gate_opt_out: true, turbo: true },
+    { status: "done", target_gate: true, target_gate_opt_out: false, turbo: true },
+    { status: "created", target_gate: true, target_gate_opt_out: false },
+  ]);
+  assert.equal(posture.turbo_unfinished_tasks, 2);
+  assert.equal(posture.ungated_unfinished_tasks, 1);
+  assert.equal(posture.explicit_opt_out_tasks, 1);
+});

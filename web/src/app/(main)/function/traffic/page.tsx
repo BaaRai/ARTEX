@@ -154,7 +154,6 @@ export default function TrafficPage() {
     Boolean(applied.body || applied.path || applied.respMin || applied.respMax) ||
     filters.status !== "all" ||
     filters.rewritten !== "all";
-  const resetAdvancedFilters = () => dispatch({ type: "advancedFiltersCleared" });
 
   // Filter and size changes reset the page inside the reducer; sort and company
   // live outside it, so they still reset to the first page here.
@@ -779,7 +778,12 @@ export default function TrafficPage() {
               />
             </div>
             {hasAdvancedFilter ? (
-              <Button variant="ghost" size="sm" className="h-8" onClick={resetAdvancedFilters}>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8"
+                onClick={() => dispatch({ type: "advancedFiltersCleared" })}
+              >
                 <FilterXIcon className="size-3.5" />
                 {t("Clear filters")}
               </Button>

@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 
 import { StatusBadge } from "@/components/status-badge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -28,10 +29,18 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { intlLocale, t } from "@/i18n";
-import { api } from "@/lib/api";
-import { formatTokens } from "@/lib/format";
+import { api, type TaskEgressView } from "@/lib/api";
+import { canSubmitWaiver, frontierProgressPct, MAX_WAIVER_REASON_LEN } from "@/lib/coverage-frontier";
+import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
+import { scopeAddTarget } from "@/lib/scope-approval";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
+import {
+  egressEntryKey,
+  egressRecentLimit,
+  newestFirstEgressEntries,
+  olderEgressEntriesHidden,
+} from "@/lib/task-egress-view";
 import type {
   AssetInterceptKind,
   AssetInterceptRule,
@@ -105,7 +114,9 @@ function StatCard({
 export function OverviewTab({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(overviewTabReducer, initialOverviewTabState);
   const { data, rerunning, modelTokens } = state;
-  const { task, stats, intents, findings, coverage } = data;
+  const { task, stats, intents, findings, coverage, frontier } = data;
+  const { cell: waiveCell, reason: waiveReason } = state.frontierWaive;
+  const { pending: waiveBusy, error: waiveErr } = state.requests.frontierWaive;
   // Test scope list + add-form state.
   const { rows: scope } = state.scope;
   const { pending: scopeBusy, error: scopeErr } = state.requests.scope;
@@ -163,21 +174,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
-  const startEditGoal = (g: TaskGoal) => {
-    dispatch({ type: "goalEditStarted", goal: g });
-  };
-
-  const cancelEditGoal = () => {
-    dispatch({ type: "goalEditCancelled" });
-  };
-
   const saveEditGoal = async (g: TaskGoal) => {
     const text = editText.trim();
     if (!text) return;
     dispatch({ type: "request/started", key: "goals" });
     try {
       await api.updateGoal(taskId, g.id, text, editVuln.trim() || undefined);
-      cancelEditGoal();
+      dispatch({ type: "goalEditCancelled" });
       await loadGoals();
     } catch (e) {
       dispatch({ type: "request/failed", key: "goals", error: e instanceof Error ? e.message : t("Failed to save") });
@@ -223,21 +226,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
-  const startEditConstraint = (c: TaskConstraint) => {
-    dispatch({ type: "constraintEditStarted", constraint: c });
-  };
-
-  const cancelEditConstraint = () => {
-    dispatch({ type: "constraintEditCancelled" });
-  };
-
   const saveEditConstraint = async (c: TaskConstraint) => {
     const text = editConText.trim();
     if (!text) return;
     dispatch({ type: "request/started", key: "constraints" });
     try {
       await api.updateConstraint(taskId, c.id, text, editConKind);
-      cancelEditConstraint();
+      dispatch({ type: "constraintEditCancelled" });
       await loadConstraints();
     } catch (e) {
       dispatch({
@@ -264,7 +259,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     if (!value) return;
     dispatch({ type: "request/started", key: "scope" });
     try {
-      await api.addTaskScope(taskId, scopeKind, value);
+      // Read scope first: the banner may have approved a host since this tab
+      // loaded, and reusing a stale row would create a second grant because the
+      // server's conflict key includes kind.
+      const current = (await api.taskScope(taskId)).scope;
+      const target = scopeAddTarget(scopeKind, value, current, taskId);
+      await api.addTaskScope(taskId, target.kind, target.value);
       dispatch({ type: "scopeAdded" });
       await loadScope();
     } catch (e) {
@@ -283,31 +283,29 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
-  const markRerun = (key: string, on: boolean) => dispatch({ type: "rerunMarked", key, on });
-
   // Re-run one: set back to open (optimistic local state update, 3s poll as backstop); a worker re-claims it and runs from scratch.
   const rerunOne = async (id: string) => {
-    markRerun(id, true);
+    dispatch({ type: "rerunMarked", key: id, on: true });
     try {
       await api.rerunIntent(taskId, id);
       dispatch({ type: "intentRerun", id });
     } catch {
       // Ignore failures: the next poll still shows blocked and the user can click again
     } finally {
-      markRerun(id, false);
+      dispatch({ type: "rerunMarked", key: id, on: false });
     }
   };
 
   // Re-run all of this task's blocked intents in bulk.
   const rerunAll = async () => {
-    markRerun("__all__", true);
+    dispatch({ type: "rerunMarked", key: "__all__", on: true });
     try {
       await api.rerunBlocked(taskId);
       dispatch({ type: "blockedIntentsRerun" });
     } catch {
       // ignore
     } finally {
-      markRerun("__all__", false);
+      dispatch({ type: "rerunMarked", key: "__all__", on: false });
     }
   };
 
@@ -344,11 +342,25 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           findings: findingsResp,
         });
         // coverage is independent + may 503 when no asset store — fetch separately so
-        // its failure never blocks the others.
+        // its failure never blocks the others. GET /tasks/{id}/coverage already embeds
+        // `frontier` in coverage mode; only fall back to /coverage/frontier if absent.
         api
           .taskCoverage(taskId)
           .then((c) => {
-            if (!cancelled) dispatch({ type: "coverageLoaded", coverage: c });
+            if (cancelled) return;
+            dispatch({ type: "coverageLoaded", coverage: c });
+            if (c.frontier) {
+              dispatch({ type: "frontierLoaded", frontier: c.frontier });
+            } else if (taskResp.task_mode === "coverage") {
+              api
+                .taskCoverageFrontier(taskId)
+                .then((f) => {
+                  if (!cancelled) dispatch({ type: "frontierLoaded", frontier: f });
+                })
+                .catch(() => {
+                  // Degrade gracefully when frontier endpoint is unavailable or transient.
+                });
+            }
           })
           .catch(() => {
             // A transient coverage failure is retried by the next poll.
@@ -382,6 +394,23 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const blocked = intents.filter((i) => i.state === "blocked");
   const taskFindings = findings.filter((f) => f.task_id === taskId);
   const goalsPct = task?.goals_total ? Math.round(((task.goals_met ?? 0) / task.goals_total) * 100) : 0;
+  const frontierPct = frontier ? frontierProgressPct(frontier) : null;
+  const submitFrontierWaive = async () => {
+    if (!waiveCell || !canSubmitWaiver(waiveReason)) return;
+    dispatch({ type: "request/started", key: "frontierWaive" });
+    try {
+      const resp = await api.waiveTaskCoverageFrontier(
+        taskId,
+        [{ surface: waiveCell.surface, risk_area: waiveCell.risk_area, actor: waiveCell.actor }],
+        waiveReason.trim(),
+      );
+      dispatch({ type: "frontierWaived", frontier: resp.frontier });
+    } catch (e) {
+      dispatch({ type: "request/failed", key: "frontierWaive", error: (e as Error).message });
+    } finally {
+      dispatch({ type: "request/finished", key: "frontierWaive" });
+    }
+  };
   // Token totals (across all models) for the card header overview.
   const tokenTotals = modelTokens.reduce(
     (acc, m) => {
@@ -468,7 +497,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { text: e.target.value } })}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") void saveEditGoal(g);
-                        if (e.key === "Escape") cancelEditGoal();
+                        if (e.key === "Escape") dispatch({ type: "goalEditCancelled" });
                       }}
                       disabled={goalBusy}
                       autoFocus
@@ -480,7 +509,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { vulnclass: e.target.value } })}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") void saveEditGoal(g);
-                        if (e.key === "Escape") cancelEditGoal();
+                        if (e.key === "Escape") dispatch({ type: "goalEditCancelled" });
                       }}
                       disabled={goalBusy}
                     />
@@ -498,7 +527,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={goalBusy}
-                      onClick={cancelEditGoal}
+                      onClick={() => dispatch({ type: "goalEditCancelled" })}
                     >
                       <XIcon className="size-3.5" />
                     </Button>
@@ -517,7 +546,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={goalBusy}
-                      onClick={() => startEditGoal(g)}
+                      onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
                     >
                       <PencilIcon className="size-3.5" />
                     </Button>
@@ -616,7 +645,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       onChange={(e) => dispatch({ type: "constraintEditorChanged", patch: { text: e.target.value } })}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") void saveEditConstraint(c);
-                        if (e.key === "Escape") cancelEditConstraint();
+                        if (e.key === "Escape") dispatch({ type: "constraintEditCancelled" });
                       }}
                       disabled={conBusy}
                       autoFocus
@@ -635,7 +664,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={conBusy}
-                      onClick={cancelEditConstraint}
+                      onClick={() => dispatch({ type: "constraintEditCancelled" })}
                     >
                       <XIcon className="size-3.5" />
                     </Button>
@@ -657,7 +686,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={conBusy}
-                      onClick={() => startEditConstraint(c)}
+                      onClick={() => dispatch({ type: "constraintEditStarted", constraint: c })}
                     >
                       <PencilIcon className="size-3.5" />
                     </Button>
@@ -684,6 +713,134 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardContent>
       </Card>
       <TaskInterceptRulesCard taskId={taskId} />
+      {task?.task_mode === "coverage" && frontier && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+              <TargetIcon className="size-4 text-sky-500" /> {t("Coverage frontier")}
+              <Badge variant="secondary">{t("Coverage mode")}</Badge>
+              {frontier.coverage_profile && <Badge variant="outline">{frontier.coverage_profile}</Badge>}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-baseline gap-3">
+              <span className="text-2xl font-semibold tabular-nums">
+                {frontierPct != null ? `${frontierPct}%` : "—"}
+              </span>
+              <span className="text-muted-foreground text-sm tabular-nums">
+                {t("Closed {closed} / {total}", {
+                  closed: Math.max(0, frontier.total_count - frontier.open_count),
+                  total: frontier.total_count,
+                })}
+              </span>
+              <span className="text-muted-foreground text-xs tabular-nums">
+                {t("Open: {open}", { open: frontier.open_count })}
+              </span>
+            </div>
+            {frontierPct != null && <Progress value={frontierPct} />}
+            {frontier.capped && (
+              <p className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
+                <AlertTriangleIcon className="size-3.5 shrink-0" />
+                {t("Frontier cell cap reached; additional surfaces may not be tracked.")}
+              </p>
+            )}
+            {Object.keys(frontier.counts_by_state ?? {}).length > 0 && (
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {Object.entries(frontier.counts_by_state).map(([st, count]) => (
+                  <span key={st} className="bg-muted rounded px-1.5 py-0.5">
+                    <span className="text-muted-foreground">{st}</span>{" "}
+                    <span className="tabular-nums font-medium">{count}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+            {frontier.top_uncovered.length > 0 ? (
+              <div className="flex flex-col gap-2">
+                <span className="text-xs font-medium">{t("Top uncovered blind spots")}</span>
+                <div className="flex flex-col gap-1.5">
+                  {frontier.top_uncovered.map((cell) => {
+                    const key = `${cell.surface}|${cell.risk_area}|${cell.actor ?? ""}`;
+                    const selected =
+                      waiveCell != null &&
+                      waiveCell.surface === cell.surface &&
+                      waiveCell.risk_area === cell.risk_area &&
+                      (waiveCell.actor ?? "") === (cell.actor ?? "");
+                    return (
+                      <div key={key} className="flex flex-col gap-2 rounded-md border px-2.5 py-1.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="outline" className="font-mono text-[11px]">
+                            {cell.risk_area}
+                          </Badge>
+                          <code className="min-w-0 flex-1 truncate font-mono">{cell.surface}</code>
+                          {cell.actor && (
+                            <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono">
+                              actor={cell.actor}
+                            </span>
+                          )}
+                          <span className="text-muted-foreground">{cell.state}</span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2 text-xs"
+                            disabled={waiveBusy}
+                            onClick={() => dispatch({ type: "frontierWaiveOpened", cell })}
+                          >
+                            {t("Waive")}
+                          </Button>
+                        </div>
+                        {selected && (
+                          <div className="flex flex-col gap-2 border-t pt-2">
+                            <span className="font-medium">{t("Waive frontier cell")}</span>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Input
+                                className="h-7 flex-1 text-xs"
+                                maxLength={MAX_WAIVER_REASON_LEN}
+                                placeholder={t("Reason for waiving (required, max 500 chars)")}
+                                value={waiveReason}
+                                disabled={waiveBusy}
+                                onChange={(e) =>
+                                  dispatch({ type: "frontierWaiveReasonChanged", reason: e.target.value })
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && canSubmitWaiver(waiveReason)) void submitFrontierWaive();
+                                  if (e.key === "Escape") dispatch({ type: "frontierWaiveClosed" });
+                                }}
+                              />
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="h-7 px-2.5 text-xs"
+                                disabled={waiveBusy || !canSubmitWaiver(waiveReason)}
+                                onClick={() => void submitFrontierWaive()}
+                              >
+                                {t("Confirm waive")}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2 text-xs"
+                                disabled={waiveBusy}
+                                onClick={() => dispatch({ type: "frontierWaiveClosed" })}
+                              >
+                                {t("Cancel")}
+                              </Button>
+                            </div>
+                            {waiveErr && <p className="text-xs text-red-500">{waiveErr}</p>}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <p className="text-muted-foreground text-xs">{t("All tracked frontier cells are covered or waived.")}</p>
+            )}
+          </CardContent>
+        </Card>
+      )}
       {coverage && coverage.enabled && (coverage.scope_rows > 0 || (coverage.gaps?.length ?? 0) > 0) && (
         <Card>
           <CardHeader>
@@ -813,13 +970,15 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           )}
         </CardContent>
       </Card>
-      {/* Test scope: coverage denominator (coverage scope, not enforced); can be edited manually. */}
+      {/* Test scope: coverage denominator (only approved entries grant egress); can be edited manually. */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Test scope")}
             <span className="text-muted-foreground text-xs font-normal">
-              {t("(coverage scope, not enforced, {count} in total)", { count: scope.length })}
+              {t("(coverage scope; only approved entries grant worker egress, {count} in total)", {
+                count: scope.length,
+              })}
             </span>
           </CardTitle>
         </CardHeader>
@@ -903,6 +1062,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           )}
         </CardContent>
       </Card>
+      {/* Egress: what the per-task proxy enforces and its recent decisions */}
+      <TaskEgressCard taskId={taskId} />
       {/* Heartbeat */}
       <Card>
         <CardHeader>
@@ -1071,6 +1232,134 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   );
 }
 
+function egressDecisionVariant(decision: string) {
+  if (decision === "deny") return "destructive" as const;
+  if (decision === "error") return "secondary" as const;
+  return "default" as const;
+}
+
+// TaskEgressCard shows what the per-task egress proxy actually enforces (the allowlist it was started
+// with) and what it decided lately, so an operator can tell a blocked host from an unapproved one.
+// Read-only; no polling — refresh re-reads on demand.
+function TaskEgressCard({ taskId }: { taskId: string }) {
+  const [view, setView] = React.useState<TaskEgressView | null>(null);
+  const [err, setErr] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  // Switching between two task details keeps this card mounted, so a response must not land on the
+  // task shown now; the request counter drops a response a newer read has superseded.
+  const taskIdRef = React.useRef(taskId);
+  taskIdRef.current = taskId;
+  const requestRef = React.useRef(0);
+
+  const load = React.useCallback(async () => {
+    const request = ++requestRef.current;
+    setBusy(true);
+    setErr("");
+    try {
+      const next = await api.taskEgress(taskId);
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setView(next);
+    } catch (e) {
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setErr((e as Error).message);
+    } finally {
+      if (taskIdRef.current === taskId && requestRef.current === request) setBusy(false);
+    }
+  }, [taskId]);
+
+  React.useEffect(() => {
+    setView(null);
+    void load();
+  }, [load]);
+
+  // Until the first answer arrives, every field is unknown: rendering defaults here would warn about an
+  // empty allowlist and a missing audit file that the response has not denied yet.
+  if (!view && !err) return null;
+
+  const domains = view?.domains ?? [];
+  const cidrs = view?.cidrs ?? [];
+  const allowRuleCount = view?.allow_rule_count ?? 0;
+  // Newest first, whether the backend appended the entries oldest- or
+  // newest-first. The notice below also fires when this cap hides entries the
+  // response still carries, so a slice of 11 to 100 is not silently truncated.
+  const allEntries = view?.entries ?? [];
+  const recent = newestFirstEgressEntries(allEntries, egressRecentLimit);
+  const olderHidden = olderEgressEntriesHidden(allEntries.length, recent.length, Boolean(view?.entries_truncated));
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Task egress")}
+          {view?.sandbox_mode ? <Badge variant="secondary">{view.sandbox_mode}</Badge> : null}
+        </CardTitle>
+        <Button size="icon-xs" variant="ghost" aria-label={t("Refresh")} disabled={busy} onClick={() => void load()}>
+          <RefreshCwIcon className={busy ? "animate-spin" : undefined} />
+        </Button>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        {err ? <p className="text-xs text-red-500">{err}</p> : null}
+        {view?.scope_error ? <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p> : null}
+
+        <div className="flex flex-col gap-1.5">
+          <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>
+          {domains.length + cidrs.length > 0 ? (
+            <div className="flex flex-wrap gap-1">
+              {[...domains, ...cidrs].map((value) => (
+                <Badge key={value} variant="outline" className="font-mono">
+                  {value}
+                </Badge>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              {t("The allowlist is empty: the proxy denies every connection until an operator approves task scope.")}
+            </p>
+          )}
+          {allowRuleCount > 0 ? (
+            <p className="text-muted-foreground text-xs">
+              {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="text-muted-foreground text-xs">
+          {view?.audit_written ? (
+            <span>
+              {formatBytes(view.audit_size)} ·{" "}
+              {view.audit_mtime ? new Date(view.audit_mtime).toLocaleString(intlLocale) : "—"} ·{" "}
+              {t("decisions from egress.jsonl")}
+            </span>
+          ) : (
+            <span>{t("The per-task audit file is not being written yet.")}</span>
+          )}
+        </div>
+
+        {recent.length > 0 ? (
+          <div className="flex flex-col gap-1">
+            {recent.map((entry, i) => (
+              <div
+                key={egressEntryKey(i, entry)}
+                className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
+              >
+                <span className="min-w-0 flex-1 truncate font-mono">
+                  {entry.host}:{entry.port}
+                </span>
+                <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
+                <span className="text-muted-foreground truncate font-mono">{entry.resolved_ip}</span>
+                <span className="text-muted-foreground shrink-0">{formatShortDateTime(entry.ts)}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
+        )}
+        {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
+      </CardContent>
+    </Card>
+  );
+}
+
 const TASK_RULE_KIND_OPTIONS: { value: AssetInterceptKind; label: string; placeholder: string }[] = [
   { value: "exact_domain", label: t("Domain (exact)"), placeholder: "example.gov.cn" },
   { value: "exact_ip", label: t("IP (exact)"), placeholder: "203.0.113.10" },
@@ -1100,6 +1389,11 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [taskFinished, setTaskFinished] = React.useState(false);
   const [gateBusy, setGateBusy] = React.useState(false);
   const [gateErr, setGateErr] = React.useState("");
+  // Turbo is read with the gate (same task row) but written on its own. undefined = not read yet,
+  // null = the backend did not report the field, so the switch never shows a guessed state.
+  const [turbo, setTurbo] = React.useState<boolean | null | undefined>(undefined);
+  const [turboBusy, setTurboBusy] = React.useState(false);
+  const [turboErr, setTurboErr] = React.useState("");
   // Switching between two task details keeps this card mounted, so a response can arrive after the
   // operator moved to another task. Two things guard every state write: taskIdRef names the task the
   // card shows now (a write started for the previous task returns early), and the request counters drop
@@ -1108,6 +1402,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   taskIdRef.current = taskId;
   const rulesRequestRef = React.useRef(0);
   const gateRequestRef = React.useRef(0);
+  const turboRequestRef = React.useRef(0);
 
   const load = React.useCallback(async () => {
     if (taskIdRef.current !== taskId) return;
@@ -1124,12 +1419,15 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const loadGate = React.useCallback(async () => {
     if (taskIdRef.current !== taskId) return;
     const request = ++gateRequestRef.current;
+    // A Turbo toggle that starts while this read is in flight wins over the read's Turbo value.
+    const turboRequest = turboRequestRef.current;
     setGateErr("");
     try {
       const task = await api.task(taskId);
       if (taskIdRef.current !== taskId || gateRequestRef.current !== request) return;
       // A backend that omits the field reads as unknown, never as "off".
       setTargetGate(typeof task.target_gate === "boolean" ? task.target_gate : undefined);
+      if (turboRequestRef.current === turboRequest) setTurbo(typeof task.turbo === "boolean" ? task.turbo : null);
       setTaskFinished(task.status === "done" || task.status === "failed" || task.status === "timeout");
     } catch (e) {
       if (taskIdRef.current !== taskId || gateRequestRef.current !== request) return;
@@ -1146,6 +1444,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     setTaskFinished(false);
     setGateErr("");
     setGateBusy(false);
+    setTurbo(undefined);
+    setTurboErr("");
+    setTurboBusy(false);
     void load();
     void loadGate();
   }, [load, loadGate]);
@@ -1165,6 +1466,24 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       setGateErr((e as Error).message);
     } finally {
       if (taskIdRef.current === taskId && gateRequestRef.current === request) setGateBusy(false);
+    }
+  }
+
+  // toggleTurbo flips the task's Turbo mode the same way: the switch shows the value the backend stored.
+  // The PATCH goes through http(), which fires the posture refresh event so the global banner updates.
+  async function toggleTurbo(next: boolean) {
+    const request = ++turboRequestRef.current;
+    setTurboBusy(true);
+    setTurboErr("");
+    try {
+      const task = await api.setTaskTurbo(taskId, next);
+      if (taskIdRef.current !== taskId || turboRequestRef.current !== request) return;
+      setTurbo(typeof task.turbo === "boolean" ? task.turbo : null);
+    } catch (e) {
+      if (taskIdRef.current !== taskId || turboRequestRef.current !== request) return;
+      setTurboErr((e as Error).message);
+    } finally {
+      if (taskIdRef.current === taskId && turboRequestRef.current === request) setTurboBusy(false);
     }
   }
 
@@ -1190,10 +1509,6 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       // previous task must not leave the next task's form disabled.
       dispatch({ type: "request/finished", key: "save" });
     }
-  }
-
-  function startEdit(r: AssetInterceptRule) {
-    dispatch({ type: "editStarted", rule: r });
   }
 
   async function saveEdit(r: AssetInterceptRule) {
@@ -1267,6 +1582,11 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
           <label htmlFor={`task-target-gate-${taskId}`} className="cursor-pointer font-medium">
             {t("Target gate (approve outbound network targets)")}
           </label>
+          {turbo === true && (
+            <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-300">
+              {t("Turbo on")}
+            </Badge>
+          )}
           <span
             id={`task-target-gate-note-${taskId}`}
             className={`text-xs ${
@@ -1300,6 +1620,37 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
               {t("This task has finished, so no tool call reads this gate.")}
             </span>
           )}
+        </div>
+        {/* Turbo: accepts this task's approval requests automatically. It does not touch the gate above,
+            the block rules or any network control. Editable mid-run like the gate. */}
+        <div className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
+          <Switch
+            id={`task-turbo-${taskId}`}
+            aria-describedby={`task-turbo-note-${taskId}`}
+            checked={turbo === true}
+            disabled={turboBusy || typeof turbo !== "boolean" || taskFinished}
+            onCheckedChange={(checked) => void toggleTurbo(checked)}
+          />
+          <label htmlFor={`task-turbo-${taskId}`} className="cursor-pointer font-medium">
+            {t("Turbo mode (accept approvals automatically)")}
+          </label>
+          <span
+            id={`task-turbo-note-${taskId}`}
+            className={`text-xs ${turbo === true ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"}`}
+          >
+            {turbo === undefined
+              ? gateErr
+                ? t("The Turbo state could not be read.")
+                : t("Reading the Turbo state...")
+              : turbo === null
+                ? t("This server does not report Turbo mode.")
+                : turbo
+                  ? t(
+                      "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.",
+                    )
+                  : t("Off: approvals of this task wait for an operator.")}
+          </span>
+          {turboErr && <span className="text-red-500 text-xs">{turboErr}</span>}
         </div>
         <p className="text-muted-foreground text-xs">
           {t(
@@ -1437,7 +1788,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
                     disabled={busy}
-                    onClick={() => startEdit(r)}
+                    onClick={() => dispatch({ type: "editStarted", rule: r })}
                   >
                     <PencilIcon className="size-3.5" />
                   </Button>

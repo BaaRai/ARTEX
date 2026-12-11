@@ -487,14 +487,6 @@ export default function InterceptPage() {
     dispatch({ type: "formFieldChanged", patch });
   }
 
-  function openNew() {
-    dispatch({ type: "newRuleOpened" });
-  }
-
-  function openEdit(rule: InterceptRule) {
-    dispatch({ type: "editRuleOpened", rule });
-  }
-
   async function handleSave() {
     if (!form.name.trim()) {
       toast.error(t("Name cannot be empty"));
@@ -554,10 +546,6 @@ export default function InterceptPage() {
     } finally {
       dispatch({ type: "request/finished", key: "scopeLoad" });
     }
-  }
-
-  function toggleTool(key: string, val: boolean) {
-    dispatch({ type: "scopeToolChecked", key, checked: val });
   }
 
   async function saveScope() {
@@ -639,7 +627,7 @@ export default function InterceptPage() {
             <p className="text-xs text-muted-foreground">
               {t("Rules are matched one by one in priority order (higher numbers first); the first match wins")}
             </p>
-            <Button onClick={openNew} size="sm" className="shrink-0">
+            <Button onClick={() => dispatch({ type: "newRuleOpened" })} size="sm" className="shrink-0">
               <PlusIcon className="h-4 w-4" />
               {t("Create rule")}
             </Button>
@@ -653,7 +641,7 @@ export default function InterceptPage() {
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
                   <ShieldAlertIcon className="h-8 w-8 text-muted-foreground/40" />
                   <p className="text-sm text-muted-foreground">{t("No rules yet")}</p>
-                  <Button size="sm" variant="outline" onClick={openNew}>
+                  <Button size="sm" variant="outline" onClick={() => dispatch({ type: "newRuleOpened" })}>
                     <PlusIcon className="h-4 w-4" />
                     {t("Create the first rule")}
                   </Button>
@@ -706,7 +694,12 @@ export default function InterceptPage() {
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center justify-end gap-0.5">
-                            <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => openEdit(rule)}>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7"
+                              onClick={() => dispatch({ type: "editRuleOpened", rule })}
+                            >
                               <PencilIcon className="h-3.5 w-3.5" />
                             </Button>
                             <Button
@@ -965,7 +958,7 @@ export default function InterceptPage() {
                         <Switch
                           id={`scope-${tool.key}`}
                           checked={enabledTools.has(tool.key)}
-                          onCheckedChange={(v) => toggleTool(tool.key, v)}
+                          onCheckedChange={(v) => dispatch({ type: "scopeToolChecked", key: tool.key, checked: v })}
                         />
                         <label htmlFor={`scope-${tool.key}`} className="flex-1 min-w-0 cursor-pointer">
                           <div className="flex items-center gap-1.5">
