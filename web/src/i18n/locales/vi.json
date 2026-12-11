@@ -2912,5 +2912,17 @@
   "Traffic older than {days} days will be deleted": "Lưu lượng cũ hơn {days} ngày sẽ bị xóa",
   "Deleted {count} traffic records older than the retention window": "Đã xóa {count} bản ghi lưu lượng cũ hơn cửa sổ lưu giữ",
   "Prune failed: {error}": "Dọn thất bại: {error}",
-  "Pruning…": "Đang dọn…"
+  "Pruning…": "Đang dọn…",
+  "Dreamer candidates": "Thông tin ứng viên Dreamer",
+  "Display only. These candidates are not supplied to the planner or task tools.": "Chỉ để xem. Thông tin này không được gửi đến bộ lập kế hoạch hoặc công cụ tác vụ.",
+  "Could not load Dreamer candidates. Reload to retry.": "Không tải được thông tin Dreamer. Hãy tải lại để thử lại.",
+  "No Dreamer candidates yet.": "Chưa có thông tin ứng viên Dreamer.",
+  "Inferred connection": "Liên kết suy luận",
+  "Recovered observation": "Quan sát được tìm lại",
+  "Information gap": "Khoảng trống thông tin",
+  "Source snapshots": "Bản chụp nguồn",
+  "Original excerpt": "Trích đoạn gốc",
+  "Source unavailable": "Nguồn không khả dụng",
+  "Older candidates": "Thông tin ứng viên cũ hơn",
+  "Activity": "Hoạt động"
 }

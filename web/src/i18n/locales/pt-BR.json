@@ -2912,5 +2912,17 @@
   "Traffic older than {days} days will be deleted": "Tráfego com mais de {days} dias será excluído",
   "Deleted {count} traffic records older than the retention window": "{count} registros de tráfego mais antigos que a janela de retenção excluídos",
   "Prune failed: {error}": "Falha na limpeza: {error}",
-  "Pruning…": "Limpando…"
+  "Pruning…": "Limpando…",
+  "Dreamer candidates": "Candidatos do Dreamer",
+  "Display only. These candidates are not supplied to the planner or task tools.": "Somente para visualização. Estes candidatos não são enviados ao planejador nem às ferramentas da tarefa.",
+  "Could not load Dreamer candidates. Reload to retry.": "Não foi possível carregar os candidatos do Dreamer. Recarregue para tentar novamente.",
+  "No Dreamer candidates yet.": "Ainda não há candidatos do Dreamer.",
+  "Inferred connection": "Conexão inferida",
+  "Recovered observation": "Observação recuperada",
+  "Information gap": "Lacuna de informação",
+  "Source snapshots": "Instantâneos das fontes",
+  "Original excerpt": "Trecho original",
+  "Source unavailable": "Fonte indisponível",
+  "Older candidates": "Candidatos anteriores",
+  "Activity": "Atividade"
 }
