@@ -1434,8 +1434,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             enabled: true,
           }),
     onSuccess: (_, { taskId: id, rule }) => {
-      if (taskIdRef.current !== id) return;
-      dispatch({ type: rule ? "ruleSaved" : "ruleAdded" });
+      if (taskIdRef.current === id) dispatch({ type: rule ? "ruleSaved" : "ruleAdded" });
       return refreshQueries(queryClient, { queryKey: queryKeys.taskInterceptRules(id) });
     },
   });

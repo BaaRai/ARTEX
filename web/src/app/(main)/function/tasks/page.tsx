@@ -321,17 +321,23 @@ export default function TasksPage() {
   const { query, status: statusFilter, category: categoryFilter, hydrated: filtersHydrated } = state.filters;
   const { page, size: pageSize } = state.pagination;
   const queryClient = useQueryClient();
+  const companyIdRef = React.useRef(companyId);
+  companyIdRef.current = companyId;
   const tasksQuery = useQuery({
     queryKey: queryKeys.tasks(companyId),
-    queryFn: () => api.tasks(companyId),
+    queryFn: async () => {
+      const result = await api.tasks(companyId);
+      if (companyIdRef.current === companyId) {
+        dispatch({ type: "selection/pruned", keep: result.tasks.map((task) => task.id) });
+      }
+      return result;
+    },
     select: markActiveTask,
     placeholderData: keepPreviousData,
     refetchInterval: POLL_MS,
     ...POLL,
   });
   const tasks = tasksQuery.data ?? NO_TASKS;
-  const tasksSettled =
-    tasksQuery.isSuccess && !tasksQuery.isPlaceholderData && !tasksQuery.isFetching && tasksQuery.isFetchedAfterMount;
   const categoriesQuery = useQuery({ queryKey: queryKeys.taskCategories(), queryFn: api.taskCategories });
   const categories = categoriesQuery.data ?? NO_CATEGORIES;
   const [sortPreference, setSortPreference] = useStoredSortPreference(
@@ -445,14 +451,9 @@ export default function TasksPage() {
     [pageIds],
   );
 
-  React.useEffect(() => {
-    if (!tasksSettled) return;
-    dispatch({ type: "selection/pruned", keep: tasks.map((task) => task.id) });
-  }, [tasks, tasksSettled]);
-
   const load = React.useCallback(() => {
-    void refreshQueries(queryClient, { queryKey: queryKeys.tasks(companyId) });
-  }, [companyId, queryClient]);
+    void refreshQueries(queryClient, { queryKey: queryKeys.tasksAll() });
+  }, [queryClient]);
 
   const refreshCategoriesAndTasks = React.useCallback(() => {
     void refreshQueries(queryClient, { queryKey: queryKeys.taskCategories() });
@@ -1704,6 +1705,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const { page, size: pageSize } = panelState.pagination;
   const { selected } = panelState;
   const pendingRestoreIDs = React.useRef(new Set<number>());
+  const checkingRestoreIDs = React.useRef(new Set<number>());
   const queryClient = useQueryClient();
   const archivesInput = {
     page,
@@ -1740,11 +1742,13 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
 
   React.useEffect(() => {
     if (!archivesQuery.dataUpdatedAt) return;
-    const pending = [...pendingRestoreIDs.current];
+    const pending = [...pendingRestoreIDs.current].filter((id) => !checkingRestoreIDs.current.has(id));
     if (pending.length === 0) return;
+    for (const id of pending) checkingRestoreIDs.current.add(id);
     void Promise.allSettled(pending.map((id) => api.taskArchive(id))).then((states) => {
       let restored = false;
       states.forEach((state, index) => {
+        checkingRestoreIDs.current.delete(pending[index]);
         if (state.status !== "rejected" || !(state.reason instanceof Error)) return;
         if (!state.reason.message.includes("archive not found")) return;
         pendingRestoreIDs.current.delete(pending[index]);
@@ -3226,7 +3230,9 @@ function CreateTaskSheet({
     onError: (e) => toast.error(t("Upload failed: {error}", { error: e.message })),
     onSettled: () => {
       if (fileInputRef.current) fileInputRef.current.value = ""; // allow re-picking the same file
+      uploadMutation.reset();
     },
+    gcTime: 0,
   });
   const uploading = uploadMutation.isPending;
 
@@ -3251,6 +3257,10 @@ function CreateTaskSheet({
       onCreated();
     },
     onError: (e) => toast.error(t("Create failed: {error}", { error: e.message })),
+    onSettled: () => {
+      createMutation.reset();
+    },
+    gcTime: 0,
   });
   const creating = createMutation.isPending;
 

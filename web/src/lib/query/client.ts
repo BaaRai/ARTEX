@@ -31,6 +31,10 @@ export const POLL = {
   refetchOnWindowFocus: true,
 } as const;
 
+export function isFreshRead(query: { isSuccess: boolean; isFetchedAfterMount: boolean; isFetching: boolean }) {
+  return query.isSuccess && query.isFetchedAfterMount && !query.isFetching;
+}
+
 export type WriteOptions = {
   /** Restart reads the write cancelled. Pass false for optimistic writes (the caller refreshes once the
    * mutation settles) and for caches the server cannot rebuild, such as appended chunks. */

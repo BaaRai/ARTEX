@@ -295,7 +295,7 @@ export function RetryPolicyPanel() {
   const [policy, setPolicy] = React.useState<LLMRetryPolicy>(ZERO_POLICY);
   const queryClient = useQueryClient();
   const policyQuery = useQuery({ queryKey: queryKeys.llmRetryPolicy(), queryFn: api.llmRetryPolicy });
-  const loading = policyQuery.isPending;
+  const loading = policyQuery.isPending || !policyQuery.isFetchedAfterMount;
   React.useEffect(() => {
     const p = policyQuery.data;
     if (!p || !policyQuery.dataUpdatedAt) return;

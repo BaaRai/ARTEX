@@ -18,7 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { isFreshRead, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { MCPServer } from "@/lib/types";
 
@@ -30,7 +30,9 @@ export default function MCPPage() {
 
   const queryClient = useQueryClient();
   const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
-  const servers = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers }).data ?? [];
+  const serversQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
+  const servers = serversQuery.data ?? [];
+  const serversFresh = isFreshRead(serversQuery);
   const visibility = useQueries({
     queries: servers.map((s) => ({
       queryKey: queryKeys.resourceVisibility("mcp", s.id),
@@ -75,6 +77,7 @@ export default function MCPPage() {
   }
 
   function openEdit(s: MCPServer) {
+    if (!serversFresh) return;
     dispatch({
       type: "editServerOpened",
       server: s,

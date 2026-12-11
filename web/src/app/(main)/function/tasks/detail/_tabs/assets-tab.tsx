@@ -420,11 +420,13 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   }, [queryClient, taskId]);
 
   const removeRequest = useMutation({
-    mutationFn: (asset: Asset) => api.detachTaskAsset(taskId, asset.id),
-    onSuccess: (_r, asset) => {
+    mutationFn: ({ task, asset }: { task: string; asset: Asset }) => api.detachTaskAsset(task, asset.id),
+    onSuccess: (_r, { task, asset }) => {
       toast.success(t("Removed {label} from the current task", { label: assetLabel(asset) }));
       dispatch({ type: "dialogsChanged", patch: { removeTarget: null } });
-      void refresh();
+      void refreshQueries(queryClient, { queryKey: ["taskAssets", task] });
+      void refreshQueries(queryClient, { queryKey: ["searchTaskAssets", task] });
+      void refreshQueries(queryClient, { queryKey: queryKeys.assetCounts(task) });
     },
     onError: (reason) => toast.error(t("Failed to remove: {error}", { error: reason.message })),
   });
@@ -432,7 +434,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
 
   const remove = () => {
     if (!removeTarget) return;
-    removeRequest.mutate(removeTarget);
+    removeRequest.mutate({ task: taskId, asset: removeTarget });
   };
 
   const removeButton = (asset: Asset) => (

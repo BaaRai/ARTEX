@@ -69,12 +69,12 @@ function ScopeSentryPanel() {
       }),
   });
   const status: SSStatus | null = statusQuery.data ?? null;
+  const source = sourceIdentity(status?.url ?? "");
   const loadingStatus = statusQuery.isFetching;
 
   const ready =
     statusQuery.isSuccess &&
     statusQuery.isFetchedAfterMount &&
-    !statusQuery.isFetching &&
     !!status &&
     status.exists &&
     status.configured &&
@@ -102,7 +102,7 @@ function ScopeSentryPanel() {
         }}
       />
       {ready ? (
-        <SyncWorkbench key={status?.url ?? ""} source={status?.url ?? ""} sync={sync} />
+        <SyncWorkbench key={source} source={source} confirmed={!statusQuery.isFetching} sync={sync} />
       ) : (
         <Card>
           <CardContent className="py-8 text-center text-muted-foreground text-sm">
@@ -245,7 +245,19 @@ function StatusBadge({ status, loading }: { status: SSStatus | null; loading: bo
 
 // ── Sync workbench (project / task dimension) ────────────────────────────────────────────────
 
-function SyncWorkbench({ source, sync }: { source: string; sync: SyncMutation }) {
+function sourceIdentity(url: string) {
+  try {
+    const parsed = new URL(url);
+    parsed.username = "";
+    parsed.password = "";
+    parsed.search = "";
+    return parsed.toString();
+  } catch {
+    return url ? "unparsed" : "";
+  }
+}
+
+function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed: boolean; sync: SyncMutation }) {
   const [state, dispatch] = React.useReducer(syncWorkbenchReducer, initialSyncWorkbenchState);
   const { dimension, search } = state.browse;
   const { page, size } = state.pagination;
@@ -293,6 +305,7 @@ function SyncWorkbench({ source, sync }: { source: string; sync: SyncMutation })
   const result = sync.data ?? null;
 
   const runSync = () => {
+    if (!confirmed || !listReady) return;
     if (selected.size === 0)
       return toast.error(dimension === "project" ? t("Select at least one project") : t("Select at least one task"));
     if (chosenTypes.length === 0) return toast.error(t("Select at least one asset type"));
@@ -431,7 +444,7 @@ function SyncWorkbench({ source, sync }: { source: string; sync: SyncMutation })
           </Button>
           <div className="flex-1" />
           <span className="text-muted-foreground text-xs">{t("{count} selected", { count: selected.size })}</span>
-          <Button onClick={runSync} disabled={syncing || selected.size === 0 || !listReady}>
+          <Button onClick={runSync} disabled={syncing || selected.size === 0 || !listReady || !confirmed}>
             <DownloadIcon className={syncing ? "size-4 animate-pulse" : "size-4"} /> {t("Sync selected")}
           </Button>
         </div>
