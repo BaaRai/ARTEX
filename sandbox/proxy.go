@@ -49,6 +49,9 @@ type CaptureChain struct {
 	Upstream   string // host:port of the recording proxy on the capture network
 	DirectPort int    // port of this proxy's direct leg
 	Token      string // the recording proxy's capture token
+	// TaskID, when valid, rides in the marker as a fourth field and lets the
+	// recording proxy attribute the exchanges to this task.
+	TaskID string
 	// Dial opens the connection to Upstream; nil uses a net.Dialer.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
@@ -61,9 +64,15 @@ func (c *CaptureChain) dial(ctx context.Context, _, _ string) (net.Conn, error) 
 	return d.DialContext(ctx, "tcp", c.Upstream)
 }
 
-// markerPassword is the password of the capture marker.
+// markerPassword is the password of the capture marker:
+// <direct port>:<token>[:<task id>]. The task id is attribution only; the
+// token is what authenticates the chain.
 func (c *CaptureChain) markerPassword() string {
-	return strconv.Itoa(c.DirectPort) + ":" + c.Token
+	p := strconv.Itoa(c.DirectPort) + ":" + c.Token
+	if id := strings.TrimSpace(c.TaskID); isValidTaskID(id) {
+		p += ":" + id
+	}
+	return p
 }
 
 // proxyURL is the recording proxy with the marker as its userinfo, which

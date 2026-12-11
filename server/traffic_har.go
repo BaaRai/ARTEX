@@ -41,6 +41,7 @@ func parseTrafficPageQuery(q url.Values) (traffic.PageQuery, error) {
 		Body:      q.Get("body"),
 		Path:      q.Get("path"),
 		Status:    q.Get("status"),
+		TaskID:    q.Get("task_id"),
 		Rewritten: q.Get("rewritten"),
 		RespMin:   int64(atoiDefault(q.Get("resp_min"), -1)),
 		RespMax:   int64(atoiDefault(q.Get("resp_max"), -1)),

@@ -76,7 +76,7 @@ func main() {
 		if token == "" {
 			log.Fatalf("[egress-proxy] %s is set without %s", sandbox.EnvCaptureUpstream, sandbox.EnvCaptureToken)
 		}
-		proxy.Capture = &sandbox.CaptureChain{Upstream: upstream, DirectPort: directPort, Token: token}
+		proxy.Capture = &sandbox.CaptureChain{Upstream: upstream, DirectPort: directPort, Token: token, TaskID: taskID}
 		direct := sandbox.NewEgressProxy(policy)
 		direct.LogPrefix = "capture-"
 		directAddr := fmt.Sprintf(":%d", directPort)
