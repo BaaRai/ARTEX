@@ -78,7 +78,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const queryClient = useQueryClient();
   const agentQuery = useQuery({ queryKey: queryKeys.getAgent(agentKey), queryFn: () => api.getAgent(agentKey) });
   const detail = agentQuery.isError ? null : (agentQuery.data ?? null);
-  const agentFresh = useFreshRead(agentQuery);
+  const agentFresh = useFreshRead(queryKeys.getAgent(agentKey));
   const loaded = !agentQuery.isPending;
   const { versions, variables, llmProfiles } = agentLists(agentQuery.data);
   const {
@@ -108,7 +108,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
   const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
   const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
-  const toolsFresh = useFreshRead(toolsQuery);
+  const toolsFresh = useFreshRead(queryKeys.tools());
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
   const loadFailed = (message: string) => t("Load failed: {error}", { error: message });
   useQueryErrorToast(mcpQuery, loadFailed);
@@ -936,7 +936,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     queryFn: () => api.agentTriggers(agentKey),
   });
   const triggers = triggersQuery.data ?? [];
-  const triggersFresh = useFreshRead(triggersQuery);
+  const triggersFresh = useFreshRead(queryKeys.agentTriggers(agentKey));
   const tools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }).data ?? [];
   // post-trigger handling policy (per agent); initial value comes from agent detail, saved on change.
   const { runMode, mergeMode, maxParallel } = state.behavior;

@@ -35,6 +35,7 @@ import { canSubmitWaiver, frontierProgressPct, MAX_WAIVER_REASON_LEN } from "@/l
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import { scopeAddTarget } from "@/lib/scope-approval";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
@@ -1344,6 +1345,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const rules =
     useQuery({ queryKey: queryKeys.taskInterceptRules(taskId), queryFn: () => api.taskInterceptRules(taskId) }).data ??
     [];
+  const rulesFresh = useFreshRead(queryKeys.taskInterceptRules(taskId));
   const reloadRules = () => refreshQueries(queryClient, { queryKey: queryKeys.taskInterceptRules(taskId) });
 
   const loadGate = React.useCallback(async () => {
@@ -1452,6 +1454,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   }
 
   function startEdit(r: AssetInterceptRule) {
+    if (!rulesFresh) return;
     save.reset();
     dispatch({ type: "editStarted", rule: r });
   }
@@ -1471,6 +1474,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   }
 
   async function toggle(r: AssetInterceptRule) {
+    if (!rulesFresh) return;
     void writeQueryData<AssetInterceptRule[]>(
       queryClient,
       queryKeys.taskInterceptRules(taskId),
@@ -1715,12 +1719,12 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                   {r.note && (
                     <span className="text-muted-foreground max-w-[120px] shrink-0 truncate text-xs">{r.note}</span>
                   )}
-                  <Switch checked={r.enabled} onCheckedChange={() => void toggle(r)} />
+                  <Switch checked={r.enabled} disabled={!rulesFresh} onCheckedChange={() => void toggle(r)} />
                   <Button
                     size="sm"
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
-                    disabled={busy}
+                    disabled={busy || !rulesFresh}
                     onClick={() => startEdit(r)}
                   >
                     <PencilIcon className="size-3.5" />

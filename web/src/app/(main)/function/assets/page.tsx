@@ -148,7 +148,7 @@ export default function AssetsPage() {
   // Companies + per-type counts (tab badges) — loaded on demand, no background polling.
   const companiesQuery = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies });
   const companies = companiesQuery.data ?? [];
-  const companiesFresh = useFreshRead(companiesQuery);
+  const companiesFresh = useFreshRead(queryKeys.companies());
   const counts = useQuery({ queryKey: queryKeys.assetCounts(), queryFn: () => api.assetCounts() }).data ?? {};
 
   // Manual refresh: reload counts/companies and re-fetch the current page.
@@ -223,10 +223,11 @@ export default function AssetsPage() {
     return () => clearTimeout(tid);
   }, [paramsKey]);
   const settled = JSON.stringify(requested) === paramsKey;
+  const listKey = requested.dsl
+    ? queryKeys.searchAssets(requested.dsl, requested.tab, requested.size, requested.offset, requested.companyId)
+    : queryKeys.assets(requested.tab, requested.size, requested.offset, requested.companyId);
   const listQuery = useQuery({
-    queryKey: requested.dsl
-      ? queryKeys.searchAssets(requested.dsl, requested.tab, requested.size, requested.offset, requested.companyId)
-      : queryKeys.assets(requested.tab, requested.size, requested.offset, requested.companyId),
+    queryKey: listKey,
     queryFn: () =>
       requested.dsl
         ? api.searchAssets(requested.dsl, requested.tab, requested.size, requested.offset, requested.companyId)
@@ -240,7 +241,7 @@ export default function AssetsPage() {
   const rows = (!listQuery.isError && listQuery.data?.assets) || [];
   const total = (!listQuery.isError && listQuery.data?.total) || 0;
   const dslError = listQuery.error ? String(listQuery.error.message ?? listQuery.error) : "";
-  const listReadFresh = useFreshRead(listQuery, { key: requested });
+  const listReadFresh = useFreshRead(listKey);
   const listFresh = settled && listReadFresh && !listQuery.isPlaceholderData;
   const loading = tab !== "company" && (!settled || listQuery.isFetching);
   const loaded = requested.tab === tab && !listQuery.isPending;

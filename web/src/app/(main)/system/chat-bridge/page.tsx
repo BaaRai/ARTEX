@@ -71,7 +71,7 @@ export default function ChatBridgePage() {
     ...POLL,
   });
   const bridge = bridges.data?.find((x) => x.kind === KIND);
-  const bridgesFresh = useFreshRead(bridges);
+  const bridgesFresh = useFreshRead(queryKeys.chatBridges());
 
   // Only the status is refreshed; the form keeps what the operator is typing.
   React.useEffect(() => {

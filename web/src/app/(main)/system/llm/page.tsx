@@ -1147,7 +1147,7 @@ export default function LLMPage() {
   const queryClient = useQueryClient();
   const profilesQuery = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles });
   const profiles = profilesQuery.data ?? [];
-  const profilesFresh = useFreshRead(profilesQuery);
+  const profilesFresh = useFreshRead(queryKeys.llmProfiles());
   // The cooldown countdown is the remaining seconds computed by the backend — fetched on a timer only while the drawer is open and some profile is unhealthy, to keep it ticking.
   const pollPool = (p?: LLMPoolStatus) => poolOpen && !!p?.enabled && p.chain.some((m) => m.state !== "ok");
   const pool =

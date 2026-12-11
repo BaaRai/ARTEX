@@ -102,7 +102,7 @@ export default function NotifyPage() {
       }),
   });
   const channels = channelsQuery.data ?? [];
-  const channelsFresh = useFreshRead(channelsQuery);
+  const channelsFresh = useFreshRead(queryKeys.notifyChannels());
 
   const reload = () => {
     void refreshQueries(queryClient, { queryKey: queryKeys.notifyMeta() });

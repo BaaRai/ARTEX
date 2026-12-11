@@ -135,7 +135,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
   const hooks = hooksQuery.data?.hooks ?? [];
   const enabledByEnv = hooksQuery.data ? Boolean(hooksQuery.data.enabled_by_env) : true;
   const loading = hooksQuery.isFetching;
-  const hooksFresh = useFreshRead(hooksQuery);
+  const hooksFresh = useFreshRead(queryKeys.trafficHooks());
   const listError = hooksQuery.isFetching ? null : (hooksQuery.error?.message ?? null);
   const reloadHooks = () => refreshQueries(queryClient, { queryKey: queryKeys.trafficHooks() });
 

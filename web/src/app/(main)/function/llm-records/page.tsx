@@ -141,7 +141,7 @@ export default function LLMRecordsPage() {
   // recKnown flips once the settings call resolves, so the empty state does not
   // claim "recording is off" while the answer is still in flight.
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
-  const settingsFresh = useFreshRead(settingsQuery);
+  const settingsFresh = useFreshRead(queryKeys.settings());
   const setRecording = useMutation({
     mutationFn: (on: boolean) => api.setSettings({ llm_record: on }),
     onSuccess: (s) => writeQueryData(queryClient, queryKeys.settings(), s),

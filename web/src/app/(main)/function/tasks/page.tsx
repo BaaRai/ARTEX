@@ -476,7 +476,7 @@ export default function TasksPage() {
   );
 
   const loadedCategories = categoriesQuery.data;
-  const categoriesFresh = useFreshRead(categoriesQuery);
+  const categoriesFresh = useFreshRead(queryKeys.taskCategories());
   React.useEffect(() => {
     if (!loadedCategories || !categoriesFresh) return;
     if (categoryFilter === "all" || categoryFilter === UNCATEGORIZED_VALUE) return;
@@ -1086,8 +1086,7 @@ function ConcurrencySettingsDialog() {
   const { enabled, limit } = state.form;
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, enabled: open });
-  const [loadAttempt, setLoadAttempt] = React.useState(0);
-  const settingsFresh = useFreshRead(settingsQuery, { enabled: open, key: loadAttempt });
+  const settingsFresh = useFreshRead(queryKeys.settings(), { enabled: open });
   const loading = settingsQuery.isFetching;
   const loadFailed = open && settingsQuery.isError && !settingsFresh;
 
@@ -1162,7 +1161,7 @@ function ConcurrencySettingsDialog() {
           {loadFailed && (
             <div className="flex items-center justify-between gap-3 text-destructive text-sm">
               <span>{t("Load failed: {error}", { error: settingsQuery.error?.message ?? "" })}</span>
-              <Button variant="outline" size="sm" onClick={() => setLoadAttempt((n) => n + 1)}>
+              <Button variant="outline" size="sm" onClick={() => void settingsQuery.refetch()}>
                 {t("Retry")}
               </Button>
             </div>

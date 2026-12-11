@@ -1,23 +1,26 @@
 import * as React from "react";
 
-type Refetchable = {
-  refetch: (options?: { cancelRefetch?: boolean }) => Promise<{ isSuccess: boolean; dataUpdatedAt: number }>;
-};
+import { hashKey, type QueryKey, useQueryClient } from "@tanstack/react-query";
 
-export function useFreshRead(query: Refetchable, { enabled = true, key }: { enabled?: boolean; key?: unknown } = {}) {
-  const keyText = JSON.stringify(key ?? null);
+export function useFreshRead(queryKey: QueryKey, { enabled = true }: { enabled?: boolean } = {}) {
+  const queryClient = useQueryClient();
+  const keyHash = hashKey(queryKey);
+  const keyRef = React.useRef(queryKey);
+  keyRef.current = queryKey;
   const [freshFor, setFreshFor] = React.useState<string | null>(null);
-  const { refetch } = query;
   React.useEffect(() => {
     if (!enabled) return;
-    let live = true;
-    const startedAt = Date.now();
-    void refetch({ cancelRefetch: true }).then((result) => {
-      if (live && result.isSuccess && result.dataUpdatedAt >= startedAt) setFreshFor(keyText);
+    const queryKey = keyRef.current;
+    let started = false;
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.query.queryHash !== keyHash) return;
+      if (event.action.type === "fetch") started = true;
+      else if (event.action.type === "success" && !event.action.manual && started) setFreshFor(keyHash);
     });
-    return () => {
-      live = false;
-    };
-  }, [refetch, enabled, keyText]);
-  return enabled && freshFor === keyText;
+    void queryClient
+      .cancelQueries({ queryKey, exact: true })
+      .then(() => queryClient.refetchQueries({ queryKey, exact: true }));
+    return unsubscribe;
+  }, [queryClient, keyHash, enabled]);
+  return enabled && freshFor === keyHash;
 }

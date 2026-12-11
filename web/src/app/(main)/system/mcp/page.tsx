@@ -33,7 +33,7 @@ export default function MCPPage() {
   const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
   const serversQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
   const servers = serversQuery.data ?? [];
-  const serversFresh = useFreshRead(serversQuery);
+  const serversFresh = useFreshRead(queryKeys.mcpServers());
   const visibility = useQueries({
     queries: servers.map((s) => ({
       queryKey: queryKeys.resourceVisibility("mcp", s.id),

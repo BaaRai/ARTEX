@@ -70,7 +70,7 @@ function ScopeSentryPanel() {
       }),
   });
   const status: SSStatus | null = statusQuery.data ?? null;
-  const statusFresh = useFreshRead(statusQuery);
+  const statusFresh = useFreshRead(queryKeys.ssStatus());
   const source = sourceIdentity(status?.url ?? "");
   const loadingStatus = statusQuery.isFetching;
 

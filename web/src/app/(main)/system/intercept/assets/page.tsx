@@ -105,7 +105,7 @@ export default function AssetInterceptPage() {
   });
   const rules = rulesQuery.data ?? [];
   const loading = rulesQuery.isPending;
-  const rulesFresh = useFreshRead(rulesQuery);
+  const rulesFresh = useFreshRead(queryKeys.assetInterceptRules());
   const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.assetInterceptRules() });
 
   const save = useMutation({

@@ -334,7 +334,7 @@ export default function SkillsPage() {
   const missing = useQuery({ queryKey: queryKeys.missingSkills(), queryFn: () => api.missingSkills() }).data ?? [];
   const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
   const skills = skillsQuery.data ?? NO_SKILLS;
-  const skillsFresh = useFreshRead(skillsQuery);
+  const skillsFresh = useFreshRead(queryKeys.skills());
   const visibility = useQueries({
     queries: skills.map((s) => ({
       queryKey: queryKeys.skillVisibility(s.name),

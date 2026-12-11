@@ -352,7 +352,7 @@ export function TaskTemplateControls({
   });
   const templates = templatesQuery.data ?? NO_TEMPLATES;
   const loading = templatesQuery.isPending;
-  const templatesFresh = useFreshRead(templatesQuery);
+  const templatesFresh = useFreshRead(queryKeys.taskTemplates());
 
   const upsertTemplate = (template: TaskTemplate) =>
     void writeQueryData<TaskTemplate[]>(queryClient, queryKeys.taskTemplates(), (items = []) => [

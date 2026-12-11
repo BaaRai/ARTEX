@@ -169,7 +169,7 @@ function JudgeCard() {
   const loading = !seeded || profilesQuery.isPending;
   const loadError = configQuery.error ?? profilesQuery.error;
   const judgeConfig = configQuery.data;
-  const configFresh = useFreshRead(configQuery);
+  const configFresh = useFreshRead(queryKeys.interceptGetJudgeConfig());
 
   React.useEffect(() => {
     if (seeded || !judgeConfig || !configFresh) return;
@@ -453,7 +453,7 @@ export default function InterceptPage() {
   const rulesQuery = useQuery({ queryKey: queryKeys.interceptRules(), queryFn: api.interceptRules });
   const rules = rulesQuery.data ?? [];
   const loading = rulesQuery.isPending;
-  const rulesFresh = useFreshRead(rulesQuery);
+  const rulesFresh = useFreshRead(queryKeys.interceptRules());
   const rulesError = rulesQuery.error;
   // header info bar: tools currently under interception
   const scopeTools =

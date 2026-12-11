@@ -295,7 +295,7 @@ function TaskDetailInner() {
   const interceptPendingCount = pendingSummary.total;
 
   const taskQuery = useQuery({ queryKey: queryKeys.task(id), queryFn: () => api.task(id), ...poll });
-  const taskFresh = useFreshRead(taskQuery, { key: id });
+  const taskFresh = useFreshRead(queryKeys.task(id));
   const statsQuery = useQuery({ queryKey: queryKeys.stats(id), queryFn: () => api.stats(id), ...poll });
   const loaded = !taskQuery.isPending;
   const stats = statsQuery.isError ? undefined : statsQuery.data;
