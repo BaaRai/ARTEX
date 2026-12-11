@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { POLL } from "@/lib/query/client";
+import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { pendingScopeApprovals, type ScopeApproval } from "@/lib/scope-approval";
 
@@ -26,14 +26,14 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
   const rows = scope.isError ? [] : (scope.data ?? null);
 
   const approve = useMutation({
-    mutationFn: async (targets: ScopeApproval[]) => {
-      for (const target of targets) await api.addTaskScope(taskId, target.kind, target.value);
+    mutationFn: async ({ task, targets }: { task: string; targets: ScopeApproval[] }) => {
+      for (const target of targets) await api.addTaskScope(task, target.kind, target.value);
     },
     onSuccess: () => toast.success(t("Scope approved. Worker egress opens on the task's next command.")),
     onError: () => toast.error(t("Failed to approve scope.")),
     // Approve all can fail part way; always show what the server now holds, and a
     // failed refresh must not turn a successful approval into an error toast.
-    onSettled: () => queryClient.refetchQueries({ queryKey: queryKeys.taskScope(taskId) }),
+    onSettled: (_data, _error, { task }) => refreshQueries(queryClient, { queryKey: queryKeys.taskScope(task) }),
   });
   const busy = approve.isPending;
 
@@ -65,7 +65,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
               variant="outline"
               disabled={busy}
               aria-label={t("Approve {value}", { value: target.label })}
-              onClick={() => approve.mutate([target])}
+              onClick={() => approve.mutate({ task: taskId, targets: [target] })}
             >
               {t("Approve")}
             </Button>
@@ -73,7 +73,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
         ))}
       </div>
       {pending.length > 1 && (
-        <Button size="xs" disabled={busy} onClick={() => approve.mutate(pending)}>
+        <Button size="xs" disabled={busy} onClick={() => approve.mutate({ task: taskId, targets: pending })}>
           {t("Approve all")}
         </Button>
       )}

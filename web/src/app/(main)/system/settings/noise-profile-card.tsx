@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { NoiseProfileName, NoiseStatus } from "@/lib/types";
 
@@ -57,7 +58,7 @@ export function NoiseProfileCard() {
   const save = useMutation({
     mutationFn: (value: NoiseProfileName) => api.setSettings({ noise_profile: value }),
     onSuccess: (_, value) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.settings(), refetchType: "none" });
+      void refreshQueries(queryClient, { queryKey: queryKeys.settings(), refetchType: "none" });
       toast.success(
         t("Noise profile set to {profile}", { profile: profiles.find((p) => p.value === value)?.label ?? value }),
       );

@@ -36,6 +36,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { Agent } from "@/lib/types";
 
@@ -202,7 +203,7 @@ export default function AgentsPage() {
   const queryClient = useQueryClient();
   const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
   const reload = React.useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.agents() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.agents() });
   }, [queryClient]);
 
   const editing = agents.find((a) => a.key === editKey) ?? null;

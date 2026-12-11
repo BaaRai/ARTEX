@@ -38,7 +38,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { Agent, AgentDetail, AgentTrigger, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -128,7 +128,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   React.useEffect(() => {
     if (agentQuery.data && agentQuery.dataUpdatedAt) dispatch({ type: "agentLoaded", detail: agentQuery.data });
   }, [agentQuery.data, agentQuery.dataUpdatedAt]);
-  const reload = () => void queryClient.invalidateQueries({ queryKey: queryKeys.getAgent(agentKey) });
+  const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) });
 
   async function doPreview() {
     try {
@@ -272,7 +272,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     } catch (e) {
       toast.error(t("Failed to save tool bindings: {error}", { error: (e as Error).message }));
       reload();
-      void queryClient.invalidateQueries({ queryKey: queryKeys.tools() });
+      void refreshQueries(queryClient, { queryKey: queryKeys.tools() });
     }
   }
 
@@ -969,7 +969,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     }
   }
 
-  const reload = () => void queryClient.invalidateQueries({ queryKey: queryKeys.agentTriggers(agentKey) });
+  const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.agentTriggers(agentKey) });
 
   const save = useMutation({
     mutationFn: async ({

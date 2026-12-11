@@ -25,9 +25,9 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { findingReturnHref } from "@/lib/navigation";
-import { writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingReportState, FindingStatus, Severity } from "@/lib/types";
@@ -82,7 +82,8 @@ function FindingDetailInner() {
     enabled: !!id,
     placeholderData: keepPreviousData,
   });
-  const finding = findingQuery.data ?? null;
+  const missing = findingQuery.error instanceof ApiError && findingQuery.error.status === 404;
+  const finding = missing ? null : (findingQuery.data ?? null);
   const loaded = !id || !findingQuery.isPending;
   const patchFinding = React.useCallback(
     (patch: Partial<Finding>) =>
@@ -90,7 +91,7 @@ function FindingDetailInner() {
     [findingKey, queryClient],
   );
   const load = React.useCallback(
-    () => void queryClient.invalidateQueries({ queryKey: findingKey }),
+    () => void refreshQueries(queryClient, { queryKey: findingKey }),
     [findingKey, queryClient],
   );
 

@@ -43,7 +43,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { formatBytes } from "@/lib/format";
-import { POLL } from "@/lib/query/client";
+import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { httpStatusTone } from "@/lib/status";
 import { taskAssetSourceLabel } from "@/lib/task-assets";
@@ -409,9 +409,9 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   const refresh = React.useCallback(async () => {
     dispatch({ type: "refreshStarted" });
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["taskAssets", taskId] }),
-      queryClient.invalidateQueries({ queryKey: ["searchTaskAssets", taskId] }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.assetCounts(taskId) }),
+      refreshQueries(queryClient, { queryKey: ["taskAssets", taskId] }),
+      refreshQueries(queryClient, { queryKey: ["searchTaskAssets", taskId] }),
+      refreshQueries(queryClient, { queryKey: queryKeys.assetCounts(taskId) }),
     ]);
     dispatch({ type: "refreshFinished" });
   }, [queryClient, taskId]);

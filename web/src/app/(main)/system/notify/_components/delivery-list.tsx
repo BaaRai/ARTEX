@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { statusMeta, toneClasses } from "@/lib/status";
 import type { NotificationChannel } from "@/lib/types";
@@ -44,7 +45,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
     try {
       await api.notifyRetryDelivery(id);
       toast.success(t("Re-queued"));
-      void queryClient.invalidateQueries({ queryKey: queryKeys.notifyDeliveriesAll() });
+      void refreshQueries(queryClient, { queryKey: queryKeys.notifyDeliveriesAll() });
     } catch (e) {
       toast.error(t("Retry failed: {error}", { error: (e as Error).message }));
     }

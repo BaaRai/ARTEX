@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { POLL } from "@/lib/query/client";
+import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 
 import { credentialsTabReducer, initialCredentialsTabState } from "../_state/credentials-tab.reducer";
@@ -43,7 +43,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
       dispatch({ type: "failed", error: credentials.error.message });
     }
   }, [credentials.error, credentials.errorUpdatedAt]);
-  const reload = () => void queryClient.invalidateQueries({ queryKey: queryKeys.taskCredentials(taskId) });
+  const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.taskCredentials(taskId) });
 
   const addCredential = useMutation({
     mutationFn: () =>

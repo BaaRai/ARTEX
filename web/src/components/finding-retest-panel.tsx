@@ -18,7 +18,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { POLL, writeQueryData } from "@/lib/query/client";
+import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { FindingRetest } from "@/lib/types";
 
@@ -171,7 +171,7 @@ export function FindingRetestPanel({
               retest,
               ...rows.filter((item) => item.id !== retest.id),
             ]);
-            void queryClient.invalidateQueries({ queryKey: retestsKey });
+            void refreshQueries(queryClient, { queryKey: retestsKey });
           }}
         />
       ) : null}

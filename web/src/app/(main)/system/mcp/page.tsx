@@ -18,7 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { MCPServer } from "@/lib/types";
 
@@ -47,8 +47,8 @@ export default function MCPPage() {
   const toolsLoading = editing !== null && toolsQuery.isPending;
 
   const reload = () => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.mcpServers() });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.resourceVisibilityOf("mcp") });
+    void refreshQueries(queryClient, { queryKey: queryKeys.mcpServers() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.resourceVisibilityOf("mcp") });
   };
 
   function setF(patch: Partial<FormState>) {

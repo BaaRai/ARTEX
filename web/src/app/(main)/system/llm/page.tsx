@@ -36,7 +36,7 @@ import {
   openAICompatiblePresetMissingBaseURL,
   openAICompatiblePresetSelected,
 } from "@/lib/openai-compatible";
-import { POLL } from "@/lib/query/client";
+import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { LLMPoolMember, LLMPoolStatus, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -154,7 +154,7 @@ function PoolSheet({
     setBusy(true);
     try {
       await api.setSettings(patch);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.settings() });
+      void refreshQueries(queryClient, { queryKey: queryKeys.settings() });
       await onReload();
       if (patch.llm_pool_enabled !== undefined) {
         toast.success(patch.llm_pool_enabled ? t("LLM pool enabled") : t("LLM pool disabled"));
@@ -1152,8 +1152,8 @@ export default function LLMPage() {
       refetchOnWindowFocus: (q) => pollPool(q.state.data) && POLL.refetchOnWindowFocus,
     }).data ?? null;
 
-  const loadPool = () => queryClient.invalidateQueries({ queryKey: queryKeys.llmPool() });
-  const load = () => Promise.all([queryClient.invalidateQueries({ queryKey: queryKeys.llmProfiles() }), loadPool()]);
+  const loadPool = () => refreshQueries(queryClient, { queryKey: queryKeys.llmPool() });
+  const load = () => Promise.all([refreshQueries(queryClient, { queryKey: queryKeys.llmProfiles() }), loadPool()]);
 
   // The health badge on each card reads pool state by profile id.
   const health = React.useMemo(() => {

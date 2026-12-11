@@ -19,7 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { NotificationChannel, NotificationFilter, NotificationMeta } from "@/lib/types";
 
@@ -110,9 +110,9 @@ export default function NotifyPage() {
     }).data ?? [];
 
   const reload = () => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.notifyMeta() });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.settings() });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.notifyChannels() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.notifyMeta() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.settings() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.notifyChannels() });
   };
 
   function setF(patch: Partial<ChannelForm>) {

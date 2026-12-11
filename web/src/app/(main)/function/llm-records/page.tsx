@@ -37,7 +37,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
-import { writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { LLMRecordItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -188,8 +188,8 @@ export default function LLMRecordsPage() {
     onSuccess: () => {
       selectRecord(null);
       dispatch({ type: "taskRecordsDeleted" });
-      void queryClient.invalidateQueries({ queryKey: ["llmRecords"] });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.llmTasks() });
+      void refreshQueries(queryClient, { queryKey: ["llmRecords"] });
+      void refreshQueries(queryClient, { queryKey: queryKeys.llmTasks() });
     },
   });
   const deleting = deleteTask.isPending;

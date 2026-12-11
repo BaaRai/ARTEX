@@ -16,6 +16,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { SSProject, SSTask } from "@/lib/types";
 
@@ -76,13 +77,13 @@ function ScopeSentryPanel() {
         status={status}
         loading={loadingStatus}
         onChanged={() => {
-          void queryClient.invalidateQueries({ queryKey: queryKeys.ssStatus(), exact: true });
+          void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true });
           void Promise.all([
             queryClient.cancelQueries({ queryKey: queryKeys.ssProjectsAll() }),
             queryClient.cancelQueries({ queryKey: queryKeys.ssTasksAll() }),
           ]).then(() => {
-            void queryClient.invalidateQueries({ queryKey: queryKeys.ssProjectsAll() });
-            void queryClient.invalidateQueries({ queryKey: queryKeys.ssTasksAll() });
+            void refreshQueries(queryClient, { queryKey: queryKeys.ssProjectsAll() });
+            void refreshQueries(queryClient, { queryKey: queryKeys.ssTasksAll() });
           });
         }}
       />

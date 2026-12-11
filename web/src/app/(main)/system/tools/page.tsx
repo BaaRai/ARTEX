@@ -21,6 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { Agent, Tool } from "@/lib/types";
 
@@ -359,12 +360,14 @@ export default function ToolsPage() {
   const { selectedKey, customEdit } = state.editing;
 
   const queryClient = useQueryClient();
-  const tools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }).data ?? [];
+  const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
+  const tools = toolsQuery.data ?? [];
+  const toolsFresh = toolsQuery.isFetchedAfterMount;
   const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
   const captureOn =
     useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, select: (s) => !!s.traffic_capture }).data ??
     false;
-  const reload = () => void queryClient.invalidateQueries({ queryKey: queryKeys.tools() });
+  const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.tools() });
 
   const selected = tools.find((t) => t.key === selectedKey) ?? null;
   const matchTool = React.useCallback(
@@ -435,7 +438,11 @@ export default function ToolsPage() {
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {systemTools.map((t) => (
-                    <ToolGridCard key={t.key} tool={t} onClick={() => dispatch({ type: "toolOpened", tool: t })} />
+                    <ToolGridCard
+                      key={t.key}
+                      tool={t}
+                      onClick={() => toolsFresh && dispatch({ type: "toolOpened", tool: t })}
+                    />
                   ))}
                 </div>
               )}
@@ -476,7 +483,11 @@ export default function ToolsPage() {
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {customTools.map((t) => (
-                    <ToolGridCard key={t.key} tool={t} onClick={() => dispatch({ type: "toolOpened", tool: t })} />
+                    <ToolGridCard
+                      key={t.key}
+                      tool={t}
+                      onClick={() => toolsFresh && dispatch({ type: "toolOpened", tool: t })}
+                    />
                   ))}
                 </div>
               )}

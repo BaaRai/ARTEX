@@ -61,7 +61,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatDurationMs, formatTokens } from "@/lib/format";
 import { MOCK } from "@/lib/mock/enabled";
 import { setVisibleInterval } from "@/lib/polling";
-import { POLL, writeQueryData } from "@/lib/query/client";
+import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
@@ -604,7 +604,10 @@ export function SessionsTab({
     dispatch({ type: "intentStatePatched", intentId, state });
   }, []);
 
-  const stopRequest = useMutation({ mutationFn: () => api.stopChat(taskId) });
+  const stopRequest = useMutation({
+    mutationFn: () => api.stopChat(taskId),
+    onError: (e) => toast.error(t("Stop failed: {error}", { error: e.message })),
+  });
   const stopping = stopRequest.isPending;
 
   const sendRequest = useMutation({
@@ -888,7 +891,7 @@ export function SessionsTab({
             } else {
               toast.info(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
             }
-            void queryClient.invalidateQueries({ queryKey: queryKeys.taskLLMResolution(taskId) });
+            void refreshQueries(queryClient, { queryKey: queryKeys.taskLLMResolution(taskId) });
           }
           const k = sessionKeyOf(a);
           // Merged into the session cache by the reducer (loaded/loading/active sessions get
@@ -1003,7 +1006,7 @@ export function SessionsTab({
   React.useEffect(() => {
     if (waitingForWorkerDirRef.current === waitingForWorkerDir) return;
     waitingForWorkerDirRef.current = waitingForWorkerDir;
-    void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceList(`tasks/${taskId}`) });
+    void refreshQueries(queryClient, { queryKey: queryKeys.workspaceList(`tasks/${taskId}`) });
   }, [queryClient, taskId, waitingForWorkerDir]);
   const workerFilesHref = (s: Session) =>
     s.role === "worker" && !s.inherited && workerDirs.has(`i${s.intent_id}`)

@@ -30,6 +30,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
+import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -76,7 +77,7 @@ export default function WorkspacePage() {
       toast.error(t("Failed to read directory: {error}", { error: listQuery.error.message }));
     }
   }, [listQuery.error, listQuery.errorUpdatedAt]);
-  const reload = () => void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceList(path) });
+  const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.workspaceList(path) });
   const { editor: edit, mkdir } = state;
   const uploadRef = React.useRef<HTMLInputElement>(null);
 

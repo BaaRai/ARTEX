@@ -50,7 +50,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
-import { POLL } from "@/lib/query/client";
+import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { httpStatusTone } from "@/lib/status";
@@ -146,8 +146,8 @@ export default function TrafficPage() {
       ...poll,
     }).data ?? [];
   const reload = () => {
-    void queryClient.invalidateQueries({ queryKey: ["traffic"] });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.trafficHosts() });
+    void refreshQueries(queryClient, { queryKey: ["traffic"] });
+    void refreshQueries(queryClient, { queryKey: queryKeys.trafficHosts() });
   };
 
   const [selected, selectExchange] = useRecordHistory<TrafficExchange>("exchange", traffic?.exchanges ?? []);

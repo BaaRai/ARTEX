@@ -53,7 +53,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
-import { writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import {
   buildMatchers,
@@ -134,7 +134,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
   const enabledByEnv = hooksQuery.data ? Boolean(hooksQuery.data.enabled_by_env) : true;
   const loading = hooksQuery.isFetching;
   const listError = hooksQuery.isFetching ? null : (hooksQuery.error?.message ?? null);
-  const reloadHooks = () => queryClient.invalidateQueries({ queryKey: queryKeys.trafficHooks() });
+  const reloadHooks = () => refreshQueries(queryClient, { queryKey: queryKeys.trafficHooks() });
 
   const versionsQuery = useQuery({
     queryKey: queryKeys.trafficHookVersions(versionsHook?.id ?? 0),
@@ -187,11 +187,11 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
   });
 
   const openEditor = (form: EditorState) => {
-    save.reset();
+    if (!save.isPending) save.reset();
     dispatch({ type: "editorOpened", form });
   };
   const closeEditor = () => {
-    save.reset();
+    if (!save.isPending) save.reset();
     dispatch({ type: "editorClosed" });
   };
 
@@ -223,7 +223,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
       dispatch({ type: "rolledBack", hook: updated });
       return Promise.all([
         reloadHooks(),
-        queryClient.invalidateQueries({ queryKey: queryKeys.trafficHookVersions(updated.id) }),
+        refreshQueries(queryClient, { queryKey: queryKeys.trafficHookVersions(updated.id) }),
       ]);
     },
     onError: (e) => toast.error(e.message),

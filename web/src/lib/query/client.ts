@@ -1,4 +1,11 @@
-import { QueryCache, QueryClient, type QueryFilters, type QueryKey, type Updater } from "@tanstack/react-query";
+import {
+  type InvalidateQueryFilters,
+  QueryCache,
+  QueryClient,
+  type QueryFilters,
+  type QueryKey,
+  type Updater,
+} from "@tanstack/react-query";
 
 export function createQueryClient() {
   return new QueryClient({
@@ -44,4 +51,9 @@ export async function writeQueriesData<T>(
   await client.cancelQueries(filters);
   client.setQueriesData<T>(filters, updater);
   for (const query of interrupted) void client.refetchQueries({ queryKey: query.queryKey, exact: true });
+}
+
+export async function refreshQueries(client: QueryClient, filters: InvalidateQueryFilters) {
+  if (filters.refetchType !== "none") await client.cancelQueries(filters);
+  await client.invalidateQueries(filters);
 }

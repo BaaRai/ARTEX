@@ -19,6 +19,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { AssetInterceptKind, AssetInterceptRule } from "@/lib/types";
 
@@ -103,7 +104,7 @@ export default function AssetInterceptPage() {
   });
   const rules = rulesQuery.data ?? [];
   const loading = rulesQuery.isPending;
-  const reload = () => void queryClient.invalidateQueries({ queryKey: queryKeys.assetInterceptRules() });
+  const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.assetInterceptRules() });
 
   const save = useMutation({
     mutationFn: async (payload: RuleForm) => {

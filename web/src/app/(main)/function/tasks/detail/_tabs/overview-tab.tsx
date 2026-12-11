@@ -33,7 +33,7 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { canSubmitWaiver, frontierProgressPct, MAX_WAIVER_REASON_LEN } from "@/lib/coverage-frontier";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
-import { POLL, writeQueryData } from "@/lib/query/client";
+import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
@@ -203,7 +203,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         : api.addGoal(taskId, goalText.trim(), goalVuln.trim() || undefined),
     onSuccess: (_, goal) => {
       dispatch({ type: goal ? "goalEditCancelled" : "goalAdded" });
-      return queryClient.invalidateQueries({ queryKey: queryKeys.taskGoals(taskId) });
+      return refreshQueries(queryClient, { queryKey: queryKeys.taskGoals(taskId) });
     },
   });
   const goalBusy = goalSave.isPending;
@@ -230,7 +230,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     try {
       await api.deleteGoal(taskId, g.id);
     } catch {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.taskGoals(taskId) }); // delete failed: re-fetch to restore
+      await refreshQueries(queryClient, { queryKey: queryKeys.taskGoals(taskId) }); // delete failed: re-fetch to restore
     }
   };
 
@@ -241,7 +241,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         : api.addConstraint(taskId, conText.trim(), conKind),
     onSuccess: (_, constraint) => {
       dispatch({ type: constraint ? "constraintEditCancelled" : "constraintAdded" });
-      return queryClient.invalidateQueries({ queryKey: queryKeys.taskConstraints(taskId) });
+      return refreshQueries(queryClient, { queryKey: queryKeys.taskConstraints(taskId) });
     },
   });
   const conBusy = constraintSave.isPending;
@@ -268,7 +268,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     try {
       await api.deleteConstraint(taskId, c.id);
     } catch {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.taskConstraints(taskId) }); // delete failed: re-fetch to restore
+      await refreshQueries(queryClient, { queryKey: queryKeys.taskConstraints(taskId) }); // delete failed: re-fetch to restore
     }
   };
 
@@ -276,7 +276,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     mutationFn: () => api.addTaskScope(taskId, scopeKind, scopeValueInput.trim()),
     onSuccess: () => {
       dispatch({ type: "scopeAdded" });
-      return queryClient.invalidateQueries({ queryKey: queryKeys.taskScope(taskId) });
+      return refreshQueries(queryClient, { queryKey: queryKeys.taskScope(taskId) });
     },
   });
   const scopeBusy = scopeAdd.isPending;
@@ -296,7 +296,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     try {
       await api.deleteTaskScope(taskId, row.id);
     } catch {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.taskScope(taskId) }); // delete failed: re-fetch to restore
+      await refreshQueries(queryClient, { queryKey: queryKeys.taskScope(taskId) }); // delete failed: re-fetch to restore
     }
   };
 
@@ -1332,7 +1332,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const rules =
     useQuery({ queryKey: queryKeys.taskInterceptRules(taskId), queryFn: () => api.taskInterceptRules(taskId) }).data ??
     [];
-  const reloadRules = () => queryClient.invalidateQueries({ queryKey: queryKeys.taskInterceptRules(taskId) });
+  const reloadRules = () => refreshQueries(queryClient, { queryKey: queryKeys.taskInterceptRules(taskId) });
 
   const loadGate = React.useCallback(async () => {
     if (taskIdRef.current !== taskId) return;
@@ -1424,7 +1424,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     onSuccess: (_, { taskId: id, rule }) => {
       if (taskIdRef.current !== id) return;
       dispatch({ type: rule ? "ruleSaved" : "ruleAdded" });
-      return queryClient.invalidateQueries({ queryKey: queryKeys.taskInterceptRules(id) });
+      return refreshQueries(queryClient, { queryKey: queryKeys.taskInterceptRules(id) });
     },
   });
   const busy = save.isPending;

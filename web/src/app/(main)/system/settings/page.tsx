@@ -15,7 +15,7 @@ import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
-import { writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { Settings } from "@/lib/types";
 
@@ -161,7 +161,7 @@ export default function SystemSettingsPage() {
     },
     onError: (e) => {
       saveFailed(e);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.settings() });
+      void refreshQueries(queryClient, { queryKey: queryKeys.settings() });
     },
   });
 

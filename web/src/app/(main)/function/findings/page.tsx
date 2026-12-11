@@ -47,7 +47,7 @@ import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
-import { POLL, writeQueriesData, writeQueryData } from "@/lib/query/client";
+import { POLL, refreshQueries, writeQueriesData, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { statusMeta } from "@/lib/status";
 import type {
@@ -274,7 +274,7 @@ export default function FindingsPage() {
   });
   const stats = statsQuery.data ?? EMPTY_STATS;
   const statsLoaded = statsQuery.data !== undefined;
-  const refreshStats = () => void queryClient.invalidateQueries({ queryKey: queryKeys.findingStats(company) });
+  const refreshStats = () => void refreshQueries(queryClient, { queryKey: queryKeys.findingStats(company) });
 
   // One lightweight request covers all rows/views, avoiding per-row fetches of full retest history.
   const activeRetestsQuery = useQuery({
@@ -427,16 +427,16 @@ export default function FindingsPage() {
   const refreshAfterMutation = (finding: Finding, removed = false) => {
     if (view === "asset") {
       // The asset view doesn't poll, so recount the tree after a mutation too.
-      void queryClient.invalidateQueries({ queryKey: flatKey });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.findingAssetTree(filterQuery) });
+      void refreshQueries(queryClient, { queryKey: flatKey });
+      void refreshQueries(queryClient, { queryKey: queryKeys.findingAssetTree(filterQuery) });
       return;
     }
     if (view === "flat") {
       // When the last page is emptied, the out-of-range correction effect rolls the page number back and reloads.
-      void queryClient.invalidateQueries({ queryKey: flatKey });
+      void refreshQueries(queryClient, { queryKey: flatKey });
       return;
     }
-    void queryClient.invalidateQueries({ queryKey: queryKeys.findingGroups(groupsParams) });
+    void refreshQueries(queryClient, { queryKey: queryKeys.findingGroups(groupsParams) });
     const key = finding.task_id ?? UNASSIGNED_TASK;
     const groupPage = groupPages[key] ?? DEFAULT_GROUP_PAGE;
     const current = queryClient.getQueryData<FindingsPageData>(groupKeyOf(key, groupPage));
@@ -446,7 +446,7 @@ export default function FindingsPage() {
     if (groupPage.page > lastPage) {
       dispatch({ type: "groupPageChanged", key, page: lastPage, pageSize: groupPage.pageSize });
     } else {
-      void queryClient.invalidateQueries({ queryKey: groupKeyOf(key, groupPage), exact: true });
+      void refreshQueries(queryClient, { queryKey: groupKeyOf(key, groupPage), exact: true });
     }
   };
 
@@ -455,9 +455,9 @@ export default function FindingsPage() {
   React.useEffect(() => {
     if (lastRetestFingerprint.current === activeRetestFingerprint) return;
     lastRetestFingerprint.current = activeRetestFingerprint;
-    void queryClient.invalidateQueries({ queryKey: queryKeys.findingsPage(resultFilters) });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.findingGroups(filterQuery) });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.findingAssetTree(filterQuery) });
+    void refreshQueries(queryClient, { queryKey: queryKeys.findingsPage(resultFilters) });
+    void refreshQueries(queryClient, { queryKey: queryKeys.findingGroups(filterQuery) });
+    void refreshQueries(queryClient, { queryKey: queryKeys.findingAssetTree(filterQuery) });
   });
 
   React.useEffect(() => {
@@ -543,8 +543,8 @@ export default function FindingsPage() {
     onSuccess: (message) => {
       dispatch({ type: "selection/cleared" });
       toast.success(message);
-      void queryClient.invalidateQueries({ queryKey: flatKey });
-      if (view === "asset") void queryClient.invalidateQueries({ queryKey: queryKeys.findingAssetTree(filterQuery) });
+      void refreshQueries(queryClient, { queryKey: flatKey });
+      if (view === "asset") void refreshQueries(queryClient, { queryKey: queryKeys.findingAssetTree(filterQuery) });
       refreshStats();
     },
     onError: (e) => toast.error(t("Bulk update failed: {error}", { error: e.message })),

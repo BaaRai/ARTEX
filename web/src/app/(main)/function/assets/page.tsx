@@ -64,6 +64,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { httpHref } from "@/lib/http-href";
+import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { httpStatusTone } from "@/lib/status";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
@@ -149,10 +150,10 @@ export default function AssetsPage() {
 
   // Manual refresh: reload counts/companies and re-fetch the current page.
   const refresh = React.useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.companies() });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.assetCounts() });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.assetsAll() });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.searchAssetsAll() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.companies() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.assetCounts() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.assetsAll() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.searchAssetsAll() });
     dispatch({ type: "selection/cleared" });
   }, [queryClient]);
 

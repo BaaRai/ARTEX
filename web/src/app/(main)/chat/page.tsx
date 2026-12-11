@@ -63,7 +63,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
-import { POLL, writeQueryData } from "@/lib/query/client";
+import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
@@ -1107,7 +1107,7 @@ export default function ChatPage() {
   );
 
   const reloadConvs = React.useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.conversations() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.conversations() });
   }, [queryClient]);
 
   React.useEffect(() => {

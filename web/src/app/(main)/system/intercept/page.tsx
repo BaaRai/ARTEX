@@ -23,7 +23,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
-import { writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { InterceptAction, InterceptRule, JudgeConfig, JudgeDayUsage, Tool } from "@/lib/types";
 
@@ -205,7 +205,7 @@ function JudgeCard() {
             (j) => dispatch({ type: "configLoaded", cfg: j }),
             () => undefined,
           ),
-        queryClient.invalidateQueries({ queryKey: queryKeys.llmProfiles() }),
+        refreshQueries(queryClient, { queryKey: queryKeys.llmProfiles() }),
       ]);
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
@@ -462,7 +462,7 @@ export default function InterceptPage() {
     if (rulesError) toast.error(t("Failed to load interception rules"));
   }, [rulesError]);
 
-  const load = () => queryClient.invalidateQueries({ queryKey: queryKeys.interceptRules() });
+  const load = () => refreshQueries(queryClient, { queryKey: queryKeys.interceptRules() });
 
   React.useEffect(() => {
     if (form.match_type !== "regex" || !form.pattern) {

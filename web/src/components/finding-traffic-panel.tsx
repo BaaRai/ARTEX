@@ -31,7 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { FindingTraffic, TrafficEvidenceRole } from "@/lib/types";
 
@@ -61,7 +61,7 @@ export function FindingTrafficPanel({
   const trafficQuery = useQuery({ queryKey: trafficKey, queryFn: () => api.findingTraffic(findingId, contextTask) });
   const data = trafficQuery.data ?? null;
   const error = trafficQuery.isError && !trafficQuery.isFetching ? trafficQuery.error.message : "";
-  const reload = () => void queryClient.invalidateQueries({ queryKey: trafficKey });
+  const reload = () => void refreshQueries(queryClient, { queryKey: trafficKey });
 
   const change = useMutation({
     mutationFn: (action: () => Promise<FindingTraffic>) => action(),

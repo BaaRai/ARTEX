@@ -127,7 +127,7 @@ import { api } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
-import { POLL, writeQueryData } from "@/lib/query/client";
+import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
@@ -448,11 +448,11 @@ export default function TasksPage() {
   }, [tasks]);
 
   const load = React.useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.tasks(companyId) });
+    void refreshQueries(queryClient, { queryKey: queryKeys.tasks(companyId) });
   }, [companyId, queryClient]);
 
   const refreshCategoriesAndTasks = React.useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.taskCategories() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.taskCategories() });
     load();
   }, [load, queryClient]);
 
@@ -464,7 +464,7 @@ export default function TasksPage() {
         (current: Awaited<ReturnType<typeof api.tasks>> | undefined) =>
           current && { ...current, tasks: moveTaskCategory(current.tasks, taskID, category) },
       );
-      void queryClient.invalidateQueries({ queryKey: queryKeys.taskCategories() });
+      void refreshQueries(queryClient, { queryKey: queryKeys.taskCategories() });
     },
     [companyId, queryClient],
   );
@@ -1095,7 +1095,7 @@ function ConcurrencySettingsDialog() {
     mutationFn: (input: { enabled: boolean; limit: number }) =>
       api.setSettings({ task_concurrency_enabled: input.enabled, task_concurrency_limit: input.limit }),
     onSuccess: (_, input) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.settings() });
+      void refreshQueries(queryClient, { queryKey: queryKeys.settings() });
       toast.success(
         input.enabled
           ? t("Concurrency limit enabled: at most {count} tasks can run simultaneously", { count: input.limit })
@@ -1762,7 +1762,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
 
   const afterAction = () => {
     dispatch({ type: "selection/cleared" });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.taskArchives(archivesInput) });
+    void refreshQueries(queryClient, { queryKey: queryKeys.taskArchives(archivesInput) });
     onChanged();
   };
 

@@ -40,7 +40,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
-import { writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { MissingSkill, SkillItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -365,9 +365,9 @@ export default function SkillsPage() {
   const fileLoading = openFile !== null && fileQuery.isPending;
 
   const reload = () => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.skills() });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.missingSkills() });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.skillVisibilityAll() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.skills() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.missingSkills() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.skillVisibilityAll() });
   };
 
   // ── Upload a .zip skill ───────────────────────────────────────────────────
@@ -418,7 +418,7 @@ export default function SkillsPage() {
       return;
     }
     selectedAt.current = Date.now();
-    void queryClient.invalidateQueries({
+    void refreshQueries(queryClient, {
       queryKey: queryKeys.readSkillFile(selected.skill, selected.path),
       exact: true,
     });
