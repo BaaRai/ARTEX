@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BanIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -18,6 +19,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 import type { AssetInterceptKind, AssetInterceptRule } from "@/lib/types";
 
 import {
@@ -88,48 +90,42 @@ function frontValidate(form: RuleForm): string | null {
 
 export default function AssetInterceptPage() {
   const [state, dispatch] = React.useReducer(assetInterceptPageReducer, initialAssetInterceptPageState);
-  const { items: rules } = state.list;
-  const loading = !state.list.loaded;
   const { open, editing, form } = state.editor;
-  const saving = state.requests.save.pending;
 
-  const load = React.useCallback(async () => {
-    try {
-      dispatch({ type: "list/loaded", items: await api.assetInterceptRules() });
-    } catch {
-      toast.error(t("Failed to load asset interception rules"));
-    } finally {
-      dispatch({ type: "list/loadFinished" });
-    }
-  }, []);
+  const queryClient = useQueryClient();
+  const rulesQuery = useQuery({
+    queryKey: queryKeys.assetInterceptRules(),
+    queryFn: () =>
+      api.assetInterceptRules().catch((e: Error) => {
+        toast.error(t("Failed to load asset interception rules"));
+        throw e;
+      }),
+  });
+  const rules = rulesQuery.data ?? [];
+  const loading = rulesQuery.isPending;
+  const reload = () => void queryClient.invalidateQueries({ queryKey: queryKeys.assetInterceptRules() });
 
-  React.useEffect(() => {
-    void load();
-  }, [load]);
+  const save = useMutation({
+    mutationFn: async (payload: RuleForm) => {
+      if (editing) await api.updateAssetInterceptRule(editing.id, payload);
+      else await api.createAssetInterceptRule(payload);
+    },
+    onSuccess: () => {
+      toast.success(editing ? t("Rule updated") : t("Rule created"));
+      dispatch({ type: "editorOpenChanged", open: false });
+      reload();
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const saving = save.isPending;
 
-  async function handleSave() {
+  function handleSave() {
     const err = frontValidate(form);
     if (err) {
       toast.error(err);
       return;
     }
-    const payload = { ...form, pattern: form.pattern.trim() };
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      if (editing) {
-        await api.updateAssetInterceptRule(editing.id, payload);
-        toast.success(t("Rule updated"));
-      } else {
-        await api.createAssetInterceptRule(payload);
-        toast.success(t("Rule created"));
-      }
-      dispatch({ type: "editorOpenChanged", open: false });
-      void load();
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+    save.mutate({ ...form, pattern: form.pattern.trim() });
   }
 
   async function handleDelete(rule: AssetInterceptRule) {
@@ -142,7 +138,7 @@ export default function AssetInterceptPage() {
     try {
       await api.deleteAssetInterceptRule(rule.id);
       toast.success(t("Rule deleted"));
-      void load();
+      reload();
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -151,7 +147,7 @@ export default function AssetInterceptPage() {
   async function handleToggle(rule: AssetInterceptRule) {
     try {
       await api.toggleAssetInterceptRule(rule.id, !rule.enabled);
-      void load();
+      reload();
     } catch (e) {
       toast.error((e as Error).message);
     }
