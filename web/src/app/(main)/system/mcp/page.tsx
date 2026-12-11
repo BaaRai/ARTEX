@@ -39,7 +39,8 @@ export default function MCPPage() {
   const serversQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
   const servers = serversQuery.data ?? [];
   const serversFresh = useFreshRead(queryKeys.mcpServers());
-  const [mountedAt] = React.useState(Date.now);
+  const [readSince, setReadSince] = React.useState<number | null>(null);
+  const lastFailure = React.useRef(new Map<number, string>());
   const visibilityQueries = useQueries({
     queries: servers.map((s) => ({
       queryKey: queryKeys.resourceVisibility("mcp", s.id),
@@ -52,11 +53,16 @@ export default function MCPPage() {
   servers.forEach((s, i) => {
     const result = visibilityQueries[i];
     visibility[s.id] = result?.data ?? [];
-    visibilityConfirmed[s.id] = serversFresh && !!result?.isSuccess && result.dataUpdatedAt >= mountedAt;
-    if (result?.isError) visibilityFailures.push(`${s.name}: ${result.error.message}`);
+    visibilityConfirmed[s.id] =
+      readSince !== null && !!result?.isSuccess && !result.isFetching && result.dataUpdatedAt > readSince;
+    if (result?.error) lastFailure.current.set(s.id, result.error.message);
+    if (result && result.errorUpdatedAt > result.dataUpdatedAt) {
+      visibilityFailures.push(`${s.name}: ${lastFailure.current.get(s.id) ?? ""}`);
+    }
   });
   const visibilityFailure = visibilityFailures.join("; ");
   React.useEffect(() => {
+    setReadSince(Date.now());
     void refreshQueries(queryClient, { queryKey: queryKeys.resourceVisibilityOf("mcp") });
   }, [queryClient]);
   React.useEffect(() => {
@@ -237,9 +243,11 @@ export default function MCPPage() {
     }
   }
 
+  const canToggleVisibility = (serverId: number, on: boolean) => visibilityConfirmed[serverId] && (on || serversFresh);
+
   async function toggleVisibility(serverId: number, agentId: string, agentName: string) {
-    if (!visibilityConfirmed[serverId]) return;
     const on = (visibility[serverId] ?? []).includes(agentId);
+    if (!canToggleVisibility(serverId, on)) return;
     try {
       await api.toggleVisibility(agentId, "mcp", serverId, !on);
       toast.success(
@@ -484,7 +492,7 @@ export default function MCPPage() {
                       <Checkbox
                         aria-label={a.name}
                         checked={(visibility[s.id] ?? []).includes(a.id)}
-                        disabled={!visibilityConfirmed[s.id]}
+                        disabled={!canToggleVisibility(s.id, (visibility[s.id] ?? []).includes(a.id))}
                         onCheckedChange={() => toggleVisibility(s.id, a.id, a.name)}
                       />
                       {a.name}
