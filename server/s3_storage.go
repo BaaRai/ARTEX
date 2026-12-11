@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,7 @@ type s3StorageConfig struct {
 	AccessKeyID                  string `json:"access_key_id"`
 	SecretAccessKey              string `json:"secret_access_key"`
 	ForcePathStyle               bool   `json:"force_path_style"`
+	InsecureSkipVerify           bool   `json:"insecure_skip_verify"`
 	CryptEnabled                 bool   `json:"crypt_enabled"`
 	CryptPassword                string `json:"crypt_password"`
 	CryptSalt                    string `json:"crypt_salt"`
@@ -208,6 +210,12 @@ func buildS3Client(ctx context.Context, cfg s3StorageConfig, useTor bool) (*s3.C
 
 	httpClient := awshttp.NewBuildableClient().WithTransportOptions(func(t *http.Transport) {
 		t.ResponseHeaderTimeout = 60 * time.Second
+		if cfg.InsecureSkipVerify {
+			if t.TLSClientConfig == nil {
+				t.TLSClientConfig = &tls.Config{}
+			}
+			t.TLSClientConfig.InsecureSkipVerify = true
+		}
 		if torDialer != nil {
 			t.Proxy = nil
 			if cd, ok := torDialer.(proxy.ContextDialer); ok {

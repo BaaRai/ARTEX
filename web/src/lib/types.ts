@@ -364,6 +364,7 @@ export interface S3StorageConfig {
   access_key_id: string;
   secret_access_key: string;
   force_path_style: boolean;
+  insecure_skip_verify?: boolean;
   crypt_enabled: boolean;
   crypt_password: string;
   crypt_salt: string;

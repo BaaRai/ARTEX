@@ -32,6 +32,7 @@ export const EMPTY_S3_CONFIG: S3StorageConfig = {
   access_key_id: "",
   secret_access_key: "",
   force_path_style: false,
+  insecure_skip_verify: false,
   crypt_enabled: false,
   crypt_password: "",
   crypt_salt: "",
@@ -192,6 +193,17 @@ export function S3ConfigDialog({
               id="s3-path-style"
               checked={form.force_path_style}
               onCheckedChange={(v) => patch({ force_path_style: v })}
+            />
+          </div>
+
+          <div className="flex items-center justify-between rounded-md border px-3 py-2">
+            <Label htmlFor="s3-insecure-tls" className="text-xs font-normal">
+              {t("Skip TLS certificate verification (self-signed HTTPS)")}
+            </Label>
+            <Switch
+              id="s3-insecure-tls"
+              checked={Boolean(form.insecure_skip_verify)}
+              onCheckedChange={(v) => patch({ insecure_skip_verify: v })}
             />
           </div>
 
