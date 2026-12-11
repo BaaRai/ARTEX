@@ -26,6 +26,8 @@ import type { MCPServer } from "@/lib/types";
 
 import { type FormState, initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
 
+const VISIBILITY_TOAST = "mcp-visibility-failed";
+
 export default function MCPPage() {
   const [state, dispatch] = React.useReducer(mcpPageReducer, initialMCPPageState);
   const { open, editing, tab, form } = state.editor; // editing null = add mode
@@ -46,13 +48,38 @@ export default function MCPPage() {
   });
   const visibility: Record<number, string[]> = {};
   const visibilityConfirmed: Record<number, boolean> = {};
+  const visibilityFailures: string[] = [];
   servers.forEach((s, i) => {
     const result = visibilityQueries[i];
     visibility[s.id] = result?.data ?? [];
-    visibilityConfirmed[s.id] = !!result?.isSuccess && result.dataUpdatedAt >= mountedAt;
+    visibilityConfirmed[s.id] = serversFresh && !!result?.isSuccess && result.dataUpdatedAt >= mountedAt;
+    if (result?.isError) visibilityFailures.push(`${s.name}: ${result.error.message}`);
   });
-  const visibilityError = visibilityQueries.find((result) => result.isError) ?? { error: null, errorUpdatedAt: 0 };
-  useQueryErrorToast(visibilityError, (message) => t("Load failed: {error}", { error: message }));
+  const visibilityFailure = visibilityFailures.join("; ");
+  React.useEffect(() => {
+    void refreshQueries(queryClient, { queryKey: queryKeys.resourceVisibilityOf("mcp") });
+  }, [queryClient]);
+  React.useEffect(() => {
+    if (!visibilityFailure) {
+      toast.dismiss(VISIBILITY_TOAST);
+      return;
+    }
+    toast.error(t("Load failed: {error}", { error: visibilityFailure }), {
+      id: VISIBILITY_TOAST,
+      duration: Number.POSITIVE_INFINITY,
+      action: {
+        label: t("Retry"),
+        onClick: (event) => {
+          event.preventDefault();
+          void queryClient.refetchQueries({
+            queryKey: queryKeys.resourceVisibilityOf("mcp"),
+            predicate: (query) => query.state.status === "error",
+          });
+        },
+      },
+    });
+  }, [visibilityFailure, queryClient]);
+  React.useEffect(() => () => void toast.dismiss(VISIBILITY_TOAST), []);
   const toolsQuery = useQuery({
     queryKey: queryKeys.mcpTools(editing?.id ?? 0),
     queryFn: () => api.mcpTools(editing?.id ?? 0),
