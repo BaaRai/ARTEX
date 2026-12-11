@@ -7,7 +7,6 @@
     "run_seconds": 1200,
     "tools": [
       "task_brief",
-      "network_access",
       "list_assets",
       "insert_assets",
       "record_fact",
@@ -27,7 +26,6 @@
     "tools": [
       "task_brief",
       "get_intent_context",
-      "network_access",
       "list_assets",
       "insert_assets",
       "record_fact",
@@ -36,7 +34,9 @@
       "report_finding",
       "knowledge_lookup",
       "search_all_worker_traces",
-      "ingest_scan_output"
+      "ingest_scan_output",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive"
@@ -52,7 +52,6 @@
     "tools": [
       "task_brief",
       "get_intent_context",
-      "network_access",
       "list_assets",
       "insert_assets",
       "record_fact",
@@ -62,7 +61,9 @@
       "knowledge_lookup",
       "search_all_worker_traces",
       "save_task_credential",
-      "list_task_credentials"
+      "list_task_credentials",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive",
@@ -79,7 +80,6 @@
     "tools": [
       "task_brief",
       "get_intent_context",
-      "network_access",
       "list_assets",
       "insert_assets",
       "record_fact",
@@ -88,7 +88,9 @@
       "report_finding",
       "knowledge_lookup",
       "save_task_credential",
-      "list_task_credentials"
+      "list_task_credentials",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive",
@@ -105,7 +107,6 @@
     "tools": [
       "task_brief",
       "get_intent_context",
-      "network_access",
       "list_assets",
       "insert_assets",
       "record_fact",
@@ -114,7 +115,9 @@
       "report_finding",
       "knowledge_lookup",
       "save_task_credential",
-      "list_task_credentials"
+      "list_task_credentials",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive",
@@ -131,13 +134,14 @@
     "tools": [
       "task_brief",
       "get_intent_context",
-      "network_access",
       "list_assets",
       "record_fact",
       "record_coverage",
       "list_findings",
       "report_finding",
-      "knowledge_lookup"
+      "knowledge_lookup",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive"
@@ -153,13 +157,14 @@
     "tools": [
       "task_brief",
       "get_intent_context",
-      "network_access",
       "list_assets",
       "record_fact",
       "record_coverage",
       "list_findings",
       "report_finding",
-      "knowledge_lookup"
+      "knowledge_lookup",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive",
@@ -176,13 +181,14 @@
     "tools": [
       "task_brief",
       "get_intent_context",
-      "network_access",
       "list_assets",
       "record_fact",
       "record_coverage",
       "list_findings",
       "report_finding",
-      "knowledge_lookup"
+      "knowledge_lookup",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive",
@@ -199,13 +205,14 @@
     "tools": [
       "task_brief",
       "get_intent_context",
-      "network_access",
       "list_assets",
       "record_fact",
       "record_coverage",
       "list_findings",
       "report_finding",
-      "knowledge_lookup"
+      "knowledge_lookup",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive",
@@ -221,7 +228,6 @@
     "run_seconds": 1200,
     "tools": [
       "task_brief",
-      "network_access",
       "list_assets",
       "insert_assets",
       "record_fact",
@@ -229,7 +235,9 @@
       "list_findings",
       "report_finding",
       "knowledge_lookup",
-      "ingest_scan_output"
+      "ingest_scan_output",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive"
@@ -245,13 +253,14 @@
     "tools": [
       "task_brief",
       "get_intent_context",
-      "network_access",
       "list_assets",
       "record_fact",
       "record_coverage",
       "list_findings",
       "report_finding",
-      "knowledge_lookup"
+      "knowledge_lookup",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive",
@@ -268,13 +277,14 @@
     "tools": [
       "task_brief",
       "get_intent_context",
-      "network_access",
       "list_assets",
       "record_fact",
       "record_coverage",
       "list_findings",
       "report_finding",
-      "knowledge_lookup"
+      "knowledge_lookup",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive"
@@ -290,13 +300,14 @@
     "tools": [
       "task_brief",
       "get_intent_context",
-      "network_access",
       "list_assets",
       "record_fact",
       "record_coverage",
       "list_findings",
       "report_finding",
-      "knowledge_lookup"
+      "knowledge_lookup",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive"
@@ -311,13 +322,14 @@
     "run_seconds": 1200,
     "tools": [
       "task_brief",
-      "network_access",
       "list_assets",
       "record_fact",
       "record_coverage",
       "list_findings",
       "report_finding",
-      "knowledge_lookup"
+      "knowledge_lookup",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive"
@@ -336,7 +348,8 @@
       "list_findings",
       "list_assets",
       "knowledge_lookup",
-      "node_detail"
+      "node_detail",
+      "get_finding_traffic"
     ],
     "skills": [
       "evidence-grade-offensive"
@@ -371,7 +384,12 @@
       "task_brief",
       "list_findings",
       "list_assets",
-      "knowledge_lookup"
+      "knowledge_lookup",
+      "bind_finding_traffic",
+      "get_finding_traffic",
+      "traffic_search",
+      "traffic_get",
+      "update_finding_report"
     ],
     "skills": [
       "evidence-grade-offensive",
@@ -388,13 +406,15 @@
     "tools": [
       "task_brief",
       "get_intent_context",
-      "network_access",
       "list_findings",
       "list_assets",
       "record_coverage",
-      "report_finding",
       "ingest_scan_output",
-      "knowledge_lookup"
+      "knowledge_lookup",
+      "get_finding_retest_context",
+      "record_finding_retest_result",
+      "traffic_search",
+      "traffic_get"
     ],
     "skills": [
       "evidence-grade-offensive"
