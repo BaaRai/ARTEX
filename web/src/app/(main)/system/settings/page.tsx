@@ -50,7 +50,7 @@ export default function SystemSettingsPage() {
 
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
-  const loaded = !settingsQuery.isPending;
+  const loaded = settingsQuery.isFetchedAfterMount;
   React.useEffect(() => {
     const s = settingsQuery.data;
     if (!s || !settingsQuery.dataUpdatedAt) return;

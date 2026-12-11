@@ -58,7 +58,6 @@ export const queryKeys = {
     ["llmRecords", q] as const,
   llmRecordDetail: (id: number) => ["llmRecordDetail", id] as const,
   llmTasks: () => ["llmTasks"] as const,
-  workspaceList: (path: string) => ["workspaceList", path] as const,
   trafficExchange: (id: string) => ["trafficExchange", id] as const,
   trafficHooks: () => ["trafficHooks"] as const,
   trafficHookVersions: (id: number) => ["trafficHookVersions", id] as const,
