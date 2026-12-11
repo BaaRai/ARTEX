@@ -430,13 +430,21 @@ export default function SystemSettingsPage() {
                   onChange={(e) => dispatch({ type: "retentionChanged", value: e.target.value })}
                 />
               </div>
-              <Button variant="outline" disabled={!loaded || !!loadError || savingRetention || pruning} onClick={saveRetention}>
+              <Button
+                variant="outline"
+                disabled={!loaded || !!loadError || savingRetention || pruning}
+                onClick={saveRetention}
+              >
                 {savingRetention ? t("Saving…") : t("Save")}
               </Button>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">{t("Prune now uses the saved retention window.")}</span>
-              <Button variant="outline" disabled={!loaded || !!loadError || savingRetention || pruning} onClick={pruneTraffic}>
+              <Button
+                variant="outline"
+                disabled={!loaded || !!loadError || savingRetention || pruning}
+                onClick={pruneTraffic}
+              >
                 {pruning ? t("Pruning…") : t("Prune now")}
               </Button>
             </div>
