@@ -50,7 +50,7 @@ Fonte única de verdade entre o recon manual do operador (novembro/dezembro, fro
 
 ## 5. Índice de evidências
 
-**Manuais (nesta máquina):** `Downloads\STATUS1.md` · `Downloads\contract-gaps.md` · `Downloads\risk-matrix.md` (taxonomia 9 riscos + ranking executivo + odds) · `Downloads\pro-api-map.md` (mapa completo de rotas do Pro + facade futures + ToS gating) · `Downloads\admin-panel-urls.md` (inventário tier 1-3 de painéis + hosts dnexo.xyz/.net/trdnexo-dev). A pasta `nexo-recon/` completa **continua não localizada nesta máquina** (busca profundidade 4) → vive no servidor da frota; os artefatos-chave já estão locais, o restante (evidence/*.json/logs dos miners) entra no índice quando o operador indicar o caminho.
+**Manuais (nesta máquina):** `Downloads\STATUS1.md` · `Downloads\contract-gaps.md` · `Downloads\risk-matrix.md` (taxonomia 9 riscos + ranking executivo + odds) · `Downloads\pro-api-map.md` (mapa completo de rotas do Pro + facade futures + ToS gating) · `Downloads\admin-panel-urls.md` (inventário tier 1-3 de painéis + hosts dnexo.xyz/.net/trdnexo-dev). A pasta `nexo-recon/` completa **não existe** — o operador confirmou (11/12) que **não tem** a pasta (nem nesta máquina, nem no servidor da frota; a premissa de que "vive no servidor" não se confirmou). Os artefatos-chave já são os locais acima e o índice de evidências fica **completo com o que existe** — o "restante" (evidence/*.json/logs dos miners) era phantom, nunca materializou.
 
 **ARTEX (repo):** `docs/triage-onda21-report.md` (`c833a6fe`) · `docs/audit-20261206-pos-onda10.md` (régua do C) · `CHANGELOG.md` (ledger com hashes) · findings 158-166 + facts 143 (task 24) · wave 22 = `402569ad`.
 
@@ -60,7 +60,7 @@ Fonte única de verdade entre o recon manual do operador (novembro/dezembro, fro
 - **Custo**: mesmo worker deepseek ($0,011/call) → caçada on-chain ≈ caçada HTTP em preço; sem perfil novo.
 - **Desenho**: task SEPARADA (não contamina a cobertura da 24) · **herda** a 24 via `source_task_ids` (knowledge graph compartilhado: findings/facts read-only) · scope = 3 hosts RPC + keyword · goals = pendências do contract-gaps + re-verificação de papéis (5811 reescrita 09/12: impl Bridge já fechada pelo recon manual → agora = origem da custody f6901089) · na task 24: 5820 (prime) + **5838** (replay/IDOR linha 8) + **5839** (inventário painéis) · descrição carrega o mapa (veredatos) → planner consome, não re-deriva; "não re-minerar" está escrito na própria goal 5819.
 - **Custo de token da consolidação**: este doc ≈ 1 leitura de planner; o alternativo (re-derivar tudo) ≈ re-mineração de ~250M assinaturas em contexto.
-- **Abertos do operador**: caminho da pasta `nexo-recon/` (evidências) + status da frota de miners no servidor (xrp-reuse-v2/kreuse3/4/ec78/tron).
+- **Abertos do operador**: ~~caminho da pasta `nexo-recon/` (evidências)~~ → **fechado 11/12**: o operador **não tem** a pasta (phantom; os artefatos-chave já são locais, o índice fica completo com o que existe). Ainda em aberto: status da frota de miners no servidor (xrp-reuse-v2/kreuse3/4/ec78/tron).
 
 ## 7. Fallback Anthropic
 

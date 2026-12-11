@@ -90,10 +90,11 @@ Leitura: opus = 58% do custo em 1,4% das calls (a lane frontier cara); deepseek 
   HOT-WALLET/SIGNER-SERVICE → HIGH) + a leitura F3 ao vivo ("a chave assina offline, um bot EOA
   entrega" → coerente com signer-service OU HSM/KMS com relayer dedicado). **A nomeação é do dono**
   (`docs/xbow-validacao-ledger.md:192`).
-- **`nexo-recon/`:** confirmado que **não existe em `C:\Users\Administrator`** (busca no
-  user-profile inteiro) — vive no **servidor da frota** (`docs/nexo-consolidated.md:53,63`). Os
-  artefatos-chave já estão locais (`Downloads\`: STATUS/STATUS1/contract-gaps/risk-matrix/
-  pro-api-map/admin-panel-urls). Pendência = o caminho no servidor (operador).
+- **`nexo-recon/`:** **fechado 11/12** — o operador confirmou que **não tem** a pasta (nem
+  `C:\Users\Administrator`, nem o servidor da frota; a premissa "vive no servidor" não se
+  confirmou). Os artefatos-chave já são locais (`Downloads\`: STATUS/STATUS1/contract-gaps/
+  risk-matrix/pro-api-map/admin-panel-urls); o índice de evidências fica completo com o que
+  existe (o "restante" evidence/*.json/logs dos miners era phantom, nunca materializou).
 
 ## 7. Monitor + garimpe on-chain + os negados (acompanhamento ~19:1xZ)
 
@@ -138,6 +139,6 @@ Depois das marteladas acima, o operador pediu: verificar a NEXO "tudo dela", aco
 
 ## O que ficou com o operador
 1. Reconciliar os consoles de faturamento (a base = $659,24/7d acima).
-2. O caminho do `nexo-recon/` no servidor da frota.
+2. ~~O caminho do `nexo-recon/` no servidor da frota.~~ → **fechado 11/12**: o operador não tem a pasta (phantom; artefatos-chave já locais, índice completo).
 3. O `CUSTODY_F6901089_CLASS` do W1 (dono da Nexo nomeia).
 4. Decidir PR do fork → BaaRai (origin deu 403).
