@@ -75,6 +75,25 @@ func TestTrafficRetentionSettingsAndPrune(t *testing.T) {
 		}
 	}
 
+	// A window longer than the Unix epoch is accepted and prunes nothing; it
+	// must not turn into a 500.
+	if w := request("PUT", "/api/settings", `{"traffic_retention_days":36500}`); w.Code != 200 {
+		t.Fatalf("PUT traffic_retention_days=36500: HTTP %d %s", w.Code, w.Body.String())
+	}
+	w = request("POST", "/api/traffic/retention/run", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST retention/run with a pre-epoch cutoff: HTTP %d %s", w.Code, w.Body.String())
+	}
+	var longWindow struct {
+		Deleted int `json:"deleted"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &longWindow); err != nil {
+		t.Fatal(err)
+	}
+	if longWindow.Deleted != 0 {
+		t.Fatalf("pre-epoch cutoff deleted %d exchanges, want 0", longWindow.Deleted)
+	}
+
 	// 0 disables retention; pruning then has no window to apply.
 	if w := request("PUT", "/api/settings", `{"traffic_retention_days":0}`); w.Code != 200 {
 		t.Fatalf("PUT traffic_retention_days=0: HTTP %d %s", w.Code, w.Body.String())

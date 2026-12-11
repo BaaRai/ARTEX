@@ -1790,7 +1790,9 @@ func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
 	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
-	legacy, err := t.hostTrees(`ts < ?`, cutoffUnix)
+	// Only a host whose every exchange is expired may have its legacy tree
+	// staged: a directory shared with a retained row still holds its bodies.
+	legacy, err := t.hostTrees(`ts < ? AND host NOT IN (SELECT host FROM exchanges WHERE ts >= ?)`, cutoffUnix, cutoffUnix)
 	if err != nil {
 		return 0, err
 	}
