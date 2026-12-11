@@ -198,28 +198,28 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }).data ?? [];
 
   const goalSave = useMutation({
-    mutationFn: (goal: TaskGoal | null) =>
+    mutationFn: ({ task, goal }: { task: string; goal: TaskGoal | null }) =>
       goal
-        ? api.updateGoal(taskId, goal.id, editText.trim(), editVuln.trim() || undefined)
-        : api.addGoal(taskId, goalText.trim(), goalVuln.trim() || undefined),
-    onSuccess: (_, goal) => {
+        ? api.updateGoal(task, goal.id, editText.trim(), editVuln.trim() || undefined)
+        : api.addGoal(task, goalText.trim(), goalVuln.trim() || undefined),
+    onSuccess: (_, { task, goal }) => {
       dispatch({ type: goal ? "goalEditCancelled" : "goalAdded" });
-      return refreshQueries(queryClient, { queryKey: queryKeys.taskGoals(taskId) });
+      return refreshQueries(queryClient, { queryKey: queryKeys.taskGoals(task) });
     },
   });
   const goalBusy = goalSave.isPending;
   const goalErr = goalSave.isError
-    ? errorText(goalSave.error, goalSave.variables ? t("Failed to save") : t("Failed to add"))
+    ? errorText(goalSave.error, goalSave.variables?.goal ? t("Failed to save") : t("Failed to add"))
     : "";
 
   const addGoal = () => {
     if (!goalText.trim()) return;
-    goalSave.mutate(null);
+    goalSave.mutate({ task: taskId, goal: null });
   };
 
   const saveEditGoal = (g: TaskGoal) => {
     if (!editText.trim()) return;
-    goalSave.mutate(g);
+    goalSave.mutate({ task: taskId, goal: g });
   };
 
   const removeGoal = async (g: TaskGoal) => {
@@ -237,28 +237,28 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const constraintSave = useMutation({
-    mutationFn: (constraint: TaskConstraint | null) =>
+    mutationFn: ({ task, constraint }: { task: string; constraint: TaskConstraint | null }) =>
       constraint
-        ? api.updateConstraint(taskId, constraint.id, editConText.trim(), editConKind)
-        : api.addConstraint(taskId, conText.trim(), conKind),
-    onSuccess: (_, constraint) => {
+        ? api.updateConstraint(task, constraint.id, editConText.trim(), editConKind)
+        : api.addConstraint(task, conText.trim(), conKind),
+    onSuccess: (_, { task, constraint }) => {
       dispatch({ type: constraint ? "constraintEditCancelled" : "constraintAdded" });
-      return refreshQueries(queryClient, { queryKey: queryKeys.taskConstraints(taskId) });
+      return refreshQueries(queryClient, { queryKey: queryKeys.taskConstraints(task) });
     },
   });
   const conBusy = constraintSave.isPending;
   const conErr = constraintSave.isError
-    ? errorText(constraintSave.error, constraintSave.variables ? t("Failed to save") : t("Failed to add"))
+    ? errorText(constraintSave.error, constraintSave.variables?.constraint ? t("Failed to save") : t("Failed to add"))
     : "";
 
   const addConstraint = () => {
     if (!conText.trim()) return;
-    constraintSave.mutate(null);
+    constraintSave.mutate({ task: taskId, constraint: null });
   };
 
   const saveEditConstraint = (c: TaskConstraint) => {
     if (!editConText.trim()) return;
-    constraintSave.mutate(c);
+    constraintSave.mutate({ task: taskId, constraint: c });
   };
 
   const removeConstraint = async (c: TaskConstraint) => {

@@ -46,16 +46,16 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
   const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.taskCredentials(taskId) });
 
   const addCredential = useMutation({
-    mutationFn: () =>
-      api.addTaskCredential(taskId, {
+    mutationFn: (task: string) =>
+      api.addTaskCredential(task, {
         domain: domain.trim(),
         username: username.trim(),
         password, // empty = "agent generates and records it"
         note: note.trim(),
       }),
-    onSuccess: () => {
+    onSuccess: (_, task) => {
       dispatch({ type: "credentialAdded" });
-      reload();
+      void refreshQueries(queryClient, { queryKey: queryKeys.taskCredentials(task) });
     },
     onError: (e) => dispatch({ type: "failed", error: e.message }),
   });
@@ -63,7 +63,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
 
   function add() {
     if (!domain.trim() || !username.trim()) return;
-    addCredential.mutate();
+    addCredential.mutate(taskId);
   }
 
   async function remove(id: number) {

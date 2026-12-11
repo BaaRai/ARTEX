@@ -510,13 +510,14 @@ export function SessionsTab({
     [tokenStats?.sessions],
   );
   // Before the first success, recent activity remains a conservative fallback.
+  const chatStatusQuery = useQuery({
+    queryKey: queryKeys.chatStatus(taskId),
+    queryFn: () => api.chatStatus(taskId),
+    refetchInterval: 2000,
+    ...POLL,
+  });
   const mainChatRunning =
-    useQuery({
-      queryKey: queryKeys.chatStatus(taskId),
-      queryFn: () => api.chatStatus(taskId),
-      refetchInterval: 2000,
-      ...POLL,
-    }).data?.running ?? null;
+    chatStatusQuery.isSuccess && chatStatusQuery.isFetchedAfterMount ? (chatStatusQuery.data?.running ?? null) : null;
   const llmResolutions =
     useQuery({
       queryKey: queryKeys.taskLLMResolution(taskId),

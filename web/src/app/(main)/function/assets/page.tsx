@@ -1051,11 +1051,13 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
     [preservedScopeRules, scopeText],
   );
 
-  React.useEffect(() => {
-    if (!open) return;
-    setScopeText(savedScopeText(company));
-    setReason("");
-  }, [open, company]);
+  const changeOpen = (next: boolean) => {
+    if (next) {
+      setScopeText(savedScopeText(company));
+      setReason("");
+    }
+    setOpen(next);
+  };
 
   const submit = async () => {
     if (parsedScope.errors.length > 0) {
@@ -1079,7 +1081,7 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
         <Button variant="outline" size="sm" className="h-7">
           {t("Edit")}

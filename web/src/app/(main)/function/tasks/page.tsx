@@ -473,13 +473,15 @@ export default function TasksPage() {
   );
 
   const loadedCategories = categoriesQuery.data;
+  const categoriesFresh =
+    categoriesQuery.isSuccess && categoriesQuery.isFetchedAfterMount && !categoriesQuery.isFetching;
   React.useEffect(() => {
-    if (!loadedCategories) return;
+    if (!loadedCategories || !categoriesFresh) return;
     if (categoryFilter === "all" || categoryFilter === UNCATEGORIZED_VALUE) return;
     if (!loadedCategories.some((category) => String(category.id) === categoryFilter)) {
       dispatch({ type: "filtersChanged", patch: { category: "all" } });
     }
-  }, [loadedCategories, categoryFilter]);
+  }, [loadedCategories, categoriesFresh, categoryFilter]);
 
   // Only tick every second when there really is a running task — otherwise "duration" is static, and an idle tick would
   // re-render the whole table for nothing.
@@ -1719,11 +1721,16 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const archives = archivesQuery.data?.items ?? NO_ARCHIVES;
   const total = archivesQuery.data?.total ?? 0;
   const loading = archivesQuery.isPending;
+  const archivesFresh =
+    archivesQuery.isSuccess &&
+    !archivesQuery.isPlaceholderData &&
+    archivesQuery.isFetchedAfterMount &&
+    !archivesQuery.isFetching;
 
   React.useEffect(() => {
-    if (!archivesQuery.isSuccess || archivesQuery.isPlaceholderData) return;
+    if (!archivesFresh) return;
     dispatch({ type: "selection/pruned", keep: archives.map((archive) => archive.id) });
-  }, [archives, archivesQuery.isSuccess, archivesQuery.isPlaceholderData]);
+  }, [archives, archivesFresh]);
 
   React.useEffect(() => {
     if (archivesQuery.error && archivesQuery.errorUpdatedAt) {

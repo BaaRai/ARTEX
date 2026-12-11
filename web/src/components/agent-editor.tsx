@@ -83,6 +83,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const queryClient = useQueryClient();
   const agentQuery = useQuery({ queryKey: queryKeys.getAgent(agentKey), queryFn: () => api.getAgent(agentKey) });
   const detail = agentQuery.isError ? null : (agentQuery.data ?? null);
+  const visibilityFresh = agentQuery.isSuccess && agentQuery.isFetchedAfterMount;
   const loaded = !agentQuery.isPending;
   const { versions, variables, llmProfiles } = agentLists(agentQuery.data);
   const {
@@ -229,6 +230,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     dispatch({ type: "visibilityChanged", patch: { mcp: nextMcp, skill: nextSkill } });
     try {
       await api.setAgentVisibility(agentKey, nextMcp, nextSkill);
+      void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey), refetchType: "none" });
       toast.success(okMsg);
       onSaved?.(); // refresh the list so the card's MCP/Skill counts stay in sync
     } catch (e) {
@@ -237,6 +239,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     }
   }
   function toggleMcp(id: number) {
+    if (!visibilityFresh) return;
     const on = mcpVisible.includes(id);
     const name = mcp.find((m) => m.id === id)?.name ?? String(id);
     void applyVis(
@@ -246,6 +249,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     );
   }
   function toggleSkill(name: string) {
+    if (!visibilityFresh) return;
     const on = skillVisible.includes(name);
     void applyVis(
       mcpVisible,
@@ -783,6 +787,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               <Checkbox
                 aria-label={m.name}
                 checked={mcpVisible.includes(m.id)}
+                disabled={!visibilityFresh}
                 onCheckedChange={() => toggleMcp(m.id)}
               />
               {m.name}
@@ -802,6 +807,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               <Checkbox
                 aria-label={s.name}
                 checked={skillVisible.includes(s.name)}
+                disabled={!visibilityFresh}
                 onCheckedChange={() => toggleSkill(s.name)}
               />
               <span className="font-mono text-xs">{s.name}</span>

@@ -164,16 +164,16 @@ function JudgeCard() {
   const configQuery = useQuery({ queryKey: queryKeys.interceptGetJudgeConfig(), queryFn: api.interceptGetJudgeConfig });
   const profilesQuery = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles });
   const profiles = profilesQuery.data ?? [];
-  const loading = !configQuery.isFetchedAfterMount || configQuery.isError || profilesQuery.isPending;
+  const [seeded, setSeeded] = React.useState(false);
+  const loading = !seeded || profilesQuery.isPending;
   const loadError = configQuery.error ?? profilesQuery.error;
   const judgeConfig = configQuery.data;
 
-  const seeded = React.useRef(false);
   React.useEffect(() => {
-    if (seeded.current || !judgeConfig || !configQuery.isFetchedAfterMount || !configQuery.isSuccess) return;
-    seeded.current = true;
+    if (seeded || !judgeConfig || !configQuery.isFetchedAfterMount || !configQuery.isSuccess) return;
+    setSeeded(true);
     dispatch({ type: "configLoaded", cfg: judgeConfig });
-  }, [judgeConfig, configQuery.isFetchedAfterMount, configQuery.isSuccess]);
+  }, [seeded, judgeConfig, configQuery.isFetchedAfterMount, configQuery.isSuccess]);
 
   React.useEffect(() => {
     if (loadError) toast.error(t("Failed to load model fallback config: {error}", { error: loadError.message }));

@@ -389,7 +389,8 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   const rows = (!dslError && listQuery.data?.assets) || NO_ASSETS;
   const total = (!dslError && listQuery.data?.total) || 0;
   const counts = countsQuery.data ?? NO_COUNTS;
-  const loaded = !refreshing && !listQuery.isPending && !countsQuery.isPending;
+  const loaded =
+    !(refreshing && (listQuery.isFetching || countsQuery.isFetching)) && !listQuery.isPending && !countsQuery.isPending;
   const loading = listQuery.isFetching || countsQuery.isFetching;
 
   React.useEffect(() => {
