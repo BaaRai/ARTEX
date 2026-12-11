@@ -199,7 +199,7 @@ func extraBindsTestDirs(t *testing.T) (wsRoot, auditRoot, kbRoot, kb, realKB str
 func TestWorkerExtraBindsAppendsResolvedReadOnly(t *testing.T) {
 	wsRoot, auditRoot, kbRoot, kb, realKB := extraBindsTestDirs(t)
 	t.Setenv(EnvWorkerExtraBindRoots, kbRoot)
-	t.Setenv(EnvWorkerExtraBinds, kb+":/workspace/kb")
+	t.Setenv(EnvWorkerExtraBinds, kb+":/mnt/extra/kb")
 
 	b := newExtraBindsBackend(t, DockerConfig{
 		WorkspaceRoot: wsRoot,
@@ -208,8 +208,8 @@ func TestWorkerExtraBindsAppendsResolvedReadOnly(t *testing.T) {
 		{Type: "bind", Source: kbRoot, Destination: kbRoot}, // identity-mounted allow root
 	}))
 
-	got := b.workerExtraBinds(context.Background(), "t1")
-	want := []string{realKB + ":/workspace/kb:ro"}
+	got := b.workerExtraBinds(context.Background())
+	want := []string{realKB + ":/mnt/extra/kb:ro"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("workerExtraBinds = %#v, want %#v", got, want)
 	}
@@ -220,7 +220,7 @@ func TestWorkerExtraBindsDropsWritable(t *testing.T) {
 	// through workerExtraBinds even when its root is allowlisted and identity-mounted.
 	wsRoot, auditRoot, kbRoot, kb, _ := extraBindsTestDirs(t)
 	t.Setenv(EnvWorkerExtraBindRoots, kbRoot)
-	t.Setenv(EnvWorkerExtraBinds, kb+":/workspace/kb:rw")
+	t.Setenv(EnvWorkerExtraBinds, kb+":/mnt/extra/kb:rw")
 
 	b := newExtraBindsBackend(t, DockerConfig{
 		WorkspaceRoot: wsRoot,
@@ -229,7 +229,7 @@ func TestWorkerExtraBindsDropsWritable(t *testing.T) {
 		{Type: "bind", Source: kbRoot, Destination: kbRoot},
 	}))
 
-	if got := b.workerExtraBinds(context.Background(), "t1"); got != nil {
+	if got := b.workerExtraBinds(context.Background()); got != nil {
 		t.Fatalf("a :rw extra bind must be dropped, got %#v", got)
 	}
 }
@@ -245,7 +245,7 @@ func TestWorkerExtraBindsUnsetIsNil(t *testing.T) {
 		t.Errorf("unexpected Docker call %s %s for empty %s", r.Method, r.URL.Path, EnvWorkerExtraBinds)
 		http.NotFound(w, r)
 	}))
-	if got := b.workerExtraBinds(context.Background(), "t1"); got != nil {
+	if got := b.workerExtraBinds(context.Background()); got != nil {
 		t.Fatalf("empty %s must yield nil, got %#v", EnvWorkerExtraBinds, got)
 	}
 }
@@ -318,7 +318,7 @@ func TestEnsureTaskAppendsExtraBinds(t *testing.T) {
 	// read-only extra bind, in that order.
 	wsRoot, auditRoot, kbRoot, kb, realKB := extraBindsTestDirs(t)
 	t.Setenv(EnvWorkerExtraBindRoots, kbRoot)
-	t.Setenv(EnvWorkerExtraBinds, kb+":/workspace/kb")
+	t.Setenv(EnvWorkerExtraBinds, kb+":/mnt/extra/kb")
 
 	var workerBinds []string
 	b := newExtraBindsBackend(t, DockerConfig{
@@ -333,7 +333,7 @@ func TestEnsureTaskAppendsExtraBinds(t *testing.T) {
 	}
 	want := []string{
 		filepath.Join(wsRoot, "t1") + ":/workspace:rw",
-		realKB + ":/workspace/kb:ro",
+		realKB + ":/mnt/extra/kb:ro",
 	}
 	if !reflect.DeepEqual(workerBinds, want) {
 		t.Fatalf("worker Binds = %#v, want %#v", workerBinds, want)

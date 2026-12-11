@@ -1056,7 +1056,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 
 	// Create worker container strictly matching CONTRACT.md §4.
 	if tc.workerID == "" {
-		b.removeContainer(ctx, workerName)
+		if err := b.removeContainer(ctx, workerName); err != nil {
+			log.Printf("[runner] remove stale worker %s before create: %v", workerName, err)
+		}
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
 		workerSpec := map[string]any{
@@ -1105,7 +1107,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				},
 				"Binds": append(
 					[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
-					b.workerExtraBinds(ctx, taskID)...,
+					b.workerExtraBinds(ctx)...,
 				),
 				"NetworkMode": netName,
 			},
@@ -1126,7 +1128,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			return nil, err
 		}
 		if err := b.startContainer(ctx, wid); err != nil {
-			b.removeContainer(ctx, wid)
+			if rmErr := b.removeContainer(ctx, wid); rmErr != nil {
+				log.Printf("[runner] remove failed worker %s after start error: %v", wid, rmErr)
+			}
 			return nil, err
 		}
 		tc.workerID = wid
