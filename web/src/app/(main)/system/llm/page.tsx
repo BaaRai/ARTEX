@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Loader2Icon,
   PlugZapIcon,
@@ -35,7 +36,8 @@ import {
   openAICompatiblePresetMissingBaseURL,
   openAICompatiblePresetSelected,
 } from "@/lib/openai-compatible";
-import { setVisibleInterval } from "@/lib/polling";
+import { POLL } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import type { LLMPoolMember, LLMPoolStatus, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -145,13 +147,6 @@ function PoolSheet({
   onReload: () => Promise<void>;
 }) {
   const [busy, setBusy] = React.useState(false);
-
-  // The cooldown countdown is the remaining seconds computed by the backend — fetched on a timer only while the drawer is open and some profile is unhealthy, to keep it ticking.
-  React.useEffect(() => {
-    if (!open || !pool?.enabled || !pool.chain.some((m) => m.state !== "ok")) return;
-    const stopPolling = setVisibleInterval(() => void onReload(), 10_000);
-    return stopPolling;
-  }, [open, pool, onReload]);
 
   async function toggle(patch: { llm_pool_enabled?: boolean; llm_pool_bind_fallback?: boolean }) {
     if (busy) return;
@@ -427,9 +422,6 @@ function ProfileSheet({
     retry,
   } = form;
   const { items: models, open: modelsOpen, query: modelQuery } = state.models;
-  const testing = state.requests.test.pending;
-  const saving = state.requests.save.pending;
-  const loadingModels = state.requests.models.pending;
   const setField = (patch: Partial<Omit<ProfileForm, "customHeaders" | "clearCustomHeaders">>) =>
     dispatch({ type: "formFieldChanged", patch });
 
@@ -450,31 +442,31 @@ function ProfileSheet({
     return models.filter((m) => m.toLowerCase().includes(q));
   }, [models, modelQuery]);
 
-  async function loadModels() {
-    if (loadingModels) return;
-    dispatch({ type: "modelsLoadStarted" });
-    try {
-      const r = await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId);
+  const modelsRequest = useMutation({
+    mutationFn: () => api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId),
+    onMutate: () => dispatch({ type: "modelsLoadStarted" }),
+    onSuccess: (r) => {
       if (r.ok && r.models && r.models.length > 0) {
         dispatch({ type: "modelsLoaded", models: r.models });
         toast.success(t("Loaded {count} models", { count: r.models.length }));
       } else {
         toast.error(t("Failed to load models: {error}", { error: r.error ?? t("no models returned") }));
       }
-    } catch (e) {
-      toast.error(t("Error loading models: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "models" });
-    }
+    },
+    onError: (e) => toast.error(t("Error loading models: {error}", { error: e.message })),
+  });
+  const loadingModels = modelsRequest.isPending;
+
+  function loadModels() {
+    if (loadingModels) return;
+    modelsRequest.mutate();
   }
 
-  async function testConnection() {
-    if (testing) return;
-    dispatch({ type: "request/started", key: "test" });
-    try {
+  const testRequest = useMutation({
+    mutationFn: () =>
       // Test with the thinking parameters the profile would actually run, so a model that does not support the field fails here,
       // not when a task is already running. Pass the profile id: with the Key input left empty, the stored Key is used.
-      const r = await api.testLLM(
+      api.testLLM(
         format,
         model,
         baseUrl,
@@ -494,7 +486,8 @@ function ProfileSheet({
           session_recovery_mode: sessionRecoveryMode,
           prompt_cache_key_mode: promptCacheKeyMode,
         },
-      );
+      ),
+    onSuccess: (r) => {
       // Show the reply too: only when the model demonstrably spoke is this the same as working inside a session.
       if (r.ok)
         toast.success(
@@ -516,14 +509,33 @@ function ProfileSheet({
           },
         );
       else toast.error(t("Connection failed: {error}", { error: r.error ?? t("unknown") }));
-    } catch (e) {
-      toast.error(t("Test error: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "test" });
-    }
+    },
+    onError: (e) => toast.error(t("Test error: {error}", { error: e.message })),
+  });
+  const testing = testRequest.isPending;
+
+  function testConnection() {
+    if (testing) return;
+    testRequest.mutate();
   }
 
-  async function save() {
+  const saveRequest = useMutation({
+    mutationFn: api.saveLLMProfile,
+    onSuccess: ({ id }, saved) => {
+      if (isNew)
+        toast.success(t('Created: {name} (use "Set as active" on its card to enable it)', { name: saved.name }));
+      else
+        toast.success(
+          profile?.is_default ? t("Saved; the active profile takes effect immediately, no restart needed") : t("Saved"),
+        );
+      onSaved(String(id));
+      onOpenChange(false);
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
+  const saving = saveRequest.isPending;
+
+  function save() {
     if (!name.trim() || !model.trim()) {
       toast.error(t("Please fill in a name and a model"));
       return;
@@ -533,54 +545,39 @@ function ProfileSheet({
       return;
     }
     if (saving) return;
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      const { id } = await api.saveLLMProfile({
-        ...(profile ? { id: Number(profile.id) } : {}),
-        name: name.trim(),
-        format,
-        model: model.trim(),
-        base_url: baseUrl.trim(),
-        proxy: proxy.trim(),
-        api_key: apiKey,
-        rate_per_second: Number(rps) || 0,
-        rate_per_minute: Number(rpm) || 0,
-        context_window_k: Number(cw) || 0,
-        price_input_per_m: Math.max(0, Number(prices.input) || 0),
-        price_output_per_m: Math.max(0, Number(prices.output) || 0),
-        price_cache_read_per_m: Math.max(0, Number(prices.cacheRead) || 0),
-        price_cache_write_per_m: Math.max(0, Number(prices.cacheWrite) || 0),
-        thinking_type: toStore(thinkingType),
-        reasoning_effort: toStore(effort),
-        priority: Number(priority) || 0,
-        pool_exclude: poolExclude,
-        streaming,
-        max_tokens: Math.max(0, Number(maxTokens) || 0),
-        // The field-name switch only matters for openai (Chat Completions); every other format falls back to the default,
-        // and the backend re-applies the same normalization; this just keeps the UI from sending contradictory values.
-        max_tokens_field: format === "openai" ? toStore(maxTokensField) : "",
-        session_header_key: sessionHeaderKey.trim(),
-        user_agent: userAgent.trim(),
-        custom_headers: format === "bedrock-gateway" ? customHeaders : "",
-        clear_custom_headers: clearCustomHeaders,
-        session_header_mode: sessionHeaderMode,
-        session_recovery_mode: sessionRecoveryMode,
-        prompt_cache_key_mode: promptCacheKeyMode,
-        retry,
-      });
-      if (isNew)
-        toast.success(t('Created: {name} (use "Set as active" on its card to enable it)', { name: name.trim() }));
-      else
-        toast.success(
-          profile?.is_default ? t("Saved; the active profile takes effect immediately, no restart needed") : t("Saved"),
-        );
-      onSaved(String(id));
-      onOpenChange(false);
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+    saveRequest.mutate({
+      ...(profile ? { id: Number(profile.id) } : {}),
+      name: name.trim(),
+      format,
+      model: model.trim(),
+      base_url: baseUrl.trim(),
+      proxy: proxy.trim(),
+      api_key: apiKey,
+      rate_per_second: Number(rps) || 0,
+      rate_per_minute: Number(rpm) || 0,
+      context_window_k: Number(cw) || 0,
+      price_input_per_m: Math.max(0, Number(prices.input) || 0),
+      price_output_per_m: Math.max(0, Number(prices.output) || 0),
+      price_cache_read_per_m: Math.max(0, Number(prices.cacheRead) || 0),
+      price_cache_write_per_m: Math.max(0, Number(prices.cacheWrite) || 0),
+      thinking_type: toStore(thinkingType),
+      reasoning_effort: toStore(effort),
+      priority: Number(priority) || 0,
+      pool_exclude: poolExclude,
+      streaming,
+      max_tokens: Math.max(0, Number(maxTokens) || 0),
+      // The field-name switch only matters for openai (Chat Completions); every other format falls back to the default,
+      // and the backend re-applies the same normalization; this just keeps the UI from sending contradictory values.
+      max_tokens_field: format === "openai" ? toStore(maxTokensField) : "",
+      session_header_key: sessionHeaderKey.trim(),
+      user_agent: userAgent.trim(),
+      custom_headers: format === "bedrock-gateway" ? customHeaders : "",
+      clear_custom_headers: clearCustomHeaders,
+      session_header_mode: sessionHeaderMode,
+      session_recovery_mode: sessionRecoveryMode,
+      prompt_cache_key_mode: promptCacheKeyMode,
+      retry,
+    });
   }
 
   let keyPlaceholder = "sk-…";
@@ -1134,7 +1131,6 @@ function ProfileSheet({
 export default function LLMPage() {
   const [tab, setTab] = useQueryState("tab", "profiles", ["profiles", "retry"]);
   const [state, dispatch] = React.useReducer(llmPageReducer, initialLLMPageState);
-  const { profiles, pool } = state.data;
   const { poolOpen } = state;
   // The drawer's open flag and its content are stored separately (see LLMProfileEditor). editing = null means create.
   const { open: editOpen, profile: editing } = state.editor;
@@ -1142,26 +1138,20 @@ export default function LLMPage() {
   const setEditOpen = React.useCallback((open: boolean) => dispatch({ type: "editorOpenChanged", open }), []);
   const setPoolOpen = React.useCallback((open: boolean) => dispatch({ type: "poolOpenChanged", open }), []);
 
-  const loadPool = React.useCallback(async () => {
-    try {
-      dispatch({ type: "poolLoaded", pool: await api.llmPool() });
-    } catch {
-      /* ignore */
-    }
-  }, []);
+  const queryClient = useQueryClient();
+  const profiles = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles }).data ?? [];
+  // The cooldown countdown is the remaining seconds computed by the backend — fetched on a timer only while the drawer is open and some profile is unhealthy, to keep it ticking.
+  const pollPool = (p?: LLMPoolStatus) => poolOpen && !!p?.enabled && p.chain.some((m) => m.state !== "ok");
+  const pool =
+    useQuery({
+      queryKey: queryKeys.llmPool(),
+      queryFn: api.llmPool,
+      refetchInterval: (q) => (pollPool(q.state.data) ? 10_000 : false),
+      refetchOnWindowFocus: (q) => pollPool(q.state.data) && POLL.refetchOnWindowFocus,
+    }).data ?? null;
 
-  const load = React.useCallback(async () => {
-    try {
-      dispatch({ type: "profilesLoaded", profiles: await api.llmProfiles() });
-    } catch {
-      /* ignore */
-    }
-    await loadPool();
-  }, [loadPool]);
-
-  React.useEffect(() => {
-    void load();
-  }, [load]);
+  const loadPool = () => queryClient.invalidateQueries({ queryKey: queryKeys.llmPool() });
+  const load = () => Promise.all([queryClient.invalidateQueries({ queryKey: queryKeys.llmProfiles() }), loadPool()]);
 
   // The health badge on each card reads pool state by profile id.
   const health = React.useMemo(() => {

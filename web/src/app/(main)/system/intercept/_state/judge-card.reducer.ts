@@ -1,12 +1,4 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
-import { setSlice } from "@/lib/reducers/slice";
-import type { JudgeConfig, JudgeUsage, LLMProfile } from "@/lib/types";
+import type { JudgeConfig } from "@/lib/types";
 
 export const defaultJudge = (): JudgeConfig => ({
   enabled: false,
@@ -21,44 +13,21 @@ export const defaultJudge = (): JudgeConfig => ({
 
 export type JudgeCardState = {
   cfg: JudgeConfig;
-  profiles: LLMProfile[];
-  loading: boolean;
-  usage: JudgeUsage | null;
-  /** `save` covers both saving and restoring the built-in prompt. */
-  requests: Requests<"save">;
 };
 
 export type JudgeCardAction =
-  | RequestAction<"save">
-  | { type: "loadStarted" }
-  | { type: "configLoaded"; cfg: JudgeConfig; profiles: LLMProfile[] }
-  | { type: "loadFinished" }
-  | { type: "configChanged"; patch: Partial<JudgeConfig> }
-  | { type: "configRestored"; cfg: JudgeConfig }
-  | { type: "usageLoaded"; usage: JudgeUsage };
+  | { type: "configLoaded"; cfg: JudgeConfig }
+  | { type: "configChanged"; patch: Partial<JudgeConfig> };
 
 export const initialJudgeCardState: JudgeCardState = {
   cfg: defaultJudge(),
-  profiles: [],
-  loading: true,
-  usage: null,
-  requests: createRequests(["save"]),
 };
 
 export function judgeCardReducer(state: JudgeCardState, action: JudgeCardAction): JudgeCardState {
-  if (isRequestAction<"save">(action)) return setSlice(state, "requests", requestReducer(state.requests, action));
   switch (action.type) {
-    case "loadStarted":
-      return state.loading ? state : { ...state, loading: true };
     case "configLoaded":
-      return { ...state, cfg: action.cfg, profiles: action.profiles };
-    case "loadFinished":
-      return state.loading ? { ...state, loading: false } : state;
+      return { ...state, cfg: action.cfg };
     case "configChanged":
       return { ...state, cfg: { ...state.cfg, ...action.patch } };
-    case "configRestored":
-      return { ...state, cfg: action.cfg };
-    case "usageLoaded":
-      return { ...state, usage: action.usage };
   }
 }

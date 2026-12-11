@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, ListFilterIcon, PencilIcon, PlusIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -22,6 +23,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
+import { queryKeys } from "@/lib/query/keys";
 import type { InterceptAction, InterceptRule, JudgeConfig, JudgeDayUsage, Tool } from "@/lib/types";
 
 import { initialInterceptPageState, interceptPageReducer, type RuleForm } from "./_state/intercept-page.reducer";
@@ -155,70 +157,69 @@ const FOLLOW_ACTIVE = "0"; // profile_id 0 = follow the active/default profile
 
 function JudgeCard() {
   const [state, dispatch] = React.useReducer(judgeCardReducer, initialJudgeCardState);
-  const { cfg, profiles, loading, usage } = state;
-  const saving = state.requests.save.pending;
+  const { cfg } = state;
 
-  // Approval usage stats: failures must not break the config page; fetched only when enabled.
-  const loadUsage = React.useCallback(async () => {
-    try {
-      dispatch({ type: "usageLoaded", usage: await api.interceptJudgeUsage(30) });
-    } catch {
-      // Ignore: stats being unavailable must not affect config editing
-    }
-  }, []);
-
-  const load = React.useCallback(async () => {
-    dispatch({ type: "loadStarted" });
-    try {
-      const [j, ps] = await Promise.all([api.interceptGetJudgeConfig(), api.llmProfiles()]);
-      dispatch({ type: "configLoaded", cfg: j, profiles: ps });
-    } catch (e) {
-      toast.error(t("Failed to load model fallback config: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "loadFinished" });
-    }
-  }, []);
+  const queryClient = useQueryClient();
+  const configQuery = useQuery({ queryKey: queryKeys.interceptGetJudgeConfig(), queryFn: api.interceptGetJudgeConfig });
+  const profilesQuery = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles });
+  const profiles = profilesQuery.data ?? [];
+  const loading = configQuery.isPending || profilesQuery.isPending;
+  const loadError = configQuery.error ?? profilesQuery.error;
+  const judgeConfig = configQuery.data;
 
   React.useEffect(() => {
-    void load();
-  }, [load]);
+    if (judgeConfig) dispatch({ type: "configLoaded", cfg: judgeConfig });
+  }, [judgeConfig]);
 
-  // Once enabled (including when the first load reads the switch as true), fetch approval usage stats.
   React.useEffect(() => {
-    if (cfg.enabled) void loadUsage();
-  }, [cfg.enabled, loadUsage]);
+    if (loadError) toast.error(t("Failed to load model fallback config: {error}", { error: loadError.message }));
+  }, [loadError]);
+
+  // Approval usage stats: failures must not break the config page; fetched only when enabled
+  // (including when the first load reads the switch as true).
+  const usageQuery = useQuery({
+    queryKey: queryKeys.interceptJudgeUsage(30),
+    queryFn: () => api.interceptJudgeUsage(30),
+    enabled: cfg.enabled,
+  });
+  const usage = usageQuery.data ?? null;
 
   function patch(p: Partial<JudgeConfig>) {
     dispatch({ type: "configChanged", patch: p });
   }
 
-  async function save() {
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      await api.interceptSetJudgeConfig(cfg);
+  const saveRequest = useMutation({
+    mutationFn: () => api.interceptSetJudgeConfig(cfg),
+    onSuccess: async () => {
       toast.success(t("Model fallback config saved"));
-      await load(); // read back: if the prompt was cleared, the built-in template is refilled
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
-  }
+      // read back: if the prompt was cleared, the built-in template is refilled
+      await Promise.all([
+        queryClient
+          .fetchQuery({ queryKey: queryKeys.interceptGetJudgeConfig(), queryFn: api.interceptGetJudgeConfig })
+          .then(
+            (j) => dispatch({ type: "configLoaded", cfg: j }),
+            () => undefined,
+          ),
+        queryClient.invalidateQueries({ queryKey: queryKeys.llmProfiles() }),
+      ]);
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
 
-  async function restorePrompt() {
+  const restoreRequest = useMutation({
     // Clear the prompt and save → the server then returns the full built-in template, refilled into the input.
-    dispatch({ type: "request/started", key: "save" });
-    try {
+    mutationFn: async () => {
       await api.interceptSetJudgeConfig({ ...cfg, prompt: "" });
-      const j = await api.interceptGetJudgeConfig();
-      dispatch({ type: "configRestored", cfg: j });
+      return api.interceptGetJudgeConfig();
+    },
+    onSuccess: (j) => {
+      queryClient.setQueryData(queryKeys.interceptGetJudgeConfig(), j);
+      dispatch({ type: "configLoaded", cfg: j });
       toast.success(t("Built-in default template restored"));
-    } catch (e) {
-      toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
-  }
+    },
+    onError: (e) => toast.error(t("Restore failed: {error}", { error: e.message })),
+  });
+  const saving = saveRequest.isPending || restoreRequest.isPending;
 
   return (
     <div className="space-y-4">
@@ -262,7 +263,7 @@ function JudgeCard() {
                   )}
                 </p>
               </div>
-              <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={loadUsage}>
+              <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => void usageQuery.refetch()}>
                 {t("Refresh")}
               </Button>
             </div>
@@ -297,7 +298,13 @@ function JudgeCard() {
                     {t("The model decides ALLOW / ASK / DENY based on this; directly editable")}
                   </p>
                 </div>
-                <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={restorePrompt} disabled={saving}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 text-xs"
+                  onClick={() => restoreRequest.mutate()}
+                  disabled={saving}
+                >
                   {t("Restore default template")}
                 </Button>
               </div>
@@ -415,7 +422,7 @@ function JudgeCard() {
       )}
 
       <div className="flex justify-end">
-        <Button size="sm" onClick={save} disabled={saving || loading}>
+        <Button size="sm" onClick={() => saveRequest.mutate()} disabled={saving || loading}>
           {saving ? t("Saving…") : t("Save config")}
         </Button>
       </div>
@@ -428,43 +435,29 @@ function JudgeCard() {
 export default function InterceptPage() {
   const [tab, setTab] = useQueryState("tab", "rules", ["rules", "judge"]);
   const [state, dispatch] = React.useReducer(interceptPageReducer, initialInterceptPageState);
-  const { items: rules } = state.list;
-  const loading = !state.list.loaded;
   const { open, editing, form, regexWarn } = state.editor;
-  const saving = state.requests.save.pending;
 
   // ---- tool scope dialog ----
-  const { open: scopeOpen, allTools, enabledTools } = state.scope;
-  const scopeLoading = state.requests.scopeLoad.pending;
-  const scopeSaving = state.requests.scopeSave.pending;
-  const { scopeTools } = state; // header info bar: tools currently under interception
+  const { open: scopeOpen, enabledTools } = state.scope;
 
   // ---- data ----
 
-  const loadScope = React.useCallback(async () => {
-    try {
-      const cfg = await api.interceptGetToolConfig();
-      dispatch({ type: "scopeToolsLoaded", tools: cfg.enabled_tools });
-    } catch {
-      // Info bar is non-critical; stay silent on failure
-    }
-  }, []);
-
-  const load = React.useCallback(async () => {
-    try {
-      const r = await api.interceptRules();
-      dispatch({ type: "list/loaded", items: r });
-    } catch {
-      toast.error(t("Failed to load interception rules"));
-    } finally {
-      dispatch({ type: "list/loadFinished" });
-    }
-  }, []);
+  const queryClient = useQueryClient();
+  const rulesQuery = useQuery({ queryKey: queryKeys.interceptRules(), queryFn: api.interceptRules });
+  const rules = rulesQuery.data ?? [];
+  const loading = rulesQuery.isPending;
+  const rulesError = rulesQuery.error;
+  // header info bar: tools currently under interception
+  const scopeTools =
+    useQuery({ queryKey: queryKeys.interceptGetToolConfig(), queryFn: api.interceptGetToolConfig }).data
+      ?.enabled_tools ?? [];
+  const allTools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools, enabled: false }).data ?? [];
 
   React.useEffect(() => {
-    void load();
-    void loadScope();
-  }, [load, loadScope]);
+    if (rulesError) toast.error(t("Failed to load interception rules"));
+  }, [rulesError]);
+
+  const load = () => queryClient.invalidateQueries({ queryKey: queryKeys.interceptRules() });
 
   React.useEffect(() => {
     if (form.match_type !== "regex" || !form.pattern) {
@@ -487,7 +480,19 @@ export default function InterceptPage() {
     dispatch({ type: "formFieldChanged", patch });
   }
 
-  async function handleSave() {
+  const saveRequest = useMutation({
+    mutationFn: (rule: InterceptRule | null) =>
+      rule ? api.updateInterceptRule(rule.id, form) : api.createInterceptRule(form),
+    onSuccess: (_, rule) => {
+      toast.success(rule ? t("Rule updated") : t("Rule created"));
+      dispatch({ type: "editorChanged", patch: { open: false } });
+      void load();
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const saving = saveRequest.isPending;
+
+  function handleSave() {
     if (!form.name.trim()) {
       toast.error(t("Name cannot be empty"));
       return;
@@ -496,22 +501,7 @@ export default function InterceptPage() {
       toast.error(t("Pattern cannot be empty"));
       return;
     }
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      if (editing) {
-        await api.updateInterceptRule(editing.id, form);
-        toast.success(t("Rule updated"));
-      } else {
-        await api.createInterceptRule(form);
-        toast.success(t("Rule created"));
-      }
-      dispatch({ type: "editorChanged", patch: { open: false } });
-      void load();
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+    saveRequest.mutate(editing);
   }
 
   async function handleDelete(id: number) {
@@ -535,30 +525,35 @@ export default function InterceptPage() {
 
   // ---- scope handlers ----
 
-  async function openScope() {
+  const scopeLoadRequest = useMutation({
+    mutationFn: () =>
+      Promise.all([
+        queryClient.fetchQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }),
+        queryClient.fetchQuery({ queryKey: queryKeys.interceptGetToolConfig(), queryFn: api.interceptGetToolConfig }),
+      ]),
+    onSuccess: ([, cfg]) => dispatch({ type: "scopeLoaded", enabledTools: cfg.enabled_tools }),
+    onError: (e) => toast.error(t("Load failed: {error}", { error: e.message })),
+  });
+  const scopeLoading = scopeLoadRequest.isPending;
+
+  function openScope() {
     dispatch({ type: "scopeOpenChanged", open: true });
-    dispatch({ type: "request/started", key: "scopeLoad" });
-    try {
-      const [tools, cfg] = await Promise.all([api.tools(), api.interceptGetToolConfig()]);
-      dispatch({ type: "scopeLoaded", allTools: tools, enabledTools: cfg.enabled_tools });
-    } catch (e) {
-      toast.error(t("Load failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "scopeLoad" });
-    }
+    scopeLoadRequest.mutate();
   }
 
-  async function saveScope() {
-    dispatch({ type: "request/started", key: "scopeSave" });
-    try {
-      await api.interceptSetToolConfig([...enabledTools]);
+  const scopeSaveRequest = useMutation({
+    mutationFn: (tools: string[]) => api.interceptSetToolConfig(tools),
+    onSuccess: (_, tools) => {
       toast.success(t("Interception scope saved"));
-      dispatch({ type: "scopeSaved", tools: [...enabledTools] });
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "scopeSave" });
-    }
+      queryClient.setQueryData(queryKeys.interceptGetToolConfig(), { enabled_tools: tools });
+      dispatch({ type: "scopeOpenChanged", open: false });
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
+  const scopeSaving = scopeSaveRequest.isPending;
+
+  function saveScope() {
+    scopeSaveRequest.mutate([...enabledTools]);
   }
 
   const toolGroups = React.useMemo(() => groupTools(allTools), [allTools]);
