@@ -158,10 +158,12 @@ export default function AssetsPage() {
   }, [queryClient]);
 
   const toggleSelect = (id: number) => {
+    if (!listFresh) return;
     dispatch({ type: "selection/toggled", id });
   };
 
   const toggleSelectAll = (ids: number[]) => {
+    if (!listFresh) return;
     dispatch({ type: "pageRowsToggled", ids });
   };
 

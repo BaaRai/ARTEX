@@ -71,7 +71,13 @@ function ScopeSentryPanel() {
   const status: SSStatus | null = statusQuery.data ?? null;
   const loadingStatus = statusQuery.isFetching;
 
-  const ready = !!status && status.exists && status.configured && status.enabled;
+  const ready =
+    statusQuery.isSuccess &&
+    statusQuery.isFetchedAfterMount &&
+    !!status &&
+    status.exists &&
+    status.configured &&
+    status.enabled;
 
   const sync = useMutation({
     mutationFn: api.ssSync,
