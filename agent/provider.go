@@ -232,6 +232,17 @@ func compactionConfig(windowTokens int) *compaction.Config {
 	return &compaction.Config{ContextWindow: windowTokens}
 }
 
+// defaultOpenAIModel is the model used by the openai (Chat Completions)
+// format when none is set. OpenAI's /v1/models dates gpt-4o for shutdown on
+// 2027-01-14 and lists gpt-6-luna as its replacement (deprecations page).
+// gpt-6-luna defaults to reasoning_effort=medium on OpenAI, which
+// /v1/chat/completions rejects with function tools, so align the default
+// effort to "none" when the default model is selected.
+const (
+	defaultOpenAIModel           = "gpt-6-luna"
+	defaultOpenAIReasoningEffort = "none"
+)
+
 // defaultOpenAIResponsesModel is the model used by the openai-responses format
 // when none is set. OpenAI shuts gpt-5 down on 2026-12-11 and lists
 // gpt-6.2-sol as its replacement (platform deprecations page).
@@ -275,7 +286,8 @@ func FromEnv() (Config, bool) {
 		c.Format = llm.FormatOpenAI
 		c.APIKey = oaiKey
 		if c.Model == "" {
-			c.Model = "gpt-4o"
+			c.Model = defaultOpenAIModel
+			c.ReasoningEffort = defaultOpenAIReasoningEffort
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
@@ -332,7 +344,8 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		// provider appends "/chat/completions"; tolerate a full endpoint URL.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
 		if c.Model == "" {
-			c.Model = "gpt-4o"
+			c.Model = defaultOpenAIModel
+			c.ReasoningEffort = defaultOpenAIReasoningEffort
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
