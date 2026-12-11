@@ -41,10 +41,10 @@ const EndReasonBudget = "budget"
 // Ledger field limits (characters, after normalisation). Over a limit the write
 // is refused, never truncated.
 const (
-	maxCoverageSurface  = 200
-	maxCoverageRiskArea = 64
-	maxCoverageEvidence = 500
-	maxCoverageReason   = 500
+	MaxCoverageSurface  = 200
+	MaxCoverageRiskArea = 64
+	MaxCoverageEvidence = 500
+	MaxCoverageReason   = 500
 	// MaxCoverageRowsPerTask caps the current rows of one task: a new key beyond
 	// it is refused, an update of an existing key is always allowed. The history
 	// is append-only and not capped.
@@ -140,8 +140,8 @@ func normalizeCoverageEntry(e CoverageEntry) (CoverageEntry, error) {
 	for _, f := range []struct {
 		name, v string
 		max     int
-	}{{"surface", e.Surface, maxCoverageSurface}, {"risk_area", e.RiskArea, maxCoverageRiskArea},
-		{"evidence", e.Evidence, maxCoverageEvidence}, {"reason", e.Reason, maxCoverageReason}} {
+	}{{"surface", e.Surface, MaxCoverageSurface}, {"risk_area", e.RiskArea, MaxCoverageRiskArea},
+		{"evidence", e.Evidence, MaxCoverageEvidence}, {"reason", e.Reason, MaxCoverageReason}} {
 		if utf8.RuneCountInString(f.v) > f.max {
 			return e, fmt.Errorf("%s too long (max %d)", f.name, f.max)
 		}

@@ -45,8 +45,10 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
-    mkdir -p /workspace /home/exec; \
+    mkdir -p /workspace /home/exec /mnt/extra; \
     chown -R 10001:10001 /workspace /home/exec; \
+    chown 0:0 /mnt/extra; \
+    chmod 0755 /mnt/extra; \
     find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
 # artex-runner sets PYTHONPYCACHEPREFIX to this directory so Python never reads

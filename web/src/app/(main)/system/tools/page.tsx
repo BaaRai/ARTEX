@@ -549,6 +549,7 @@ function CustomToolDialog({
   const tool = edit && edit !== "new" ? edit : null;
   const [state, dispatch] = React.useReducer(customToolDialogReducer, initialCustomToolDialogState);
   const { key, description, kind, ex, schemaText, bound, deferred, enabled } = state.form;
+  const draft = React.useRef<CustomToolForm | null>(null);
   const { paramsText, result: testResult } = state.test;
   const saving = state.requests.save.pending;
   const testing = state.requests.test.pending;
@@ -559,6 +560,11 @@ function CustomToolDialog({
   React.useEffect(() => {
     if (!edit) return;
     dispatch({ type: "editLoaded", edit });
+    if (edit === "new" && draft.current) {
+      const { ex, ...patch } = draft.current;
+      dispatch({ type: "formFieldChanged", patch });
+      dispatch({ type: "execFieldChanged", patch: ex });
+    }
   }, [edit]);
 
   function buildExec(): Record<string, unknown> {
@@ -627,6 +633,7 @@ function CustomToolDialog({
     try {
       if (isNew) await api.createCustomTool({ key: key.trim(), ...payload });
       else await api.updateCustomTool(tool!.key, payload);
+      if (isNew) draft.current = null;
       toast.success(isNew ? t("Custom tool created") : t("Saved"));
       onSaved();
     } catch (e) {
@@ -678,7 +685,14 @@ function CustomToolDialog({
   }
 
   return (
-    <Sheet open={!!edit} onOpenChange={(o) => !o && onClose()}>
+    <Sheet
+      open={!!edit}
+      onOpenChange={(next) => {
+        if (next) return;
+        if (isNew) draft.current = state.form;
+        onClose();
+      }}
+    >
       <SheetContent
         side="right"
         className="flex flex-col gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"

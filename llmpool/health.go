@@ -170,9 +170,9 @@ func (r *Registry) Trip(id int64, errMsg string, hard bool) (tripped bool) {
 // Pool applies:
 //
 //   - a completed call (err == nil) clears the state with Pass;
-//   - a failure that does not trigger failover (context cancellation, a
-//     deterministic 4xx) is ignored on a stream, and clears the state on an
-//     atomic call, matching Complete's non-failover path;
+//   - a failure that does not trigger failover is ignored on a stream; on an
+//     atomic call, a provider-returned deterministic 4xx clears the state with
+//     Pass, while context cancellation or deadline expiration leaves it alone;
 //   - a failover-eligible stream failure trips only before the first event:
 //     after that the caller already has output and the state is left alone;
 //   - a failover-eligible atomic failure trips.
@@ -189,7 +189,7 @@ func (r *Registry) RecordCall(ctx context.Context, id int64, stream, committed b
 		return false, ""
 	}
 	if !shouldFailover(ctx, err) {
-		if !stream {
+		if !stream && !isContextErr(ctx, err) {
 			r.Pass(id)
 		}
 		return false, ""
