@@ -73,16 +73,30 @@ func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// taskLister is an optional Backend extension that returns the IDs of all
+// tracked tasks so the control plane can reconcile recovered containers against
+// persisted task state.
+type taskLister interface {
+	TaskIDs() []string
+}
+
 func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	dockerOK := rs.backend != nil && rs.backend.Ping(r.Context()) == nil
 	workers := 0
+	var taskIDs []string
 	if rs.backend != nil {
-		workers = rs.backend.WorkerCount()
+		if tl, ok := rs.backend.(taskLister); ok {
+			taskIDs = tl.TaskIDs()
+			workers = len(taskIDs)
+		} else {
+			workers = rs.backend.WorkerCount()
+		}
 	}
 	resp := HealthResponse{
 		OK:      dockerOK,
 		Docker:  dockerOK,
 		Workers: workers,
+		TaskIDs: taskIDs,
 		Version: rs.version,
 	}
 	if !dockerOK {

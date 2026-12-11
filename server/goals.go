@@ -66,6 +66,7 @@ func (s *Server) startTaskEngine(t *Task) {
 		if won, ferr := s.m.SetTaskStatusGuarded(t.ID, "failed", ""); ferr != nil {
 			log.Printf("[goals] task %s failed to persist failed status: %v", t.ID, ferr)
 		} else if won {
+			s.engine.reapTerminalSandbox(t.ID)
 			go s.reconcileConcurrency()
 		}
 		return

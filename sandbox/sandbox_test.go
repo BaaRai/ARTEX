@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,6 +84,19 @@ func (f *fakeBackend) WorkerCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.workers)
+}
+func (f *fakeBackend) TaskIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.workers) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(f.workers))
+	for tid := range f.workers {
+		ids = append(ids, tid)
+	}
+	slices.Sort(ids)
+	return ids
 }
 func (f *fakeBackend) Exec(_ context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
 	f.mu.Lock()
@@ -178,6 +192,59 @@ func TestRunnerHTTPAuthAndEndpoints(t *testing.T) {
 	fb.mu.Unlock()
 	if _, err := cl.Health(context.Background()); !errors.Is(err, ErrDockerUnavailable) {
 		t.Fatalf("health when docker down = %v, want ErrDockerUnavailable (409)", err)
+	}
+}
+
+func TestRunnerHealthReportsTrackedTaskIDs(t *testing.T) {
+	fb := newFakeBackend()
+	rs, err := NewRunnerServer("super-runner-tok", "test-v1", fb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(rs.Handler())
+	defer srv.Close()
+
+	cl := NewClient(srv.URL, "super-runner-tok")
+	h, err := cl.Health(context.Background())
+	if err != nil || h.Workers != 0 || len(h.TaskIDs) != 0 {
+		t.Fatalf("initial health = %+v err=%v", h, err)
+	}
+	for _, tid := range []string{"42", "7"} {
+		if _, err := cl.Exec(context.Background(), tid, ExecRequest{Argv: []string{"true"}}); err != nil {
+			t.Fatalf("exec %s: %v", tid, err)
+		}
+	}
+	h, err = cl.Health(context.Background())
+	if err != nil || h.Workers != 2 || !slices.Equal(h.TaskIDs, []string{"42", "7"}) {
+		t.Fatalf("after exec health = %+v err=%v, want workers=2 task_ids=[42 7]", h, err)
+	}
+	if _, err := cl.Delete(context.Background(), "42"); err != nil {
+		t.Fatalf("delete 42: %v", err)
+	}
+	h, err = cl.Health(context.Background())
+	if err != nil || h.Workers != 1 || !slices.Equal(h.TaskIDs, []string{"7"}) {
+		t.Fatalf("after delete health = %+v err=%v, want workers=1 task_ids=[7]", h, err)
+	}
+
+	// Verify DockerBackend and KubernetesBackend return sorted tracked IDs.
+	db := NewDockerBackend(DockerConfig{})
+	if got := db.TaskIDs(); got != nil {
+		t.Fatalf("empty DockerBackend.TaskIDs() = %v, want nil", got)
+	}
+	db.tasks["9"] = &taskContainers{taskID: "9"}
+	db.tasks["2"] = &taskContainers{taskID: "2"}
+	if got := db.TaskIDs(); !slices.Equal(got, []string{"2", "9"}) {
+		t.Fatalf("DockerBackend.TaskIDs() = %v, want [2 9]", got)
+	}
+
+	kb := &KubernetesBackend{tasks: map[string]*kubeTask{}}
+	if got := kb.TaskIDs(); got != nil {
+		t.Fatalf("empty KubernetesBackend.TaskIDs() = %v, want nil", got)
+	}
+	kb.tasks["12"] = &kubeTask{taskID: "12"}
+	kb.tasks["3"] = &kubeTask{taskID: "3"}
+	if got := kb.TaskIDs(); !slices.Equal(got, []string{"12", "3"}) {
+		t.Fatalf("KubernetesBackend.TaskIDs() = %v, want [12 3]", got)
 	}
 }
 
