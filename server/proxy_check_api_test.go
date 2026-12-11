@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"net"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -161,6 +163,42 @@ func TestProxyPoolCheckAPI(t *testing.T) {
 	// Released: the same entry can be checked again.
 	if got := check(slowSOCKS.ID, 200); got.Check == nil || got.LastCheckAt == nil {
 		t.Fatalf("the entry stayed busy after its check: %+v", got)
+	}
+
+	// A client that goes away mid-check leaves the last healthy result.
+	cgate, cstarted, crelease := gateListener(t)
+	t.Cleanup(func() { close(crelease) })
+	kept := create("t-ppchk-cancel", "socks5://"+cgate)
+	ke, err := pg.GetProxyPoolEntry(kept.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keptIP := "198.51.100.7"
+	if _, err := pg.RecordProxyPoolCheck(ke.ID, ke.Address, ke.UpdatedAt, true, &keptIP); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := pg.GetProxyPoolEntry(kept.ID)
+	ctx, cancelReq := context.WithCancel(context.Background())
+	cr := httptest.NewRequest("POST", path(kept.ID), nil).WithContext(ctx)
+	cr.SetPathValue("id", strconv.FormatInt(kept.ID, 10))
+	cw := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { s.proxyPoolCheck(cw, cr); close(done) }()
+	select {
+	case <-cstarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the cancelled check never connected")
+	}
+	cancelReq()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the check did not end when its client went away")
+	}
+	after, _ := pg.GetProxyPoolEntry(kept.ID)
+	if after.LastCheckOK == nil || !*after.LastCheckOK || after.EgressIP == nil || *after.EgressIP != keptIP ||
+		after.LastCheckAt == nil || !after.LastCheckAt.Equal(*before.LastCheckAt) {
+		t.Fatalf("a cancelled check overwrote the last healthy result: %+v", after)
 	}
 
 	// A result for an entry edited during the check is discarded.
