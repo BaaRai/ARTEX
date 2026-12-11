@@ -705,7 +705,7 @@ func TestProfileDeleteRestoresQuotaBlockedIntentWhenFallbackAvailable(t *testing
 		m:             m,
 		llmOn:         true,
 		llmProv:       &scriptedLLMProvider{},
-		provByProfile: map[int64]*provEntry{},
+		provCache: newLLMProviderCache(),
 	}
 	s.restoreTasksAfterProfileDelete(m.pg)
 

@@ -934,6 +934,38 @@ func (e *Engine) ReadyFor(t *Task) bool {
 	return p != nil && w != nil
 }
 
+// oracleConfirms gates one completion verdict through the Reason pass
+// (onda 3.1). Knob off ⇒ confirms without any provider call (byte parity
+// with pre-oracle ARTEx). Provider failure or malformed verdict ⇒ FAIL OPEN
+// toward done (the log carries the miss — a broken oracle must never block
+// completion forever). An explicit deny reopens every met goal (precedent:
+// finding-status reopen in notification.go) and wakes the task, so the next
+// round proves better or dispatches more work instead of stamping done.
+func (e *Engine) oracleConfirms(ctx context.Context, t *Task, planner *agent.Planner, reason string) bool {
+	if !e.m.GoalOracleEnabled() || planner == nil || t == nil || t.Store == nil {
+		return true
+	}
+	v, err := planner.OraclePass(ctx, t.Store)
+	if err != nil {
+		log.Printf("[oracle] task %s verdict pass failed (fail-open toward done): %v", t.ID, err)
+		return true
+	}
+	if v.Met {
+		log.Printf("[oracle] task %s confirmed met: %q", t.ID, v.Reason)
+		return true
+	}
+	log.Printf("[oracle] task %s DENIED completion (planner said %q) — reopening met goals: %q", t.ID, trunc(reason, 160), v.Reason)
+	if nodes, err := t.Store.PlanningGoals(100); err == nil {
+		for _, n := range nodes {
+			if n.Kind == db.KindGoal && n.State == "met" {
+				_ = t.Store.SetNodeState(n.ID, "open")
+			}
+		}
+	}
+	t.Notify()
+	return false
+}
+
 // Run starts the planner loop + N worker loops for a task. The loops always run
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
@@ -1212,6 +1244,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false), t.ID)
+		// Onda 3.1: effort-zone fan-out cap for this planner round (nil ledger
+		// ⇒ uncapped, same posture as budgets being off).
+		if l := e.budgetFor(t.ID); l != nil {
+			pctx = agent.WithFanoutCap(pctx, fanoutCapFor(l.State()))
+		}
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
@@ -1231,6 +1268,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
 		case met:
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
+			// Onda 3.1: the Reason pass confirms the verdict before done lands
+			// (settings.goal_oracle, default on). A deny reopens the met goals
+			// and simply ends the round — the next wake re-judges with more
+			// evidence or newly produced facts.
+			if !e.oracleConfirms(ectx, t, planner, reason) {
+				break
+			}
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
 			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
 				log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
@@ -1424,6 +1468,10 @@ func (e *Engine) intentWorkContext(ctx context.Context, t *Task) (ectx, workCtx 
 	if head, pinned := t.nextRotatedProfile(); pinned {
 		workCtx = withLLMProfilePin(workCtx, head)
 	}
+	// Onda 1.2: worker intents act directly on the target → offensive step.
+	// Feeds the refusal ladder's matrix (escalation to a stronger model);
+	// every other role stays on the conservative routine default.
+	workCtx = agent.WithStepCategory(workCtx, agent.CategoryForAgentKey("worker"))
 	return ectx, workCtx, workCancel, true
 }
 

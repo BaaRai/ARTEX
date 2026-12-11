@@ -79,7 +79,7 @@ func TestRotationConcurrentProvidersAndPrecedence(t *testing.T) {
 		_, _ = m.pg.Exec(`DELETE FROM llm_usage WHERE task_id = $1`, task.ID)
 		_, _ = m.DeleteTask(task.ID, DeleteTaskOptions{})
 	}()
-	s := &Server{m: m, provByProfile: map[int64]*provEntry{}, allowLoopbackModels: true} // the endpoints listen on loopback (test-only guard seam)
+	s := &Server{m: m, provCache: newLLMProviderCache(), allowLoopbackModels: true} // the endpoints listen on loopback (test-only guard seam)
 	runtime := &taskLLMRuntime{s: s, taskID: task.ID, agentKey: "worker"}
 	done := make(chan error, 3)
 	dispatch := func(want int) {
@@ -304,6 +304,32 @@ func TestIntentWorkContextRotatesWithCachedExecCtx(t *testing.T) {
 	}
 	if gotA == gotB {
 		t.Fatalf("expected distinct pinned profile IDs, both were %d", gotA)
+	}
+}
+
+// Onda 1.2 (DB-free): worker intent contexts must carry the offensive step
+// category so the refusal ladder's matrix may escalate them onto a stronger
+// model; planner-style contexts (execContextFor directly) stay on the
+// conservative routine default.
+func TestIntentWorkContextMarksOffensiveStep(t *testing.T) {
+	e := NewEngine(nil)
+	tk := &Task{ID: "78"}
+
+	planner := e.execContextFor(context.Background(), tk.ID)
+	if planner == nil || planner.Err() != nil {
+		t.Fatalf("planner execContextFor returned invalid ctx: %v", planner)
+	}
+	if got := agent.StepCategoryFrom(planner); got != agent.StepRoutine {
+		t.Fatalf("planner ctx step category = %s, want routine default", got)
+	}
+
+	_, work, cancel, ok := e.intentWorkContext(context.Background(), tk)
+	if !ok {
+		t.Fatal("intentWorkContext failed")
+	}
+	defer cancel(nil)
+	if got := agent.StepCategoryFrom(work); got != agent.StepOffensive {
+		t.Fatalf("workCtx step category = %s, want offensive", got)
 	}
 }
 

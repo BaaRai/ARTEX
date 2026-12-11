@@ -188,6 +188,10 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 		reqBody = r.serializeRequest(req)
 		ctx, capt = NewCapture(ctx)
 	}
+	// Onda 3.2: carry the terminal-refusal flag down to the wrapped stack
+	// (the ladder transport stamps it from this very ctx); finish() reads it
+	// back to persist status='refusal_terminal' instead of 'ok'.
+	ctx, termFlag := WithRefusalTerminalFlag(ctx)
 
 	return func(yield func(llm.StreamEvent, error) bool) {
 		var (
@@ -208,6 +212,8 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			status := "ok"
 			if err != nil {
 				status = "error"
+			} else if termFlag != nil && termFlag.Terminal() {
+				status = "refusal_terminal"
 			}
 			// Lightweight metering row — always written.
 			r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
@@ -217,7 +223,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			}
 			// Heavy trace row — only when body recording is on.
 			if recordBodies {
-				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
+				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err, termFlag != nil && termFlag.Terminal())
 			}
 		}
 		defer func() { finish(ctx.Err()) }()
@@ -306,6 +312,8 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 		reqBody = r.serializeRequest(req)
 		ctx, capt = NewCapture(ctx)
 	}
+	// Onda 3.2 (same contract as Stream): flag down, status override back up.
+	ctx, termFlag := WithRefusalTerminalFlag(ctx)
 
 	msg, stopReason, usage, err := r.inner.Complete(ctx, req)
 	status := "ok"
@@ -313,13 +321,16 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 		status = "error"
 	} else {
 		reportStop(ctx, stopReason)
+		if termFlag != nil && termFlag.Terminal() {
+			status = "refusal_terminal"
+		}
 	}
 	r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
 	if collectContext {
 		r.recordContext(taskID, worker, ctxMetrics, usage, status)
 	}
 	if recordBodies {
-		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
+		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err, termFlag != nil && termFlag.Terminal())
 	}
 	return msg, stopReason, usage, err
 }
@@ -370,13 +381,17 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 // record persists one LLM call to PostgreSQL before the provider stream returns.
 // Keeping the write inside the owning task operation means task deletion can
 // drain calls and then remove records without a late async insert recreating one.
-func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error) {
+func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error, terminal bool) {
 	latency := int(time.Since(start).Milliseconds())
 	status := "ok"
 	errMsg := ""
 	if streamErr != nil {
 		status = "error"
 		errMsg = streamErr.Error()
+	} else if terminal {
+		// Onda 3.2: the ladder's SECOND refusal answered this call — the
+		// corpus splits it from resolved refusals via this status.
+		status = "refusal_terminal"
 	}
 
 	// Build response body JSON.

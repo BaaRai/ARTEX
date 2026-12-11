@@ -156,14 +156,23 @@ type Server struct {
 	profMu         sync.Mutex
 	profChatAgents map[int64]*agent.ChatAgent // per-profile ChatAgent cache (chat page)
 
-	// provByProfile caches ONE provider per LLM profile id so every agent bound or
+	// provCache caches ONE provider per LLM profile id so every agent bound or
 	// pinned to the same profile shares a single provider instance — hence one rate
 	// limiter. applyLLM also resolves the persisted global-active profile through this
 	// cache, so global fallback and task chains do not accidentally double the
-	// configured request rate. Cleared on profile edits, then repopulated by active reapply.
-	provCacheMu   sync.Mutex
-	provByProfile map[int64]*provEntry
-	provCacheGen  uint64
+	// configured request rate. Invalidated on profile edits, then repopulated by
+	// active reapply (see provider_cache.go / B8).
+	provCache *llmProviderCache
+
+	// bindExcludedMu guards bindExcluded: the set of Agent-binding profile IDs that
+	// exhausted their account quota on a given (taskID, agentKey) pair while the
+	// task was running. While armed, that role skips its binding and continues on
+	// the task chain/global level instead of surfacing the quota error (B2). The
+	// map is process-local and best-effort — it is cleared when a task's runtime
+	// shuts down and whenever profile providers are rebuilt (new credentials may
+	// mean fresh quota), so a wrong guess can never stick across tasks.
+	bindExcludedMu sync.Mutex
+	bindExcluded   map[bindExclusionKey]map[int64]bool
 
 	// llmHealth is the process-wide circuit-breaker state for LLM failover (failover pool).
 	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
@@ -223,7 +232,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
-		provByProfile:  map[int64]*provEntry{},
+		provCache:      newLLMProviderCache(),
+		bindExcluded:   map[bindExclusionKey]map[int64]bool{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
@@ -488,6 +498,7 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
 	cfg.Options = p.Options
+	cfg.RefusalFallbackModel = refusalFallbackModel()
 	s.applyProfileRetry(&cfg, p)
 	// Ollama profiles run keyless (local server); the other formats need a key.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
@@ -657,6 +668,13 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	return nil
 }
 
+// refusalFallbackModel returns ARTEX_REFUSAL_FALLBACK_MODEL ("" = feature off):
+// once a model refuses a pentest turn (Anthropic cyber classifier), the provider
+// transparently continues with this model instead of losing every further turn.
+func refusalFallbackModel() string {
+	return strings.TrimSpace(os.Getenv("ARTEX_REFUSAL_FALLBACK_MODEL"))
+}
+
 // loadProfileConfig builds an agent.Config from a specific profile id (with its key).
 // ok=false when the profile is missing or unusable (no api key for the key-requiring
 // formats).
@@ -676,6 +694,7 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
 	cfg.Options = p.Options
+	cfg.RefusalFallbackModel = refusalFallbackModel()
 	s.applyProfileRetry(&cfg, p)
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false
@@ -731,43 +750,30 @@ func (s *Server) chatUnavailableReason() string {
 // providerForProfile returns a cached provider+cfg for a profile id, so every agent
 // bound/pinned to the same profile shares one provider instance (one rate limiter).
 // ok=false when the profile is missing/invalid → caller falls back to the global pair.
+// Builds are serialized per id: concurrent first callers share ONE build instead of
+// each racing read-miss/store (which dropped the loser's provider and leaked its
+// http.Client idle connections — B8). An invalidation mid-build discards the stale
+// result and retries under the fresh generation (see llmProviderCache).
 func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool) {
-	s.provCacheMu.Lock()
-	if e := s.provByProfile[id]; e != nil {
-		s.provCacheMu.Unlock()
-		return e.prov, e.cfg, true
-	}
-	generation := s.provCacheGen
-	s.provCacheMu.Unlock()
-	cfg, ok := s.loadProfileConfig(id)
-	if !ok {
-		return nil, agent.Config{}, false
-	}
-	// Only the client is built from the guarded copy: the cached cfg stays equal
-	// to loadProfileConfig's, which applyLLM compares with the active profile.
-	prov, err := s.guardModelConfig(cfg).NewProvider()
-	if err != nil {
-		log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
-		return nil, agent.Config{}, false
-	}
-	// Wrap with recorder, tagged with this profile's name.
-	if p, _ := s.m.pg.ProfileByID(id); p != nil {
-		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
-		prov = bindSideProvider(prov, cfg, id, p.Name)
-	}
-	s.provCacheMu.Lock()
-	if generation != s.provCacheGen {
-		s.provCacheMu.Unlock()
-		return s.providerForProfile(id)
-	}
-	if e := s.provByProfile[id]; e != nil { // lost the race → keep the winner
-		prov, cfg = e.prov, e.cfg
-	} else {
-		s.provByProfile[id] = &provEntry{prov: prov, cfg: cfg}
+	build := func() (llm.Provider, agent.Config, bool) {
+		cfg, ok := s.loadProfileConfig(id)
+		if !ok {
+			return nil, agent.Config{}, false
+		}
+		prov, err := s.guardModelConfig(cfg).NewProvider()
+		if err != nil {
+			log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
+			return nil, agent.Config{}, false
+		}
+		// Wrap with recorder, tagged with this profile's name.
+		if p, _ := s.m.pg.ProfileByID(id); p != nil {
+			prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
+			prov = bindSideProvider(prov, cfg, id, p.Name)
+		}
 		log.Printf("[engine] built provider for LLM profile %d (%s / %s)", id, cfg.Provider(), cfg.Model)
+		return prov, cfg, true
 	}
-	s.provCacheMu.Unlock()
-	return prov, cfg, true
+	return s.provCache.getOrBuild(id, build)
 }
 
 // chatAgentForProfile returns a ChatAgent built from a specific LLM profile, cached
@@ -808,11 +814,14 @@ func (s *Server) invalidateProfileAgents() {
 	s.profMu.Lock()
 	s.profChatAgents = map[int64]*agent.ChatAgent{}
 	s.profMu.Unlock()
-	s.provCacheMu.Lock()
-	s.provCacheGen++
-	s.provByProfile = map[int64]*provEntry{}
-	s.provCacheMu.Unlock()
+	s.provCache.invalidate()
 	s.invalidateTaskAgents()
+	// A profile rebuild (save/activate/delete, or an agent re-binding) may change the
+	// credentials behind an exhausted binding — fresh credentials mean fresh quota — so
+	// clear every quota exclusion recorded while a task ran.
+	s.bindExcludedMu.Lock()
+	s.bindExcluded = map[bindExclusionKey]map[int64]bool{}
+	s.bindExcludedMu.Unlock()
 }
 
 func (s *Server) chatAgentRef() *agent.ChatAgent {
@@ -917,6 +926,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/messages", perm.Authenticated, s.sendWorkerMessage)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/rerun", perm.Authenticated, s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
 	s.handle(mux, "POST /api/tasks/{id}/intents/rerun-blocked", perm.Authenticated, s.rerunBlocked) // batch-rerun all blocked intents of this task
+	s.handle(mux, "GET /api/refusals/stats", perm.Authenticated, s.refusalStats)                    // refusal corpus per category + terminal split (onda 3.2)
 	s.handle(mux, "POST /api/active", perm.Authenticated, s.setActive)
 
 	s.handle(mux, "GET /api/llm", perm.Authenticated, s.getLLM)
@@ -1933,7 +1943,7 @@ type createTaskReq struct {
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
 	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
 	Turbo                *bool    `json:"turbo,omitempty"`             // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/false = off. It does not change target_gate, block rules or sandbox egress.
-	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
+	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default ON since onda 3.1 (bounded direct-solve attempt, CAIRN-style Bootstrap); pass false for the classic plan-then-execute flow.
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
 	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default) or "coverage" (Active-SLAM frontier mode)
 	CoverageProfile      string   `json:"coverage_profile,omitempty"`  // built-in profile: web_api, auth_access, recon_surface
@@ -1951,6 +1961,14 @@ type taskCredentialReq struct {
 	Password string `json:"password"`
 	Note     string `json:"note"`
 }
+
+// resolveSeedFirstFlag implements the onda-3.1 bootstrap default: an omitted
+// (null) seed_first_intent means ON — the task starts with ONE bounded
+// direct-solve attempt (CAIRN-style Bootstrap; cap = SeedIntentBudget ≈20% of
+// the task budget, planner wakes on its first fact) before the search
+// machinery takes over. Explicit false keeps the classic plan-then-execute
+// flow. Unrelated to tasks.queue_mode='bootstrap' (first launch vs resume).
+func resolveSeedFirstFlag(v *bool) bool { return v == nil || *v }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskReq
@@ -2056,7 +2074,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
-	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
+	s.launchTask(t, req.Description+" "+req.Goal, resolveSeedFirstFlag(req.SeedFirstIntent))
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
 
@@ -4165,6 +4183,8 @@ func (s *Server) settingsPayload() map[string]any {
 		// Experimental: noa model-driven context compaction (default off). When on, noa takes over context
 		// compaction for the platform's four agent kinds, replacing built-in compaction; read once per run, applies to runs started afterwards.
 		"noa_compaction": s.m.NoaCompactionEnabled(),
+		// Onda 3.1: goal-met Reason-pass oracle confirmation before done (default ON); read per verdict, no rebuild.
+		"goal_oracle": s.m.GoalOracleEnabled(),
 		// Vulnerability IM push global settings. Channels are standalone resources managed via /api/notify/*;
 		// only the three items that "apply to all channels" live here.
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
@@ -4252,6 +4272,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TriageMinConfidence *float64 `json:"triage_min_confidence"`
 		// Experimental: noa context compaction switch (default off); read per run, applies to runs started afterwards, no agent rebuild needed.
 		NoaCompaction *bool `json:"noa_compaction"`
+		// Onda 3.1: goal-met Reason-pass oracle confirmation before done (default ON); read per verdict, no rebuild.
+		GoalOracle *bool `json:"goal_oracle"`
 		// Vulnerability IM push global settings. The delivery engine re-reads all three every round, so changes
 		// take effect immediately with no agent rebuild or restart.
 		NotifyEnabled    *bool   `json:"notify_enabled"`
@@ -4332,6 +4354,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if req.NoaCompaction != nil {
 		// The resolver is read per run; toggling takes effect immediately for runs started afterwards, no applyLLM rebuild needed.
 		if err := s.m.SetNoaCompaction(*req.NoaCompaction); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.GoalOracle != nil {
+		// Read per completion verdict: toggling applies to the next done-candidate round, no rebuild.
+		if err := s.m.SetGoalOracle(*req.GoalOracle); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Autumn-27/artex/quota"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -124,7 +125,7 @@ func TestProviderDoesNotRetryExplicitQuota429(t *testing.T) {
 			streamErr = err
 		}
 	}
-	if streamErr == nil || !IsQuotaExhaustedMessage(streamErr.Error()) {
+	if streamErr == nil || !quota.IsQuotaExhaustedMessage(streamErr.Error()) {
 		t.Fatalf("expected explicit quota error, got %v", streamErr)
 	}
 	if got := requests.Load(); got != 1 {

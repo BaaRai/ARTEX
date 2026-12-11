@@ -72,3 +72,10 @@ posture-runs/
 
 # benchmark runner output (one dir per run)
 benchmark-results/
+
+# local dev scratch (sdd workspace, build logs, local login note)
+.superpowers/
+build_log.txt
+build_log_w3.txt
+unit_refusal.log
+LOGIN.txt

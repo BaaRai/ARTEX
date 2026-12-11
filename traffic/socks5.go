@@ -580,6 +580,12 @@ func readSOCKS5Request(conn net.Conn, enableUDP bool) (cmd byte, atyp byte, host
 		}
 		host = net.IP(ip[:]).String()
 	default:
+		// The client framed address/port bytes for its (unsupported) atyp; drain
+		// them so the close that follows is a clean FIN. An RST from unread bytes
+		// discards the reply on the Windows loopback stack.
+		_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		_, _ = io.Copy(io.Discard, conn)
+		_ = conn.SetReadDeadline(time.Time{})
 		return cmd, atyp, "", 0, socks5RepAtypNotSupported
 	}
 

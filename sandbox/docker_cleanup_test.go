@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -116,9 +117,17 @@ func (f *fakeDocker) seen(prefix string) bool {
 
 func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
+	// Windows caps unix-socket paths at ~108 chars; t.TempDir() embeds the full
+	// test name (TestExecFailsClosedAndRemovesWorker<subtest><rand>) and overflows
+	// it. Anchor the socket at the base temp dir with a short unique name instead.
+	root, err := os.MkdirTemp("", "artex-dk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(root, "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
+		_ = os.RemoveAll(root)
 		t.Fatal(err)
 	}
 	srv := &http.Server{Handler: f}
@@ -126,6 +135,7 @@ func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 	t.Cleanup(func() {
 		_ = srv.Close()
 		_ = ln.Close()
+		_ = os.RemoveAll(root)
 	})
 	return NewDockerBackend(DockerConfig{SocketPath: sock})
 }

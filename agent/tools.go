@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1448,6 +1449,15 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
+	// Audit R5: under a stalled egress the planner re-proposed the identical
+	// probe every round (~20 copies per goal). Fold an exact duplicate —
+	// case/whitespace-insensitive — into the still-live intent instead of
+	// stacking; once that intent is terminal the summary may be planned again.
+	// Runs AFTER every validation so rejection contracts (strict gains, closed
+	// hypothesis, asset intercept) keep their meaning for each submission.
+	if dupID, ok := t.liveDuplicateIntent(it.Summary); ok {
+		return dupID, nil
+	}
 	if it.NotBefore != "" {
 		payload["not_before"] = it.NotBefore
 	}
@@ -1489,6 +1499,44 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	return id, nil
 }
 
+// terminalIntentStates are the intent states a finished direction lives in; a
+// duplicate over any of them no longer folds (the plan may run again).
+var terminalIntentStates = map[string]bool{
+	"done": true, "closed": true, "completed": true,
+	"failed": true, "cancelled": true, "canceled": true,
+}
+
+// liveDuplicateIntent returns the oldest non-terminal intent whose summary
+// matches exactly (case/whitespace-insensitive), or false when none exists.
+func (t *ToolSet) liveDuplicateIntent(summary string) (int64, bool) {
+	if t.ts == nil {
+		return 0, false
+	}
+	key := strings.ToLower(strings.TrimSpace(summary))
+	if key == "" {
+		return 0, false
+	}
+	nodes, err := t.ts.ListByKind(db.KindIntent, 500)
+	if err != nil {
+		return 0, false
+	}
+	for _, n := range nodes {
+		if terminalIntentStates[n.State] {
+			continue
+		}
+		var p struct {
+			Summary string `json:"summary"`
+		}
+		if json.Unmarshal(n.Payload, &p) != nil {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(p.Summary)) == key {
+			return n.ID, true
+		}
+	}
+	return 0, false
+}
+
 func (t *ToolSet) addIntent() actool.CoreTool {
 	return t.writeExpTool("add_intent", "Generate [exploration directions] into the frontier and link them into the exploration graph. An intent is an open exploration direction, not a fixed type — describe freely in one summary sentence what to explore/verify/exploit.\n"+
 		"★Batch preferred: put multiple new directions filtered in one round into the intents array in a single submission (saves round trips vs. one call per item). Returns an ids array, same length and order as intents (failed items get id=0, details in errors). For a single intent, omit intents and pass the top-level summary.\n"+
@@ -1507,7 +1555,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"consumes":       map[string]any{"type": "array", "description": "capabilities this intent depends on (capability ids or {verb,object} objects)", "items": map[string]any{}},
 			"wait_for_lease": map[string]any{"type": "boolean", "description": "set true when queuing a mutating intent intentionally onto a host with an active mutation lease so the worker calls wait_for_lease first"},
 		}),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Intents    []intentItem `json:"intents"`
 				intentItem              // single mode: top-level summary/asset_ids/parent_ids/priority
@@ -1519,10 +1567,44 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				items = []intentItem{a.intentItem}
 			}
 
+			// Onda 3.1 effort-zone cap: the engine pins WithFanoutCap on the
+			// round ctx from the task's budget state. Overflow items are
+			// dropped priority-ranked (stable: ties keep submission order),
+			// never rejected wholesale — ids keeps full length/order with
+			// id=0 for drops, plus a "capped" warning on the result.
+			capN := FanoutCapFrom(ctx)
+			dropped := map[int]bool{}
+			capped := false
+			if capN > 0 && len(items) > capN {
+				capped = true
+				effPriority := func(it intentItem) int {
+					if it.Priority == 0 {
+						return 5 // matches addOneIntent's default normalization
+					}
+					return it.Priority
+				}
+				order := make([]int, len(items))
+				for i := range order {
+					order[i] = i
+				}
+				sort.SliceStable(order, func(x, y int) bool { return effPriority(items[order[x]]) > effPriority(items[order[y]]) })
+				keep := make(map[int]bool, capN)
+				for _, idx := range order[:capN] {
+					keep[idx] = true
+				}
+				for i := range items {
+					dropped[i] = !keep[i]
+				}
+			}
+
 			ids := make([]int64, len(items))
 			errs := map[string]string{}
 			createdAny := false
 			for i, it := range items {
+				if dropped[i] {
+					errs[strconv.Itoa(i)] = fmt.Sprintf("dropped: effort-zone fan-out cap %d exceeded (batch was priority-ranked); re-submit next round if still uncovered", capN)
+					continue
+				}
 				id, err := t.addOneIntent(it)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
@@ -1552,6 +1634,9 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
 				out["errors"] = errs
+			}
+			if capped {
+				out["warning"] = fmt.Sprintf("capped %d→%d intents by effort-zone fan-out cap; dropped items carry id=0", len(items), capN)
 			}
 			return jsonResult(out)
 		})

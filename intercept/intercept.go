@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net"
 	"regexp"
@@ -530,7 +531,8 @@ func enabledToolsFromSetting(val string, ok bool) map[string]bool {
 		return m
 	}
 	var names []string
-	if json.Unmarshal([]byte(val), &names) != nil {
+	if err := json.Unmarshal([]byte(val), &names); err != nil {
+		log.Printf("[intercept] setting intercept_enabled_tools is malformed (%v); using defaults: %s", err, val)
 		return m
 	}
 	m = make(map[string]bool, len(names))

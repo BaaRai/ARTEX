@@ -26,12 +26,14 @@ import (
 
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/quota"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"golang.org/x/net/http/httpproxy"
 )
 
 // Config describes the LLM backend resolved from the environment.
@@ -96,6 +98,14 @@ type Config struct {
 	UserAgent string
 	// CustomHeaders are static Bedrock gateway headers, one Name: Value per line.
 	CustomHeaders string
+
+	// RefusalFallbackModel, when set on an Anthropic-family client (direct
+	// Anthropic or Bedrock gateway), engages the in-band fallback-credit
+	// ladder (see refusal_fallback.go): a structured refusal gets one retry
+	// on a better model, acceptance pins the client there, and a second
+	// refusal engages the sticky flip to this model for the life of the
+	// process. Empty = feature off for this client.
+	RefusalFallbackModel string
 	// Retry holds the retry parameters resolved for this config (profile override →
 	// global policy → built-in default, resolved server-side). See RetryConfig for
 	// the per-layer semantics; zero values = fully inherit the built-in defaults.
@@ -263,9 +273,10 @@ func FromEnv() (Config, bool) {
 	}
 
 	c := Config{
-		BaseURL: os.Getenv("ARTEX_LLM_BASE_URL"),
-		Model:   os.Getenv("ARTEX_LLM_MODEL"),
-		Proxy:   strings.TrimSpace(os.Getenv("ARTEX_LLM_PROXY")),
+		BaseURL:              os.Getenv("ARTEX_LLM_BASE_URL"),
+		Model:                os.Getenv("ARTEX_LLM_MODEL"),
+		Proxy:                strings.TrimSpace(os.Getenv("ARTEX_LLM_PROXY")),
+		RefusalFallbackModel: strings.TrimSpace(os.Getenv("ARTEX_REFUSAL_FALLBACK_MODEL")),
 		// Streaming by default; ARTEX_LLM_STREAM=false/0/off explicitly switches to
 		// non-streaming.
 		Stream: !isFalsy(os.Getenv("ARTEX_LLM_STREAM")),
@@ -414,6 +425,13 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	// The refusal-fallback ladder (onda 1) rides on Anthropic-family clients:
+	// direct Anthropic and the Bedrock gateway (which speaks Anthropic's wire
+	// format). Every other format never sees it.
+	fb := c.RefusalFallbackModel
+	if c.Format != llm.FormatAnthropic && c.Format != FormatBedrockGateway {
+		fb = ""
+	}
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
@@ -463,6 +481,14 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		qt.base = &bedrockGatewayTransport{base: qt.base, baseURL: baseURL, token: apiKey, model: c.Model, headers: headers}
 		client.Transport = qt
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	// Onda 1: mount the refusal-fallback ladder as the OUTERMOST transport,
+	// after every assertion/replacement above (they require client.Transport
+	// to still BE the quota transport). Being outside means its buffer sees
+	// the provider's exact bytes and both the original request and any
+	// in-band retry ride the full chain (proxy, session header, UA, 429/402).
+	if fb != "" {
+		client.Transport = newRefusalFallbackTransport(client.Transport, fb)
 	}
 	lc := llm.Config{
 		Format:     wireFormat,
@@ -599,7 +625,7 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if readErr != nil {
 		return resp, nil
 	}
-	if IsQuotaExhaustedMessage(string(body)) {
+	if quota.IsQuotaExhaustedMessage(string(body)) {
 		resp.StatusCode = http.StatusPaymentRequired
 		resp.Status = "402 Payment Required"
 	}
@@ -629,7 +655,17 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Clie
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	proxy = strings.TrimSpace(proxy)
 	if proxy == "" {
-		transport.Proxy = nil // empty = direct; no fallback to the HTTP_PROXY/HTTPS_PROXY env vars
+		// No profile proxy configured: follow the process environment
+		// (HTTP_PROXY/HTTPS_PROXY + NO_PROXY; compose sets them from
+		// ARTEX_HTTP(S)_PROXY for residential LLM egress). We read the env at
+		// client construction via x/net/http/httpproxy rather than net/http's
+		// ProxyFromEnvironment, whose result is cached process-wide in a
+		// sync.Once — so env changes after the first build would otherwise be
+		// ignored. Localhost/loopback targets still bypass the proxy (same
+		// special case as stdlib). With no proxy vars present this is exactly
+		// direct, so behavior is unchanged unless an operator opts in via env.
+		pfx := httpproxy.FromEnvironment().ProxyFunc()
+		transport.Proxy = func(req *http.Request) (*url.URL, error) { return pfx(req.URL) }
 	} else {
 		// Validation errors reach API responses and logs: never quote the
 		// proxy address, its scheme, or url.Parse's raw error (which quotes

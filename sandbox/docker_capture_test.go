@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -120,14 +121,19 @@ func envValue(env []string, name string) string {
 
 func newCaptureBackend(t *testing.T, f *captureDocker, upstream string) (*DockerBackend, string) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
+	root, err := os.MkdirTemp("", "artex-dk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(root, "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
+		_ = os.RemoveAll(root)
 		t.Fatal(err)
 	}
 	srv := &http.Server{Handler: f}
 	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = srv.Close(); _ = ln.Close() })
+	t.Cleanup(func() { _ = srv.Close(); _ = ln.Close(); _ = os.RemoveAll(root) })
 	ws, au := t.TempDir(), t.TempDir()
 	return NewDockerBackend(DockerConfig{
 		SocketPath: sock, WorkspaceRoot: ws, HostWorkspaceRoot: ws,
@@ -338,7 +344,9 @@ func TestWriteCaptureCA(t *testing.T) {
 	if err != nil || string(raw) != ca {
 		t.Fatalf("ca.pem = %q, %v", raw, err)
 	}
-	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o644 {
+	// Windows maps the 0644 chmod onto its read-only bit (the mode reads back as
+	// 0666); only assert the exact Unix mode off Windows.
+	if fi, _ := os.Stat(path); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644 {
 		t.Fatalf("ca.pem mode %v, want 0644", fi.Mode().Perm())
 	}
 	if err := b.writeCaptureCA("t4", ca); err != nil {
