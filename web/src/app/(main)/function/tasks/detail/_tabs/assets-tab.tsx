@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -42,7 +43,8 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { formatBytes } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
+import { POLL } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import { httpStatusTone } from "@/lib/status";
 import { taskAssetSourceLabel } from "@/lib/task-assets";
 import type { Asset, NewAssetType } from "@/lib/types";
@@ -51,6 +53,8 @@ import { cn } from "@/lib/utils";
 import { assetsTabReducer, initialAssetsTabState } from "../_state/assets-tab.reducer";
 
 const PAGE_SIZES = [25, 50, 100, 200];
+const NO_ASSETS: Asset[] = [];
+const NO_COUNTS: Record<string, number> = {};
 
 const METHOD_COLOR: Record<string, string> = {
   DELETE: "bg-red-100 text-red-700",
@@ -346,84 +350,86 @@ function AddTaskAssetsSheet({
 
 export function AssetsTab({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(assetsTabReducer, initialAssetsTabState);
-  const { filters, pagination, list, listMeta, dialogs } = state;
-  const { tab, query } = filters;
+  const { filters, pagination, refreshing, dialogs } = state;
+  const { tab, query, dsl } = filters;
   const { page, size } = pagination;
-  const { items: rows, total, loaded, loading } = list;
-  const { counts, dslError, refreshKey } = listMeta;
   const { addOpen, removeTarget } = dialogs;
-  const removing = state.requests.remove.pending;
-  const assetsRequestRef = React.useRef(0);
   const dslMode = query.trim() !== "";
+  const queryClient = useQueryClient();
 
   // Switching type tabs resets the search (DSL fields differ per type; matches
   // the global asset view), and query / tab / page-size changes restart server
   // pagination. Both resets happen inside the reducer.
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
   React.useEffect(() => {
-    let active = true;
-    const dsl = query.trim();
-    const request = ++assetsRequestRef.current;
-    const load = async () => {
-      dispatch({ type: "list/loadStarted" });
-      try {
-        // The search always stays within this task's assets: taskAssets and
-        // searchTaskAssets both pin task_id server-side.
-        const [current, nextCounts] = await Promise.all([
-          dsl
-            ? api.searchTaskAssets(taskId, dsl, tab, size, page * size)
-            : api.taskAssets(taskId, tab, size, page * size),
-          api.assetCounts(taskId),
-        ]);
-        if (!active || assetsRequestRef.current !== request) return;
-        dispatch({ type: "assetsLoaded", rows: current.assets, total: current.total, counts: nextCounts ?? {} });
-      } catch (reason) {
-        if (!active || assetsRequestRef.current !== request) return;
-        const message = String((reason as Error)?.message ?? reason);
-        if (dsl) {
-          dispatch({ type: "searchFailed", error: message });
-        } else {
-          toast.error(t("Failed to load task assets: {error}", { error: message }));
-        }
-      } finally {
-        if (active && assetsRequestRef.current === request) {
-          dispatch({ type: "list/loadFinished" });
-        }
-      }
-    };
-    // Debounce DSL keystrokes; plain (re)loads and polling run immediately.
-    const debounce = setTimeout(() => void load(), dsl ? 400 : 0);
-    const stopPolling = setVisibleInterval(() => void load(), 10_000);
-    return () => {
-      active = false;
-      clearTimeout(debounce);
-      stopPolling();
-    };
-  }, [page, query, refreshKey, size, tab, taskId]);
+    if (!query.trim()) return;
+    const debounce = setTimeout(() => dispatch({ type: "queryDebounced" }), 400);
+    return () => clearTimeout(debounce);
+  }, [query]);
+
+  // The search always stays within this task's assets: taskAssets and
+  // searchTaskAssets both pin task_id server-side.
+  const listQuery = useQuery({
+    queryKey: dsl
+      ? queryKeys.searchTaskAssets(taskId, dsl, tab, size, page * size)
+      : queryKeys.taskAssets(taskId, tab, size, page * size),
+    queryFn: () =>
+      dsl ? api.searchTaskAssets(taskId, dsl, tab, size, page * size) : api.taskAssets(taskId, tab, size, page * size),
+    placeholderData: keepPreviousData,
+    refetchInterval: 10_000,
+    ...POLL,
+  });
+  const countsQuery = useQuery({
+    queryKey: queryKeys.assetCounts(taskId),
+    queryFn: () => api.assetCounts(taskId),
+    refetchInterval: 10_000,
+    ...POLL,
+  });
+  const dslError = dsl && listQuery.error ? listQuery.error.message : "";
+  const rows = (!dslError && listQuery.data?.assets) || NO_ASSETS;
+  const total = (!dslError && listQuery.data?.total) || 0;
+  const counts = countsQuery.data ?? NO_COUNTS;
+  const loaded = !refreshing && !listQuery.isPending && !countsQuery.isPending;
+  const loading = listQuery.isFetching || countsQuery.isFetching;
+
+  React.useEffect(() => {
+    if (!listQuery.error || !listQuery.errorUpdatedAt || dsl) return;
+    toast.error(t("Failed to load task assets: {error}", { error: listQuery.error.message }));
+  }, [listQuery.error, listQuery.errorUpdatedAt, dsl]);
+  React.useEffect(() => {
+    if (!countsQuery.error || !countsQuery.errorUpdatedAt) return;
+    toast.error(t("Failed to load task assets: {error}", { error: countsQuery.error.message }));
+  }, [countsQuery.error, countsQuery.errorUpdatedAt]);
 
   React.useEffect(() => {
     const maxPage = Math.max(0, Math.ceil(total / size) - 1);
     if (page > maxPage) dispatch({ type: "pagination/pageChanged", page: maxPage });
   }, [page, size, total]);
 
-  const refresh = React.useCallback(() => {
-    dispatch({ type: "refreshRequested" });
-  }, []);
+  const refresh = React.useCallback(async () => {
+    dispatch({ type: "refreshStarted" });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["taskAssets", taskId] }),
+      queryClient.invalidateQueries({ queryKey: ["searchTaskAssets", taskId] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.assetCounts(taskId) }),
+    ]);
+    dispatch({ type: "refreshFinished" });
+  }, [queryClient, taskId]);
 
-  const remove = async () => {
-    if (!removeTarget) return;
-    dispatch({ type: "request/started", key: "remove" });
-    try {
-      await api.detachTaskAsset(taskId, removeTarget.id);
-      toast.success(t("Removed {label} from the current task", { label: assetLabel(removeTarget) }));
+  const removeRequest = useMutation({
+    mutationFn: (asset: Asset) => api.detachTaskAsset(taskId, asset.id),
+    onSuccess: (_r, asset) => {
+      toast.success(t("Removed {label} from the current task", { label: assetLabel(asset) }));
       dispatch({ type: "dialogsChanged", patch: { removeTarget: null } });
-      refresh();
-    } catch (reason) {
-      toast.error(t("Failed to remove: {error}", { error: String((reason as Error)?.message ?? reason) }));
-    } finally {
-      dispatch({ type: "request/finished", key: "remove" });
-    }
+      void refresh();
+    },
+    onError: (reason) => toast.error(t("Failed to remove: {error}", { error: reason.message })),
+  });
+  const removing = removeRequest.isPending;
+
+  const remove = () => {
+    if (!removeTarget) return;
+    removeRequest.mutate(removeTarget);
   };
 
   const removeButton = (asset: Asset) => (
@@ -686,7 +692,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
       </Tabs>
 
       <AddTaskAssetsSheet
-        onAttached={refresh}
+        onAttached={() => void refresh()}
         onOpenChange={(open) => dispatch({ type: "dialogsChanged", patch: { addOpen: open } })}
         open={addOpen}
         taskId={taskId}
@@ -715,7 +721,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
               disabled={removing}
               onClick={(event) => {
                 event.preventDefault();
-                void remove();
+                remove();
               }}
             >
               {removing ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />}

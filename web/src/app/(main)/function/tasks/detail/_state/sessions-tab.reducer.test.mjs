@@ -126,7 +126,6 @@ test("taskChanged resets per-task state but keeps composer and list layout", () 
     { type: "inputChanged", input: "hi" },
     { type: "firstIntentsLoaded", items: [{ id: "1" }], hasMore: true, displaced: [] },
     { type: "olderIntentsLoaded", items: [{ id: "0" }], hasMore: true, knownIntents: [] },
-    { type: "workersChanged", patch: { assets: [{ intent_id: 1 }], dirs: ["main", "i1"] } },
     { type: "taskStatusChanged", patch: { sseLive: true } },
     { type: "mainSegmentsResolved", segs: [{ seq: 2, created_at: "x" }], current: 2, key: "main:2", id: "s-main-2" },
     frame("plan", act(1)),
@@ -138,8 +137,6 @@ test("taskChanged resets per-task state but keeps composer and list layout", () 
   assert.equal(s.main.currentSeg, 0);
   assert.deepEqual(s.workers.intents, []);
   assert.deepEqual(s.workers.olderIntents, []);
-  assert.deepEqual(s.workers.assets, []);
-  assert.deepEqual(s.workers.dirs, []);
   assert.equal(s.workers.hasLoadedOlderPage, false);
   assert.equal(s.taskStatus.sseLive, false);
   assert.equal(s.composer.input, "hi");
@@ -151,9 +148,8 @@ test("creating a main session prepends it, seeds the cache and clears the input"
     { type: "sessionListToggled" },
     { type: "inputChanged", input: "draft" },
     { type: "mainChanged", patch: { confirmNew: true } },
-    { type: "request/started", key: "createMain" },
     { type: "mainSessionCreated", segment: { seq: 1, created_at: "c" }, current: 1, key: "main:1", id: "s-main-1" },
-    { type: "mainSessionCreateFinished" },
+    { type: "mainChanged", patch: { confirmNew: false } },
   ]);
   assert.deepEqual(
     s.main.segs.map((m) => m.seq),
@@ -164,7 +160,6 @@ test("creating a main session prepends it, seeds the cache and clears the input"
   assert.equal(s.nav.selectedSessionId, "s-main-1");
   assert.equal(s.nav.listOpen, false);
   assert.equal(s.composer.input, "");
-  assert.equal(s.requests.createMain.pending, false);
   assert.equal(s.main.confirmNew, false);
 });
 
@@ -234,27 +229,17 @@ test("main message send clears eagerly and restores on failure", () => {
   ]);
   assert.equal(started.composer.input, "");
   assert.deepEqual(started.composer.attachments, []);
-  assert.equal(started.requests.send.pending, true);
-  const failed = reduce(
-    [
-      { type: "messageSendFailed", input: "hello", attachments: [att] },
-      { type: "request/finished", key: "send" },
-    ],
-    started,
-  );
+  const failed = reduce([{ type: "messageSendFailed", input: "hello", attachments: [att] }], started);
   assert.equal(failed.composer.input, "hello");
   assert.deepEqual(failed.composer.attachments, [att]);
-  assert.equal(failed.requests.send.pending, false);
 });
 
 test("worker message: editing resets the request id, side question keeps it", () => {
   const sending = reduce([
     { type: "workerMessageChanged", message: "go" },
     { type: "workerMessageSendStarted", requestId: "r1" },
-    { type: "request/finished", key: "workerSend" },
   ]);
   assert.equal(sending.workerChat.requestId, "r1");
-  assert.equal(sending.requests.workerSend.pending, false);
   assert.equal(sessionsTabReducer(sending, { type: "workerSideQuestionSent" }).workerChat.requestId, "r1");
   assert.equal(sessionsTabReducer(sending, { type: "workerMessageChanged", message: "go!" }).workerChat.requestId, "");
   const sent = sessionsTabReducer(sending, { type: "workerMessageSent" });
@@ -280,11 +265,6 @@ test("selecting a session collapses the list and drops the worker draft", () => 
   assert.equal(focus.nav.listOpen, true);
 });
 
-test("unchanged chat-running and SSE flags return the same state", () => {
-  assert.equal(sessionsTabReducer(initial, { type: "mainChanged", patch: { chatRunning: null } }), initial);
+test("an unchanged SSE flag returns the same state", () => {
   assert.equal(sessionsTabReducer(initial, { type: "taskStatusChanged", patch: { sseLive: false } }), initial);
-  assert.equal(
-    sessionsTabReducer(initial, { type: "mainChanged", patch: { chatRunning: false } }).main.chatRunning,
-    false,
-  );
 });

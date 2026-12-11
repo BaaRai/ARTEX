@@ -4,6 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpIcon,
   BrainIcon,
@@ -60,17 +61,22 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatDurationMs, formatTokens } from "@/lib/format";
 import { MOCK } from "@/lib/mock/enabled";
 import { setVisibleInterval } from "@/lib/polling";
+import { POLL } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
 import type {
   Activity,
+  ChatAttachment,
   IntentAsset,
   InterceptPendingSummary,
   Session,
   SessionStatus,
+  SessionTokenUsage,
   TaskLLMResolution,
   TaskNode,
   TokenTotal,
+  WorkspaceListing,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -196,6 +202,20 @@ const roleMeta = {
   worker: { label: t("Workers"), icon: RadioIcon },
   system: { label: t("System audit"), icon: HistoryIcon },
 } as const;
+
+const NO_INTENT_ASSETS: IntentAsset[] = [];
+const NO_DIRS: string[] = [];
+
+function workerDirNames(listing: WorkspaceListing | undefined): string[] {
+  return listing ? listing.entries.filter((e) => e.dir).map((e) => e.name) : NO_DIRS;
+}
+
+function waitsForWorkerDir(sessions: Session[], dirs: string[]): boolean {
+  const have = new Set(dirs);
+  return sessions.some(
+    (s) => !s.inherited && (s.status === "running" || s.status === "paused") && !have.has(`i${s.intent_id}`),
+  );
+}
 
 // The main-agent session is the interactive entry point of this tab and has no
 // dedicated backend "sessions" endpoint — it is a fixed UI affordance whose
@@ -464,7 +484,7 @@ export function SessionsTab({
   const [state, dispatch] = React.useReducer(sessionsTabReducer, MAIN_ID, initSessionsTabState);
   const { store } = state;
   const { selectedSessionId, locatedSession, listOpen } = state.nav;
-  const { segs: mainSegs, currentSeg, confirmNew: confirmNewMain, chatRunning: mainChatRunning } = state.main;
+  const { segs: mainSegs, currentSeg, confirmNew: confirmNewMain } = state.main;
   const {
     intents,
     olderIntents,
@@ -472,18 +492,45 @@ export function SessionsTab({
     olderHasMore: olderIntentsHasMore,
     hasLoadedOlderPage: hasLoadedOlderIntentsPage,
     loadingOlder: loadingOlderIntents,
-    assets: intentAssets,
-    dirs: taskDirs,
   } = state.workers;
   const { input, attachments } = state.composer;
   const { message: workerMessage, requestId: workerMessageRequestId } = state.workerChat;
-  const creatingMain = state.requests.createMain.pending;
-  const uploading = state.requests.upload.pending;
-  const sending = state.requests.send.pending;
-  const stopping = state.requests.stop.pending;
-  const workerMessageSending = state.requests.workerSend.pending;
   const { controllingIntent, cancelIntent, cancelReason, deleteMode } = state.workerControl;
-  const { sseLive, taskTokens, sessionTokens, llmResolutions } = state.taskStatus;
+  const { sseLive } = state.taskStatus;
+  const queryClient = useQueryClient();
+  const tokenStats = useQuery({
+    queryKey: queryKeys.tokenStats(taskId),
+    queryFn: () => api.tokenStats(taskId),
+    refetchInterval: 5000,
+    ...POLL,
+  }).data;
+  const taskTokens = tokenStats?.total ?? null;
+  const sessionTokens = React.useMemo<Record<string, SessionTokenUsage>>(
+    () => Object.fromEntries((tokenStats?.sessions ?? []).map((item) => [item.session, item])),
+    [tokenStats?.sessions],
+  );
+  // Before the first success, recent activity remains a conservative fallback.
+  const mainChatRunning =
+    useQuery({
+      queryKey: queryKeys.chatStatus(taskId),
+      queryFn: () => api.chatStatus(taskId),
+      refetchInterval: 2000,
+      ...POLL,
+    }).data?.running ?? null;
+  const llmResolutions =
+    useQuery({
+      queryKey: queryKeys.taskLLMResolution(taskId),
+      queryFn: () => api.taskLLMResolution(taskId),
+      refetchInterval: 10_000,
+      ...POLL,
+    }).data ?? null;
+  const intentAssets =
+    useQuery({
+      queryKey: queryKeys.taskIntentAssets(taskId),
+      queryFn: () => api.taskIntentAssets(taskId),
+      refetchInterval: 5000,
+      ...POLL,
+    }).data ?? NO_INTENT_ASSETS;
   const focusSession = React.useMemo<Session | undefined>(() => {
     const source = approvalFocus.state?.source;
     if (!source) return undefined;
@@ -514,46 +561,79 @@ export function SessionsTab({
   const activeId = focusSession?.id ?? selectedSessionId;
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
-  async function pickFiles(files: FileList | null) {
-    if (!files || files.length === 0) return;
-    dispatch({ type: "request/started", key: "upload" });
-    try {
-      const r = await api.chatUpload("task", taskId, Array.from(files));
-      dispatch({ type: "attachmentsUploaded", attachments: r.attachments });
-    } catch (e) {
-      toast.error(t("Upload failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "upload" });
+  const uploadRequest = useMutation({
+    mutationFn: (files: File[]) => api.chatUpload("task", taskId, files),
+    onSuccess: (r) => dispatch({ type: "attachmentsUploaded", attachments: r.attachments }),
+    onError: (e) => toast.error(t("Upload failed: {error}", { error: e.message })),
+    onSettled: () => {
       if (fileInputRef.current) fileInputRef.current.value = "";
-    }
+    },
+  });
+  const uploading = uploadRequest.isPending;
+
+  function pickFiles(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    uploadRequest.mutate(Array.from(files));
   }
 
   // Start a fresh main-agent session: only the segment counter advances — the task's
   // graph/assets/goal are untouched, so the agent continues over the same task with a
   // clean context. The old segment stays as read-only history you can switch back to.
-  async function createMainSession() {
-    if (creatingMain) return;
-    dispatch({ type: "request/started", key: "createMain" });
-    try {
-      const r = await api.newMainSession(taskId);
-      // Also seeds an empty, loaded state so the new (empty) session renders immediately.
+  const createMainRequest = useMutation({
+    mutationFn: () => api.newMainSession(taskId),
+    // Also seeds an empty, loaded state so the new (empty) session renders immediately.
+    onSuccess: (r) =>
       dispatch({
         type: "mainSessionCreated",
         segment: { seq: r.seq, created_at: r.created_at },
         current: r.current ?? r.seq,
         key: mainSessionKey(r.seq),
         id: mainSessionId(r.seq),
-      });
-    } catch (e) {
-      toast.error(t("Failed to create session: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "mainSessionCreateFinished" });
-    }
+      }),
+    onError: (e) => toast.error(t("Failed to create session: {error}", { error: e.message })),
+    onSettled: () => dispatch({ type: "mainChanged", patch: { confirmNew: false } }),
+  });
+  const creatingMain = createMainRequest.isPending;
+
+  function createMainSession() {
+    if (creatingMain) return;
+    createMainRequest.mutate();
   }
 
   const patchIntentState = React.useCallback((intentId: string, state?: string) => {
     dispatch({ type: "intentStatePatched", intentId, state });
   }, []);
+
+  const stopRequest = useMutation({ mutationFn: () => api.stopChat(taskId) });
+  const stopping = stopRequest.isPending;
+
+  const sendRequest = useMutation({
+    mutationFn: (v: { text: string; atts: ChatAttachment[]; seg: number }) =>
+      api.chat(v.text, taskId, v.atts.length > 0 ? v.atts : undefined, v.seg),
+    onSuccess: ({ mode }) => {
+      void queryClient.cancelQueries({ queryKey: queryKeys.chatStatus(taskId) });
+      queryClient.setQueryData(queryKeys.chatStatus(taskId), { running: mode === "llm" });
+    },
+    onError: (e, v) => {
+      dispatch({ type: "messageSendFailed", input: v.text, attachments: v.atts }); // restore so the user doesn't lose their text / attachments
+      toast.error(t("Send failed: {error}", { error: e.message || t("please retry later") }));
+    },
+  });
+  const sending = sendRequest.isPending;
+
+  const workerSendRequest = useMutation({
+    mutationFn: (v: { intentId: string; message: string; requestId: string }) =>
+      api.sendWorkerMessage(taskId, v.intentId, v.message, v.requestId),
+    onSuccess: (result, v) => {
+      // The server records the user turn and streams the run over SSE, so there is
+      // no optimistic insert: the message and the continuation arrive live.
+      patchIntentState(v.intentId, result.state);
+      dispatch({ type: "workerMessageSent" });
+      toast.success(t("Message sent to Worker #{id}; execution resumed immediately", { id: v.intentId }));
+    },
+    onError: (error) => toast.error(t("Send failed: {error}", { error: error.message || t("please retry later") })),
+  });
+  const workerMessageSending = workerSendRequest.isPending;
 
   const controlWorker = React.useCallback(
     async (session: Session, action: "pause" | "resume" | "cancel", reason?: string, mode?: "soft" | "hard") => {
@@ -609,7 +689,6 @@ export function SessionsTab({
   const activeKeyRef = React.useRef(mainSessionKey(0)); // current session key (for SSE dispatch/unread)
   const atBottomRef = React.useRef(true); // transcript pinned to bottom?
   const llmToastSeqRef = React.useRef<Set<number>>(new Set());
-  const chatStatusRequestRef = React.useRef(0);
   const firstIntentsRef = React.useRef<TaskNode[]>([]);
   // Per-key request token: a stale response for a key is ignored (guards fast
   // latest/older interleaving). Writes are ALWAYS keyed, so a late response can only
@@ -697,70 +776,6 @@ export function SessionsTab({
     },
     [taskId, store],
   );
-
-  // ── task token total (whole task, all agents) ───────────────────────────────────
-  React.useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .tokenStats(taskId)
-        .then((r) => {
-          if (!alive) return;
-          dispatch({ type: "tokenStatsLoaded", total: r.total, sessions: r.sessions });
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, [taskId]);
-
-  React.useEffect(() => {
-    let alive = true;
-    dispatch({ type: "mainChanged", patch: { chatRunning: null } });
-    const load = () => {
-      const request = ++chatStatusRequestRef.current;
-      return api
-        .chatStatus(taskId)
-        .then(({ running }) => {
-          if (alive && chatStatusRequestRef.current === request)
-            dispatch({ type: "mainChanged", patch: { chatRunning: running } });
-        })
-        .catch(() => {
-          // Keep the last authoritative value. Before the first success, recent
-          // activity remains a conservative fallback.
-        });
-    };
-    void load();
-    const stopPolling = setVisibleInterval(load, 2000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, [taskId]);
-
-  React.useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .taskLLMResolution(taskId)
-        .then((value) => {
-          if (alive) dispatch({ type: "taskStatusChanged", patch: { llmResolutions: value } });
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const stopPolling = setVisibleInterval(load, 10_000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, [taskId]);
 
   // Re-render on a timer so "streaming" liveness recomputes as activity goes stale.
   React.useEffect(() => {
@@ -873,14 +888,7 @@ export function SessionsTab({
             } else {
               toast.info(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
             }
-            void api
-              .taskLLMResolution(taskId)
-              .then((value) => {
-                if (alive) dispatch({ type: "taskStatusChanged", patch: { llmResolutions: value } });
-              })
-              .catch(() => {
-                // The periodic resolver poll will retry if this event-triggered refresh fails.
-              });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.taskLLMResolution(taskId) });
           }
           const k = sessionKeyOf(a);
           // Merged into the session cache by the reducer (loaded/loading/active sessions get
@@ -908,26 +916,7 @@ export function SessionsTab({
       esRef.current?.close();
       esRef.current = null;
     };
-  }, [taskId]);
-
-  React.useEffect(() => {
-    let active = true;
-    const load = () =>
-      api
-        .taskIntentAssets(taskId)
-        .then((assets) => {
-          if (active) dispatch({ type: "workersChanged", patch: { assets } });
-        })
-        .catch(() => {
-          // The next poll retries; Worker controls and transcripts remain available.
-        });
-    void load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return () => {
-      active = false;
-      stopPolling();
-    };
-  }, [taskId]);
+  }, [taskId, queryClient]);
 
   // ── worker (intent) session list — paged, poll first page lightly ───────────────
   React.useEffect(() => {
@@ -999,29 +988,23 @@ export function SessionsTab({
   // A worker works in tasks/<task>/i<intent>, made when it starts. One listing of the
   // task folder says which workers have one; while a started worker's folder is not
   // there yet, list again every 10 s.
+  const taskDirs =
+    useQuery({
+      queryKey: queryKeys.workspaceList(`tasks/${taskId}`),
+      queryFn: () => api.workspaceList(`tasks/${taskId}`),
+      select: workerDirNames,
+      refetchInterval: (q) => (waitsForWorkerDir(workerSessions, workerDirNames(q.state.data)) ? 10_000 : false),
+      refetchOnWindowFocus: (q) =>
+        waitsForWorkerDir(workerSessions, workerDirNames(q.state.data)) && POLL.refetchOnWindowFocus,
+    }).data ?? NO_DIRS;
   const workerDirs = React.useMemo(() => new Set(taskDirs), [taskDirs]);
-  const waitingForWorkerDir = workerSessions.some(
-    (s) => !s.inherited && (s.status === "running" || s.status === "paused") && !workerDirs.has(`i${s.intent_id}`),
-  );
+  const waitingForWorkerDir = waitsForWorkerDir(workerSessions, taskDirs);
+  const waitingForWorkerDirRef = React.useRef(waitingForWorkerDir);
   React.useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .workspaceList(`tasks/${taskId}`)
-        .then((r) => {
-          if (alive)
-            dispatch({ type: "workersChanged", patch: { dirs: r.entries.filter((e) => e.dir).map((e) => e.name) } });
-        })
-        .catch(() => {
-          // No task folder yet (nothing has run): no worker gets a link.
-        });
-    void load();
-    const stopPolling = waitingForWorkerDir ? setVisibleInterval(load, 10_000) : undefined;
-    return () => {
-      alive = false;
-      stopPolling?.();
-    };
-  }, [taskId, waitingForWorkerDir]);
+    if (waitingForWorkerDirRef.current === waitingForWorkerDir) return;
+    waitingForWorkerDirRef.current = waitingForWorkerDir;
+    void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceList(`tasks/${taskId}`) });
+  }, [queryClient, taskId, waitingForWorkerDir]);
   const workerFilesHref = (s: Session) =>
     s.role === "worker" && !s.inherited && workerDirs.has(`i${s.intent_id}`)
       ? `/function/workspace?path=${encodeURIComponent(`tasks/${taskId}/i${s.intent_id}`)}`
@@ -1348,8 +1331,7 @@ export function SessionsTab({
 
   function stop() {
     if (stopping) return;
-    dispatch({ type: "request/started", key: "stop" });
-    void api.stopChat(taskId).finally(() => dispatch({ type: "request/finished", key: "stop" }));
+    stopRequest.mutate();
   }
 
   function send() {
@@ -1362,18 +1344,8 @@ export function SessionsTab({
     // seq — the transcript renders it from server data like every other step. Clear
     // the composer eagerly for responsiveness; restore it if the send fails.
     dispatch({ type: "messageSendStarted" });
-    chatStatusRequestRef.current++;
-    api
-      .chat(text, taskId, atts.length > 0 ? atts : undefined, active.seg ?? 0)
-      .then(({ mode }) => {
-        chatStatusRequestRef.current++;
-        dispatch({ type: "mainChanged", patch: { chatRunning: mode === "llm" } });
-      })
-      .catch((e) => {
-        dispatch({ type: "messageSendFailed", input: text, attachments: atts }); // restore so the user doesn't lose their text / attachments
-        toast.error(t("Send failed: {error}", { error: (e as Error).message || t("please retry later") }));
-      })
-      .finally(() => dispatch({ type: "request/finished", key: "send" }));
+    void queryClient.cancelQueries({ queryKey: queryKeys.chatStatus(taskId) });
+    sendRequest.mutate({ text, atts, seg: active.seg ?? 0 });
   }
 
   function sendWorkerChat() {
@@ -1387,19 +1359,7 @@ export function SessionsTab({
     }
     const requestId = workerMessageRequestId || newWorkerMessageRequestID();
     dispatch({ type: "workerMessageSendStarted", requestId });
-    api
-      .sendWorkerMessage(taskId, intentId, message, requestId)
-      .then((result) => {
-        // The server records the user turn and streams the run over SSE, so there is
-        // no optimistic insert: the message and the continuation arrive live.
-        patchIntentState(intentId, result.state);
-        dispatch({ type: "workerMessageSent" });
-        toast.success(t("Message sent to Worker #{id}; execution resumed immediately", { id: intentId }));
-      })
-      .catch((error) => {
-        toast.error(t("Send failed: {error}", { error: (error as Error).message || t("please retry later") }));
-      })
-      .finally(() => dispatch({ type: "request/finished", key: "workerSend" }));
+    workerSendRequest.mutate({ intentId, message, requestId });
   }
 
   const mainLoaded = !!store[currentMainKey]?.loaded;
