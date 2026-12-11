@@ -96,6 +96,9 @@ func (f *fakeRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, resp.Body)
 }
 
+// testCaptureToken is the capture token of the test chains.
+const testCaptureToken = "TESTCAPTURETOKEN"
+
 // captureChain runs a chained egress proxy (leg 1), its direct leg (leg 2)
 // and a fake recorder between them, all on policy pol. It returns a worker
 // client using leg 1 as its HTTP(S) proxy.
@@ -121,7 +124,7 @@ func captureChain(t *testing.T, pol *EgressPolicy) (*http.Client, *fakeRecorder,
 	recLn := serve(rec)
 
 	leg1 := NewEgressProxy(pol)
-	leg1.Capture = &CaptureChain{Upstream: recLn.Addr().String(), DirectPort: port}
+	leg1.Capture = &CaptureChain{Upstream: recLn.Addr().String(), DirectPort: port, Token: testCaptureToken}
 	leg1Ln := serve(leg1)
 
 	pu, _ := url.Parse("http://" + leg1Ln.Addr().String())
@@ -218,7 +221,7 @@ func TestEgressProxyCaptureChainsAllowedTraffic(t *testing.T) {
 	}
 
 	seen, auth := rec.requests()
-	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(CaptureMarkerUser+":"+strconv.Itoa(directPort)))
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(CaptureMarkerUser+":"+strconv.Itoa(directPort)+":"+testCaptureToken))
 	if len(seen) == 0 {
 		t.Fatal("the recording proxy saw nothing")
 	}
@@ -391,7 +394,7 @@ func TestEgressProxyCaptureUpstreamDownFailsClosed(t *testing.T) {
 	deadAddr := dead.Addr().String()
 	dead.Close()
 	leg1 := NewEgressProxy(pol)
-	leg1.Capture = &CaptureChain{Upstream: deadAddr, DirectPort: DefaultCaptureDirectPort}
+	leg1.Capture = &CaptureChain{Upstream: deadAddr, DirectPort: DefaultCaptureDirectPort, Token: testCaptureToken}
 	srv := httptest.NewServer(leg1)
 	defer srv.Close()
 	pu, _ := url.Parse(srv.URL)

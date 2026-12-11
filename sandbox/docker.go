@@ -42,12 +42,23 @@ type DockerConfig struct {
 	// upstream, per-request DNS overhead can exceed the egress proxy's
 	// resolve budget; explicit servers keep it low.
 	TaskDNS []string
-	// CaptureUpstream is the recording proxy's host:port on EgressNet. Set, a
+	// CaptureUpstream is the recording proxy's host:port on CaptureNet. Set, a
 	// task's egress proxy is chained to it while an exec request says capture
 	// is on, and every new worker mounts the task's capture CA directory
 	// read-only at WorkerCaptureDir. Empty keeps traffic capture out of the
 	// sandbox (the proxy dials targets directly, as before).
 	CaptureUpstream string
+	// CaptureNet is the internal network a chained proxy reaches the recording
+	// proxy on (default capture-net). Only the panel and the chained proxies
+	// are on it; a proxy joins it while it is chained and its subnet is on
+	// every proxy's never-list.
+	CaptureNet string
+}
+
+// captureRequest is the capture state one exec request asks for.
+type captureRequest struct {
+	on    bool
+	token string // ExecCapture.Token
 }
 
 // labelCaptureCA marks a worker created with the capture CA mount.
@@ -69,9 +80,11 @@ type taskContainers struct {
 	netName   string
 	scopeHash string
 	// capture is the traffic capture state the last exec request asked for,
-	// when the runner has a capture upstream; workerCapture says the worker
-	// has the capture CA mount. Both are protected by cleanupMu.
+	// when the runner has a capture upstream, and captureToken the capture
+	// token it carried; workerCapture says the worker has the capture CA
+	// mount. All three are protected by cleanupMu.
 	capture       bool
+	captureToken  string
 	workerCapture bool
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
@@ -128,6 +141,9 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 	}
 	if cfg.EgressNet == "" {
 		cfg.EgressNet = DefaultEgressNet
+	}
+	if cfg.CaptureNet == "" {
+		cfg.CaptureNet = DefaultCaptureNet
 	}
 	sock := cfg.SocketPath
 	tr := &http.Transport{
@@ -305,12 +321,14 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 }
 
 // proxyNeverList is the ARTEX_NEVER_CIDRS of a task's proxy: neverCIDRs, the
-// subnets of the egress network and of the task network, the gateway of every
-// bridge network (an address of the Docker host), and the NAT64 forms of the
-// denied IPv4 ranges. Every task's proxy is on the egress network and accepts
-// any client that reaches it, so no scope may open it. Networks created later
-// are not on the list, nor are the host's other addresses.
-func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (string, error) {
+// subnets of the egress network, of the capture network and of the task
+// network, the gateway of every bridge network (an address of the Docker
+// host), and the NAT64 forms of the denied IPv4 ranges. Every task's proxy is
+// on the egress network and accepts any client that reaches it, and the panel
+// is on the capture network, so no scope may open either. chained says the
+// proxy joins the capture network: its subnet must then be found. Networks
+// created later are not on the list, nor are the host's other addresses.
+func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string, chained bool) (string, error) {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks", nil)
 	if err != nil {
 		return "", err
@@ -335,16 +353,17 @@ func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (str
 			never = append(never, p)
 		}
 	}
-	egress := false
+	egress, capture := false, false
 	for _, n := range nets {
 		for _, c := range n.IPAM.Config {
-			if (n.Name == b.cfg.EgressNet || n.Name == taskNet) && c.Subnet != "" {
+			if (n.Name == b.cfg.EgressNet || n.Name == b.cfg.CaptureNet || n.Name == taskNet) && c.Subnet != "" {
 				p, err := netip.ParsePrefix(c.Subnet)
 				if err != nil {
 					return "", fmt.Errorf("network %s: subnet %q: %w", n.Name, c.Subnet, err)
 				}
 				add(p.Masked())
 				egress = egress || n.Name == b.cfg.EgressNet
+				capture = capture || n.Name == b.cfg.CaptureNet
 			}
 			if n.Driver == "bridge" && c.Gateway != "" {
 				a, err := netip.ParseAddr(c.Gateway)
@@ -357,6 +376,9 @@ func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (str
 	}
 	if !egress {
 		return "", fmt.Errorf("network %s: no subnet found", b.cfg.EgressNet)
+	}
+	if chained && !capture {
+		return "", fmt.Errorf("network %s: no subnet found", b.cfg.CaptureNet)
 	}
 	never, _ = withNAT64Never(never, nil)
 	return joinPrefixes(never), nil
@@ -733,7 +755,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 
 // ensureTaskCapture is ensureTask that also sets the task's capture state;
 // nil keeps the state of the last request that set it.
-func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, capture *bool) (*taskContainers, error) {
+func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, capture *captureRequest) (*taskContainers, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	if tc == nil {
@@ -749,7 +771,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, epoch, nil)
 }
 
-func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, epoch *uint64, capture *bool) (*taskContainers, error) {
+func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
@@ -766,13 +788,15 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	proxyName := "artex-egress-" + taskID
 	workerName := "artex-worker-" + taskID
 	if capture != nil {
-		tc.capture = *capture && b.cfg.CaptureUpstream != ""
+		tc.capture = capture.on && b.cfg.CaptureUpstream != ""
+		tc.captureToken = capture.token
 	}
 	// Capture off keeps the fingerprint of before, so the proxy of a task
-	// that never turns capture on is not recreated.
+	// that never turns capture on is not recreated. A new capture token (the
+	// panel restarted) recreates a chained proxy, which holds the old one.
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs)
 	if tc.capture {
-		sh += "|capture=" + b.cfg.CaptureUpstream
+		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
 	// A worker without the capture CA mount (created before the runner had a
 	// capture upstream) cannot trust the recording CA: replace it.
@@ -827,7 +851,12 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		// The old proxy goes first: it must not outlive a failed replacement.
 		b.removeContainer(ctx, proxyName)
 		tc.proxyID = ""
-		never, err := b.proxyNeverList(ctx, netName)
+		if tc.capture {
+			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
+				return nil, err
+			}
+		}
+		never, err := b.proxyNeverList(ctx, netName, tc.capture)
 		if err != nil {
 			return nil, err
 		}
@@ -843,6 +872,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		if tc.capture {
 			proxyEnv = append(proxyEnv,
 				EnvCaptureUpstream+"="+b.cfg.CaptureUpstream,
+				EnvCaptureToken+"="+tc.captureToken,
 				fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
 		}
 		proxySpec := map[string]any{
@@ -877,6 +907,13 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		if err := b.connectNetwork(ctx, b.cfg.EgressNet, pid); err != nil {
 			b.removeContainer(ctx, pid)
 			return nil, err
+		}
+		if tc.capture {
+			// The recording proxy is on the capture network only.
+			if err := b.connectNetwork(ctx, b.cfg.CaptureNet, pid); err != nil {
+				b.removeContainer(ctx, pid)
+				return nil, err
+			}
 		}
 		if err := b.startContainer(ctx, pid); err != nil {
 			b.removeContainer(ctx, pid)
@@ -997,7 +1034,11 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 			return ExecResponse{}, fmt.Errorf("write capture CA: %w", err)
 		}
 	}
-	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, &capture)
+	state := &captureRequest{on: capture}
+	if capture {
+		state.token = req.Capture.Token
+	}
+	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, state)
 	if err != nil {
 		return ExecResponse{}, err
 	}

@@ -2,20 +2,33 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Autumn-27/artex/sandbox"
 )
 
-// registerRecordingProxy registers proxyURL as the recording proxy for one test.
-func registerRecordingProxy(t *testing.T, proxyURL string) {
+// registerRecordingProxy registers proxyURL as the recording proxy for one
+// test, with a pin that only counts: the proxies of these tests answer
+// themselves and open no upstream connection. It returns the number of
+// connections pinned so far.
+func registerRecordingProxy(t *testing.T, proxyURL string) func() int {
 	t.Helper()
-	SetSandboxRecordingProxy(proxyURL)
-	t.Cleanup(func() { SetSandboxRecordingProxy("") })
+	var pinned atomic.Int32
+	SetSandboxRecordingProxy(proxyURL, func(_ context.Context, local net.Addr, dial func(context.Context, string, string, func(context.Context, string, string) (net.Conn, error)) (net.Conn, error)) (func(), error) {
+		if local == nil || dial == nil {
+			t.Error("pin called without the connection's address or the checked dialer")
+		}
+		pinned.Add(1)
+		return func() {}, nil
+	})
+	t.Cleanup(func() { SetSandboxRecordingProxy("", nil) })
+	return func() int { return int(pinned.Load()) }
 }
 
 // recordingProxyCtx is the context of a run in scope allowed.example with no
@@ -36,6 +49,11 @@ func recordingProxyCtx() context.Context {
 func TestSandboxProxyHop(t *testing.T) {
 	if got := SandboxProxyHop("http://127.0.0.1:8788"); got != "" {
 		t.Fatalf("no recording proxy registered: hop = %q, want none", got)
+	}
+	// An address without a pin is no hop: the proxy would dial unchecked.
+	SetSandboxRecordingProxy("http://127.0.0.1:8788", nil)
+	if got := SandboxProxyHop("http://127.0.0.1:8788"); got != "" {
+		t.Fatalf("recording proxy registered without a pin: hop = %q, want none", got)
 	}
 	registerRecordingProxy(t, "http://127.0.0.1:8788")
 	for proxy, want := range map[string]string{
@@ -82,7 +100,7 @@ func TestSandboxDialerOpensOnlyTheRecordingProxyHop(t *testing.T) {
 	defer other.Close()
 
 	addr := ln.Addr().String()
-	registerRecordingProxy(t, "http://"+addr)
+	pinned := registerRecordingProxy(t, "http://"+addr)
 	hop := SandboxProxyHop("http://" + addr)
 	if hop != addr {
 		t.Fatalf("hop = %q, want %q", hop, addr)
@@ -99,6 +117,9 @@ func TestSandboxDialerOpensOnlyTheRecordingProxyHop(t *testing.T) {
 		t.Fatalf("dial of the recording proxy refused: %v", err)
 	}
 	conn.Close()
+	if pinned() != 1 {
+		t.Fatalf("the recording proxy connection was pinned %d time(s), want 1", pinned())
+	}
 
 	_, port, _ := net.SplitHostPort(addr)
 	for name, tc := range map[string]struct{ hop, addr string }{
@@ -120,6 +141,28 @@ func TestSandboxDialerOpensOnlyTheRecordingProxyHop(t *testing.T) {
 		!strings.Contains(err.Error(), "missing task egress policy") {
 		t.Fatalf("nil policy: err = %v, want a refusal before the hop", err)
 	}
+	if pinned() != 1 {
+		t.Fatalf("a refused dial was pinned: %d pins, want 1", pinned())
+	}
+
+	// A pin that fails, or a pin withdrawn after the transport was built,
+	// refuses the hop: the proxy is never reached unpinned.
+	SetSandboxRecordingProxy("http://"+addr, func(context.Context, net.Addr, func(context.Context, string, string, func(context.Context, string, string) (net.Conn, error)) (net.Conn, error)) (func(), error) {
+		return nil, errors.New("no pin")
+	})
+	if c, err := sandboxScopeDialContextDynamic("WebFetch", policyFn, hop, nil)(ctx, "tcp", addr); err == nil || !strings.Contains(err.Error(), "sandbox WebFetch blocked") {
+		if c != nil {
+			c.Close()
+		}
+		t.Fatalf("failing pin: err = %v, want a sandbox refusal", err)
+	}
+	SetSandboxRecordingProxy("http://"+addr, nil)
+	if c, err := sandboxScopeDialContextDynamic("WebFetch", policyFn, hop, nil)(ctx, "tcp", addr); err == nil || !strings.Contains(err.Error(), "sandbox WebFetch blocked") {
+		if c != nil {
+			c.Close()
+		}
+		t.Fatalf("withdrawn pin: err = %v, want a sandbox refusal", err)
+	}
 }
 
 // With traffic capture on, WebFetch goes through the recording proxy on
@@ -134,7 +177,7 @@ func TestSandboxWebFetchThroughRecordingProxy(t *testing.T) {
 	const first = "http://allowed.example/start"
 
 	t.Run("unregistered proxy is still refused", func(t *testing.T) {
-		SetSandboxRecordingProxy("")
+		SetSandboxRecordingProxy("", nil)
 		proxy, seen := redirectProxy(t, first, "http://www.allowed.example/next")
 		text, isErr := callWebFetch(t, recordingProxyCtx(), proxy.URL, first)
 		if !isErr || !strings.Contains(text, "is not in task scope CIDRs") {

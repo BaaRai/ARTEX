@@ -37,15 +37,18 @@ type EgressProxy struct {
 // CaptureChain chains an egress proxy to the traffic recording proxy. The
 // egress proxy checks each request against its policy and logs it as before,
 // then hands an allowed one to the recording proxy at Upstream, with the
-// Proxy-Authorization marker CaptureMarkerUser:DirectPort. The recording proxy
-// has no destination check: for a marked connection it dials no target itself
+// Proxy-Authorization marker CaptureMarkerUser:DirectPort:Token. The recording
+// proxy opens the chain only for a marker with its token, on the first request
+// of a connection. It has no destination check: for a marked connection it
+// dials no target itself
 // but sends the request back through the egress proxy's direct leg on
 // DirectPort (the peer address of the marked connection), where the policy
 // checks, pins and dials the target again. Every connection to a target is
 // still opened by the egress proxy under its policy.
 type CaptureChain struct {
-	Upstream   string // host:port of the recording proxy on the egress network
+	Upstream   string // host:port of the recording proxy on the capture network
 	DirectPort int    // port of this proxy's direct leg
+	Token      string // the recording proxy's capture token
 	// Dial opens the connection to Upstream; nil uses a net.Dialer.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
@@ -58,10 +61,15 @@ func (c *CaptureChain) dial(ctx context.Context, _, _ string) (net.Conn, error) 
 	return d.DialContext(ctx, "tcp", c.Upstream)
 }
 
+// markerPassword is the password of the capture marker.
+func (c *CaptureChain) markerPassword() string {
+	return strconv.Itoa(c.DirectPort) + ":" + c.Token
+}
+
 // proxyURL is the recording proxy with the marker as its userinfo, which
 // net/http sends as Proxy-Authorization on a plain-HTTP request.
 func (c *CaptureChain) proxyURL() *url.URL {
-	return &url.URL{Scheme: "http", Host: c.Upstream, User: url.UserPassword(CaptureMarkerUser, strconv.Itoa(c.DirectPort))}
+	return &url.URL{Scheme: "http", Host: c.Upstream, User: url.UserPassword(CaptureMarkerUser, c.markerPassword())}
 }
 
 // connect opens a CONNECT tunnel to target through the recording proxy.
@@ -71,7 +79,7 @@ func (c *CaptureChain) connect(ctx context.Context, target string) (net.Conn, er
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-	auth := base64.StdEncoding.EncodeToString([]byte(CaptureMarkerUser + ":" + strconv.Itoa(c.DirectPort)))
+	auth := base64.StdEncoding.EncodeToString([]byte(CaptureMarkerUser + ":" + c.markerPassword()))
 	if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n", target, target, auth); err != nil {
 		conn.Close()
 		return nil, err

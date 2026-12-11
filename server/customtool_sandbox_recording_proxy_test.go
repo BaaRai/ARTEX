@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -19,8 +21,14 @@ import (
 func TestSandboxHTTPTransportOpensRecordingProxyHop(t *testing.T) {
 	sandboxRequired(t)
 	proxy, hits := canaryServer(t, "127.0.0.1", nil)
-	agent.SetSandboxRecordingProxy(proxy.URL)
-	t.Cleanup(func() { agent.SetSandboxRecordingProxy("") })
+	// The canary answers itself and opens no upstream connection: its pin
+	// only counts the connections the transport pinned.
+	var pinned atomic.Int32
+	agent.SetSandboxRecordingProxy(proxy.URL, func(context.Context, net.Addr, func(context.Context, string, string, func(context.Context, string, string) (net.Conn, error)) (net.Conn, error)) (func(), error) {
+		pinned.Add(1)
+		return func() {}, nil
+	})
+	t.Cleanup(func() { agent.SetSandboxRecordingProxy("", nil) })
 
 	pol, err := sandbox.NewEgressPolicy("custom-http-recording", []string{"allowed.example"}, nil, nil)
 	if err != nil {
@@ -46,8 +54,8 @@ func TestSandboxHTTPTransportOpensRecordingProxyHop(t *testing.T) {
 		t.Fatalf("request through the recording proxy refused: %v", err)
 	}
 	resp.Body.Close()
-	if hits.Load() != 1 {
-		t.Fatalf("recording proxy hits = %d, want 1", hits.Load())
+	if hits.Load() != 1 || pinned.Load() != 1 {
+		t.Fatalf("recording proxy hits = %d, pinned connections = %d, want 1 and 1", hits.Load(), pinned.Load())
 	}
 
 	if _, err := get(newTransport(""), "http://allowed.example/"); err == nil || !strings.Contains(err.Error(), "not in task scope CIDRs") {
@@ -59,8 +67,8 @@ func TestSandboxHTTPTransportOpensRecordingProxyHop(t *testing.T) {
 	if _, err := get(tr, "http://allowed.example/"); err == nil || !strings.Contains(err.Error(), "not in task scope CIDRs") {
 		t.Fatalf("another loopback proxy: err = %v, want a refusal", err)
 	}
-	if otherHits.Load() != 0 || hits.Load() != 1 {
-		t.Fatalf("hits: recording=%d other=%d, want 1 and 0", hits.Load(), otherHits.Load())
+	if otherHits.Load() != 0 || hits.Load() != 1 || pinned.Load() != 1 {
+		t.Fatalf("hits: recording=%d other=%d pinned=%d, want 1, 0 and 1", hits.Load(), otherHits.Load(), pinned.Load())
 	}
 }
 

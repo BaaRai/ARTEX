@@ -40,19 +40,30 @@ const (
 
 	// Traffic capture through the egress proxy (docs/SANDBOX.md). The runner
 	// chains a task's egress proxy to the recording proxy at
-	// EnvCaptureUpstream (host:port on the egress network) while capture is on.
+	// EnvCaptureUpstream (host:port on the capture network) while capture is
+	// on. The capture network (EnvCaptureNet) is internal and holds only the
+	// panel and the chained task proxies: the panel is not on the egress
+	// network, where every task proxy and any container an operator attaches
+	// could reach its ports.
 	EnvCaptureUpstream = "ARTEX_CAPTURE_UPSTREAM"
+	EnvCaptureNet      = "ARTEX_CAPTURE_NET"
+	DefaultCaptureNet  = "capture-net"
+	// EnvCaptureToken carries the recording proxy's capture token to a
+	// chained egress proxy (ExecCapture.Token).
+	EnvCaptureToken = "ARTEX_CAPTURE_TOKEN"
 	// DefaultCaptureDirectPort is the egress proxy's direct leg: the recording
 	// proxy sends a chained connection back here, and it is checked, pinned
 	// and dialled like any other connection of the proxy.
 	DefaultCaptureDirectPort = 3129
 	// CaptureMarkerUser is the Proxy-Authorization user the egress proxy sends
-	// to the recording proxy; the password is the direct leg's port.
+	// to the recording proxy; the password is "<direct leg port>:<token>".
 	CaptureMarkerUser = "artex-capture"
 	// WorkerCaptureDir holds the recording proxy CA in the worker (read-only).
 	WorkerCaptureDir = "/etc/artex-capture"
 	// MaxCaptureCAPEMBytes bounds ExecCapture.CACertPEM.
 	MaxCaptureCAPEMBytes = 16 << 10
+	// MaxCaptureTokenBytes bounds ExecCapture.Token.
+	MaxCaptureTokenBytes = 128
 
 	DefaultTimeoutMS = 600000
 	MaxTimeoutMS     = 3600000
@@ -112,6 +123,10 @@ type ExecCapture struct {
 	// CACertPEM is the recording proxy's CA certificate (PEM, certificates
 	// only; ValidateExecRequest refuses anything else).
 	CACertPEM string `json:"ca_cert_pem"`
+	// Token is the recording proxy's capture token. The task's egress proxy
+	// presents it in its capture marker; the recording proxy opens the
+	// capture chain for no other client.
+	Token string `json:"token"`
 }
 
 // ExecResponse is the response body for POST /v1/tasks/{id}/exec.
