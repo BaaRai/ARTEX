@@ -2901,5 +2901,16 @@
   "Use the exact HTTP(S) verification URL required by your SRC program. This global setting applies to new agent runs, including tasks for other programs. Clear it to restore default behavior.": "Sử dụng đúng URL xác minh HTTP(S) mà chương trình SRC yêu cầu. Cài đặt toàn cục này áp dụng cho các lượt chạy tác nhân mới, kể cả tác vụ của chương trình khác. Xóa giá trị để khôi phục hành vi mặc định.",
   "Verification URL": "URL xác minh",
   "The complete URL is shared with agents; do not include credentials. Saving does not contact the URL or verify SSRF. This guides agents, not network access controls.": "URL đầy đủ được chia sẻ với tác nhân; không đưa thông tin xác thực vào URL. Thao tác lưu không truy cập URL hay xác minh SSRF. Cài đặt này hướng dẫn tác nhân, không kiểm soát truy cập mạng.",
-  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "Tính năng ghi lại LLM có thể lưu URL này trong lịch sử yêu cầu. Xóa cài đặt này không xóa các bản ghi trước đó."
+  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "Tính năng ghi lại LLM có thể lưu URL này trong lịch sử yêu cầu. Xóa cài đặt này không xóa các bản ghi trước đó.",
+  "Traffic retention": "Lưu giữ lưu lượng",
+  "Delete recorded HTTP traffic older than the retention window to bound disk growth. Findings keep their bound evidence copies. 0 keeps traffic forever.": "Xóa lưu lượng HTTP đã ghi cũ hơn cửa sổ lưu giữ để giới hạn tăng dung lượng đĩa. Các phát hiện giữ bản sao bằng chứng đã liên kết. 0 giữ lưu lượng mãi mãi.",
+  "Retention (days)": "Lưu giữ (ngày)",
+  "Prune now": "Dọn ngay",
+  "Prune now uses the saved retention window.": "Dọn ngay dùng cửa sổ lưu giữ đã lưu.",
+  "Retention must be a whole number of days (0 keeps traffic forever)": "Thời gian lưu giữ phải là số ngày nguyên (0 giữ lưu lượng mãi mãi)",
+  "Traffic retention disabled; recorded traffic is kept forever": "Đã tắt lưu giữ lưu lượng; lưu lượng đã ghi được giữ mãi mãi",
+  "Traffic older than {days} days will be deleted": "Lưu lượng cũ hơn {days} ngày sẽ bị xóa",
+  "Deleted {count} traffic records older than the retention window": "Đã xóa {count} bản ghi lưu lượng cũ hơn cửa sổ lưu giữ",
+  "Prune failed: {error}": "Dọn thất bại: {error}",
+  "Pruning…": "Đang dọn…"
 }

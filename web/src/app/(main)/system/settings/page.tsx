@@ -3,7 +3,15 @@
 import * as React from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
+import {
+  CpuIcon,
+  EraserIcon,
+  FlaskConicalIcon,
+  KeyboardIcon,
+  RadioTowerIcon,
+  SearchIcon,
+  ShieldAlertIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { ReadErrorNotice } from "@/components/read-error-notice";
@@ -21,11 +29,7 @@ import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
 import type { Settings } from "@/lib/types";
 
-import {
-  initialSystemSettingsPageState,
-  type SettingsSwitch,
-  systemSettingsPageReducer,
-} from "./_state/system-settings-page.reducer";
+import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
 import { SSRFVerificationCard } from "./ssrf-verification-card";
 
@@ -42,7 +46,14 @@ function rich(s: string): React.ReactNode[] {
 
 export default function SystemSettingsPage() {
   const [state, dispatch] = React.useReducer(systemSettingsPageReducer, initialSystemSettingsPageState);
-  const { switches, webSearch: webSearchState, apiKeys, globalProxy: globalProxyInput, runtime } = state;
+  const {
+    switches,
+    webSearch: webSearchState,
+    apiKeys,
+    globalProxy: globalProxyInput,
+    runtime,
+    trafficRetention,
+  } = state;
   const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
   const { enabled: webSearch, backend, proxy: proxyInput } = webSearchState;
   const { set: braveKeySet, input: braveKeyInput } = apiKeys.brave;
@@ -67,7 +78,6 @@ export default function SystemSettingsPage() {
     reseed.current = true;
     void writeQueryData(queryClient, queryKeys.settings(), s);
   };
-  const setSwitch = (key: SettingsSwitch, value: boolean) => dispatch({ type: "switchChanged", key, value });
   const saveFailed = (e: Error) => toast.error(t("Save failed: {error}", { error: e.message }));
 
   const workersSave = useMutation({
@@ -95,6 +105,38 @@ export default function SystemSettingsPage() {
     },
     onError: saveFailed,
   });
+  const retentionSave = useMutation({
+    mutationFn: (days: number) => api.setSettings({ traffic_retention_days: days }),
+    onSuccess: (s, days) => {
+      apply(s);
+      dispatch({ type: "retentionSaved", days: s.traffic_retention_days ?? 0 });
+      toast.success(
+        days === 0
+          ? t("Traffic retention disabled; recorded traffic is kept forever")
+          : t("Traffic older than {days} days will be deleted", { days }),
+      );
+    },
+    onError: saveFailed,
+  });
+  const savingRetention = retentionSave.isPending;
+  const saveRetention = () => {
+    const raw = trafficRetention.trim();
+    const days = Number(raw);
+    if (!raw || !Number.isInteger(days) || days < 0) {
+      toast.error(t("Retention must be a whole number of days (0 keeps traffic forever)"));
+      return;
+    }
+    retentionSave.mutate(days);
+  };
+
+  const prune = useMutation({
+    mutationFn: api.trafficPrune,
+    onSuccess: (r) =>
+      toast.success(t("Deleted {count} traffic records older than the retention window", { count: r.deleted })),
+    onError: (e) => toast.error(t("Prune failed: {error}", { error: e.message })),
+  });
+  const pruning = prune.isPending;
+
   const pythonDetect = useMutation({
     mutationFn: api.detectPython,
     onSuccess: (r) => dispatch({ type: "runtimeChanged", patch: { pythonInterpreter: r.python_interpreter } }),
@@ -103,19 +145,19 @@ export default function SystemSettingsPage() {
   const trafficSave = useMutation({
     mutationFn: (v: boolean) => api.setSettings({ traffic_capture: v }),
     onSuccess: apply,
-    onError: (_, v) => setSwitch("trafficCapture", !v), // revert on failure
+    onError: (_, v) => dispatch({ type: "switchChanged", key: "trafficCapture", value: !v }), // revert on failure
   });
   const toggleTraffic = (v: boolean) => {
-    setSwitch("trafficCapture", v); // optimistic
+    dispatch({ type: "switchChanged", key: "trafficCapture", value: v }); // optimistic
     trafficSave.mutate(v);
   };
 
   const toggleInjectPlanner = (v: boolean) => {
-    setSwitch("injectPlanner", v); // optimistic
+    dispatch({ type: "switchChanged", key: "injectPlanner", value: v }); // optimistic
     api
       .setSettings({ constraints_inject_planner: v })
       .then(apply)
-      .catch(() => setSwitch("injectPlanner", !v)); // revert on failure
+      .catch(() => dispatch({ type: "switchChanged", key: "injectPlanner", value: !v })); // revert on failure
   };
 
   const bindingSave = useMutation({
@@ -125,25 +167,25 @@ export default function SystemSettingsPage() {
       toast.success(v ? t("Enabled automatic agent traffic binding") : t("Disabled automatic agent traffic binding"));
     },
     onError: (e, v) => {
-      setSwitch("agentTrafficBinding", !v);
+      dispatch({ type: "switchChanged", key: "agentTrafficBinding", value: !v });
       saveFailed(e);
     },
   });
   const toggleAgentTrafficBinding = (v: boolean) => {
-    setSwitch("agentTrafficBinding", v);
+    dispatch({ type: "switchChanged", key: "agentTrafficBinding", value: v });
     bindingSave.mutate(v);
   };
 
   const toggleInjectWorker = (v: boolean) => {
-    setSwitch("injectWorker", v); // optimistic
+    dispatch({ type: "switchChanged", key: "injectWorker", value: v }); // optimistic
     api
       .setSettings({ constraints_inject_worker: v })
       .then(apply)
-      .catch(() => setSwitch("injectWorker", !v)); // revert on failure
+      .catch(() => dispatch({ type: "switchChanged", key: "injectWorker", value: !v })); // revert on failure
   };
 
   const toggleNoaCompaction = (v: boolean) => {
-    setSwitch("noaCompaction", v); // optimistic
+    dispatch({ type: "switchChanged", key: "noaCompaction", value: v }); // optimistic
     api
       .setSettings({ noa_compaction: v })
       .then((s) => {
@@ -155,7 +197,7 @@ export default function SystemSettingsPage() {
         );
       })
       .catch((e) => {
-        setSwitch("noaCompaction", !v); // revert on failure
+        dispatch({ type: "switchChanged", key: "noaCompaction", value: !v }); // revert on failure
         saveFailed(e as Error);
       });
   };
@@ -186,7 +228,7 @@ export default function SystemSettingsPage() {
     mutationFn: () => api.setSettings({ brave_search_api_key: braveKeyInput }),
     onSuccess: (s) => {
       apply(s);
-      dispatch({ type: "apiKeyInputChanged", provider: "brave", input: "" });
+      dispatch({ type: "apiKeySaved", provider: "brave", settings: s });
       toast.success(t("Saved Brave API Key"));
     },
     onError: saveFailed,
@@ -196,7 +238,7 @@ export default function SystemSettingsPage() {
     mutationFn: () => api.setSettings({ tavily_search_api_key: tavilyKeyInput }),
     onSuccess: (s) => {
       apply(s);
-      dispatch({ type: "apiKeyInputChanged", provider: "tavily", input: "" });
+      dispatch({ type: "apiKeySaved", provider: "tavily", settings: s });
       toast.success(t("Saved Tavily API Key"));
     },
     onError: saveFailed,
@@ -206,7 +248,7 @@ export default function SystemSettingsPage() {
     mutationFn: () => api.setSettings({ keenable_search_api_key: keenableKeyInput }),
     onSuccess: (s) => {
       apply(s);
-      dispatch({ type: "apiKeyInputChanged", provider: "keenable", input: "" });
+      dispatch({ type: "apiKeySaved", provider: "keenable", settings: s });
       toast.success(t("Saved Keenable API Key"));
     },
     onError: saveFailed,
@@ -341,6 +383,46 @@ export default function SystemSettingsPage() {
                 )}
               </p>
             )}
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <EraserIcon className="size-4" />
+              {t("Traffic retention")}
+            </CardTitle>
+            <CardDescription>
+              {t(
+                "Delete recorded HTTP traffic older than the retention window to bound disk growth. Findings keep their bound evidence copies. 0 keeps traffic forever.",
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex items-end gap-2">
+              <div className="flex flex-1 flex-col gap-1.5">
+                <Label htmlFor="traffic-retention" className="text-sm font-normal text-muted-foreground">
+                  {t("Retention (days)")}
+                </Label>
+                <Input
+                  id="traffic-retention"
+                  type="number"
+                  min={0}
+                  value={trafficRetention}
+                  disabled={!loaded || savingRetention || pruning}
+                  onChange={(e) => dispatch({ type: "retentionChanged", value: e.target.value })}
+                />
+              </div>
+              <Button variant="outline" disabled={!loaded || savingRetention || pruning} onClick={saveRetention}>
+                {savingRetention ? t("Saving…") : t("Save")}
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">{t("Prune now uses the saved retention window.")}</span>
+              <Button variant="outline" disabled={!loaded || savingRetention || pruning} onClick={() => prune.mutate()}>
+                {pruning ? t("Pruning…") : t("Prune now")}
+              </Button>
+            </div>
           </CardContent>
         </Card>
 

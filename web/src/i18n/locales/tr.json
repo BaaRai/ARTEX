@@ -2901,5 +2901,16 @@
   "Use the exact HTTP(S) verification URL required by your SRC program. This global setting applies to new agent runs, including tasks for other programs. Clear it to restore default behavior.": "SRC programınızın gerektirdiği HTTP(S) doğrulama URL’sini aynen kullanın. Bu genel ayar, diğer programların görevleri dahil yeni ajan çalıştırmalarına uygulanır. Varsayılan davranışı geri yüklemek için alanı temizleyin.",
   "Verification URL": "Doğrulama URL’si",
   "The complete URL is shared with agents; do not include credentials. Saving does not contact the URL or verify SSRF. This guides agents, not network access controls.": "URL’nin tamamı ajanlarla paylaşılır; kimlik bilgileri eklemeyin. Kaydetmek URL’ye bağlanmaz veya SSRF doğrulaması yapmaz. Bu ayar ajanlara rehberlik eder, ağ erişimini denetlemez.",
-  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "LLM kaydı bu URL’yi istek geçmişinde saklayabilir. Bu ayarı temizlemek önceki kayıtları silmez."
+  "LLM recording may retain this URL in request history. Clearing this setting does not delete past recordings.": "LLM kaydı bu URL’yi istek geçmişinde saklayabilir. Bu ayarı temizlemek önceki kayıtları silmez.",
+  "Traffic retention": "Trafik saklama",
+  "Delete recorded HTTP traffic older than the retention window to bound disk growth. Findings keep their bound evidence copies. 0 keeps traffic forever.": "Disk büyümesini sınırlamak için saklama penceresinden eski kaydedilmiş HTTP trafiğini siler. Bulgular bağlı kanıt kopyalarını korur. 0 trafiği sonsuza kadar saklar.",
+  "Retention (days)": "Saklama (gün)",
+  "Prune now": "Şimdi temizle",
+  "Prune now uses the saved retention window.": "Şimdi temizle, kaydedilmiş saklama penceresini kullanır.",
+  "Retention must be a whole number of days (0 keeps traffic forever)": "Saklama, tam gün sayısı olmalıdır (0 trafiği sonsuza kadar saklar)",
+  "Traffic retention disabled; recorded traffic is kept forever": "Trafik saklama kapalı; kaydedilen trafik sonsuza kadar saklanır",
+  "Traffic older than {days} days will be deleted": "{days} günden eski trafik silinecek",
+  "Deleted {count} traffic records older than the retention window": "Saklama penceresinden eski {count} trafik kaydı silindi",
+  "Prune failed: {error}": "Temizleme başarısız: {error}",
+  "Pruning…": "Temizleniyor…"
 }
