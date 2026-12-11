@@ -18,15 +18,7 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 	return writeTool(
 		"record_coverage",
 		"Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target.",
-		obj(map[string]any{
-			"surface":            str("what was examined: a URL, endpoint, parameter, host or feature"),
-			"risk_area":          str("risk class, e.g. sqli, xss, idor"),
-			"actor":              str("optional identity, role, or auth state tested (e.g. anon, user_a, admin)"),
-			"outcome":            map[string]any{"type": "string", "enum": []string{db.OutcomeReported, db.OutcomeNoIssueFound, db.OutcomeRuledOut, db.OutcomeNotApplicable, db.OutcomeNeedsFollowUp}, "description": "result for this surface and risk class"},
-			"evidence":           str("required for no_issue_found: a fact id, intent id or traffic id that shows the test"),
-			"reason":             str("required for ruled_out and not_applicable: why"),
-			"discovery_artifact": map[string]any{"type": "object", "description": "required when declaring a route space exhausted: {wordlist_run:{wordlist,entries_tested,discovered}, nested_paths:[...], parameters_tested:[...], method_matrix:[...], static_docs_js_reviewed:[...]}"},
-		}, "surface", "risk_area", "outcome"),
+		recordCoverageSchema(),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.coverageDisabled {
 				return actool.Errorf("record_coverage is disabled: the coverage feature is off for this task"), nil
@@ -68,6 +60,55 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 			}
 			return actool.Text("recorded"), nil
 		})
+}
+
+func recordCoverageSchema() map[string]any {
+	bounded := func(desc string, max int) map[string]any {
+		p := str(desc)
+		p["maxLength"] = max
+		return p
+	}
+	checked := func(desc string) map[string]any {
+		return map[string]any{"type": "array", "minItems": 1, "items": str("non-empty description of an actual check"), "description": desc}
+	}
+	wordlist := obj(map[string]any{
+		"wordlist":       map[string]any{"type": "string", "minLength": 1, "description": "Name or path of the curated wordlist actually tested"},
+		"entries_tested": map[string]any{"type": "integer", "minimum": MinDiscoveryWordlistEntries},
+		"discovered":     map[string]any{"type": "array", "items": str("discovered route"), "description": "Route strings, not a count; use [] when none were discovered"},
+	}, "wordlist", "entries_tested")
+	artifact := obj(map[string]any{
+		"wordlist_run":            wordlist,
+		"nested_paths":            checked("Nested paths tested under discovered routes"),
+		"parameters_tested":       checked("Parameter discovery checks performed"),
+		"method_matrix":           checked("HTTP method checks as strings, e.g. GET /api: 404"),
+		"static_docs_js_reviewed": checked("Static documentation or JavaScript reviewed"),
+	}, "wordlist_run", "nested_paths", "parameters_tested", "method_matrix", "static_docs_js_reviewed")
+	artifact["description"] = "Required for route-discovery no_issue_found or ruled_out, and validated whenever supplied. All five checks must be complete. For incomplete discovery, use needs_follow_up and omit this artifact; never invent completed checks."
+	return obj(map[string]any{
+		"surface":            bounded("what was examined: a URL, endpoint, parameter, host or feature", db.MaxCoverageSurface),
+		"risk_area":          bounded("risk class, e.g. sqli, xss, idor", db.MaxCoverageRiskArea),
+		"actor":              str("optional identity, role, or auth state tested (e.g. anon, user_a, admin)"),
+		"outcome":            map[string]any{"type": "string", "enum": []string{db.OutcomeReported, db.OutcomeNoIssueFound, db.OutcomeRuledOut, db.OutcomeNotApplicable, db.OutcomeNeedsFollowUp}, "description": "result for this surface and risk class"},
+		"evidence":           bounded("required for no_issue_found: a fact id, intent id or traffic id that shows the test", db.MaxCoverageEvidence),
+		"reason":             bounded("required for ruled_out and not_applicable: why", db.MaxCoverageReason),
+		"discovery_artifact": artifact,
+	}, "surface", "risk_area", "outcome")
+}
+
+// Keep stored annotations while repairing the fixed handler's input structure.
+func repairCoverageSchema(stored map[string]any) map[string]any {
+	schema := recordCoverageSchema()
+	old, _ := stored["properties"].(map[string]any)
+	for name, field := range schema["properties"].(map[string]any) {
+		previous, _ := old[name].(map[string]any)
+		if desc, ok := previous["description"].(string); ok && strings.TrimSpace(desc) != "" && name != "discovery_artifact" {
+			field.(map[string]any)["description"] = desc
+		}
+		if value, ok := previous["default"]; ok && name != "discovery_artifact" {
+			field.(map[string]any)["default"] = value
+		}
+	}
+	return schema
 }
 
 // coverageLedgerBlock is the planner's compact ledger line for one round: counters

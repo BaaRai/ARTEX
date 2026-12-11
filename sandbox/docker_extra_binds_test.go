@@ -304,7 +304,7 @@ func TestEnsureTaskWorkerBindsDefault(t *testing.T) {
 		AuditRoot:     auditRoot,
 	}, ensureTaskBindsHandler(nil, &workerBinds))
 
-	if _, err := b.ensureTask(context.Background(), "t1", nil, nil); err != nil {
+	if _, err := b.ensureTask(context.Background(), "t1", nil, nil, nil); err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
 	want := []string{filepath.Join(wsRoot, "t1") + ":/workspace:rw"}
@@ -328,7 +328,7 @@ func TestEnsureTaskAppendsExtraBinds(t *testing.T) {
 		{Type: "bind", Source: kbRoot, Destination: kbRoot},
 	}, &workerBinds))
 
-	if _, err := b.ensureTask(context.Background(), "t1", nil, nil); err != nil {
+	if _, err := b.ensureTask(context.Background(), "t1", nil, nil, nil); err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
 	want := []string{

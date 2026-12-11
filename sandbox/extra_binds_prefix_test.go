@@ -211,7 +211,7 @@ func TestEnsureTaskStoppedWorkerRestartCannotRedirectExtraBindViaWorkspaceSymlin
 	}))
 
 	ctx := context.Background()
-	if _, err := b.ensureTask(ctx, "t1", nil, nil); err != nil {
+	if _, err := b.ensureTask(ctx, "t1", nil, nil, nil); err != nil {
 		t.Fatalf("first ensureTask: %v", err)
 	}
 
@@ -229,7 +229,7 @@ func TestEnsureTaskStoppedWorkerRestartCannotRedirectExtraBindViaWorkspaceSymlin
 	if err := os.Symlink("/usr/local/bin", filepath.Join(wsRoot, "t1", "kb")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.ensureTask(ctx, "t1", nil, nil); err != nil {
+	if _, err := b.ensureTask(ctx, "t1", nil, nil, nil); err != nil {
 		t.Fatalf("second ensureTask (stopped-worker restart): %v", err)
 	}
 	if workerCreates.Load() != 1 {
@@ -343,7 +343,7 @@ func TestEnsureTaskConcurrentMCPWorkspaceSymlinkCannotRedirectExtraBind(t *testi
 		}
 	}()
 
-	tc, err := b.ensureTask(ctx, "t1", nil, nil)
+	tc, err := b.ensureTask(ctx, "t1", nil, nil, nil)
 	if err != nil {
 		close(stopRacer)
 		wg.Wait()
@@ -366,7 +366,7 @@ func TestEnsureTaskConcurrentMCPWorkspaceSymlinkCannotRedirectExtraBind(t *testi
 	tc.cleanupMu.Lock()
 	tc.workerID = ""
 	tc.cleanupMu.Unlock()
-	if _, err := b.ensureTask(ctx, "t1", nil, nil); err != nil {
+	if _, err := b.ensureTask(ctx, "t1", nil, nil, nil); err != nil {
 		close(stopRacer)
 		wg.Wait()
 		t.Fatalf("second ensureTask: %v", err)
