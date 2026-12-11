@@ -2938,5 +2938,11 @@
   "Last completed pass: {time}": "Última execução concluída: {time}",
   "Configure an available LLM profile to run Dreamer.": "Configure um perfil LLM disponível para executar o Dreamer.",
   "The last attempt did not complete. It will retry within the normal limits.": "A última tentativa não foi concluída. Uma nova tentativa respeitará os limites normais.",
-  "View Dreamer candidates": "Ver candidatos do Dreamer"
+  "View Dreamer candidates": "Ver candidatos do Dreamer",
+  "<b>Autonomous mode</b>: when the agent discovers a target, its scope is approved without waiting for you, and the sandbox may reach any public host. This removes you from the approval loop and is intended for unattended runs on engagements you have already authorised. The private, loopback and cloud-metadata denylist still applies, so the sandbox cannot reach internal networks or instance credentials. Scanned hosts are still recorded with their decision source, and the switch takes effect when a task is started or its scope changes.": "<b>Modo autônomo</b>: quando o agente descobre um alvo, seu escopo é aprovado sem esperar por você, e o sandbox pode alcançar qualquer host público. Isso remove você do ciclo de aprovação e destina-se a execuções não supervisionadas em engajamentos que você já autorizou. A lista de bloqueio de endereços privados, loopback e de metadados de nuvem continua valendo, então o sandbox não consegue alcançar redes internas nem credenciais de instância. Os hosts escaneados continuam registrados com a origem da decisão, e a chave passa a valer quando uma tarefa é iniciada ou seu escopo muda.",
+  "Autonomous mode on: agent scope approves itself and sandbox egress is no longer limited to approved targets": "Modo autônomo ativado: o escopo do agente se aprova sozinho e o egress do sandbox não fica mais limitado aos alvos aprovados",
+  "Autonomous mode off: agent scope needs operator approval again": "Modo autônomo desativado: o escopo do agente volta a exigir aprovação do operador",
+  "Autonomous mode": "Modo autônomo",
+  "Autonomous mode · On": "Modo autônomo · Ativado",
+  "Autonomous mode · Off": "Modo autônomo · Desativado"
 }

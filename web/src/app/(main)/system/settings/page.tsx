@@ -53,7 +53,7 @@ export default function SystemSettingsPage() {
     loadError,
     requests,
   } = state;
-  const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
+  const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction, autonomousMode } = switches;
   const { enabled: webSearch, backend, proxy: proxyInput } = webSearchState;
   const { set: braveKeySet, input: braveKeyInput } = apiKeys.brave;
   const { set: tavilyKeySet, input: tavilyKeyInput } = apiKeys.tavily;
@@ -212,6 +212,26 @@ export default function SystemSettingsPage() {
       })
       .catch((e) => {
         dispatch({ type: "switchChanged", key: "noaCompaction", value: !v }); // revert on failure
+        toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+      });
+  };
+
+  const toggleAutonomousMode = (v: boolean) => {
+    dispatch({ type: "switchChanged", key: "autonomousMode", value: v }); // optimistic
+    api
+      .setSettings({ autonomous_mode: v })
+      .then((s) => {
+        apply(s);
+        toast.success(
+          v
+            ? t(
+                "Autonomous mode on: agent scope approves itself and sandbox egress is no longer limited to approved targets",
+              )
+            : t("Autonomous mode off: agent scope needs operator approval again"),
+        );
+      })
+      .catch((e) => {
+        dispatch({ type: "switchChanged", key: "autonomousMode", value: !v }); // revert on failure
         toast.error(t("Save failed: {error}", { error: (e as Error).message }));
       });
   };
@@ -624,6 +644,33 @@ export default function SystemSettingsPage() {
               checked={noaCompaction}
               disabled={!loaded}
               onCheckedChange={toggleNoaCompaction}
+            />
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldAlertIcon className="size-4" />
+              {t("Autonomous mode")}
+            </CardTitle>
+            <CardDescription>
+              {rich(
+                t(
+                  "<b>Autonomous mode</b>: when the agent discovers a target, its scope is approved without waiting for you, and the sandbox may reach any public host. This removes you from the approval loop and is intended for unattended runs on engagements you have already authorised. The private, loopback and cloud-metadata denylist still applies, so the sandbox cannot reach internal networks or instance credentials. Scanned hosts are still recorded with their decision source, and the switch takes effect when a task is started or its scope changes.",
+                ),
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex items-center justify-between gap-4">
+            <Label htmlFor="autonomous-mode" className="text-sm font-normal text-muted-foreground">
+              {autonomousMode ? t("Autonomous mode \u00b7 On") : t("Autonomous mode \u00b7 Off")}
+            </Label>
+            <Switch
+              id="autonomous-mode"
+              checked={autonomousMode}
+              disabled={!loaded}
+              onCheckedChange={toggleAutonomousMode}
             />
           </CardContent>
         </Card>

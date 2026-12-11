@@ -2938,5 +2938,11 @@
   "Last completed pass: {time}": "Dernier passage terminé : {time}",
   "Configure an available LLM profile to run Dreamer.": "Configurez un profil LLM disponible pour exécuter Dreamer.",
   "The last attempt did not complete. It will retry within the normal limits.": "La dernière tentative n’a pas abouti. Une nouvelle tentative respectera les limites habituelles.",
-  "View Dreamer candidates": "Voir les propositions de Dreamer"
+  "View Dreamer candidates": "Voir les propositions de Dreamer",
+  "<b>Autonomous mode</b>: when the agent discovers a target, its scope is approved without waiting for you, and the sandbox may reach any public host. This removes you from the approval loop and is intended for unattended runs on engagements you have already authorised. The private, loopback and cloud-metadata denylist still applies, so the sandbox cannot reach internal networks or instance credentials. Scanned hosts are still recorded with their decision source, and the switch takes effect when a task is started or its scope changes.": "<b>Mode autonome</b> : lorsqu'un agent découvre une cible, son périmètre est approuvé sans attendre votre validation, et le bac à sable peut atteindre n'importe quel hôte public. Cela vous retire de la boucle d'approbation ; ce mode est destiné aux exécutions non surveillées sur des missions que vous avez déjà autorisées. La liste de refus (adresses privées, loopback et métadonnées cloud) s'applique toujours : le bac à sable ne peut donc pas atteindre de réseaux internes ni les identifiants d'instance. Les hôtes scannés restent enregistrés avec leur source de décision, et l'interrupteur prend effet au démarrage d'une tâche ou lorsque son périmètre change.",
+  "Autonomous mode on: agent scope approves itself and sandbox egress is no longer limited to approved targets": "Mode autonome activé : le périmètre de l'agent s'approuve lui-même et l'egress du bac à sable n'est plus limité aux cibles approuvées",
+  "Autonomous mode off: agent scope needs operator approval again": "Mode autonome désactivé : le périmètre de l'agent nécessite à nouveau l'approbation de l'opérateur",
+  "Autonomous mode": "Mode autonome",
+  "Autonomous mode · On": "Mode autonome · Activé",
+  "Autonomous mode · Off": "Mode autonome · Désactivé"
 }

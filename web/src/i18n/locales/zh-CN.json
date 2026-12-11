@@ -2938,5 +2938,11 @@
   "Last completed pass: {time}": "上次完成整理：{time}",
   "Configure an available LLM profile to run Dreamer.": "请配置可用的 LLM 以运行 Dreamer。",
   "The last attempt did not complete. It will retry within the normal limits.": "上次尝试未完成，将按常规频率和额度重试。",
-  "View Dreamer candidates": "查看 Dreamer 候选"
+  "View Dreamer candidates": "查看 Dreamer 候选",
+  "<b>Autonomous mode</b>: when the agent discovers a target, its scope is approved without waiting for you, and the sandbox may reach any public host. This removes you from the approval loop and is intended for unattended runs on engagements you have already authorised. The private, loopback and cloud-metadata denylist still applies, so the sandbox cannot reach internal networks or instance credentials. Scanned hosts are still recorded with their decision source, and the switch takes effect when a task is started or its scope changes.": "<b>自主模式</b>：当智能体发现目标时，其范围无需等待你即可获批，沙箱可访问任何公网主机。这会让你退出审批流程，仅适用于你已授权的、无人值守的运行。私有、回环和云元数据黑名单仍然生效，因此沙箱无法访问内网或实例凭证。被扫描的主机仍会连同其决策来源一起记录，该开关在任务启动或其范围变更时生效。",
+  "Autonomous mode on: agent scope approves itself and sandbox egress is no longer limited to approved targets": "已开启自主模式：智能体范围自动获批，沙箱出口不再限于已批准的目标",
+  "Autonomous mode off: agent scope needs operator approval again": "已关闭自主模式：智能体范围重新需要操作员批准",
+  "Autonomous mode": "自主模式",
+  "Autonomous mode · On": "自主模式 · 开启",
+  "Autonomous mode · Off": "自主模式 · 关闭"
 }
