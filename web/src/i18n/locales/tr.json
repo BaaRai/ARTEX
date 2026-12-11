@@ -2924,5 +2924,16 @@
   "Original excerpt": "Orijinal alıntı",
   "Source unavailable": "Kaynak kullanılamıyor",
   "Older candidates": "Daha eski adaylar",
-  "Activity": "Etkinlik"
+  "Activity": "Etkinlik",
+  "Could not load Dreamer settings. Reload to retry.": "Dreamer ayarları yüklenemedi. Yeniden denemek için tekrar yükleyin.",
+  "Could not save Dreamer settings. Your change is still here.": "Dreamer ayarları kaydedilemedi. Değişikliğiniz korunuyor.",
+  "Recover overlooked information from existing records for display only. Candidates are not supplied to the planner or task tools.": "Mevcut kayıtlardaki gözden kaçan bilgileri yalnızca görüntülemek üzere bulur. Adaylar planlayıcıya veya görev araçlarına iletilmez.",
+  "Enable Dreamer for this task": "Bu görev için Dreamer’ı etkinleştir",
+  "Off by default. Runs only while the task is active, with at least five minutes between attempts and up to 48 attempts per day.": "Varsayılan olarak kapalıdır. Yalnızca görev etkinken, denemeler arasında en az beş dakika olacak şekilde günde en fazla 48 kez çalışır.",
+  "Attempts today: {count}": "Bugünkü denemeler: {count}",
+  "Dreamer tokens: {input} input / {output} output": "Dreamer tokenları: {input} girdi / {output} çıktı",
+  "Last completed pass: {time}": "Son tamamlanan işlem: {time}",
+  "Configure an available LLM profile to run Dreamer.": "Dreamer’ı çalıştırmak için kullanılabilir bir LLM profili yapılandırın.",
+  "The last attempt did not complete. It will retry within the normal limits.": "Son deneme tamamlanmadı. Normal sınırlar içinde yeniden denenecek.",
+  "View Dreamer candidates": "Dreamer adaylarını görüntüle"
 }

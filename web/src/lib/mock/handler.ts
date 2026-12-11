@@ -245,6 +245,7 @@ const mockTaskArchives: MockTaskArchive[] = [];
 let nextMockTaskArchiveID = 1;
 const mockTaskAssetIDs = new Map(D.tasks.map((task, index) => [task.id, index + 1]));
 const mockTaskScopes = new Map<string, TaskScopeRow[]>();
+const mockDreamerEnabled = new Map<string, boolean>();
 type MockTaskAssetSource = Pick<Asset, "task_source" | "task_source_summary" | "task_source_node_id">;
 const mockTaskAssetSources = new Map<string, MockTaskAssetSource>();
 let nextMockTaskAssetID = D.tasks.length + 1;
@@ -1467,6 +1468,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       findings_deleted: findingsDeleted,
       llm_records_deleted: llmRecordsDeleted,
     };
+  }
+  if (seg[0] === "tasks" && seg[2] === "dreamer" && seg[3] === "settings" && (m === "GET" || m === "PUT")) {
+    if (m === "PUT") {
+      if (typeof b.enabled !== "boolean") throw new Error("enabled must be a boolean");
+      mockDreamerEnabled.set(seg[1], b.enabled);
+    }
+    return { enabled: mockDreamerEnabled.get(seg[1]) ?? false, passes_today: 0, input_tokens: 0, output_tokens: 0 };
   }
   if (seg[0] === "tasks" && seg[2] === "llm" && m === "PUT") {
     const ids = [...((b.llm_profile_ids as number[] | undefined) ?? [])];
