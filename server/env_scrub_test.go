@@ -61,11 +61,16 @@ func TestScrubSecretEnvClearsBedrockGatewayCredentials(t *testing.T) {
 // ...Option and never called them, so the binary kept the secrets in the
 // environment while the unit test above still passed.
 func TestNewAppliesSecretScrubOption(t *testing.T) {
-	// t.Setenv restores both after the test: the scrub unsets them for the rest
-	// of this process, and later tests still need the DSN.
+	// t.Setenv restores each one after the test: ScrubSecretEnv unsets every name
+	// in secretEnv for the rest of the process, and later tests still need them.
+	// The PG credential is ARTEX_PG_DSN or ARTEX_PG_PASSWORD depending on how the
+	// suite was pointed at the database, so both go back — restoring only the DSN
+	// left the password scrubbed, and every test that followed failed SASL auth on
+	// an empty password when the suite ran off ARTEX_PG_PASSWORD (208 of them).
 	if dsn := os.Getenv("ARTEX_PG_DSN"); dsn != "" {
 		t.Setenv("ARTEX_PG_DSN", dsn)
 	}
+	t.Setenv("ARTEX_PG_PASSWORD", os.Getenv("ARTEX_PG_PASSWORD"))
 	t.Setenv("ARTEX_SECRET_KEY", os.Getenv("ARTEX_SECRET_KEY"))
 	t.Setenv("ANTHROPIC_API_KEY", "scrub-probe")
 	t.Setenv("OPENAI_API_KEY", "scrub-probe")
