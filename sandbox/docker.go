@@ -35,6 +35,8 @@ type DockerConfig struct {
 	HostWorkspaceRoot string                // host path used in Docker bind mounts (defaults to WorkspaceRoot)
 	AuditRoot         string                // proxy-only egress audit log dir (never mounted into worker)
 	HostAuditRoot     string                // host path used in Docker bind mounts for AuditRoot
+	KeysRoot          string                // key dir (jwt.key, secret.key); resolved only to refuse extra binds into it
+	HostKeysRoot      string                // host path backing KeysRoot, for the refused-roots gate
 	TaskNetPrefix     string                // default artex-task-
 	EgressNet         string                // default egress-net
 	// TaskDNS overrides the DNS servers of the egress proxy. The worker does
@@ -115,6 +117,24 @@ type DockerBackend struct {
 	tasks          map[string]*taskContainers
 	runtimeChecked bool
 	runtimeGVisor  bool
+	// hostRootMu guards cfg.HostWorkspaceRoot, cfg.HostAuditRoot and
+	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
+	// record a host root discovered from the runner's own mounts.
+	hostRootMu sync.Mutex
+}
+
+// hostRoot reads one of the host roots hostRootMu guards.
+func (b *DockerBackend) hostRoot(field *string) string {
+	b.hostRootMu.Lock()
+	defer b.hostRootMu.Unlock()
+	return *field
+}
+
+// setHostRoot records a discovered host root in a field hostRootMu guards.
+func (b *DockerBackend) setHostRoot(field *string, v string) {
+	b.hostRootMu.Lock()
+	defer b.hostRootMu.Unlock()
+	*field = v
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -139,6 +159,12 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 	}
 	if cfg.HostAuditRoot == "" {
 		cfg.HostAuditRoot = cfg.AuditRoot
+	}
+	if cfg.KeysRoot == "" {
+		cfg.KeysRoot = DefaultKeysRoot
+	}
+	if cfg.HostKeysRoot == "" {
+		cfg.HostKeysRoot = cfg.KeysRoot
 	}
 	if cfg.TaskNetPrefix == "" {
 		cfg.TaskNetPrefix = DefaultTaskNetPrefix
@@ -596,74 +622,172 @@ func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec
 	return info.ID, errReclaimName
 }
 
+// mountPair is one mount of the runner's own container. Type is the Docker mount
+// type ("bind", "volume", "tmpfs"); only a bind maps a real host path, so callers
+// that resolve a host path from a destination must require Type == "bind".
+type mountPair struct {
+	Source      string `json:"Source"`
+	Destination string `json:"Destination"`
+	Type        string `json:"Type"`
+}
+
+// selfMounts inspects the runner's own container (by hostname) via the Docker API
+// and returns its bind mounts. It returns nil when not running in a container or on
+// any API error, so callers fall back to their configured paths.
+func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
+	hostname, err := os.Hostname()
+	if err != nil || hostname == "" {
+		return nil
+	}
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var info struct {
+		Mounts []mountPair `json:"Mounts"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&info) != nil {
+		return nil
+	}
+	return info.Mounts
+}
+
+// hostPathForDest returns the host Source of the runner's own bind mount whose
+// Destination equals dest (cleaned), or "" if there is none. Only bind mounts are
+// considered: a volume or tmpfs Source is not a host path the daemon would bind the
+// same way for a worker.
+func (b *DockerBackend) hostPathForDest(ctx context.Context, dest string) string {
+	clean := filepath.Clean(dest)
+	for _, m := range b.selfMounts(ctx) {
+		if m.Type == "bind" && filepath.Clean(m.Destination) == clean && m.Source != "" {
+			return m.Source
+		}
+	}
+	return ""
+}
+
 func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostWorkspaceRoot) && b.cfg.HostWorkspaceRoot != b.cfg.WorkspaceRoot {
-		return b.cfg.HostWorkspaceRoot
+	cur := b.hostRoot(&b.cfg.HostWorkspaceRoot)
+	if filepath.IsAbs(cur) && cur != b.cfg.WorkspaceRoot {
+		return cur
 	}
 	// When running inside Docker (artex-runner container), inspect our own container
 	// mounts via the Docker API to discover the exact host path backing WorkspaceRoot.
-	hostname, err := os.Hostname()
-	if err == nil && hostname != "" {
-		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var info struct {
-					Mounts []struct {
-						Source      string `json:"Source"`
-						Destination string `json:"Destination"`
-					} `json:"Mounts"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&info) == nil {
-					cleanWS := filepath.Clean(b.cfg.WorkspaceRoot)
-					for _, m := range info.Mounts {
-						if filepath.Clean(m.Destination) == cleanWS && m.Source != "" {
-							b.cfg.HostWorkspaceRoot = m.Source
-							return m.Source
-						}
-					}
-				}
-			}
-		}
+	if h := b.hostPathForDest(ctx, b.cfg.WorkspaceRoot); h != "" {
+		b.setHostRoot(&b.cfg.HostWorkspaceRoot, h)
+		return h
 	}
-	if abs, err := filepath.Abs(b.cfg.HostWorkspaceRoot); err == nil {
+	if abs, err := filepath.Abs(cur); err == nil {
 		return abs
 	}
-	return b.cfg.HostWorkspaceRoot
+	return cur
 }
 
 func (b *DockerBackend) resolveHostAuditRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostAuditRoot) && b.cfg.HostAuditRoot != b.cfg.AuditRoot {
-		return b.cfg.HostAuditRoot
+	cur := b.hostRoot(&b.cfg.HostAuditRoot)
+	if filepath.IsAbs(cur) && cur != b.cfg.AuditRoot {
+		return cur
 	}
-	hostname, err := os.Hostname()
-	if err == nil && hostname != "" {
-		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var info struct {
-					Mounts []struct {
-						Source      string `json:"Source"`
-						Destination string `json:"Destination"`
-					} `json:"Mounts"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&info) == nil {
-					cleanAudit := filepath.Clean(b.cfg.AuditRoot)
-					for _, m := range info.Mounts {
-						if filepath.Clean(m.Destination) == cleanAudit && m.Source != "" {
-							b.cfg.HostAuditRoot = m.Source
-							return m.Source
-						}
-					}
-				}
+	if h := b.hostPathForDest(ctx, b.cfg.AuditRoot); h != "" {
+		b.setHostRoot(&b.cfg.HostAuditRoot, h)
+		return h
+	}
+	if abs, err := filepath.Abs(cur); err == nil {
+		return abs
+	}
+	return cur
+}
+
+// resolveHostKeysRoot returns the host path backing the key dir, used only to refuse
+// extra binds that resolve into it. The stock runner no longer mounts the key dir --
+// that would expose jwt.key/secret.key to the runner on every install just to learn
+// the path -- so the host path is found without the mount, in order:
+//
+//  1. an explicit operator override: ARTEX_HOST_KEYS_ROOT (absolute, != KeysRoot);
+//  2. the key dir's own mount, if an operator still identity-mounts it (legacy);
+//  3. derived from the discovered host workspace root by applying the in-container
+//     offset from WorkspaceRoot to KeysRoot. Compose binds data/ and keys/ as
+//     siblings of the install dir, so with /app/data/tasks mounted from host X the
+//     keys live at Clean(X + "../../keys"); only taken when the workspace root was
+//     actually discovered on the host (differs from the in-container path);
+//  4. "" when nothing locates it -- the default-deny allowlist already refuses every
+//     extra bind, and an in-container path would not be a host path.
+func (b *DockerBackend) resolveHostKeysRoot(ctx context.Context) string {
+	if cur := b.hostRoot(&b.cfg.HostKeysRoot); filepath.IsAbs(cur) && cur != b.cfg.KeysRoot {
+		return cur
+	}
+	if h := b.hostPathForDest(ctx, b.cfg.KeysRoot); h != "" {
+		b.setHostRoot(&b.cfg.HostKeysRoot, h)
+		return h
+	}
+	if hostWS := b.resolveHostWorkspaceRoot(ctx); hostWS != b.cfg.WorkspaceRoot {
+		if rel, err := filepath.Rel(b.cfg.WorkspaceRoot, b.cfg.KeysRoot); err == nil {
+			if h := filepath.Clean(filepath.Join(hostWS, rel)); filepath.IsAbs(h) {
+				b.setHostRoot(&b.cfg.HostKeysRoot, h)
+				return h
 			}
 		}
 	}
-	if abs, err := filepath.Abs(b.cfg.HostAuditRoot); err == nil {
-		return abs
+	return ""
+}
+
+// buildExtraBindPolicy resolves the operator allowlist and the refused ARTEX dirs
+// for one spawn. An allowlisted root is honoured only when identity bind-mounted
+// (ROOT:ROOT) into the runner, so its symlinks can be resolved here.
+func (b *DockerBackend) buildExtraBindPolicy(ctx context.Context) extraBindPolicy {
+	p := extraBindPolicy{
+		allowRootsInRunner: map[string]string{},
+		refusedHostRoots:   append([]string(nil), staticRefusedHostRoots...),
 	}
-	return b.cfg.HostAuditRoot
+	p.allowRoots = parseBindRoots(os.Getenv(EnvWorkerExtraBindRoots))
+
+	mounts := b.selfMounts(ctx)
+	for _, r := range p.allowRoots {
+		mounted := false
+		for _, m := range mounts {
+			if m.Type == "bind" && filepath.Clean(m.Destination) == r && filepath.Clean(m.Source) == r {
+				mounted = true
+				break
+			}
+		}
+		if mounted {
+			p.allowRootsInRunner[r] = r
+		} else {
+			log.Printf("[runner] %s root %q is not identity-mounted (%s:%s:ro) into the runner; binds under it will be refused", EnvWorkerExtraBindRoots, r, r, r)
+		}
+	}
+
+	// ARTEX's own runtime dirs are refused areas (with their parents, so /app/data
+	// and the install dir are covered too). Each is added both cleaned and, best
+	// effort, fully symlink-resolved: normalizeExtraBind compares the symlink-resolved
+	// realSource against this set, so a symlinked install path would otherwise let a
+	// resolved source slip past. When the host path is not visible in the runner,
+	// EvalSymlinks fails and only the cleaned form is kept (no regression).
+	addRefused := func(d string) {
+		if d == "" {
+			return
+		}
+		c := filepath.Clean(d)
+		p.refusedHostRoots = append(p.refusedHostRoots, c)
+		if parent := filepath.Dir(c); parent != c && parent != "/" {
+			p.refusedHostRoots = append(p.refusedHostRoots, parent)
+		}
+	}
+	for _, d := range []string{
+		b.resolveHostWorkspaceRoot(ctx),
+		b.resolveHostAuditRoot(ctx),
+		b.resolveHostKeysRoot(ctx),
+	} {
+		addRefused(d)
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			addRefused(real)
+		}
+	}
+	return p
 }
 
 func (b *DockerBackend) hostTaskDir(ctx context.Context, taskID string) string {
@@ -1134,7 +1258,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 
 	// Create worker container strictly matching CONTRACT.md §4.
 	if tc.workerID == "" {
-		b.removeContainer(ctx, workerName)
+		if err := b.removeContainer(ctx, workerName); err != nil {
+			log.Printf("[runner] remove stale worker %s before create: %v", workerName, err)
+		}
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
 		workerSpec := map[string]any{
@@ -1181,7 +1307,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
-				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+				"Binds": append(
+					[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+					b.workerExtraBinds(ctx)...,
+				),
 				"NetworkMode": netName,
 			},
 		}
@@ -1201,7 +1330,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			return nil, err
 		}
 		if err := b.startContainer(ctx, wid); err != nil {
-			b.removeContainer(ctx, wid)
+			if rmErr := b.removeContainer(ctx, wid); rmErr != nil {
+				log.Printf("[runner] remove failed worker %s after start error: %v", wid, rmErr)
+			}
 			return nil, err
 		}
 		tc.workerID = wid
