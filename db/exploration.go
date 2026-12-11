@@ -346,22 +346,71 @@ func (s *ExplorationStore) SetNodeState(id int64, state string) error {
 }
 
 // UpdateGoalPayload rewrites a goal node's payload text (and optional vulnclass);
-// scoped to kind='goal' so it can never mutate an intent/fact by id. Returns an
-// error if no such goal exists in this exploration.
+// scoped to kind='goal' AND state='open' so it can never mutate an intent/fact by
+// id and can never overwrite the sign-off fields of a waived goal (the payload is
+// replaced wholesale, so editing a settled goal would erase who waived it, when,
+// and why). Returns an error if no open goal with that id exists.
 func (s *ExplorationStore) UpdateGoalPayload(id int64, text, vulnclass string) error {
 	payload := map[string]any{"text": text}
 	if vulnclass != "" {
 		payload["vulnclass"] = vulnclass
 	}
 	raw, _ := json.Marshal(payload)
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1 WHERE id=$2 AND exploration_id=$3 AND kind='goal'`, string(raw), id, s.expID)
+	res, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1 WHERE id=$2 AND exploration_id=$3 AND kind='goal' AND state='open'`, string(raw), id, s.expID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("goal does not exist")
+		return fmt.Errorf("open goal does not exist")
 	}
 	return nil
+}
+
+// WaiveGoal marks an open goal abandoned with an operator sign-off: the goal is
+// settled (HasOpenGoal counts 'abandoned' as settled, so the task can complete)
+// without destroying the goal record the way DeleteGoal does, and the sign-off
+// is stamped into the payload (reason, operator identity, time) so the completion
+// trail stays honest about HOW the goal closed (operator waiver, not verified
+// evidence) and WHO closed it. Scoped to kind='goal' AND state='open' so it can
+// never flip a met goal back or touch an intent/fact by id. Returns the goal text
+// that was actually waived (as stored at the moment of the update) and an error
+// when no open goal with that id exists.
+//
+// The sign-off is merged into the payload in the same UPDATE that flips the
+// state, rather than read-modify-write: a concurrent text edit that commits
+// between a read and a write would otherwise be silently overwritten with the
+// older payload.
+func (s *ExplorationStore) WaiveGoal(id int64, reason, actor string) (string, error) {
+	patch := map[string]any{
+		"waived_by_operator": true,
+		"waiver_reason":      reason,
+		"waived_at":          time.Now().UTC().Format(time.RFC3339),
+	}
+	if actor != "" {
+		patch["waived_by"] = actor
+	}
+	raw, err := json.Marshal(patch)
+	if err != nil {
+		return "", err
+	}
+	var waivedText string
+	err = s.db.QueryRow(`UPDATE exploration_nodes
+		SET payload = payload || $1::jsonb, state='abandoned', content_version=content_version+1
+		WHERE id=$2 AND exploration_id=$3 AND kind='goal' AND state='open'
+		RETURNING COALESCE(payload->>'text', '')`, string(raw), id, s.expID).Scan(&waivedText)
+	if err == sql.ErrNoRows {
+		return "", fmt.Errorf("open goal does not exist")
+	}
+	return waivedText, err
+}
+
+// CountAbandonedGoals counts this exploration's operator-waived goals. The
+// completion message uses it so a task finished by waiver is not reported as if
+// every goal had been met.
+func (s *ExplorationStore) CountAbandonedGoals() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' AND state='abandoned'`, s.expID).Scan(&n)
+	return n, err
 }
 
 // DeleteGoal hard-deletes a goal node; scoped to kind='goal' so it can never drop
