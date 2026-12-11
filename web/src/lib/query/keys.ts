@@ -27,6 +27,7 @@ export const queryKeys = {
   interceptGetToolConfig: () => ["interceptGetToolConfig"] as const,
   interceptGetJudgeConfig: () => ["interceptGetJudgeConfig"] as const,
   interceptJudgeUsage: (days: number) => ["interceptJudgeUsage", days] as const,
+  tasksAll: () => ["tasks"] as const,
   tasks: (companyId: number | null = null) => ["tasks", companyId] as const,
   findings: (task?: string, company?: string) => ["findings", task, company] as const,
   stats: (task?: string) => ["stats", task] as const,
@@ -53,6 +54,7 @@ export const queryKeys = {
     },
   ) => ["traffic", page, size, q] as const,
   trafficHosts: () => ["trafficHosts"] as const,
+  llmRecordsAll: () => ["llmRecords"] as const,
   llmRecords: (q: { model?: string; session?: string; task?: string; page: number; size: number }) =>
     ["llmRecords", q] as const,
   llmRecordDetail: (id: number) => ["llmRecordDetail", id] as const,
@@ -115,6 +117,7 @@ export const queryKeys = {
   findingStats: (company?: string) => ["findingStats", company] as const,
   activeFindingRetests: () => ["activeFindingRetests"] as const,
   findingRetests: (id: string) => ["findingRetests", id] as const,
+  getFindingAll: (id: string) => ["getFinding", id] as const,
   getFinding: (id: string, contextTaskId?: string) => ["getFinding", id, contextTaskId] as const,
   findingTraffic: (id: string, contextTask?: string) => ["findingTraffic", id, contextTask] as const,
   findingTrafficDetail: (id: string, bindingId: string | null, contextTask?: string) =>

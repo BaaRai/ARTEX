@@ -127,7 +127,7 @@ import { api } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
-import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { POLL, refreshQueries, writeQueriesData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
@@ -321,15 +321,16 @@ export default function TasksPage() {
   const { query, status: statusFilter, category: categoryFilter, hydrated: filtersHydrated } = state.filters;
   const { page, size: pageSize } = state.pagination;
   const queryClient = useQueryClient();
-  const tasks =
-    useQuery({
-      queryKey: queryKeys.tasks(companyId),
-      queryFn: () => api.tasks(companyId),
-      select: markActiveTask,
-      placeholderData: keepPreviousData,
-      refetchInterval: POLL_MS,
-      ...POLL,
-    }).data ?? NO_TASKS;
+  const tasksQuery = useQuery({
+    queryKey: queryKeys.tasks(companyId),
+    queryFn: () => api.tasks(companyId),
+    select: markActiveTask,
+    placeholderData: keepPreviousData,
+    refetchInterval: POLL_MS,
+    ...POLL,
+  });
+  const tasks = tasksQuery.data ?? NO_TASKS;
+  const tasksSettled = tasksQuery.isSuccess && !tasksQuery.isPlaceholderData;
   const categoriesQuery = useQuery({ queryKey: queryKeys.taskCategories(), queryFn: api.taskCategories });
   const categories = categoriesQuery.data ?? NO_CATEGORIES;
   const [sortPreference, setSortPreference] = useStoredSortPreference(
@@ -444,8 +445,9 @@ export default function TasksPage() {
   );
 
   React.useEffect(() => {
+    if (!tasksSettled) return;
     dispatch({ type: "selection/pruned", keep: tasks.map((task) => task.id) });
-  }, [tasks]);
+  }, [tasks, tasksSettled]);
 
   const load = React.useCallback(() => {
     void refreshQueries(queryClient, { queryKey: queryKeys.tasks(companyId) });
@@ -458,15 +460,15 @@ export default function TasksPage() {
 
   const applyTaskCategoryMove = React.useCallback(
     (taskID: string, category: TaskCategory | null) => {
-      void writeQueryData(
+      void writeQueriesData(
         queryClient,
-        queryKeys.tasks(companyId),
+        { queryKey: queryKeys.tasksAll() },
         (current: Awaited<ReturnType<typeof api.tasks>> | undefined) =>
           current && { ...current, tasks: moveTaskCategory(current.tasks, taskID, category) },
       );
       void refreshQueries(queryClient, { queryKey: queryKeys.taskCategories() });
     },
-    [companyId, queryClient],
+    [queryClient],
   );
 
   const loadedCategories = categoriesQuery.data;

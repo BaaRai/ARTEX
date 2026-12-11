@@ -47,7 +47,7 @@ export async function writeQueriesData<T>(
   const interrupted = client
     .getQueryCache()
     .findAll(filters)
-    .filter((query) => query.state.fetchStatus === "fetching" && query.state.data === undefined);
+    .filter((query) => query.state.fetchStatus === "fetching");
   await client.cancelQueries(filters);
   client.setQueriesData<T>(filters, updater);
   for (const query of interrupted) void client.refetchQueries({ queryKey: query.queryKey, exact: true });

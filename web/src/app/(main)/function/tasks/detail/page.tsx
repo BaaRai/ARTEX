@@ -112,7 +112,15 @@ function withActiveTask(task: Task, stats: Stats | undefined): Task {
   };
 }
 
-function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: LLMProfile[]; onUpdated: () => void }) {
+function TaskLLMControl({
+  task,
+  profiles,
+  onUpdated,
+}: {
+  task: Task;
+  profiles: LLMProfile[];
+  onUpdated: (taskId: string) => void;
+}) {
   const [state, dispatch] = React.useReducer(taskLLMControlReducer, task, (initialTask) =>
     initTaskLLMControlState(taskLLMDraft(initialTask)),
   );
@@ -151,16 +159,11 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
   );
   if (terminal) editorDescription = t("The task has ended; changes only affect subsequent main agent conversations.");
   const save = useMutation({
-    mutationFn: () =>
-      api.updateTaskLLMProfiles(
-        task.id,
-        profileIDs.map(Number),
-        activeProfileID ? Number(activeProfileID) : undefined,
-        llmRotate,
-      ),
-    onSuccess: (result) => {
+    mutationFn: (v: { taskId: string; profileIDs: number[]; activeProfileID?: number; rotate: boolean }) =>
+      api.updateTaskLLMProfiles(v.taskId, v.profileIDs, v.activeProfileID, v.rotate),
+    onSuccess: (result, v) => {
       if (result.switch_event) {
-        toast.info(result.switch_event.summary, { id: `task-${task.id}-llm-${result.switch_event.seq}` });
+        toast.info(result.switch_event.summary, { id: `task-${v.taskId}-llm-${result.switch_event.seq}` });
       } else {
         toast.success(
           result.reopened_intents > 0
@@ -169,7 +172,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
         );
       }
       dispatch({ type: "openChanged", open: false });
-      onUpdated();
+      onUpdated(v.taskId);
     },
     onError: (error) => toast.error(t("Update failed: {error}", { error: error.message })),
   });
@@ -244,7 +247,19 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
           >
             {t("Close")}
           </Button>
-          <Button type="button" size="sm" onClick={() => save.mutate()} disabled={saving}>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() =>
+              save.mutate({
+                taskId: task.id,
+                profileIDs: profileIDs.map(Number),
+                activeProfileID: activeProfileID ? Number(activeProfileID) : undefined,
+                rotate: llmRotate,
+              })
+            }
+            disabled={saving}
+          >
             {saving && <Spinner data-icon="inline-start" />}
             {saveLabel}
           </Button>
@@ -277,19 +292,19 @@ function TaskDetailInner() {
 
   const taskQuery = useQuery({ queryKey: queryKeys.task(id), queryFn: () => api.task(id), ...poll });
   const statsQuery = useQuery({ queryKey: queryKeys.stats(id), queryFn: () => api.stats(id), ...poll });
-  const loaded = !taskQuery.isPending && !statsQuery.isPending;
+  const loaded = !taskQuery.isPending;
   const stats = statsQuery.isError ? undefined : statsQuery.data;
-  const task = loaded && taskQuery.data ? withActiveTask(taskQuery.data, stats) : null;
-  const paused = stats?.active_task?.paused ?? task?.paused ?? false;
+  const task = taskQuery.data ? withActiveTask(taskQuery.data, stats) : null;
+  const paused = taskQuery.data ? taskQuery.data.status === "paused" || !!taskQuery.data.paused : false;
 
-  const reloadTask = () => {
-    void refreshQueries(queryClient, { queryKey: queryKeys.task(id) });
-    void refreshQueries(queryClient, { queryKey: queryKeys.stats(id) });
+  const reloadTask = (taskId = id) => {
+    void refreshQueries(queryClient, { queryKey: queryKeys.task(taskId) });
+    void refreshQueries(queryClient, { queryKey: queryKeys.stats(taskId) });
   };
 
-  const setPaused = (next: boolean) => {
-    void writeQueryData<Task>(queryClient, queryKeys.task(id), (cur) => cur && { ...cur, paused: next });
-    void writeQueryData<Stats>(queryClient, queryKeys.stats(id), (cur) =>
+  const setPaused = (next: boolean, taskId = id) => {
+    void writeQueryData<Task>(queryClient, queryKeys.task(taskId), (cur) => cur && { ...cur, paused: next });
+    void writeQueryData<Stats>(queryClient, queryKeys.stats(taskId), (cur) =>
       cur?.active_task ? { ...cur, active_task: { ...cur.active_task, paused: next } } : cur,
     );
   };
@@ -309,11 +324,11 @@ function TaskDetailInner() {
   // resume_planning clears the planner recovery state of a running task; the
   // server turns it into the full resume for a paused one.
   const resumePlanning = useMutation({
-    mutationFn: () => api.controlTask(id, "resume_planning"),
-    onSuccess: () => {
-      setPaused(false);
+    mutationFn: (taskId: string) => api.controlTask(taskId, "resume_planning"),
+    onSuccess: (_, taskId) => {
+      setPaused(false, taskId);
       toast.success(t("Exploration resumed"));
-      reloadTask();
+      reloadTask(taskId);
     },
     onError: (e) => toast.error(t("Operation failed: {error}", { error: e.message })),
   });
@@ -422,7 +437,7 @@ function TaskDetailInner() {
             {task.id}
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
-          <TaskLLMControl task={task} profiles={profiles} onUpdated={reloadTask} />
+          <TaskLLMControl key={task.id} task={task} profiles={profiles} onUpdated={reloadTask} />
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
           {planning && (
             <>
@@ -436,7 +451,12 @@ function TaskDetailInner() {
               </Tooltip>
               {/* A paused task has the normal resume in the control button. */}
               {!paused && (
-                <Button size="sm" variant="outline" onClick={() => resumePlanning.mutate()} disabled={resumingPlanning}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => resumePlanning.mutate(id)}
+                  disabled={resumingPlanning}
+                >
                   {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
                   {t("Resume planning")}
                 </Button>

@@ -78,13 +78,8 @@ function ScopeSentryPanel() {
         loading={loadingStatus}
         onChanged={() => {
           void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true });
-          void Promise.all([
-            queryClient.cancelQueries({ queryKey: queryKeys.ssProjectsAll() }),
-            queryClient.cancelQueries({ queryKey: queryKeys.ssTasksAll() }),
-          ]).then(() => {
-            void refreshQueries(queryClient, { queryKey: queryKeys.ssProjectsAll() });
-            void refreshQueries(queryClient, { queryKey: queryKeys.ssTasksAll() });
-          });
+          void queryClient.resetQueries({ queryKey: queryKeys.ssProjectsAll() });
+          void queryClient.resetQueries({ queryKey: queryKeys.ssTasksAll() });
         }}
       />
       {ready ? (

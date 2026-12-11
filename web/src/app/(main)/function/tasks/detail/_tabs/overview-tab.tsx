@@ -338,25 +338,25 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const goalsPct = task?.goals_total ? Math.round(((task.goals_met ?? 0) / task.goals_total) * 100) : 0;
   const frontierPct = frontier ? frontierProgressPct(frontier) : null;
   const waive = useMutation({
-    mutationFn: (cell: FrontierCell) =>
+    mutationFn: (v: { task: string; cell: FrontierCell; reason: string }) =>
       api.waiveTaskCoverageFrontier(
-        taskId,
-        [{ surface: cell.surface, risk_area: cell.risk_area, actor: cell.actor }],
-        waiveReason.trim(),
+        v.task,
+        [{ surface: v.cell.surface, risk_area: v.cell.risk_area, actor: v.cell.actor }],
+        v.reason,
       ),
-    onSuccess: (resp) => {
-      void writeQueryData<TaskCoverage>(queryClient, queryKeys.taskCoverage(taskId), (cur) =>
+    onSuccess: (resp, v) => {
+      void writeQueryData<TaskCoverage>(queryClient, queryKeys.taskCoverage(v.task), (cur) =>
         cur?.frontier ? { ...cur, frontier: resp.frontier } : cur,
       );
-      void writeQueryData(queryClient, queryKeys.taskCoverageFrontier(taskId), resp.frontier);
-      dispatch({ type: "frontierWaiveClosed" });
+      void writeQueryData(queryClient, queryKeys.taskCoverageFrontier(v.task), resp.frontier);
+      if (v.task === taskId) dispatch({ type: "frontierWaiveClosed" });
     },
   });
   const waiveBusy = waive.isPending;
   const waiveErr = waive.error?.message ?? "";
   const submitFrontierWaive = () => {
     if (!waiveCell || !canSubmitWaiver(waiveReason)) return;
-    waive.mutate(waiveCell);
+    waive.mutate({ task: taskId, cell: waiveCell, reason: waiveReason.trim() });
   };
   const openFrontierWaive = (cell: FrontierCell) => {
     waive.reset();

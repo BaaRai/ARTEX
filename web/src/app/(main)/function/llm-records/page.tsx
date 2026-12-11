@@ -37,7 +37,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
-import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueriesData, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { LLMRecordItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -185,10 +185,19 @@ export default function LLMRecordsPage() {
   // Delete every LLM record for the picked task, then refetch.
   const deleteTask = useMutation({
     mutationFn: (task: string) => api.llmRecordsDeleteTask(task),
-    onSuccess: () => {
+    onSuccess: (_, task) => {
       selectRecord(null);
       dispatch({ type: "taskRecordsDeleted" });
-      void refreshQueries(queryClient, { queryKey: ["llmRecords"] });
+      void writeQueriesData<{ records: LLMRecordItem[]; total: number }>(
+        queryClient,
+        { queryKey: queryKeys.llmRecordsAll() },
+        (cur) => {
+          if (!cur) return cur;
+          const records = cur.records.filter((r) => r.task_id !== task);
+          return { records, total: Math.max(0, cur.total - (cur.records.length - records.length)) };
+        },
+      );
+      void refreshQueries(queryClient, { queryKey: queryKeys.llmRecordsAll() });
       void refreshQueries(queryClient, { queryKey: queryKeys.llmTasks() });
     },
   });

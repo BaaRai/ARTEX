@@ -232,11 +232,12 @@ export default function AssetsPage() {
   const loaded = requested.tab === tab && !listQuery.isPending;
   const rowsTab = requested.tab === tab && listQuery.data ? tab : "";
 
+  const totalSettled = settled && listQuery.isSuccess && !listQuery.isPlaceholderData && !listQuery.isFetching;
   React.useEffect(() => {
-    if (tab === "company") return;
+    if (tab === "company" || !totalSettled) return;
     const lastPage = Math.max(0, Math.ceil(total / size) - 1);
     if (page > lastPage) setPage(lastPage);
-  }, [page, size, tab, total, setPage]);
+  }, [page, size, tab, total, totalSettled, setPage]);
 
   const companyById = React.useMemo(() => {
     const m = new Map<number, string>();

@@ -611,11 +611,10 @@ export function SessionsTab({
   const stopping = stopRequest.isPending;
 
   const sendRequest = useMutation({
-    mutationFn: (v: { text: string; atts: ChatAttachment[]; seg: number }) =>
-      api.chat(v.text, taskId, v.atts.length > 0 ? v.atts : undefined, v.seg),
-    onSuccess: ({ mode }) => {
-      void queryClient.cancelQueries({ queryKey: queryKeys.chatStatus(taskId) });
-      void writeQueryData(queryClient, queryKeys.chatStatus(taskId), { running: mode === "llm" });
+    mutationFn: (v: { task: string; text: string; atts: ChatAttachment[]; seg: number }) =>
+      api.chat(v.text, v.task, v.atts.length > 0 ? v.atts : undefined, v.seg),
+    onSuccess: ({ mode }, v) => {
+      void writeQueryData(queryClient, queryKeys.chatStatus(v.task), { running: mode === "llm" });
     },
     onError: (e, v) => {
       dispatch({ type: "messageSendFailed", input: v.text, attachments: v.atts }); // restore so the user doesn't lose their text / attachments
@@ -1348,7 +1347,7 @@ export function SessionsTab({
     // the composer eagerly for responsiveness; restore it if the send fails.
     dispatch({ type: "messageSendStarted" });
     void queryClient.cancelQueries({ queryKey: queryKeys.chatStatus(taskId) });
-    sendRequest.mutate({ text, atts, seg: active.seg ?? 0 });
+    sendRequest.mutate({ task: taskId, text, atts, seg: active.seg ?? 0 });
   }
 
   function sendWorkerChat() {

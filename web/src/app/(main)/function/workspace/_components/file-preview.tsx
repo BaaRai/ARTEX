@@ -86,10 +86,11 @@ export function WorkspaceTextPreview({
   const rich = !tail && canHighlight(content);
   const atEnd = tail !== undefined;
 
+  const shownAtEnd = React.useRef(true);
   React.useEffect(() => {
     const el = scrollRef.current;
-    if (atEnd && el) el.scrollTop = el.scrollHeight;
-  }, [atEnd]);
+    if (atEnd && el && shownAtEnd.current && content) el.scrollTop = el.scrollHeight;
+  }, [atEnd, content]);
 
   if (kind === "markdown" && rich) {
     return (
@@ -131,7 +132,14 @@ export function WorkspaceTextPreview({
             <TooltipContent side="bottom">{wrapLabel}</TooltipContent>
           </Tooltip>
         </div>
-        <div ref={scrollRef} className="absolute inset-0 overflow-auto py-2 font-mono text-xs">
+        <div
+          ref={scrollRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            shownAtEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+          }}
+          className="absolute inset-0 overflow-auto py-2 font-mono text-xs"
+        >
           {rich ? (
             splitLines(content).map((line, index) => (
               <div

@@ -262,6 +262,7 @@ export default function FindingsPage() {
   });
   const groups = groupsQuery.data?.items ?? [];
   const groupTotal = groupsQuery.data?.total ?? 0;
+  const groupsSettled = groupsQuery.isSuccess && !groupsQuery.isPlaceholderData && !groupsQuery.isFetching;
 
   // Whole-table aggregates (stat cards + vuln-class options) — independent of the
   // current page, so they stay exact.
@@ -461,10 +462,11 @@ export default function FindingsPage() {
   });
 
   React.useEffect(() => {
+    if (!groupsSettled) return;
     const lastPage = Math.max(1, Math.ceil(groupTotal / pageSize));
     if (page > lastPage)
       dispatch({ type: "groupPagination", action: { type: "pagination/pageChanged", page: lastPage } });
-  }, [groupTotal, page, pageSize]);
+  }, [groupTotal, groupsSettled, page, pageSize]);
 
   React.useEffect(() => {
     if (!flatQuery.data) return;
@@ -611,6 +613,7 @@ export default function FindingsPage() {
     if (!f.finding_id) return;
     try {
       await api.deleteFinding(f.finding_id);
+      queryClient.removeQueries({ queryKey: queryKeys.getFindingAll(f.finding_id) });
       setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
       decrementFindingTotals();
       const rowKey = findingRowKey(f);

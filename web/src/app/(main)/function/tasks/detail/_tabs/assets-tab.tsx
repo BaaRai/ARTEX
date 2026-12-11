@@ -401,10 +401,12 @@ export function AssetsTab({ taskId }: { taskId: string }) {
     toast.error(t("Failed to load task assets: {error}", { error: countsQuery.error.message }));
   }, [countsQuery.error, countsQuery.errorUpdatedAt]);
 
+  const totalSettled = listQuery.isSuccess && !listQuery.isPlaceholderData && !listQuery.isFetching;
   React.useEffect(() => {
+    if (!totalSettled) return;
     const maxPage = Math.max(0, Math.ceil(total / size) - 1);
     if (page > maxPage) dispatch({ type: "pagination/pageChanged", page: maxPage });
-  }, [page, size, total]);
+  }, [page, size, total, totalSettled]);
 
   const refresh = React.useCallback(async () => {
     dispatch({ type: "refreshStarted" });
