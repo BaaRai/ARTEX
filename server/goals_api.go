@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
@@ -29,7 +30,7 @@ func waiverReason(raw string) (string, error) {
 		return "", fmt.Errorf("waiver reason is %d characters; the maximum is %d", n, maxWaiverReasonRunes)
 	}
 	for _, r := range reason {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) {
 			return "", fmt.Errorf("waiver reason must not contain control characters")
 		}
 	}
@@ -164,13 +165,16 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 409, fmt.Sprintf("only an open goal can be waived (goal is %q)", node.State))
 			return
 		}
-		text := goalDTO(node).Text
-		if err := t.Store.WaiveGoal(gid, reason, s.approver(r)); err != nil {
+		// Notify with the text the store actually waived: a concurrent edit can
+		// change the goal between reading it above and the atomic update, and the
+		// planner must be told about the goal that really closed.
+		waivedText, err := t.Store.WaiveGoal(gid, reason, s.approver(r))
+		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		t.NotifyGoalWaived(text, reason) // record an "operator signed off goal" trigger and wake the planner
-		s.reviveTask(t)                  // same as add: revive the task to re-judge the remaining goals
+		t.NotifyGoalWaived(waivedText, reason) // record an "operator signed off goal" trigger and wake the planner
+		s.reviveTask(t)                        // same as add: revive the task to re-judge the remaining goals
 		updated, _ := t.Store.GetNode(gid)
 		if updated == nil {
 			writeErr(w, 500, "failed to read the goal back after waiver")
