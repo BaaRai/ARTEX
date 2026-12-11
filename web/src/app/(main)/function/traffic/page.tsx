@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownWideNarrowIcon,
   ArrowUpNarrowWideIcon,
@@ -49,10 +50,11 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
+import { POLL } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { httpStatusTone } from "@/lib/status";
-import type { TrafficExchange } from "@/lib/types";
+import type { TrafficDetail, TrafficExchange } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
@@ -99,38 +101,68 @@ const STATUS_BUCKETS = ["2xx", "3xx", "4xx", "5xx"];
 
 export default function TrafficPage() {
   const [state, dispatch] = React.useReducer(trafficPageReducer, undefined, createTrafficPageState);
-  const { viewTab, filters, pagination, list, hostPicker, inspector, linking, deleteMode, harSummary, requests } =
-    state;
+  const { viewTab, filters, pagination, hostPicker, inspector, linking, deleteMode } = state;
   const { page, size } = pagination;
-  const { traffic } = list;
-  const { hosts, selected: selectedHosts } = hostPicker;
-  const { detail } = inspector;
+  const { selected: selectedHosts } = hostPicker;
   const selectedFlows = state.selection;
-  const deleting = requests.delete.pending;
-  const harImporting = requests.harImport.pending;
-  const harExporting = requests.harExport.pending;
-  const harError = requests.harImport.error;
   // The sidebar's company switcher narrows the list to that company's hosts.
   const companyId = useActiveCompanyID();
 
   const [sort, setSort] = useStoredSortPreference<SortField>(SORT_STORAGE_KEY, SORT_FIELDS, "ts", "desc");
 
-  const [urlSelected, setUrlSelected] = useRecordHistory<TrafficExchange>("exchange", traffic?.exchanges ?? []);
-  React.useEffect(() => {
-    dispatch({ type: "inspectorChanged", patch: { selected: urlSelected } });
-  }, [urlSelected]);
-  const selected = urlSelected;
-  const selectExchange = React.useCallback(
-    (exchange: TrafficExchange | null) => {
-      setUrlSelected(exchange);
-      dispatch({ type: "inspectorChanged", patch: { selected: exchange } });
-    },
-    [setUrlSelected],
-  );
+  const queryClient = useQueryClient();
+  const { applied } = filters;
+  const listQuery = {
+    host: applied.host,
+    method: filters.method,
+    q: applied.query,
+    body: applied.body,
+    path: applied.path,
+    status: filters.status,
+    rewritten: filters.rewritten,
+    respMin: applied.respMin,
+    respMax: applied.respMax,
+    sort: sort.field,
+    order: sort.direction,
+    company: companyId,
+  };
+  // Auto-refresh only on page 0 (newest) so paging back through history isn't yanked out from under the user.
+  const poll = page === 0 ? { refetchInterval: 5000, ...POLL } : {};
+  const traffic =
+    useQuery({
+      queryKey: queryKeys.traffic(page, size, listQuery),
+      queryFn: () => {
+        const { host, method, q, ...opts } = listQuery;
+        return api.traffic(page, size, host, method, q, opts);
+      },
+      placeholderData: keepPreviousData,
+      ...poll,
+    }).data ?? null;
+  const hosts =
+    useQuery({
+      queryKey: queryKeys.trafficHosts(),
+      queryFn: api.trafficHosts,
+      select: (r) => r.hosts ?? [],
+      ...poll,
+    }).data ?? [];
+  const reload = () => {
+    void queryClient.invalidateQueries({ queryKey: ["traffic"] });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.trafficHosts() });
+  };
+
+  const [selected, selectExchange] = useRecordHistory<TrafficExchange>("exchange", traffic?.exchanges ?? []);
+  const detailQuery = useQuery({
+    queryKey: queryKeys.trafficExchange(selected?.id ?? ""),
+    queryFn: () => api.trafficExchange(selected?.id ?? ""),
+    enabled: selected !== null,
+    gcTime: 0,
+  });
+  const detail: TrafficDetail | null =
+    detailQuery.data ?? (detailQuery.isError ? { req: t("(failed to load the messages)"), resp: "" } : null);
+  const detailLoading = selected !== null && detailQuery.isPending;
   const streamKind = detail?.stream_kind === "websocket" || detail?.stream_kind === "sse" ? detail.stream_kind : null;
   const hasStream = streamKind !== null;
 
-  // HAR 1.2 import/export state
   const harInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // Debounce the text filters so we don't refetch on every keystroke. One shared
@@ -149,7 +181,6 @@ export default function TrafficPage() {
     filters.input.respMax,
   ]);
 
-  const { applied } = filters;
   const hasAdvancedFilter =
     Boolean(applied.body || applied.path || applied.respMin || applied.respMax) ||
     filters.status !== "all" ||
@@ -161,65 +192,6 @@ export default function TrafficPage() {
   React.useEffect(() => {
     dispatch({ type: "pagination/pageChanged", page: 0 });
   }, [sort, companyId]);
-
-  // Load the current page. Auto-refresh only on page 0 (newest) so paging back
-  // through history isn't yanked out from under the user.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick is an explicit manual-refetch trigger.
-  React.useEffect(() => {
-    let alive = true;
-    const load = () => {
-      api
-        .traffic(page, size, applied.host, filters.method, applied.query, {
-          body: applied.body,
-          path: applied.path,
-          status: filters.status,
-          rewritten: filters.rewritten,
-          respMin: applied.respMin,
-          respMax: applied.respMax,
-          sort: sort.field,
-          order: sort.direction,
-          company: companyId,
-        })
-        .then((r) => {
-          if (alive) dispatch({ type: "trafficLoaded", traffic: r });
-        })
-        .catch(() => {
-          // Keep the last successful snapshot during transient refresh failures.
-        });
-      api
-        .trafficHosts()
-        .then((r) => {
-          if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
-        })
-        .catch(() => {
-          // Keep the last successful host list during transient refresh failures.
-        });
-    };
-    load();
-    const stopPolling = setVisibleInterval(() => {
-      if (page !== 0) return; // only auto-refresh the newest page
-      load();
-    }, 5000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, [
-    page,
-    size,
-    applied.host,
-    filters.method,
-    applied.query,
-    applied.body,
-    applied.path,
-    filters.status,
-    filters.rewritten,
-    applied.respMin,
-    applied.respMax,
-    sort,
-    list.reloadTick,
-    companyId,
-  ]);
 
   // Delete traffic for the current host filter (substring) or the checked
   // hosts (exact batch), then refetch.
@@ -252,60 +224,46 @@ export default function TrafficPage() {
     return api.trafficDeleteHost(applied.host);
   };
 
+  const deleteTraffic = useMutation({
+    mutationFn: requestDelete,
+    onSuccess: (r, mode) => {
+      selectExchange(null);
+      dispatch({ type: "deleteSucceeded", mode });
+      reload();
+      if (mode === "all") {
+        // Reclaimed space is the whole point of compacting an emptied index, so say so.
+        const reclaimed = r.reclaimed ?? 0;
+        toast.success(
+          reclaimed > 0
+            ? t("Purged {count} traffic records, freeing {size} of storage", {
+                count: r.deleted,
+                size: formatBytes(reclaimed),
+              })
+            : t("Purged {count} traffic records", { count: r.deleted }),
+        );
+      }
+    },
+    onError: (e, mode) => {
+      // Keep the confirmation open so the user can retry a failed deletion.
+      if (mode === "all") toast.error(t("Purge failed: {error}", { error: e.message }));
+    },
+  });
+  const deleting = deleteTraffic.isPending;
+
   const confirmDelete = () => {
-    if (!deleteMode) return;
-    dispatch({ type: "request/started", key: "delete" });
-    const mode = deleteMode;
-    requestDelete(mode)
-      .then((r) => {
-        // Also clears the selection, resets to the first page and refetches.
-        setUrlSelected(null);
-        dispatch({ type: "deleteSucceeded", mode });
-        if (mode === "all") {
-          // Reclaimed space is the whole point of compacting an emptied index, so say so.
-          const reclaimed = r.reclaimed ?? 0;
-          toast.success(
-            reclaimed > 0
-              ? t("Purged {count} traffic records, freeing {size} of storage", {
-                  count: r.deleted,
-                  size: formatBytes(reclaimed),
-                })
-              : t("Purged {count} traffic records", { count: r.deleted }),
-          );
-        }
-      })
-      .catch((e) => {
-        // Keep the confirmation open so the user can retry a failed deletion.
-        if (mode === "all") toast.error(t("Purge failed: {error}", { error: (e as Error).message }));
-      })
-      .finally(() => dispatch({ type: "request/finished", key: "delete" }));
+    if (deleteMode) deleteTraffic.mutate(deleteMode);
   };
 
-  // Lazy-load the raw request/response for the selected exchange. A new
-  // selection opens on Request; a WebSocket/SSE exchange then opens on Stream.
+  // A new selection opens on Request; a WebSocket/SSE exchange then opens on Stream.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection resets the tab.
   React.useEffect(() => {
-    if (!selected) {
-      dispatch({ type: "detailCleared" });
-      return;
+    dispatch({ type: "inspectorChanged", patch: { tab: "request" } });
+  }, [selected?.id]);
+  React.useEffect(() => {
+    if (detailQuery.data && detailQuery.dataUpdatedAt) {
+      dispatch({ type: "detailLoaded", streamKind: detailQuery.data.stream_kind });
     }
-    let alive = true;
-    dispatch({ type: "detailLoadStarted" });
-    api
-      .trafficExchange(selected.id)
-      .then((d) => {
-        if (!alive) return;
-        dispatch({ type: "detailLoaded", detail: d });
-      })
-      .catch(() => {
-        if (alive) dispatch({ type: "detailLoaded", detail: { req: t("(failed to load the messages)"), resp: "" } });
-      })
-      .finally(() => {
-        if (alive) dispatch({ type: "detailLoadFinished" });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [selected]);
+  }, [detailQuery.data, detailQuery.dataUpdatedAt]);
 
   // Toggle direction when re-clicking the active column, else sort the new column
   // newest/largest-first.
@@ -316,23 +274,19 @@ export default function TrafficPage() {
         : { field, direction: "desc" },
     );
 
-  const handleHarFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    dispatch({ type: "harImportCleared" });
-    if (file.size > 32 * 1024 * 1024) {
-      const msg = t("HAR file exceeds the 32 MiB limit");
-      dispatch({ type: "request/failed", key: "harImport", error: msg });
-      toast.error(msg);
-      return;
-    }
-    dispatch({ type: "request/started", key: "harImport" });
-    try {
-      const raw = await file.text();
-      const res = await api.trafficImportHAR(raw);
-      // Also resets to the first page and refetches.
-      dispatch({ type: "harImported", summary: res });
+  const harImport = useMutation({
+    mutationFn: async (file: File) => {
+      if (file.size > 32 * 1024 * 1024) throw new Error(t("HAR file exceeds the 32 MiB limit"));
+      try {
+        const raw = await file.text();
+        return await api.trafficImportHAR(raw);
+      } catch (e) {
+        throw new Error(t("HAR import failed: {error}", { error: (e as Error).message }));
+      }
+    },
+    onSuccess: (res) => {
+      dispatch({ type: "pagination/pageChanged", page: 0 });
+      reload();
       const summary = t("HAR import complete: {imported} imported, {skipped} skipped, {failed} failed", {
         imported: res.imported,
         skipped: res.skipped,
@@ -343,19 +297,23 @@ export default function TrafficPage() {
       } else {
         toast.success(summary);
       }
-    } catch (e) {
-      const msg = t("HAR import failed: {error}", { error: (e as Error).message });
-      dispatch({ type: "request/failed", key: "harImport", error: msg });
-      toast.error(msg);
-    } finally {
-      dispatch({ type: "request/finished", key: "harImport" });
-    }
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const harImporting = harImport.isPending;
+  const harError = harImport.error?.message ?? null;
+  const harSummary = harImport.data ?? null;
+
+  const handleHarFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    harImport.mutate(file);
   };
 
-  const handleHarExport = async () => {
-    dispatch({ type: "request/started", key: "harExport" });
-    try {
-      const meta = await api.trafficExportHAR({
+  const harExport = useMutation({
+    mutationFn: () =>
+      api.trafficExportHAR({
         host: applied.host,
         method: filters.method,
         q: applied.query,
@@ -365,7 +323,8 @@ export default function TrafficPage() {
         rewritten: filters.rewritten,
         respMin: applied.respMin,
         respMax: applied.respMax,
-      });
+      }),
+    onSuccess: (meta) => {
       if (meta.truncated) {
         toast.warning(
           t("Exported {exported} of {matched} matching exchanges (truncated: {reason})", {
@@ -377,12 +336,10 @@ export default function TrafficPage() {
       } else {
         toast.success(t("Exported {count} exchanges to HAR", { count: meta.exported }));
       }
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      dispatch({ type: "request/finished", key: "harExport" });
-    }
-  };
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const harExporting = harExport.isPending;
 
   const exchanges = React.useMemo(() => traffic?.exchanges ?? [], [traffic]);
   const total = traffic?.total ?? exchanges.length;
@@ -418,7 +375,7 @@ export default function TrafficPage() {
             type="file"
             accept=".har,application/json"
             className="hidden"
-            onChange={(e) => void handleHarFileChange(e)}
+            onChange={handleHarFileChange}
           />
           <Button
             variant="outline"
@@ -435,7 +392,7 @@ export default function TrafficPage() {
             size="sm"
             className="h-8"
             disabled={harExporting || !traffic?.count}
-            onClick={() => void handleHarExport()}
+            onClick={() => harExport.mutate()}
           >
             {harExporting ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
             {harExporting ? t("Exporting HAR…") : t("Export HAR")}
@@ -461,12 +418,7 @@ export default function TrafficPage() {
           {harError ? (
             <Alert variant="destructive" className="flex items-center justify-between gap-2 py-2">
               <AlertDescription className="text-xs">{harError}</AlertDescription>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("Dismiss")}
-                onClick={() => dispatch({ type: "request/errorCleared", key: "harImport" })}
-              >
+              <Button variant="ghost" size="icon-xs" aria-label={t("Dismiss")} onClick={() => harImport.reset()}>
                 <XIcon className="size-3.5" />
               </Button>
             </Alert>
@@ -497,12 +449,7 @@ export default function TrafficPage() {
                   </ul>
                 ) : null}
               </AlertDescription>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("Dismiss")}
-                onClick={() => dispatch({ type: "harSummaryDismissed" })}
-              >
+              <Button variant="ghost" size="icon-xs" aria-label={t("Dismiss")} onClick={() => harImport.reset()}>
                 <XIcon className="size-3.5" />
               </Button>
             </Alert>
@@ -982,7 +929,7 @@ export default function TrafficPage() {
                       )}
                     </TabsList>
                     <TabsContent value="request" className="min-h-0 overflow-auto">
-                      {inspector.loading ? (
+                      {detailLoading ? (
                         <div className="flex items-center gap-2 p-5 text-xs text-muted-foreground">
                           <Loader2Icon className="size-3.5 animate-spin" />
                           {t("Loading messages…")}
@@ -992,7 +939,7 @@ export default function TrafficPage() {
                       )}
                     </TabsContent>
                     <TabsContent value="response" className="min-h-0 overflow-auto">
-                      {inspector.loading ? (
+                      {detailLoading ? (
                         <div className="flex items-center gap-2 p-5 text-xs text-muted-foreground">
                           <Loader2Icon className="size-3.5 animate-spin" />
                           {t("Loading messages…")}
@@ -1013,7 +960,7 @@ export default function TrafficPage() {
                         forceMount
                         className="min-h-0 overflow-auto data-[state=inactive]:hidden"
                       >
-                        {inspector.loading || !detail ? (
+                        {detailLoading || !detail ? (
                           <div className="flex items-center gap-2 p-5 text-muted-foreground text-xs">
                             <Loader2Icon className="size-3.5 animate-spin" />
                             {t("Loading…")}
@@ -1023,7 +970,7 @@ export default function TrafficPage() {
                             exchange={selected}
                             raw={requestWithHost(detail.req, selected)}
                             methods={METHODS}
-                            onRecorded={() => dispatch({ type: "reloadRequested" })}
+                            onRecorded={reload}
                           />
                         )}
                       </TabsContent>

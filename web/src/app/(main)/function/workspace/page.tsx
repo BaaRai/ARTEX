@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DownloadIcon,
   EyeIcon,
@@ -29,6 +30,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
+import { queryKeys } from "@/lib/query/keys";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -58,51 +60,25 @@ function sheetView(file: WorkspaceFile): "image" | "text" | "tail" | "none" {
 
 export default function WorkspacePage() {
   const [urlPath, setUrlPath] = useQueryState("path", "");
-  const [state, dispatch] = React.useReducer(workspacePageReducer, urlPath, (initialPath) => ({
-    ...initialWorkspacePageState,
-    path: initialPath,
-  }));
-  React.useEffect(() => {
-    dispatch({ type: "pathChanged", path: urlPath });
-  }, [urlPath]);
+  const [state, dispatch] = React.useReducer(workspacePageReducer, initialWorkspacePageState);
   const path = urlPath;
-  const navigateTo = React.useCallback(
-    (nextPath: string) => {
-      setUrlPath(nextPath);
-      dispatch({ type: "pathChanged", path: nextPath });
-    },
-    [setUrlPath],
-  );
-  const { list } = state;
-  const { items: entries } = list;
-  // Counts as loading until the first listing settles (the list starts out idle).
-  const loading = list.loading || !list.loaded;
+  const navigateTo = React.useCallback((nextPath: string) => setUrlPath(nextPath), [setUrlPath]);
+  const queryClient = useQueryClient();
+  const listQuery = useQuery({
+    queryKey: queryKeys.workspaceList(path),
+    queryFn: () => api.workspaceList(path),
+    placeholderData: keepPreviousData,
+  });
+  const entries = listQuery.data?.entries ?? [];
+  const loading = listQuery.isFetching;
+  React.useEffect(() => {
+    if (listQuery.error && listQuery.errorUpdatedAt) {
+      toast.error(t("Failed to read directory: {error}", { error: listQuery.error.message }));
+    }
+  }, [listQuery.error, listQuery.errorUpdatedAt]);
+  const reload = () => void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceList(path) });
   const { editor: edit, mkdir } = state;
   const uploadRef = React.useRef<HTMLInputElement>(null);
-
-  const loadSequence = React.useRef(0);
-  const load = React.useCallback((p: string) => {
-    const sequence = ++loadSequence.current;
-    dispatch({ type: "list/loadStarted" });
-    api
-      .workspaceList(p)
-      .then((r) => {
-        if (sequence === loadSequence.current) {
-          dispatch({ type: "directoryLoaded", path: r.path, entries: r.entries });
-        }
-      })
-      .catch((e) => toast.error(t("Failed to read directory: {error}", { error: (e as Error).message })))
-      .finally(() => {
-        if (sequence === loadSequence.current) dispatch({ type: "list/loadFinished" });
-      });
-  }, []);
-
-  React.useEffect(() => {
-    load(path);
-    return () => {
-      loadSequence.current++;
-    };
-  }, [load, path]);
 
   const crumbs = React.useMemo(() => {
     const parts = path ? path.split("/") : [];
@@ -135,7 +111,7 @@ export default function WorkspacePage() {
       .then(() => {
         toast.success(t("Saved"));
         dispatch({ type: "saveSucceeded" });
-        load(path);
+        reload();
       })
       .catch((err) => {
         toast.error(t("Save failed: {error}", { error: (err as Error).message }));
@@ -152,7 +128,7 @@ export default function WorkspacePage() {
       .workspaceDelete(e.path)
       .then(() => {
         toast.success(t("Deleted"));
-        load(path);
+        reload();
       })
       .catch((err) => toast.error(t("Delete failed: {error}", { error: (err as Error).message })));
   };
@@ -163,7 +139,7 @@ export default function WorkspacePage() {
       .workspaceUpload(path, Array.from(files))
       .then((r) => {
         toast.success(t("Uploaded {count} files", { count: r.uploaded }));
-        load(path);
+        reload();
       })
       .catch((err) => toast.error(t("Upload failed: {error}", { error: (err as Error).message })))
       .finally(() => {
@@ -180,7 +156,7 @@ export default function WorkspacePage() {
       .then(() => {
         toast.success(t("Directory created"));
         dispatch({ type: "directoryCreated" });
-        load(path);
+        reload();
       })
       .catch((err) => toast.error(t("Create failed: {error}", { error: (err as Error).message })));
   };
@@ -216,7 +192,7 @@ export default function WorkspacePage() {
           <Button variant="outline" size="sm" onClick={() => uploadRef.current?.click()}>
             <UploadIcon /> {t("Upload")}
           </Button>
-          <Button variant="ghost" size="icon" className="size-8" onClick={() => load(path)} title={t("Refresh")}>
+          <Button variant="ghost" size="icon" className="size-8" onClick={reload} title={t("Refresh")}>
             <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
           </Button>
           <input ref={uploadRef} type="file" multiple className="hidden" onChange={(e) => doUpload(e.target.files)} />

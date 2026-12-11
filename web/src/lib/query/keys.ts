@@ -32,7 +32,33 @@ export const queryKeys = {
   activity: (task?: string, opts?: { intent?: string; since?: number; limit?: number }) =>
     ["activity", task, opts] as const,
   conversationTokens: () => ["conversationTokens"] as const,
-  traffic: (page: number, size: number) => ["traffic", page, size] as const,
+  traffic: (
+    page: number,
+    size: number,
+    q?: {
+      host: string;
+      method: string;
+      q: string;
+      body: string;
+      path: string;
+      status: string;
+      rewritten: string;
+      respMin: string;
+      respMax: string;
+      sort: string;
+      order: string;
+      company: number | null;
+    },
+  ) => ["traffic", page, size, q] as const,
+  trafficHosts: () => ["trafficHosts"] as const,
+  llmRecords: (q: { model?: string; session?: string; task?: string; page: number; size: number }) =>
+    ["llmRecords", q] as const,
+  llmRecordDetail: (id: number) => ["llmRecordDetail", id] as const,
+  llmTasks: () => ["llmTasks"] as const,
+  workspaceList: (path: string) => ["workspaceList", path] as const,
+  trafficExchange: (id: string) => ["trafficExchange", id] as const,
+  trafficHooks: () => ["trafficHooks"] as const,
+  trafficHookVersions: (id: number) => ["trafficHookVersions", id] as const,
   assetCounts: (taskId = "") => ["assetCounts", taskId] as const,
   usageStats: (days: number) => ["usageStats", days] as const,
   ssStatus: () => ["ssStatus"] as const,
