@@ -60,7 +60,13 @@ func main() {
 	// the same policy without the chain (sandbox.CaptureChain).
 	if upstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)); upstream != "" {
 		directPort := envInt("ARTEX_CAPTURE_DIRECT_PORT", sandbox.DefaultCaptureDirectPort)
-		proxy.Capture = &sandbox.CaptureChain{Upstream: upstream, DirectPort: directPort}
+		// The recording proxy opens the chain only for its capture token:
+		// without one every allowed request would be refused there.
+		token := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureToken))
+		if token == "" {
+			log.Fatalf("[egress-proxy] %s is set without %s", sandbox.EnvCaptureUpstream, sandbox.EnvCaptureToken)
+		}
+		proxy.Capture = &sandbox.CaptureChain{Upstream: upstream, DirectPort: directPort, Token: token}
 		direct := sandbox.NewEgressProxy(policy)
 		direct.LogPrefix = "capture-"
 		directAddr := fmt.Sprintf(":%d", directPort)

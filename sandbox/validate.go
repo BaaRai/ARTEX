@@ -283,10 +283,17 @@ func canonScopeCIDR(c string) (string, bool) {
 }
 
 // validateCapture accepts a capture CA made only of CA certificates, so the
-// runner never writes a private key, or anything else, into a worker mount.
+// runner never writes a private key, or anything else, into a worker mount,
+// and a capture token that is safe in an environment variable and in the
+// marker's credentials.
 func validateCapture(c *ExecCapture) error {
 	if c == nil {
 		return nil
+	}
+	if c.Token == "" || len(c.Token) > MaxCaptureTokenBytes || strings.ContainsFunc(c.Token, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
+	}) {
+		return fmt.Errorf("%w: capture token is empty or not 1 to %d characters of [A-Za-z0-9_-]", ErrBadRequest, MaxCaptureTokenBytes)
 	}
 	if len(c.CACertPEM) > MaxCaptureCAPEMBytes {
 		return fmt.Errorf("%w: capture CA exceeds %d bytes", ErrBadRequest, MaxCaptureCAPEMBytes)
