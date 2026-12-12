@@ -802,6 +802,7 @@
   "Disabled": "Desativado",
   "Disabled automatic agent traffic binding": "Vinculação automática de tráfego dos agentes desativada",
   "Disabled noa context compaction (built-in compaction restored)": "Compactação de contexto noa desativada (compactação integrada restaurada)",
+  "Discard unsaved changes?": "Descartar alterações não salvas?",
   "Discovery time": "Tempo de descoberta",
   "Discovery time currently ascending, click to toggle sort direction": "Tempo de descoberta em ordem crescente; clique para alternar a direção da ordenação",
   "Discovery time currently descending, click to toggle sort direction": "Tempo de descoberta em ordem decrescente; clique para alternar a direção da ordenação",

@@ -22,7 +22,7 @@ import {
   type WorkspacePreviewKind,
 } from "../_state/file-preview";
 
-function downloadFile(path: string) {
+export function downloadFile(path: string) {
   api
     .workspaceDownload(path)
     .catch((err) => toast.error(t("Download failed: {error}", { error: (err as Error).message })));

@@ -802,6 +802,7 @@
   "Disabled": "已禁用",
   "Disabled automatic agent traffic binding": "已关闭 Agent 自动绑定流量",
   "Disabled noa context compaction (built-in compaction restored)": "已关闭 noa 上下文压缩（恢复内置压缩）",
+  "Discard unsaved changes?": "放弃未保存的更改？",
   "Discovery time": "发现时间",
   "Discovery time currently ascending, click to toggle sort direction": "发现时间当前为升序，点击切换排序方向",
   "Discovery time currently descending, click to toggle sort direction": "发现时间当前为降序，点击切换排序方向",
