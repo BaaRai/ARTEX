@@ -3,6 +3,7 @@ ARTEX_TEST_URL=http://127.0.0.1:18956 python3 scripts/dreamer-facts-browser.py
 """
 import json
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 from playwright.sync_api import expect, sync_playwright, Error
@@ -17,7 +18,7 @@ with sync_playwright() as p:
         pending = []
         writes = []
         source = {'kind': 'activity', 'id': '9007199254740993', 'origin': 'worker#1', 'recorded_at': '2026-01-02T03:04:05Z', 'text': 'Report omitted 3 records. <img src=x onerror="window.dreamerXSS=true">'}
-        batch = {'id': '20', 'origin': 'dreamer', 'created_at': '2026-01-03T03:04:05Z', 'sources': [source], 'proposals': [{'kind': 'candidate_fact', 'text': 'Three records were omitted.', 'evidence': [{'kind': 'activity', 'id': source['id'], 'quote': 'omitted 3 records'}]}]}
+        batch = {'id': '20', 'origin': 'dreamer', 'created_at': '2026-01-03T03:04:05Z', 'sources': [source], 'proposals': [{'kind': 'candidate_fact', 'record_id': '9007199254740995', 'text': 'Three records were omitted.', 'evidence': [{'kind': 'activity', 'id': source['id'], 'quote': 'omitted 3 records'}]}]}
 
         def mock(route):
             u = urlparse(route.request.url)
@@ -42,7 +43,8 @@ with sync_playwright() as p:
             elif path in ['tasks/1', 'tasks/2']:
                 data = {'id': path[-1], 'name': 'Memory fixture', 'description': 'Compare existing records', 'goal': 'Review records', 'status': 'paused', 'paused': True, 'created_at': '2026-01-01T00:00:00Z', 'created_unix': 1767225600, 'tokens': {'input_tokens': 0, 'output_tokens': 0, 'cache_read_tokens': 0, 'cache_write_tokens': 0}, 'findings': {'critical': 0, 'high': 0, 'medium': 0, 'low': 0}, 'llm_profile_ids': [], 'source_task_ids': [], 'company_ids': []}
             elif path == 'exploration/nodes':
-                data = {'items': [], 'total': 0, 'page': 1, 'size': 20, 'edges': [], 'refs': {}, 'assets': {}}
+                node = {'id': '9007199254740995', 'type': 'fact', 'origin': 'dreamer', 'priority': 0, 'state': 'confirmed', 'ts': '2026-01-03T03:04:05Z', 'payload': '{"summary":"Example note","provenance":"unverified"}'}
+                data = {'items': [node], 'total': 1, 'page': 1, 'size': 20, 'edges': [], 'refs': {}, 'assets': {}}
             elif path.endswith('profiles') or path in ['tasks', 'agents', 'task-categories']:
                 data = []
             elif 'pending-summary' in path:
@@ -55,10 +57,14 @@ with sync_playwright() as p:
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.goto(os.environ.get('ARTEX_TEST_URL', 'http://127.0.0.1:18956') + '/function/tasks/detail/?id=1&tab=broadcast', wait_until='domcontentloaded')
         panel = page.get_by_test_id('dreamer-facts')
+        expect(panel.get_by_text(re.compile(r'automatically adds .*existing candidates and task records in place'))).to_be_visible()
+        expect(page.get_by_text('Unverified', exact=True).first).to_be_visible()
+        expect(page.get_by_text('Confirmed', exact=True)).to_have_count(0)
         expect(panel.get_by_role('alert')).to_be_visible()
         panel.get_by_role('button', name='Reload', exact=True).click()
         expect(panel.get_by_text('Three records were omitted.', exact=False)).to_be_visible()
         panel.locator('summary').filter(has_text='Three records were omitted.').click()
+        expect(panel.get_by_text('Node #9007199254740995', exact=True)).to_be_visible()
         expect(panel.get_by_text('Activity #9007199254740993 · worker#1', exact=True)).to_be_visible()
         expect(panel.get_by_text('omitted 3 records', exact=True)).to_be_visible()
         panel.get_by_text('Original excerpt', exact=True).click()
