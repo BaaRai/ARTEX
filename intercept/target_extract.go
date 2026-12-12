@@ -50,7 +50,7 @@ var noTargetTools = strSet(
 	// it mentions are the ones the task already worked with, not a request.
 	"Compress",
 	// recorded traffic
-	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity",
+	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface",
 )
 
 // ExtractTargets returns the network targets a tool call declares in its

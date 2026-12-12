@@ -84,11 +84,13 @@ func (t *Traffic) Surface(ctx context.Context, host string, limit int) (SurfaceS
 	}
 
 	q := `SELECT e.id, e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
-COALESCE(b.req_head, ''), b.req_body
+COALESCE(b.req_head, ''), substr(b.req_body, 1, ?)
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
 WHERE lower(e.host) = ?`
-	args := []any{hostName}
+	// Read at most surfaceMaxBodyParse+1 bytes in SQL so oversized inline bodies
+	// are not transferred across the driver and still trip the <= limit check.
+	args := []any{surfaceMaxBodyParse + 1, hostName}
 	if port != "" {
 		authority := net.JoinHostPort(hostName, port)
 		var prefixes []string
