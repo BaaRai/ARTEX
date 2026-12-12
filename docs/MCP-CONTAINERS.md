@@ -96,6 +96,9 @@ without capabilities or privilege escalation.
 Each profile has an independent memory limit and a fixed 2-CPU/256-PID cap;
 swap is disabled for it. This is not host-wide resource reservation: operators
 must budget the sum of active tasks/profiles and leave JVM native-memory headroom.
+The configurable Docker worker memory limit (`ARTEX_WORKER_MEMORY_MIB`,
+[SANDBOX.md](SANDBOX.md)) does not apply here: MCP containers keep their
+per-profile `memory_mib`.
 
 ## Sessions, failures and verification
 

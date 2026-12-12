@@ -57,6 +57,11 @@ type DockerConfig struct {
 	// are on it; a proxy joins it while it is chained and its subnet is on
 	// every proxy's never-list.
 	CaptureNet string
+	// WorkerMemoryMiB is the worker container's memory limit in MiB. Zero
+	// keeps DefaultWorkerMemoryMiB (2 GiB), which is what every deployment
+	// had before the knob existed; ARTEX_WORKER_MEMORY_MIB sets it for tasks
+	// whose greps or MCP servers are OOM-killed at the default (#1331).
+	WorkerMemoryMiB int64
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -135,6 +140,17 @@ func (b *DockerBackend) setHostRoot(field *string, v string) {
 	b.hostRootMu.Lock()
 	defer b.hostRootMu.Unlock()
 	*field = v
+}
+
+// workerMemoryBytes is the worker container's memory limit. An unset knob
+// keeps the 2 GiB default, so a deployment that does not set
+// ARTEX_WORKER_MEMORY_MIB gets the same container spec as before (#1331).
+func (b *DockerBackend) workerMemoryBytes() int64 {
+	mib := b.cfg.WorkerMemoryMiB
+	if mib <= 0 {
+		mib = DefaultWorkerMemoryMiB
+	}
+	return mib << 20
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -1295,7 +1311,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				"CapDrop":        []string{"ALL"},
 				"SecurityOpt":    []string{"no-new-privileges:true"},
 				"PidsLimit":      int64(512),
-				"Memory":         int64(2 << 30),
+				"Memory":         b.workerMemoryBytes(),
 				"NanoCpus":       int64(2_000_000_000),
 				// The pycache prefix mirrors absolute source paths. Only the subtrees for
 				// writable source directories are writable, so py_compile still works and
