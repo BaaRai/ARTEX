@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -428,4 +429,81 @@ func templateFields(t *template.Template) []string {
 		walk(t.Tree.Root)
 	}
 	return out
+}
+
+func (s *Server) guardModelConfig(cfg agent.Config) agent.Config {
+	guard := newModelURLGuard(s)
+	checkURL := true
+	if isDefaultOllama(cfg) {
+		guard.allowDefaultOllama()
+		checkURL = false
+	}
+	proxy := strings.TrimSpace(cfg.Proxy)
+	var proxyURL *url.URL
+	if u, err := url.Parse(proxy); proxy != "" && err == nil && (u.Scheme == "http" || u.Scheme == "https") {
+		proxyURL = u
+	}
+	cfg.HTTPTransport = &guardedModelTransport{guard: guard, base: s.modelTransport(guard, proxyURL), proxy: proxy, checkURL: checkURL}
+	cfg.RedirectPolicy = sameOriginModelRedirects{guard: guard}
+	return cfg
+}
+
+// guardedModelTransport validates the proxy and the request URL with the guard
+// before each request (a refused proxy, SOCKS5 included, refuses every request).
+type guardedModelTransport struct {
+	guard    *modelURLGuard
+	base     *http.Transport
+	proxy    string
+	checkURL bool
+}
+
+func (t *guardedModelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	refuse := func(err error) (*http.Response, error) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	if t.proxy != "" {
+		if _, err := t.guard.validateURL(req.Context(), t.proxy, "proxy"); err != nil {
+			return refuse(err)
+		}
+	}
+	if t.checkURL {
+		if _, err := t.guard.validateURL(req.Context(), req.URL.String(), "endpoint"); err != nil {
+			return refuse(err)
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
+// sameOriginModelRedirects keeps the model client's own rule, a hop that
+// leaves the configured origin is returned as the final response so the
+// credentials are not replayed there, and validates the others with the guard.
+type sameOriginModelRedirects struct{ guard *modelURLGuard }
+
+func (p sameOriginModelRedirects) CheckRedirect(req *http.Request, via []*http.Request) error {
+	if origin := via[0].URL; !strings.EqualFold(req.URL.Scheme, origin.Scheme) || !strings.EqualFold(req.URL.Host, origin.Host) {
+		return http.ErrUseLastResponse
+	}
+	return p.guard.CheckRedirect(req, via)
+}
+
+func (s *Server) checkModelRoute(ctx context.Context, cfg agent.Config) error {
+	guard := newModelURLGuard(s)
+	if p := strings.TrimSpace(cfg.Proxy); p != "" {
+		if _, err := guard.validateURL(ctx, p, "proxy"); err != nil {
+			return err
+		}
+	}
+	if isDefaultOllama(cfg) || strings.TrimSpace(cfg.BaseURL) == "" {
+		return nil
+	}
+	_, err := guard.validateURL(ctx, cfg.BaseURL, "endpoint")
+	return err
+}
+
+func isDefaultOllama(cfg agent.Config) bool {
+	base := strings.TrimSpace(cfg.BaseURL)
+	return cfg.Format == agent.FormatOllama && (base == "" || base == agent.DefaultOllamaBaseURL)
 }

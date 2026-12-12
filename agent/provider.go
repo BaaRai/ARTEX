@@ -94,6 +94,13 @@ type Config struct {
 	// LLM request built from this config. Empty = don't set it, leaving the Go/Norma
 	// default UA untouched (the historical behavior). Validated by ValidateUserAgent.
 	UserAgent string
+	// RefusalFallbackModel, when set on an Anthropic-family client (direct
+	// Anthropic or Bedrock gateway), engages the in-band fallback-credit
+	// ladder (see refusal_fallback.go): a structured refusal gets one retry
+	// on a better model, acceptance pins the client there, and a second
+	// refusal engages the sticky flip to this model for the life of the
+	// process. Empty = feature off for this client.
+	RefusalFallbackModel string
 	// CustomHeaders are static Bedrock gateway headers, one Name: Value per line.
 	CustomHeaders string
 	// Retry holds the retry parameters resolved for this config (profile override →
