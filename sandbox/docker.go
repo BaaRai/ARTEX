@@ -57,6 +57,14 @@ type DockerConfig struct {
 	// are on it; a proxy joins it while it is chained and its subnet is on
 	// every proxy's never-list.
 	CaptureNet string
+	// WorkerKVM hands /dev/kvm to the task worker so an Android emulator runs
+	// with hardware acceleration instead of TCG. Off by default: the device
+	// lets the agent create virtual machines, which widens the sandbox.
+	WorkerKVM bool
+	// WorkerKVMGID is the group of /dev/kvm on the host (usually root:kvm 0660).
+	// The worker runs as uid 10001, so it needs this supplementary group to open
+	// the device. 0 adds no group.
+	WorkerKVMGID int
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -1088,6 +1096,21 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
 }
 
+// workerKVMSpec returns the HostConfig entries that hand /dev/kvm to a worker.
+// The group matters: the device is root:kvm 0660 on the host and the worker
+// runs as uid 10001, so without the supplementary group open() fails.
+func workerKVMSpec(gid int) (devices []map[string]string, groups []string) {
+	devices = []map[string]string{{
+		"PathOnHost":        "/dev/kvm",
+		"PathInContainer":   "/dev/kvm",
+		"CgroupPermissions": "rw",
+	}}
+	if gid > 0 {
+		groups = []string{strconv.Itoa(gid)}
+	}
+	return devices, groups
+}
+
 func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
@@ -1336,6 +1359,14 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			hc := workerSpec["HostConfig"].(map[string]any)
 			hc["Binds"] = append(hc["Binds"].([]string), b.hostCaptureDir(ctx, taskID)+":"+WorkerCaptureDir+":ro")
 			workerSpec["Labels"].(map[string]string)[labelCaptureCA] = "1"
+		}
+		if b.cfg.WorkerKVM {
+			hc := workerSpec["HostConfig"].(map[string]any)
+			devices, groups := workerKVMSpec(b.cfg.WorkerKVMGID)
+			hc["Devices"] = devices
+			if len(groups) > 0 {
+				hc["GroupAdd"] = groups
+			}
 		}
 		wid, err := b.createContainer(ctx, workerName, workerSpec)
 		if err != nil {
