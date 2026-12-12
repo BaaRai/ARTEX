@@ -48,16 +48,19 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 	fmt.Fprintf(&b, "- **Total findings**: %d\n\n", len(items))
 
 	// Summary: counts per severity.
-	counts := map[string]int{}
+	counts := make([]int, len(sevRank)+1)
 	for _, f := range items {
-		counts[f.Severity]++
+		counts[severityRank(f.Severity)]++
 	}
 	b.WriteString("## Summary\n\n")
 	b.WriteString("| Severity | Count |\n| --- | --- |\n")
 	for _, s := range []struct{ key, label string }{
 		{"critical", "Critical"}, {"high", "High"}, {"medium", "Medium"}, {"low", "Low"},
 	} {
-		fmt.Fprintf(&b, "| %s | %d |\n", s.label, counts[s.key])
+		fmt.Fprintf(&b, "| %s | %d |\n", s.label, counts[severityRank(s.key)])
+	}
+	if other := counts[len(sevRank)]; other > 0 {
+		fmt.Fprintf(&b, "| Other / unrated | %d |\n", other)
 	}
 	b.WriteString("\n")
 
