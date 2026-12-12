@@ -82,7 +82,8 @@ func changePasswordServer(t *testing.T, clk *fakeClock) (*Server, string, func(r
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.pg.SetSetting(s.passwordHashKey(), string(hash)); err != nil {
+	t.Cleanup(clearArtexPassword(t, m))
+	if _, err := m.pg.Exec(`UPDATE users SET password_hash=$2 WHERE lower(username)=lower($1)`, artexUsername, string(hash)); err != nil {
 		t.Fatal(err)
 	}
 	s.applyPasswordVersion(0)

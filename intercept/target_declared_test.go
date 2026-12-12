@@ -30,6 +30,8 @@ func TestExtractDeclaredURLs(t *testing.T) {
 		{"Bash, two URLs", "Bash", raw(command("curl http://a.example.com/x && curl https://b.example.com:8443/y")),
 			[]string{"http://a.example.com/x", "https://b.example.com:8443/y"}},
 		{"shell_send", "shell_send", raw(map[string]string{"text": "curl http://a.example.com/x\n"}), []string{"http://a.example.com/x"}},
+		{"shell_send paste", "shell_send", raw(map[string]string{"paste": "curl http://p.example.com/y\n"}), []string{"http://p.example.com/y"}},
+		{"shell_send hex", "shell_send", raw(map[string]any{"hex": []string{"0x63", "0x75", "0x72", "0x6c", "0x20", "0x68", "0x74", "0x74", "0x70", "0x3a", "0x2f", "0x2f", "0x68", "0x2e", "0x65", "0x78", "0x61", "0x6d", "0x70", "0x6c", "0x65", "0x2e", "0x63", "0x6f", "0x6d", "0x2f"}}), []string{"http://h.example.com/"}},
 		{"Monitor", "Monitor", raw(command("watch curl http://198.51.100.9:8080/status")), []string{"http://198.51.100.9:8080/status"}},
 		{"MCP string leaves", "mcp__scan__run", []byte(`{"target":"http://a.example.com/p","opts":{"list":["https://b.example.com/q"]}}`),
 			[]string{"http://a.example.com/p", "https://b.example.com/q"}},

@@ -25,15 +25,17 @@
     "test:navigation": "node --test src/lib/navigation.test.mjs",
     "test:chat-filter": "node --test src/lib/chat-agent-filter.test.mjs",
     "test:openai-compatible": "node --test src/lib/openai-compatible.test.mjs",
-    "test:reducers": "node --import ./scripts/register-alias.mjs --test \"src/lib/reducers/*.test.mjs\" \"src/**/_state/*.test.mjs\" src/lib/utils.test.mjs",
+    "test:reducers": "node --import ./scripts/register-alias.mjs --test \"src/lib/reducers/*.test.mjs\" \"src/**/_state/*.test.mjs\" src/lib/utils.test.mjs src/lib/preferences/layout-utils.test.mjs",
     "test:scope-approval": "node --import ./scripts/register-alias.mjs --test src/lib/scope-approval.test.mjs",
+    "test:coverage-frontier": "node --import ./scripts/register-alias.mjs --test src/lib/coverage-frontier.test.mjs",
     "test:task-egress-view": "node --import ./scripts/register-alias.mjs --test src/lib/task-egress-view.test.mjs",
     "test:activity-merge": "node --test src/lib/activity-merge.test.mjs",
     "test:chat-mentions": "node --test src/lib/chat-mentions.test.mjs",
     "test:format": "node --test src/lib/format.test.mjs",
     "test:http-href": "node --test src/lib/http-href.test.mjs",
     "test:markdown": "node --import ./scripts/register-alias.mjs --test src/components/markdown.test.mjs",
-    "test:scroll-to-bottom": "node --import ./scripts/register-alias.mjs --test src/components/scroll-to-bottom-button.test.mjs"
+    "test:scroll-to-bottom": "node --import ./scripts/register-alias.mjs --test src/components/scroll-to-bottom-button.test.mjs",
+    "test:query": "node --import ./scripts/register-alias.mjs --test src/lib/query/query.test.mjs"
   },
   "lint-staged": {
     "*.{js,ts,jsx,tsx}": ["biome check --write --no-errors-on-unmatched"]
@@ -42,6 +44,7 @@
     "@antv/g6": "^5.1.1",
     "@base-ui/react": "^1.6.0",
     "@dnd-kit/core": "^6.3.1",
+    "@tanstack/react-query": "5.108.4",
     "@xyflow/react": "^13.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

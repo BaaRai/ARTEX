@@ -62,6 +62,14 @@ func NormalizeTarget(raw string) (Target, bool) {
 			return Target{}, false
 		}
 		host = raw[1:end]
+		// RFC 3986 allows only an address literal between brackets. A bracketed
+		// value that does not parse as one is not a host: a regex character
+		// class in a command (`https://[0-9a-f]{32}@…`) or an identifier
+		// subscript reaches this branch, and reading it as a name raises an
+		// approval for a target nothing can connect to.
+		if _, err := netip.ParseAddr(host); err != nil {
+			return Target{}, false
+		}
 		if rest := raw[end+1:]; rest != "" {
 			if rest[0] != ':' {
 				return Target{}, false

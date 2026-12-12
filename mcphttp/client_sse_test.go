@@ -279,3 +279,115 @@ func TestMCPClientAllowsSameOriginRedirect(t *testing.T) {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 }
+
+func TestLegacySSECloseUnblocksPendingCall(t *testing.T) {
+	messages := make(chan []byte, 4)
+	callPosted := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/sse", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: endpoint\ndata: /msg\n\n")
+		w.(http.Flusher).Flush()
+		for {
+			select {
+			case payload := <-messages:
+				fmt.Fprintf(w, "event: message\ndata: %s\n\n", payload)
+				w.(http.Flusher).Flush()
+			case <-r.Context().Done():
+				return
+			}
+		}
+	})
+	mux.HandleFunc("/msg", func(w http.ResponseWriter, r *http.Request) {
+		var req rpcRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.WriteHeader(http.StatusAccepted)
+		if req.Method == "initialize" {
+			raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": "2024-11-05"}})
+			messages <- raw
+			return
+		}
+		if req.Method == "tools/call" {
+			select {
+			case <-callPosted:
+			default:
+				close(callPosted)
+			}
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := NewSSE(ctx, "test", srv.URL+"/sse", nil, false)
+	if err != nil {
+		t.Fatalf("NewSSE: %v", err)
+	}
+
+	callDone := make(chan error, 1)
+	go func() {
+		_, err := c.Call(context.Background(), "t", nil)
+		callDone <- err
+	}()
+
+	<-callPosted
+	_ = c.Close()
+
+	select {
+	case err := <-callDone:
+		if err == nil {
+			t.Fatal("expected error when SSE client is closed mid-call")
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("pending Call hung after Close()")
+	}
+
+	// Subsequent call on closed stream must also fail immediately, not hang.
+	afterDone := make(chan error, 1)
+	go func() {
+		_, err := c.Call(context.Background(), "t", nil)
+		afterDone <- err
+	}()
+	select {
+	case err := <-afterDone:
+		if err == nil {
+			t.Fatal("expected error calling closed SSE client")
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("subsequent Call on closed SSE client hung")
+	}
+}
+
+func TestNewSSERespectsHandshakeContext(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewSSE(ctx, "test", srv.URL+"/sse", nil, false)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("NewSSE ignored handshake context deadline")
+	}
+}
