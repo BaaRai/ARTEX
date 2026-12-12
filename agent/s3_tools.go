@@ -125,7 +125,7 @@ func (t *ToolSet) resolveAgentLocalPath(p string) (string, error) {
 
 func (t *ToolSet) s3List() actool.CoreTool {
 	return readTool("s3_list",
-		"List folders and files in the configured S3 Storage bucket (decrypted live when rclone crypt is enabled; downloads nothing). Use this just like browsing the workspace. For piping large target streams directly to S3 without local disk usage, you can also run `cmd | artex-s3 put <s3_path>` in Bash.",
+		"List folders and files in the configured S3 Storage bucket (decrypted live when rclone crypt is enabled; downloads nothing). Use this just like browsing the workspace. For recursive TSV listings, existence checks, or bulk directory sync with resume/retries/verification, run `artex-s3 --help` in Bash (`ARTEX_S3_API`/`ARTEX_S3_TOKEN` are pre-injected).",
 		obj(map[string]any{
 			"path": str("optional folder path inside the S3 bucket (omit or empty for root)"),
 		}),
@@ -175,7 +175,7 @@ func (t *ToolSet) s3Read() actool.CoreTool {
 
 func (t *ToolSet) s3Upload() actool.CoreTool {
 	return writeTool("s3_upload",
-		"Upload a local workspace file or inline text directly to S3 Storage (encrypted on the fly with rclone crypt if enabled, using streaming S3 Multipart Upload for large files). For streaming directly from a target command without writing to local disk, pipe into `artex-s3 put <s3_path>` in Bash.",
+		"Upload a local workspace file or inline text directly to S3 Storage (encrypted on the fly with rclone crypt if enabled, using streaming S3 Multipart Upload for large files). For streaming target commands without local disk usage (`cmd | artex-s3 put <s3_path>`) or parallel resumable directory trees (`artex-s3 sync <local_dir> <s3_prefix> --skip-existing --verify --concurrency 4`), use `artex-s3` in Bash.",
 		obj(map[string]any{
 			"s3_path":    str("destination path in S3 Storage (e.g. 'exfil/host1/dump.txt')"),
 			"local_path": str("optional local file path inside the workspace to stream-upload to S3"),

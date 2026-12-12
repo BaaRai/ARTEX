@@ -40,8 +40,9 @@ const (
 	s3ConfigSettingKey = "s3_storage_config"
 	s3SecretMask       = "__masked__"
 	s3ReadMaxBytes     = 2 << 20 // 2 MiB (matches /api/workspace/read)
-	s3UploadMaxBytes   = 100 << 20
-	s3ListMaxEntries   = 5_000
+	s3UploadMaxBytes          = 100 << 20
+	s3ListMaxEntries          = 5_000
+	s3RecursiveListMaxEntries = 50_000
 )
 
 type s3StorageConfig struct {
@@ -595,6 +596,10 @@ func (s *Server) initS3Helper() {
 			return
 		}
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/info":
+			s.s3HelperInfo(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/head":
+			s.s3Head(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/list":
 			s.s3List(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/read":
@@ -844,7 +849,97 @@ func (s *Server) s3TestConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GET /api/s3/list?path=<rel>
+// GET /info (loopback helper only) — returns non-secret S3 metadata for artex-s3.
+func (s *Server) s3HelperInfo(w http.ResponseWriter, r *http.Request) {
+	rt, err := s.getS3Runtime(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bucket":            rt.cfg.Bucket,
+		"prefix":            rt.cfg.Prefix,
+		"region":            rt.cfg.Region,
+		"crypt_enabled":     rt.cfg.CryptEnabled,
+		"force_path_style":  rt.cfg.ForcePathStyle,
+		"tor_for_uploads":   rt.cfg.TorForUploads,
+		"tor_for_downloads": rt.cfg.TorForDownloads,
+	})
+}
+
+// GET /head?path=<rel> (loopback helper) — checks object existence and decrypted size.
+func (s *Server) s3Head(w http.ResponseWriter, r *http.Request) {
+	rt, err := s.getS3Runtime(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rel, err := sanitizeS3RelPath(r.URL.Query().Get("path"))
+	if err != nil || rel == "" {
+		writeErr(w, http.StatusBadRequest, "valid file path is required")
+		return
+	}
+	key, err := rt.buildKey(rel, false)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out, err := rt.client.HeadObject(r.Context(), &s3.HeadObjectInput{
+		Bucket: aws.String(rt.cfg.Bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		var respErr *awshttp.ResponseError
+		var notFound *types.NotFound
+		if (errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusNotFound) || errors.As(err, &notFound) {
+			writeJSON(w, http.StatusOK, map[string]any{"exists": false, "path": rel})
+			return
+		}
+		writeErr(w, http.StatusBadGateway, "S3 head failed: "+err.Error())
+		return
+	}
+	size := aws.ToInt64(out.ContentLength)
+	if rt.cipher != nil {
+		if plainSize, szErr := rclonecrypt.DecryptedSize(size); szErr == nil {
+			size = plainSize
+		}
+	}
+	var mtime int64
+	if out.LastModified != nil {
+		mtime = out.LastModified.UnixMilli()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"exists": true,
+		"path":   rel,
+		"size":   size,
+		"mtime":  mtime,
+		"etag":   strings.Trim(aws.ToString(out.ETag), `"`),
+	})
+}
+
+func (rt *s3Runtime) decryptRelKey(rawRel string) string {
+	if rt.cipher == nil || rawRel == "" {
+		return rawRel
+	}
+	segs := strings.Split(rawRel, "/")
+	for i, seg := range segs {
+		if seg == "" {
+			continue
+		}
+		if i < len(segs)-1 {
+			if dec, err := rt.cipher.DecryptDirSegment(seg); err == nil && dec != "" {
+				segs[i] = dec
+			}
+		} else {
+			if dec, err := rt.cipher.DecryptFileSegment(seg); err == nil && dec != "" {
+				segs[i] = dec
+			}
+		}
+	}
+	return strings.Join(segs, "/")
+}
+
+// GET /api/s3/list?path=<rel>[&recursive=true]
 func (s *Server) s3List(w http.ResponseWriter, r *http.Request) {
 	rt, err := s.getS3Runtime(r.Context())
 	if err != nil {
@@ -862,18 +957,29 @@ func (s *Server) s3List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	recParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("recursive")))
+	recursive := recParam == "1" || recParam == "true"
+	maxEntries := s3ListMaxEntries
+	if recursive {
+		maxEntries = s3RecursiveListMaxEntries
+	}
+
 	entries := make([]wsEntry, 0, 64)
 	seen := make(map[string]bool)
 	var token *string
+	truncated := false
 
-	for len(entries) < s3ListMaxEntries {
-		out, err := rt.client.ListObjectsV2(r.Context(), &s3.ListObjectsV2Input{
+	for len(entries) < maxEntries {
+		input := &s3.ListObjectsV2Input{
 			Bucket:            aws.String(rt.cfg.Bucket),
 			Prefix:            aws.String(prefix),
-			Delimiter:         aws.String("/"),
 			MaxKeys:           aws.Int32(1000),
 			ContinuationToken: token,
-		})
+		}
+		if !recursive {
+			input.Delimiter = aws.String("/")
+		}
+		out, err := rt.client.ListObjectsV2(r.Context(), input)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, "S3 list failed: "+err.Error())
 			return
@@ -911,19 +1017,28 @@ func (s *Server) s3List(w http.ResponseWriter, r *http.Request) {
 			if rawName == "" || strings.HasSuffix(rawName, "/") {
 				continue
 			}
-			name := rawName
 			size := aws.ToInt64(obj.Size)
 			if rt.cipher != nil {
-				if dec, decErr := rt.cipher.DecryptFileSegment(rawName); decErr == nil && dec != "" {
-					name = dec
-				}
 				if plainSize, szErr := rclonecrypt.DecryptedSize(size); szErr == nil {
 					size = plainSize
 				}
 			}
-			entryPath := name
+			var decRel, name string
+			if recursive {
+				decRel = rt.decryptRelKey(rawName)
+				name = path.Base(decRel)
+			} else {
+				name = rawName
+				if rt.cipher != nil {
+					if dec, decErr := rt.cipher.DecryptFileSegment(rawName); decErr == nil && dec != "" {
+						name = dec
+					}
+				}
+				decRel = name
+			}
+			entryPath := decRel
 			if rel != "" {
-				entryPath = rel + "/" + name
+				entryPath = rel + "/" + decRel
 			}
 			if seen["f:"+entryPath] {
 				continue
@@ -940,9 +1055,17 @@ func (s *Server) s3List(w http.ResponseWriter, r *http.Request) {
 				Size:  size,
 				MTime: mtime,
 			})
+			if len(entries) >= maxEntries {
+				truncated = aws.ToBool(out.IsTruncated)
+				break
+			}
 		}
 
 		if !aws.ToBool(out.IsTruncated) || out.NextContinuationToken == nil {
+			break
+		}
+		if len(entries) >= maxEntries {
+			truncated = true
 			break
 		}
 		token = out.NextContinuationToken
@@ -952,13 +1075,21 @@ func (s *Server) s3List(w http.ResponseWriter, r *http.Request) {
 		if entries[i].Dir != entries[j].Dir {
 			return entries[i].Dir
 		}
+		if recursive {
+			return entries[i].Path < entries[j].Path
+		}
 		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"path":    rel,
 		"entries": entries,
-	})
+	}
+	if recursive {
+		resp["recursive"] = true
+		resp["truncated"] = truncated
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // GET /api/s3/read?path=<rel> — reads and decrypts up to 2 MiB on demand.

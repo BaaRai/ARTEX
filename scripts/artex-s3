@@ -1,24 +1,41 @@
 #!/usr/bin/env python3
-"""Streaming CLI helper for ARTEX S3 Storage (with runtime rclone crypt).
+"""Streaming & bulk-sync CLI helper for ARTEX S3 Storage (with runtime rclone crypt).
 
 Streams directly to/from the panel's loopback S3 helper without exposing S3
-credentials or rclone crypt keys to the worker and without local disk staging.
+credentials or rclone crypt keys to the worker. ARTEX_S3_API and ARTEX_S3_TOKEN
+are pre-injected into agent Bash environments.
 
 Usage:
-  artex-s3 ls [path]
-  artex-s3 put <s3_path> [local_file]   (reads stdin when local_file is omitted)
-  artex-s3 get <s3_path> [local_file]   (writes stdout when local_file is omitted)
-  artex-s3 rm  <s3_path> [--dir]
+  artex-s3 info
+  artex-s3 head <s3_path>
+  artex-s3 ls   [--recursive|-r] [--tsv] [path]
+  artex-s3 put  <s3_path> [local_file] [--retries N]   (reads stdin when local_file is omitted)
+  artex-s3 get  <s3_path> [local_file]                 (writes stdout when local_file is omitted)
+  artex-s3 rm   <s3_path> [--dir]
+  artex-s3 sync <local_dir> <s3_prefix> [options]
+    --concurrency N   Parallel upload workers (default: 4)
+    --skip-existing   Skip files already in S3 with identical size (resumable)
+    --verify          HEAD-verify uploaded size matches local size + record sha256
+    --delete-local    Delete each local file only after verified upload (implies --verify)
+    --manifest FILE   Append TSV manifest rows (s3_path, size, sha256, status, error)
+    --retries N       Retry transient 5xx/network errors per file (default: 3)
 """
 
+import argparse
+import concurrent.futures
+import hashlib
 import http.client
 import json
 import os
 import sys
+import threading
+import time
 import urllib.parse
 
+RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 
-def get_conn():
+
+def get_conn(timeout=3600):
     api = os.environ.get("ARTEX_S3_API", "").strip()
     token = os.environ.get("ARTEX_S3_TOKEN", "").strip()
     if not api or not token:
@@ -26,114 +43,361 @@ def get_conn():
         sys.exit(1)
     u = urllib.parse.urlparse(api)
     cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
-    return cls(u.hostname, u.port, timeout=3600), token
+    return cls(u.hostname, u.port, timeout=timeout), token
 
 
-def cmd_ls(path=""):
-    conn, token = get_conn()
-    q = urllib.parse.urlencode({"path": path})
-    conn.request("GET", f"/list?{q}", headers={"Authorization": f"Bearer {token}"})
-    resp = conn.getresponse()
-    body = resp.read()
-    if resp.status != 200:
-        sys.stderr.write(f"artex-s3 ls failed ({resp.status}): {body.decode('utf-8', 'replace')}\n")
+def api_json(method, path, query=None, timeout=120):
+    conn, token = get_conn(timeout=timeout)
+    try:
+        target = path
+        if query:
+            target = f"{path}?{urllib.parse.urlencode(query)}"
+        conn.request(method, target, headers={"Authorization": f"Bearer {token}"})
+        resp = conn.getresponse()
+        body = resp.read()
+        return resp.status, body
+    finally:
+        conn.close()
+
+
+def cmd_info():
+    status, body = api_json("GET", "/info")
+    if status != 200:
+        sys.stderr.write(f"artex-s3 info failed ({status}): {body.decode('utf-8', 'replace')}\n")
         sys.exit(1)
-    data = json.loads(body.decode("utf-8"))
+    print(body.decode("utf-8", "replace"))
+
+
+def head_object(s3_path):
+    status, body = api_json("GET", "/head", {"path": s3_path})
+    if status != 200:
+        raise RuntimeError(f"HEAD failed ({status}): {body.decode('utf-8', 'replace').strip()}")
+    return json.loads(body.decode("utf-8"))
+
+
+def cmd_head(s3_path):
+    try:
+        data = head_object(s3_path)
+    except Exception as e:
+        sys.stderr.write(f"artex-s3 head failed: {e}\n")
+        sys.exit(1)
+    print(json.dumps(data))
+    if not data.get("exists"):
+        sys.exit(1)
+
+
+def list_objects(path="", recursive=False):
+    q = {"path": path}
+    if recursive:
+        q["recursive"] = "true"
+    status, body = api_json("GET", "/list", q, timeout=300)
+    if status != 200:
+        raise RuntimeError(f"list failed ({status}): {body.decode('utf-8', 'replace').strip()}")
+    return json.loads(body.decode("utf-8"))
+
+
+def cmd_ls(path="", recursive=False, tsv=False):
+    try:
+        data = list_objects(path, recursive=recursive)
+    except Exception as e:
+        sys.stderr.write(f"artex-s3 ls failed: {e}\n")
+        sys.exit(1)
     for e in data.get("entries", []):
-        if e.get("dir"):
+        if tsv:
+            if not e.get("dir"):
+                print(f"{e.get('size', 0)}\t{e['path']}")
+        elif e.get("dir"):
             print(f"DIR  {'-':>12}  {e['path']}/")
         else:
             print(f"FILE {e.get('size', 0):>12}  {e['path']}")
+    if data.get("truncated"):
+        sys.stderr.write("artex-s3 ls warning: result truncated at server entry limit\n")
 
 
-def cmd_put(s3_path, local_file=None):
-    conn, token = get_conn()
-    q = urllib.parse.urlencode({"path": s3_path})
-    conn.putrequest("PUT", f"/stream?{q}")
-    conn.putheader("Authorization", f"Bearer {token}")
-    conn.putheader("Transfer-Encoding", "chunked")
-    conn.putheader("Content-Type", "application/octet-stream")
-    conn.endheaders()
-
-    src = open(local_file, "rb") if local_file else sys.stdin.buffer
+def put_once(s3_path, local_file=None, compute_sha256=False):
+    conn, token = get_conn(timeout=3600)
+    hasher = hashlib.sha256() if compute_sha256 else None
     try:
-        while True:
-            chunk = src.read(65536)
-            if not chunk:
-                break
-            conn.send(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
-        conn.send(b"0\r\n\r\n")
-    finally:
-        if local_file:
-            src.close()
+        q = urllib.parse.urlencode({"path": s3_path})
+        conn.putrequest("PUT", f"/stream?{q}")
+        conn.putheader("Authorization", f"Bearer {token}")
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.putheader("Content-Type", "application/octet-stream")
+        conn.endheaders()
 
-    resp = conn.getresponse()
-    body = resp.read()
-    if resp.status != 200:
-        sys.stderr.write(f"artex-s3 put failed ({resp.status}): {body.decode('utf-8', 'replace')}\n")
+        src = open(local_file, "rb") if local_file else sys.stdin.buffer
+        try:
+            while True:
+                chunk = src.read(65536)
+                if not chunk:
+                    break
+                if hasher is not None:
+                    hasher.update(chunk)
+                conn.send(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+            conn.send(b"0\r\n\r\n")
+        finally:
+            if local_file:
+                src.close()
+
+        resp = conn.getresponse()
+        body = resp.read()
+        return resp.status, body, (hasher.hexdigest() if hasher is not None else "")
+    finally:
+        conn.close()
+
+
+def put_with_retry(s3_path, local_file=None, retries=3, compute_sha256=False):
+    max_attempts = max(1, (retries + 1) if local_file else 1)
+    last_err = ""
+    for attempt in range(max_attempts):
+        try:
+            status, body, digest = put_once(s3_path, local_file=local_file, compute_sha256=compute_sha256)
+            if status == 200:
+                return body, digest
+            msg = body.decode("utf-8", "replace").strip()
+            last_err = f"HTTP {status}: {msg}"
+            if status not in RETRYABLE_STATUSES or attempt + 1 >= max_attempts:
+                raise RuntimeError(last_err)
+        except (OSError, http.client.HTTPException) as e:
+            last_err = str(e)
+            if attempt + 1 >= max_attempts:
+                raise RuntimeError(last_err) from e
+        time.sleep(min(10.0, 1.0 * (2 ** attempt)))
+    raise RuntimeError(last_err)
+
+
+def cmd_put(s3_path, local_file=None, retries=3):
+    try:
+        body, _ = put_with_retry(s3_path, local_file=local_file, retries=retries)
+    except Exception as e:
+        sys.stderr.write(f"artex-s3 put failed: {e}\n")
         sys.exit(1)
     print(body.decode("utf-8", "replace"))
 
 
 def cmd_get(s3_path, local_file=None):
-    conn, token = get_conn()
-    q = urllib.parse.urlencode({"path": s3_path})
-    conn.request("GET", f"/download?{q}", headers={"Authorization": f"Bearer {token}"})
-    resp = conn.getresponse()
-    if resp.status != 200:
-        body = resp.read()
-        sys.stderr.write(f"artex-s3 get failed ({resp.status}): {body.decode('utf-8', 'replace')}\n")
-        sys.exit(1)
-    dst = open(local_file, "wb") if local_file else sys.stdout.buffer
+    conn, token = get_conn(timeout=3600)
     try:
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            dst.write(chunk)
+        q = urllib.parse.urlencode({"path": s3_path})
+        conn.request("GET", f"/download?{q}", headers={"Authorization": f"Bearer {token}"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            body = resp.read()
+            sys.stderr.write(f"artex-s3 get failed ({resp.status}): {body.decode('utf-8', 'replace')}\n")
+            sys.exit(1)
+        dst = open(local_file, "wb") if local_file else sys.stdout.buffer
+        try:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                dst.write(chunk)
+        finally:
+            if local_file:
+                dst.close()
     finally:
-        if local_file:
-            dst.close()
+        conn.close()
 
 
 def cmd_rm(s3_path, is_dir=False):
-    conn, token = get_conn()
-    q = urllib.parse.urlencode({"path": s3_path, "dir": "true" if is_dir else "false"})
-    conn.request("DELETE", f"/delete?{q}", headers={"Authorization": f"Bearer {token}"})
-    resp = conn.getresponse()
-    body = resp.read()
-    if resp.status != 200:
-        sys.stderr.write(f"artex-s3 rm failed ({resp.status}): {body.decode('utf-8', 'replace')}\n")
+    status, body = api_json("DELETE", "/delete", {"path": s3_path, "dir": "true" if is_dir else "false"})
+    if status != 200:
+        sys.stderr.write(f"artex-s3 rm failed ({status}): {body.decode('utf-8', 'replace')}\n")
         sys.exit(1)
     print(body.decode("utf-8", "replace"))
 
 
-def main():
-    args = sys.argv[1:]
-    if not args or args[0] in ("-h", "--help"):
-        print(__doc__.strip())
-        sys.exit(0)
-    cmd = args[0]
-    if cmd == "ls":
-        cmd_ls(args[1] if len(args) > 1 else "")
-    elif cmd == "put":
-        if len(args) < 2:
-            sys.stderr.write("usage: artex-s3 put <s3_path> [local_file]\n")
-            sys.exit(2)
-        cmd_put(args[1], args[2] if len(args) > 2 else None)
-    elif cmd == "get":
-        if len(args) < 2:
-            sys.stderr.write("usage: artex-s3 get <s3_path> [local_file]\n")
-            sys.exit(2)
-        cmd_get(args[1], args[2] if len(args) > 2 else None)
-    elif cmd == "rm":
-        if len(args) < 2:
-            sys.stderr.write("usage: artex-s3 rm <s3_path> [--dir]\n")
-            sys.exit(2)
-        cmd_rm(args[1], "--dir" in args[2:])
-    else:
-        sys.stderr.write(f"unknown command: {cmd}\n")
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def cmd_sync(local_dir, s3_prefix, concurrency=4, skip_existing=False, verify=False, delete_local=False, manifest=None, retries=3):
+    if not os.path.isdir(local_dir):
+        sys.stderr.write(f"artex-s3 sync: local_dir not found: {local_dir}\n")
         sys.exit(2)
+    if delete_local:
+        verify = True
+
+    prefix = s3_prefix.strip().strip("/")
+    t0 = time.monotonic()
+
+    existing = {}
+    if skip_existing:
+        try:
+            data = list_objects(prefix, recursive=True)
+            for e in data.get("entries", []):
+                if not e.get("dir"):
+                    existing[e["path"]] = int(e.get("size", -1))
+        except Exception as e:
+            sys.stderr.write(f"artex-s3 sync: warning: initial recursive list failed ({e}); proceeding without skip cache\n")
+
+    work = []
+    base = os.path.abspath(local_dir)
+    for root, _dirs, files in os.walk(base):
+        for fname in sorted(files):
+            full = os.path.join(root, fname)
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            rel = os.path.relpath(full, base).replace(os.sep, "/")
+            s3_path = f"{prefix}/{rel}" if prefix else rel
+            size = os.path.getsize(full)
+            work.append((full, s3_path, size))
+
+    lock = threading.Lock()
+    manifest_fp = None
+    if manifest:
+        need_header = not os.path.exists(manifest) or os.path.getsize(manifest) == 0
+        manifest_fp = open(manifest, "a", encoding="utf-8", newline="\n")
+        if need_header:
+            manifest_fp.write("s3_path\tsize\tsha256\tstatus\terror\n")
+            manifest_fp.flush()
+
+    stats = {
+        "total": len(work),
+        "uploaded": 0,
+        "skipped": 0,
+        "failed": 0,
+        "verified": 0,
+        "deleted_local": 0,
+        "bytes_uploaded": 0,
+    }
+
+    def record(s3_path, size, digest, status, err=""):
+        if manifest_fp is not None:
+            clean_err = err.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+            with lock:
+                manifest_fp.write(f"{s3_path}\t{size}\t{digest}\t{status}\t{clean_err}\n")
+                manifest_fp.flush()
+
+    def process_one(item):
+        full, s3_path, size = item
+        try:
+            if skip_existing and existing.get(s3_path) == size:
+                digest = file_sha256(full) if (verify or manifest_fp) else ""
+                deleted = False
+                if delete_local:
+                    h = head_object(s3_path)
+                    if not h.get("exists") or int(h.get("size", -1)) != size:
+                        raise RuntimeError(f"HEAD mismatch on existing object: {h}")
+                    os.unlink(full)
+                    deleted = True
+                with lock:
+                    stats["skipped"] += 1
+                    if deleted:
+                        stats["deleted_local"] += 1
+                record(s3_path, size, digest, "skipped")
+                return
+
+            _, digest = put_with_retry(s3_path, local_file=full, retries=retries, compute_sha256=(verify or manifest_fp is not None))
+            verified_ok = False
+            if verify:
+                h = head_object(s3_path)
+                if not h.get("exists") or int(h.get("size", -1)) != size:
+                    raise RuntimeError(f"post-upload HEAD verification failed: expected size={size}, got {h}")
+                verified_ok = True
+            deleted = False
+            if delete_local and verified_ok:
+                os.unlink(full)
+                deleted = True
+            with lock:
+                stats["uploaded"] += 1
+                stats["bytes_uploaded"] += size
+                if verified_ok:
+                    stats["verified"] += 1
+                if deleted:
+                    stats["deleted_local"] += 1
+            record(s3_path, size, digest, "uploaded")
+        except Exception as e:
+            with lock:
+                stats["failed"] += 1
+            record(s3_path, size, "", "failed", str(e))
+            sys.stderr.write(f"artex-s3 sync FAILED {s3_path}: {e}\n")
+
+    try:
+        workers = max(1, min(16, int(concurrency)))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(process_one, work))
+    finally:
+        if manifest_fp is not None:
+            manifest_fp.close()
+
+    stats["elapsed_s"] = round(time.monotonic() - t0, 2)
+    print(json.dumps(stats))
+    if stats["failed"] > 0:
+        sys.exit(1)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="artex-s3", add_help=True, description="ARTEX S3 Storage CLI helper")
+    sub = parser.add_subparsers(dest="cmd")
+
+    sub.add_parser("info", help="Show configured S3 bucket/prefix/region/crypt metadata")
+
+    p_head = sub.add_parser("head", help="Check object existence and decrypted size")
+    p_head.add_argument("s3_path")
+
+    p_ls = sub.add_parser("ls", help="List S3 prefix")
+    p_ls.add_argument("path", nargs="?", default="")
+    p_ls.add_argument("-r", "--recursive", action="store_true")
+    p_ls.add_argument("--tsv", action="store_true")
+
+    p_put = sub.add_parser("put", help="Upload local file or stdin stream to S3")
+    p_put.add_argument("s3_path")
+    p_put.add_argument("local_file", nargs="?", default=None)
+    p_put.add_argument("--retries", type=int, default=3)
+
+    p_get = sub.add_parser("get", help="Download S3 object to local file or stdout")
+    p_get.add_argument("s3_path")
+    p_get.add_argument("local_file", nargs="?", default=None)
+
+    p_rm = sub.add_parser("rm", help="Delete S3 object or folder prefix")
+    p_rm.add_argument("s3_path")
+    p_rm.add_argument("--dir", dest="is_dir", action="store_true")
+
+    p_sync = sub.add_parser("sync", help="Recursively sync local directory to S3 prefix")
+    p_sync.add_argument("local_dir")
+    p_sync.add_argument("s3_prefix")
+    p_sync.add_argument("--concurrency", type=int, default=4)
+    p_sync.add_argument("--skip-existing", action="store_true")
+    p_sync.add_argument("--verify", action="store_true")
+    p_sync.add_argument("--delete-local", action="store_true")
+    p_sync.add_argument("--manifest", default=None)
+    p_sync.add_argument("--retries", type=int, default=3)
+
+    args = parser.parse_args()
+    if not args.cmd:
+        parser.print_help()
+        sys.exit(0)
+    if args.cmd == "info":
+        cmd_info()
+    elif args.cmd == "head":
+        cmd_head(args.s3_path)
+    elif args.cmd == "ls":
+        cmd_ls(args.path, recursive=args.recursive, tsv=args.tsv)
+    elif args.cmd == "put":
+        cmd_put(args.s3_path, args.local_file, retries=args.retries)
+    elif args.cmd == "get":
+        cmd_get(args.s3_path, args.local_file)
+    elif args.cmd == "rm":
+        cmd_rm(args.s3_path, is_dir=args.is_dir)
+    elif args.cmd == "sync":
+        cmd_sync(
+            args.local_dir,
+            args.s3_prefix,
+            concurrency=args.concurrency,
+            skip_existing=args.skip_existing,
+            verify=args.verify,
+            delete_local=args.delete_local,
+            manifest=args.manifest,
+            retries=args.retries,
+        )
 
 
 if __name__ == "__main__":
