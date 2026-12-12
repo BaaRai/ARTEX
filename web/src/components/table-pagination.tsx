@@ -57,7 +57,7 @@ export function TablePagination({
           <SelectTrigger size="sm" className="h-7 w-16">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent position="popper">
             {pageSizeOptions.map((s) => (
               <SelectItem key={s} value={String(s)}>
                 {s}
