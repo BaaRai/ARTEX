@@ -627,17 +627,21 @@ func (t *Traffic) CACertPath() string {
 	return filepath.Join(t.dir, "_ca", "mitmproxy-ca-cert.pem")
 }
 
-// Start runs the proxy (blocking); run in a goroutine.
+// Start runs the proxy and returns http.ErrServerClosed when Close stops it.
 func (t *Traffic) Start() error { return t.proxy.Start() }
 
-// Close waits for background tree reclamation to finish before closing the
-// index, so shutdown never leaves a goroutine unlinking files out from under a
-// removed data directory. Index-space reclamation is signalled to stop first:
+// Close stops the listeners and waits for background tree reclamation before
+// closing the index, so shutdown never leaves a goroutine unlinking files out
+// from under a removed data directory. Index-space reclamation is signalled first:
 // it holds a whole minutes-long budget, and finishing it is never worth delaying
 // shutdown for — the next deletion resumes it.
 func (t *Traffic) Close() error {
 	if t.closed != nil {
 		t.closeOnce.Do(func() { close(t.closed) })
+	}
+	var proxyErr error
+	if t.proxy != nil {
+		proxyErr = t.proxy.Close()
 	}
 	t.socksMu.Lock()
 	srv := t.socks
@@ -658,7 +662,7 @@ func (t *Traffic) Close() error {
 	if t.ftsq != nil {
 		t.ftsq.close()
 	}
-	return t.db.Close()
+	return errors.Join(proxyErr, t.db.Close())
 }
 
 // stopping reports whether Close has been called. A nil channel (the zero value)
