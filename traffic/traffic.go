@@ -326,10 +326,13 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err := checkCATree(dir); err != nil {
 		return nil, fmt.Errorf("check the MITM CA directory: %w", err)
 	}
-	for _, d := range []string{dir, filepath.Join(dir, "_index"), filepath.Join(dir, "_ca")} {
+	for _, d := range []string{dir, filepath.Join(dir, "_ca")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
 		}
+	}
+	if err := prepareIndex(dir); err != nil {
+		return nil, fmt.Errorf("protect traffic index: %w", err)
 	}
 	blobsRoot := filepath.Join(dir, "_blobs")
 	if err := os.MkdirAll(blobsRoot, 0o700); err != nil {
@@ -627,17 +630,21 @@ func (t *Traffic) CACertPath() string {
 	return filepath.Join(t.dir, "_ca", "mitmproxy-ca-cert.pem")
 }
 
-// Start runs the proxy (blocking); run in a goroutine.
+// Start runs the proxy and returns http.ErrServerClosed when Close stops it.
 func (t *Traffic) Start() error { return t.proxy.Start() }
 
-// Close waits for background tree reclamation to finish before closing the
-// index, so shutdown never leaves a goroutine unlinking files out from under a
-// removed data directory. Index-space reclamation is signalled to stop first:
+// Close stops the listeners and waits for background tree reclamation before
+// closing the index, so shutdown never leaves a goroutine unlinking files out
+// from under a removed data directory. Index-space reclamation is signalled first:
 // it holds a whole minutes-long budget, and finishing it is never worth delaying
 // shutdown for — the next deletion resumes it.
 func (t *Traffic) Close() error {
 	if t.closed != nil {
 		t.closeOnce.Do(func() { close(t.closed) })
+	}
+	var proxyErr error
+	if t.proxy != nil {
+		proxyErr = t.proxy.Close()
 	}
 	t.socksMu.Lock()
 	srv := t.socks
@@ -658,7 +665,7 @@ func (t *Traffic) Close() error {
 	if t.ftsq != nil {
 		t.ftsq.close()
 	}
-	return t.db.Close()
+	return errors.Join(proxyErr, t.db.Close())
 }
 
 // stopping reports whether Close has been called. A nil channel (the zero value)
@@ -1177,7 +1184,7 @@ func sanitize(s string) string {
 // entry for the same reason.
 func storeDir(name string) bool {
 	switch strings.ToLower(name) {
-	case "_index", "_blobs", "_ca", "_delete_staging":
+	case "_index", "_blobs", "_ca", hostDeleteStageParent:
 		return true
 	default:
 		return false
@@ -1189,15 +1196,16 @@ func storeDir(name string) bool {
 // traffic root is not a host tree. Callers still delete the host's index rows.
 func hostDir(root, host string) (string, bool) {
 	name := sanitize(host)
-	if name == "." || name == ".." || storeDir(name) {
+	if !validHostTreeName(name) {
 		return "", false
 	}
-	dir := filepath.Join(root, name)
-	rel, err := filepath.Rel(root, dir)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	return dir, true
+	return filepath.Join(root, name), true
+}
+
+func validHostTreeName(name string) bool {
+	// Windows treats trailing periods and spaces as aliases.
+	trimmed := strings.TrimRight(name, ". ")
+	return trimmed != "" && filepath.IsLocal(name) && filepath.Base(name) == name && !storeDir(trimmed)
 }
 
 var blobHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -1766,10 +1774,10 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 	// set — a staged tree is invisible to it.
 	stageDir, moves, err := t.stageTrees(legacy)
 	if err != nil {
-		return 0, errors.Join(err, restoreTrees(stageDir, moves))
+		return 0, errors.Join(err, t.restoreTrees(stageDir, moves))
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
+		return 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
 	if n > 0 {
@@ -1808,10 +1816,10 @@ func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
 	}
 	stageDir, moves, err := t.stageTrees(legacy)
 	if err != nil {
-		return 0, errors.Join(err, restoreTrees(stageDir, moves))
+		return 0, errors.Join(err, t.restoreTrees(stageDir, moves))
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, errors.Join(fmt.Errorf("commit traffic retention deletion: %w", err), restoreTrees(stageDir, moves))
+		return 0, errors.Join(fmt.Errorf("commit traffic retention deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
 	if n > 0 {
@@ -1857,10 +1865,10 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	// deletion, exactly as in DeleteHost.
 	stageDir, moves, err := t.stageTrees(trees)
 	if err != nil {
-		return 0, 0, errors.Join(err, restoreTrees(stageDir, moves))
+		return 0, 0, errors.Join(err, t.restoreTrees(stageDir, moves))
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
+		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
 	if err := t.gcBlobs(); err != nil {
@@ -2006,7 +2014,14 @@ type hostDeleteStageMove struct {
 	Staged string `json:"staged"`
 }
 
-const hostDeleteStageJournalName = "journal.json"
+const (
+	hostDeleteStageParent      = "_delete_staging"
+	hostDeleteStageJournalName = "journal.json"
+)
+
+func stagedTreeName(index int, hostTree string) string {
+	return fmt.Sprintf("%d-%s", index, hostTree)
+}
 
 // stageTrees moves host directories aside onto the same filesystem. The rename is
 // atomic and instant, which buys two things the unlink cannot: the deletion stays
@@ -2026,11 +2041,15 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 			continue
 		}
 		seen[source] = struct{}{}
-		if _, err := os.Lstat(source); err != nil {
+		info, err := os.Lstat(source)
+		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
 			return stageDir, moves, fmt.Errorf("inspect legacy traffic directory %s: %w", source, err)
+		}
+		if !info.IsDir() || !validHostTreeName(filepath.Base(source)) {
+			return "", nil, fmt.Errorf("invalid legacy traffic directory %s", source)
 		}
 		planned = append(planned, stagedTrafficPath{source: source})
 	}
@@ -2042,16 +2061,19 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 	if len(planned) == 0 && len(uniqueHosts) == 0 {
 		return "", nil, nil
 	}
-	parent := filepath.Join(t.dir, "_delete_staging")
+	parent := filepath.Join(t.dir, hostDeleteStageParent)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return "", nil, fmt.Errorf("create traffic staging directory: %w", err)
+	}
+	if info, err := os.Lstat(parent); err != nil || !info.IsDir() {
+		return "", nil, fmt.Errorf("invalid traffic staging directory %s", parent)
 	}
 	if stageDir, err = os.MkdirTemp(parent, "hosts-"); err != nil {
 		return "", nil, fmt.Errorf("create traffic staging directory: %w", err)
 	}
 	journal := hostDeleteStageJournal{Version: 1, ArchiveID: archiveID, TaskID: taskID, Hosts: uniqueHosts}
 	for i := range planned {
-		planned[i].staged = filepath.Join(stageDir, fmt.Sprintf("%d-%s", i, filepath.Base(planned[i].source)))
+		planned[i].staged = filepath.Join(stageDir, stagedTreeName(i, filepath.Base(planned[i].source)))
 		journal.Moves = append(journal.Moves, hostDeleteStageMove{Source: planned[i].source, Staged: planned[i].staged})
 	}
 	if err := writeHostDeleteStageJournal(filepath.Join(stageDir, hostDeleteStageJournalName), journal); err != nil {
@@ -2090,22 +2112,32 @@ func writeHostDeleteStageJournal(path string, journal hostDeleteStageJournal) er
 
 // restoreTrees puts staged directories back where they came from, newest move
 // first, and drops the staging directory once everything is home.
-func restoreTrees(stageDir string, moves []stagedTrafficPath) error {
+func (t *Traffic) restoreTrees(stageDir string, moves []stagedTrafficPath) error {
+	if stageDir == "" {
+		return nil
+	}
+	root, err := openDataDir(t.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	stage := filepath.Join(hostDeleteStageParent, filepath.Base(stageDir))
 	var errs []error
 	for _, move := range slices.Backward(moves) {
-		if _, err := os.Lstat(move.source); err == nil {
+		dest := filepath.Base(move.source)
+		if _, err := root.Lstat(dest); err == nil {
 			errs = append(errs, fmt.Errorf("restore destination already exists: %s", move.source))
 			continue
 		} else if !os.IsNotExist(err) {
 			errs = append(errs, fmt.Errorf("inspect restore destination %s: %w", move.source, err))
 			continue
 		}
-		if err := os.Rename(move.staged, move.source); err != nil {
+		if err := root.Rename(filepath.Join(stage, filepath.Base(move.staged)), dest); err != nil {
 			errs = append(errs, fmt.Errorf("restore %s: %w", move.source, err))
 		}
 	}
-	if len(errs) == 0 && stageDir != "" {
-		if err := os.RemoveAll(stageDir); err != nil {
+	if len(errs) == 0 {
+		if err := root.RemoveAll(stage); err != nil {
 			errs = append(errs, fmt.Errorf("remove traffic stage: %w", err))
 		}
 	}
@@ -2150,8 +2182,8 @@ func (t *Traffic) DeleteHostsExact(hosts []string) (int64, error) {
 // can be coordinated with PostgreSQL: the traffic side is staged here and only
 // committed once the caller's own transaction has succeeded. The Traffic write
 // lock is held until Commit or Rollback, so no recorder can add rows or a blob
-// reference for a host that is mid-deletion. Rolling back is just a transaction
-// rollback now that nothing is moved on disk.
+// reference for a host that is mid-deletion. Rollback undoes the SQLite
+// transaction and restores any legacy host directories moved into staging.
 type HostDeleteStage struct {
 	traffic  *Traffic
 	tx       *sql.Tx
@@ -2249,11 +2281,20 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
-	parent := filepath.Join(t.dir, "_delete_staging")
-	entries, err := os.ReadDir(parent)
-	if os.IsNotExist(err) {
+	root, err := openDataDir(t.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	parent, err := OpenRealDir(root, hostDeleteStageParent)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	entries, err := fs.ReadDir(parent.FS(), ".")
 	if err != nil {
 		return err
 	}
@@ -2263,42 +2304,26 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 		if !entry.IsDir() {
 			continue
 		}
-		stageDir := filepath.Join(parent, entry.Name())
-		raw, err := os.ReadFile(filepath.Join(stageDir, hostDeleteStageJournalName))
-		if os.IsNotExist(err) {
-			// Older versions did not persist enough information for lossless
-			// recovery. Keep the directory for manual inspection.
-			continue
-		}
+		stageDir := filepath.Join(t.dir, hostDeleteStageParent, entry.Name())
+		stage, err := OpenRealDir(parent, entry.Name())
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		var journal hostDeleteStageJournal
-		if err := json.Unmarshal(raw, &journal); err != nil {
+		journal, err := readDeleteJournal(stage)
+		if errors.Is(err, os.ErrNotExist) {
+			// Older versions did not persist enough information for lossless
+			// recovery. Keep the directory for manual inspection.
+			stage.Close()
+			continue
+		}
+		var moves []stagedTrafficPath
+		if err == nil {
+			moves, err = t.recoverableMoves(stage, stageDir, journal)
+		}
+		stage.Close()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("read traffic staging journal %s: %w", stageDir, err))
-			continue
-		}
-		if journal.Version != 1 {
-			errs = append(errs, fmt.Errorf("traffic staging journal %s has unsupported version %d", stageDir, journal.Version))
-			continue
-		}
-		moves := make([]stagedTrafficPath, 0, len(journal.Moves))
-		for _, move := range journal.Moves {
-			if !pathWithin(t.dir, move.Source) || !pathWithin(stageDir, move.Staged) {
-				errs = append(errs, fmt.Errorf("traffic staging journal contains an out-of-bounds path: %s", stageDir))
-				moves = nil
-				break
-			}
-			if _, err := os.Lstat(move.Staged); err == nil {
-				moves = append(moves, stagedTrafficPath{source: move.Source, staged: move.Staged})
-			} else if !os.IsNotExist(err) {
-				errs = append(errs, err)
-				moves = nil
-				break
-			}
-		}
-		if moves == nil {
 			continue
 		}
 		committed := false
@@ -2320,7 +2345,7 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 			}
 		}
 		if !committed {
-			if err := restoreTrees(stageDir, moves); err != nil {
+			if err := t.restoreTrees(stageDir, moves); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -2329,7 +2354,7 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.RemoveAll(stageDir); err != nil {
+		if err := parent.RemoveAll(entry.Name()); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -2371,19 +2396,6 @@ func (t *Traffic) deleteArchivedHosts(hosts []string) error {
 	return tx.Commit()
 }
 
-func pathWithin(root, candidate string) bool {
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return false
-	}
-	candidateAbs, err := filepath.Abs(candidate)
-	if err != nil {
-		return false
-	}
-	relative, err := filepath.Rel(rootAbs, candidateAbs)
-	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
-}
-
 // Rollback discards the staged deletion, leaving the traffic store untouched.
 func (s *HostDeleteStage) Rollback() error {
 	if s == nil || s.done {
@@ -2402,7 +2414,7 @@ func (s *HostDeleteStage) rollbackLocked() error {
 			errs = append(errs, fmt.Errorf("roll back traffic index: %w", err))
 		}
 	}
-	if err := restoreTrees(s.stageDir, s.moves); err != nil {
+	if err := s.traffic.restoreTrees(s.stageDir, s.moves); err != nil {
 		errs = append(errs, err)
 	}
 	s.done = true
@@ -2419,7 +2431,7 @@ func (s *HostDeleteStage) Commit() error {
 	if err := s.tx.Commit(); err != nil {
 		// A failed SQLite commit normally rolls the transaction back. Restore the
 		// trees so the traffic store remains internally consistent and recoverable.
-		restoreErr := restoreTrees(s.stageDir, s.moves)
+		restoreErr := s.traffic.restoreTrees(s.stageDir, s.moves)
 		s.done = true
 		s.traffic.wmu.Unlock()
 		return errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreErr)

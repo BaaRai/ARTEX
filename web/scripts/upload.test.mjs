@@ -118,6 +118,16 @@ function download(chunks, headers = {}) {
   return { body, response };
 }
 
+test("workspace list and file reads forward cancellation and preserve encoded paths", async () => {
+  const s = setup();
+  const controller = new AbortController();
+  await s.api.workspaceList("my folder", controller.signal);
+  await s.api.workspaceRead("my folder/#1.txt", controller.signal);
+  assert.equal(s.requests[0].url, "/api/workspace/list?path=my%20folder");
+  assert.equal(s.requests[1].url, "/api/workspace/read?path=my%20folder%2F%231.txt");
+  for (const request of s.requests) assert.equal(request.init.signal, controller.signal);
+});
+
 test("workspaceImage loads the file through the download route and types the Blob itself", async () => {
   const { response } = download([2, 1], { "Content-Length": "3", "Content-Type": "text/html" });
   const s = setup(false, () => response);

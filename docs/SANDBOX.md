@@ -50,8 +50,10 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    `exact_ip`, `cidr`) is applied **before** the allowlists and to resolved
    addresses, so a rule denies even when the host is in scope. Exec and stdio
    MCP requests both carry the list to the runner, which hands it to the proxy;
-   the panel does not populate it yet, so no block rule is enforced here until
-   it does. Logs one JSON line per connection to
+   the panel loads enabled global asset blocks and task-level `action=block`
+   rules into every sandbox run; malformed rules or a failed rule read fail
+   closed. URL-only and fuzzy-IP rules remain enforced by the target gate
+   because they have no safe raw-socket equivalent. Logs one JSON line per connection to
    `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
 
 ## Running with the sandbox
@@ -103,6 +105,10 @@ includes Bash, curl, DNS utilities, Git, jq, Nmap, and Python. The panel and
 worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
 [the worker Dockerfile](../Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
+
+### Android emulator (optional KVM)
+
+The worker has no `/dev/kvm`, so an Android emulator inside it runs in TCG (software): it works, but slowly. With `ARTEX_WORKER_KVM=on` the runner passes `/dev/kvm` into the worker and adds `ARTEX_WORKER_KVM_GID` as a supplementary group (the device is `root:kvm 0660` on the host and the worker runs as uid 10001). The host must expose the device and the worker image must carry the emulator. Off by default: `/dev/kvm` lets the agent create virtual machines, which widens the sandbox.
 
 `nmap` on the worker PATH is a TCP connect scan through the task proxy
 ([cmd/artex-nmap](../cmd/artex-nmap), installed as `/usr/local/bin/nmap`). The

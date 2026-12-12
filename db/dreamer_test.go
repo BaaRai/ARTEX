@@ -11,9 +11,9 @@ import (
 	"testing/fstest"
 )
 
-func TestDreamerMigrationUpgradeReplayAndReopen(t *testing.T) {
-	dsn := scratchDSN(t, "dreamer_upgrade")
-	d, err := openWithMigrations(dsn, dreamerMigrationsThrough(t, 31))
+func dreamerUpgradeTask(t *testing.T, dsn string, through int) (*DB, *Task) {
+	t.Helper()
+	d, err := openWithMigrations(dsn, dreamerMigrationsThrough(t, through))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,8 +22,14 @@ func TestDreamerMigrationUpgradeReplayAndReopen(t *testing.T) {
 		d.Close()
 		t.Fatal(err)
 	}
+	return d, task
+}
+
+func TestDreamerMigrationUpgradeReplayAndReopen(t *testing.T) {
+	dsn := scratchDSN(t, "dreamer_upgrade")
+	d, task := dreamerUpgradeTask(t, dsn, 31)
 	d.Close()
-	d, err = Open(dsn)
+	d, err := Open(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,15 +42,7 @@ func TestDreamerMigrationUpgradeReplayAndReopen(t *testing.T) {
 	if ok, err := d.SaveDreamerBatch(t.Context(), task.ID, strings.Repeat("a", 64), payload); err != nil || !ok {
 		t.Fatal("save after upgrade", ok, err)
 	}
-	ddl, err := fs.ReadFile(migrationsFS(), "0032_dreamer_candidates.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if _, err := d.Exec(string(ddl)); err != nil {
-			t.Fatal("replay candidate DDL", err)
-		}
-	}
+	ddl := replayDreamerDDL(t, d, "0032_dreamer_candidates.sql")
 	if _, err := d.Exec(`DROP INDEX task_dreamer_batches_page`); err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +74,20 @@ func TestDreamerMigrationUpgradeReplayAndReopen(t *testing.T) {
 	if err != nil || len(rows) != 1 || string(rows[0].Payload) != string(payload) {
 		t.Fatal("reopen lost the candidate", rows, err)
 	}
+}
+
+func replayDreamerDDL(t *testing.T, d *DB, file string) []byte {
+	t.Helper()
+	ddl, err := fs.ReadFile(migrationsFS(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := d.Exec(string(ddl)); err != nil {
+			t.Fatalf("replay %s: %v", file, err)
+		}
+	}
+	return ddl
 }
 
 func TestDreamerBatchIsolationPagingAndIdempotence(t *testing.T) {

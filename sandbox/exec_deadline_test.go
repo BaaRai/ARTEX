@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ func TestRunnerExecDeadlineAfterCleanupIsToolTimeout(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			t.Parallel()
 			f := &fakeDocker{}
+			streamDone := make(chan struct{})
 			cleanupFails := strings.HasSuffix(stage, "cleanup_failure")
 			if cleanupFails {
 				f.deleteCode = map[string]int{"worker-1": http.StatusInternalServerError}
@@ -24,6 +26,13 @@ func TestRunnerExecDeadlineAfterCleanupIsToolTimeout(t *testing.T) {
 					return
 				}
 				if r.URL.Path == "/exec/exec-1/start" {
+					defer close(streamDone)
+					// Before sending headers, net/http needs to reach the end of
+					// this POST body to notice a disconnect while we wait below.
+					if _, err := io.Copy(io.Discard, r.Body); err != nil {
+						t.Errorf("read fake Docker request: %v", err)
+						return
+					}
 					if stage == "stream_failure_slow_cleanup" {
 						_, _ = w.Write([]byte{1, 0, 0}) // Truncated Docker frame.
 						return
@@ -57,6 +66,11 @@ func TestRunnerExecDeadlineAfterCleanupIsToolTimeout(t *testing.T) {
 			res, err := client.Exec(ctx, "t1", ExecRequest{Argv: []string{"sleep", "60"}, TimeoutMS: 1})
 			if ctx.Err() != nil {
 				t.Fatal("caller expired before the runner's internal deadline")
+			}
+			select {
+			case <-streamDone:
+			case <-time.After(2 * time.Second):
+				t.Fatal("fake Docker handler survived cancellation of the exec request")
 			}
 			if !f.seen("DELETE /containers/worker-1") {
 				t.Fatal("runner failed to remove the timed-out worker")

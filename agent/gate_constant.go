@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 const (
@@ -65,6 +66,22 @@ func isCTFTask(ts *db.ExplorationStore) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+func gateConstantEnvExplicit() bool {
+	for _, k := range []string{"ARTEX_GATE_CONSTANT_STRICT", "ARTEX_CTF_STRICT"} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func turboFromContext(ctx context.Context) bool {
+	if scope, ok := intercept.TargetScopeFromContext(ctx); ok && scope.TaskID != "" && scope.Turbo != nil {
+		return scope.Turbo()
 	}
 	return false
 }
@@ -136,6 +153,10 @@ type GateConstantRecord struct {
 type GateConstantHooks struct {
 	Traffic            GateTrafficLookup
 	RecordGateConstant func(GateConstantRecord) (int64, error)
+	// DisableSweepAbort keeps constant-gate facts/shadow warnings active while
+	// preventing autonomous (Turbo) workers from being aborted mid-probing on
+	// iterative filter-bypass or blind-injection workloads.
+	DisableSweepAbort bool
 }
 
 type gateConstantHooksKey struct{}

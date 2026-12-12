@@ -282,7 +282,8 @@ func TestIsolationSpecHasNoPassword(t *testing.T) {
 		DataDir: "/app/data", KeyDir: "/app/keys", ConfigPath: "/app/config.json",
 		DSN: "postgres://artex:s3cr3t-pw@postgres:5432/artex?sslmode=disable",
 	})
-	for _, want := range []string{"/app/keys", "/app/keys/jwt.key", "/app/keys/secret.key", "/app/config.json", "/app/data/traffic/_ca/mitmproxy-ca.pem"} {
+	for _, want := range []string{"/app/keys", "/app/keys/jwt.key", "/app/keys/secret.key", "/app/config.json", "/app/data/traffic/_ca/mitmproxy-ca.pem",
+		"/app/data/traffic/_index", "/app/data/traffic/_index/index.sqlite"} {
 		found := false
 		for _, p := range spec.Unreadable {
 			found = found || p == want
