@@ -1,10 +1,72 @@
 package agent
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Autumn-27/norma/llm"
 )
+
+func TestOpenAIResponsesExtraBodyOnWire(t *testing.T) {
+	wire := make(chan []byte, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/responses" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		wire <- body
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}`))
+	}))
+	defer srv.Close()
+
+	cfg := ConfigFrom("openai-responses", "gpt-5.6-sol", srv.URL+"/v1", "synthetic-key", "")
+	cfg.Stream = false
+	cfg.ExtraBody = `{"access_programs":{"cyber":"daybreak_blue"}}`
+	provider, err := cfg.NewProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err = provider.Complete(context.Background(), llm.CompletionRequest{Messages: []llm.Message{llm.UserText("ping")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Model          string            `json:"model"`
+		Store          *bool             `json:"store"`
+		AccessPrograms map[string]string `json:"access_programs"`
+	}
+	if err := json.Unmarshal(<-wire, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Model != "gpt-5.6-sol" || got.AccessPrograms["cyber"] != "daybreak_blue" || got.Store == nil || *got.Store {
+		t.Fatalf("Responses request fields changed or extra arguments missing: %+v", got)
+	}
+}
+
+func TestOpenAIResponsesExtraBodyRejectsCoreFields(t *testing.T) {
+	for _, raw := range []string{`{"model":"other"}`, `{"input":"other"}`, `{"store":true}`, `{"prompt_cache_key":"other"}`, `[]`} {
+		if _, err := ParseExtraBody(raw); err == nil {
+			t.Errorf("ParseExtraBody(%q) accepted a replacement or non-object", raw)
+		}
+		cfg := ConfigFrom("openai-responses", "gpt-5.6-sol", "", "synthetic-key", "")
+		cfg.ExtraBody = raw
+		if _, err := cfg.NewProvider(); err == nil {
+			t.Errorf("NewProvider accepted extra arguments %q", raw)
+		}
+	}
+}
 
 // TestConfigFromOpenAIResponses locks the openai-responses format wiring:
 // ConfigFrom resolves the Responses format, strips a full /responses endpoint

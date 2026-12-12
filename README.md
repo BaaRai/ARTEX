@@ -658,6 +658,14 @@ runtime supports it.
 `/chat/completions` (or `/responses` for `openai-responses`), so their base **does** end in `/v1`
 (for example `https://api.openai.com/v1`).
 
+**Responses extra arguments**: For an **OpenAI (Responses API)** profile, enter a JSON
+object in **Extra arguments (JSON)** to add top-level fields to each request. ARTEX rejects
+fields it already controls, including `store` and `prompt_cache_key`. For example, an
+approved [Daybreak Blue](https://developers.openai.com/api/docs/guides/daybreak) project
+using `gpt-5.6-sol` can enter `{"access_programs":{"cyber":"daybreak_blue"}}`.
+Choose the model and access-program value from the linked guide; the UI does not infer a
+program from a model name. Test the connection before using the profile.
+
 **OpenAI-compatible gateways**: any provider that serves an OpenAI-style
 `/v1/chat/completions` endpoint works through the **OpenAI** format — no dedicated format
 needed. Create a profile with format **OpenAI**, set **Base URL** to the gateway's `/v1`

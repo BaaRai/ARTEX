@@ -48,6 +48,8 @@ export type ProfileForm = {
   maxTokens: string;
   /** Which field name carries the cap; the "none" sentinel = max_tokens. */
   maxTokensField: string;
+  /** Additional top-level OpenAI Responses arguments as a JSON object. */
+  extraBody: string;
   sessionHeaderMode: NonNullable<LLMProfile["session_header_mode"]>;
   sessionRecoveryMode: NonNullable<LLMProfile["session_recovery_mode"]>;
   promptCacheKeyMode: NonNullable<LLMProfile["prompt_cache_key_mode"]>;
