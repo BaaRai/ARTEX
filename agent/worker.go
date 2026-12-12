@@ -335,6 +335,13 @@ func workerTrafficBlock(recording bool) string {
 	return "\n\n**Traffic tools**:\n- traffic_search / traffic_get / traffic_blob / traffic_messages: review responses, find already-visited resources — **check the traffic first, don't curl the same URL twice**. traffic_search **requires a host** and by default returns only 3 ultra-light index entries (id/method/url/status/resp_len, no response content) — explicitly raise limit when you need more; body_contains does full-text search in request/response bodies (at least 3 characters; supports substrings and CJK text, e.g. for passwords/keys/errors/internal addresses); to see one entry's raw content use traffic_get(id) — oversized bodies show as @blob sha256:<hash>, fetched in segments with traffic_blob(hash). WebSocket (status 101) and SSE (text/event-stream) records are captured too: traffic_get shows the handshake, and traffic_messages(id) lists their messages in order with direction and type."
 }
 
+// workerSNMPBlock advertises the snmpget/snmpwalk/snmpset wrappers
+// (cmd/artex-snmp) installed in the worker image. Static text, so it stays in
+// the cached prefix.
+func workerSNMPBlock() string {
+	return "\n\n**SNMP recon & write**: `snmpget`, `snmpwalk` and `snmpset` are on PATH for SNMP v1/v2c. Read: sysDescr/sysObjectID fingerprinting, default-community checks, walking a MIB. Write: `snmpset host oid type value` (types i/u/t/s/x/a/o) proves write access (e.g. confirming a writable community escalates a default-community finding) and can remediate or re-test a finding by setting a value back. All three run through the task egress proxy, so the scope gate applies as for the other tooling, and they work only when UDP egress is enabled for the task (SNMP is UDP/161). snmpset writes to the live device: prefer a reversible OID and restore it."
+}
+
 // promptWorkDir is the work-directory path shown to an agent in its prompt. In
 // sandbox mode the agent's filesystem is the worker container's, where the
 // per-intent run dir is mounted at /workspace/<leaf> — NOT the panel host path
@@ -469,7 +476,7 @@ func workerSystemParts(proxyAddr, caCert, dataDir, runDir string) (staticPart, d
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	staticPart = body + untrustedContentTail(body) + workerTrafficBlock(caCert != "")
+	staticPart = body + untrustedContentTail(body) + workerTrafficBlock(caCert != "") + workerSNMPBlock()
 	dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock()
 	return staticPart, dynamicHead
 }

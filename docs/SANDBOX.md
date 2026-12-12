@@ -112,7 +112,8 @@ ARTEX_SANDBOX=off
 ### Tool availability in required mode
 
 Task commands use the tools installed in the worker image. The stock worker
-includes Bash, curl, DNS utilities, Git, jq, Nmap, and Python. The panel and
+includes Bash, curl, DNS utilities, Git, jq, Nmap, `snmpget`, `snmpwalk`,
+`snmpset` (SNMP v1 and v2c, which need `ARTEX_SANDBOX_UDP_EGRESS=1`), and Python. The panel and
 worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
 [the worker Dockerfile](../Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
