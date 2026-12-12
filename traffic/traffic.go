@@ -1184,7 +1184,7 @@ func sanitize(s string) string {
 // entry for the same reason.
 func storeDir(name string) bool {
 	switch strings.ToLower(name) {
-	case "_index", "_blobs", "_ca", "_delete_staging":
+	case "_index", "_blobs", "_ca", hostDeleteStageParent:
 		return true
 	default:
 		return false
@@ -2182,8 +2182,8 @@ func (t *Traffic) DeleteHostsExact(hosts []string) (int64, error) {
 // can be coordinated with PostgreSQL: the traffic side is staged here and only
 // committed once the caller's own transaction has succeeded. The Traffic write
 // lock is held until Commit or Rollback, so no recorder can add rows or a blob
-// reference for a host that is mid-deletion. Rolling back is just a transaction
-// rollback now that nothing is moved on disk.
+// reference for a host that is mid-deletion. Rollback undoes the SQLite
+// transaction and restores any legacy host directories moved into staging.
 type HostDeleteStage struct {
 	traffic  *Traffic
 	tx       *sql.Tx
