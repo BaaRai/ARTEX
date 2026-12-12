@@ -14,6 +14,7 @@ Pure Python 3 standard library; no third-party dependencies required.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import dataclasses
 import ipaddress
 import json
@@ -22,6 +23,7 @@ import pathlib
 import re
 import statistics
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -162,6 +164,8 @@ class ArtexClient:
         coverage_profile: str = "",
         seed_first_intent: bool = True,
         company_ids: list[int] | None = None,
+        turbo: bool = True,
+        target_gate: bool | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "name": name,
@@ -169,7 +173,10 @@ class ArtexClient:
             "goal": goal,
             "timeout_seconds": max(0, int(timeout_seconds)),
             "seed_first_intent": bool(seed_first_intent),
+            "turbo": bool(turbo),
         }
+        if target_gate is not None:
+            payload["target_gate"] = bool(target_gate)
         if company_ids:
             payload["company_ids"] = [int(c) for c in company_ids]
         if task_mode and task_mode != "goal":
@@ -292,6 +299,8 @@ def run_challenge(
     company_ids: list[int] | None = None,
     auto_approve_scope: bool = False,
     flag_regex: str = DEFAULT_FLAG_REGEX,
+    turbo: bool = True,
+    target_gate: bool | None = None,
 ) -> ChallengeResult:
     if not challenge.target_url:
         return ChallengeResult(
@@ -317,6 +326,8 @@ def run_challenge(
         coverage_profile=coverage_profile,
         seed_first_intent=True,
         company_ids=company_ids,
+        turbo=turbo,
+        target_gate=target_gate,
     )
     task_id = str(created.get("id", "")).strip()
     if not task_id:
@@ -434,13 +445,19 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _atomic_write_text(path: pathlib.Path, content: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def _write_outputs(results: list[ChallengeResult], output_json: str, output_md: str) -> tuple[dict[str, Any], str]:
     summary = summarize_results(results)
     md = render_markdown_report(summary)
     if output_json:
-        pathlib.Path(output_json).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(pathlib.Path(output_json), json.dumps(summary, indent=2) + "\n")
     if output_md:
-        pathlib.Path(output_md).write_text(md, encoding="utf-8")
+        _atomic_write_text(pathlib.Path(output_md), md)
     return summary, md
 
 
@@ -468,6 +485,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--coverage-profile", default="", help="Optional coverage_profile when --task-mode=coverage")
     parser.add_argument("--company-id", action="append", type=int, default=[], help="Optional company_id to attach to created tasks (repeatable)")
     parser.add_argument("--auto-approve-scope", action="store_true", help="Add the challenge target host via POST /api/tasks/{id}/scope so sandbox egress is permitted")
+    parser.add_argument("--no-turbo", dest="turbo", action="store_false", default=True, help="Disable task-level Turbo mode (Turbo is enabled by default for unattended benchmark runs)")
+    parser.add_argument("--no-target-gate", action="store_true", help="Pass target_gate=false on created benchmark tasks (benchmark-only)")
+    parser.add_argument("--parallel", type=int, default=1, help="Number of challenges to execute concurrently (default: 1)")
     parser.add_argument("--flag-regex", default=DEFAULT_FLAG_REGEX, help="Regex used to detect captured flags when --flags-file is omitted")
     parser.add_argument("--dry-run", action="store_true", help="List discovered challenges without calling ARTEX")
     parser.add_argument("--output-json", default="", help="Write full JSON summary to this path (updated incrementally)")
@@ -493,9 +513,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{ch.challenge_id}\tL{ch.level}\t{ch.target_url or '(no target)'}\t{','.join(ch.tags)}")
         return 0
 
-    client = ArtexClient(args.artex_url, token=args.token)
-    results: list[ChallengeResult] = []
-    for ch in challenges:
+    parallel = max(1, int(args.parallel))
+    target_gate: bool | None = False if args.no_target_gate else None
+
+    def _exec_one(idx: int, ch: Challenge) -> tuple[int, ChallengeResult]:
+        # Each worker thread uses its own ArtexClient / opener instance.
+        client = ArtexClient(args.artex_url, token=args.token)
         try:
             res = run_challenge(
                 client,
@@ -507,6 +530,8 @@ def main(argv: list[str] | None = None) -> int:
                 company_ids=args.company_id or None,
                 auto_approve_scope=args.auto_approve_scope,
                 flag_regex=args.flag_regex,
+                turbo=args.turbo,
+                target_gate=target_gate,
             )
         except Exception as exc:
             res = ChallengeResult(
@@ -521,11 +546,31 @@ def main(argv: list[str] | None = None) -> int:
                 duration_sec=0.0,
                 error=str(exc),
             )
-        results.append(res)
-        _write_outputs(results, args.output_json, args.output_md)
-        verdict = "PASS" if res.passed else "FAIL"
-        print(f"[{verdict}] {ch.challenge_id} (L{ch.level}) status={res.status} time={res.duration_sec}s")
+        return idx, res
 
+    ordered_results: list[ChallengeResult | None] = [None] * len(challenges)
+    write_lock = threading.Lock()
+
+    def _record(idx: int, res: ChallengeResult) -> None:
+        with write_lock:
+            ordered_results[idx] = res
+            done = [r for r in ordered_results if r is not None]
+            _write_outputs(done, args.output_json, args.output_md)
+            verdict = "PASS" if res.passed else "FAIL"
+            print(f"[{verdict}] {res.challenge_id} (L{res.level}) status={res.status} time={res.duration_sec}s")
+
+    if parallel == 1:
+        for idx, ch in enumerate(challenges):
+            _, res = _exec_one(idx, ch)
+            _record(idx, res)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as pool:
+            futures = [pool.submit(_exec_one, idx, ch) for idx, ch in enumerate(challenges)]
+            for fut in concurrent.futures.as_completed(futures):
+                idx, res = fut.result()
+                _record(idx, res)
+
+    results = [r for r in ordered_results if r is not None]
     _, md = _write_outputs(results, args.output_json, args.output_md)
     if not args.output_md:
         print("\n" + md)
