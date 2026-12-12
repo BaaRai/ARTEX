@@ -118,6 +118,7 @@ const REL_LABEL: Record<string, string> = {
 const STATE_META: Record<string, Record<string, { label: string; tone: Tone }>> = {
   fact: {
     origin: { label: t("Start"), tone: "slate" },
+    unverified: { label: t("Unverified"), tone: "amber" },
     confirmed: { label: t("Confirmed"), tone: "green" },
     dismissed: { label: t("Dismissed"), tone: "slate" },
   },
@@ -194,10 +195,24 @@ const clockFmt = new Intl.DateTimeFormat(intlLocale, {
   hour12: false,
 });
 
+function badgeState(node: TaskNode) {
+  if (node.type !== "fact" || node.state !== "confirmed") return node.state;
+  // A record's storage state alone cannot verify an inferred observation.
+  if (node.origin === "dreamer") return "unverified";
+  if (node.payload) {
+    try {
+      if (JSON.parse(node.payload)?.provenance === "unverified") return "unverified";
+    } catch {
+      // Legacy facts can contain plain text.
+    }
+  }
+  return node.state;
+}
+
 function NodeStateBadge({ node }: { node: TaskNode }) {
   if (node.type === "goal") return <StatusBadge domain="goal" value={node.state} dot />;
   if (node.type === "intent") return <StatusBadge domain="intent" value={node.state} dot />;
-  const meta = STATE_META[node.type]?.[node.state];
+  const meta = STATE_META[node.type]?.[badgeState(node)];
   if (!meta) return null;
   return (
     <span

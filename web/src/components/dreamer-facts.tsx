@@ -77,7 +77,7 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
       {page?.items.map((batch) => (
         <div key={batch.id} className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            Dreamer · {new Date(batch.created_at).toLocaleString(intlLocale)}
+            Dreamer #{batch.id} · {new Date(batch.created_at).toLocaleString(intlLocale)}
           </p>
           {batch.proposals.map((proposal, index) => (
             <details key={`${batch.id}-${index}`} className="rounded-md border p-3">
@@ -91,6 +91,11 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
                 </span>
                 {proposal.text}
               </summary>
+              {proposal.record_id && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {t("Node")} #{proposal.record_id}
+                </p>
+              )}
               {proposal.kind === "relation" && (
                 <p className="mt-2 break-words text-xs">
                   #{proposal.from_fact_id} → #{proposal.to_fact_id} · {proposal.relation}
