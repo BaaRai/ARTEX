@@ -373,7 +373,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Fill the tool cache for any enabled MCP that has none yet (notably the
 	// seeded browser MCP on first run). Async so it never blocks startup.
 	go s.discoverEmptyMCPsOnStartup()
+	m.SetTerminalHook(s.releaseFinishedTaskSandbox)
 	s.restoreTaskRuntimes()
+	s.startStaleSandboxReap()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
@@ -4851,6 +4853,9 @@ func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
 	delete(s.chatBusy, taskID)
 	delete(s.chatCancel, taskID)
 	s.chatMu.Unlock()
+	if t, ok := s.m.Task(taskID); ok && isTerminalStatus(t.lifecycleSnapshot().Status) {
+		s.releaseFinishedTaskSandbox(taskID)
+	}
 }
 
 // taskChatStatus reports the authoritative state of the task's main-agent turn.

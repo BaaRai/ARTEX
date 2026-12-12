@@ -233,6 +233,18 @@ func (b *DockerBackend) WorkerCount() int {
 	return len(b.tasks)
 }
 
+// TaskIDs returns a sorted snapshot of task IDs currently tracked by the backend.
+func (b *DockerBackend) TaskIDs() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ids := make([]string, 0, len(b.tasks))
+	for id := range b.tasks {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 // Recover discovers existing runner-created containers by label on startup.
 // It strictly filters by artex.managed_by=artex-runner so it never adopts foreign containers.
 func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
