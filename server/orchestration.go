@@ -1059,7 +1059,11 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			s.steerPocRepair(ctx, finding, status, note)
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
 			if status == db.VerificationVerified {
-				msg += fmt.Sprintf(" (POE L%d)", poe)
+				effectivePOE := poe
+				if recorded, err := s.m.pg.GetFinding(findingID); err == nil && recorded != nil {
+					effectivePOE = recorded.PoELevel
+				}
+				msg += fmt.Sprintf(" (POE L%d)", effectivePOE)
 			} else if startRetest != nil {
 				msg += " - " + startRetest() + cleanRoomHeldNote
 			} else {

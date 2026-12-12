@@ -143,7 +143,7 @@ func (s *Server) recordReportVerification(ctx context.Context, findingID int64, 
 func (s *Server) assessAndRecordReportVerification(ctx context.Context, findingID int64, poe int, quotes []string) (string, string, func() string, error) {
 	const maxAttempts = 3
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		status, note, assessedVersion, hasVersion := s.assessFindingVerification(ctx, findingID, poe, quotes)
+		status, note, assessedVersion, hasVersion, effectivePOE := s.assessFindingVerificationDetailed(ctx, findingID, poe, quotes)
 		if onReportVerificationAttempt != nil {
 			onReportVerificationAttempt(attempt)
 		}
@@ -152,7 +152,7 @@ func (s *Server) assessAndRecordReportVerification(ctx context.Context, findingI
 			v := assessedVersion
 			expected = &v
 		}
-		finalStatus, finalNote, startRetest, err := s.recordReportVerification(ctx, findingID, expected, status, note, poe, quotes)
+		finalStatus, finalNote, startRetest, err := s.recordReportVerification(ctx, findingID, expected, status, note, effectivePOE, quotes)
 		if errors.Is(err, db.ErrEvidenceVersionMismatch) {
 			if attempt+1 < maxAttempts {
 				continue

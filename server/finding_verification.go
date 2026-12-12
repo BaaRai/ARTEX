@@ -159,24 +159,52 @@ func readBoundResponse(store *evidence.Store, snap db.TrafficEvidenceSnapshot) (
 	return bb, nil
 }
 
-// assessFindingVerification computes the verification state of a finding from
-// its bound traffic and the quotes the agent supplied. poe is the declared POE
-// level (0 when absent). It never returns "verified" unless every rule passes.
+// assessFindingVerification computes the verification state of a finding. When
+// structured assertions are attached (A1), they are the machine verdict: the
+// agent-declared poe/quotes stay as narrative and are not trusted to promote a
+// finding. When no assertions exist, the upstream S1 quote/POE gate is retained
+// so already-recorded findings keep their meaning after upgrade.
+//
 // hasVersion is true when bound traffic was read, in which case assessedVersion
-// is the finding evidence_version that was actually assessed.
+// is the finding evidence_version that was actually assessed. effectivePOE is
+// the POE level that should be recorded with the verdict: for assertion-backed
+// findings it is derived from the passing assertions, not from the agent claim.
 func (s *Server) assessFindingVerification(ctx context.Context, findingID int64, poe int, quotes []string) (status, note string, assessedVersion int64, hasVersion bool) {
+	status, note, assessedVersion, hasVersion, _ = s.assessFindingVerificationDetailed(ctx, findingID, poe, quotes)
+	return status, note, assessedVersion, hasVersion
+}
+
+func (s *Server) assessFindingVerificationDetailed(ctx context.Context, findingID int64, poe int, quotes []string) (status, note string, assessedVersion int64, hasVersion bool, effectivePOE int) {
 	finding, err := s.m.pg.GetFinding(findingID)
 	if err != nil {
-		return db.VerificationNotAssessed, "finding read error: " + err.Error(), 0, false
+		return db.VerificationNotAssessed, "finding read error: " + err.Error(), 0, false, poe
 	}
 	if finding == nil {
-		return db.VerificationNotAssessed, "finding not found", 0, false
+		return db.VerificationNotAssessed, "finding not found", 0, false, poe
 	}
 	tr, err := s.m.pg.GetFindingTraffic(ctx, findingID)
 	if err != nil {
-		return db.VerificationNotAssessed, "binding read error: " + err.Error(), 0, false
+		return db.VerificationNotAssessed, "binding read error: " + err.Error(), 0, false, poe
 	}
 	v := tr.Version
+	assertions, err := s.m.pg.ListFindingAssertions(ctx, findingID)
+	if err != nil {
+		return db.VerificationNotAssessed, "assertion read error: " + err.Error(), v, true, poe
+	}
+	if len(assertions) > 0 {
+		ev, err := s.buildAssertionEvidence(ctx, finding, tr.Bindings)
+		if err != nil {
+			return db.VerificationNotAssessed, "assertion evidence error: " + err.Error(), v, true, poe
+		}
+		status, note, derivedPOE, outcomes := evaluateFindingAssertions(assertions, ev)
+		if err := s.m.pg.SetFindingAssertionResults(ctx, findingID, outcomes); err != nil {
+			return db.VerificationNotAssessed, "assertion result write error: " + err.Error(), v, true, poe
+		}
+		if status == db.VerificationVerified {
+			return status, note, v, true, derivedPOE
+		}
+		return status, note, v, true, poe
+	}
 	var proofs []db.FindingTrafficBinding
 	for _, b := range tr.Bindings {
 		if b.Role == "proof" || b.Role == "verification" {
@@ -184,20 +212,20 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 	}
 	if len(proofs) == 0 {
-		return db.VerificationUnverified, "no proof traffic bound", v, true
+		return db.VerificationUnverified, "no proof traffic bound", v, true, poe
 	}
 	if db.IsCORSFinding(finding.VulnClass) {
 		for _, proof := range proofs {
 			if err := db.ValidateCORSProofHeads(proof.Snapshot.ReqHead, proof.Snapshot.RespHead); err != nil {
-				return db.VerificationUnverified, "CORS proof validation failed: " + err.Error(), v, true
+				return db.VerificationUnverified, "CORS proof validation failed: " + err.Error(), v, true, poe
 			}
 		}
 	}
 	if poe < verificationMinPOE {
-		return db.VerificationUnverified, fmt.Sprintf("POE L%d below L3", poe), v, true
+		return db.VerificationUnverified, fmt.Sprintf("POE L%d below L3", poe), v, true, poe
 	}
 	if len(quotes) == 0 {
-		return db.VerificationUnverified, "no evidence quotes provided", v, true
+		return db.VerificationUnverified, "no evidence quotes provided", v, true, poe
 	}
 	var checked []string
 	for _, q := range quotes {
@@ -206,25 +234,25 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 	}
 	if len(checked) == 0 {
-		return db.VerificationUnverified, "evidence quote too short", v, true
+		return db.VerificationUnverified, "evidence quote too short", v, true, poe
 	}
 	store := s.evidenceStore()
 	bodies := make([]boundBody, 0, len(proofs))
 	for _, b := range proofs {
 		if err := validateVerificationBinding(b); err != nil {
-			return db.VerificationNotAssessed, "evidence provenance invalid: " + err.Error(), v, true
+			return db.VerificationNotAssessed, "evidence provenance invalid: " + err.Error(), v, true, poe
 		}
 		bb, err := readBoundResponse(store, b.Snapshot)
 		if err != nil {
 			// Fail closed: an unreadable body is never an "unverified" verdict.
-			return db.VerificationNotAssessed, "evidence body unreadable: " + err.Error(), v, true
+			return db.VerificationNotAssessed, "evidence body unreadable: " + err.Error(), v, true, poe
 		}
 		cl := classifyBoundBody(b.Snapshot, bb)
 		bb.claimOnly, bb.outputs, bb.restrictOutput = cl.note, cl.outputs, cl.restrictOutput
 		bodies = append(bodies, bb)
 	}
 	st, nt := assessBoundQuotes(checked, bodies)
-	return st, nt, v, true
+	return st, nt, v, true, poe
 }
 
 // validateVerificationBinding accepts only an immutable traffic snapshot whose
@@ -270,7 +298,7 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 		}
 		for _, bb := range bodies {
 			if bb.nonText {
-				return db.VerificationNotAssessed, "non-text evidence"
+				return db.VerificationNotAssessed, "non-text evidence", poe
 			}
 		}
 		for _, bb := range bodies {
@@ -283,9 +311,29 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 				return db.VerificationUnverified, "a binary message is no text evidence"
 			}
 		}
-		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q)
+		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q), poe
 	}
-	return db.VerificationVerified, ""
+	return db.VerificationVerified, "", poe
+}
+
+// recomputeAssertionVerification re-evaluates a finding that has structured
+// assertions. Findings without assertions keep their legacy verdict untouched:
+// a late traffic binding or retest must not silently downgrade an S1 finding
+// whose original evidence quotes are no longer available in the DB.
+func (s *Server) recomputeAssertionVerification(ctx context.Context, findingID int64) error {
+	assertions, err := s.m.pg.ListFindingAssertions(ctx, findingID)
+	if err != nil || len(assertions) == 0 {
+		return err
+	}
+	f, err := s.m.pg.GetFinding(findingID)
+	if err != nil {
+		return err
+	}
+	if f == nil {
+		return db.ErrFindingNotFound
+	}
+	status, note, _, _, poe := s.assessFindingVerificationDetailed(ctx, findingID, f.PoELevel, nil)
+	return s.m.pg.SetFindingVerification(findingID, status, poe, note)
 }
 
 // boundClaim is how one bound response may corroborate a quote.
