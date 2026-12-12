@@ -30,6 +30,20 @@
 # not overwrite it. Inspect or refresh the volumes from the host with, e.g.:
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills
+#
+# The artex-runner must share the SAME /app/data as the panel. The base file binds
+# ./data/tasks and ./data/egress-audit into the runner as HOST paths, but on Docker
+# Desktop the panel's /app/data is the `data` named volume above, so those host binds
+# are a different, empty directory. The panel then creates each per-intent run
+# directory (tasks/<id>/i<intent>) in the volume, while the worker's /workspace is
+# bind-mounted by the runner from the empty host path, so a worker's first command
+# fails with `chdir to cwd ("/workspace/i<intent>") ... no such file or directory`.
+# The override below puts the runner on the same `data` volume. The worker /workspace
+# bind source is a path the runner passes to the Docker daemon, and the runner's mount
+# auto-discovery only recognises exact bind mounts (not named volumes), so the volume's
+# absolute path inside the Docker VM is given explicitly via ARTEX_HOST_WORKSPACE_ROOT /
+# ARTEX_HOST_AUDIT_ROOT. The `data` volume is pinned to the fixed name `artex_data` so
+# that path is deterministic regardless of the Compose project name.
 services:
   artex:
     # Overrides the base artex bind mounts by container path: these three named
@@ -40,7 +54,26 @@ services:
       - keys:/app/keys
       - skills:/app/skills
 
+  artex-runner:
+    # Replace the base file's ./data/tasks and ./data/egress-audit host binds with the
+    # shared `data` named volume, keeping the Docker socket. `!override` replaces the
+    # whole list (needs Compose v2.24+); on an older Compose, delete those two bind
+    # lines from docker-compose.yml's artex-runner service instead and mount `data`.
+    volumes: !override
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - data:/app/data
+    environment:
+      # The worker's /workspace is bind-mounted by the runner from this absolute path
+      # on the Docker VM (where Docker Desktop stores the pinned `artex_data` volume),
+      # plus the task id. It must point at the SAME storage the panel writes to.
+      ARTEX_HOST_WORKSPACE_ROOT: /var/lib/docker/volumes/artex_data/_data/tasks
+      ARTEX_HOST_AUDIT_ROOT: /var/lib/docker/volumes/artex_data/_data/egress-audit
+
 volumes:
   data:
+    # Fixed name so the runner's ARTEX_HOST_* paths above are deterministic. This is
+    # the same volume Compose would create by default for the `artex` project
+    # (artex_data), so an existing install keeps its data.
+    name: artex_data
   keys:
   skills:
