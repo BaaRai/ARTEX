@@ -7,9 +7,11 @@ the per-task switch. This layer is off by default and exposes authenticated
 The service reads existing task records and writes `task_dreamer_batches`, its
 own processed-record and usage rows, and — for each candidate of a newly
 stored batch — one write-back node in the task's exploration graph. Candidate
-batches remain display artifacts and never enter planner context or task-tool
-input; there are no tools in its LLM request. No per-candidate approval is
-required for display.
+batches are for review and stay out of planner context and task-tool input.
+The model request has no tools. Dreamer automatically adds unverified facts
+or open intents to the task without per-candidate approval. These can affect
+later steps. Disabling Dreamer stops new additions and leaves existing
+candidates, facts and intents in place.
 
 ## Processing and limits
 
