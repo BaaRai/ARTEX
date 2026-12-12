@@ -84,6 +84,10 @@ jobs:
         run: |
           files=$(gofmt -l $(git ls-files '*.go'))
           if [ -n "$files" ]; then echo "gofmt required:"; echo "$files"; exit 1; fi
+      - name: Check Go module files and cached dependencies
+        run: |
+          go mod tidy -diff
+          go mod verify
       - run: go build ./...
       - name: cross-compile the release targets
         # release.yml builds darwin and windows binaries. A Linux-only build left
