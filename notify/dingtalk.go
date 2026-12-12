@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"time"
@@ -166,8 +167,16 @@ func validateHTTPURL(raw string) error {
 	if u.Host == "" {
 		return errors.New("missing host name")
 	}
-	if ip := net.ParseIP(u.Hostname()); ip != nil && isBlockedDialIP(ip) && !allowLocalTargets() {
-		return fmt.Errorf("refusing to deliver to loopback/link-local address %s (if you really need to deliver to a local service, set %s=1)", ip, AllowLocalTargetsEnv)
+	if _, err := netip.ParseAddr(u.Hostname()); err == nil {
+		port := u.Port()
+		if port == "" {
+			port = "443"
+			if u.Scheme == "http" {
+				port = "80"
+			}
+		}
+		endpoint := net.JoinHostPort(u.Hostname(), port)
+		return checkDeliveryDial(endpoint, endpoint)
 	}
 	return nil
 }

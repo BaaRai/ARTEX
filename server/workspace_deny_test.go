@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -141,5 +142,68 @@ func TestWorkspaceDeleteKeepsPlatformPathsAndBlobsAreDenied(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, rel)); err == nil {
 			t.Errorf("%s still exists after its delete", rel)
 		}
+	}
+}
+
+// egress-audit holds proxy audit logs, the runner-owned resolver file
+// (_resolver/resolv.conf), and capture CA certs. The workspace file manager
+// must reject listing, reading, writing, creating dirs, and deleting inside it.
+func TestWorkspaceDeniesEgressAuditAndResolverFile(t *testing.T) {
+	dir := t.TempDir()
+	resolverDir := filepath.Join(dir, "egress-audit", "_resolver")
+	if err := os.MkdirAll(resolverDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolverPath := filepath.Join(resolverDir, "resolv.conf")
+	orig := "nameserver 192.0.2.53\noptions edns0\n"
+	if err := os.WriteFile(resolverPath, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{m: &Manager{dir: dir}}
+
+	for _, rel := range []string{
+		"egress-audit",
+		"egress-audit/_resolver",
+		"egress-audit/_resolver/resolv.conf",
+		"egress-audit/task1/egress.jsonl",
+		"EGRESS-AUDIT/_resolver/resolv.conf",
+		"egress-audit./_resolver/resolv.conf",
+	} {
+		if _, ok := s.wsResolveConfined(rel); ok {
+			t.Errorf("wsResolveConfined(%q) succeeded, want refusal", rel)
+		}
+		for name, h := range map[string]http.HandlerFunc{"list": s.wsList, "read": s.wsRead, "download": s.wsDownload} {
+			rec := httptest.NewRecorder()
+			h(rec, httptest.NewRequest(http.MethodGet, "/api/workspace/"+name+"?path="+url.QueryEscape(rel), nil))
+			if rec.Code != 400 {
+				t.Errorf("%s %q: status=%d, want 400", name, rel, rec.Code)
+			}
+		}
+		recWrite := httptest.NewRecorder()
+		s.wsWrite(recWrite, httptest.NewRequest(http.MethodPost, "/api/workspace/write", strings.NewReader(`{"path":"`+rel+`","content":"nameserver 198.51.100.1\n"}`)))
+		if recWrite.Code != 400 {
+			t.Errorf("write %q: status=%d, want 400", rel, recWrite.Code)
+		}
+		recMkdir := httptest.NewRecorder()
+		s.wsMkdir(recMkdir, httptest.NewRequest(http.MethodPost, "/api/workspace/mkdir", strings.NewReader(`{"path":"`+rel+`"}`)))
+		if recMkdir.Code != 400 {
+			t.Errorf("mkdir %q: status=%d, want 400", rel, recMkdir.Code)
+		}
+		recDel := httptest.NewRecorder()
+		s.wsDelete(recDel, httptest.NewRequest(http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape(rel), nil))
+		if recDel.Code != 400 {
+			t.Errorf("delete %q: status=%d, want 400", rel, recDel.Code)
+		}
+	}
+
+	if err := os.Symlink(filepath.Join(dir, "egress-audit"), filepath.Join(dir, "audit-alias")); err == nil {
+		if _, ok := s.wsResolveConfined("audit-alias/_resolver/resolv.conf"); ok {
+			t.Error("symlink alias to egress-audit resolved")
+		}
+	}
+
+	got, err := os.ReadFile(resolverPath)
+	if err != nil || string(got) != orig {
+		t.Fatalf("resolver file was modified or removed: content=%q err=%v", got, err)
 	}
 }

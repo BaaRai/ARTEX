@@ -127,7 +127,7 @@ func assembleChatTools(ctx context.Context, agentKey, workDir, proxyAddr, proxyC
 		base = slices.DeleteFunc(base, func(t actool.CoreTool) bool { return t.Name() == "Bash" })
 	}
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
-	if !isOrchestrationChatAgent(agentKey) && !noSandbox {
+	if !isOrchestrationChatAgent(agentKey) && agentKey != "reporter" && !noSandbox {
 		tools = withWebFetch(ctx, tools, proxyAddr, proxyCACert) // WebFetch: routed through the recording proxy for tracing; loads the proxy CA to verify MITM-resigned HTTPS certificates; every redirect hop is gated
 	}
 	return tools, def, cleanup
@@ -178,9 +178,9 @@ func sessionDirInside(workDir, sessionWorkDir string) bool {
 // tool_use / tool_result / text / result), tagged with the agent key as the
 // worker lane.
 func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity)) (string, error) {
-	// gate the global web-search opts by this agent's own flag.
+	// gate the global web-search opts by this agent's own flag (reporter is always read-only).
 	ws := c.webSearch
-	if !webSearch {
+	if !webSearch || agentKey == "reporter" {
 		ws.Enabled = false
 	}
 

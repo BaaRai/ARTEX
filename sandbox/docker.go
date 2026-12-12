@@ -3,7 +3,9 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +35,8 @@ type DockerConfig struct {
 	HostWorkspaceRoot string                // host path used in Docker bind mounts (defaults to WorkspaceRoot)
 	AuditRoot         string                // proxy-only egress audit log dir (never mounted into worker)
 	HostAuditRoot     string                // host path used in Docker bind mounts for AuditRoot
+	KeysRoot          string                // key dir (jwt.key, secret.key); resolved only to refuse extra binds into it
+	HostKeysRoot      string                // host path backing KeysRoot, for the refused-roots gate
 	TaskNetPrefix     string                // default artex-task-
 	EgressNet         string                // default egress-net
 	// TaskDNS overrides the DNS servers of the egress proxy. The worker does
@@ -42,7 +46,34 @@ type DockerConfig struct {
 	// upstream, per-request DNS overhead can exceed the egress proxy's
 	// resolve budget; explicit servers keep it low.
 	TaskDNS []string
+	// CaptureUpstream is the recording proxy's host:port on CaptureNet. Set, a
+	// task's egress proxy is chained to it while an exec request says capture
+	// is on, and every new worker mounts the task's capture CA directory
+	// read-only at WorkerCaptureDir. Empty keeps traffic capture out of the
+	// sandbox (the proxy dials targets directly, as before).
+	CaptureUpstream string
+	// CaptureNet is the internal network a chained proxy reaches the recording
+	// proxy on (default capture-net). Only the panel and the chained proxies
+	// are on it; a proxy joins it while it is chained and its subnet is on
+	// every proxy's never-list.
+	CaptureNet string
 }
+
+// captureRequest is the capture state one exec request asks for.
+type captureRequest struct {
+	on    bool
+	token string // ExecCapture.Token
+}
+
+// labelCaptureCA marks a worker created with the capture CA mount.
+const labelCaptureCA = "artex.capture_ca"
+
+// captureCAFile is the recording CA inside a task's capture directory.
+const captureCAFile = "ca.pem"
+
+// captureEnvNames are the CA variables proxyEnv sets for local Bash; in the
+// worker they name the capture CA, or are dropped when capture is not chained.
+var captureEnvNames = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"}
 
 type taskContainers struct {
 	mcps      map[string]*mcpContainer // protected by cleanupMu
@@ -52,6 +83,13 @@ type taskContainers struct {
 	proxyID   string
 	netName   string
 	scopeHash string
+	// capture is the traffic capture state the last exec request asked for,
+	// when the runner has a capture upstream, and captureToken the capture
+	// token it carried; workerCapture says the worker has the capture CA
+	// mount. All three are protected by cleanupMu.
+	capture       bool
+	captureToken  string
+	workerCapture bool
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -73,10 +111,30 @@ func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // DockerBackend implements Backend using Docker Engine's Unix socket REST API.
 type DockerBackend struct {
-	cfg   DockerConfig
-	http  *http.Client
-	mu    sync.Mutex
-	tasks map[string]*taskContainers
+	cfg            DockerConfig
+	http           *http.Client
+	mu             sync.Mutex
+	tasks          map[string]*taskContainers
+	runtimeChecked bool
+	runtimeGVisor  bool
+	// hostRootMu guards cfg.HostWorkspaceRoot, cfg.HostAuditRoot and
+	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
+	// record a host root discovered from the runner's own mounts.
+	hostRootMu sync.Mutex
+}
+
+// hostRoot reads one of the host roots hostRootMu guards.
+func (b *DockerBackend) hostRoot(field *string) string {
+	b.hostRootMu.Lock()
+	defer b.hostRootMu.Unlock()
+	return *field
+}
+
+// setHostRoot records a discovered host root in a field hostRootMu guards.
+func (b *DockerBackend) setHostRoot(field *string, v string) {
+	b.hostRootMu.Lock()
+	defer b.hostRootMu.Unlock()
+	*field = v
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -102,11 +160,20 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 	if cfg.HostAuditRoot == "" {
 		cfg.HostAuditRoot = cfg.AuditRoot
 	}
+	if cfg.KeysRoot == "" {
+		cfg.KeysRoot = DefaultKeysRoot
+	}
+	if cfg.HostKeysRoot == "" {
+		cfg.HostKeysRoot = cfg.KeysRoot
+	}
 	if cfg.TaskNetPrefix == "" {
 		cfg.TaskNetPrefix = DefaultTaskNetPrefix
 	}
 	if cfg.EgressNet == "" {
 		cfg.EgressNet = DefaultEgressNet
+	}
+	if cfg.CaptureNet == "" {
+		cfg.CaptureNet = DefaultCaptureNet
 	}
 	sock := cfg.SocketPath
 	tr := &http.Transport{
@@ -207,6 +274,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		switch c.Labels[LabelComponent] {
 		case ComponentWorker:
 			tc.workerID = c.ID
+			tc.workerCapture = c.Labels[labelCaptureCA] == "1"
 		case ComponentProxy:
 			// Its scope and never-list are not known here, and a runner update
 			// may have changed them: remove it. ensureTask starts a new one at
@@ -283,12 +351,14 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 }
 
 // proxyNeverList is the ARTEX_NEVER_CIDRS of a task's proxy: neverCIDRs, the
-// subnets of the egress network and of the task network, the gateway of every
-// bridge network (an address of the Docker host), and the NAT64 forms of the
-// denied IPv4 ranges. Every task's proxy is on the egress network and accepts
-// any client that reaches it, so no scope may open it. Networks created later
-// are not on the list, nor are the host's other addresses.
-func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (string, error) {
+// subnets of the egress network, of the capture network and of the task
+// network, the gateway of every bridge network (an address of the Docker
+// host), and the NAT64 forms of the denied IPv4 ranges. Every task's proxy is
+// on the egress network and accepts any client that reaches it, and the panel
+// is on the capture network, so no scope may open either. chained says the
+// proxy joins the capture network: its subnet must then be found. Networks
+// created later are not on the list, nor are the host's other addresses.
+func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string, chained bool) (string, error) {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks", nil)
 	if err != nil {
 		return "", err
@@ -313,16 +383,17 @@ func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (str
 			never = append(never, p)
 		}
 	}
-	egress := false
+	egress, capture := false, false
 	for _, n := range nets {
 		for _, c := range n.IPAM.Config {
-			if (n.Name == b.cfg.EgressNet || n.Name == taskNet) && c.Subnet != "" {
+			if (n.Name == b.cfg.EgressNet || n.Name == b.cfg.CaptureNet || n.Name == taskNet) && c.Subnet != "" {
 				p, err := netip.ParsePrefix(c.Subnet)
 				if err != nil {
 					return "", fmt.Errorf("network %s: subnet %q: %w", n.Name, c.Subnet, err)
 				}
 				add(p.Masked())
 				egress = egress || n.Name == b.cfg.EgressNet
+				capture = capture || n.Name == b.cfg.CaptureNet
 			}
 			if n.Driver == "bridge" && c.Gateway != "" {
 				a, err := netip.ParseAddr(c.Gateway)
@@ -335,6 +406,9 @@ func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (str
 	}
 	if !egress {
 		return "", fmt.Errorf("network %s: no subnet found", b.cfg.EgressNet)
+	}
+	if chained && !capture {
+		return "", fmt.Errorf("network %s: no subnet found", b.cfg.CaptureNet)
 	}
 	never, _ = withNAT64Never(never, nil)
 	return joinPrefixes(never), nil
@@ -548,74 +622,172 @@ func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec
 	return info.ID, errReclaimName
 }
 
+// mountPair is one mount of the runner's own container. Type is the Docker mount
+// type ("bind", "volume", "tmpfs"); only a bind maps a real host path, so callers
+// that resolve a host path from a destination must require Type == "bind".
+type mountPair struct {
+	Source      string `json:"Source"`
+	Destination string `json:"Destination"`
+	Type        string `json:"Type"`
+}
+
+// selfMounts inspects the runner's own container (by hostname) via the Docker API
+// and returns its bind mounts. It returns nil when not running in a container or on
+// any API error, so callers fall back to their configured paths.
+func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
+	hostname, err := os.Hostname()
+	if err != nil || hostname == "" {
+		return nil
+	}
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var info struct {
+		Mounts []mountPair `json:"Mounts"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&info) != nil {
+		return nil
+	}
+	return info.Mounts
+}
+
+// hostPathForDest returns the host Source of the runner's own bind mount whose
+// Destination equals dest (cleaned), or "" if there is none. Only bind mounts are
+// considered: a volume or tmpfs Source is not a host path the daemon would bind the
+// same way for a worker.
+func (b *DockerBackend) hostPathForDest(ctx context.Context, dest string) string {
+	clean := filepath.Clean(dest)
+	for _, m := range b.selfMounts(ctx) {
+		if m.Type == "bind" && filepath.Clean(m.Destination) == clean && m.Source != "" {
+			return m.Source
+		}
+	}
+	return ""
+}
+
 func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostWorkspaceRoot) && b.cfg.HostWorkspaceRoot != b.cfg.WorkspaceRoot {
-		return b.cfg.HostWorkspaceRoot
+	cur := b.hostRoot(&b.cfg.HostWorkspaceRoot)
+	if filepath.IsAbs(cur) && cur != b.cfg.WorkspaceRoot {
+		return cur
 	}
 	// When running inside Docker (artex-runner container), inspect our own container
 	// mounts via the Docker API to discover the exact host path backing WorkspaceRoot.
-	hostname, err := os.Hostname()
-	if err == nil && hostname != "" {
-		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var info struct {
-					Mounts []struct {
-						Source      string `json:"Source"`
-						Destination string `json:"Destination"`
-					} `json:"Mounts"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&info) == nil {
-					cleanWS := filepath.Clean(b.cfg.WorkspaceRoot)
-					for _, m := range info.Mounts {
-						if filepath.Clean(m.Destination) == cleanWS && m.Source != "" {
-							b.cfg.HostWorkspaceRoot = m.Source
-							return m.Source
-						}
-					}
-				}
-			}
-		}
+	if h := b.hostPathForDest(ctx, b.cfg.WorkspaceRoot); h != "" {
+		b.setHostRoot(&b.cfg.HostWorkspaceRoot, h)
+		return h
 	}
-	if abs, err := filepath.Abs(b.cfg.HostWorkspaceRoot); err == nil {
+	if abs, err := filepath.Abs(cur); err == nil {
 		return abs
 	}
-	return b.cfg.HostWorkspaceRoot
+	return cur
 }
 
 func (b *DockerBackend) resolveHostAuditRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostAuditRoot) && b.cfg.HostAuditRoot != b.cfg.AuditRoot {
-		return b.cfg.HostAuditRoot
+	cur := b.hostRoot(&b.cfg.HostAuditRoot)
+	if filepath.IsAbs(cur) && cur != b.cfg.AuditRoot {
+		return cur
 	}
-	hostname, err := os.Hostname()
-	if err == nil && hostname != "" {
-		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var info struct {
-					Mounts []struct {
-						Source      string `json:"Source"`
-						Destination string `json:"Destination"`
-					} `json:"Mounts"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&info) == nil {
-					cleanAudit := filepath.Clean(b.cfg.AuditRoot)
-					for _, m := range info.Mounts {
-						if filepath.Clean(m.Destination) == cleanAudit && m.Source != "" {
-							b.cfg.HostAuditRoot = m.Source
-							return m.Source
-						}
-					}
-				}
+	if h := b.hostPathForDest(ctx, b.cfg.AuditRoot); h != "" {
+		b.setHostRoot(&b.cfg.HostAuditRoot, h)
+		return h
+	}
+	if abs, err := filepath.Abs(cur); err == nil {
+		return abs
+	}
+	return cur
+}
+
+// resolveHostKeysRoot returns the host path backing the key dir, used only to refuse
+// extra binds that resolve into it. The stock runner no longer mounts the key dir --
+// that would expose jwt.key/secret.key to the runner on every install just to learn
+// the path -- so the host path is found without the mount, in order:
+//
+//  1. an explicit operator override: ARTEX_HOST_KEYS_ROOT (absolute, != KeysRoot);
+//  2. the key dir's own mount, if an operator still identity-mounts it (legacy);
+//  3. derived from the discovered host workspace root by applying the in-container
+//     offset from WorkspaceRoot to KeysRoot. Compose binds data/ and keys/ as
+//     siblings of the install dir, so with /app/data/tasks mounted from host X the
+//     keys live at Clean(X + "../../keys"); only taken when the workspace root was
+//     actually discovered on the host (differs from the in-container path);
+//  4. "" when nothing locates it -- the default-deny allowlist already refuses every
+//     extra bind, and an in-container path would not be a host path.
+func (b *DockerBackend) resolveHostKeysRoot(ctx context.Context) string {
+	if cur := b.hostRoot(&b.cfg.HostKeysRoot); filepath.IsAbs(cur) && cur != b.cfg.KeysRoot {
+		return cur
+	}
+	if h := b.hostPathForDest(ctx, b.cfg.KeysRoot); h != "" {
+		b.setHostRoot(&b.cfg.HostKeysRoot, h)
+		return h
+	}
+	if hostWS := b.resolveHostWorkspaceRoot(ctx); hostWS != b.cfg.WorkspaceRoot {
+		if rel, err := filepath.Rel(b.cfg.WorkspaceRoot, b.cfg.KeysRoot); err == nil {
+			if h := filepath.Clean(filepath.Join(hostWS, rel)); filepath.IsAbs(h) {
+				b.setHostRoot(&b.cfg.HostKeysRoot, h)
+				return h
 			}
 		}
 	}
-	if abs, err := filepath.Abs(b.cfg.HostAuditRoot); err == nil {
-		return abs
+	return ""
+}
+
+// buildExtraBindPolicy resolves the operator allowlist and the refused ARTEX dirs
+// for one spawn. An allowlisted root is honoured only when identity bind-mounted
+// (ROOT:ROOT) into the runner, so its symlinks can be resolved here.
+func (b *DockerBackend) buildExtraBindPolicy(ctx context.Context) extraBindPolicy {
+	p := extraBindPolicy{
+		allowRootsInRunner: map[string]string{},
+		refusedHostRoots:   append([]string(nil), staticRefusedHostRoots...),
 	}
-	return b.cfg.HostAuditRoot
+	p.allowRoots = parseBindRoots(os.Getenv(EnvWorkerExtraBindRoots))
+
+	mounts := b.selfMounts(ctx)
+	for _, r := range p.allowRoots {
+		mounted := false
+		for _, m := range mounts {
+			if m.Type == "bind" && filepath.Clean(m.Destination) == r && filepath.Clean(m.Source) == r {
+				mounted = true
+				break
+			}
+		}
+		if mounted {
+			p.allowRootsInRunner[r] = r
+		} else {
+			log.Printf("[runner] %s root %q is not identity-mounted (%s:%s:ro) into the runner; binds under it will be refused", EnvWorkerExtraBindRoots, r, r, r)
+		}
+	}
+
+	// ARTEX's own runtime dirs are refused areas (with their parents, so /app/data
+	// and the install dir are covered too). Each is added both cleaned and, best
+	// effort, fully symlink-resolved: normalizeExtraBind compares the symlink-resolved
+	// realSource against this set, so a symlinked install path would otherwise let a
+	// resolved source slip past. When the host path is not visible in the runner,
+	// EvalSymlinks fails and only the cleaned form is kept (no regression).
+	addRefused := func(d string) {
+		if d == "" {
+			return
+		}
+		c := filepath.Clean(d)
+		p.refusedHostRoots = append(p.refusedHostRoots, c)
+		if parent := filepath.Dir(c); parent != c && parent != "/" {
+			p.refusedHostRoots = append(p.refusedHostRoots, parent)
+		}
+	}
+	for _, d := range []string{
+		b.resolveHostWorkspaceRoot(ctx),
+		b.resolveHostAuditRoot(ctx),
+		b.resolveHostKeysRoot(ctx),
+	} {
+		addRefused(d)
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			addRefused(real)
+		}
+	}
+	return p
 }
 
 func (b *DockerBackend) hostTaskDir(ctx context.Context, taskID string) string {
@@ -634,15 +806,261 @@ func (b *DockerBackend) localAuditDir(taskID string) string {
 	return filepath.Join(b.cfg.AuditRoot, taskID)
 }
 
-func scopeFingerprint(domains, cidrs []string) string {
+// The capture CA directory of a task lives under the audit root, which only
+// the runner writes, next to the per-task audit directories: "_capture-ca"
+// cannot be a task id. The worker mounts its own task's directory read-only;
+// the proxy's audit mount never includes it.
+func (b *DockerBackend) hostCaptureDir(ctx context.Context, taskID string) string {
+	return filepath.Join(b.resolveHostAuditRoot(ctx), "_capture-ca", taskID)
+}
+
+func (b *DockerBackend) localCaptureDir(taskID string) string {
+	return filepath.Join(b.cfg.AuditRoot, "_capture-ca", taskID)
+}
+
+// taskResolverFile renders the per-task resolver file bound into the egress
+// proxy under gVisor. Docker's Dns option only feeds the embedded resolver
+// (127.0.0.11), which never answers under the gVisor runtime.
+func taskResolverFile(servers []string) []byte {
+	var rb strings.Builder
+	for _, d := range servers {
+		rb.WriteString("nameserver " + d + "\n")
+	}
+	rb.WriteString("options edns0\n")
+	return []byte(rb.String())
+}
+
+// resolverDirName is the runner-only directory, under the audit root, of the
+// resolver file bound into the egress proxies under gVisor. A task ID starts
+// with a letter or a digit (isValidTaskID), so it is never a task's audit
+// directory.
+const (
+	resolverDirName  = "_resolver"
+	resolverFileName = "resolv.conf"
+)
+
+func isGVisorRuntime(name, path string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	p := strings.ToLower(strings.TrimSpace(path))
+	return strings.Contains(n, "runsc") || strings.Contains(n, "gvisor") ||
+		strings.Contains(p, "runsc") || strings.Contains(p, "gvisor")
+}
+
+// usesGVisorRuntime reports whether the Docker daemon's default container
+// runtime is gVisor (runsc). Standard runtimes (runc, crun) run Docker's
+// embedded DNS at 127.0.0.11, which forwards to HostConfig.Dns while resolving
+// capture-net container names such as artex:8788. Over-mounting /etc/resolv.conf
+// is therefore restricted to gVisor, where 127.0.0.11 does not answer.
+func (b *DockerBackend) usesGVisorRuntime(ctx context.Context) bool {
+	b.mu.Lock()
+	checked := b.runtimeChecked
+	gvisor := b.runtimeGVisor
+	b.mu.Unlock()
+	if checked {
+		return gvisor
+	}
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/info", nil)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var info struct {
+		DefaultRuntime string `json:"DefaultRuntime"`
+		Runtimes       map[string]struct {
+			Path string `json:"path"`
+		} `json:"Runtimes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return false
+	}
+	name := info.DefaultRuntime
+	path := ""
+	if rt, ok := info.Runtimes[name]; ok {
+		path = rt.Path
+	}
+	gvisor = isGVisorRuntime(name, path)
+	if name != "" || len(info.Runtimes) > 0 {
+		b.mu.Lock()
+		b.runtimeChecked = true
+		b.runtimeGVisor = gvisor
+		b.mu.Unlock()
+	}
+	return gvisor
+}
+
+// writeTaskResolverFile writes the resolver file of the egress proxies. The
+// file is the same for every task (ARTEX_TASK_DNS), and it is kept out of the
+// tasks' audit directories: a task's proxy has its audit directory mounted
+// read-write and owns it (10001:10001), so a file the runner wrote there by
+// name and bound by path could be swapped for a link, for the runner (root)
+// to write through or for Docker to bind from anywhere on the host. All writes
+// and renames are anchored on os.Root directory descriptors and never open the
+// target by name for writing; a link at AuditRoot or _resolver is refused.
+func (b *DockerBackend) writeTaskResolverFile() error {
+	if fi, err := os.Lstat(b.cfg.AuditRoot); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return fmt.Errorf("%s is not a directory", b.cfg.AuditRoot)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(b.cfg.AuditRoot, 0o755); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(b.cfg.AuditRoot); err != nil {
+		return err
+	} else if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", b.cfg.AuditRoot)
+	}
+	auditRoot, err := os.OpenRoot(b.cfg.AuditRoot)
+	if err != nil {
+		return err
+	}
+	defer auditRoot.Close()
+	if err := auditRoot.Mkdir(resolverDirName, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	fi, err := auditRoot.Lstat(resolverDirName)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", filepath.Join(b.cfg.AuditRoot, resolverDirName))
+	}
+	dirRoot, err := auditRoot.OpenRoot(resolverDirName)
+	if err != nil {
+		return err
+	}
+	defer dirRoot.Close()
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	tmpName := ".resolv-" + hex.EncodeToString(nonce[:])
+	tmp, err := dirRoot.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(taskResolverFile(b.cfg.TaskDNS))
+	if err == nil {
+		err = tmp.Chmod(0o644)
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = dirRoot.Rename(tmpName, resolverFileName)
+	}
+	if err != nil {
+		_ = dirRoot.Remove(tmpName)
+	}
+	return err
+}
+
+// writeCaptureCA replaces the task's capture CA when it changed. The PEM was
+// validated (certificates only) by ValidateExecRequest.
+func (b *DockerBackend) writeCaptureCA(taskID, pem string) error {
+	dir := b.localCaptureDir(taskID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, captureCAFile)
+	if cur, err := os.ReadFile(path); err == nil && string(cur) == pem {
+		return nil
+	}
+	tmp, err := os.CreateTemp(dir, ".ca-*.pem")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(pem); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// captureExecEnv is req.Env for the exec: with capture on, the panel's CA
+// variables (paths on the panel, not in the worker) are replaced by the
+// worker's capture CA when the proxy is chained, and dropped when it is not.
+// Without capture the env is unchanged.
+func captureExecEnv(env map[string]string, capture, chained bool) map[string]string {
+	if !capture {
+		return env
+	}
+	out := make(map[string]string, len(env)+len(captureEnvNames))
+	for k, v := range env {
+		out[k] = v
+	}
+	for _, k := range captureEnvNames {
+		delete(out, k)
+		if chained {
+			out[k] = WorkerCaptureDir + "/" + captureCAFile
+		}
+	}
+	return out
+}
+
+// scopeFingerprint identifies the egress policy a proxy was built for. Fields
+// are length-prefixed: joining with "," and "|" let two different policies
+// (["a,b"] and ["a","b"], or a pattern containing the separator) hash the same,
+// so a changed scope could keep the old proxy and the change would not apply.
+func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
 	d := append([]string(nil), domains...)
 	c := append([]string(nil), cidrs...)
 	sort.Strings(d)
 	sort.Strings(c)
-	return strings.Join(d, ",") + "|" + strings.Join(c, ",")
+	r := append([]DenyRule(nil), deny...)
+	sort.Slice(r, func(i, j int) bool {
+		if r[i].Kind != r[j].Kind {
+			return r[i].Kind < r[j].Kind
+		}
+		return r[i].Pattern < r[j].Pattern
+	})
+	var b strings.Builder
+	writeStrings := func(items []string) {
+		b.WriteString(strconv.Itoa(len(items)))
+		b.WriteByte(';')
+		for _, it := range items {
+			b.WriteString(strconv.Itoa(len(it)))
+			b.WriteByte(':')
+			b.WriteString(it)
+		}
+	}
+	writeStrings(d)
+	writeStrings(c)
+	// Block rules belong in the fingerprint: without them a rule saved while a
+	// task is running would keep the old proxy policy until the worker is
+	// recreated, and the block would silently not apply.
+	b.WriteString(strconv.Itoa(len(r)))
+	b.WriteByte(';')
+	for _, rule := range r {
+		for _, field := range []string{rule.Kind, rule.Pattern} {
+			b.WriteString(strconv.Itoa(len(field)))
+			b.WriteByte(':')
+			b.WriteString(field)
+		}
+	}
+	return b.String()
 }
 
-func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*taskContainers, error) {
+func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*taskContainers, error) {
+	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)
+}
+
+// ensureTaskCapture is ensureTask that also sets the task's capture state;
+// nil keeps the state of the last request that set it.
+func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest) (*taskContainers, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	if tc == nil {
@@ -650,11 +1068,15 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		b.tasks[taskID] = tc
 	}
 	b.mu.Unlock()
-	return b.ensureTaskState(ctx, tc, scopeDomains, scopeCIDRs, nil)
+	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture)
 }
 
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
-func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, epoch *uint64) (*taskContainers, error) {
+func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64) (*taskContainers, error) {
+	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
+}
+
+func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
@@ -670,7 +1092,25 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	tc.netName = netName
 	proxyName := "artex-egress-" + taskID
 	workerName := "artex-worker-" + taskID
-	sh := scopeFingerprint(scopeDomains, scopeCIDRs)
+	if capture != nil {
+		tc.capture = capture.on && b.cfg.CaptureUpstream != ""
+		tc.captureToken = capture.token
+	}
+	// Capture off keeps the fingerprint of before, so the proxy of a task
+	// that never turns capture on is not recreated. A new capture token (the
+	// panel restarted) recreates a chained proxy, which holds the old one.
+	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+	if tc.capture {
+		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
+	}
+	// A worker without the capture CA mount (created before the runner had a
+	// capture upstream) cannot trust the recording CA: replace it.
+	if tc.capture && tc.workerID != "" && !tc.workerCapture {
+		if err := b.removeContainer(ctx, tc.workerID); err != nil {
+			return nil, err
+		}
+		tc.workerID = ""
+	}
 
 	if tc.scopeHash == sh {
 		proxyOK := tc.proxyID != "" && b.startContainer(ctx, tc.proxyID) == nil
@@ -716,22 +1156,43 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		// The old proxy goes first: it must not outlive a failed replacement.
 		b.removeContainer(ctx, proxyName)
 		tc.proxyID = ""
-		never, err := b.proxyNeverList(ctx, netName)
+		if tc.capture {
+			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
+				return nil, err
+			}
+		}
+		never, err := b.proxyNeverList(ctx, netName, tc.capture)
 		if err != nil {
 			return nil, err
+		}
+		denyJSON := "[]"
+		if len(denyRules) > 0 {
+			raw, err := json.Marshal(denyRules)
+			if err != nil {
+				return nil, fmt.Errorf("marshal deny rules: %w", err)
+			}
+			denyJSON = string(raw)
+		}
+		proxyEnv := []string{
+			"ARTEX_TASK_ID=" + taskID,
+			"ARTEX_SCOPE_DOMAINS=" + strings.Join(scopeDomains, ","),
+			"ARTEX_SCOPE_CIDRS=" + strings.Join(scopeCIDRs, ","),
+			"ARTEX_DENY_RULES=" + denyJSON,
+			fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
+			fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
+			"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
+			"ARTEX_NEVER_CIDRS=" + never,
+		}
+		if tc.capture {
+			proxyEnv = append(proxyEnv,
+				EnvCaptureUpstream+"="+b.cfg.CaptureUpstream,
+				EnvCaptureToken+"="+tc.captureToken,
+				fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
 		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
-			"Env": []string{
-				"ARTEX_TASK_ID=" + taskID,
-				"ARTEX_SCOPE_DOMAINS=" + strings.Join(scopeDomains, ","),
-				"ARTEX_SCOPE_CIDRS=" + strings.Join(scopeCIDRs, ","),
-				fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
-				fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
-				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
-				"ARTEX_NEVER_CIDRS=" + never,
-			},
+			"Env":   proxyEnv,
 			"Labels": map[string]string{
 				LabelTask:      taskID,
 				LabelComponent: ComponentProxy,
@@ -751,7 +1212,19 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		// Omit "Dns" when unset so the serialized spec stays byte-identical
 		// to the pre-feature form for ARTEX_TASK_DNS-less deployments.
 		if len(b.cfg.TaskDNS) > 0 {
-			proxySpec["HostConfig"].(map[string]any)["Dns"] = b.cfg.TaskDNS
+			hostCfg := proxySpec["HostConfig"].(map[string]any)
+			hostCfg["Dns"] = b.cfg.TaskDNS
+			// On standard Docker (runc), HostConfig.Dns already configures the
+			// upstream servers behind Docker's embedded resolver (127.0.0.11),
+			// which must stay active so capture-net container names (artex:8788)
+			// resolve. Only under gVisor (runsc) does 127.0.0.11 fail to answer,
+			// so only gVisor gets the direct /etc/resolv.conf bind mount.
+			if b.usesGVisorRuntime(ctx) {
+				if err := b.writeTaskResolverFile(); err != nil {
+					return nil, fmt.Errorf("write task resolver file: %w", err)
+				}
+				hostCfg["Binds"] = append(hostCfg["Binds"].([]string), filepath.Join(b.resolveHostAuditRoot(ctx), resolverDirName, resolverFileName)+":/etc/resolv.conf:ro")
+			}
 		}
 		pid, err := b.createContainer(ctx, proxyName, proxySpec)
 		if err != nil {
@@ -760,6 +1233,13 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		if err := b.connectNetwork(ctx, b.cfg.EgressNet, pid); err != nil {
 			b.removeContainer(ctx, pid)
 			return nil, err
+		}
+		if tc.capture {
+			// The recording proxy is on the capture network only.
+			if err := b.connectNetwork(ctx, b.cfg.CaptureNet, pid); err != nil {
+				b.removeContainer(ctx, pid)
+				return nil, err
+			}
 		}
 		if err := b.startContainer(ctx, pid); err != nil {
 			b.removeContainer(ctx, pid)
@@ -778,7 +1258,9 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 
 	// Create worker container strictly matching CONTRACT.md §4.
 	if tc.workerID == "" {
-		b.removeContainer(ctx, workerName)
+		if err := b.removeContainer(ctx, workerName); err != nil {
+			log.Printf("[runner] remove stale worker %s before create: %v", workerName, err)
+		}
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
 		workerSpec := map[string]any{
@@ -825,19 +1307,36 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
-				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+				"Binds": append(
+					[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+					b.workerExtraBinds(ctx)...,
+				),
 				"NetworkMode": netName,
 			},
+		}
+		withCapture := b.cfg.CaptureUpstream != ""
+		if withCapture {
+			// The capture CA directory exists, empty while capture is off, so
+			// turning capture on needs no new worker.
+			if err := os.MkdirAll(b.localCaptureDir(taskID), 0o755); err != nil {
+				return nil, fmt.Errorf("create capture CA directory: %w", err)
+			}
+			hc := workerSpec["HostConfig"].(map[string]any)
+			hc["Binds"] = append(hc["Binds"].([]string), b.hostCaptureDir(ctx, taskID)+":"+WorkerCaptureDir+":ro")
+			workerSpec["Labels"].(map[string]string)[labelCaptureCA] = "1"
 		}
 		wid, err := b.createContainer(ctx, workerName, workerSpec)
 		if err != nil {
 			return nil, err
 		}
 		if err := b.startContainer(ctx, wid); err != nil {
-			b.removeContainer(ctx, wid)
+			if rmErr := b.removeContainer(ctx, wid); rmErr != nil {
+				log.Printf("[runner] remove failed worker %s after start error: %v", wid, rmErr)
+			}
 			return nil, err
 		}
 		tc.workerID = wid
+		tc.workerCapture = withCapture
 	}
 
 	return tc, nil
@@ -861,13 +1360,25 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 // Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/artex-exec-wrap
 // (zero shell interpolation, isolated process group, SIGTERM -> 5s -> SIGKILL on timeout).
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
-	tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
+	capture := req.Capture != nil
+	chained := capture && b.cfg.CaptureUpstream != ""
+	if chained {
+		if err := b.writeCaptureCA(taskID, req.Capture.CACertPEM); err != nil {
+			return ExecResponse{}, fmt.Errorf("write capture CA: %w", err)
+		}
+	}
+	state := &captureRequest{on: capture}
+	if capture {
+		state.token = req.Capture.Token
+	}
+	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state)
 	if err != nil {
 		return ExecResponse{}, err
 	}
 	tc.cleanupMu.Lock()
 	workerID := tc.workerID
 	tc.cleanupMu.Unlock()
+	req.Env = captureExecEnv(req.Env, capture, chained)
 	if workerID == "" {
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
 	}
@@ -921,6 +1432,19 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	// Give the HTTP start stream a small buffer over timeout_ms (5s SIGKILL grace + 5s slack).
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond+12*time.Second)
 	defer cancel()
+	interrupted := func(err error, res ExecResponse) (ExecResponse, error) {
+		// Only our execution deadline is a tool timeout. Check before cleanup,
+		// which may outlive the deadline after an unrelated transport failure.
+		timedOut := errors.Is(execCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+		if cleanupErr := cleanup(ctx); cleanupErr != nil || !timedOut || ctx.Err() != nil {
+			return ExecResponse{}, errors.Join(err, cleanupErr)
+		}
+		// Successful removal proves the command cannot continue running.
+		res.ExitCode = 124
+		res.TimedOut = true
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res, nil
+	}
 
 	execStart := time.Now()
 	startResp, err := b.dockerDo(execCtx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
@@ -928,7 +1452,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		"Tty":    false,
 	})
 	if err != nil {
-		return ExecResponse{}, errors.Join(err, cleanup(ctx))
+		return interrupted(err, ExecResponse{})
 	}
 	defer startResp.Body.Close()
 	if startResp.StatusCode >= 300 {
@@ -937,7 +1461,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 
 	stdout, stderr, truncated, streamErr := demuxDockerStream(startResp.Body, MaxOutputBytes)
 	if err := errors.Join(streamErr, execCtx.Err()); err != nil {
-		return ExecResponse{}, errors.Join(err, cleanup(ctx))
+		return interrupted(err, ExecResponse{Stdout: stdout, Stderr: stderr, Truncated: truncated})
 	}
 
 	ic, cancelInspect := cleanupContext(ctx)
@@ -1163,6 +1687,9 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 	if len(errs) > 0 {
 		return fmt.Errorf("delete task %s: %w", taskID, errors.Join(errs...))
 	}
+
+	// The capture CA is a public certificate; nothing else lives there.
+	_ = os.RemoveAll(b.localCaptureDir(taskID))
 
 	b.mu.Lock()
 	if b.tasks[taskID] == tc {

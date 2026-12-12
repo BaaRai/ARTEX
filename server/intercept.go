@@ -370,9 +370,9 @@ func interceptFilterParams(q url.Values) (db.InterceptApprovalFilter, error) {
 		return filter, fmt.Errorf("decision_source must be model, rule, target or unknown")
 	}
 	switch filter.DecidedBy {
-	case "", "human", "rule", "model", "system":
+	case "", "human", "rule", "model", "system", db.DecidedByTurbo:
 	default:
-		return filter, fmt.Errorf("decided_by must be human, rule, model or system")
+		return filter, fmt.Errorf("decided_by must be human, rule, model, system or turbo")
 	}
 	return filter, nil
 }
