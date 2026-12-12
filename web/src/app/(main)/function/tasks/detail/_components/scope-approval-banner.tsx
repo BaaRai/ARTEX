@@ -10,12 +10,13 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 import { pendingScopeApprovals, type ScopeApproval } from "@/lib/scope-approval";
-import type { TaskScopeRow } from "@/lib/types";
+import type { TaskEgressGrant, TaskScopeRow } from "@/lib/types";
 
 // Agent-added scope rows only cover the task until an operator promotes them;
 // without this banner the worker just 403s.
 export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
   const [rows, setRows] = useState<TaskScopeRow[] | null>(null);
+  const [egress, setEgress] = useState<TaskEgressGrant[]>([]);
   const [busy, setBusy] = useState(false);
   const loadedTaskID = useRef<string | null>(null);
 
@@ -29,7 +30,9 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
       api
         .taskScope(taskId)
         .then((result) => {
-          if (live) setRows(Array.isArray(result.scope) ? result.scope : []);
+          if (!live) return;
+          setRows(Array.isArray(result.scope) ? result.scope : []);
+          setEgress(Array.isArray(result.egress) ? result.egress : []);
         })
         // A 503 without an asset store is expected; an unknown list renders nothing.
         .catch(() => {
@@ -44,7 +47,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
     };
   }, [taskId]);
 
-  const pending = rows ? pendingScopeApprovals(rows, taskId) : [];
+  const pending = rows ? pendingScopeApprovals(rows, taskId, egress) : [];
   if (!rows || pending.length === 0) return null;
 
   const approve = async (targets: ScopeApproval[]) => {
@@ -57,7 +60,11 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
       // instead of writing from a stale snapshot.
       const fresh = await api.taskScope(taskId);
       const current = Array.isArray(fresh.scope) ? fresh.scope : [];
-      const stillPending = new Set(pendingScopeApprovals(current, taskId).map((entry) => entry.key));
+      const stillPending = new Set(
+        pendingScopeApprovals(current, taskId, Array.isArray(fresh.egress) ? fresh.egress : []).map(
+          (entry) => entry.key,
+        ),
+      );
       let wrote = false;
       for (const target of targets) {
         if (!stillPending.has(target.key)) continue;
@@ -77,7 +84,12 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
       // Approve all can fail part way; always show what the server now holds, and a
       // failed refresh must not turn a successful approval into an error toast.
       await api.taskScope(taskId).then(
-        (result) => setRows(Array.isArray(result.scope) ? result.scope : []),
+        (result) => {
+          setRows(Array.isArray(result.scope) ? result.scope : []);
+          // Approving a company row freezes its egress server-side; refresh the
+          // grants too so the IPs it now covers stop being listed as pending.
+          setEgress(Array.isArray(result.egress) ? result.egress : []);
+        },
         () => undefined,
       );
       setBusy(false);
