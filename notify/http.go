@@ -9,11 +9,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/managementnet"
 )
 
 // allowLocalTargets decides whether delivering messages to loopback / link-local
@@ -39,6 +43,10 @@ import (
 // receivers on 127.0.0.1, and without turning it on they would all be stopped by
 // the guard.
 const AllowLocalTargetsEnv = "ARTEX_NOTIFY_ALLOW_LOCAL"
+
+// PrivateEndpointsEnv grants notification/chat-bridge delivery to exact
+// management-network endpoints, independently of task and LLM permissions.
+const PrivateEndpointsEnv = "ARTEX_NOTIFY_PRIVATE_ENDPOINTS"
 
 func allowLocalTargets() bool {
 	v := strings.TrimSpace(os.Getenv(AllowLocalTargetsEnv))
@@ -78,21 +86,99 @@ func isBlockedDialIP(ip net.IP) bool {
 // (cross-host redirects are already refused, but a same-host redirect can still
 // point the path elsewhere).
 func blockInternalDial(_, address string, _ syscall.RawConn) error {
-	if allowLocalTargets() {
-		return nil
-	}
+	return checkDeliveryDial("", address)
+}
+
+func checkDeliveryDial(endpoint, address string) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return err
 	}
-	ip := net.ParseIP(host)
-	if ip == nil {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
 		return fmt.Errorf("cannot parse target address %q", host)
 	}
+	if managementnet.Contains(addr) {
+		if managementnet.IsMetadata(addr) {
+			return errors.New("refusing delivery to a protected metadata address")
+		}
+		if !privateEndpointAllowed(endpoint) {
+			return fmt.Errorf("refusing delivery to a protected management network (configure an exact host:port in %s for a self-hosted integration)", PrivateEndpointsEnv)
+		}
+		return nil
+	}
+	if allowLocalTargets() {
+		return nil
+	}
+	// Strip the interface zone only for classification; the dial keeps it.
+	ip := net.IP(addr.WithZone("").AsSlice())
 	if isBlockedDialIP(ip) {
 		return fmt.Errorf("refusing to deliver to loopback/link-local address %s (if you really need to deliver to a local service, set %s=1)", ip, AllowLocalTargetsEnv)
 	}
 	return nil
+}
+
+func normalizedEndpoint(raw string) string {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(raw))
+	if err != nil || host == "" || strings.ContainsAny(host, " \t\r\n/*@?#[]\\") {
+		return ""
+	}
+	// SMTP resolves the original host without IDNA folding. Require ASCII
+	// exception identities; internationalized names must use their A-labels.
+	if strings.ContainsFunc(host, func(r rune) bool { return r > 127 }) {
+		return ""
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return ""
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		// Zones identify interfaces and are case-sensitive. Unmapping a zoned
+		// IPv4-in-IPv6 address would discard its zone and broaden the grant.
+		if ip.Zone() == "" {
+			ip = ip.Unmap()
+		}
+		host = ip.String()
+	} else {
+		// A trailing dot disables DNS search; keep it in the exception identity.
+		host = strings.ToLower(host)
+		name := strings.TrimSuffix(host, ".")
+		if len(name) == 0 || len(name) > 253 {
+			return ""
+		}
+		for label := range strings.SplitSeq(name, ".") {
+			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+				return ""
+			}
+			for _, c := range label {
+				if c != '-' && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+					return ""
+				}
+			}
+		}
+	}
+	return net.JoinHostPort(host, strconv.Itoa(n))
+}
+
+func privateEndpointAllowed(endpoint string) bool {
+	key := normalizedEndpoint(endpoint)
+	if key == "" {
+		return false
+	}
+	for entry := range strings.SplitSeq(os.Getenv(PrivateEndpointsEnv), ",") {
+		if normalizedEndpoint(entry) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// The original host:port selects the exception; Control checks every resolved
+// address before connecting. The exception never follows an IP to another name.
+func deliveryDialer(endpoint string, timeout time.Duration) *net.Dialer {
+	return &net.Dialer{Timeout: timeout, Control: func(_ string, address string, _ syscall.RawConn) error {
+		return checkDeliveryDial(endpoint, address)
+	}}
 }
 
 // notifyTransport adds only a dial guard on top of the default Transport. Clone
@@ -101,14 +187,16 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 var notifyTransport = func() *http.Transport {
 	t, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
-		return &http.Transport{}
+		t = &http.Transport{}
 	}
 	clone := t.Clone()
 	// Clone keeps ProxyFromEnvironment. The dial would then be to the proxy, so
 	// blockInternalDial would see the proxy address and a link-local target
 	// could still be reached through it. Notifications go direct.
 	clone.Proxy = nil
-	clone.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
+	clone.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		return deliveryDialer(address, 10*time.Second).DialContext(ctx, network, address)
+	}
 	return clone
 }()
 

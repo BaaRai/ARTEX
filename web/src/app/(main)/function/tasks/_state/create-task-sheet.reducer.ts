@@ -6,7 +6,14 @@ import {
   requestReducer,
 } from "@/lib/reducers/request";
 import { setSlice } from "@/lib/reducers/slice";
-import type { AssetInterceptRuleInput, Company, LLMProfile, TaskCredentialInput } from "@/lib/types";
+import type {
+  AssetInterceptRuleInput,
+  Company,
+  CoverageProfile,
+  LLMProfile,
+  TaskCredentialInput,
+  TaskMode,
+} from "@/lib/types";
 
 // UPLOAD_MARKER labels the auto-appended block of uploaded-file paths inside the task
 // description, so re-uploads append under the same block instead of adding a new header.
@@ -43,6 +50,10 @@ export type CreateTaskForm = {
   seedFirstIntent: boolean;
   /** Asset coverage feature; on by default. Off = no coverage computed/displayed, no scope accumulation, scope-related tools hidden (company links unaffected). */
   coverageEnabled: boolean;
+  /** Execution mode: "goal" (default) stops once goals are proven; "coverage" exhausts the surface x risk frontier. */
+  taskMode: TaskMode;
+  /** Curated risk-class profile used when taskMode is "coverage". */
+  coverageProfile: CoverageProfile;
   /** Task-level asset intercept rules (this task only, never entering the global table). */
   interceptRules: AssetInterceptRuleInput[];
   /**
@@ -50,6 +61,8 @@ export type CreateTaskForm = {
    * targets at all. "auto" sends nothing, so the backend keeps its default (on for scoped tasks, off otherwise).
    */
   targetGateMode: "auto" | "on" | "off";
+  /** Turbo mode: approvals of this task are accepted automatically; off by default, and only sent when on. */
+  turbo: boolean;
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
   credentials: TaskCredentialInput[];
 };
@@ -103,8 +116,11 @@ export const initialCreateTaskForm: CreateTaskForm = {
   heartbeatMin: "10",
   seedFirstIntent: false,
   coverageEnabled: true,
+  taskMode: "goal",
+  coverageProfile: "web_api",
   interceptRules: [],
   targetGateMode: "auto",
+  turbo: true,
   credentials: [],
 };
 
@@ -130,8 +146,15 @@ export function createTaskSheetReducer(
     case "openChanged":
       if (action.open === state.open) return state;
       return { ...state, open: action.open };
-    case "formFieldChanged":
-      return withForm(state, action.patch);
+    case "formFieldChanged": {
+      const next = { ...state.form, ...action.patch };
+      if (action.patch.taskMode === "coverage") {
+        next.coverageEnabled = true;
+      } else if (action.patch.coverageEnabled === false) {
+        next.taskMode = "goal";
+      }
+      return { ...state, form: next };
+    }
     case "templateApplied":
       // A template replaces the description, so the uploaded-files note no longer applies.
       return { ...withForm(state, action.template), upload: { ...state.upload, count: 0 } };

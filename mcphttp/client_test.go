@@ -3,18 +3,52 @@ package mcphttp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-// A Streamable HTTP server whose slow_call tool takes 3s, so the client's
-// per-request timeout can be observed: 1s cuts the call off, 10s lets it finish.
+// Scope the loopback opt-in to a single fixture. Other tests may need the
+// default policy, and a developer may explicitly disable loopback in their shell.
+func newLocalMCPServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	t.Setenv(AllowLocalTargetsEnv, "1")
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// The handshake and discovery still exercise real HTTP. Only the delayed
+// response runs under synctest, where socket I/O would stop the fake clock.
+type delayedCallTransport struct{ delay time.Duration }
+
+func (d delayedCallTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer r.Body.Close()
+	var req rpcRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return nil, err
+	}
+	if req.Method != "tools/call" {
+		return nil, fmt.Errorf("unexpected method %q", req.Method)
+	}
+	select {
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	case <-time.After(d.delay):
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"done"}]}}`, req.ID)
+		return w.Result(), nil
+	}
+}
+
 func TestStreamableClientRequestTimeout(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req rpcRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		w.Header().Set("Content-Type", "application/json")
@@ -25,54 +59,51 @@ func TestStreamableClientRequestTimeout(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 		case "tools/list":
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"slow_call","description":"slow","inputSchema":{"type":"object"}}]}}`, req.ID)
-		case "tools/call":
-			time.Sleep(3 * time.Second)
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"done"}]}}`, req.ID)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	// timeout_seconds=1: the slow call is cut off well before the server answers.
-	c, err := New(ctx, "t", srv.URL, nil, false, 1)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
+	for _, tc := range []struct {
+		name               string
+		seconds            int
+		delay, wantElapsed time.Duration
+	}{
+		{"short timeout", 1, 3 * time.Second, time.Second},
+		{"long timeout", 10, 3 * time.Second, 3 * time.Second},
+		{"long timeout exceeded", 10, 11 * time.Second, 10 * time.Second},
+		{"default timeout", 0, 3 * time.Second, 3 * time.Second},
+		{"default timeout exceeded", 0, 121 * time.Second, 120 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			c, err := New(ctx, "t", srv.URL, nil, false, tc.seconds)
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			defer c.Close()
+			if _, err := c.Tools(ctx); err != nil {
+				t.Fatalf("tools/list: %v", err)
+			}
+			c.http.CloseIdleConnections()
+			c.http.Transport = delayedCallTransport{tc.delay}
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				got, err := c.Call(t.Context(), "slow_call", nil)
+				if elapsed := time.Since(start); elapsed != tc.wantElapsed {
+					t.Fatalf("Call took %v, want %v (err=%v)", elapsed, tc.wantElapsed, err)
+				}
+				if tc.wantElapsed < tc.delay {
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("Call error = %v, want context.DeadlineExceeded", err)
+					}
+				} else if err != nil || got != "done" {
+					t.Fatalf("Call = %q, %v, want done", got, err)
+				}
+			})
+		})
 	}
-	if _, err := c.Tools(ctx); err != nil {
-		t.Fatalf("tools/list: %v", err)
-	}
-	start := time.Now()
-	if _, err := c.Call(ctx, "slow_call", nil); err == nil {
-		t.Fatal("expected the 1s-timeout call to fail")
-	} else if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("call not cut off by the timeout: %v", elapsed)
-	}
-	_ = c.Close()
-
-	// timeout_seconds=10: the same slow call completes.
-	c2, err := New(ctx, "t", srv.URL, nil, false, 10)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	got, err := c2.Call(ctx, "slow_call", nil)
-	if err != nil || got != "done" {
-		t.Fatalf("Call() = %q, %v", got, err)
-	}
-	_ = c2.Close()
-
-	// timeout_seconds=0: falls back to the 120s default (call completes).
-	c3, err := New(ctx, "t", srv.URL, nil, false, 0)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	if got, err := c3.Call(ctx, "slow_call", nil); err != nil || got != "done" {
-		t.Fatalf("default-timeout Call() = %q, %v", got, err)
-	}
-	_ = c3.Close()
 }
 
 // initRequest captures what the client sent for one MCP request.
@@ -98,7 +129,7 @@ func TestStreamableClientProtocolVersions(t *testing.T) {
 	for _, supported := range []string{"2025-11-25", "2025-06-18", "2025-03-26"} {
 		t.Run(supported, func(t *testing.T) {
 			var seen []initRequest
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				req, rec := recordRequest(r)
 				seen = append(seen, rec)
 				if rec.header != "" && rec.header != supported {
@@ -118,7 +149,6 @@ func TestStreamableClientProtocolVersions(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			}))
-			defer srv.Close()
 
 			c, err := New(context.Background(), "t", srv.URL, nil, false, 0)
 			if err != nil {
@@ -154,6 +184,71 @@ func TestStreamableClientProtocolVersions(t *testing.T) {
 	}
 }
 
+func TestStreamableClientHostOverrideAcrossSession(t *testing.T) {
+	type observed struct {
+		method string
+		host   string
+		header string
+	}
+	var seen []observed
+	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := r.Method
+		var req rpcRequest
+		if r.Method == http.MethodPost {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			method = req.Method
+		}
+		seen = append(seen, observed{method: method, host: r.Host, header: r.Header.Get("X-MCP-Test")})
+		w.Header().Set("Content-Type", "application/json")
+		switch method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "session-1")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"t","version":"0"}}}`, req.ID)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}`, req.ID)
+		case "tools/call":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"ok"}]}}`, req.ID)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	c, err := New(context.Background(), "t", srv.URL, map[string]string{
+		"Host":       "127.0.0.1:9876",
+		"X-MCP-Test": "header-preserved",
+	}, false, 0)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	if _, err := c.Tools(context.Background()); err != nil {
+		t.Fatalf("tools/list: %v", err)
+	}
+	if got, err := c.Call(context.Background(), "echo", map[string]any{}); err != nil || got != "ok" {
+		t.Fatalf("tools/call = %q, %v", got, err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	wantMethods := []string{"initialize", "notifications/initialized", "tools/list", "tools/call", http.MethodDelete}
+	if len(seen) != len(wantMethods) {
+		t.Fatalf("requests = %+v, want %d methods", seen, len(wantMethods))
+	}
+	for i, want := range wantMethods {
+		if seen[i].method != want {
+			t.Errorf("request %d method = %q, want %q", i, seen[i].method, want)
+		}
+		if seen[i].host != "127.0.0.1:9876" {
+			t.Errorf("%s Host = %q, want override", seen[i].method, seen[i].host)
+		}
+		if seen[i].header != "header-preserved" {
+			t.Errorf("%s X-MCP-Test = %q", seen[i].method, seen[i].header)
+		}
+	}
+}
+
 // TestStreamableClientVersionRejectionForms keeps the fallback loop honest for
 // servers that reject the initialize body version instead of negotiating: an
 // HTTP 400 "Unsupported protocol version", the JSON-RPC -32602 error from the
@@ -179,7 +274,7 @@ func TestStreamableClientVersionRejectionForms(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var inits []initRequest
 			var after []initRequest
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				req, rec := recordRequest(r)
 				if req.Method == "initialize" {
 					inits = append(inits, rec)
@@ -200,7 +295,6 @@ func TestStreamableClientVersionRejectionForms(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			}))
-			defer srv.Close()
 
 			c, err := New(context.Background(), "t", srv.URL, nil, false, 0)
 			for _, rec := range inits {

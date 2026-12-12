@@ -97,7 +97,8 @@ spec:
       {{- end }}
       initContainers:
         # tasks/ and egress-audit/ must be real root-owned directories: a
-        # symlink there would redirect the sub path of every task pod.
+        # symlink there would redirect the sub path of every task pod. chown -h
+        # does not follow one made after the check (mkdir -p and chmod do).
         - name: sandbox-dirs
           image: {{ include "artex.image" (list . .Values.images.runner) | quote }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
@@ -109,7 +110,7 @@ spec:
               for d in tasks egress-audit; do
                 if [ -L "/sandbox/$d" ]; then echo "/sandbox/$d is a symlink" >&2; exit 1; fi
                 mkdir -p "/sandbox/$d"
-                chown 0:0 "/sandbox/$d"
+                chown -h 0:0 "/sandbox/$d"
                 chmod 0755 "/sandbox/$d"
               done
           securityContext:

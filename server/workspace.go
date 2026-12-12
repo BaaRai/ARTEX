@@ -26,6 +26,8 @@ const (
 )
 
 var errWorkspaceTargetIsDir = errors.New("target is a directory")
+var errWorkspaceTargetChanged = errors.New("workspace target changed during access")
+var errWorkspaceMultipleLinks = errors.New("refusing a multiply-linked workspace file")
 
 // wsBeforeWriteHook is an optional test hook invoked after wsResolveConfined
 // succeeds and immediately before the root-anchored write executes, allowing
@@ -96,6 +98,83 @@ func verifyRootRealDir(root *os.Root, relDir string) error {
 	return nil
 }
 
+// wsOpenWriteTarget opens a workspace file without giving a path race a chance
+// to redirect the write. Existing files are opened without truncation first so
+// their descriptor can be checked against the Lstat result; only then are they
+// truncated. New files use O_EXCL and the parent directory is checked again
+// after opening. A multiply-linked file is refused because its pathname can be
+// an alias for a protected inode outside the visible workspace tree.
+func wsOpenWriteTarget(root *os.Root, rel string) (*os.File, error) {
+	parent := filepath.Dir(rel)
+	parentInfo, err := root.Stat(parent)
+	if err != nil {
+		return nil, err
+	}
+	if !parentInfo.IsDir() {
+		return nil, fmt.Errorf("parent is not a directory")
+	}
+
+	before, lstatErr := root.Lstat(rel)
+	existed := lstatErr == nil
+	if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
+		return nil, lstatErr
+	}
+	if existed {
+		if before.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing to write through a symlink")
+		}
+		if before.IsDir() {
+			return nil, errWorkspaceTargetIsDir
+		}
+		if !before.Mode().IsRegular() {
+			return nil, fmt.Errorf("refusing to write a non-regular file")
+		}
+		if wsFileHasMultipleLinks(before) {
+			return nil, errWorkspaceMultipleLinks
+		}
+	}
+
+	flags := os.O_WRONLY
+	if !existed {
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	out, err := root.OpenFile(rel, flags, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	closeOnError := func(err error) (*os.File, error) {
+		_ = out.Close()
+		return nil, err
+	}
+
+	opened, err := out.Stat()
+	if err != nil {
+		return closeOnError(err)
+	}
+	if !opened.Mode().IsRegular() {
+		return closeOnError(fmt.Errorf("refusing to write a non-regular file"))
+	}
+	if existed && !os.SameFile(before, opened) {
+		return closeOnError(errWorkspaceTargetChanged)
+	}
+	if wsFileHasMultipleLinks(opened) {
+		return closeOnError(errWorkspaceMultipleLinks)
+	}
+	afterParent, err := root.Stat(parent)
+	if err != nil || !os.SameFile(parentInfo, afterParent) {
+		if err != nil {
+			return closeOnError(err)
+		}
+		return closeOnError(errWorkspaceTargetChanged)
+	}
+	if existed {
+		if err := out.Truncate(0); err != nil {
+			return closeOnError(err)
+		}
+	}
+	return out, nil
+}
+
 func wsWriteInRoot(realRoot, rel string, content []byte) error {
 	root, err := os.OpenRoot(realRoot)
 	if err != nil {
@@ -107,17 +186,7 @@ func wsWriteInRoot(realRoot, rel string, content []byte) error {
 			return err
 		}
 	}
-	if fi, err := root.Lstat(rel); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to write through a symlink")
-		}
-		if fi.IsDir() {
-			return errWorkspaceTargetIsDir
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	out, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	out, err := wsOpenWriteTarget(root, rel)
 	if err != nil {
 		return err
 	}
@@ -144,22 +213,12 @@ func saveRootUpload(root *os.Root, rel string, hdr *multipart.FileHeader) error 
 			return err
 		}
 	}
-	if fi, err := root.Lstat(rel); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to write through a symlink")
-		}
-		if fi.IsDir() {
-			return errWorkspaceTargetIsDir
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
 	src, err := hdr.Open()
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	out, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	out, err := wsOpenWriteTarget(root, rel)
 	if err != nil {
 		return err
 	}
@@ -188,8 +247,14 @@ func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 // workspaceDeniedPrefixes are platform-internal subtrees under the data dir
 // that the workspace file manager must not expose. traffic/_ca holds the
 // capture proxy CA private key; traffic/_index holds the SQLite exchange index;
-// traffic/_blobs holds the captured bodies the index refers to by hash.
-var workspaceDeniedPrefixes = []string{"traffic/_ca", "traffic/_index", "traffic/_blobs", "archives"}
+// traffic/_blobs holds the captured bodies the index refers to by hash;
+// traffic/_delete_staging holds private recovery journals and staged trees;
+// archives holds task archives; egress-audit holds proxy audit logs, the
+// runner-owned resolver file, and capture CA certificates.
+var workspaceDeniedPrefixes = []string{
+	"traffic/_ca", "traffic/_index", "traffic/_blobs", "traffic/_delete_staging",
+	"archives", "egress-audit",
+}
 
 // workspacePathDenied reports whether realPath lands in a platform-internal
 // subtree. It compares the canonicalized path relative to the real root, so a
@@ -201,7 +266,10 @@ func workspacePathDenied(realRoot, realPath string) bool {
 	if err != nil {
 		return true // fail closed
 	}
-	rel = filepath.ToSlash(rel)
+	return workspaceRelativePathDenied(filepath.ToSlash(rel))
+}
+
+func workspaceRelativePathDenied(rel string) bool {
 	if rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
 		return true // outside the root: fail closed
 	}
@@ -298,6 +366,7 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "not a directory")
 		return
 	}
+	expectedDir := fi
 	// os.Root follows symlinks that stay inside cp.realRoot, so a parent
 	// swapped for a link to a denied subtree after wsResolveConfined would be
 	// followed. Require every component of rel to still be a real directory.
@@ -320,7 +389,7 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
-	if !fi.IsDir() {
+	if !fi.IsDir() || !os.SameFile(expectedDir, fi) {
 		writeErr(w, 400, "not a directory")
 		return
 	}
@@ -329,16 +398,21 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
-	abs := cp.realPath
 	out := make([]wsEntry, 0, len(ents))
 	for _, e := range ents {
+		// rel already comes from the verified directory. Avoid resolving the
+		// workspace root again for each child, and hide private metadata too.
+		child := filepath.ToSlash(filepath.Join(rel, e.Name()))
+		if workspaceRelativePathDenied(child) {
+			continue
+		}
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
 		out = append(out, wsEntry{
 			Name:  e.Name(),
-			Path:  s.wsRel(filepath.Join(abs, e.Name())),
+			Path:  child,
 			Dir:   e.IsDir(),
 			Size:  info.Size(),
 			MTime: info.ModTime().UnixMilli(),
@@ -356,7 +430,10 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		}
 		return out[i].Name < out[j].Name
 	})
-	writeJSON(w, 200, map[string]any{"path": s.wsRel(abs), "entries": out})
+	if rel == "." {
+		rel = ""
+	}
+	writeJSON(w, 200, map[string]any{"path": filepath.ToSlash(rel), "entries": out})
 }
 
 // GET /api/workspace/read?path=<rel> — inline text for view/edit. Binary or oversize
@@ -408,6 +485,11 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "not a regular file")
 		return
 	}
+	expected := fi
+	if wsFileHasMultipleLinks(expected) {
+		writeErr(w, 400, "refusing a multiply-linked file")
+		return
+	}
 	if err := verifyRootRealDir(root, filepath.Dir(rel)); err != nil {
 		writeErr(w, 400, "invalid path")
 		return
@@ -431,6 +513,14 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 	}
 	if !fi.Mode().IsRegular() {
 		writeErr(w, 400, "not a regular file")
+		return
+	}
+	if !os.SameFile(expected, fi) {
+		writeErr(w, 400, "workspace target changed during access")
+		return
+	}
+	if wsFileHasMultipleLinks(fi) {
+		writeErr(w, 400, "refusing a multiply-linked file")
 		return
 	}
 	if fi.Size() > maxWorkspaceRead {
@@ -608,6 +698,11 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "file does not exist")
 		return
 	}
+	expected := fi
+	if wsFileHasMultipleLinks(expected) {
+		writeErr(w, 400, "refusing a multiply-linked file")
+		return
+	}
 	if err := verifyRootRealDir(root, filepath.Dir(rel)); err != nil {
 		writeErr(w, 400, "invalid path")
 		return
@@ -625,6 +720,14 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 	fi, err = file.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
 		writeErr(w, 404, "file does not exist")
+		return
+	}
+	if !os.SameFile(expected, fi) {
+		writeErr(w, 400, "workspace target changed during access")
+		return
+	}
+	if wsFileHasMultipleLinks(fi) {
+		writeErr(w, 400, "refusing a multiply-linked file")
 		return
 	}
 	name := filepath.Base(cp.entryPath)

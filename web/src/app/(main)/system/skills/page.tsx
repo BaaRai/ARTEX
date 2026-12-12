@@ -42,14 +42,7 @@ import { formatShortDateTime } from "@/lib/format";
 import type { MissingSkill, SkillItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import {
-  type Creating,
-  initialSkillsPageState,
-  type NewSkillForm,
-  type PendingDelete,
-  type Selected,
-  skillsPageReducer,
-} from "./_state/skills-page.reducer";
+import { type Creating, initialSkillsPageState, skillsPageReducer } from "./_state/skills-page.reducer";
 
 // ── Tree node ──────────────────────────────────────────────────────────────
 interface TreeNode {
@@ -328,10 +321,6 @@ export default function SkillsPage() {
   // recent call details. missing = skills invoked by name that do not exist (wanted but absent).
   const { calls: usageCalls, loading: usageLoading } = usage;
 
-  const setSelected = (next: Selected | null) => dispatch({ type: "selected", selected: next });
-  const setPendingDelete = (next: PendingDelete) => dispatch({ type: "pendingDeleteChanged", pendingDelete: next });
-  const setNewField = (patch: Partial<NewSkillForm>) => dispatch({ type: "newSkillFieldChanged", patch });
-
   // ── Data ──────────────────────────────────────────────────────────────────
   const load = React.useCallback(() => {
     api
@@ -470,7 +459,7 @@ export default function SkillsPage() {
       } else {
         await api.writeSkillFile(c.skill, fullPath, "");
         toast.success(t("File created: {path}", { path: fullPath }));
-        setSelected({ skill: c.skill, path: fullPath });
+        dispatch({ type: "selected", selected: { skill: c.skill, path: fullPath } });
         dispatch({ type: "pathExpanded", skill: c.skill, dirPath: c.inDir });
       }
       load();
@@ -517,7 +506,7 @@ export default function SkillsPage() {
       else await deletePath(p.skill, p.path);
     } finally {
       dispatch({ type: "request/finished", key: "delete" });
-      setPendingDelete(null);
+      dispatch({ type: "pendingDeleteChanged", pendingDelete: null });
     }
   }
 
@@ -694,7 +683,7 @@ export default function SkillsPage() {
                   title={t("Delete folder")}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setPendingDelete({ kind: "dir", skill, path: node.path });
+                    dispatch({ type: "pendingDeleteChanged", pendingDelete: { kind: "dir", skill, path: node.path } });
                   }}
                 >
                   <Trash2Icon className="size-3 text-destructive" />
@@ -724,11 +713,11 @@ export default function SkillsPage() {
             isSelected ? "bg-accent text-accent-foreground" : "hover:bg-muted",
           )}
           style={{ paddingLeft: baseIndent + 16 }}
-          onClick={() => setSelected({ skill, path: node.path })}
+          onClick={() => dispatch({ type: "selected", selected: { skill, path: node.path } })}
           onKeyDown={(e) => {
             if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
             e.preventDefault();
-            setSelected({ skill, path: node.path });
+            dispatch({ type: "selected", selected: { skill, path: node.path } });
           }}
         >
           <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -748,7 +737,7 @@ export default function SkillsPage() {
               title={t("Delete file")}
               onClick={(e) => {
                 e.stopPropagation();
-                setPendingDelete({ kind: "file", skill, path: node.path });
+                dispatch({ type: "pendingDeleteChanged", pendingDelete: { kind: "file", skill, path: node.path } });
               }}
             >
               <Trash2Icon className="size-3 text-destructive" />
@@ -857,13 +846,13 @@ export default function SkillsPage() {
                       )}
                       onClick={() => {
                         dispatch({ type: "nodeToggled", key: s.name });
-                        setSelected({ skill: s.name, path: null });
+                        dispatch({ type: "selected", selected: { skill: s.name, path: null } });
                       }}
                       onKeyDown={(e) => {
                         if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
                         e.preventDefault();
                         dispatch({ type: "nodeToggled", key: s.name });
-                        setSelected({ skill: s.name, path: null });
+                        dispatch({ type: "selected", selected: { skill: s.name, path: null } });
                       }}
                     >
                       <ChevronRightIcon
@@ -925,7 +914,7 @@ export default function SkillsPage() {
                           title={t("Delete skill")}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setPendingDelete({ kind: "skill", skill: s.name });
+                            dispatch({ type: "pendingDeleteChanged", pendingDelete: { kind: "skill", skill: s.name } });
                           }}
                         >
                           <Trash2Icon className="size-3 text-destructive" />
@@ -959,7 +948,7 @@ export default function SkillsPage() {
             <SkillsOverview
               skills={skills}
               missing={missing}
-              onSelect={(name) => setSelected({ skill: name, path: null })}
+              onSelect={(name) => dispatch({ type: "selected", selected: { skill: name, path: null } })}
             />
           )}
 
@@ -1137,7 +1126,7 @@ export default function SkillsPage() {
       <AlertDialog
         open={!!pendingDelete}
         onOpenChange={(o) => {
-          if (!o) setPendingDelete(null);
+          if (!o) dispatch({ type: "pendingDeleteChanged", pendingDelete: null });
         }}
       >
         <AlertDialogContent>
@@ -1212,7 +1201,7 @@ export default function SkillsPage() {
                   id="sk-name"
                   placeholder="sqli-deepdive"
                   value={newName}
-                  onChange={(e) => setNewField({ name: e.target.value })}
+                  onChange={(e) => dispatch({ type: "newSkillFieldChanged", patch: { name: e.target.value } })}
                 />
                 <p className="text-muted-foreground text-xs">
                   {t("Lowercase letters / digits / hyphens, 1–64 characters")}
@@ -1228,7 +1217,7 @@ export default function SkillsPage() {
                   className="resize-none"
                   placeholder={t("What this skill does and when to use it.")}
                   value={newDesc}
-                  onChange={(e) => setNewField({ desc: e.target.value })}
+                  onChange={(e) => dispatch({ type: "newSkillFieldChanged", patch: { desc: e.target.value } })}
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -1240,7 +1229,7 @@ export default function SkillsPage() {
                     id="sk-license"
                     placeholder={t("MIT / Proprietary")}
                     value={newLicense}
-                    onChange={(e) => setNewField({ license: e.target.value })}
+                    onChange={(e) => dispatch({ type: "newSkillFieldChanged", patch: { license: e.target.value } })}
                   />
                 </div>
                 <div className="grid gap-1.5">
@@ -1251,7 +1240,7 @@ export default function SkillsPage() {
                     id="sk-compatibility"
                     placeholder={t("Requires sqlmap, python3")}
                     value={newCompat}
-                    onChange={(e) => setNewField({ compat: e.target.value })}
+                    onChange={(e) => dispatch({ type: "newSkillFieldChanged", patch: { compat: e.target.value } })}
                   />
                 </div>
               </div>
@@ -1269,7 +1258,7 @@ export default function SkillsPage() {
                     "## How to run\n\n1. Probe for errors first\n2. Distinguish blind injection types\n\nScripts go in the scripts/ directory.",
                   )}
                   value={newInst}
-                  onChange={(e) => setNewField({ inst: e.target.value })}
+                  onChange={(e) => dispatch({ type: "newSkillFieldChanged", patch: { inst: e.target.value } })}
                 />
               </div>
             </TabsContent>

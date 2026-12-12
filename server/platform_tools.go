@@ -207,7 +207,7 @@ func toDBTool(a customToolToolInput) *db.Tool {
 }
 
 func (s *Server) toolCreateCustomTool() actool.CoreTool {
-	return wrTool("create_custom_tool", "[Important] When installing tools the platform does not have, call this tool to put the installed tool into the platform so the platform can call it! Creates a custom tool (shell/command/script/http). shell = a bash environment declaration, needing only key+description+agents, no exec/schema.",
+	return wrTool("create_custom_tool", "Register a new custom tool (shell, command, script, or http) so agents can invoke it. Use kind=shell for a bash-environment tool (requires key, description, and agents only; no exec/schema); kind=http requires a non-empty parameter JSON Schema.",
 		customToolSchema("tool key (starts with a lowercase letter; letters/digits/underscores)"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a customToolToolInput
@@ -237,7 +237,7 @@ func (s *Server) toolCreateCustomTool() actool.CoreTool {
 }
 
 func (s *Server) toolUpdateCustomTool() actool.CoreTool {
-	return wrTool("update_custom_tool", "Update an existing custom tool (by key).",
+	return wrTool("update_custom_tool", "Replace the configuration of an existing custom tool identified by key. Built-in/system tools cannot be modified; kind=http requires a non-empty parameter JSON Schema, and masked secret placeholders preserve existing stored secrets.",
 		customToolSchema("the key of the custom tool to modify"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a customToolToolInput
@@ -382,7 +382,7 @@ func (s *Server) toolCreateMCP() actool.CoreTool {
 }
 
 func (s *Server) toolUpdateMCP() actool.CoreTool {
-	return wrTool("update_mcp", "Update an existing MCP server (by id).",
+	return wrTool("update_mcp", "Replace the configuration of an existing MCP server identified by id. When ARTEX_SANDBOX=required, stdio MCP runtime profiles must be registered by an administrator via the MCP management page.",
 		mcpSchema(true),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a mcpToolInput

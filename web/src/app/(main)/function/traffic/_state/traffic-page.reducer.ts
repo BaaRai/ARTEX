@@ -33,6 +33,9 @@ export type TextFilters = {
   /** Response-size range in bytes. */
   respMin: string;
   respMax: string;
+  /** Capture bounds as browser-local datetime-local input values. */
+  since: string;
+  until: string;
 };
 
 export type TrafficFilters = {
@@ -124,7 +127,16 @@ export type TrafficPageAction =
   | { type: "harImported"; summary: TrafficHARImportResult }
   | { type: "harSummaryDismissed" };
 
-const emptyTextFilters: TextFilters = { host: "", query: "", body: "", path: "", respMin: "", respMax: "" };
+const emptyTextFilters: TextFilters = {
+  host: "",
+  query: "",
+  body: "",
+  path: "",
+  respMin: "",
+  respMax: "",
+  since: "",
+  until: "",
+};
 const TEXT_FILTER_FIELDS = Object.keys(emptyTextFilters) as (keyof TextFilters)[];
 
 /** Built per mount so every page gets its own selection Set. */
@@ -202,13 +214,13 @@ export function trafficPageReducer(state: TrafficPageState, action: TrafficPageA
       const { input, applied, status, rewritten } = state.filters;
       const filters: TrafficFilters = {
         ...state.filters,
-        input: { ...input, body: "", path: "", respMin: "", respMax: "" },
-        applied: { ...applied, body: "", path: "", respMin: "", respMax: "" },
+        input: { ...input, body: "", path: "", respMin: "", respMax: "", since: "", until: "" },
+        applied: { ...applied, body: "", path: "", respMin: "", respMax: "", since: "", until: "" },
         status: "all",
         rewritten: "all",
       };
       const appliedChanged =
-        Boolean(applied.body || applied.path || applied.respMin || applied.respMax) ||
+        Boolean(applied.body || applied.path || applied.respMin || applied.respMax || applied.since || applied.until) ||
         status !== "all" ||
         rewritten !== "all";
       return appliedChanged ? withFilters(state, filters) : { ...state, filters };

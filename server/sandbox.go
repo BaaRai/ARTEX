@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -77,11 +78,30 @@ func (s *Server) checkSandboxReady(ctx context.Context) error {
 	return nil
 }
 
+// Kill stops commands but keeps the worker's bind/subPath mount and proxy alive.
+// Directory staging needs Delete to finish first; an uncertain cleanup must
+// leave the task files untouched so the operation can be retried.
+func (s *Server) releaseTaskSandbox(ctx context.Context, taskID string) error {
+	if s.sandboxMode != sandbox.ModeRequired {
+		return nil
+	}
+	if s.sandboxClient == nil {
+		return fmt.Errorf("release task %s sandbox: %w", taskID, sandbox.ErrRunnerUnavailable)
+	}
+	// Kubernetes cleanup waits for both worker and proxy Pod deletion.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if _, err := s.sandboxClient.Delete(ctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+		return fmt.Errorf("release task %s sandbox: %w", taskID, err)
+	}
+	return nil
+}
+
 // taskSandboxRunInfo builds the per-task sandbox metadata (including scope
 // domains and CIDRs for the per-task egress proxy) from PostgreSQL.
 func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo {
-	// A read error leaves the scope narrower, which the deny-by-default proxy
-	// turns into a denial, so the error is not needed here.
+	// A policy error clears the initial grants. Refreshes also return the
+	// error so callers can distinguish an unavailable policy from an empty one.
 	info, _ := taskSandboxRunInfoChecked(pg, dataDir, taskID)
 	info.RefreshScope = func(ctx context.Context) ([]string, []string, error) {
 		if err := ctx.Err(); err != nil {
@@ -92,6 +112,16 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 			return nil, nil, err
 		}
 		return fresh.ScopeDomains, fresh.ScopeCIDRs, nil
+	}
+	info.ResolveDeny = func(ctx context.Context) ([]sandbox.DenyRule, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		if err != nil {
+			return nil, err
+		}
+		return fresh.DenyRules, nil
 	}
 	info.NetworkAccessRules = func(ctx context.Context) ([]db.AssetInterceptRule, error) {
 		if pg == nil {
@@ -154,6 +184,32 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 			info.ScopeCIDRs = append(info.ScopeCIDRs, c)
 		}
 	}
+	seenDeny := map[string]bool{}
+	ignoredDenyKinds := 0
+	addDeny := func(r db.AssetInterceptRule) {
+		if !r.Enabled {
+			return
+		}
+		// Apply the same validation as the write path to older stored rules.
+		req := assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}
+		if err := validateAssetInterceptRuleReq(&req); err != nil {
+			errs = append(errs, fmt.Errorf("deny rule %d: %w", r.ID, err))
+			return
+		}
+		switch req.Kind {
+		case "exact_url", "fuzzy_url", "fuzzy_ip":
+			// URL and fuzzy-IP rules remain enforced by the target gate; they have
+			// no safe L3/L4 representation for a raw socket policy.
+			ignoredDenyKinds++
+			return
+		}
+		key := req.Kind + "\x00" + req.Pattern
+		if seenDeny[key] {
+			return
+		}
+		seenDeny[key] = true
+		info.DenyRules = append(info.DenyRules, sandbox.DenyRule{Kind: req.Kind, Pattern: req.Pattern})
+	}
 	var companyIDs []int64
 	seenComp := map[int64]bool{}
 	if rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false`, tid); err == nil {
@@ -209,29 +265,52 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 			}
 		}
 	}
-	if rows, err := pg.Query(`SELECT kind, pattern FROM task_intercept_rules WHERE task_id=$1 AND enabled=true AND action='allow'`, tid); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var kind, pat string
-			if err := rows.Scan(&kind, &pat); err != nil {
-				errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
-			} else {
-				switch kind {
-				case "exact_domain", "domain_suffix":
-					addDom(pat)
-				// The single-address kind is exact_ip (asset_intercept_match.go);
-				// NewEgressPolicy reads a bare address as a host prefix.
-				case "cidr", "exact_ip":
-					addCIDR(pat)
-				}
+	// Read both actions in one query so a concurrent edit cannot split the
+	// task's allow and block decisions across two different snapshots.
+	if block, allow, err := pg.Assets().TaskInterceptRulesSplit(tid); err == nil {
+		for _, r := range allow {
+			if !r.Enabled {
+				continue
+			}
+			switch r.Kind {
+			case "exact_domain", "domain_suffix":
+				addDom(r.Pattern)
+			case "cidr", "exact_ip":
+				addCIDR(r.Pattern)
 			}
 		}
-		if err := rows.Err(); err != nil {
-			errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
+		for _, r := range block {
+			addDeny(r)
 		}
 	} else {
 		errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
 	}
+	// Global asset rules are blocks by definition. Task-level block rules must
+	// reach the same egress policy as the target gate; otherwise worker sockets
+	// can bypass an operator's deny rule (#802).
+	if rules, err := pg.ListAssetInterceptRules(); err == nil {
+		for _, r := range rules {
+			addDeny(r)
+		}
+	} else {
+		log.Printf("[sandbox] task %s: read global block rules: %v", taskID, err)
+		errs = append(errs, fmt.Errorf("asset_intercept_rules: %w", err))
+	}
+	if len(errs) != 0 {
+		// The initial caller can use this value without consulting the error.
+		// Never expose partial grants if reading or validating the policy failed.
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+	}
+	if ignoredDenyKinds > 0 {
+		log.Printf("[sandbox] task %s: %d block rule(s) have no network-layer equivalent; target gate still enforces them", taskID, ignoredDenyKinds)
+	}
+	sort.Slice(info.DenyRules, func(i, j int) bool {
+		if info.DenyRules[i].Kind != info.DenyRules[j].Kind {
+			return info.DenyRules[i].Kind < info.DenyRules[j].Kind
+		}
+		return info.DenyRules[i].Pattern < info.DenyRules[j].Pattern
+	})
 	return info, errors.Join(errs...)
 }
 

@@ -104,9 +104,9 @@ func parseBashCommand(input []byte) (*syntax.File, string, bool) {
 	return f, in.Command, true
 }
 
-// argvCompoundMatch matches the deny/ask prefix rule tokens against every
-// command executed within a Bash tool call. It parses the entire Bash line,
-// walks every *syntax.CallExpr in the AST, strips known wrapper programs, and
+// argvCompoundMatchFile matches the deny/ask prefix rule tokens against every
+// command executed within a parsed Bash tool call. It walks every
+// *syntax.CallExpr in the AST, strips known wrapper programs, and
 // recurses into eval, shell -c, su -c, env -S, flock -c, and parallel
 // command-string payloads, trap actions, alias values, and into the literal
 // text a shell reads from a here-string, here-document, process substitution,
@@ -116,19 +116,6 @@ func parseBashCommand(input []byte) (*syntax.File, string, bool) {
 // is not read, and neither is code a program other than a shell runs, such as
 // awk 'BEGIN{system("...")}', python3 -c 'os.system("...")', perl -e or
 // node -e.
-//
-// Parse errors never panic and always return argvNoMatch.
-func argvCompoundMatch(tokens []string, toolName string, input []byte) argvMatch {
-	if toolName != "Bash" || len(tokens) == 0 {
-		return argvNoMatch
-	}
-	f, _, ok := parseBashCommand(input)
-	if !ok {
-		return argvNoMatch
-	}
-	return argvCompoundMatchFile(tokens, f)
-}
-
 func argvCompoundMatchFile(tokens []string, f *syntax.File) argvMatch {
 	if f == nil || len(tokens) == 0 {
 		return argvNoMatch
@@ -407,6 +394,19 @@ func callMatchesArgv(w *argvWalk, argv []callWord, depth int) bool {
 		if len(next) > 0 && len(next) < len(argv) {
 			if callMatchesArgv(w, next, depth) {
 				return true
+			}
+			// Without -x/--exec, watch(1) joins its remaining arguments with
+			// spaces and runs them via sh -c, so a quoted or compound command
+			// (e.g. `watch 'rm -rf /tmp/x'` or `watch echo ok \; rm -rf /`)
+			// must also be evaluated as a nested shell command.
+			if prog == "watch" && !watchUsesExec(rest[:len(rest)-len(next)]) {
+				payload, opaque := evalPayload(next)
+				if opaque {
+					w.possible = true
+				}
+				if nestedMatches(w, payload, depth) {
+					return true
+				}
 			}
 		}
 	}
@@ -2031,4 +2031,54 @@ func isAllDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+// watchUsesExec reports whether watch's stripped option slice includes -x or
+// --exec, in which case watch(1) invokes the command directly via execvp
+// instead of passing the joined arguments to sh -c.
+func watchUsesExec(opts []callWord) bool {
+	for i := 0; i < len(opts); i++ {
+		if !opts[i].Literal {
+			continue
+		}
+		v := opts[i].Value
+		if v == "--" {
+			return false
+		}
+		if v == "--exec" {
+			return true
+		}
+		if strings.HasPrefix(v, "--") {
+			name := v[2:]
+			if !strings.Contains(name, "=") && (name == "interval" || name == "equexit") {
+				i++
+			}
+			continue
+		}
+		if !strings.HasPrefix(v, "-") || len(v) < 2 {
+			continue
+		}
+		for j := 1; j < len(v); j++ {
+			c := v[j]
+			if c == 'x' {
+				return true
+			}
+			if c == 'n' || c == 'q' {
+				if j == len(v)-1 {
+					i++
+				}
+				break
+			}
+			if c == 'd' {
+				if j < len(v)-1 {
+					break
+				}
+				if i+1 < len(opts) && optAmbMayConsume("watch", opts[i+1]) {
+					i++
+				}
+				break
+			}
+		}
+	}
+	return false
 }

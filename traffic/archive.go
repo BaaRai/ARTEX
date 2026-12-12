@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,8 +67,16 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 		placeholders[i] = "?"
 		args[i] = host
 	}
-	rows, err := t.db.Query(`SELECT id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path
-FROM exchanges WHERE host IN (`+strings.Join(placeholders, ",")+`) ORDER BY ts,id`, args...)
+	// Keep a single cursor even with a one-connection pool. Aggregate the
+	// trace separately so multiple applied rules never duplicate large bodies.
+	// No applied rows give SQL NULL, while applied hooks alone give JSON [].
+	rows, err := t.db.Query(`SELECT e.id,e.ts,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.path,
+  b.id IS NOT NULL, COALESCE(b.req_head,''), b.req_body, COALESCE(b.req_blob,''),
+  COALESCE(b.resp_head,''), b.resp_body, COALESCE(b.resp_blob,''),
+  (SELECT json_group_array(DISTINCT r.rule_id ORDER BY r.rule_id) FILTER (WHERE r.rule_id IS NOT NULL)
+   FROM exchange_rewrites r WHERE r.exchange_id=e.id AND r.outcome='applied' HAVING count(*)>0)
+FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id
+WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -79,14 +86,18 @@ FROM exchanges WHERE host IN (`+strings.Join(placeholders, ",")+`) ORDER BY ts,i
 	for rows.Next() {
 		var item ArchiveExchange
 		var legacyPath string
+		var hasBody bool
+		var ruleIDs sql.RawBytes
 		if err := rows.Scan(&item.ID, &item.TS, &item.Host, &item.Method, &item.URLTemplate,
-			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath); err != nil {
+			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath,
+			&hasBody, &item.ReqHead, &item.ReqBody, &item.ReqBlob,
+			&item.RespHead, &item.RespBody, &item.RespBlob, &ruleIDs); err != nil {
 			return 0, err
 		}
-		var reqBlob, respBlob sql.NullString
-		err := t.db.QueryRow(`SELECT req_head,req_body,req_blob,resp_head,resp_body,resp_blob
-FROM exchange_bodies WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &reqBlob, &item.RespHead, &item.RespBody, &respBlob)
-		if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(legacyPath) != "" {
+		if !hasBody {
+			if strings.TrimSpace(legacyPath) == "" {
+				return 0, sql.ErrNoRows
+			}
 			req, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "request.http"))
 			if readErr != nil && !os.IsNotExist(readErr) {
 				return 0, readErr
@@ -96,10 +107,13 @@ FROM exchange_bodies WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &r
 				return 0, readErr
 			}
 			item.ReqHead, item.RespHead = string(req), string(resp)
-		} else if err != nil {
-			return 0, err
 		}
-		item.ReqBlob, item.RespBlob = reqBlob.String, respBlob.String
+		if ruleIDs != nil {
+			item.Rewritten = true
+			if err := json.Unmarshal(ruleIDs, &item.RewriteRuleIDs); err != nil {
+				return 0, err
+			}
+		}
 		for _, hash := range []string{item.ReqBlob, item.RespBlob} {
 			if hash != "" {
 				blobs[hash] = struct{}{}
@@ -111,16 +125,14 @@ FROM exchange_bodies WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &r
 		return 0, err
 	}
 	_ = rows.Close()
-	for i := range snapshot.Exchanges {
-		rewritten, ruleIDs, err := t.RewriteInfo(snapshot.Exchanges[i].ID)
-		if err != nil {
-			return 0, err
+	// Sort the materialized entries, keeping body bytes out of SQLite's sorter.
+	sort.Slice(snapshot.Exchanges, func(i, j int) bool {
+		a, b := &snapshot.Exchanges[i], &snapshot.Exchanges[j]
+		if a.TS != b.TS {
+			return a.TS < b.TS
 		}
-		if rewritten {
-			snapshot.Exchanges[i].Rewritten = true
-			snapshot.Exchanges[i].RewriteRuleIDs = ruleIDs
-		}
-	}
+		return a.ID < b.ID
+	})
 	if len(blobs) > 0 {
 		snapshot.Blobs = make([]string, 0, len(blobs))
 		for hash := range blobs {
