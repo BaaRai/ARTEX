@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -26,6 +28,9 @@ type LogLine struct {
 // Keep the first sequence numbers available for history, even when startup
 // logs arrive before the database is ready. Published cursors never move.
 const logRestoreLimit = 100
+
+// Bound each log query independently, including time waiting for a connection.
+const logDatabaseTimeout = 5 * time.Second
 
 func logLineFromDB(row *db.DBLog) LogLine {
 	return LogLine{
@@ -62,9 +67,9 @@ func StartLogCapture() { log.SetOutput(logSink) }
 // SetDB wires a postgres DB into the sink once (idempotent). It:
 //  1. Restores the last 100 log rows from DB into the ring so the /logs page
 //     shows history immediately after restart.
-//  2. Starts an async goroutine that persists every subsequent log line to DB.
+//  2. Starts an async writer for subsequent lines until ctx is canceled.
 func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
-	if pg == nil {
+	if pg == nil || ctx.Err() != nil {
 		return
 	}
 	s.dbOnce.Do(func() {
@@ -73,7 +78,12 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 		s.dbCh = ch
 		s.mu.Unlock()
 
-		if logs, err := pg.RecentLogs(logRestoreLimit); err == nil && len(logs) > 0 {
+		readCtx, cancel := context.WithTimeout(ctx, logDatabaseTimeout)
+		logs, err := pg.RecentLogsContext(readCtx, logRestoreLimit)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			fmt.Fprintf(s.out, "[logsink] db restore: %s\n", logFailureReason(err))
+		} else if len(logs) > 0 {
 			restored := make([]LogLine, len(logs))
 			for i, row := range logs {
 				restored[i] = logLineFromDB(row)
@@ -90,27 +100,47 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 			s.mu.Unlock()
 		}
 
-		// Async writer: picks from channel and inserts into server_logs.
-		// Uses os.Stderr directly to report errors and avoids recursive log calls.
-		go func() {
-			for {
-				select {
-				case line, ok := <-ch:
-					if !ok {
-						return
-					}
-					id, err := pg.InsertLog(line.Level, line.Tag, line.Text)
-					if err != nil {
-						_, _ = os.Stderr.Write([]byte("[logsink] db write: " + err.Error() + "\n"))
-						continue
-					}
-					s.stampDBID(line.Seq, id)
-				case <-ctx.Done():
+		go s.persistLogs(ctx, pg, ch)
+	})
+}
+
+// Database errors can quote row contents. Only report a fixed reason and the
+// live cursor to stderr, bypassing the logger to avoid a recursive write.
+func logFailureReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	return "failed"
+}
+
+func (s *logSinkT) persistLogs(ctx context.Context, pg *db.DB, ch <-chan LogLine) {
+	defer func() {
+		s.mu.Lock()
+		s.dbCh = nil // stop retaining lines after the writer exits
+		s.mu.Unlock()
+	}()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case line, ok := <-ch:
+			if !ok {
+				return
+			}
+			writeCtx, cancel := context.WithTimeout(ctx, logDatabaseTimeout)
+			id, err := pg.InsertLogContext(writeCtx, line.Level, line.Tag, line.Text)
+			cancel()
+			if err != nil {
+				if ctx.Err() != nil {
 					return
 				}
+				// A timeout may follow a commit. Retrying could duplicate the row.
+				fmt.Fprintf(s.out, "[logsink] db write: %s seq=%d\n", logFailureReason(err), line.Seq)
+				continue
 			}
-		}()
-	})
+			s.stampDBID(line.Seq, id)
+		}
+	}
 }
 
 // slot maps a logical offset from the oldest line to its backing slot.
