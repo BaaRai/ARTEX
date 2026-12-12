@@ -2178,6 +2178,12 @@ func taskFileStageEntryValid(dataDir, parent, taskID, name string) bool {
 // directory, which shareRunDirs does not share. Symlinks are never followed.
 func recoverTaskFileStages(dataDir string, taskAlive func(int64) (bool, error)) error {
 	var errs []error
+	// Use one DB result per task across all three parents. A transient lookup
+	// failure leaves the whole task staged for the next recovery pass.
+	checks := make(map[int64]struct {
+		alive bool
+		err   error
+	})
 	// The parents stageTaskFiles stages in: the task workspace, the spill
 	// directory (agent.TaskSpillDir) and the transcripts.
 	parents := []string{
@@ -2201,12 +2207,16 @@ func recoverTaskFileStages(dataDir string, taskAlive func(int64) (bool, error)) 
 			}
 			stageDir := filepath.Join(parent, entry.Name())
 			n, _ := strconv.ParseInt(taskID, 10, 64)
-			alive, err := taskAlive(n)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("check task %s for %s: %w", taskID, stageDir, err))
+			check, ok := checks[n]
+			if !ok {
+				check.alive, check.err = taskAlive(n)
+				checks[n] = check
+			}
+			if check.err != nil {
+				errs = append(errs, fmt.Errorf("check task %s for %s: %w", taskID, stageDir, check.err))
 				continue
 			}
-			if !alive {
+			if !check.alive {
 				if err := os.RemoveAll(stageDir); err != nil {
 					errs = append(errs, fmt.Errorf("remove task file stage %s: %w", stageDir, err))
 				}
