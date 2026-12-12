@@ -22,6 +22,7 @@ func TestToolResolveWithholdsCustomToolsWithoutSandboxContext(t *testing.T) {
 	}, ExecPrivilege{}, nil)
 	t.Cleanup(func() { agent.SetToolAugment(nil) })
 	sandboxRequired(t)
+	t.Setenv(agent.SandboxInteractiveShellEnv, "1")
 
 	keys := map[string]string{"t805_command": "command", "t805_script": "script", "t805_http": "http"}
 	var base []actool.CoreTool
@@ -53,6 +54,9 @@ func TestToolResolveWithholdsCustomToolsWithoutSandboxContext(t *testing.T) {
 				if _, ok := got[key]; ok == tc.withhold {
 					t.Errorf("%s offered = %v, want %v", key, ok, !tc.withhold)
 				}
+			}
+			if _, ok := got["shell_open"]; ok == tc.withhold {
+				t.Errorf("shell_open offered = %v, want %v", ok, !tc.withhold)
 			}
 			if _, ok := got["record_fact"]; !ok {
 				t.Error("built-in domain tools must stay available")

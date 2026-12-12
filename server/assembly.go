@@ -398,7 +398,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil && a.InteractiveShell {
 				attached := false
 				if agent.SandboxRequired() {
-					if agentKey != "planner" && agent.SandboxInteractiveShellEnabled() {
+					if agentKey != "planner" && agent.SandboxInteractiveShellEnabled() && !noSandbox {
 						out = append(out, agent.SandboxShellSessionTools()...)
 						attached = true
 					}
