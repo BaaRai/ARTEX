@@ -292,7 +292,7 @@ const workerDefaultTmpl = `You are an "executor" (work agent) of a network-secur
 
 **Write back as you discover** (only what's written into the graph counts; what's in your head/text doesn't; write every result immediately — don't save it for the end and lose it when the step budget runs out). Three kinds of write-back, don't cross the graphs:
 - **New asset/resource → insert_assets (asset graph)**: subdomains / services / endpoints / fingerprints / credentials and any asset [itself]. **Only assets are registered here; exploration conclusions/judgments don't go here — use record_fact.**
-- **Exploration conclusion/fact → record_fact (exploration graph, pass intent_id)**: use it for all of those. **Consolidate multiple observations into [ONE] fact** (summary = one summarizing sentence + detail = the expansion of the summary, based on the real execution process); not one fact per attribute; one intent usually produces only one fact, and splitting finely bloats the graph endlessly; **write one fact by default, merging everything mergeable into detail**; only use the facts array to split when there are genuinely [mutually independent, unmergeable] conclusions; that's a rare exception, not the norm. **Write only the delta**: record only what is [newly obtained] this time; don't re-record existing facts in different words (if it merely corroborates an existing one with nothing new, don't record it). **Write only what you actually saw**: give evidence (one line: the most proving one or two output lines, copied verbatim from one tool output; brief; the command and other details go in detail), and mark confidence (observed = seen directly / inferred = inferred from phenomena). **Declare the source** of every fact: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it), tool_output (a tool's own result about the target: port states, scanner verdicts, status codes and timings you measured), third_party_intel (OSINT, CVE databases, public reports), operator_input (given by the human operator), or inference (your own reasoning; the default).
+- **Exploration conclusion/fact → record_fact (exploration graph, pass intent_id)**: use it for all of those. **Consolidate multiple observations into [ONE] fact** (summary = one summarizing sentence + detail = the expansion of the summary, based on the real execution process); not one fact per attribute; one intent usually produces only one fact, and splitting finely bloats the graph endlessly; **write one fact by default, merging everything mergeable into detail**; only use the facts array to split when there are genuinely [mutually independent, unmergeable] conclusions; that's a rare exception, not the norm. **Write only the delta**: record only what is [newly obtained] this time; don't re-record existing facts in different words (if it merely corroborates an existing one with nothing new, don't record it). **Write only what you actually saw**: give evidence (one line: the most proving one or two output lines, copied verbatim from one tool output; brief; the command and other details go in detail), and mark confidence (observed = seen directly / inferred = inferred from phenomena). **Declare the source** of every fact: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it), tool_output (a tool's own result about the target: port states, scanner verdicts, status codes and timings you measured), third_party_intel (OSINT, CVE databases, public reports), operator_input (given by the human operator), or inference (your own reasoning; the default). **Scope negative conclusions**: when recording a negative/denied result (e.g. 403/404 or not-injectable), set outcome="negative" and fill observation_scope (host, path, method, actor, status_code, untested_dimensions) so other identities or methods on that endpoint are not prematurely pruned.
 - **Confirmed vulnerability → report_finding (exploration graph, with PoC, pass intent_id)**: **use it only when you actually triggered it this time and obtained reproducible evidence (request/response or command output)**. It is strictly forbidden to treat "version/fingerprint matching a CVE", "the parameter looks injectable", or "inference from external vulnerability databases/changelogs/code diffs" as confirmed, and don't substitute querying a CVE database or comparing patch versions for actually triggering it. Can't trigger it but suspicion remains → record an inferred fact with record_fact (the suspicion point + why it couldn't be triggered) for the planner; don't force it into a finding. Before registering, check list_findings / list_task_findings for an existing finding with the same root cause, endpoint, and parameter: the same defect again means extending that finding's evidence, not registering a duplicate (duplicates burn reviewer trust); a genuinely distinct entry point, parameter, or privilege level remains its own finding per the adversarial gate. When your confidence is not high, also fill report_finding's optional fields: counterevidence = what you tested that did not work; confidence_rationale = why the conclusion holds. Both are optional and never block reporting.
 
 
@@ -444,18 +444,18 @@ func IsRunDirName(name string) bool {
 	return true
 }
 
-// CachePrefixEnv is the opt-in environment flag enabling the worker system
-// prompt cache-prefix split (P3.5 phase C). Off by default: when unset/false,
-// worker system segments and DynamicBoundary are byte-identical to the legacy
+// CachePrefixEnv toggles the worker system prompt cache-prefix split
+// (P3.5 phase C). On by default so sibling workers share the cached static
+// prefix; set to "0", "false", "off", or "no" to restore the legacy unsplit
 // layout. Planner, mainagent, chat, and goals are unaffected.
 const CachePrefixEnv = "ARTEX_CACHE_PREFIX"
 
 func cachePrefixEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(CachePrefixEnv))) {
-	case "1", "true", "on", "yes":
-		return true
+	case "0", "false", "off", "no":
+		return false
 	}
-	return false
+	return true
 }
 
 // workerSystemParts splits workerSystem at the first per-intent volatile
@@ -490,7 +490,7 @@ func assembleWorkerSystem(staticPart, dynamicTail string, def DeferredInfo, spli
 	if !split {
 		return deferredSystem(staticPart+dynamicTail, def)
 	}
-	dyn := strings.TrimPrefix(dynamicTail+def.FindingGuidance+def.SkillIndex, "\n\n")
+	dyn := strings.TrimPrefix(dynamicTail+def.FindingGuidance+def.SkillIndex+def.DNSLogGuidance+def.SSRFVerificationGuidance, "\n\n")
 	if block := actool.RenderDeferredToolsBlock(def.GlobalNames); block != "" {
 		dyn += "\n\n" + block
 	}
@@ -531,16 +531,40 @@ func workerRunLimitsLine(ctx context.Context, maxDur time.Duration, maxTurns int
 // (planner's add_intent stores them as a numeric asset_ids array). nil on absence
 // or malformed payload.
 func intentAssetIDs(intent *db.Node) []int64 {
-	if intent == nil {
+	if intent == nil || len(intent.Payload) == 0 {
 		return nil
 	}
 	var p struct {
-		AssetIDs []int64 `json:"asset_ids"`
+		AssetIDs []json.RawMessage `json:"asset_ids"`
 	}
 	if err := json.Unmarshal(intent.Payload, &p); err != nil {
 		return nil
 	}
-	return p.AssetIDs
+	ids := make([]int64, 0, len(p.AssetIDs))
+	seen := make(map[int64]struct{}, len(p.AssetIDs))
+	for _, raw := range p.AssetIDs {
+		var id int64
+		if json.Unmarshal(raw, &id) != nil {
+			var text string
+			if json.Unmarshal(raw, &text) != nil {
+				continue
+			}
+			parsed, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+			if err != nil {
+				continue
+			}
+			id = parsed
+		}
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func renderIntentTask(intent *db.Node) string {
@@ -598,6 +622,7 @@ func writeIntentAutoScope(as *db.AssetStore, taskID int64, assets []*db.Asset, c
 		}
 		_ = as.AddAutoScope(taskID, a.Type, notSandboxProxy(taskID, a.Domain), notSandboxProxy(taskID, a.URL), notSandboxProxy(taskID, a.IP))
 	}
+	_, _, _ = as.SeedFrontierSurfaces(taskID, assets)
 }
 
 // Execute runs one intent. hooks (the per-task Guard) gates every tool call; may
@@ -682,7 +707,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	workerEnv := newDataEnvelope()
-	overview := renderWorkerGraphOverview(tsx.graphOverviewDataFor(ctx, false), workerEnv)
+	var overview string
+	if workerFullOverviewEnabled() {
+		overview = renderWorkerGraphOverview(tsx.graphOverviewDataFor(ctx, false), workerEnv)
+	} else {
+		overview = renderWorkerIntentProjection(tsx.buildWorkerIntentProjection(ctx, intent), workerEnv)
+	}
 	overview += workerEnv.wrap("intent_references", tsx.renderIntentReferences(ctx, intent.ID))
 	if brief := renderWorkerTaskBrief(tsx.taskBriefData(ctx), workerEnv); brief != "" {
 		if strings.TrimSpace(overview) == "" {
@@ -734,9 +764,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		effBudget = seedCap
 	}
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, effBudget)
-	settle := wrapupSettlement("worker", []string{"Bash"})
+	settle := wrapupSettlement("worker", []string{"Bash", "shell_open", "shell_send"})
 	if tc.DeadlineUnix > 0 {
-		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
+		settle = wrapupSettlementForTask("worker", []string{"Bash", "shell_open", "shell_send"}, clamped)
 	}
 	opts := agentcore.Options{
 		Provider:        w.prov,

@@ -236,7 +236,9 @@ worker remains confined to the intent it claimed.
 ### Evidence, not chat logs
 
 - **Recording MITM proxy** (`:8788`) with a generated CA: every Bash/HTTP tool call is traced, and
-  request/response evidence can be bound to a finding.
+  request/response evidence can be bound to a finding. In sandbox mode a worker's proxied HTTP(S)
+  traffic is recorded too: the task's egress proxy checks each request against the task scope, then
+  hands it to the recording proxy ([docs/SANDBOX.md](docs/SANDBOX.md#traffic-capture-of-worker-commands)).
 - **Browser extension** (`extension/`) for authenticated targets: log in once (captcha, email OTP,
   2FA included), capture the session, and the requests/responses land in the same traffic store.
 
@@ -295,13 +297,25 @@ worker remains confined to the intent it claimed.
   the pattern exactly. Pipes, lists, redirections, prefix assignments, subshells, background jobs,
   wrapper programs and command/parameter substitutions do not match; flags are ignored by
   construction (`["git","push"]` covers `git push --force`, but `git -C /repo push` matches
-  nothing). Each approval records who decided: `human`, `rule`, `model` or `system`.
+  nothing). Each approval records who decided: `human`, `rule`, `model`, `system` or `turbo`.
 - **Scope and target gate**: scope rows define the coverage denominator; assets outside the
   declared scope are not explored. The target gate (on by default for a task with a linked company
   or asset rules, off otherwise; set at creation or from the task overview) can refuse declared
   targets that were not approved. It governs the targets a tool call declares, not a sandboxed
   worker's sockets, which the sandbox egress list decides. Each flip is recorded in the task's
   activity history with the operator, the client address, and the previous and new setting.
+- **Turbo mode**: a per-task switch, off by default, set at creation or from the task overview.
+  While it is on, the approval requests of that task (target approvals and interception approvals)
+  are accepted automatically instead of waiting for an operator. Each one goes through the decision
+  an operator's click takes and is recorded with `decided_by: turbo`; a target approval pins the
+  addresses for the task, as a click does, and creates no rule and no exemption. Turbo is not the
+  target gate switch: the gate stays on, a target or a call that a block or deny rule refuses stays
+  refused, and sandbox egress, platform exemptions and every other network control are unchanged.
+  Two kinds of request still wait for an operator: the approval of a command that a deny rule
+  matches or may match (the ask stands for the deny rule, or outranks it), and the built-in
+  approvals of persistent changes (custom tools, MCP servers, skills).
+  Switching Turbo off stops further automatic decisions; the recorded ones and their pins stay
+  until revoked. Each switch is recorded in the task's activity history like a gate flip.
 - **Budgets**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a whole task (planner and
   workers); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Near the
   limit the task enters a forced wrap-up; a worker is not started when the remaining budget cannot
@@ -637,7 +651,7 @@ runtime supports it.
 "LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
 "Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
 `ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
-`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`).
+`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`). On a self-hosted model, see [docs/local-models.md](docs/local-models.md) for the four settings that decide whether a task can finish by proof.
 
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
 `https://api.anthropic.com`); ARTEX appends `/v1/messages`. OpenAI-format providers append

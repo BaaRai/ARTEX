@@ -52,6 +52,7 @@ function SheetContent({
   side = "right",
   showCloseButton = true,
   onInteractOutside,
+  onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left"
@@ -63,6 +64,11 @@ function SheetContent({
       <SheetPrimitive.Content
         data-slot="sheet-content"
         data-side={side}
+        onEscapeKeyDown={(e) => {
+          // Base UI popups are outside Radix's layer stack; let them handle Escape first.
+          if (document.querySelector("[data-slot='combobox-content'][data-open]")) e.preventDefault()
+          onEscapeKeyDown?.(e)
+        }}
         // Close only on an overlay click with no popover open (see lib/utils.ts). Callers can still append their own logic.
         onInteractOutside={(e) => {
           preventDismissUnlessOverlayClick(e, "sheet-overlay")

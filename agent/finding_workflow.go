@@ -115,6 +115,25 @@ func findingBindingOffToolNote(toolName string) string {
 	}
 }
 
+// reporterForbiddenTools are active execution or network probing tools that the
+// finding reporter agent must never receive, even if misbound in the DB. The
+// reporter verifies already-recorded evidence and writes the report only.
+var reporterForbiddenTools = map[string]bool{
+	"Bash":        true,
+	"WebFetch":    true,
+	"WebSearch":   true,
+	"web_search":  true,
+	"shell_open":  true,
+	"shell_send":  true,
+	"shell_read":  true,
+	"shell_close": true,
+	"shell_list":  true,
+}
+
+func isReporterForbiddenTool(agentKey, toolName string) bool {
+	return agentKey == "reporter" && reporterForbiddenTools[toolName]
+}
+
 // Applied after ToolResolve: user descriptions and prompts remain intact, while
 // all actual reporters (including Planner and custom chat agents) see the same
 // API contract. Disabled/unbound tools are never reintroduced here.
@@ -123,10 +142,13 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 	if !findingTrafficBindingEnabled() {
 		out := make([]actool.CoreTool, 0, len(tools))
 		for _, tool := range tools {
+			if isReporterForbiddenTool(agentKey, tool.Name()) {
+				continue
+			}
 			if tool.Name() == "bind_finding_traffic" {
 				continue
 			}
-			if agentKey == "reporter" && (tool.Name() == "traffic_search" || tool.Name() == "traffic_get" || tool.Name() == "traffic_blob" || tool.Name() == "traffic_messages") {
+			if agentKey == "reporter" && (tool.Name() == "traffic_search" || tool.Name() == "traffic_get" || tool.Name() == "traffic_blob" || tool.Name() == "traffic_messages" || tool.Name() == "diff_identity" || tool.Name() == "traffic_surface") {
 				continue
 			}
 			desc := tool.Description()
@@ -161,7 +183,13 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 		// PG test asserts (def.FindingGuidance == "").
 		return out, ""
 	}
-	out := append([]actool.CoreTool(nil), tools...)
+	out := make([]actool.CoreTool, 0, len(tools))
+	for _, tool := range tools {
+		if isReporterForbiddenTool(agentKey, tool.Name()) {
+			continue
+		}
+		out = append(out, tool)
+	}
 	has := map[string]bool{}
 	for i, tool := range out {
 		has[tool.Name()] = true
