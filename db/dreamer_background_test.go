@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"reflect"
 	"strings"
 	"sync"
@@ -13,25 +12,18 @@ import (
 
 func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
 	dsn := scratchDSN(t, "dreamer_background_upgrade")
-	d, err := openWithMigrations(dsn, dreamerMigrationsThrough(t, 33))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d, task := dreamerUpgradeTask(t, dsn, 33)
 	t.Cleanup(func() {
 		if d != nil {
 			d.Close()
 		}
 	})
-	task, err := d.CreateTask("background upgrade fixture", "review records", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
 	payload := json.RawMessage(fmt.Sprintf(`{"task_id":%d,"origin":"dreamer","status":"candidate","text":"KEPT"}`, task.ID))
 	if ok, err := d.SaveDreamerBatch(t.Context(), task.ID, strings.Repeat("a", 64), payload); err != nil || !ok {
 		t.Fatal("save before background upgrade", ok, err)
 	}
 	d.Close()
-	d, err = Open(dsn)
+	d, err := Open(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,15 +40,7 @@ func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
 	if _, err := d.Exec(`INSERT INTO task_dreamer_activity(task_id,activity_id) VALUES ($1,17)`, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	ddl, err := fs.ReadFile(migrationsFS(), "0034_dreamer_background.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if _, err := d.Exec(string(ddl)); err != nil {
-			t.Fatal("replay background DDL", err)
-		}
-	}
+	replayDreamerDDL(t, d, "0034_dreamer_background.sql")
 	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 34`); err != nil {
 		t.Fatal(err)
 	}
@@ -65,15 +49,7 @@ func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal("re-enter background migration", err)
 	}
-	before := assertEmbeddedApplied(t, d)
-	d.Close()
-	d, err = Open(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after := assertEmbeddedApplied(t, d); !reflect.DeepEqual(after, before) {
-		t.Fatal("reopen changed migration records")
-	}
+	assertReopenIsNoop(t, dsn, assertEmbeddedApplied(t, d))
 	state, err = d.DreamerSettings(t.Context(), task.ID)
 	if err != nil || !state.Enabled || state.Cursor != 17 || state.PassesToday != 3 || state.InputTokens != 11 || state.OutputTokens != 13 {
 		t.Fatal("reopen lost settings, progress or usage", state, err)
@@ -88,23 +64,28 @@ func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
 	}
 }
 
-func TestDreamerSettingsAndPauseFence(t *testing.T) {
-	dsn := testDSN(t)
-	d, err := Open(dsn)
+func dreamerTestTask(t *testing.T) (*DB, *Task) {
+	t.Helper()
+	d, err := Open(testDSN(t))
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}
-	defer d.Close()
-	other, err := Open(dsn)
+	t.Cleanup(func() { d.Close() })
+	task, err := d.CreateTask(t.Name(), "review records", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer other.Close()
-	task, err := d.CreateTask("settings fixture", "review records", nil, 0, 0)
+	t.Cleanup(func() { d.DeleteTask(task.ID) })
+	return d, task
+}
+
+func TestDreamerSettingsAndPauseFence(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	other, err := Open(testDSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.DeleteTask(task.ID)
+	t.Cleanup(func() { other.Close() })
 	ctx := t.Context()
 	if err := d.SetStatus(task.ID, "running"); err != nil {
 		t.Fatal(err)
@@ -186,16 +167,7 @@ passes_today=3,last_error='previous' WHERE task_id=$1 RETURNING revision`, task.
 }
 
 func TestDreamerLeaseBudgetAndPublication(t *testing.T) {
-	d, err := Open(testDSN(t))
-	if err != nil {
-		SkipPGUnavailable(t, err)
-	}
-	defer d.Close()
-	task, err := d.CreateTask("memory fixture", "review records", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.DeleteTask(task.ID)
+	d, task := dreamerTestTask(t)
 	ctx := context.Background()
 	record, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Summary: "3 records omitted"})
 	if err != nil {
@@ -337,16 +309,7 @@ func TestDreamerRecordAttribution(t *testing.T) {
 }
 
 func TestDreamerWritebackPublication(t *testing.T) {
-	d, err := Open(testDSN(t))
-	if err != nil {
-		SkipPGUnavailable(t, err)
-	}
-	defer d.Close()
-	task, err := d.CreateTask("writeback fixture", "review records", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.DeleteTask(task.ID)
+	d, task := dreamerTestTask(t)
 	ctx := context.Background()
 	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
 		t.Fatal(err)

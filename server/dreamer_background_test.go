@@ -233,7 +233,7 @@ func TestDreamerBackgroundPublishesOnlyCurrentResults(t *testing.T) {
 	}
 }
 
-func TestDreamerSourceProjectionAndSettings(t *testing.T) {
+func TestDreamerSourceProjection(t *testing.T) {
 	s, task, _ := dreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	if _, err := s.m.pg.UpsertTaskCredential(id, db.TaskCredentialInput{Domain: "fixture.example", Username: "fixture", Password: "fixture-private-value", Source: "user"}); err != nil {
@@ -275,31 +275,48 @@ func TestDreamerSourceProjectionAndSettings(t *testing.T) {
 	if !found {
 		t.Fatal("truncated fact lost its confidence qualifier")
 	}
+}
+
+func TestDreamerSettingsRoute(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler := s.Handler()
-	request := func(method, body string) *httptest.ResponseRecorder {
+	check := func(method, body string, status int, want string) {
+		t.Helper()
 		r := httptest.NewRequest(method, "/api/tasks/"+task.ID+"/dreamer/settings", strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
-		return w
-	}
-	if w := request("GET", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"enabled":false`) {
-		t.Fatalf("default: %d %s", w.Code, w.Body)
-	}
-	for _, body := range []string{`{}`, `{"enabled":"true"}`, `{"enabled":true,"extra":1}`, `{"enabled":true} {}`} {
-		if w := request("PUT", body); w.Code != 400 {
-			t.Fatalf("accepted %s: %d", body, w.Code)
+		if w.Code != status || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("%s %s: got %d %s, want %d %q", method, body, w.Code, w.Body, status, want)
 		}
 	}
-	if w := request("PUT", `{"enabled":true}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"enabled":true`) {
-		t.Fatalf("enable: %d %s", w.Code, w.Body)
+	check("GET", "", 200, `"enabled":false`)
+	for _, body := range []string{`{}`, `{"enabled":"true"}`, `{"enabled":true,"extra":1}`, `{"enabled":true} {}`} {
+		check("PUT", body, 400, "")
 	}
-	if w := request("PUT", `{"enabled":false}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"enabled":false`) {
-		t.Fatalf("disable: %d %s", w.Code, w.Body)
+	check("PUT", `{"enabled":true}`, 200, `"enabled":true`)
+
+	state, err := s.m.pg.DreamerSettings(t.Context(), mustTaskID(t, task.ID))
+	if err != nil || !state.Enabled {
+		t.Fatal("enable was not persisted", state, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.dreamer.mu.Lock()
+	s.dreamer.taskID, s.dreamer.revision, s.dreamer.cancel = task.ID, state.Revision, cancel
+	s.dreamer.mu.Unlock()
+
+	check("PUT", `{"enabled":true}`, 200, `"enabled":true`)
+	if ctx.Err() != nil {
+		t.Fatal("retry canceled the current pass")
+	}
+	check("PUT", `{"enabled":false}`, 200, `"enabled":false`)
+	if ctx.Err() == nil {
+		t.Fatal("disable did not cancel the current pass")
 	}
 }
 
