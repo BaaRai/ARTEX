@@ -2423,7 +2423,15 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"scope": rows})
+	// The banner needs the same grants the target gate honors, including the
+	// CIDRs frozen from approved company grants (task_scope_egress). They are
+	// not task_scope rows, so they cannot be derived from the list above.
+	grants, err := s.m.PG().TaskEgressGrants(taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"scope": rows, "egress": grants})
 }
 
 func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
