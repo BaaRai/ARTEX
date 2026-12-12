@@ -39,6 +39,9 @@ var (
 	ErrProxyPoolActive = errors.New("the active proxy pool entry cannot be disabled or deleted")
 	// ErrProxyPoolDisabled refuses to activate a disabled entry.
 	ErrProxyPoolDisabled = errors.New("a disabled proxy pool entry cannot be activated")
+	// ErrProxyPoolMoved discards a check result: the entry was edited while
+	// it was being checked, so the result may describe another address.
+	ErrProxyPoolMoved = errors.New("the entry changed during the check; the result was discarded")
 )
 
 // GlobalProxySetting is the settings key of the global egress proxy. The
@@ -451,6 +454,30 @@ func (d *DB) ActiveProxyPoolEntry() (*ProxyPoolEntry, error) {
 		return nil, err
 	}
 	return &e, nil
+}
+
+// RecordProxyPoolCheck stores the result of checking entry id, read as
+// address at version (its updated_at): when it ran, whether it passed, and
+// the exit IP it saw (nil: none seen, which clears the previous one, so
+// egress_ip always belongs to last_check_at). sql.ErrNoRows when the entry
+// does not exist, ErrProxyPoolMoved when it was written since: comparing
+// the version too catches an edit away and back (A to B to A).
+func (d *DB) RecordProxyPoolCheck(id int64, address string, version time.Time, ok bool, egressIP *string) (out ProxyPoolEntry, err error) {
+	err = d.proxyPoolTx(func(tx *sql.Tx) error {
+		stored, err := scanProxyPoolEntry(tx.QueryRow(`SELECT `+proxyPoolCols+` FROM proxy_pool WHERE id=$1`, id))
+		if err != nil {
+			return err
+		}
+		if stored.Address != address || !stored.UpdatedAt.Equal(version) {
+			return ErrProxyPoolMoved
+		}
+		out, err = scanProxyPoolEntry(tx.QueryRow(`
+UPDATE proxy_pool SET egress_ip=$2, last_check_at=now(), last_check_ok=$3
+ WHERE id=$1
+RETURNING `+proxyPoolCols, id, egressIP, ok))
+		return err
+	})
+	return out, err
 }
 
 // ActiveProxyPoolEntryLabel returns the id and label of the active entry,
