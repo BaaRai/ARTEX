@@ -945,3 +945,37 @@ func (s *Server) emitManualTaskLLMSwitch(t *Task, previousID, nextID *int64) db.
 	}})
 	return s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "llm_switch", Summary: summary, Detail: summary, Metadata: metadata})
 }
+
+type bindExclusionKey struct {
+	taskID   string
+	agentKey string
+}
+
+// bindSourceExcluded reports whether the role's agent binding (profile id) was
+// quota-excluded on this task by an earlier logical call in the process lifetime.
+func (s *Server) bindSourceExcluded(taskID, agentKey string, bindingID int64) bool {
+	s.bindExcludedMu.Lock()
+	defer s.bindExcludedMu.Unlock()
+	return s.bindExcluded[bindExclusionKey{taskID: taskID, agentKey: agentKey}][bindingID]
+}
+
+// excludeBindSource records that a role's agent binding exhausted its account
+// quota mid-task. currentFor skips the binding while it is armed, so the role
+// continues on the task chain or the global configuration; it comes back when
+// the exclusion is cleared (task end or provider rebuild).
+func (s *Server) excludeBindSource(taskID, agentKey string, bindingID int64) {
+	s.bindExcludedMu.Lock()
+	defer s.bindExcludedMu.Unlock()
+	k := bindExclusionKey{taskID: taskID, agentKey: agentKey}
+	if s.bindExcluded[k] == nil {
+		s.bindExcluded[k] = map[int64]bool{}
+	}
+	s.bindExcluded[k][bindingID] = true
+}
+
+// clearBindExclusions drops every quota exclusion recorded for this task+role.
+func (s *Server) clearBindExclusions(taskID, agentKey string) {
+	s.bindExcludedMu.Lock()
+	defer s.bindExcludedMu.Unlock()
+	delete(s.bindExcluded, bindExclusionKey{taskID: taskID, agentKey: agentKey})
+}
