@@ -71,6 +71,10 @@ RUN chmod 0755 /usr/local/bin/ffuf
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 
+# Panel's default skill dir, so ${SKILL_DIR} paths resolve for Bash run here.
+COPY skills/ /app/skills/
+RUN chmod -R a+rX /app/skills
+
 USER 10001:10001
 WORKDIR /workspace
 ENV HOME=/home/exec \
