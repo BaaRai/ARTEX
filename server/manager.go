@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -578,7 +579,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			agent.SetSandboxRecordingProxy(tr.ProxyAddr(), tr.PinUpstream)
 			go func() {
 				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
-				if err := tr.Start(); err != nil {
+				if err := tr.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 					log.Printf("[traffic] proxy stopped: %v", err)
 				}
 			}()
