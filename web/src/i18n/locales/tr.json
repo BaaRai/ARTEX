@@ -802,6 +802,7 @@
   "Disabled": "Devre dışı",
   "Disabled automatic agent traffic binding": "Otomatik ajan trafik bağlama devre dışı bırakıldı",
   "Disabled noa context compaction (built-in compaction restored)": "noa bağlam sıkıştırma devre dışı bırakıldı (yerleşik sıkıştırma geri yüklendi)",
+  "Discard unsaved changes?": "Kaydedilmemiş değişiklikler silinsin mi?",
   "Discovery time": "Keşif zamanı",
   "Discovery time currently ascending, click to toggle sort direction": "Keşif zamanı şu anda artan sırada, sıralama yönünü değiştirmek için tıklayın",
   "Discovery time currently descending, click to toggle sort direction": "Keşif zamanı şu anda azalan sırada, sıralama yönünü değiştirmek için tıklayın",
