@@ -135,6 +135,31 @@ func TestAssembleWorkerSystemFlagOffAndOnByteExact(t *testing.T) {
 	}
 }
 
+func TestCachePrefixEnabledDefaultsOnWithOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		val  string
+		want bool
+	}{
+		{"", true},
+		{"1", true},
+		{"true", true},
+		{"on", true},
+		{"yes", true},
+		{"0", false},
+		{"false", false},
+		{"FALSE", false},
+		{" off ", false},
+		{"no", false},
+	} {
+		t.Run("val="+tc.val, func(t *testing.T) {
+			t.Setenv(CachePrefixEnv, tc.val)
+			if got := cachePrefixEnabled(); got != tc.want {
+				t.Fatalf("cachePrefixEnabled(%q) = %v, want %v", tc.val, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
@@ -202,11 +227,11 @@ func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 		return prov.last()
 	}
 
-	// 1. Flag OFF (default): legacy segments and boundary. With a global deferred
+	// 1. Flag explicitly OFF: legacy segments and boundary. With a global deferred
 	// tool block, deferredSystem emits [sysText, deferredBlock] with boundary=2,
 	// and norma's UntrustedOutputBoundary (on by default) appends its fixed note as
 	// System[2], giving len=3 and boundary=2.
-	t.Setenv(CachePrefixEnv, "")
+	t.Setenv(CachePrefixEnv, "0")
 	req1Off := runWorker(intent1, "")
 	req2Off := runWorker(intent2, "")
 	if req1Off.DynamicBoundary != 2 || len(req1Off.System) != 3 {
@@ -216,10 +241,10 @@ func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 		t.Fatalf("expected flag-off worker system[0] to differ because runDir/intent are inside it")
 	}
 
-	// 2. Flag ON: static prefix identical across sibling workers, dynamic differs,
+	// 2. Flag ON (default when unset): static prefix identical across sibling workers, dynamic differs,
 	// visible text byte-identical, tools unchanged, deferred block inside dynamic,
 	// norma's appended untrusted-output note preserved as System[2].
-	t.Setenv(CachePrefixEnv, "1")
+	t.Setenv(CachePrefixEnv, "")
 	req1On := runWorker(intent1, "")
 	req2On := runWorker(intent2, "")
 
@@ -318,10 +343,10 @@ func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 		return prov.last()
 	}
 
-	t.Setenv(CachePrefixEnv, "")
+	t.Setenv(CachePrefixEnv, "0")
 	planOff := runPlanner()
 	mainOff := runMain()
-	t.Setenv(CachePrefixEnv, "1")
+	t.Setenv(CachePrefixEnv, "")
 	planOn := runPlanner()
 	mainOn := runMain()
 

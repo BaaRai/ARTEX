@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/testnet"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 )
@@ -20,8 +21,7 @@ import (
 // replayServer wires a Server like ingestServer. With traffic off,
 // s.m.Traffic() is nil. With trafficOn but not live, the store is open and the
 // proxy is not listening. With live, NewManager opens the store and starts the
-// recording proxy on a free loopback port, as in production; the proxy has no
-// exported stop, so it keeps listening until the test binary exits.
+// recording proxy on a free loopback port. Manager.Close releases the port.
 func replayServer(t *testing.T, trafficOn, live bool) (*Server, func(body string) *httptest.ResponseRecorder) {
 	t.Helper()
 	skipWithoutDSN(t)
@@ -43,18 +43,7 @@ func replayServer(t *testing.T, trafficOn, live bool) (*Server, func(body string
 		if m.traffic == nil {
 			t.Fatal("NewManager did not open the traffic store")
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			c, err := net.Dial("tcp", proxyAddr)
-			if err == nil {
-				c.Close()
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("proxy did not listen on %s: %v", proxyAddr, err)
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		testnet.WaitListening(t, proxyAddr)
 	} else if trafficOn {
 		if m.traffic, err = traffic.Open(filepath.Join(m.dir, "traffic"), ":0"); err != nil {
 			t.Fatal(err)

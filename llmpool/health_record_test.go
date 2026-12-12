@@ -39,6 +39,32 @@ func TestRecordCallPolicy(t *testing.T) {
 			t.Fatalf("state=%+v after an atomic 400, want clean (Pool.Complete policy)", st)
 		}
 	})
+	t.Run("atomic cancel keeps", func(t *testing.T) {
+		reg := seed(t)
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		reg.RecordCall(cctx, 7, false, false, context.Canceled)
+		if st := reg.Get(7); st.Fails != 1 || st.Trips != 0 {
+			t.Fatalf("state=%+v after an atomic cancel, want the failure kept", st)
+		}
+	})
+	t.Run("atomic deadline exceeded keeps", func(t *testing.T) {
+		reg := NewRegistry(nil, nil)
+		reg.Trip(7, "status 402: no credit", true)
+		reg.RecordCall(ctx, 7, false, false, context.DeadlineExceeded)
+		if st := reg.Get(7); !st.Open() || st.Trips != 1 {
+			t.Fatalf("state=%+v after an atomic deadline exceeded, want open breaker kept", st)
+		}
+	})
+	t.Run("atomic cancelled ctx with non-context err keeps", func(t *testing.T) {
+		reg := seed(t)
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		reg.RecordCall(cctx, 7, false, false, bad)
+		if st := reg.Get(7); st.Fails != 1 || st.Trips != 0 {
+			t.Fatalf("state=%+v after a cancelled ctx with non-context err, want the failure kept", st)
+		}
+	})
 	t.Run("stream non-failover keeps", func(t *testing.T) {
 		reg := seed(t)
 		reg.RecordCall(ctx, 7, true, false, bad)
@@ -114,6 +140,20 @@ func TestPoolFeedsRecordCallPolicy(t *testing.T) {
 		}
 		if st := reg.Get(1); st.Fails != 0 || st.Trips != 0 {
 			t.Fatalf("state=%+v after a committed failure, want clean", st)
+		}
+	})
+	t.Run("Complete cancel keeps breaker open", func(t *testing.T) {
+		a := &fakeProv{name: "a", errs: []error{context.Canceled}}
+		reg := NewRegistry(nil, nil)
+		reg.Trip(1, "status 402: no credit", true)
+		p := New([]*Member{member(1, "a", 10, a)}, reg)
+		cctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, _, _, err := p.Complete(cctx, llm.CompletionRequest{}); err == nil {
+			t.Fatal("cancelled Complete should return an error")
+		}
+		if st := reg.Get(1); !st.Open() || st.Trips != 1 {
+			t.Fatalf("state=%+v after cancelled Complete, want open breaker kept", st)
 		}
 	})
 }

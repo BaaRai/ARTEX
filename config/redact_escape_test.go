@@ -71,6 +71,22 @@ func TestRedactTokenUserinfoFragmentAndKeys(t *testing.T) {
 		{"plain user name", "postgres://postgres@db.example/app", "postgres://%2A%2A%2A%2A@db.example/app"},
 		{"token-only userinfo, https", "https://ghp_xxx@github.com/x", "https://%2A%2A%2A%2A@github.com/x"},
 		{"token-only userinfo, unparseable", "https://tok%zz@git.example/x", "https://****@git.example/x"},
+		{"malformed url bad port secret query", "https://api.example.com:badport/v1?api_key=sk_live_SECRET123&mode=test", "https://api.example.com:badport/v1?api_key=****&mode=test"},
+		{"malformed url bad escape secret fragment", "https://app.example/cb%ZZ#access_token=tok_SECRET123&token_type=bearer", "https://app.example/cb%ZZ#access_token=****&token_type=bearer"},
+		{"malformed url token userinfo with query at-sign fails closed", "https://tok%zz@git.example/x?email=a@b.com&api_key=sec1#refresh_token=sec2", "https://[redacted]"},
+		{"malformed url user pass with bad port and secret query", "https://user:pass@host:badport/path?api_key=sec", "https://user:****@host:badport/path?api_key=****"},
+		{"malformed url bad port with query at-sign fails closed", "https://host:badport/path?email=a@b.com&api_key=sec", "https://[redacted]"},
+		{"malformed url bad port with fragment at-sign fails closed", "https://host:badport/path#email=a@b.com&access_token=sec", "https://[redacted]"},
+		{"malformed url split password fails closed", "https://user:p?w#1@host/path?api_key=sec#token=t", "https://[redacted]"},
+		{"malformed url split token userinfo fails closed", "https://tok%zz?x@host/path?api_key=sec", "https://[redacted]"},
+		{"malformed url password with at-sign then slash fails closed", "https://user:pa@ss/w%zzrd@db.example/x", "https://[redacted]"},
+		{"malformed url password with at-sign then query mark fails closed", "https://user:pa@ss:badport?w0rd@db.example/x?api_key=sec", "https://[redacted]"},
+		{"malformed url password with at-sign then hash fails closed", "https://user:pa@ss#w%zzrd@db.example/x", "https://[redacted]"},
+		{"malformed url email username with split password fails closed", "https://alice@corp.com:SuperSecret/Part2@db.example/app", "https://[redacted]"},
+		{"malformed url leading at-sign with split password fails closed", "https://@user:SuperSecret/Part2@db.example/app", "https://[redacted]"},
+		{"malformed url followed by second url with credentials fails closed", "https://tok%zz@a.example/x https://user:SuperSecret@b.example/y", "https://[redacted]"},
+		{"keyword secret before a url that fails closed", "host=db.example password=hunter2 application_name=https://app.example#u=a@b.com&access_token=tok", "host=db.example password=**** application_name=https://[redacted]"},
+		{"keyword secret before a split password that fails closed", "sslpassword=hunter2 https://user:p/w@db.example", "sslpassword=**** https://[redacted]"},
 		{"user name kept beside a password", "postgres://u:pw@db.example/app", "postgres://u:%2A%2A%2A%2A@db.example/app"},
 		{"access_token fragment", "https://app.example/cb#access_token=abc123&token_type=bearer", "https://app.example/cb#access_token=****&token_type=bearer"},
 		{"semicolon fragment", "https://app.example/cb#a=1;access_token=abc123", "https://app.example/cb#a=1;access_token=****"},
@@ -83,8 +99,14 @@ func TestRedactTokenUserinfoFragmentAndKeys(t *testing.T) {
 	}
 	for _, tc := range exact {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Redact(tc.in); got != tc.want {
-				t.Fatalf("Redact(%q) = %q; want %q", tc.in, got, tc.want)
+			got := Redact(tc.in)
+			if got != tc.want {
+				t.Errorf("Redact(%q) = %q; want %q", tc.in, got, tc.want)
+			}
+			if strings.HasSuffix(tc.want, "[redacted]") {
+				if twice := Redact(got); twice != got {
+					t.Errorf("Redact(Redact(%q)) = %q; want idempotent %q", tc.in, twice, got)
+				}
 			}
 		})
 	}

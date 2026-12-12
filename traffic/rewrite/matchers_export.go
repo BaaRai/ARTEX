@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/url"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // CompiledMatchers wraps the compiled matcher state of a rewrite rule so
@@ -55,7 +57,7 @@ func ValidateHeaderTarget(name string) (string, error) { return headerTarget(nam
 func ValidateHeaderValue(v string) error { return headerValue(v) }
 
 // ValidToken reports whether s is an RFC 9110 token.
-func ValidToken(s string) bool { return validToken(s) }
+func ValidToken(s string) bool { return httpguts.ValidHeaderFieldName(s) }
 
 // ParsePathQuery parses a path and query starting with '/'.
 func ParsePathQuery(s string) (*url.URL, bool) { return parsePathQuery(s) }
@@ -82,37 +84,5 @@ func Fingerprint(key, b []byte) string {
 
 // HasConnectionHeader reports whether name is listed in the Connection header.
 func HasConnectionHeader(h http.Header, canonicalName string) bool {
-	for _, v := range h.Values("Connection") {
-		for _, part := range splitComma(v) {
-			if http.CanonicalHeaderKey(part) == canonicalName {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func splitComma(s string) []string {
-	var out []string
-	start := 0
-	for i := 0; i <= len(s); i++ {
-		if i == len(s) || s[i] == ',' {
-			part := trimOWS(s[start:i])
-			if part != "" {
-				out = append(out, part)
-			}
-			start = i + 1
-		}
-	}
-	return out
-}
-
-func trimOWS(s string) string {
-	for len(s) > 0 && (s[0] == ' ' || s[0] == '\t') {
-		s = s[1:]
-	}
-	for len(s) > 0 && (s[len(s)-1] == ' ' || s[len(s)-1] == '\t') {
-		s = s[:len(s)-1]
-	}
-	return s
+	return httpguts.HeaderValuesContainsToken(h.Values("Connection"), canonicalName)
 }

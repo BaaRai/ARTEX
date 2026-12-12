@@ -2,12 +2,40 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
+
+// maxWaiverReasonRunes caps an operator sign-off reason. The reason is stored in
+// the goal payload and rendered into the planner prompt (agent/planner.go), so an
+// unbounded value would be copied into every plan for that task.
+const maxWaiverReasonRunes = 500
+
+// waiverReason validates an operator sign-off reason: non-empty after trimming,
+// bounded, and free of control characters. A NUL byte in particular is rejected
+// here because PostgreSQL text cannot store it (the write would fail with a raw
+// storage error instead of a 400).
+func waiverReason(raw string) (string, error) {
+	reason := strings.TrimSpace(raw)
+	if reason == "" {
+		return "", fmt.Errorf("waiving a goal requires a reason")
+	}
+	if n := utf8.RuneCountInString(reason); n > maxWaiverReasonRunes {
+		return "", fmt.Errorf("waiver reason is %d characters; the maximum is %d", n, maxWaiverReasonRunes)
+	}
+	for _, r := range reason {
+		if unicode.IsControl(r) {
+			return "", fmt.Errorf("waiver reason must not contain control characters")
+		}
+	}
+	return reason, nil
+}
 
 // Human CRUD endpoints for the overview "Goal Management" card. They write the same goal nodes
 // as the agent-side set_goals tool, but the entry point here is a human editing in the UI;
@@ -78,8 +106,11 @@ func (s *Server) addGoal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, goalDTO(node))
 }
 
-// editGoal manually edits a goal's text (and vulnclass): update the store → record a "user
-// changed the goal from old to new" trigger to wake the planner → revive the task so it adjusts direction.
+// editGoal manually edits a goal's text (and vulnclass), or — with
+// {"state":"abandoned","reason":"…"} — waives the goal: an operator sign-off that
+// the goal is settled without verified agent evidence (the prove_goal verification
+// gate stays untouched for agents). Update the store → record a trigger to wake
+// the planner → revive the task so it re-judges completion against the remaining goals.
 func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
@@ -100,9 +131,66 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Text      string `json:"text"`
 		VulnClass string `json:"vulnclass"`
+		State     string `json:"state"`
+		Reason    string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	// Operator waiver: settle the goal as abandoned with a recorded reason,
+	// preserving the goal record and its audit trail (unlike delete). The
+	// prove_goal verification gate is not involved — this is an explicit human
+	// sign-off, and only an open goal can be waived.
+	if body.State == "abandoned" {
+		reason, err := waiverReason(body.Reason)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if strings.TrimSpace(body.Text) != "" || strings.TrimSpace(body.VulnClass) != "" {
+			writeErr(w, 400, "a waiver cannot also edit text or vulnclass; use a separate request")
+			return
+		}
+		node, err := t.Store.GetNode(gid)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if node == nil || node.Kind != db.KindGoal {
+			writeErr(w, 404, "goal not found")
+			return
+		}
+		if node.State != "open" {
+			writeErr(w, 409, fmt.Sprintf("only an open goal can be waived (goal is %q)", node.State))
+			return
+		}
+		// Notify with the text the store actually waived: a concurrent edit can
+		// change the goal between reading it above and the atomic update, and the
+		// planner must be told about the goal that really closed.
+		waivedText, err := t.Store.WaiveGoal(gid, reason, s.approver(r))
+		if err != nil {
+			// A concurrent edit or settle can slip between the state check above and
+			// the atomic update. That is a conflict, not a server error.
+			if cur, gerr := t.Store.GetNode(gid); gerr == nil && cur != nil && cur.Kind == db.KindGoal && cur.State != "open" {
+				writeErr(w, 409, fmt.Sprintf("only an open goal can be waived (goal is %q)", cur.State))
+				return
+			}
+			writeErr(w, 500, err.Error())
+			return
+		}
+		t.NotifyGoalWaived(waivedText, reason) // record an "operator signed off goal" trigger and wake the planner
+		s.reviveTask(t)                        // same as add: revive the task to re-judge the remaining goals
+		updated, _ := t.Store.GetNode(gid)
+		if updated == nil {
+			writeErr(w, 500, "failed to read the goal back after waiver")
+			return
+		}
+		writeJSON(w, 200, goalDTO(updated))
+		return
+	}
+	if body.State != "" {
+		writeErr(w, 400, "state must be \"abandoned\" (operator waiver with a reason); editing text/vulnclass uses a request without state")
 		return
 	}
 	text := strings.TrimSpace(body.Text)
@@ -119,8 +207,20 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "goal not found")
 		return
 	}
+	// Only an open goal has an editable payload. A settled goal (met or waived)
+	// carries its sign-off inside that payload and the update replaces the whole
+	// payload, so editing it here would silently erase who settled it, when, and
+	// why. The store enforces the same guard for a request that races this check.
+	if node.State != "open" {
+		writeErr(w, 409, fmt.Sprintf("only an open goal can be edited (goal is %q); a settled goal keeps its sign-off", node.State))
+		return
+	}
 	oldText := goalDTO(node).Text
 	if err := t.Store.UpdateGoalPayload(gid, text, strings.TrimSpace(body.VulnClass)); err != nil {
+		if cur, _ := t.Store.GetNode(gid); cur != nil && cur.Kind == db.KindGoal && cur.State != "open" {
+			writeErr(w, 409, fmt.Sprintf("only an open goal can be edited (goal is %q); a settled goal keeps its sign-off", cur.State))
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}

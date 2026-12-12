@@ -42,3 +42,47 @@ func TestGuardPrePostHooksRefreshStatefulLeaseHeartbeat(t *testing.T) {
 		t.Fatalf("expected postToolUse(err) heartbeat reset (beat=0, age=450, stale=false), got %+v", sts)
 	}
 }
+
+func TestGuardPreToolUseEnforcesStatefulCheckWithoutInterceptor(t *testing.T) {
+	sg := intercept.NewStatefulTargetGuard()
+	// Intent 10 holds the mutation lease for api.lab.local; intent 20 must be blocked.
+	sg.RecordBaseline("task-g", "api.lab.local")
+	if ok, _ := sg.AcquireMutationLease("task-g", "api.lab.local", 10); !ok {
+		t.Fatal("initial lease acquire failed")
+	}
+
+	evLease := hook.Event{
+		ToolName: "WebFetch",
+		Input:    json.RawMessage(`{"url":"https://api.lab.local/mutate","method":"POST"}`),
+	}
+	evNoBaseline := hook.Event{
+		ToolName: "WebFetch",
+		Input:    json.RawMessage(`{"url":"https://fresh.lab.local/mutate","method":"POST"}`),
+	}
+	evReadOnly := hook.Event{
+		ToolName: "WebFetch",
+		Input:    json.RawMessage(`{"url":"https://api.lab.local/status","method":"GET"}`),
+	}
+	ctx := intercept.WithStatefulActor(intercept.WithStatefulGuard(context.Background(), sg), "task-g", 20)
+
+	for _, tc := range []struct {
+		name string
+		g    *Guard
+	}{
+		{"nil interceptor (New)", New()},
+		{"target-only nil interceptor", NewTargetOnly(nil)},
+		{"target-only inactive gate", NewTargetOnly(intercept.New(nil))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if res := tc.g.preToolUse(ctx, evLease); res.Decision != "block" {
+				t.Fatalf("expected stateful mutation lease block, got %+v", res)
+			}
+			if res := tc.g.preToolUse(ctx, evNoBaseline); res.Decision != "block" {
+				t.Fatalf("expected stateful missing-baseline block, got %+v", res)
+			}
+			if res := tc.g.preToolUse(ctx, evReadOnly); res.Decision == "block" {
+				t.Fatalf("read-only GET should not be blocked, got %+v", res)
+			}
+		})
+	}
+}

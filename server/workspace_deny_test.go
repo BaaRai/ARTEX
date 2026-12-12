@@ -1,13 +1,76 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
+
+func TestWorkspaceDeniesDeleteStaging(t *testing.T) {
+	dir := t.TempDir()
+	s := newTestWorkspaceServer(dir)
+	const stage = "traffic/_delete_staging/hosts-123"
+	const journal = stage + "/journal.json"
+	mustWriteFile(t, filepath.Join(dir, journal), "original")
+
+	for _, path := range []string{"traffic/_delete_staging", "TRAFFIC/_DELETE_STAGING", "traffic/_delete_staging. ", stage, journal} {
+		if _, ok := s.wsResolveConfined(path); ok {
+			t.Errorf("resolved private path %q", path)
+		}
+	}
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"list":     wsDo(t, "GET", "/api/workspace/list?path="+stage, s.wsList),
+		"read":     wsDo(t, "GET", "/api/workspace/read?path="+journal, s.wsRead),
+		"download": wsDo(t, "GET", "/api/workspace/download?path="+journal, s.wsDownload),
+		"mkdir":    doJSONReq(t, "POST", "/api/workspace/mkdir", map[string]string{"path": stage + "/new"}, s.wsMkdir),
+		"write":    doJSONReq(t, "POST", "/api/workspace/write", map[string]string{"path": journal, "content": "changed"}, s.wsWrite),
+		"upload":   doUploadReq(t, s, stage, "journal.json", "changed"),
+		"delete":   wsDo(t, "DELETE", "/api/workspace/delete?path="+stage, s.wsDelete),
+	} {
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s returned %d, want 400", name, rec.Code)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, journal)); err != nil || string(data) != "original" {
+		t.Fatalf("journal changed: %q, err=%v", data, err)
+	}
+}
+
+func TestWorkspaceListHidesPrivateTrees(t *testing.T) {
+	dir := t.TempDir()
+	s := newTestWorkspaceServer(dir)
+	for _, path := range append(slices.Clone(workspaceDeniedPrefixes), "traffic/host", "traffic/_delete_staging-note") {
+		if err := os.MkdirAll(filepath.Join(dir, path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, want := range map[string][]string{
+		"":        {"traffic"},
+		"traffic": {"traffic/_delete_staging-note", "traffic/host"},
+	} {
+		rec := wsDo(t, "GET", "/api/workspace/list?path="+path, s.wsList)
+		var result struct {
+			Path    string    `json:"path"`
+			Entries []wsEntry `json:"entries"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != 200 {
+			t.Fatalf("list %q returned %d, err=%v", path, rec.Code, err)
+		}
+		var got []string
+		for _, entry := range result.Entries {
+			got = append(got, entry.Path)
+		}
+		if result.Path != path || !slices.Equal(got, want) {
+			t.Errorf("list %q returned path %q and entries %q, want %q", path, result.Path, got, want)
+		}
+	}
+}
 
 func TestWorkspaceDeniesPlatformPaths(t *testing.T) {
 	dir := t.TempDir()
@@ -141,5 +204,68 @@ func TestWorkspaceDeleteKeepsPlatformPathsAndBlobsAreDenied(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, rel)); err == nil {
 			t.Errorf("%s still exists after its delete", rel)
 		}
+	}
+}
+
+// egress-audit holds proxy audit logs, the runner-owned resolver file
+// (_resolver/resolv.conf), and capture CA certs. The workspace file manager
+// must reject listing, reading, writing, creating dirs, and deleting inside it.
+func TestWorkspaceDeniesEgressAuditAndResolverFile(t *testing.T) {
+	dir := t.TempDir()
+	resolverDir := filepath.Join(dir, "egress-audit", "_resolver")
+	if err := os.MkdirAll(resolverDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolverPath := filepath.Join(resolverDir, "resolv.conf")
+	orig := "nameserver 192.0.2.53\noptions edns0\n"
+	if err := os.WriteFile(resolverPath, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{m: &Manager{dir: dir}}
+
+	for _, rel := range []string{
+		"egress-audit",
+		"egress-audit/_resolver",
+		"egress-audit/_resolver/resolv.conf",
+		"egress-audit/task1/egress.jsonl",
+		"EGRESS-AUDIT/_resolver/resolv.conf",
+		"egress-audit./_resolver/resolv.conf",
+	} {
+		if _, ok := s.wsResolveConfined(rel); ok {
+			t.Errorf("wsResolveConfined(%q) succeeded, want refusal", rel)
+		}
+		for name, h := range map[string]http.HandlerFunc{"list": s.wsList, "read": s.wsRead, "download": s.wsDownload} {
+			rec := httptest.NewRecorder()
+			h(rec, httptest.NewRequest(http.MethodGet, "/api/workspace/"+name+"?path="+url.QueryEscape(rel), nil))
+			if rec.Code != 400 {
+				t.Errorf("%s %q: status=%d, want 400", name, rel, rec.Code)
+			}
+		}
+		recWrite := httptest.NewRecorder()
+		s.wsWrite(recWrite, httptest.NewRequest(http.MethodPost, "/api/workspace/write", strings.NewReader(`{"path":"`+rel+`","content":"nameserver 198.51.100.1\n"}`)))
+		if recWrite.Code != 400 {
+			t.Errorf("write %q: status=%d, want 400", rel, recWrite.Code)
+		}
+		recMkdir := httptest.NewRecorder()
+		s.wsMkdir(recMkdir, httptest.NewRequest(http.MethodPost, "/api/workspace/mkdir", strings.NewReader(`{"path":"`+rel+`"}`)))
+		if recMkdir.Code != 400 {
+			t.Errorf("mkdir %q: status=%d, want 400", rel, recMkdir.Code)
+		}
+		recDel := httptest.NewRecorder()
+		s.wsDelete(recDel, httptest.NewRequest(http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape(rel), nil))
+		if recDel.Code != 400 {
+			t.Errorf("delete %q: status=%d, want 400", rel, recDel.Code)
+		}
+	}
+
+	if err := os.Symlink(filepath.Join(dir, "egress-audit"), filepath.Join(dir, "audit-alias")); err == nil {
+		if _, ok := s.wsResolveConfined("audit-alias/_resolver/resolv.conf"); ok {
+			t.Error("symlink alias to egress-audit resolved")
+		}
+	}
+
+	got, err := os.ReadFile(resolverPath)
+	if err != nil || string(got) != orig {
+		t.Fatalf("resolver file was modified or removed: content=%q err=%v", got, err)
 	}
 }

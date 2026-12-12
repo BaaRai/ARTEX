@@ -208,3 +208,29 @@ func TestCheckURLDualStackAndIPv6Policy(t *testing.T) {
 		t.Fatalf("ResolveAndCheck(Never public IPv6) = %v, want denial", err)
 	}
 }
+
+// A declared literal must not override main's Kubernetes/metadata deny prefixes.
+func TestHostInScopePreservesNeverPrefixes(t *testing.T) {
+	p, err := NewEgressPolicy("task", []string{"owned.invalid"}, []string{"0.0.0.0/0"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Never = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	p.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.1.2.3")}, nil
+	}
+	if p.HostInScope("10.1.2.3") {
+		t.Fatal("declaration allowed a Never prefix")
+	}
+	if !p.HostInScope("198.51.100.1") {
+		t.Fatal("ordinary approved IP lost")
+	}
+	for _, host := range []string{"10.1.2.3", "owned.invalid"} {
+		if _, err := p.ResolveAndCheck(t.Context(), host); err == nil {
+			t.Fatalf("dial allowed %s", host)
+		}
+		if err := p.CheckURL(t.Context(), "http://"+host+"/"); err == nil {
+			t.Fatalf("URL allowed %s", host)
+		}
+	}
+}

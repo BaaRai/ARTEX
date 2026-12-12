@@ -35,7 +35,7 @@ type DiscoveryArtifact struct {
 func (a DiscoveryArtifact) MissingChecks() []string {
 	var missing []string
 	if strings.TrimSpace(a.WordlistRun.Wordlist) == "" || a.WordlistRun.EntriesTested < MinDiscoveryWordlistEntries {
-		missing = append(missing, fmt.Sprintf("(a) wordlist_run with non-empty wordlist (e.g. skills/api-recon/wordlists/api.txt) and entries_tested >= %d", MinDiscoveryWordlistEntries))
+		missing = append(missing, fmt.Sprintf("(a) wordlist_run with non-empty wordlist (e.g. /opt/wordlists/api.txt) and entries_tested >= %d", MinDiscoveryWordlistEntries))
 	}
 	if len(nonEmptyTrimmed(a.NestedPaths)) == 0 {
 		missing = append(missing, "(b) nested_paths under discovered routes")
@@ -162,14 +162,6 @@ type storedDiscoveryCoverage struct {
 	art     DiscoveryArtifact
 }
 
-func isDiscoveryCoverageNode(n *db.Node) (DiscoveryArtifact, bool) {
-	sc, ok := decodeDiscoveryCoverageNode(n)
-	if !ok {
-		return DiscoveryArtifact{}, false
-	}
-	return sc.art, true
-}
-
 func decodeDiscoveryCoverageNode(n *db.Node) (storedDiscoveryCoverage, bool) {
 	if n == nil || n.Kind != db.KindFact {
 		return storedDiscoveryCoverage{}, false
@@ -192,10 +184,6 @@ func decodeDiscoveryCoverageNode(n *db.Node) (storedDiscoveryCoverage, bool) {
 		host:    host,
 		art:     *p.Artifact,
 	}, true
-}
-
-func hasCompleteDiscoveryCoverage(ts *db.ExplorationStore) bool {
-	return hasCompleteDiscoveryCoverageForClaim(ts, "")
 }
 
 func hasCompleteDiscoveryCoverageForClaim(ts *db.ExplorationStore, claimText string) bool {

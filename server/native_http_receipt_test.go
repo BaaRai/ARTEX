@@ -402,7 +402,7 @@ func TestNativeHTTPReceiptCoalescedFollower(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tr, recorder := s.httpToolTransport(ctx, "flight", httpExec{URL: target.URL, UseRecordingProxy: true})
+		tr, recorder := s.httpToolTransport(ctx, "flight", s.chooseHTTPToolProxy(httpExec{URL: target.URL, UseRecordingProxy: true}))
 		if !recorder {
 			t.Fatal("expected local recorder")
 		}

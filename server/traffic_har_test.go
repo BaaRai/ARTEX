@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -142,6 +143,32 @@ func TestTrafficHAREndpointsRoundTripFilterAndErrors(t *testing.T) {
 	decoded, err := base64.StdEncoding.DecodeString(entry.Response.Content.Text)
 	if err != nil || !bytes.Equal(decoded, binPayload) {
 		t.Fatalf("exported binary bytes mismatch: got=%x err=%v", decoded, err)
+	}
+
+	// Both endpoints use the same time bounds, including timezone offsets.
+	bounds := url.Values{"since": {"2026-06-01T10:00:05+02:00"}, "until": {"2026-06-01T03:00:10-05:00"}}
+	for _, endpoint := range []string{"/api/traffic", "/api/traffic/export/har"} {
+		wTime := request(http.MethodGet, endpoint+"?"+bounds.Encode(), "")
+		if wTime.Code != http.StatusOK {
+			t.Fatalf("%s time filter: status=%d body=%s", endpoint, wTime.Code, wTime.Body)
+		}
+		if endpoint == "/api/traffic" {
+			if err := json.Unmarshal(wTime.Body.Bytes(), &listResp); err != nil || listResp.Total != 1 || len(listResp.Exchanges) != 1 || listResp.Exchanges[0].Host != "har-b.example" {
+				t.Fatalf("time-filtered list = %+v, err=%v", listResp, err)
+			}
+		} else {
+			var doc traffic.HAR
+			if err := json.Unmarshal(wTime.Body.Bytes(), &doc); err != nil || doc.Log == nil || len(doc.Log.Entries) != 1 || doc.Log.Entries[0].Request.URL != entry.Request.URL {
+				t.Fatalf("time-filtered export = %+v, err=%v", doc.Log, err)
+			}
+		}
+		for _, name := range []string{"since", "until"} {
+			// A timezone is required; never silently widen a malformed filter.
+			wBad := request(http.MethodGet, endpoint+"?"+url.Values{name: {"2026-06-01T08:00:00"}}.Encode(), "")
+			if wBad.Code != http.StatusBadRequest || !strings.Contains(wBad.Body.String(), name) {
+				t.Fatalf("%s invalid %s: status=%d body=%s", endpoint, name, wBad.Code, wBad.Body)
+			}
+		}
 	}
 
 	// Re-importing the exported HAR via HTTP is idempotent.

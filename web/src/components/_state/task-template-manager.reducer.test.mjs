@@ -24,9 +24,30 @@ test("deleting moves to another template from the old list and closes the confir
 });
 
 test("an update refreshes the draft but keeps the selection", () => {
-  const s = reduce([
-    { type: "templateSelected", template: tpl(3) },
-    { type: "templateUpdated", template: { ...tpl(3), name: "renamed" } },
-  ]);
+  const before = reduce([{ type: "templateSelected", template: tpl(3) }]);
+  const s = reduce(
+    [{ type: "templateUpdated", template: { ...tpl(3), name: "renamed" }, submitted: before.editor }],
+    before,
+  );
   assert.deepEqual([s.editor.selectedID, s.editor.draft.name], [3, "renamed"]);
+});
+
+for (const type of ["templateCreated", "templateUpdated"]) {
+  test(`${type} cannot overwrite a draft edited or selected during the request`, () => {
+    const before = reduce([{ type: "templateSelected", template: tpl(3) }]);
+    for (const action of [
+      { type: "draftChanged", patch: { name: "newer edit" } },
+      { type: "newStarted" },
+      { type: "templateSelected", template: tpl(4) },
+    ]) {
+      const changed = reduce([action], before);
+      assert.equal(reduce([{ type, template: tpl(3), submitted: before.editor }], changed), changed);
+    }
+  });
+}
+
+test("successful creation selects the saved template if its draft is still current", () => {
+  const before = reduce([{ type: "newStarted" }, { type: "draftChanged", patch: { name: "t3" } }]);
+  const after = reduce([{ type: "templateCreated", template: tpl(3), submitted: before.editor }], before);
+  assert.equal(after.editor.selectedID, 3);
 });

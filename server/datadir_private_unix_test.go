@@ -14,6 +14,9 @@ import (
 // at most 0600; a narrower mode is never widened; a missing noa is created 0700.
 func TestLockDownPrivateDataDirsNarrowsTree(t *testing.T) {
 	dir := t.TempDir()
+	index := filepath.Join(dir, "traffic", "_index")
+	mkModeDir(t, index, 0o755)
+	writeMode(t, filepath.Join(index, "index.sqlite"), 0o644)
 	tr := filepath.Join(dir, "transcripts")
 	mkModeDir(t, filepath.Join(tr, "exp1-main"), 0o755)
 	mkModeDir(t, tr, 0o755)
@@ -26,6 +29,8 @@ func TestLockDownPrivateDataDirsNarrowsTree(t *testing.T) {
 	if err := LockDownPrivateDataDirs(dir); err != nil {
 		t.Fatal(err)
 	}
+	wantMode(t, index, 0o700)
+	wantMode(t, filepath.Join(index, "index.sqlite"), 0o600)
 	wantMode(t, tr, 0o700)
 	wantMode(t, filepath.Join(tr, "exp1-main"), 0o700)
 	wantMode(t, filepath.Join(tr, "exp1-worker.jsonl"), 0o600)

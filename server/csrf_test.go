@@ -113,6 +113,7 @@ func TestCookieCSRFThroughRealMux(t *testing.T) {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
 		_, _ = m.pg.Exec(`DELETE FROM mcp_servers WHERE name LIKE $1`, prefix+"%")
 	}()
+	defer clearArtexPassword(t, m)()
 	s.setupMu.Lock()
 	s.setupToken = "setup-ok"
 	s.setupMu.Unlock()

@@ -3,15 +3,37 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/Autumn-27/artex/traffic"
 )
 
-func parseTrafficPageQuery(q url.Values) traffic.PageQuery {
+func parseTrafficTime(q url.Values, name string) (*int64, error) {
+	if q.Get(name) == "" {
+		return nil, nil
+	}
+	ts, err := time.Parse(time.RFC3339, q.Get(name))
+	if err != nil {
+		return nil, fmt.Errorf("%s must be an RFC 3339 timestamp with a timezone", name)
+	}
+	seconds := ts.Unix()
+	return &seconds, nil
+}
+
+func parseTrafficPageQuery(q url.Values) (traffic.PageQuery, error) {
+	since, err := parseTrafficTime(q, "since")
+	if err != nil {
+		return traffic.PageQuery{}, err
+	}
+	until, err := parseTrafficTime(q, "until")
+	if err != nil {
+		return traffic.PageQuery{}, err
+	}
 	return traffic.PageQuery{
 		Host:      q.Get("host"),
 		Method:    q.Get("method"),
@@ -22,9 +44,11 @@ func parseTrafficPageQuery(q url.Values) traffic.PageQuery {
 		Rewritten: q.Get("rewritten"),
 		RespMin:   int64(atoiDefault(q.Get("resp_min"), -1)),
 		RespMax:   int64(atoiDefault(q.Get("resp_max"), -1)),
+		Since:     since,
+		Until:     until,
 		Sort:      q.Get("sort"),
 		Order:     q.Get("order"),
-	}
+	}, nil
 }
 
 // importTrafficHAR accepts a raw HAR 1.2 JSON document (capped at decodeMaxBytes,
@@ -72,7 +96,11 @@ func (s *Server) exportTrafficHAR(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "traffic store is not available")
 		return
 	}
-	pq := parseTrafficPageQuery(r.URL.Query())
+	pq, err := parseTrafficPageQuery(r.URL.Query())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	doc, meta, err := tr.ExportHAR(pq, traffic.HARExportOptions{CreatorVersion: BuildVersion})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

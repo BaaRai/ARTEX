@@ -2,9 +2,18 @@
 
 import * as React from "react";
 
-import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
+import {
+  CpuIcon,
+  EraserIcon,
+  FlaskConicalIcon,
+  KeyboardIcon,
+  RadioTowerIcon,
+  SearchIcon,
+  ShieldAlertIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -16,12 +25,9 @@ import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
 import type { Settings } from "@/lib/types";
 
-import {
-  initialSystemSettingsPageState,
-  type SettingsSwitch,
-  systemSettingsPageReducer,
-} from "./_state/system-settings-page.reducer";
+import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
+import { SSRFVerificationCard } from "./ssrf-verification-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
@@ -43,6 +49,8 @@ export default function SystemSettingsPage() {
     apiKeys,
     globalProxy: globalProxyInput,
     runtime,
+    trafficRetention,
+    loadError,
     requests,
   } = state;
   const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
@@ -58,13 +66,14 @@ export default function SystemSettingsPage() {
   const savingProxy = requests.proxy.pending;
   const savingGlobalProxy = requests.globalProxy.pending;
   const savingWorkers = requests.workers.pending;
+  const savingRetention = requests.retention.pending;
+  const pruning = requests.prune.pending;
   const testing = requests.test.pending;
   const testingGlobalProxy = requests.globalProxyTest.pending;
   // Pure frontend preference: bypasses /api/settings, reads and writes localStorage directly.
   const sendMode = useChatSendMode();
 
   const apply = React.useCallback((s: Settings) => dispatch({ type: "settingsLoaded", settings: s }), []);
-  const setSwitch = (key: SettingsSwitch, value: boolean) => dispatch({ type: "switchChanged", key, value });
 
   const saveWorkers = () => {
     const n = Number(workers);
@@ -81,6 +90,40 @@ export default function SystemSettingsPage() {
       })
       .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
       .finally(() => dispatch({ type: "request/finished", key: "workers" }));
+  };
+
+  const saveRetention = () => {
+    const raw = trafficRetention.trim();
+    const days = Number(raw);
+    if (!raw || !Number.isInteger(days) || days < 0) {
+      toast.error(t("Retention must be a whole number of days (0 keeps traffic forever)"));
+      return;
+    }
+    dispatch({ type: "request/started", key: "retention" });
+    api
+      .setSettings({ traffic_retention_days: days })
+      .then((s) => {
+        apply(s);
+        dispatch({ type: "retentionSaved", days: s.traffic_retention_days ?? 0 });
+        toast.success(
+          days === 0
+            ? t("Traffic retention disabled; recorded traffic is kept forever")
+            : t("Traffic older than {days} days will be deleted", { days }),
+        );
+      })
+      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
+      .finally(() => dispatch({ type: "request/finished", key: "retention" }));
+  };
+
+  const pruneTraffic = () => {
+    dispatch({ type: "request/started", key: "prune" });
+    api
+      .trafficPrune()
+      .then((r) =>
+        toast.success(t("Deleted {count} traffic records older than the retention window", { count: r.deleted })),
+      )
+      .catch((e) => toast.error(t("Prune failed: {error}", { error: (e as Error).message })))
+      .finally(() => dispatch({ type: "request/finished", key: "prune" }));
   };
 
   const savePython = () => {
@@ -103,34 +146,36 @@ export default function SystemSettingsPage() {
       .finally(() => dispatch({ type: "request/finished", key: "save" }));
   };
 
-  React.useEffect(() => {
+  const loadSettings = React.useCallback(() => {
     api
       .settings()
       .then(apply)
-      .catch(() => undefined)
+      .catch((e: Error) => dispatch({ type: "loadFailed", error: e.message }))
       .finally(() => dispatch({ type: "loadFinished" }));
   }, [apply]);
 
+  React.useEffect(loadSettings, [loadSettings]);
+
   const toggleTraffic = (v: boolean) => {
-    setSwitch("trafficCapture", v); // optimistic
+    dispatch({ type: "switchChanged", key: "trafficCapture", value: v }); // optimistic
     dispatch({ type: "request/started", key: "save" });
     api
       .setSettings({ traffic_capture: v })
       .then(apply)
-      .catch(() => setSwitch("trafficCapture", !v)) // revert on failure
+      .catch(() => dispatch({ type: "switchChanged", key: "trafficCapture", value: !v })) // revert on failure
       .finally(() => dispatch({ type: "request/finished", key: "save" }));
   };
 
   const toggleInjectPlanner = (v: boolean) => {
-    setSwitch("injectPlanner", v); // optimistic
+    dispatch({ type: "switchChanged", key: "injectPlanner", value: v }); // optimistic
     api
       .setSettings({ constraints_inject_planner: v })
       .then(apply)
-      .catch(() => setSwitch("injectPlanner", !v)); // revert on failure
+      .catch(() => dispatch({ type: "switchChanged", key: "injectPlanner", value: !v })); // revert on failure
   };
 
   const toggleAgentTrafficBinding = (v: boolean) => {
-    setSwitch("agentTrafficBinding", v);
+    dispatch({ type: "switchChanged", key: "agentTrafficBinding", value: v });
     dispatch({ type: "request/started", key: "save" });
     api
       .setSettings({ agent_traffic_binding: v })
@@ -139,22 +184,22 @@ export default function SystemSettingsPage() {
         toast.success(v ? t("Enabled automatic agent traffic binding") : t("Disabled automatic agent traffic binding"));
       })
       .catch((e) => {
-        setSwitch("agentTrafficBinding", !v);
+        dispatch({ type: "switchChanged", key: "agentTrafficBinding", value: !v });
         toast.error(t("Save failed: {error}", { error: (e as Error).message }));
       })
       .finally(() => dispatch({ type: "request/finished", key: "save" }));
   };
 
   const toggleInjectWorker = (v: boolean) => {
-    setSwitch("injectWorker", v); // optimistic
+    dispatch({ type: "switchChanged", key: "injectWorker", value: v }); // optimistic
     api
       .setSettings({ constraints_inject_worker: v })
       .then(apply)
-      .catch(() => setSwitch("injectWorker", !v)); // revert on failure
+      .catch(() => dispatch({ type: "switchChanged", key: "injectWorker", value: !v })); // revert on failure
   };
 
   const toggleNoaCompaction = (v: boolean) => {
-    setSwitch("noaCompaction", v); // optimistic
+    dispatch({ type: "switchChanged", key: "noaCompaction", value: v }); // optimistic
     api
       .setSettings({ noa_compaction: v })
       .then((s) => {
@@ -166,7 +211,7 @@ export default function SystemSettingsPage() {
         );
       })
       .catch((e) => {
-        setSwitch("noaCompaction", !v); // revert on failure
+        dispatch({ type: "switchChanged", key: "noaCompaction", value: !v }); // revert on failure
         toast.error(t("Save failed: {error}", { error: (e as Error).message }));
       });
   };
@@ -353,7 +398,67 @@ export default function SystemSettingsPage() {
           </CardContent>
         </Card>
 
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <EraserIcon className="size-4" />
+              {t("Traffic retention")}
+            </CardTitle>
+            <CardDescription>
+              {t(
+                "Delete recorded HTTP traffic older than the retention window to bound disk growth. Findings keep their bound evidence copies. 0 keeps traffic forever.",
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex items-end gap-2">
+              <div className="flex flex-1 flex-col gap-1.5">
+                <Label htmlFor="traffic-retention" className="text-sm font-normal text-muted-foreground">
+                  {t("Retention (days)")}
+                </Label>
+                <Input
+                  id="traffic-retention"
+                  type="number"
+                  min={0}
+                  value={trafficRetention}
+                  disabled={!loaded || !!loadError || savingRetention || pruning}
+                  onChange={(e) => dispatch({ type: "retentionChanged", value: e.target.value })}
+                />
+              </div>
+              <Button
+                variant="outline"
+                disabled={!loaded || !!loadError || savingRetention || pruning}
+                onClick={saveRetention}
+              >
+                {savingRetention ? t("Saving…") : t("Save")}
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">{t("Prune now uses the saved retention window.")}</span>
+              <Button
+                variant="outline"
+                disabled={!loaded || !!loadError || savingRetention || pruning}
+                onClick={pruneTraffic}
+              >
+                {pruning ? t("Pruning…") : t("Prune now")}
+              </Button>
+            </div>
+            {loadError ? (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  {loadError}
+                  <Button variant="link" onClick={loadSettings}>
+                    {t("Retry")}
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            ) : null}
+          </CardContent>
+        </Card>
+
         <NoiseProfileCard />
+        <DNSLogCard />
+        <SSRFVerificationCard />
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
@@ -877,5 +982,119 @@ export default function SystemSettingsPage() {
         </Card>
       </div>
     </div>
+  );
+}
+
+function DNSLogCard() {
+  const [saved, setSaved] = React.useState<Awaited<ReturnType<typeof api.dnslogSettings>> | null>(null);
+  const [form, setForm] = React.useState({ enabled: false, server: "", domain: "" });
+  const [token, setToken] = React.useState<string | undefined>();
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const apply = React.useCallback((value: Awaited<ReturnType<typeof api.dnslogSettings>>) => {
+    setSaved(value);
+    setForm({ enabled: value.enabled, server: value.server, domain: value.domain });
+    setToken(undefined);
+    setError("");
+  }, []);
+  const load = React.useCallback(() => {
+    setBusy(true);
+    api
+      .dnslogSettings()
+      .then(apply)
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setBusy(false));
+  }, [apply]);
+  React.useEffect(load, [load]);
+  const dirty =
+    !saved ||
+    token !== undefined ||
+    form.enabled !== saved.enabled ||
+    form.server !== saved.server ||
+    form.domain !== saved.domain;
+  const save = async () => {
+    setBusy(true);
+    try {
+      apply(await api.setDNSLogSettings({ ...form, token }));
+      toast.success(t("Saved"));
+    } catch (e) {
+      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const test = async () => {
+    setBusy(true);
+    try {
+      await api.testDNSLog();
+      toast.success(t("Success"));
+    } catch (e) {
+      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card className="mb-4 break-inside-avoid md:mb-6" data-testid="dnslog-settings">
+      <CardHeader>
+        <CardTitle>DNSLog (Interactsh)</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        {error && <p role="alert">{error}</p>}
+        {!saved && (
+          <Button variant="outline" disabled={busy} onClick={load}>
+            {busy ? t("Loading…") : t("Reload")}
+          </Button>
+        )}
+        <div className="flex items-center justify-between">
+          <Label htmlFor="dnslog-enabled">{t("Enable")}</Label>
+          <Switch
+            id="dnslog-enabled"
+            checked={form.enabled}
+            disabled={!saved || busy}
+            onCheckedChange={(enabled) => setForm({ ...form, enabled })}
+          />
+        </div>
+        <Label htmlFor="dnslog-server">{t("URL")}</Label>
+        <Input
+          id="dnslog-server"
+          value={form.server}
+          placeholder="https://dnslog.example.com"
+          disabled={!saved || busy}
+          onChange={(e) => setForm({ ...form, server: e.target.value })}
+        />
+        <Label htmlFor="dnslog-domain">{t("Domain")}</Label>
+        <Input
+          id="dnslog-domain"
+          value={form.domain}
+          placeholder="callbacks.example.com"
+          disabled={!saved || busy}
+          onChange={(e) => setForm({ ...form, domain: e.target.value })}
+        />
+        <Label htmlFor="dnslog-token">{t("Token")}</Label>
+        <div className="flex gap-2">
+          <Input
+            id="dnslog-token"
+            type="password"
+            autoComplete="new-password"
+            value={token ?? ""}
+            placeholder={token === undefined && saved?.token_set ? t("Configured") : ""}
+            disabled={!saved || busy}
+            onChange={(e) => setToken(e.target.value)}
+          />
+          <Button variant="outline" disabled={!saved || busy} onClick={() => setToken("")}>
+            {t("Clear")}
+          </Button>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button disabled={!saved || busy || !dirty} onClick={() => void save()}>
+            {t("Save")}
+          </Button>
+          <Button variant="outline" disabled={!saved?.enabled || busy || dirty} onClick={() => void test()}>
+            {t("Test connection")}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
   );
 }

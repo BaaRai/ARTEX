@@ -56,12 +56,22 @@ type Task struct {
 	// TargetGate is the per-task opt-in of the approval gate for asset targets.
 	// false (default) = no gate, behaviour unchanged.
 	TargetGate bool `json:"target_gate"`
+	// Turbo is the per-task Turbo mode: while it is on, the approval requests of
+	// the task are accepted automatically and recorded as decided by Turbo. It
+	// is separate from TargetGate: the gate stays on and block rules still
+	// refuse. false (default) = every request waits for an operator.
+	Turbo bool `json:"turbo"`
 	// CoverageEnabled is the master switch of the "asset coverage" feature (default true). When false:
 	// do not compute/show test coverage, do not auto-accumulate task_scope (source=auto), do not open
 	// add_task_scope/list_untested_assets to the agent, and do not inject the coverage block into the
 	// situation view (the scope field is still kept). company associations (task_scope kind=company)
 	// are unrelated to this switch and never affected. See db/task_scope.go.
 	CoverageEnabled bool `json:"coverage_enabled"`
+	// TaskMode selects existential goal completion ("goal", default) vs
+	// Active-SLAM exhaustive frontier coverage ("coverage").
+	TaskMode            string   `json:"task_mode"`
+	CoverageProfile     string   `json:"coverage_profile,omitempty"`
+	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -170,6 +180,10 @@ type TaskCreateOptions struct {
 	// creation paths that do not care about the switch (orchestration spawn, old API) keep the
 	// original behavior. Only web task creation can explicitly pass false to turn it off.
 	CoverageEnabled *bool
+	// TaskMode selects "goal" (default) or "coverage" (Active-SLAM frontier gating).
+	TaskMode            string
+	CoverageProfile     string
+	CoverageRiskClasses []string
 	// InterceptRules are task-level asset interception rules, written into task_intercept_rules in the same transaction as the task at creation.
 	InterceptRules []TaskInterceptRuleInput
 	// LLMRotate enables per-intent round-robin rotation of the task's LLM chain
@@ -181,6 +195,12 @@ type TaskCreateOptions struct {
 	// defaults ON for any task with a scope (CompanyIDs or InterceptRules) and
 	// OFF for unscoped tasks; pass an explicit false pointer to opt out.
 	TargetGate *bool
+	// Turbo starts the task in Turbo mode. It is explicit: false (default)
+	// leaves every approval request to an operator. TurboChangedBy and
+	// TurboClientIP name who asked for it, for the task activity.
+	Turbo          bool
+	TurboChangedBy string
+	TurboClientIP  string
 	// CompanyScopeByAgent marks CompanyIDs supplied by an LLM orchestration tool
 	// (spawn_task) rather than an authenticated operator. The link is inserted
 	// approved_by_operator=false (coverage-only), except for a company whose
@@ -238,7 +258,18 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		opts.TimeoutSeconds = 0
 	}
 	opts.PlanHeartbeatSeconds = normalizeHeartbeat(opts.PlanHeartbeatSeconds)
+	taskMode, coverageProfile, coverageRiskClasses, err := NormalizeTaskModeAndCoverage(opts.TaskMode, opts.CoverageProfile, opts.CoverageRiskClasses)
+	if err != nil {
+		return nil, err
+	}
 	coverageEnabled := opts.CoverageEnabled == nil || *opts.CoverageEnabled
+	if taskMode == TaskModeCoverage {
+		coverageEnabled = true
+	}
+	riskClassesJSON, _ := json.Marshal(coverageRiskClasses)
+	if len(coverageRiskClasses) == 0 {
+		riskClassesJSON = []byte("[]")
+	}
 	var categoryName string
 	if opts.CategoryID != nil {
 		if *opts.CategoryID <= 0 {
@@ -268,8 +299,11 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		SourceTaskIDs:  append([]int64(nil), opts.SourceTaskIDs...),
 		CompanyIDs:     append([]int64(nil), opts.CompanyIDs...),
 		TimeoutSeconds: opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
-		PlanQuietMode:   quietMode,
-		CoverageEnabled: coverageEnabled,
+		PlanQuietMode:       quietMode,
+		CoverageEnabled:     coverageEnabled,
+		TaskMode:            taskMode,
+		CoverageProfile:     coverageProfile,
+		CoverageRiskClasses: coverageRiskClasses,
 	}
 	rotate := false
 	if opts.LLMRotate != nil {
@@ -285,10 +319,18 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
+	}
+	t.Turbo = opts.Turbo
+	if t.Turbo {
+		// A task created in Turbo mode records who asked for it, like a switch
+		// made later through the API.
+		if err := recordTurboChange(d, tx, expID, t.ID, false, true, opts.TurboChangedBy, opts.TurboClientIP); err != nil {
+			return nil, err
+		}
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
 		return nil, err
@@ -491,12 +533,19 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate); err != nil {
+	var rawRiskClasses []byte
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
 		return nil, err
+	}
+	if len(rawRiskClasses) > 0 {
+		_ = json.Unmarshal(rawRiskClasses, &t.CoverageRiskClasses)
+	}
+	if t.TaskMode == "" {
+		t.TaskMode = TaskModeGoal
 	}
 	t.Pinned = t.PinnedAt != nil
 	return &t, nil
@@ -543,14 +592,17 @@ type TaskPatch struct {
 	PlanQuietMode *bool
 	// TargetGate flips the per-task target-gate opt-in; nil = leave unchanged.
 	TargetGate *bool
-	ChangedBy  string
-	ClientIP   string
+	// Turbo flips the per-task Turbo mode; nil = leave unchanged.
+	Turbo     *bool
+	ChangedBy string
+	ClientIP  string
 }
 
-// UpdateTask applies a metadata patch and records target gate changes in task activity.
+// UpdateTask applies a metadata patch and records target gate and Turbo mode
+// changes in task activity.
 // Re-pinning an already pinned task preserves its original position.
 func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
-	if patch.TargetGate == nil {
+	if patch.TargetGate == nil && patch.Turbo == nil {
 		return updateTask(d, id, patch)
 	}
 	tx, err := d.Begin()
@@ -560,8 +612,10 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 	defer tx.Rollback()
 
 	// Lock the row so concurrent patches record the value they actually replace.
-	var before bool
-	err = tx.QueryRow(`SELECT target_gate FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&before)
+	// The Turbo decisions lock the same row, so a switch off that commits here is
+	// never followed by an automatic decision.
+	var before, turboBefore bool
+	err = tx.QueryRow(`SELECT target_gate, turbo FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&before, &turboBefore)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -589,10 +643,33 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 			return nil, err
 		}
 	}
+	if turboBefore != task.Turbo {
+		if err := recordTurboChange(d, tx, task.ExplorationID, id, turboBefore, task.Turbo, patch.ChangedBy, patch.ClientIP); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return task, nil
+}
+
+// recordTurboChange appends the task activity of a Turbo mode switch: who
+// switched it and from where, in the transaction that commits the switch.
+func recordTurboChange(d *DB, tx *sql.Tx, explorationID, taskID int64, before, after bool, changedBy, clientIP string) error {
+	metadata, err := json.Marshal(map[string]any{
+		"task_id": taskID, "changed_by": changedBy, "client_ip": clientIP,
+		"before": before, "after": after,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = d.Exploration(explorationID).appendActivity(tx, Activity{
+		Worker: "system", Kind: "turbo_changed",
+		Summary:  fmt.Sprintf("Turbo mode changed from %t to %t", before, after),
+		Metadata: metadata,
+	})
+	return err
 }
 
 func updateTask(q queryRower, id int64, patch TaskPatch) (*Task, error) {
@@ -605,9 +682,10 @@ func updateTask(q queryRower, id int64, patch TaskPatch) (*Task, error) {
 	END,
 	plan_quiet_mode = CASE WHEN $5::boolean THEN $6 ELSE plan_quiet_mode END,
 	target_gate = CASE WHEN $7::boolean THEN $8 ELSE target_gate END,
-	target_gate_opt_out = CASE WHEN $7::boolean THEN (NOT $8) ELSE target_gate_opt_out END
+	target_gate_opt_out = CASE WHEN $7::boolean THEN (NOT $8) ELSE target_gate_opt_out END,
+	turbo = CASE WHEN $9::boolean THEN $10 ELSE turbo END
 WHERE id=$1 AND deleted_at IS NULL
-RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate))
+RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate, patch.Turbo != nil, patch.Turbo))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

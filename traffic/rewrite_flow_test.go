@@ -13,7 +13,6 @@ import (
 	"io"
 	"log"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -457,12 +456,18 @@ func TestRewriteTraceFailureRollsBack(t *testing.T) {
 // A transport error on a rewritten request clears its slot, keeps the host
 // intercepted, and logs neither the URL a rule wrote nor the error text.
 func TestRewriteRequestErrorRedactedAndCleared(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := ln.Addr().String()
-	ln.Close()
+	// Hold the target port while forcing a transport error. A closed port can
+	// be reused by startProxy, turning this into a request to the proxy itself.
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack fixture connection: %v", err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	t.Cleanup(target.Close)
+	dead := strings.TrimPrefix(target.URL, "http://")
 	tr, _, proxyURL := startProxy(t)
 	logs := captureLog(t)
 	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{ID: 3, Phase: rewrite.PhaseRequest,
@@ -476,7 +481,7 @@ func TestRewriteRequestErrorRedactedAndCleared(t *testing.T) {
 	if !strings.Contains(out, "rewritten request failed") || !strings.Contains(out, "host=127.0.0.1") || !strings.Contains(out, "rules=[3]") || !strings.Contains(out, "class=transport_error") {
 		t.Fatalf("log: %q", out)
 	}
-	for _, leak := range []string{"XYZ123", "client-path", dead, "refused"} {
+	for _, leak := range []string{"XYZ123", "client-path", dead, "EOF"} {
 		if strings.Contains(out, leak) {
 			t.Fatalf("log contains %q: %q", leak, out)
 		}
@@ -1040,7 +1045,7 @@ func TestRewriteIDCollisionClearsTrace(t *testing.T) {
 		},
 		"recordStreamStart": func(tr *Traffic) {
 			u, _ := url.Parse("https://c.example/ws")
-			f := &mproxy.Flow{Request: &mproxy.Request{Method: "GET", URL: u, Proto: "HTTP/1.1", Header: http.Header{}}, WebScoket: &mproxy.WebSocketData{}}
+			f := &mproxy.Flow{Request: &mproxy.Request{Method: "GET", URL: u, Proto: "HTTP/1.1", Header: http.Header{}}, WebSocket: &mproxy.WebSocketData{}}
 			tr.proxy.Addons[0].(*sink).WebSocketStart(f)
 		},
 	}

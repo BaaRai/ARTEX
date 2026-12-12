@@ -21,6 +21,7 @@ import {
   TargetIcon,
 } from "lucide-react";
 
+import { DreamerFacts } from "@/components/dreamer-facts";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter } from "@/components/ui/card";
@@ -30,6 +31,8 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Skeleton } from "@/components/ui/skeleton";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { formatFactScopeChips, parseFactScope } from "@/lib/coverage-frontier";
+import { isUnverifiedFact } from "@/lib/dreamer";
 import { setVisibleInterval } from "@/lib/polling";
 import { type Tone, toneClasses, toneDot } from "@/lib/status";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
@@ -116,6 +119,7 @@ const REL_LABEL: Record<string, string> = {
 const STATE_META: Record<string, Record<string, { label: string; tone: Tone }>> = {
   fact: {
     origin: { label: t("Start"), tone: "slate" },
+    unverified: { label: t("Unverified"), tone: "amber" },
     confirmed: { label: t("Confirmed"), tone: "green" },
     dismissed: { label: t("Dismissed"), tone: "slate" },
   },
@@ -195,7 +199,7 @@ const clockFmt = new Intl.DateTimeFormat(intlLocale, {
 function NodeStateBadge({ node }: { node: TaskNode }) {
   if (node.type === "goal") return <StatusBadge domain="goal" value={node.state} dot />;
   if (node.type === "intent") return <StatusBadge domain="intent" value={node.state} dot />;
-  const meta = STATE_META[node.type]?.[node.state];
+  const meta = STATE_META[node.type]?.[isUnverifiedFact(node) ? "unverified" : node.state];
   if (!meta) return null;
   return (
     <span
@@ -352,6 +356,8 @@ function BroadcastRow({
   const Icon = meta.icon;
   const ts = Date.parse(node.ts);
   const summary = summaryOf(node);
+  const factScope = kind === "fact" ? parseFactScope(node.payload) : { scope: null, warning: null };
+  const factScopeChips = factScope.scope ? formatFactScopeChips(factScope.scope) : [];
   const upstream = edges.filter((e) => e.dst === node.id).map((e) => ({ rel: e.rel, id: e.src }));
   const downstream = edges.filter((e) => e.src === node.id).map((e) => ({ rel: e.rel, id: e.dst }));
 
@@ -402,6 +408,26 @@ function BroadcastRow({
               <span className="ml-auto shrink-0 text-xs text-muted-foreground">{node.origin || "system"}</span>
             </div>
             <p className={cn("mt-1 text-sm", !open && "line-clamp-2")}>{summary || t("Node #{id}", { id: node.id })}</p>
+            {(factScopeChips.length > 0 || factScope.warning) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {factScopeChips.map((chip) => (
+                  <span
+                    key={chip}
+                    className="rounded border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                  >
+                    {chip}
+                  </span>
+                ))}
+                {factScope.warning && (
+                  <span
+                    title={factScope.warning}
+                    className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                  >
+                    {t("Unscoped negative")}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </button>
 
@@ -623,6 +649,10 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
           </Button>
         </div>
       </div>
+
+      {!query && (kinds.length === 0 || kinds.includes("fact")) && (
+        <DreamerFacts key={taskId} taskId={taskId} live={live} />
+      )}
 
       {/* Unread hint shown when away from the live seat */}
       {!atLive && pending > 0 && (

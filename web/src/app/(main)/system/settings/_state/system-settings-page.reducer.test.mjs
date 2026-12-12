@@ -18,6 +18,13 @@ const settings = {
   constraints_inject_planner: false,
 };
 
+test("traffic retention days round-trip through settings and edits", () => {
+  const loaded = reduce([{ type: "settingsLoaded", settings: { ...settings, traffic_retention_days: 30 } }]);
+  assert.equal(loaded.trafficRetention, "30");
+  assert.equal(reduce([{ type: "settingsLoaded", settings }]).trafficRetention, "0");
+  assert.equal(reduce([{ type: "retentionChanged", value: "7" }], loaded).trafficRetention, "7");
+});
+
 test("settingsLoaded keeps typed keys and returns the same state when nothing changed", () => {
   const typed = reduce([
     { type: "settingsLoaded", settings },
@@ -37,4 +44,23 @@ test("apiKeySaved applies settings and clears only that provider's input", () =>
   assert.deepEqual(s.apiKeys.brave, { set: true, input: "" });
   assert.equal(s.apiKeys.keenable.input, "k");
   assert.equal(s.switches.trafficCapture, true);
+});
+
+test("a dirty retention draft survives unrelated settings saves and syncs after its own save", () => {
+  const loaded = reduce([{ type: "settingsLoaded", settings: { ...settings, traffic_retention_days: 7 } }]);
+  const typed = reduce([{ type: "retentionChanged", value: "30" }], loaded);
+  const other = reduce([{ type: "settingsLoaded", settings: { ...settings, traffic_retention_days: 7 } }], typed);
+  assert.equal(other.trafficRetention, "30");
+  const saved = reduce([{ type: "retentionSaved", days: 30 }], typed);
+  assert.equal(saved.trafficRetention, "30");
+  assert.equal(saved.retentionDirty, false);
+  const reload = reduce([{ type: "settingsLoaded", settings: { ...settings, traffic_retention_days: 9 } }], saved);
+  assert.equal(reload.trafficRetention, "9");
+});
+
+test("a settings load failure keeps its error until a successful load", () => {
+  const failed = reduce([{ type: "loadFailed", error: "offline" }]);
+  assert.equal(failed.loadError, "offline");
+  const loaded = reduce([{ type: "settingsLoaded", settings }], failed);
+  assert.equal(loaded.loadError, "");
 });

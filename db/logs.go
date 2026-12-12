@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"slices"
 	"time"
 )
 
@@ -16,8 +18,13 @@ type DBLog struct {
 
 // InsertLog appends one log line and returns its auto-assigned id.
 func (d *DB) InsertLog(level, tag, text string) (int64, error) {
+	return d.InsertLogContext(context.Background(), level, tag, text)
+}
+
+// InsertLogContext is InsertLog with a caller-provided context.
+func (d *DB) InsertLogContext(ctx context.Context, level, tag, text string) (int64, error) {
 	var id int64
-	err := d.QueryRowContext(context.Background(),
+	err := d.QueryRowContext(ctx,
 		"INSERT INTO server_logs(level,tag,text) VALUES($1,$2,$3) RETURNING id",
 		level, tag, text,
 	).Scan(&id)
@@ -26,59 +33,40 @@ func (d *DB) InsertLog(level, tag, text string) (int64, error) {
 
 // RecentLogs returns the most recent limit rows, oldest-first.
 func (d *DB) RecentLogs(limit int) ([]*DBLog, error) {
-	rows, err := d.QueryContext(context.Background(),
-		`SELECT id, created_at, level, tag, text
+	return d.RecentLogsContext(context.Background(), limit)
+}
+
+// RecentLogsContext is RecentLogs with a caller-provided context.
+func (d *DB) RecentLogsContext(ctx context.Context, limit int) ([]*DBLog, error) {
+	return d.logsOldestFirst(ctx, `SELECT id, created_at, level, tag, text
 		   FROM server_logs
 		  ORDER BY id DESC
 		  LIMIT $1`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*DBLog
-	for rows.Next() {
-		l := &DBLog{}
-		if err := rows.Scan(&l.ID, &l.CreatedAt, &l.Level, &l.Tag, &l.Text); err != nil {
-			return nil, err
-		}
-		out = append(out, l)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// Reverse to oldest-first
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return out, nil
 }
 
 // ListLogsBefore returns up to limit rows with id < beforeID, oldest-first.
 func (d *DB) ListLogsBefore(beforeID int64, limit int) ([]*DBLog, error) {
-	rows, err := d.QueryContext(context.Background(),
-		`SELECT id, created_at, level, tag, text
+	return d.ListLogsBeforeContext(context.Background(), beforeID, limit)
+}
+
+// ListLogsBeforeContext is ListLogsBefore with a caller-provided context.
+func (d *DB) ListLogsBeforeContext(ctx context.Context, beforeID int64, limit int) ([]*DBLog, error) {
+	return d.logsOldestFirst(ctx, `SELECT id, created_at, level, tag, text
 		   FROM server_logs
 		  WHERE id < $1
 		  ORDER BY id DESC
 		  LIMIT $2`, beforeID, limit)
+}
+
+func (d *DB) logsOldestFirst(ctx context.Context, q string, args ...any) ([]*DBLog, error) {
+	out, err := queryListContext(ctx, d, func(rows *sql.Rows) (*DBLog, error) {
+		l := &DBLog{}
+		err := rows.Scan(&l.ID, &l.CreatedAt, &l.Level, &l.Tag, &l.Text)
+		return l, err
+	}, q, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []*DBLog
-	for rows.Next() {
-		l := &DBLog{}
-		if err := rows.Scan(&l.ID, &l.CreatedAt, &l.Level, &l.Tag, &l.Text); err != nil {
-			return nil, err
-		}
-		out = append(out, l)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// Reverse to oldest-first
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
+	slices.Reverse(out)
 	return out, nil
 }

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/testnet"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 )
@@ -353,18 +354,7 @@ func startRewriteProxy(t *testing.T, dir string) (*traffic.Traffic, string) {
 	}
 	go func() { _ = tr.Start() }()
 	t.Cleanup(func() { _ = tr.Close() })
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		c, err := net.Dial("tcp", addr)
-		if err == nil {
-			c.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("proxy did not listen on %s: %v", addr, err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testnet.WaitListening(t, addr)
 	return tr, "http://" + addr
 }
 

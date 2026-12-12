@@ -8,6 +8,7 @@ import (
 
 func TestValidateEnvRefusesReservedNames(t *testing.T) {
 	for _, k := range []string{"PATH", "path", "HTTP_PROXY", "https_proxy", "All_Proxy", "no_proxy",
+		"SSL_CERT_FILE", "curl_ca_bundle", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "node_extra_ca_certs",
 		"LD_PRELOAD", "LD_LIBRARY_PATH", "ld_audit", "BASH_ENV", "env", "GCONV_PATH", "PythonPath",
 		"SHELLOPTS", "PS4", "NODE_OPTIONS", "PERL5OPT", "GIT_SSH_COMMAND", "GLIBC_TUNABLES"} {
 		if err := ValidateEnv(map[string]string{k: "x"}); !errors.Is(err, ErrBadRequest) {

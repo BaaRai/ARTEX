@@ -66,7 +66,7 @@ type healthOp struct {
 type healthSync struct {
 	save       func(db.LLMHealth) error
 	clear      func(int64) error
-	retryAfter time.Duration // tests set a short delay; zero uses one second
+	retryAfter time.Duration // fixed at construction; tests use a short delay, zero uses one second
 	mu         sync.Mutex
 	writeMu    sync.Mutex // orders database calls; enqueue does not take it
 	pending    map[int64]healthOp
@@ -78,16 +78,24 @@ type healthSync struct {
 }
 
 func newHealthSync(ctx context.Context, save func(db.LLMHealth) error, clear func(int64) error) *healthSync {
+	return newHealthSyncRetry(ctx, save, clear, 0)
+}
+
+// newHealthSyncRetry is newHealthSync with the retry delay fixed before the
+// writer goroutine starts, so a test can shorten it without racing the loop,
+// which reads retryAfter on every pass.
+func newHealthSyncRetry(ctx context.Context, save func(db.LLMHealth) error, clear func(int64) error, retryAfter time.Duration) *healthSync {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	h := &healthSync{
-		save:    save,
-		clear:   clear,
-		pending: map[int64]healthOp{},
-		applied: map[int64]uint64{},
-		wake:    make(chan struct{}, 1),
-		done:    make(chan struct{}),
+		save:       save,
+		clear:      clear,
+		retryAfter: retryAfter,
+		pending:    map[int64]healthOp{},
+		applied:    map[int64]uint64{},
+		wake:       make(chan struct{}, 1),
+		done:       make(chan struct{}),
 	}
 	go h.loop(ctx)
 	return h

@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -215,5 +217,70 @@ func TestGhidraTools_ValidateFiltersAndRejectTraversalAddr(t *testing.T) {
 	}
 	if called {
 		t.Fatal("sidecar was called despite invalid tool arguments")
+	}
+}
+
+func TestDropUnconfiguredGhidraTools(t *testing.T) {
+	ts := ghidraToolSet(t)
+	all := ts.WorkerTools()
+
+	t.Setenv("ARTEX_GHIDRA_URL", "")
+	filtered := ts.DropUnconfiguredGhidraTools(all)
+	for _, tool := range filtered {
+		if strings.HasPrefix(tool.Name(), "ghidra_") {
+			t.Fatalf("unexpected ghidra tool %q when ARTEX_GHIDRA_URL is unset", tool.Name())
+		}
+	}
+	if len(filtered) >= len(all) {
+		t.Fatalf("expected ghidra tools to be removed: got %d of %d", len(filtered), len(all))
+	}
+
+	t.Setenv("ARTEX_GHIDRA_URL", "http://127.0.0.1:9090")
+	kept := ts.DropUnconfiguredGhidraTools(all)
+	if len(kept) != len(all) {
+		t.Fatalf("expected all %d tools when configured, got %d", len(all), len(kept))
+	}
+}
+
+func TestGhidraJob_WaitsServerSideUntilDone(t *testing.T) {
+	oldInterval := ghidraJobPollInterval
+	ghidraJobPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { ghidraJobPollInterval = oldInterval })
+
+	var polls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := polls.Add(1)
+		switch n {
+		case 1:
+			_, _ = io.WriteString(w, `{"job_id":"j1","status":"queued"}`)
+		case 2:
+			_, _ = io.WriteString(w, `{"job_id":"j1","status":"running"}`)
+		default:
+			_, _ = io.WriteString(w, `{"job_id":"j1","status":"done"}`)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+
+	ts := ghidraToolSet(t)
+	res := callGuardTool(t, ts.ghidraJob(), `{"job_id":"j1","wait_seconds":5}`)
+	if res.IsError {
+		t.Fatalf("ghidra_job failed: %s", res.Flatten())
+	}
+	if !strings.Contains(res.Flatten(), `"status":"done"`) {
+		t.Fatalf("expected done status after waiting, got %s", res.Flatten())
+	}
+	if polls.Load() != 3 {
+		t.Fatalf("expected 3 polls until done, got %d", polls.Load())
+	}
+
+	// wait_seconds=0 performs a single instant check even when running.
+	polls.Store(0)
+	res0 := callGuardTool(t, ts.ghidraJob(), `{"job_id":"j1","wait_seconds":0}`)
+	if res0.IsError {
+		t.Fatalf("ghidra_job instant check failed: %s", res0.Flatten())
+	}
+	if !strings.Contains(res0.Flatten(), `"status":"queued"`) || polls.Load() != 1 {
+		t.Fatalf("expected 1 instant queued poll, got polls=%d body=%s", polls.Load(), res0.Flatten())
 	}
 }

@@ -63,3 +63,55 @@ func TestDockerfileBaseImagesArePinnedByDigest(t *testing.T) {
 		}
 	}
 }
+
+// Dockerfile.worker must install the same pinned ffuf release and SHA-256
+// checksums as the main Dockerfile, verify sha256sum before extracting, and
+// place the binary on /usr/local/bin/ffuf alongside /opt/wordlists.
+func TestWorkerDockerfilePinsFfufMatchingMainDockerfile(t *testing.T) {
+	parseArgs := func(path string) (string, map[string]string) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		args := map[string]string{}
+		for _, line := range strings.Split(text, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if !strings.HasPrefix(trimmed, "ARG ") {
+				continue
+			}
+			kv := strings.TrimSpace(strings.TrimPrefix(trimmed, "ARG "))
+			k, v, ok := strings.Cut(kv, "=")
+			if ok {
+				args[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+		return text, args
+	}
+
+	_, mainArgs := parseArgs(filepath.Join("..", "Dockerfile"))
+	workerText, workerArgs := parseArgs(filepath.Join("..", "Dockerfile.worker"))
+
+	sha256Re := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	for _, key := range []string{"FFUF_VERSION", "FFUF_SHA256_AMD64", "FFUF_SHA256_ARM64"} {
+		want := mainArgs[key]
+		got := workerArgs[key]
+		if want == "" {
+			t.Fatalf("Dockerfile missing ARG %s", key)
+		}
+		if got == "" {
+			t.Fatalf("Dockerfile.worker missing ARG %s", key)
+		}
+		if got != want {
+			t.Errorf("Dockerfile.worker %s = %q, want %q (matching Dockerfile)", key, got, want)
+		}
+		if strings.Contains(key, "SHA256") && !sha256Re.MatchString(got) {
+			t.Errorf("Dockerfile.worker %s = %q is not a 64-hex SHA-256 digest", key, got)
+		}
+	}
+	for _, needle := range []string{"sha256sum", "/usr/local/bin/ffuf", "FFUF_WORDLISTS_DIR=/opt/wordlists"} {
+		if !strings.Contains(workerText, needle) {
+			t.Errorf("Dockerfile.worker missing expected %q", needle)
+		}
+	}
+}

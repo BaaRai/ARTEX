@@ -4,14 +4,22 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/Autumn-27/artex/internal/managementnet"
 )
 
 // neverCIDRs are never reachable through a task's proxy, whatever its scope, in
 // both backends. It includes the unspecified addresses (0.0.0.0/8, ::), which
 // reach the proxy's own host, and IPv4-mapped IPv6. Each backend adds its own
 // networks and the NAT64 forms of the denied IPv4 ranges (withNAT64Never).
-var neverCIDRs = []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "168.63.129.16/32", "100.100.100.200/32",
-	"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128"}
+var neverCIDRs = func() []string {
+	cidrs := []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "168.63.129.16/32", "100.100.100.200/32",
+		"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128"}
+	for _, p := range managementnet.Prefixes() {
+		cidrs = append(cidrs, p.String())
+	}
+	return cidrs
+}()
 
 // nat64WKP is the NAT64 well-known prefix (RFC 6052): a NAT64 gateway connects
 // 64:ff9b::a.b.c.d to the IPv4 address a.b.c.d.

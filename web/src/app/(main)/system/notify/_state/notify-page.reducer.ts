@@ -6,7 +6,7 @@ import {
   requestReducer,
 } from "@/lib/reducers/request";
 import { setSlice } from "@/lib/reducers/slice";
-import type { NotificationChannel, NotificationMeta } from "@/lib/types";
+import type { NotificationChannel, NotificationMeta, Settings } from "@/lib/types";
 
 import type { ChannelForm } from "../_components/channel-fields";
 
@@ -25,6 +25,11 @@ export type GlobalSettings = {
   assetsMax: string;
 };
 
+type NotificationSettings = Pick<
+  Settings,
+  "notify_public_base_url" | "notify_digest_interval_min" | "notify_summary_max_runes" | "notify_assets_max_shown"
+>;
+
 export type NotifyRequestKey = "save" | "test" | "globalSave";
 
 export type NotifyPageState = {
@@ -32,12 +37,17 @@ export type NotifyPageState = {
   channels: NotificationChannel[];
   editor: ChannelEditor;
   globals: GlobalSettings;
+  globalLoad: "loading" | "ready" | "failed";
   requests: Requests<NotifyRequestKey>;
 };
 
 export type NotifyPageAction =
   | RequestAction<NotifyRequestKey>
   | { type: "metaLoaded"; meta: NotificationMeta }
+  | { type: "globalsLoaded"; meta: NotificationMeta; settings: NotificationSettings }
+  | { type: "globalsLoadFailed" }
+  | { type: "globalsRetried" }
+  | { type: "globalsSaved"; settings: NotificationSettings }
   | { type: "channelsLoaded"; channels: NotificationChannel[] }
   | { type: "newChannelOpened"; form: ChannelForm }
   | { type: "editChannelOpened"; channel: NotificationChannel }
@@ -54,6 +64,7 @@ export function initNotifyPageState(form: ChannelForm): NotifyPageState {
     channels: [],
     editor: { open: false, editing: null, form },
     globals: { baseURL: "", digestMin: "", summaryMax: "", assetsMax: "" },
+    globalLoad: "loading",
     requests: createRequests(["save", "test", "globalSave"]),
   };
 }
@@ -84,9 +95,36 @@ export function notifyPageReducer(state: NotifyPageState, action: NotifyPageActi
     return setSlice(state, "requests", requestReducer(state.requests, action));
   }
   switch (action.type) {
-    case "metaLoaded": {
-      const { public_base_url: baseURL, digest_interval_min: digestMin } = action.meta;
-      return { ...state, meta: action.meta, globals: { ...state.globals, baseURL, digestMin } };
+    // Channel edits refresh statistics and metadata, never the global form's draft.
+    case "metaLoaded":
+      return { ...state, meta: action.meta };
+    case "globalsLoaded":
+      if (state.globalLoad !== "loading") return state;
+      return {
+        ...state,
+        globalLoad: "ready",
+        globals: {
+          baseURL: action.meta.public_base_url,
+          digestMin: action.meta.digest_interval_min,
+          summaryMax: String(action.settings.notify_summary_max_runes ?? ""),
+          assetsMax: String(action.settings.notify_assets_max_shown ?? ""),
+        },
+      };
+    case "globalsLoadFailed":
+      return state.globalLoad === "loading" ? { ...state, globalLoad: "failed" } : state;
+    case "globalsRetried":
+      return state.globalLoad === "failed" ? { ...state, globalLoad: "loading" } : state;
+    case "globalsSaved": {
+      const { settings } = action;
+      return {
+        ...state,
+        globals: {
+          baseURL: settings.notify_public_base_url ?? state.globals.baseURL,
+          digestMin: String(settings.notify_digest_interval_min ?? state.globals.digestMin),
+          summaryMax: String(settings.notify_summary_max_runes ?? state.globals.summaryMax),
+          assetsMax: String(settings.notify_assets_max_shown ?? state.globals.assetsMax),
+        },
+      };
     }
     case "channelsLoaded":
       return { ...state, channels: action.channels };
@@ -107,6 +145,7 @@ export function notifyPageReducer(state: NotifyPageState, action: NotifyPageActi
       };
     }
     case "globalsChanged":
+      if (state.globalLoad !== "ready" || state.requests.globalSave.pending) return state;
       return { ...state, globals: { ...state.globals, ...action.patch } };
     case "pushToggled":
       return state.meta ? { ...state, meta: { ...state.meta, enabled: action.enabled } } : state;

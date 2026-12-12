@@ -340,3 +340,73 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 		t.Fatalf("proxy audit log missing after Delete: err=%v", err)
 	}
 }
+
+// TestDockerSandboxE2EDenyRule covers the sandbox half of #802 with real
+// containers: a task-level block rule reaches the egress proxy and refuses a
+// host the task scope allows, and a blocked literal IP is refused even though
+// its CIDR is in scope. Enable like the other e2e tests:
+//
+//	ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run E2EDenyRule -v
+func TestDockerSandboxE2EDenyRule(t *testing.T) {
+	if os.Getenv("ARTEX_SANDBOX_DOCKER_TEST") != "1" {
+		t.Skip("set ARTEX_SANDBOX_DOCKER_TEST=1 to run live Docker worker isolation tests")
+	}
+	wsRoot := t.TempDir()
+	auditRoot := t.TempDir()
+	_ = os.Chmod(wsRoot, 0o755)
+	_ = os.Chmod(auditRoot, 0o755)
+	backend := NewDockerBackend(DockerConfig{
+		SocketPath:        "/var/run/docker.sock",
+		WorkerImage:       DefaultWorkerImage,
+		ProxyImage:        DefaultProxyImage,
+		WorkspaceRoot:     wsRoot,
+		HostWorkspaceRoot: wsRoot,
+		AuditRoot:         auditRoot,
+		HostAuditRoot:     auditRoot,
+		TaskNetPrefix:     "artex-test-task-",
+		EgressNet:         "artex-test-egress-net",
+	})
+	ctx := context.Background()
+	if err := backend.Ping(ctx); err != nil {
+		t.Fatalf("docker ping failed: %v", err)
+	}
+	taskID := fmt.Sprintf("deny-%d", time.Now().Unix()%100000)
+	t.Cleanup(func() {
+		_ = backend.Delete(context.Background(), taskID)
+		backend.removeNetwork(context.Background(), "artex-test-egress-net")
+	})
+	dir := filepath.Join(wsRoot, taskID)
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(dir, 0o777)
+
+	res, err := backend.Exec(ctx, taskID, ExecRequest{
+		Argv: []string{"bash", "-c", `
+			echo "DOMAIN=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' http://blocked.example.com/ 2>/dev/null || echo ERR)"
+			echo "IP=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' http://203.0.113.5/ 2>/dev/null || echo ERR)"
+			echo "ALLOWED=$(curl -sS -m 3 -o /dev/null -w '%{http_code}' http://203.0.113.6/ 2>/dev/null || echo ERR)"
+		`},
+		Workdir:      "/workspace",
+		TimeoutMS:    30000,
+		ScopeDomains: []string{"example.com"},
+		ScopeCIDRs:   []string{"203.0.113.0/24"},
+		DenyRules: []DenyRule{
+			{Kind: "domain_suffix", Pattern: "blocked.example.com"},
+			{Kind: "exact_ip", Pattern: "203.0.113.5"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("exec failed: %v", err)
+	}
+	t.Logf("deny-rule probe:\n%s", res.Stdout)
+	if !strings.Contains(res.Stdout, "DOMAIN=403") {
+		t.Fatalf("blocked domain not refused by the proxy:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
+	}
+	if !strings.Contains(res.Stdout, "IP=403") {
+		t.Fatalf("blocked IP not refused by the proxy:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
+	}
+	if strings.Contains(res.Stdout, "ALLOWED=403") {
+		t.Fatalf("an in-scope IP that no block rule matches was refused:\n%s", res.Stdout)
+	}
+}

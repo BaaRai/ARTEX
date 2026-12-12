@@ -215,8 +215,16 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 		return err
 	}
 	// No open goals: preserve direct/goalless callers without inventing work or declaring completion.
+	// Uncovered frontier cells of a coverage-mode task are unfinished work all the
+	// same, so that round is held to the acceptance check below.
+	uncovered := 0
 	if after.OpenGoals == 0 {
-		return nil
+		if uncovered, err = tools.coverageFrontierOpen(); err != nil {
+			return err
+		}
+		if uncovered == 0 {
+			return nil
+		}
 	}
 	if after.Ready > 0 || after.Running > 0 || after.Done > before.Done {
 		return ts.SavePlanningProgress(ctx, after, "active", "Verified runnable/running work or worker completion", nil)
@@ -229,13 +237,16 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 		toolErrors = append(toolErrors, "waiting declaration became invalid: "+err.Error())
 	}
 	detail := fmt.Sprintf("open_goals=%d ready=%d running=%d; terminal=%s. No valid wait was registered. Use add_intent for a useful non-duplicate authorized step, or report_planning_wait with existing prerequisite IDs. Do not mark unmet goals complete.", after.OpenGoals, after.Ready, after.Running, terminal)
+	if uncovered > 0 {
+		detail = fmt.Sprintf("uncovered_frontier_cells=%d %s", uncovered, detail)
+	}
 	if len(toolErrors) > 0 {
 		detail += " Tool failures: " + strings.Join(toolErrors, "; ")
 	}
 	if refused {
 		detail = "provider refused the request; do not automatically retry. " + detail
 	}
-	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && after.OpenGoals > 0}
+	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0)}
 }
 
 const planningRoundContract = `

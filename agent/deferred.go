@@ -21,7 +21,7 @@ import (
 // breakpoint entirely (#809: planner/mainagent/chat rebilled the whole prompt
 // every round on instances without global MCP servers).
 func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary int) {
-	sysText += def.FindingGuidance + def.SkillIndex
+	sysText += def.FindingGuidance + def.SkillIndex + def.DNSLogGuidance + def.SSRFVerificationGuidance
 	block := actool.RenderDeferredToolsBlock(def.GlobalNames)
 	if block == "" {
 		s := []string{sysText}

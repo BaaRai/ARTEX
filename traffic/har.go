@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"golang.org/x/net/http/httpguts"
 )
 
 const (
@@ -323,7 +324,7 @@ func parseHAREntry(entry HAREntry) (parsedHARExchange, error) {
 	u.User = nil
 
 	method := strings.ToUpper(strings.TrimSpace(entry.Request.Method))
-	if method == "" || !validHeaderName(method) {
+	if method == "" || !httpguts.ValidHeaderFieldName(method) {
 		return parsedHARExchange{}, fmt.Errorf("invalid request method %q", entry.Request.Method)
 	}
 	if entry.Response.Status < 0 || entry.Response.Status > 999 {
@@ -488,7 +489,7 @@ func formatHARHeaders(headers []HARHeader, checkHeader string) (formatted string
 		if strings.HasPrefix(name, ":") {
 			continue
 		}
-		if !validHeaderName(name) {
+		if !httpguts.ValidHeaderFieldName(name) {
 			return "", "", false, fmt.Errorf("invalid header name %q", h.Name)
 		}
 		if strings.ContainsAny(h.Value, "\r\n\x00") {
@@ -947,7 +948,7 @@ func appendParsedHeaders(dst []HARHeader, lines []string) []HARHeader {
 			continue
 		}
 		name := strings.TrimSpace(line[:colon])
-		if name == "" || !validHeaderName(name) {
+		if name == "" || !httpguts.ValidHeaderFieldName(name) {
 			continue
 		}
 		val := strings.TrimSpace(line[colon+1:])

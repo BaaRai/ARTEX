@@ -49,6 +49,23 @@ func clampNonNegative(n int) int {
 
 func (t *ToolSet) ghidraClient() *ghidra.Client { return ghidra.FromEnv() }
 
+// DropUnconfiguredGhidraTools removes the ghidra_* tools when ARTEX_GHIDRA_URL
+// is unset so workers do not carry 7 unusable tool schemas on every turn.
+// WorkerTools() still includes them for DB catalog seeding (toolcatalog.go).
+func (t *ToolSet) DropUnconfiguredGhidraTools(tools []actool.CoreTool) []actool.CoreTool {
+	if t.ghidraClient().Configured() {
+		return tools
+	}
+	out := tools[:0:0]
+	for _, tool := range tools {
+		if strings.HasPrefix(tool.Name(), "ghidra_") {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
+}
+
 func ghidraUnavailable(err error) (actool.Result, error) {
 	if errors.Is(err, ghidra.ErrNotConfigured) {
 		return actool.Errorf("Ghidra is not configured: set ARTEX_GHIDRA_URL to the ghidra-headless-rest sidecar (for example http://ghidra:9090) and restart ARTEX"), nil
@@ -156,28 +173,71 @@ func baseName(p string) string {
 	return p
 }
 
+var ghidraJobPollInterval = 2 * time.Second
+
+func ghidraJobRunning(raw json.RawMessage) bool {
+	var st struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(raw, &st) != nil {
+		return false
+	}
+	s := strings.ToLower(strings.TrimSpace(st.Status))
+	return s == "queued" || s == "running"
+}
+
 func (t *ToolSet) ghidraJob() actool.CoreTool {
 	return readTool(
 		"ghidra_job",
-		"Poll one Ghidra analysis job: status (queued|running|done|failed|cancelled|interrupted), progress and metadata. Analysis of a large binary takes minutes; poll with this instead of re-uploading. When it returns done, query the results with ghidra_functions, ghidra_decompile, ghidra_strings or ghidra_attack_surface.",
+		"Wait server-side for a Ghidra analysis job to finish (or return status immediately when wait_seconds=0). Default wait_seconds=60, max 300; returns status (queued|running|done|failed|cancelled|interrupted), progress and metadata without burning turns polling. When it returns done, query results with ghidra_functions, ghidra_decompile, ghidra_strings or ghidra_attack_surface.",
 		obj(map[string]any{
-			"job_id": str("job id returned by ghidra_analyze"),
+			"job_id":       str("job id returned by ghidra_analyze"),
+			"wait_seconds": intp("optional seconds to wait server-side for completion (default 60, max 300, 0 = instant check)"),
 		}, "job_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				JobID string `json:"job_id"`
+				JobID       string `json:"job_id"`
+				WaitSeconds *int   `json:"wait_seconds"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf("invalid input: " + err.Error()), nil
 			}
 			c := t.ghidraClient()
-			ctx, cancel := context.WithTimeout(ctx, ghidraPollTimeout)
-			defer cancel()
-			res, err := c.Job(ctx, a.JobID)
-			if err != nil {
-				return ghidraUnavailable(err)
+			if !c.Configured() {
+				return ghidraUnavailable(ghidra.ErrNotConfigured)
 			}
-			return actool.Text(clipToolJSON(res)), nil
+			waitSecs := 60
+			if a.WaitSeconds != nil {
+				waitSecs = clampNonNegative(*a.WaitSeconds)
+				if waitSecs > 300 {
+					waitSecs = 300
+				}
+			}
+			deadline := time.Now().Add(time.Duration(waitSecs) * time.Second)
+			reqCtx, cancel := context.WithTimeout(ctx, max(ghidraPollTimeout, time.Duration(waitSecs)*time.Second+15*time.Second))
+			defer cancel()
+			backoff := ghidraJobPollInterval
+			for {
+				res, err := c.Job(reqCtx, a.JobID)
+				if err != nil {
+					return ghidraUnavailable(err)
+				}
+				if waitSecs == 0 || !ghidraJobRunning(res) || !time.Now().Before(deadline) {
+					return actool.Text(clipToolJSON(res)), nil
+				}
+				sleep := min(backoff, time.Until(deadline))
+				if sleep <= 0 {
+					return actool.Text(clipToolJSON(res)), nil
+				}
+				timer := time.NewTimer(sleep)
+				select {
+				case <-reqCtx.Done():
+					timer.Stop()
+					return actool.Text(clipToolJSON(res)), nil
+				case <-timer.C:
+				}
+				backoff = min(backoff*2, 5*time.Second)
+			}
 		})
 }
 

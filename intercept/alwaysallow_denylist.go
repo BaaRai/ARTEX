@@ -23,15 +23,16 @@ var alwaysAllowDenylist = func() map[string]bool {
 		"env command builtin exec eval source . nohup timeout nice ionice stdbuf setsid chroot unshare nsenter " +
 			"systemd-run su sudo doas pkexec runuser setpriv sg watch busybox toybox xargs parallel make gmake " +
 			"mapfile trap script find ssh scp sftp rsync socat ncat nc netcat flock strace ltrace gdb " +
-			"taskset chrt unbuffer rlwrap firejail bwrap proot proxychains torsocks tar zip vim vi nvim emacs less more man",
+			"taskset chrt unbuffer rlwrap firejail bwrap proot proxychains torsocks tar zip vim vi nvim emacs less more man tmux",
 		// package managers and build tools: run package scripts and hooks
 		"npm npx pnpm yarn bunx corepack pip pipx uv uvx poetry conda composer gem bundle bundler rake cargo go " +
 			"mvn gradle dotnet apt apt-get dpkg dnf yum rpm pacman apk brew snap flatpak",
 		// version control and build generators: run hooks, aliases and script files
 		"git cmake ctest cpack",
 		// tools whose flags run code chosen by the caller: a prefix covers every flag
-		// (sqlmapapi: sqlmap's REST API server; argvProgramName strips its .py launcher)
-		"sqlmap sqlmapapi sqlite nmap",
+		// (sqlmapapi: sqlmap's REST API server; argvProgramName strips its .py launcher;
+		// ffuf: -input-cmd executes a shell command)
+		"sqlmap sqlmapapi sqlite nmap ffuf",
 		// orchestration: run images, playbooks and plans
 		"docker docker-compose podman nerdctl kubectl helm ansible ansible-playbook terraform pulumi vagrant",
 		// destructive

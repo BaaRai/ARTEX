@@ -61,26 +61,36 @@ export default function NotifyPage() {
   const testing = state.requests.test.pending;
 
   const globalSaving = state.requests.globalSave.pending;
+  const globalDisabled = state.globalLoad !== "ready" || globalSaving;
   const { baseURL, digestMin, summaryMax, assetsMax } = state.globals;
 
-  const load = React.useCallback(() => {
-    api
-      .notifyMeta()
-      .then((m) => dispatch({ type: "metaLoaded", meta: m }))
-      .catch((e) => toast.error(t("Failed to load notification settings: {error}", { error: (e as Error).message })));
-    // The two render limits are not part of /notify/meta; they are only exposed through /api/settings.
-    api
-      .settings()
-      .then((s) =>
-        dispatch({
-          type: "globalsChanged",
-          patch: {
-            summaryMax: String(s.notify_summary_max_runes ?? ""),
-            assetsMax: String(s.notify_assets_max_shown ?? ""),
-          },
-        }),
-      )
-      .catch((e) => toast.error(t("Failed to load message limits: {error}", { error: (e as Error).message })));
+  React.useEffect(() => {
+    if (state.globalLoad !== "loading") return;
+    let active = true;
+    // Both reads are needed before the URL (including an intentional empty URL) can be safely submitted.
+    async function loadGlobals() {
+      const [metadata, settings] = await Promise.allSettled([api.notifyMeta(), api.settings()]);
+      if (!active) return;
+      if (metadata.status === "fulfilled") dispatch({ type: "metaLoaded", meta: metadata.value });
+      if (metadata.status === "rejected") {
+        const message = metadata.reason instanceof Error ? metadata.reason.message : String(metadata.reason);
+        toast.error(t("Failed to load notification settings: {error}", { error: message }));
+        dispatch({ type: "globalsLoadFailed" });
+      } else if (settings.status === "rejected") {
+        const message = settings.reason instanceof Error ? settings.reason.message : String(settings.reason);
+        toast.error(t("Failed to load message limits: {error}", { error: message }));
+        dispatch({ type: "globalsLoadFailed" });
+      } else {
+        dispatch({ type: "globalsLoaded", meta: metadata.value, settings: settings.value });
+      }
+    }
+    void loadGlobals();
+    return () => {
+      active = false;
+    };
+  }, [state.globalLoad]);
+
+  const loadChannels = React.useCallback(() => {
     // Channel-list load failures must be reported: failing silently would render as "no channels at all",
     // and users would think their config was lost — scarier than a straight-up error.
     api
@@ -88,12 +98,27 @@ export default function NotifyPage() {
       .then((channels) => dispatch({ type: "channelsLoaded", channels }))
       .catch((e) => toast.error(t("Failed to load channels: {error}", { error: (e as Error).message })));
   }, []);
+  React.useEffect(loadChannels, [loadChannels]);
+
+  function refreshChannels() {
+    loadChannels();
+    api
+      .notifyMeta()
+      .then((m) => dispatch({ type: "metaLoaded", meta: m }))
+      .catch((e) => toast.error(t("Failed to load notification settings: {error}", { error: (e as Error).message })));
+  }
+
+  const draft = React.useRef<ChannelForm | null>(null);
   React.useEffect(() => {
-    load();
-  }, [load]);
+    if (open && !editing) draft.current = form;
+  }, [open, editing, form]);
 
   function setF(patch: Partial<ChannelForm>) {
+    if (!editing) draft.current = { ...form, ...patch };
     dispatch({ type: "formFieldChanged", patch });
+  }
+  function openAdd() {
+    dispatch({ type: "newChannelOpened", form: draft.current ?? emptyForm(meta?.kinds[0]?.kind ?? "dingtalk") });
   }
 
   // buildConfig turns form state into the channel config.
@@ -175,9 +200,10 @@ export default function NotifyPage() {
       } else {
         await api.notifyCreateChannel(payload);
         toast.success(t("Channel added"));
+        draft.current = null;
         dispatch({ type: "editorOpenChanged", open: false });
       }
-      load();
+      refreshChannels();
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     } finally {
@@ -204,7 +230,7 @@ export default function NotifyPage() {
       await api.notifyDeleteChannel(ch.id);
       toast.success(t("Deleted: {name}", { name: ch.name }));
       dispatch({ type: "editorOpenChanged", open: false });
-      load();
+      refreshChannels();
     } catch (e) {
       toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
     }
@@ -213,7 +239,7 @@ export default function NotifyPage() {
   async function toggleEnabled(ch: NotificationChannel) {
     try {
       await api.notifyUpdateChannel(ch.id, { enabled: !ch.enabled });
-      load();
+      refreshChannels();
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
     }
@@ -233,6 +259,7 @@ export default function NotifyPage() {
   }
 
   async function saveGlobal() {
+    if (globalDisabled) return;
     // Checked before anything is sent: the backend applies the fields of one PUT in order,
     // so a 400 on a limit would leave the URL and digest interval already saved.
     if (limitInvalid(summaryMax, SUMMARY_LIMIT_MAX)) {
@@ -250,9 +277,9 @@ export default function NotifyPage() {
       if (Number.isFinite(n) && n > 0) patch.notify_digest_interval_min = n;
       if (summaryMax.trim() !== "") patch.notify_summary_max_runes = Number(summaryMax);
       if (assetsMax.trim() !== "") patch.notify_assets_max_shown = Number(assetsMax);
-      await api.setSettings(patch);
+      const settings = await api.setSettings(patch);
+      dispatch({ type: "globalsSaved", settings });
       toast.success(t("Saved"));
-      load();
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     } finally {
@@ -323,6 +350,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-base">{t("Link-back URL")}</Label>
             <Input
               id="n-base"
+              disabled={globalDisabled}
               placeholder="https://artex.example.com"
               value={baseURL}
               onChange={(e) => dispatch({ type: "globalsChanged", patch: { baseURL: e.target.value } })}
@@ -335,6 +363,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-digest">{t("Digest interval (minutes)")}</Label>
             <Input
               id="n-digest"
+              disabled={globalDisabled}
               type="number"
               min={1}
               max={1440}
@@ -348,6 +377,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-summary-max">{t("Summary length (characters)")}</Label>
             <Input
               id="n-summary-max"
+              disabled={globalDisabled}
               type="number"
               min={0}
               max={SUMMARY_LIMIT_MAX}
@@ -365,6 +395,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-assets-max">{t("Assets listed per finding")}</Label>
             <Input
               id="n-assets-max"
+              disabled={globalDisabled}
               type="number"
               min={0}
               max={ASSETS_LIMIT_MAX}
@@ -381,9 +412,15 @@ export default function NotifyPage() {
             </p>
           </div>
           <div className="sm:col-span-2">
-            <Button onClick={saveGlobal} disabled={globalSaving}>
-              {t("Save global settings")}
-            </Button>
+            {state.globalLoad === "failed" ? (
+              <Button variant="outline" onClick={() => dispatch({ type: "globalsRetried" })}>
+                {t("Retry")}
+              </Button>
+            ) : (
+              <Button onClick={saveGlobal} disabled={globalDisabled}>
+                {state.globalLoad === "loading" ? t("Loading…") : t("Save global settings")}
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -398,9 +435,7 @@ export default function NotifyPage() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <button
               type="button"
-              onClick={() =>
-                dispatch({ type: "newChannelOpened", form: emptyForm(meta?.kinds[0]?.kind ?? "dingtalk") })
-              }
+              onClick={openAdd}
               className="text-foreground/70 border-foreground/70 hover:bg-muted/60 hover:shadow-sm flex min-h-[130px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed transition"
             >
               <PlusIcon className="size-6" />

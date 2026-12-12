@@ -17,7 +17,7 @@ func TestRecordFactSummaryContract(t *testing.T) {
 	tool := tools.recordFact()
 	for _, input := range []string{
 		`{}`, `null`, `[]`,
-		`{"summary":""}`, `{"summary":"   "}`,
+		`{"summary":""}`, `{"summary":"   "}`, `{"summary":"\u00a0"}`,
 		`{"summary":"must not substitute","facts":[]}`,
 		`{"summary":"must not substitute","facts":null}`,
 		`{"summary":"must not inherit","facts":[{"detail":"missing summary"}]}`,
@@ -166,9 +166,25 @@ func TestRecordFactStrictFields(t *testing.T) {
 func TestRecordFactSchemaMatchesStrings(t *testing.T) {
 	props := factItemSchema()["properties"].(map[string]any)
 	summary := regexp.MustCompile(props["summary"].(map[string]any)["pattern"].(string))
-	for _, value := range []string{"", " ", "\t\r\n", "\u00a0\u0085", "\u2003\u3000", "conclusion", "  observed  ", "line one\nline two", " \n trailing\n ", "a\u2028b", "漏洞已确认"} {
+	// The summary pattern is ASCII-only (see factASCIISpace); the handler's
+	// strings.TrimSpace, not the pattern, is the runtime guard. Wherever
+	// TrimSpace keeps a non-empty string, schema and runtime must agree …
+	for _, value := range []string{"", " ", "conclusion", "  observed  ", "line one\nline two", " \n trailing\n ", "a\u2028b", "漏洞已确认"} {
 		if got, want := summary.MatchString(value), strings.TrimSpace(value) != ""; got != want {
 			t.Errorf("summary %q: schema=%v runtime=%v", value, got, want)
+		}
+	}
+	// … but no in-subset pattern can refuse a whitespace-ONLY summary while
+	// still admitting a mid-summary newline (classes may not list a newline,
+	// and escaped forms are rejected outside classes on grammar-compiling
+	// stacks), so these pass the schema on purpose and recordOneFact's
+	// TrimSpace refuse them at runtime — the documented gap, asserted here.
+	for _, gap := range []string{"\n", "\t\r\n", "\v\f", "\u00a0\u0085", "\u2003\u3000"} {
+		if !summary.MatchString(gap) {
+			t.Errorf("summary %q: schema rejects — grammar-subset invariant changed", gap)
+		}
+		if strings.TrimSpace(gap) != "" {
+			t.Errorf("summary gap %q: TrimSpace unexpectedly non-empty", gap)
 		}
 	}
 	id := regexp.MustCompile(factAssetIDSchema()["pattern"].(string))
@@ -184,6 +200,19 @@ func TestRecordFactSchemaMatchesStrings(t *testing.T) {
 	} {
 		if err := actool.ValidateInput(recordFactSchema(), json.RawMessage(input)); err != nil {
 			t.Errorf("numeric-string compatibility rejected: %v", err)
+		}
+	}
+}
+
+// Some OpenAI-compatible gateways rewrite tool schemas and answer with an
+// empty completion instead of an error when a negated character class lists
+// non-ASCII whitespace, so the summary pattern must stay in ASCII.
+func TestFactSummaryPatternASCII(t *testing.T) {
+	props := factItemSchema()["properties"].(map[string]any)
+	pattern := props["summary"].(map[string]any)["pattern"].(string)
+	for _, r := range pattern {
+		if r >= 0x80 {
+			t.Errorf("summary pattern must stay ASCII-only; found U+%04X in %q", r, pattern)
 		}
 	}
 }

@@ -112,7 +112,7 @@ func TestSideLongExchangeAndSnapshotCompactionAreBounded(t *testing.T) {
 			calls, answers := 0, 0
 			var final llm.CompletionRequest
 			p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-				if r.Thinking == "disabled" {
+				if IsSummaryRequest(r) {
 					calls++
 					if len(r.Tools) != 0 || EstimateInputTokens(r)+r.MaxTokens > 32000 || !utf8.ValidString(r.Messages[0].Text()) {
 						t.Fatal("unsafe summary request")
@@ -161,7 +161,7 @@ func TestSideOverflowRecoveryOnceAndFailureUsage(t *testing.T) {
 		t.Run(fmt.Sprint(twice), func(t *testing.T) {
 			answers, summaries := 0, 0
 			p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-				if r.Thinking == "disabled" {
+				if IsSummaryRequest(r) {
 					summaries++
 					return assistant("summary"), "end_turn", llm.Usage{InputTokens: 3}, nil
 				}
@@ -210,7 +210,7 @@ func TestSideSummaryCancellationAndFailureDoNotAdvanceMemory(t *testing.T) {
 			p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 				calls++
 				usage := llm.Usage{InputTokens: 9}
-				if r.Thinking != "disabled" {
+				if !IsSummaryRequest(r) {
 					t.Fatal("failed summary continued to answer")
 				}
 				switch mode {
@@ -251,7 +251,7 @@ func TestSideSummaryCallCapAndStaticBudget(t *testing.T) {
 	calls := 0
 	p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		calls++
-		if r.Thinking != "disabled" {
+		if !IsSummaryRequest(r) {
 			t.Fatal("oversized request answered")
 		}
 		return assistant("bounded summary"), "end_turn", llm.Usage{OutputTokens: 1}, nil
@@ -280,7 +280,7 @@ func TestSideTwentyLongRepliesRespectSmallWindow(t *testing.T) {
 		if EstimateInputTokens(req)+req.MaxTokens > 32000 {
 			t.Fatal("request exceeds small model window")
 		}
-		if req.Thinking == "disabled" {
+		if IsSummaryRequest(req) {
 			calls++
 			return assistant("historical objectives and evidence"), "end_turn", llm.Usage{}, nil
 		}
@@ -296,7 +296,7 @@ func TestSideTwentyLongRepliesRespectSmallWindow(t *testing.T) {
 func TestSideOverflowWithoutReductionDoesNotRepeatAnswer(t *testing.T) {
 	answers, summaries := 0, 0
 	p := fakeProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-		if req.Thinking == "disabled" {
+		if IsSummaryRequest(req) {
 			summaries++
 			return assistant(strings.Repeat("longer summary ", 100)), "end_turn", llm.Usage{InputTokens: 3}, nil
 		}
@@ -307,5 +307,37 @@ func TestSideOverflowWithoutReductionDoesNotRepeatAnswer(t *testing.T) {
 	out, _, err := (SideQuestionService{p}).Respond(t.Context(), snapshot, "question", Replay{}, ContextOptions{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "could not further reduce") || answers != 1 || summaries != 1 || out.Usage.InputTokens != 8 {
 		t.Fatalf("no-progress recovery: %d %d %+v %v", answers, summaries, out, err)
+	}
+}
+
+func TestSideSummaryOmitsDisabledThinkingAndRetriesBetweenTools(t *testing.T) {
+	var seenThinking []string
+	p := fakeProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		if IsSummaryRequest(req) {
+			seenThinking = append(seenThinking, req.Thinking)
+			if len(seenThinking) == 1 {
+				return llm.Message{}, "", llm.Usage{InputTokens: 4}, errors.New("400 bad request: thinking mode must be between_tools for this model")
+			}
+			return assistant("recovered summary"), "end_turn", llm.Usage{InputTokens: 6}, nil
+		}
+		return assistant("final answer"), "end_turn", llm.Usage{InputTokens: 10}, nil
+	}}
+	var history []Exchange
+	for i := 1; i <= 21; i++ {
+		history = append(history, Exchange{Ordinal: int64(i), Question: fmt.Sprintf("q-%d", i), Answer: "a", Status: "completed"})
+	}
+	var memory Memory
+	out, info, err := (SideQuestionService{p}).Respond(t.Context(), Snapshot{Request: fixture(), Model: Model{WindowTokens: 200000}}, "summary?", replayFixture(history, &memory), ContextOptions{}, nil)
+	if err != nil {
+		t.Fatalf("Respond failed after between_tools fallback: %v", err)
+	}
+	if !info.HistorySummarized {
+		t.Fatalf("expected HistorySummarized=true, got %+v", info)
+	}
+	if len(seenThinking) != 2 || seenThinking[0] != "" || seenThinking[1] != "between_tools" {
+		t.Fatalf("thinking attempts = %#v, want [\"\" \"between_tools\"]", seenThinking)
+	}
+	if out.Usage.InputTokens != 20 {
+		t.Fatalf("usage input tokens = %d, want 20 (4+6+10)", out.Usage.InputTokens)
 	}
 }

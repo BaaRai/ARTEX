@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -116,12 +118,25 @@ func (f *fakeDocker) seen(prefix string) bool {
 
 func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
+	// t.TempDir includes the subtest name, which can exceed the Unix socket
+	// path limit before the cancellation and cleanup checks even start.
+	dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "artex-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	sock := filepath.Join(dir, "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: f}
+	// Release stalled handlers on teardown even if the client never cancels.
+	ctx := t.Context()
+	srv := &http.Server{Handler: f, BaseContext: func(net.Listener) context.Context { return ctx }}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() {
 		_ = srv.Close()
@@ -262,8 +277,15 @@ func TestDeleteUnpublishesOnlyAfterFullSuccess(t *testing.T) {
 }
 
 func TestDeleteRetainsWorkerAfterRemovalFailure(t *testing.T) {
-	f := &fakeDocker{deleteCode: map[string]int{"worker-1": http.StatusInternalServerError}}
-	b := newFakeDockerBackend(t, f)
+	f := &fakeDocker{}
+	var attempts atomic.Int32
+	b := newFakeDockerBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && r.URL.Path == "/containers/worker-1" && attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		f.ServeHTTP(w, r)
+	}))
 	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
 	if err := b.Delete(context.Background(), "t1"); err == nil {
 		t.Fatal("Delete succeeded although the worker could not be removed")
@@ -273,6 +295,16 @@ func TestDeleteRetainsWorkerAfterRemovalFailure(t *testing.T) {
 	}
 	if f.seen("DELETE /networks/") {
 		t.Fatal("network deletion attempted while worker is still attached")
+	}
+
+	// A cancelled caller must still be able to finish the pending cleanup.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := b.Delete(ctx, "t1"); err != nil {
+		t.Fatalf("retry Delete after cancellation: %v", err)
+	}
+	if attempts.Load() != 2 || b.tasks["t1"] != nil || !f.seen("DELETE /networks/artex-task-t1") {
+		t.Fatal("cleanup retry did not finish removing the retained task")
 	}
 }
 
