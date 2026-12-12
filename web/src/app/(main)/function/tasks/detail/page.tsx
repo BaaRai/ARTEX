@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { DreamerSettings } from "@/components/dreamer-settings";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -71,6 +72,7 @@ const TABS = [
   { value: "overview", label: t("Overview") },
   { value: "graph", label: t("Exploration graph") },
   { value: "broadcast", label: t("Broadcast") },
+  { value: "dreamer", label: "Dreamer" },
   { value: "findings", label: t("Findings") },
   { value: "retests", label: t("Retests") },
   { value: "assets", label: t("Test assets") },
@@ -562,6 +564,9 @@ function TaskDetailInner() {
         </TabsContent>
         <TabsContent value="broadcast" className="mt-0">
           <BroadcastTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="dreamer" className="mt-0">
+          <DreamerSettings key={id} taskId={id} />
         </TabsContent>
         <TabsContent value="findings" className="mt-0">
           <FindingsTab taskId={id} />

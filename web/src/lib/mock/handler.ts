@@ -2,6 +2,7 @@
 // Unmatched routes always return safe defaults ([] / {} / {ok:true}) so no page ever crashes.
 // Only entered via the http() short-circuit in api.ts when NEXT_PUBLIC_MOCK=1.
 
+import { ApiError } from "../api-fetch";
 import {
   classifyCompanyScopeLine,
   companyScopeRuleError,
@@ -245,6 +246,7 @@ const mockTaskArchives: MockTaskArchive[] = [];
 let nextMockTaskArchiveID = 1;
 const mockTaskAssetIDs = new Map(D.tasks.map((task, index) => [task.id, index + 1]));
 const mockTaskScopes = new Map<string, TaskScopeRow[]>();
+const mockDreamerSettings = new Map<string, { enabled: boolean; revision: string }>();
 type MockTaskAssetSource = Pick<Asset, "task_source" | "task_source_summary" | "task_source_node_id">;
 const mockTaskAssetSources = new Map<string, MockTaskAssetSource>();
 let nextMockTaskAssetID = D.tasks.length + 1;
@@ -1467,6 +1469,18 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       findings_deleted: findingsDeleted,
       llm_records_deleted: llmRecordsDeleted,
     };
+  }
+  if (seg[0] === "tasks" && seg[2] === "dreamer" && seg[3] === "settings" && (m === "GET" || m === "PUT")) {
+    let current = mockDreamerSettings.get(seg[1]) ?? { enabled: false, revision: "0" };
+    if (m === "PUT") {
+      if (typeof b.enabled !== "boolean" || typeof b.revision !== "string") throw new ApiError("Invalid settings", 400);
+      if (current.enabled !== b.enabled) {
+        if (current.revision !== b.revision) throw new ApiError("Dreamer settings changed", 409);
+        current = { enabled: b.enabled, revision: String(Number(current.revision) + 1) };
+        mockDreamerSettings.set(seg[1], current);
+      }
+    }
+    return { ...current, passes_today: 0, input_tokens: 0, output_tokens: 0 };
   }
   if (seg[0] === "tasks" && seg[2] === "llm" && m === "PUT") {
     const ids = [...((b.llm_profile_ids as number[] | undefined) ?? [])];

@@ -24,7 +24,7 @@ import (
 
 // CaptureMarkerUser is the Proxy-Authorization user a sandbox egress proxy
 // sends when it chains an allowed request to the recording proxy
-// (sandbox.CaptureMarkerUser). The password is "<port>:<token>": the port of
+// (sandbox.CaptureMarkerUser). The password is "<port>:<token>[:<task id>]": the port of
 // the egress proxy's direct leg, and the capture token of this recording proxy
 // (CaptureToken), which the panel hands to the runner with each exec request.
 //
@@ -77,6 +77,9 @@ type upstreamRoute struct {
 	// chained is set for a connection a sandbox egress proxy opened with the
 	// capture marker.
 	chained bool
+	// taskID is the sandbox task a chained connection records for; "" for
+	// panel traffic and for markers without attribution.
+	taskID string
 }
 
 // connKey is the form of a client address shared by the proxy's view of a
@@ -113,26 +116,54 @@ func isCaptureMarker(proxyAuthorization string) bool {
 // marker. It is made when the recording proxy is opened and never stored.
 func (t *Traffic) CaptureToken() string { return t.captureToken }
 
-// captureDirectLeg returns the direct leg named by a capture marker from
-// peer, or nil when the value is not the marker with this proxy's token.
-func (t *Traffic) captureDirectLeg(proxyAuthorization, peer string) *url.URL {
+// captureDirectLeg returns the direct leg and task attribution named by a
+// capture marker from peer, or nil when the value is not the marker with this
+// proxy's token. A task id that does not parse drops attribution only; the
+// token is what authenticates the chain.
+func (t *Traffic) captureDirectLeg(proxyAuthorization, peer string) (*url.URL, string) {
 	user, pass, ok := basicCredentials(proxyAuthorization)
 	if !ok || user != CaptureMarkerUser {
-		return nil
+		return nil, ""
 	}
-	portStr, token, _ := strings.Cut(pass, ":")
+	portStr, rest, _ := strings.Cut(pass, ":")
+	token, taskID, _ := strings.Cut(rest, ":")
 	if t.captureToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(t.captureToken)) != 1 {
-		return nil
+		return nil, ""
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 || port > 65535 {
-		return nil
+		return nil, ""
 	}
 	ap, err := netip.ParseAddrPort(peer)
 	if err != nil || ap.Addr().IsUnspecified() {
-		return nil
+		return nil, ""
 	}
-	return &url.URL{Scheme: "http", Host: net.JoinHostPort(ap.Addr().Unmap().String(), strconv.Itoa(port))}
+	if taskID != "" && !validCaptureTaskID(taskID) {
+		taskID = ""
+	}
+	return &url.URL{Scheme: "http", Host: net.JoinHostPort(ap.Addr().Unmap().String(), strconv.Itoa(port))}, taskID
+}
+
+// validCaptureTaskID mirrors sandbox.ValidateTaskID without importing the
+// sandbox package: a marker's task id is attribution, never policy.
+func validCaptureTaskID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	c0 := id[0]
+	if !(c0 >= 'a' && c0 <= 'z' || c0 >= 'A' && c0 <= 'Z' || c0 >= '0' && c0 <= '9') {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		c := id[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-') {
+			return false
+		}
+		if c == '.' && id[i-1] == '.' {
+			return false
+		}
+	}
+	return true
 }
 
 // admit runs on every request a client sends to the proxy itself (a CONNECT
@@ -156,11 +187,11 @@ func (t *Traffic) admit(_ http.ResponseWriter, req *http.Request) (bool, error) 
 	if pinned, ok := t.pinned.Load(key); ok {
 		route = pinned.(*upstreamRoute)
 	} else if auth := req.Header.Get("Proxy-Authorization"); isCaptureMarker(auth) {
-		leg := t.captureDirectLeg(auth, req.RemoteAddr)
+		leg, taskID := t.captureDirectLeg(auth, req.RemoteAddr)
 		if leg == nil {
 			return false, errors.New("capture marker refused from " + key)
 		}
-		route = &upstreamRoute{leg: leg, chained: true}
+		route = &upstreamRoute{leg: leg, chained: true, taskID: taskID}
 	}
 	t.routes.LoadOrStore(id, route)
 	return true, nil
@@ -194,6 +225,50 @@ func (t *Traffic) chainedConn(c *mproxy.ClientConn) bool {
 	}
 	r, ok := t.routes.Load(c.Id)
 	return ok && r.(*upstreamRoute).chained
+}
+
+// rememberFlowTask captures the task id of a chained connection while its route
+// is still registered: a client can disconnect after the response is buffered
+// and connClosed then deletes the route, before the exchange is recorded.
+func (t *Traffic) rememberFlowTask(f *mproxy.Flow) {
+	if f == nil || f.ConnContext == nil {
+		return
+	}
+	if id := t.taskIDForConn(f.ConnContext.ClientConn); id != "" {
+		t.flowTasks.Store(keyOf(f), id)
+	}
+}
+
+// takeFlowTaskID returns and forgets the task id captured at request time,
+// falling back to the live route when it was not captured.
+func (t *Traffic) takeFlowTaskID(f *mproxy.Flow) string {
+	if f != nil {
+		if v, ok := t.flowTasks.LoadAndDelete(keyOf(f)); ok {
+			return v.(string)
+		}
+	}
+	return t.taskIDForConn(flowClientConn(f))
+}
+
+// forgetFlowTask drops any task id captured for a flow that ends without being
+// recorded (transport error, streamed large response, incomplete flow).
+func (t *Traffic) forgetFlowTask(f *mproxy.Flow) {
+	if f != nil {
+		t.flowTasks.Delete(keyOf(f))
+	}
+}
+
+// taskIDForConn returns the task a chained connection records for, or "" for
+// panel traffic and unknown connections.
+func (t *Traffic) taskIDForConn(c *mproxy.ClientConn) string {
+	if c == nil {
+		return ""
+	}
+	r, ok := t.routes.Load(c.Id)
+	if !ok {
+		return ""
+	}
+	return r.(*upstreamRoute).taskID
 }
 
 // connOpened and connClosed keep the live client connections by address.
