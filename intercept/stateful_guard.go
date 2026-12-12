@@ -242,6 +242,10 @@ func (g *StatefulTargetGuard) AcquireMutationLease(taskID, host string, intentID
 // AcquireMutationLeaseStatus behaves like AcquireMutationLease and also returns
 // the full LeaseStatus for diagnostics and conflict reporting.
 func (g *StatefulTargetGuard) AcquireMutationLeaseStatus(taskID, host string, intentID int64) (bool, LeaseStatus) {
+	return g.acquireMutationLeaseStatusCtx(context.Background(), taskID, host, intentID)
+}
+
+func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context, taskID, host string, intentID int64) (bool, LeaseStatus) {
 	if g == nil || taskID == "" || strings.TrimSpace(host) == "" || intentID <= 0 {
 		return true, LeaseStatus{}
 	}
@@ -251,6 +255,16 @@ func (g *StatefulTargetGuard) AcquireMutationLeaseStatus(taskID, host string, in
 	defer g.mu.Unlock()
 	now := g.clockNow()
 	ttl := g.effectiveTTL()
+
+	if ctx != nil && ctx.Err() != nil {
+		if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
+			return false, buildLeaseStatus(chost, entry, now, ttl)
+		}
+		return false, LeaseStatus{
+			Host:       chost,
+			TTLSeconds: int64(ttl / time.Second),
+		}
+	}
 
 	if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
 		if entry.intentID == intentID {
@@ -418,7 +432,7 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 
 	tryOnce := func() (WaitLeaseResult, bool) {
 		if intentID > 0 {
-			ok, st := g.AcquireMutationLeaseStatus(taskID, chost, intentID)
+			ok, st := g.acquireMutationLeaseStatusCtx(ctx, taskID, chost, intentID)
 			return WaitLeaseResult{
 				Acquired:                ok,
 				Host:                    chost,
