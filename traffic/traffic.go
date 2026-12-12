@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS exchanges (
   content_type TEXT,
   req_len      INTEGER,
   resp_len     INTEGER,
-  path         TEXT
+  path         TEXT,
+  task_id      TEXT NOT NULL DEFAULT ''
 );
 -- Replaces idx_ex_host(host): host lists skip the ts sort and Hosts() reads only the index.
 CREATE INDEX IF NOT EXISTS idx_ex_host_ts ON exchanges(host, ts);
@@ -289,6 +290,9 @@ type Traffic struct {
 	routes     sync.Map
 	pinned     sync.Map
 	pinTickets sync.Map
+	// flowTasks keeps the task id captured at request time, so a response
+	// recorded after the client connection closed still carries it.
+	flowTasks sync.Map // flowKey -> string
 	// captureToken authenticates the capture marker of a sandbox egress
 	// proxy (CaptureToken).
 	captureToken string
@@ -488,6 +492,9 @@ func (t *Traffic) initIndex() error {
 	if _, err := conn.ExecContext(ctx, indexSchema); err != nil {
 		return err
 	}
+	if err := ensureExchangesTaskIDColumn(ctx, conn); err != nil {
+		return err
+	}
 	if err := ensureExchangeRewritesHookColumns(ctx, conn); err != nil {
 		return err
 	}
@@ -552,6 +559,45 @@ func ensureExchangeRewritesHookColumns(ctx context.Context, conn *sql.Conn) erro
 		if _, err := conn.ExecContext(ctx, col.ddl); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ensureExchangesTaskIDColumn adds the task_id column to indexes created
+// before worker-recorded traffic carried task attribution and creates its
+// (task_id, ts) index. Panel-captured exchanges keep the empty default;
+// capture-chain exchanges name the task the egress proxy recorded for.
+func ensureExchangesTaskIDColumn(ctx context.Context, conn *sql.Conn) error {
+	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(exchanges)`)
+	if err != nil {
+		return err
+	}
+	has := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt any
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "task_id" {
+			has = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !has {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE exchanges ADD COLUMN task_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ex_task_ts ON exchanges(task_id, ts)`); err != nil {
+		return err
 	}
 	return nil
 }
@@ -747,7 +793,15 @@ func proxyCausedErr(err error) bool {
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
-	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil)
+	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil, t.takeFlowTaskID(f))
+}
+
+// flowClientConn is the client connection of a flow, nil when unknown.
+func flowClientConn(f *mproxy.Flow) *mproxy.ClientConn {
+	if f == nil || f.ConnContext == nil {
+		return nil
+	}
+	return f.ConnContext.ClientConn
 }
 
 // requestView is the request an exchange records: what the client sent, which
@@ -793,13 +847,13 @@ const unavailableMarker = "[original request unavailable]\n"
 // and the full-text text of the views only, which waits in ex_fts_pending for
 // the background indexer (fts_queue.go). A failure rolls everything back, so
 // there is never a rewritten exchange without its trace.
-func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine) {
-	if job := t.writeViews(rq, rs, lines); job != nil {
+func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string) {
+	if job := t.writeViews(rq, rs, lines, taskID); job != nil {
 		t.ftsq.add(*job)
 	}
 }
 
-func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine) *ftsJob {
+func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string) *ftsJob {
 	// Decoding a compressed body is CPU work on up to maxIndexBody bytes each;
 	// it runs before the write lock so concurrent records do not wait on it.
 	reqIdx, reqDecoded := indexBody(rq.header, rq.body)
@@ -860,10 +914,10 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`,
 		id, now.Unix(), host, method, tmpl, url, rs.status, ct,
-		len(rq.body), len(rs.body))
+		len(rq.body), len(rs.body), taskID)
 	if err != nil {
 		fail("writing index", err)
 		return nil
@@ -1301,7 +1355,10 @@ type ExchangeMeta struct {
 	ContentType string `json:"content_type"`
 	RespLen     int    `json:"resp_len"`
 	Path        string `json:"path"`
-	Rewritten   bool   `json:"rewritten"`
+	// TaskID names the sandbox task the capture chain recorded the exchange
+	// for; empty for panel traffic.
+	TaskID    string `json:"task_id,omitempty"`
+	Rewritten bool   `json:"rewritten"`
 }
 
 const rewrittenExistsSQL = `EXISTS(SELECT 1 FROM exchange_rewrites r WHERE r.exchange_id=exchanges.id AND r.outcome='applied')`
@@ -1482,6 +1539,7 @@ type PageQuery struct {
 	Host      string   // host substring
 	Hosts     []string // exact host allowlist (company scope); empty = no filter
 	MatchNone bool     // force an empty result (a company that owns no host yet)
+	TaskID    string   // exact capture-chain task id; empty = any origin
 	Method    string   // exact method (case-insensitive)
 	Query     string   // broad search box: metadata columns OR captured text
 	Body      string   // content box: captured request/response text only (full-text)
@@ -1559,6 +1617,9 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		}
 		add("host IN ("+strings.Join(placeholders, ",")+")", args2...)
 	}
+	if id := strings.TrimSpace(f.TaskID); id != "" {
+		add("task_id=?", id)
+	}
 	if m := strings.TrimSpace(f.Method); m != "" {
 		add("method=?", strings.ToUpper(m))
 	}
@@ -1634,7 +1695,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	// id embeds capture timestamp + sequence, so a trailing id DESC makes the order
 	// total and pagination stable even when the sort column has many ties.
-	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,` + rewrittenExistsSQL + ` FROM exchanges` +
+	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,task_id,` + rewrittenExistsSQL + ` FROM exchanges` +
 		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
@@ -1644,7 +1705,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	defer rs.Close()
 	for rs.Next() {
 		var m ExchangeMeta
-		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten); err != nil {
+		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.TaskID, &m.Rewritten); err != nil {
 			return nil, 0, err
 		}
 		rows = append(rows, m)
@@ -1658,8 +1719,8 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 // when it was captured.
 func (t *Traffic) Meta(id string) (ExchangeMeta, error) {
 	var m ExchangeMeta
-	err := t.db.QueryRow(`SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,`+rewrittenExistsSQL+` FROM exchanges WHERE id=?`, id).
-		Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten)
+	err := t.db.QueryRow(`SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,task_id,`+rewrittenExistsSQL+` FROM exchanges WHERE id=?`, id).
+		Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.TaskID, &m.Rewritten)
 	if err != nil {
 		return ExchangeMeta{}, err
 	}

@@ -143,10 +143,13 @@ func (s *sink) startStream(f *mproxy.Flow, kind string) {
 	defer st.mu.Unlock()
 	s.streams.Store(f, st)
 	if f.Request == nil || f.Request.URL == nil || (kind == "sse" && f.Response == nil) {
+		if s.t != nil {
+			s.t.forgetFlowTask(f)
+		}
 		return
 	}
 	rq, rs, lines, res := s.rewriteStream(f, kind)
-	id, err := s.t.recordStreamStart(rq, rs, kind, lines)
+	id, err := s.t.recordStreamStart(rq, rs, kind, lines, s.t.takeFlowTaskID(f))
 	s.applyStreamResponse(f, res)
 	if err != nil {
 		if rewritten, ruleIDs := appliedRules(lines); rewritten {
@@ -297,7 +300,7 @@ func streamDisplayURL(reqMethod string, reqURL *url.URL, kind string) (method, d
 // and the header text in the full-text index. Messages are never indexed. rq
 // is the request the client sent and rs (SSE only) the status and headers the
 // target sent, whatever the rules changed.
-func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string, lines []rewrite.TraceLine) (string, error) {
+func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string, lines []rewrite.TraceLine, taskID string) (string, error) {
 	now := time.Now()
 	id := t.newExchangeID(now)
 	method, display, tmpl, host, target := rq.method, "", "", "", ""
@@ -331,8 +334,8 @@ func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string
 	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
 		return "", &recordError{"clearing rewrite trace", err}
 	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`, id, now.Unix(), host, method, tmpl, display, status, ct, len(rq.body), 0)
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`, id, now.Unix(), host, method, tmpl, display, status, ct, len(rq.body), 0, taskID)
 	if err != nil {
 		return "", &recordError{"writing index", err}
 	}
