@@ -248,9 +248,13 @@ func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 // that the workspace file manager must not expose. traffic/_ca holds the
 // capture proxy CA private key; traffic/_index holds the SQLite exchange index;
 // traffic/_blobs holds the captured bodies the index refers to by hash;
+// traffic/_delete_staging holds private recovery journals and staged trees;
 // archives holds task archives; egress-audit holds proxy audit logs, the
 // runner-owned resolver file, and capture CA certificates.
-var workspaceDeniedPrefixes = []string{"traffic/_ca", "traffic/_index", "traffic/_blobs", "archives", "egress-audit"}
+var workspaceDeniedPrefixes = []string{
+	"traffic/_ca", "traffic/_index", "traffic/_blobs", "traffic/_delete_staging",
+	"archives", "egress-audit",
+}
 
 // workspacePathDenied reports whether realPath lands in a platform-internal
 // subtree. It compares the canonicalized path relative to the real root, so a
@@ -262,7 +266,10 @@ func workspacePathDenied(realRoot, realPath string) bool {
 	if err != nil {
 		return true // fail closed
 	}
-	rel = filepath.ToSlash(rel)
+	return workspaceRelativePathDenied(filepath.ToSlash(rel))
+}
+
+func workspaceRelativePathDenied(rel string) bool {
 	if rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
 		return true // outside the root: fail closed
 	}
@@ -391,16 +398,21 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
-	abs := cp.realPath
 	out := make([]wsEntry, 0, len(ents))
 	for _, e := range ents {
+		// rel already comes from the verified directory. Avoid resolving the
+		// workspace root again for each child, and hide private metadata too.
+		child := filepath.ToSlash(filepath.Join(rel, e.Name()))
+		if workspaceRelativePathDenied(child) {
+			continue
+		}
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
 		out = append(out, wsEntry{
 			Name:  e.Name(),
-			Path:  s.wsRel(filepath.Join(abs, e.Name())),
+			Path:  child,
 			Dir:   e.IsDir(),
 			Size:  info.Size(),
 			MTime: info.ModTime().UnixMilli(),
@@ -418,7 +430,10 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		}
 		return out[i].Name < out[j].Name
 	})
-	writeJSON(w, 200, map[string]any{"path": s.wsRel(abs), "entries": out})
+	if rel == "." {
+		rel = ""
+	}
+	writeJSON(w, 200, map[string]any{"path": filepath.ToSlash(rel), "entries": out})
 }
 
 // GET /api/workspace/read?path=<rel> — inline text for view/edit. Binary or oversize
