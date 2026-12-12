@@ -7,6 +7,7 @@ export interface DreamerSource {
   text: string;
 }
 export interface DreamerProposal {
+  record_id?: string;
   kind: "candidate_fact" | "relation" | "advice";
   text: string;
   relation?: string;

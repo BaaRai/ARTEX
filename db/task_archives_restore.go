@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+var dreamerArchiveTables = [...]string{"task_dreamer_state", "task_dreamer_activity", "task_dreamer_batches"}
+
 // CompleteTaskArchive performs the hot-store compaction only after the external
 // package has been fully written and checksummed. The task/exploration rows remain
 // as minimal ID stubs; all heavyweight task-owned rows move into the package.
@@ -50,6 +52,27 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	}
 	if state != Archiving || taskID != snapshot.TaskID || expID != snapshot.ExplorationID {
 		return fmt.Errorf("%w: archive snapshot identity/state mismatch", ErrTaskArchiveState)
+	}
+	// A setting or late usage charge may have committed while the package was
+	// being written. Roll back compaction rather than discard a newer value.
+	current, _, err := queryArchiveRows(tx, archiveDreamerState+" FOR UPDATE", taskID)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(current, snapshot.Tables["task_dreamer_state"]) {
+		return fmt.Errorf("%w: Dreamer settings changed during archive", ErrTaskArchiveState)
+	}
+	for _, table := range dreamerArchiveTables {
+		if len(snapshot.Tables[table]) == 0 {
+			return fmt.Errorf("%w: missing %s", ErrTaskArchiveFormatMismatch, table)
+		}
+		res, err := tx.Exec("DELETE FROM "+table+" WHERE task_id=$1", taskID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != snapshot.DataCounts[table] {
+			return fmt.Errorf("%w: %s changed during archive", ErrTaskArchiveState, table)
+		}
 	}
 	var dependent int64
 	err = tx.QueryRow(`SELECT child.id FROM task_relations relation
@@ -232,6 +255,28 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	}
 	if err := restoreTaskStub(tx, taskRow, taskID, remainingTimeoutSeconds); err != nil {
 		return nil, err
+	}
+	for _, table := range dreamerArchiveTables {
+		raw, present := snapshot.Tables[table]
+		count, counted := snapshot.DataCounts[table]
+		if !present && !counted {
+			continue // Older archives predate Dreamer.
+		}
+		if !present || !counted {
+			return nil, fmt.Errorf("%w: incomplete %s", ErrTaskArchiveFormatMismatch, table)
+		}
+		// Restrict every row to the archived task, including its opt-in.
+		query := "INSERT INTO " + table + " SELECT * FROM json_populate_recordset(NULL::" + table + ",$1::json) WHERE task_id=$2"
+		if table == "task_dreamer_state" {
+			query += " AND lease_token='' AND lease_until IS NULL"
+		}
+		res, err := tx.Exec(query, string(raw), taskID)
+		if err != nil {
+			return nil, fmt.Errorf("restore %s: %w", table, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != count {
+			return nil, fmt.Errorf("%w: invalid %s rows", ErrTaskArchiveFormatMismatch, table)
+		}
 	}
 
 	remappedTables, err := remapArchiveAssetReferences(snapshot.Tables, assetMap)
