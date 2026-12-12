@@ -227,6 +227,9 @@ func TestCustomHTTPToolNotResolvedForPlanner(t *testing.T) {
 			sandboxRequired(t)
 		}
 		ctx := context.Background()
+		if required {
+			ctx = sandboxCtx(nil, nil)
+		}
 		if _, ok := names(agent.ToolResolve()(ctx, "planner", base))[row.Key]; ok {
 			t.Fatalf("sandbox required=%v: planner received the Kind:http tool", required)
 		}
