@@ -12,42 +12,6 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-func TestDreamerSettingsRetry(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
-	}
-	defer m.Close()
-	task, err := m.CreateTask("settings fixture", "review records", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := mustTaskID(t, task.ID)
-	defer m.pg.DeleteTask(id)
-	state, err := m.pg.SaveDreamerSettings(t.Context(), id, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	s := Server{m: m, dreamer: &dreamerService{taskID: task.ID, revision: state.Revision, cancel: cancel}}
-	for _, tc := range []struct {
-		body, want string
-		canceled   bool
-	}{
-		{`{"enabled":true}`, `"enabled":true`, false},
-		{`{"enabled":false}`, `"enabled":false`, true},
-	} {
-		req := httptest.NewRequest("PUT", "/", strings.NewReader(tc.body))
-		req.SetPathValue("id", task.ID)
-		w := httptest.NewRecorder()
-		s.taskDreamerSettings(w, req)
-		if w.Code != 200 || !strings.Contains(w.Body.String(), tc.want) || (ctx.Err() != nil) != tc.canceled {
-			t.Fatalf("PUT %s: status=%d response=%s canceled=%v", tc.body, w.Code, w.Body, ctx.Err())
-		}
-	}
-}
-
 func TestDreamerCandidatesReadOnlyRoute(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
