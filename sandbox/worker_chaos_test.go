@@ -21,9 +21,8 @@ func TestChaosWorkerKilledMidExec(t *testing.T) {
 		case "POST /containers/worker-1/exec":
 			_, _ = w.Write([]byte(`{"Id":"doomed"}`))
 		case "POST /exec/doomed/start":
+			// The daemon stays up but the worker exits after one of four bytes.
 			_, _ = w.Write([]byte{1, 0, 0, 0, 0, 0, 0, 4, 'x'})
-			w.(http.Flusher).Flush()
-			panic(http.ErrAbortHandler)
 		case "POST /networks/create":
 			w.WriteHeader(http.StatusCreated)
 		case "POST /containers/create":

@@ -1490,7 +1490,10 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	if timedOut || ctx.Err() != nil {
 		// Process-group timeout cannot kill setsid/double-fork descendants.
 		// Destroy the captured container, including its PID namespace and cgroup.
-		if err := cleanup(ctx); err != nil {
+		cleanupErr := cleanup(ctx)
+		// Inspection and cleanup outlive the caller. Preserve cancellation
+		// even if Docker reports exit 0 or cleanup fails independently.
+		if err := errors.Join(ctx.Err(), cleanupErr); err != nil {
 			return ExecResponse{}, err
 		}
 	}
