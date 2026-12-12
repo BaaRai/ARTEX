@@ -65,7 +65,9 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">
-        {t("Display only. These candidates are not supplied to the planner or task tools.")}
+        {t(
+          "When enabled, Dreamer automatically adds new candidates to this task as unverified facts or open intents. Turning it off leaves existing candidates and task records in place.",
+        )}
       </p>
       {error && (
         <p role="alert" className="text-sm text-destructive">
@@ -77,7 +79,7 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
       {page?.items.map((batch) => (
         <div key={batch.id} className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            Dreamer · {new Date(batch.created_at).toLocaleString(intlLocale)}
+            Dreamer #{batch.id} · {new Date(batch.created_at).toLocaleString(intlLocale)}
           </p>
           {batch.proposals.map((proposal, index) => (
             <details key={`${batch.id}-${index}`} className="rounded-md border p-3">
@@ -91,6 +93,11 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
                 </span>
                 {proposal.text}
               </summary>
+              {proposal.record_id && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {t("Node")} #{proposal.record_id}
+                </p>
+              )}
               {proposal.kind === "relation" && (
                 <p className="mt-2 break-words text-xs">
                   #{proposal.from_fact_id} → #{proposal.to_fact_id} · {proposal.relation}

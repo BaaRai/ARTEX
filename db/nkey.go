@@ -41,6 +41,7 @@ var (
 	reUUID    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	reHex     = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
 	reLong    = regexp.MustCompile(`^[A-Za-z0-9_-]{24,}$`)
+	reDigit   = regexp.MustCompile(`[0-9]`)
 )
 
 // TemplatePath collapses high-cardinality path segments into placeholders so the
@@ -60,7 +61,10 @@ func TemplatePath(path string) string {
 			segs[i] = "{uuid}"
 		case reHex.MatchString(s):
 			segs[i] = "{hex}"
-		case reLong.MatchString(s):
+		case reLong.MatchString(s) && reDigit.MatchString(s):
+			// A long run of letters and underscores is a readable route name
+			// (/notification_preferences_settings), not a token; random
+			// tokens of this length practically always contain a digit.
 			segs[i] = "{token}"
 		}
 	}

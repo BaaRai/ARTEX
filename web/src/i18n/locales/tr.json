@@ -2915,7 +2915,7 @@
   "Prune failed: {error}": "Temizleme başarısız: {error}",
   "Pruning…": "Temizleniyor…",
   "Dreamer candidates": "Dreamer adayları",
-  "Display only. These candidates are not supplied to the planner or task tools.": "Yalnızca görüntüleme içindir. Bu adaylar planlayıcıya veya görev araçlarına aktarılmaz.",
+  "When enabled, Dreamer automatically adds new candidates to this task as unverified facts or open intents. Turning it off leaves existing candidates and task records in place.": "Dreamer etkinken yeni adayları bu göreve otomatik olarak doğrulanmamış olgular veya açık niyetler şeklinde ekler. Dreamer’ı kapattığınızda mevcut adaylar ve görev kayıtları korunur.",
   "Could not load Dreamer candidates. Reload to retry.": "Dreamer adayları yüklenemedi. Tekrar denemek için yeniden yükleyin.",
   "No Dreamer candidates yet.": "Henüz Dreamer adayı yok.",
   "Inferred connection": "Çıkarılan bağlantı",
@@ -2925,5 +2925,18 @@
   "Original excerpt": "Orijinal alıntı",
   "Source unavailable": "Kaynak kullanılamıyor",
   "Older candidates": "Daha eski adaylar",
-  "Activity": "Etkinlik"
+  "Activity": "Etkinlik",
+  "Could not load Dreamer settings. Reload to retry.": "Dreamer ayarları yüklenemedi. Yeniden denemek için tekrar yükleyin.",
+  "Dreamer settings changed elsewhere. Review the current setting before saving again.": "Dreamer ayarları başka bir yerde değiştirildi. Yeniden kaydetmeden önce geçerli ayarı kontrol edin.",
+  "Could not save Dreamer settings. Your change is still here.": "Dreamer ayarları kaydedilemedi. Değişikliğiniz korunuyor.",
+  "When you enable Dreamer and save, it reviews task records and adds unverified facts or open intents without further approval. These can affect what the task does next.": "Dreamer’ı etkinleştirip kaydettiğinizde Dreamer görev kayıtlarını inceler ve tekrar onay istemeden doğrulanmamış olgular veya açık niyetler ekler. Bu kayıtlar görevin sonraki adımlarını etkileyebilir.",
+  "Turning Dreamer off and saving stops new additions. Existing candidates, facts and intents remain.": "Dreamer’ı kapatıp kaydettiğinizde yeni kayıt eklenmez. Mevcut adaylar, olgular ve niyetler korunur.",
+  "Enable Dreamer for this task": "Bu görev için Dreamer’ı etkinleştir",
+  "Off by default. Runs only while the task is active, with at least five minutes between attempts and up to 48 attempts per day.": "Varsayılan olarak kapalıdır. Yalnızca görev etkinken, denemeler arasında en az beş dakika olacak şekilde günde en fazla 48 kez çalışır.",
+  "Attempts today: {count}": "Bugünkü denemeler: {count}",
+  "Dreamer tokens: {input} input / {output} output": "Dreamer tokenları: {input} girdi / {output} çıktı",
+  "Last completed pass: {time}": "Son tamamlanan işlem: {time}",
+  "Configure an available LLM profile to run Dreamer.": "Dreamer’ı çalıştırmak için kullanılabilir bir LLM profili yapılandırın.",
+  "The last attempt did not complete. It will retry within the normal limits.": "Son deneme tamamlanmadı. Normal sınırlar içinde yeniden denenecek.",
+  "View Dreamer candidates": "Dreamer adaylarını görüntüle"
 }
