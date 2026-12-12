@@ -37,14 +37,15 @@ const (
 // long-horizon context growth while keeping graph_overview and list_facts
 // available as pull tools.
 type WorkerIntentProjection struct {
-	IntentID         int64             `json:"intent_id"`
-	TargetHosts      []string          `json:"target_hosts,omitempty"`
-	TargetFacts      []map[string]any  `json:"target_facts"`
-	TargetFindings   []map[string]any  `json:"target_findings"`
-	HeldCapabilities []map[string]any  `json:"held_capabilities,omitempty"`
-	FrontierCells    []db.FrontierCell `json:"frontier_cells,omitempty"`
-	OmittedFacts     int               `json:"omitted_facts,omitempty"`
-	OmittedFindings  int               `json:"omitted_findings,omitempty"`
+	IntentID             int64             `json:"intent_id"`
+	TargetHosts          []string          `json:"target_hosts,omitempty"`
+	TargetFacts          []map[string]any  `json:"target_facts"`
+	TargetFindings       []map[string]any  `json:"target_findings"`
+	HeldCapabilities     []map[string]any  `json:"held_capabilities,omitempty"`
+	FrontierCells        []db.FrontierCell `json:"frontier_cells,omitempty"`
+	OmittedFacts         int               `json:"omitted_facts,omitempty"`
+	OmittedFindings      int               `json:"omitted_findings,omitempty"`
+	OmittedFrontierCells int               `json:"omitted_frontier_cells,omitempty"`
 	// TaskFields are the graph_overview fields that do not depend on the intent's
 	// host (see overviewTaskFields). They are not part of the projection frame:
 	// renderOverviewSections renders them, which keeps what the operator wrote
@@ -271,20 +272,37 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 	// 3. Open coverage frontier cells matching this intent's assets or target
 	// hosts (when the task runs in coverage mode), so the worker knows the exact
 	// surface, risk_area, and actor keys to record via record_coverage.
+	// Load up to the task's hard frontier cap so large tasks never drop an
+	// intent's own asset cells, and prioritize exact asset_id matches before
+	// broader host matches.
 	if !t.coverageDisabled {
-		if rep, err := t.loadCoverageFrontier(200); err == nil && rep != nil && rep.TaskMode == db.TaskModeCoverage {
+		if rep, err := t.loadCoverageFrontier(db.MaxFrontierCellsPerTask); err == nil && rep != nil && rep.TaskMode == db.TaskModeCoverage {
+			var assetCells, hostCells []db.FrontierCell
 			for _, cell := range rep.TopUncovered {
 				_, assetMatch := targetAssetSet[cell.AssetID]
-				cellMatches := !hasTargetScope ||
-					(cell.AssetID > 0 && assetMatch) ||
-					hostMatchesText(proj.TargetHosts, cell.Surface)
-				if !cellMatches {
+				if cell.AssetID > 0 && assetMatch {
+					assetCells = append(assetCells, cell)
 					continue
 				}
-				proj.FrontierCells = append(proj.FrontierCells, cell)
+				if !hasTargetScope || hostMatchesText(proj.TargetHosts, cell.Surface) {
+					hostCells = append(hostCells, cell)
+				}
+			}
+			totalMatched := len(assetCells) + len(hostCells)
+			for _, cell := range assetCells {
 				if len(proj.FrontierCells) >= workerProjectionMaxFrontier {
 					break
 				}
+				proj.FrontierCells = append(proj.FrontierCells, cell)
+			}
+			for _, cell := range hostCells {
+				if len(proj.FrontierCells) >= workerProjectionMaxFrontier {
+					break
+				}
+				proj.FrontierCells = append(proj.FrontierCells, cell)
+			}
+			if totalMatched > len(proj.FrontierCells) {
+				proj.OmittedFrontierCells = totalMatched - len(proj.FrontierCells)
 			}
 		}
 	}
