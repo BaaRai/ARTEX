@@ -54,13 +54,29 @@ func newFakeTelegram(t *testing.T) (*fakeTelegram, map[string]any) {
 	return f, map[string]any{"bot_token": testToken, "base_url": srv.URL}
 }
 
-func (f *fakeTelegram) on(method, body string, status int) {
+func (f *fakeTelegram) handle(method string, answer func(http.ResponseWriter)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.answers[method] = func(w http.ResponseWriter) {
+	f.answers[method] = answer
+}
+
+func (f *fakeTelegram) on(method, body string, status int) {
+	f.handle(method, func(w http.ResponseWriter) {
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, body)
+	})
+}
+
+// Each request publishes a fresh decoded map that is never modified.
+func (f *fakeTelegram) body(t *testing.T, method string) map[string]any {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	body, ok := f.bodies[method]
+	if !ok {
+		t.Fatalf("no %s request recorded, saw %v", method, f.calls)
 	}
+	return body
 }
 
 func TestTelegramValidate(t *testing.T) {
@@ -143,7 +159,7 @@ func TestTelegramPollParsesAndSendsOffset(t *testing.T) {
 	if got[1].ID != 42 || got[1].Text != "" {
 		t.Fatalf("non-message update = %+v", got[1])
 	}
-	body := f.bodies["getUpdates"]
+	body := f.body(t, "getUpdates")
 	if body["offset"] != float64(41) || body["timeout"] != float64(25) {
 		t.Fatalf("getUpdates body = %v", body)
 	}
@@ -158,20 +174,20 @@ func TestTelegramSendIsPlainTextAndTruncated(t *testing.T) {
 	if err := (telegramTransport{}).Send(context.Background(), cfg, "100", long); err != nil {
 		t.Fatal(err)
 	}
-	body := f.bodies["sendMessage"]
+	body := f.body(t, "sendMessage")
 	if _, ok := body["parse_mode"]; ok {
 		t.Fatal("replies must be sent as plain text")
 	}
 	text, _ := body["text"].(string)
 	if n := utf16Len(text); n != telegramTextLimit || !strings.HasSuffix(text, "…") {
-		t.Fatalf("text has %d UTF-16 units, suffix %q", n, text[len(text)-3:])
+		t.Fatalf("text has %d UTF-16 units, suffix %q", n, text[max(0, len(text)-3):])
 	}
 
 	// Emoji count twice toward Telegram's limit.
 	if err := (telegramTransport{}).Send(context.Background(), cfg, "100", strings.Repeat("😀", telegramTextLimit)); err != nil {
 		t.Fatal(err)
 	}
-	text, _ = f.bodies["sendMessage"]["text"].(string)
+	text, _ = f.body(t, "sendMessage")["text"].(string)
 	if n := utf16Len(text); n > telegramTextLimit || !strings.HasSuffix(text, "…") {
 		t.Fatalf("emoji text has %d UTF-16 units, over the limit %d", n, telegramTextLimit)
 	}
@@ -211,36 +227,43 @@ func TestTelegramErrorsNeverCarryTheToken(t *testing.T) {
 		t.Fatalf("429: %v", err)
 	}
 
-	// A transport failure: nothing listens on this address. The error must
-	// name the host but never the path that carries the token.
-	dead := map[string]any{"bot_token": testToken, "base_url": "http://127.0.0.1:1"}
-	_, err = telegramTransport{}.Identity(context.Background(), dead)
+	// Abort the response on our own listener. No assumption about a
+	// particular local port being unused, and no request to another service.
+	f.handle("getMe", func(http.ResponseWriter) { panic(http.ErrAbortHandler) })
+	_, err = telegramTransport{}.Identity(t.Context(), cfg)
 	if err == nil {
-		t.Fatal("want a dial error")
+		t.Fatal("want a transport error")
 	}
-	for _, e := range []error{err} {
-		if strings.Contains(e.Error(), "AAtest_token") || strings.Contains(e.Error(), "/bot") {
-			t.Fatalf("error leaks the token: %v", e)
-		}
+	if strings.Contains(err.Error(), "AAtest_token") || strings.Contains(err.Error(), "/bot") {
+		t.Fatal("transport error includes the token or request path")
+	}
+	if host := strings.TrimPrefix(cfg["base_url"].(string), "http://"); !strings.Contains(err.Error(), host) {
+		t.Fatalf("transport error omits host %q: %v", host, err)
 	}
 }
 
 func TestTelegramPollHonoursCancel(t *testing.T) {
 	f, cfg := newFakeTelegram(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	release := make(chan struct{})
-	f.mu.Lock()
-	f.answers["getUpdates"] = func(w http.ResponseWriter) { <-release }
-	f.mu.Unlock()
 	defer close(release)
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
-	start := time.Now()
-	_, err := telegramTransport{}.Poll(ctx, cfg, 0)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", err)
-	}
-	if time.Since(start) > 5*time.Second {
-		t.Fatal("cancel did not interrupt the long poll")
+	f.handle("getUpdates", func(http.ResponseWriter) {
+		cancel() // The request is in flight and has reached the server.
+		<-release
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := telegramTransport{}.Poll(ctx, cfg, 0)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Poll error = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Poll did not return within 5s (request context error = %v)", ctx.Err())
 	}
 }
 
@@ -293,10 +316,19 @@ func TestTelegramButtonsEditAndCallbacks(t *testing.T) {
 	if err != nil || id != "321" {
 		t.Fatalf("SendButtons = %q %v", id, err)
 	}
-	kb, _ := f.bodies["sendMessage"]["reply_markup"].(map[string]any)["inline_keyboard"].([]any)
+	markup, _ := f.body(t, "sendMessage")["reply_markup"].(map[string]any)
+	kb, _ := markup["inline_keyboard"].([]any)
+	if len(kb) != 1 {
+		t.Fatalf("want one button row, got %v", markup)
+	}
 	row, _ := kb[0].([]any)
-	if len(row) != 2 || row[0].(map[string]any)["callback_data"] != "ap:n:a" || row[1].(map[string]any)["text"] != "Block" {
-		t.Fatalf("keyboard = %v", f.bodies["sendMessage"]["reply_markup"])
+	if len(row) != 2 {
+		t.Fatalf("want two buttons, got %v", row)
+	}
+	first, _ := row[0].(map[string]any)
+	second, _ := row[1].(map[string]any)
+	if first["callback_data"] != "ap:n:a" || second["text"] != "Block" {
+		t.Fatalf("keyboard = %v", markup)
 	}
 	if _, err := tr.SendButtons(ctx, cfg, "100", "x", [][]Button{{{Text: "big", Data: strings.Repeat("d", 65)}}}); err == nil {
 		t.Fatal("oversized callback data must be refused")
@@ -305,7 +337,7 @@ func TestTelegramButtonsEditAndCallbacks(t *testing.T) {
 	if err := tr.EditText(ctx, cfg, "100", "321", "Decided"); err != nil {
 		t.Fatal(err)
 	}
-	if b := f.bodies["editMessageText"]; b["message_id"] != float64(321) || b["text"] != "Decided" || b["reply_markup"] != nil {
+	if b := f.body(t, "editMessageText"); b["message_id"] != float64(321) || b["text"] != "Decided" || b["reply_markup"] != nil {
 		t.Fatalf("editMessageText body = %v", b)
 	}
 	f.on("editMessageText", `{"ok":false,"error_code":400,"description":"Bad Request: message is not modified"}`, 400)
@@ -316,7 +348,9 @@ func TestTelegramButtonsEditAndCallbacks(t *testing.T) {
 	if err := tr.AnswerCallback(ctx, cfg, "cb-9", strings.Repeat("x", 300)); err != nil {
 		t.Fatal(err)
 	}
-	if b := f.bodies["answerCallbackQuery"]; b["callback_query_id"] != "cb-9" || utf16Len(b["text"].(string)) > telegramToastLimit {
+	b := f.body(t, "answerCallbackQuery")
+	toast, ok := b["text"].(string)
+	if b["callback_query_id"] != "cb-9" || !ok || utf16Len(toast) > telegramToastLimit {
 		t.Fatalf("answerCallbackQuery body = %v", b)
 	}
 
@@ -330,7 +364,7 @@ func TestTelegramButtonsEditAndCallbacks(t *testing.T) {
 	if u.CallbackID != "cb-1" || u.CallbackData != "ap:n:d" || u.MessageID != "321" || u.ChatID != "-100" || u.ChatType != "supergroup" || u.UserID != "42" || u.Text != "" {
 		t.Fatalf("callback update = %+v", u)
 	}
-	if au, _ := f.bodies["getUpdates"]["allowed_updates"].([]any); len(au) != 2 || au[1] != "callback_query" {
-		t.Fatalf("allowed_updates = %v", f.bodies["getUpdates"]["allowed_updates"])
+	if au, _ := f.body(t, "getUpdates")["allowed_updates"].([]any); len(au) != 2 || au[1] != "callback_query" {
+		t.Fatalf("allowed_updates = %v", f.body(t, "getUpdates")["allowed_updates"])
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"iter"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -164,24 +165,15 @@ func TestPassResetsCounters(t *testing.T) {
 }
 
 func TestBackoffLadderGrows(t *testing.T) {
-	reg := NewRegistry(nil, nil)
-	var prev time.Duration
-	for i := range 4 {
-		reg.Reset(1)
-		st := State{Trips: i}
-		reg.Restore(1, st)
-		reg.Trip(1, "402", true)
-		d := time.Until(reg.Get(1).OpenUntil)
-		// Non-decreasing, with a second of slack: the ladder plateaus at its last
-		// rung, and each Trip stamps its own time.Now().
-		if i > 0 && d < prev-time.Second {
-			t.Fatalf("trip #%d cools for %v, shorter than the previous %v", i+1, d, prev)
+	synctest.Test(t, func(t *testing.T) {
+		reg := NewRegistry(nil, nil)
+		for i, want := range []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 30 * time.Minute} {
+			if !reg.Trip(1, "402", true) || reg.Get(1).Trips != i+1 {
+				t.Fatalf("trip #%d: state = %+v", i+1, reg.Get(1))
+			}
+			checkCooldown(t, reg, want)
 		}
-		prev = d
-	}
-	if prev < 25*time.Minute {
-		t.Fatalf("ladder tops out at %v, want ~30m", prev)
-	}
+	})
 }
 
 // The safety rule: once output has reached the caller, a mid-stream failure must
