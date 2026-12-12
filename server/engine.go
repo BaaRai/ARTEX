@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -1433,6 +1434,65 @@ func (e *Engine) intentWorkContext(ctx context.Context, t *Task) (ectx, workCtx 
 	return ectx, workCtx, workCancel, true
 }
 
+// intentFrontierTargets collects the asset IDs and normalized surface labels
+// associated with an intent so coverage_frontier cells can transition to
+// state='running' while the worker is active.
+func (e *Engine) intentFrontierTargets(intent *db.Node) ([]int64, []string) {
+	if intent == nil {
+		return nil, nil
+	}
+	seenID := make(map[int64]bool, len(intent.Anchors))
+	var assetIDs []int64
+	addID := func(id int64) {
+		if id > 0 && !seenID[id] {
+			seenID[id] = true
+			assetIDs = append(assetIDs, id)
+		}
+	}
+	for _, id := range intent.Anchors {
+		addID(id)
+	}
+	var payload struct {
+		AssetIDs []json.RawMessage `json:"asset_ids"`
+	}
+	if json.Unmarshal(intent.Payload, &payload) == nil {
+		for _, raw := range payload.AssetIDs {
+			var n int64
+			if json.Unmarshal(raw, &n) == nil {
+				addID(n)
+				continue
+			}
+			var s string
+			if json.Unmarshal(raw, &s) == nil {
+				if parsed, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+					addID(parsed)
+				}
+			}
+		}
+	}
+	var surfaces []string
+	if len(assetIDs) > 0 && e.m != nil && e.m.assets != nil {
+		if assets, err := e.m.assets.GetByIDs(assetIDs); err == nil {
+			for _, a := range assets {
+				if a == nil {
+					continue
+				}
+				label := strings.TrimSpace(a.URL)
+				if label == "" {
+					label = strings.TrimSpace(a.Domain)
+				}
+				if label == "" {
+					label = strings.TrimSpace(a.IP)
+				}
+				if label != "" {
+					surfaces = append(surfaces, label)
+				}
+			}
+		}
+	}
+	return assetIDs, surfaces
+}
+
 // runIntent executes and fully settles one already-claimed (state=running) intent.
 // Both the pool worker loop (via runWorkerStep) and the human-message handler (via
 // runDetachedIntent, a dedicated goroutine outside the worker pool) call it, so the
@@ -1500,6 +1560,17 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		budget: meter,
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	if wTaskID > 0 && e.m != nil && e.m.assets != nil {
+		assetIDs, surfaces := e.intentFrontierTargets(intent)
+		if _, merr := e.m.assets.MarkFrontierCellsRunning(wTaskID, intent.ID, assetIDs, surfaces); merr != nil {
+			log.Printf("[worker %s] task %s intent #%d frontier mark running failed: %v", name, t.ID, intent.ID, merr)
+		}
+		defer func() {
+			if _, rerr := e.m.assets.ReleaseFrontierCellsRunning(wTaskID, intent.ID); rerr != nil {
+				log.Printf("[worker %s] task %s intent #%d frontier release failed: %v", name, t.ID, intent.ID, rerr)
+			}
+		}()
+	}
 	e.BeginLLMCall(t.ID)
 	var reason harness.TerminalReason
 	var wrote agent.WriteCounts
