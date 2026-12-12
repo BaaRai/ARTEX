@@ -92,7 +92,7 @@ type sandboxCtxKey struct{}
 func WithSandboxRunInfo(ctx context.Context, info SandboxRunInfo) context.Context {
 	if SandboxRequired() && info.TaskID != "" {
 		ctx = intercept.WithRuntimeEgress(ctx)
-		recordSandboxProxy(info.TaskID, sandbox.ProxyName(info.TaskID))
+		recordSandboxProxyName(info.TaskID, sandbox.ProxyName(info.TaskID))
 	}
 	return context.WithValue(ctx, sandboxCtxKey{}, info)
 }
