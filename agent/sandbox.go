@@ -62,6 +62,12 @@ func SandboxRequired() bool {
 	return ex != nil && ex.Mode == sandbox.ModeRequired
 }
 
+// SandboxContextMissing reports a required-mode run with no task sandbox to execute in, such as a standalone chat (#805).
+func SandboxContextMissing(ctx context.Context) bool {
+	_, ok := SandboxRunInfoFromContext(ctx)
+	return SandboxRequired() && !ok
+}
+
 // SandboxRunInfo carries per-task sandbox metadata on context.Context.
 type SandboxRunInfo struct {
 	TaskID       string
