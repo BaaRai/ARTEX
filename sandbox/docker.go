@@ -57,6 +57,8 @@ type DockerConfig struct {
 	// are on it; a proxy joins it while it is chained and its subnet is on
 	// every proxy's never-list.
 	CaptureNet string
+	// WorkerMemoryMiB limits each new Docker worker. Zero uses the 2 GiB default.
+	WorkerMemoryMiB int64
 	// WorkerKVM hands /dev/kvm to the task worker so an Android emulator runs
 	// with hardware acceleration instead of TCG. Off by default: the device
 	// lets the agent create virtual machines, which widens the sandbox.
@@ -65,11 +67,6 @@ type DockerConfig struct {
 	// The worker runs as uid 10001, so it needs this supplementary group to open
 	// the device. 0 adds no group.
 	WorkerKVMGID int
-	// WorkerMemoryMiB is the worker container's memory limit in MiB. Zero
-	// keeps DefaultWorkerMemoryMiB (2 GiB), which is what every deployment
-	// had before the knob existed; ARTEX_WORKER_MEMORY_MIB sets it for tasks
-	// whose greps or MCP servers are OOM-killed at the default (#1331).
-	WorkerMemoryMiB int64
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -151,9 +148,6 @@ func (b *DockerBackend) setHostRoot(field *string, v string) {
 	*field = v
 }
 
-// workerMemoryBytes is the worker container's memory limit. An unset knob
-// keeps the 2 GiB default, so a deployment that does not set
-// ARTEX_WORKER_MEMORY_MIB gets the same container spec as before (#1331).
 func (b *DockerBackend) workerMemoryBytes() int64 {
 	mib := b.cfg.WorkerMemoryMiB
 	if mib <= 0 {

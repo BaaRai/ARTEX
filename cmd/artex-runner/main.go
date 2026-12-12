@@ -26,10 +26,8 @@ func envOr(k, def string) string {
 	return def
 }
 
-// parseWorkerMemoryMiB reads ARTEX_WORKER_MEMORY_MIB. An unset value keeps 0,
-// which leaves the backend on its 2 GiB default. A value outside 512..32768 is
-// clamped with a warning rather than failing the runner, the same way
-// ARTEX_TASK_DNS drops bad entries.
+// parseWorkerMemoryMiB returns zero to use the Docker default when the
+// setting is empty or invalid. Only invalid values produce a warning.
 func parseWorkerMemoryMiB(v string) int64 {
 	v = strings.TrimSpace(v)
 	if v == "" {
