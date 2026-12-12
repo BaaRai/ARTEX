@@ -2925,5 +2925,18 @@
   "Original excerpt": "Trích đoạn gốc",
   "Source unavailable": "Nguồn không khả dụng",
   "Older candidates": "Thông tin ứng viên cũ hơn",
-  "Activity": "Hoạt động"
+  "Activity": "Hoạt động",
+  "Could not load Dreamer settings. Reload to retry.": "Không thể tải cài đặt Dreamer. Hãy tải lại để thử lại.",
+  "Dreamer settings changed elsewhere. Review the current setting before saving again.": "Cài đặt Dreamer đã thay đổi ở nơi khác. Hãy kiểm tra cài đặt hiện tại trước khi lưu lại.",
+  "Could not save Dreamer settings. Your change is still here.": "Không thể lưu cài đặt Dreamer. Thay đổi của bạn vẫn được giữ lại.",
+  "When you enable Dreamer and save, it reviews task records and adds unverified facts or open intents without further approval. These can affect what the task does next.": "Khi bạn bật Dreamer và lưu, Dreamer sẽ xem lại các bản ghi của tác vụ và thêm dữ kiện chưa xác minh hoặc ý định đang chờ xử lý mà không cần bạn phê duyệt từng mục. Các mục này có thể ảnh hưởng đến các bước tiếp theo của tác vụ.",
+  "Turning Dreamer off and saving stops new additions. Existing candidates, facts and intents remain.": "Khi bạn tắt Dreamer và lưu, Dreamer sẽ ngừng thêm bản ghi mới. Các thông tin ứng viên, dữ kiện và ý định hiện có vẫn được giữ lại.",
+  "Enable Dreamer for this task": "Bật Dreamer cho tác vụ này",
+  "Off by default. Runs only while the task is active, with at least five minutes between attempts and up to 48 attempts per day.": "Mặc định tắt. Chỉ chạy khi tác vụ đang hoạt động, cách nhau ít nhất năm phút và tối đa 48 lần mỗi ngày.",
+  "Attempts today: {count}": "Số lần thử hôm nay: {count}",
+  "Dreamer tokens: {input} input / {output} output": "Token Dreamer: {input} đầu vào / {output} đầu ra",
+  "Last completed pass: {time}": "Lần xử lý hoàn tất gần nhất: {time}",
+  "Configure an available LLM profile to run Dreamer.": "Hãy cấu hình một hồ sơ LLM khả dụng để chạy Dreamer.",
+  "The last attempt did not complete. It will retry within the normal limits.": "Lần thử gần nhất chưa hoàn tất. Hệ thống sẽ thử lại trong giới hạn thông thường.",
+  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer"
 }

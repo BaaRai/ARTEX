@@ -2925,5 +2925,18 @@
   "Original excerpt": "Extrait original",
   "Source unavailable": "Source indisponible",
   "Older candidates": "Candidats plus anciens",
-  "Activity": "Activité"
+  "Activity": "Activité",
+  "Could not load Dreamer settings. Reload to retry.": "Impossible de charger les paramètres de Dreamer. Rechargez pour réessayer.",
+  "Dreamer settings changed elsewhere. Review the current setting before saving again.": "Les paramètres de Dreamer ont été modifiés ailleurs. Vérifiez le réglage actuel avant de réenregistrer.",
+  "Could not save Dreamer settings. Your change is still here.": "Impossible d’enregistrer les paramètres de Dreamer. Votre modification est conservée.",
+  "When you enable Dreamer and save, it reviews task records and adds unverified facts or open intents without further approval. These can affect what the task does next.": "Une fois Dreamer activé et le réglage enregistré, Dreamer analyse l’historique de la tâche et ajoute des faits non vérifiés ou des intentions ouvertes sans autre approbation. Ces ajouts peuvent influencer la suite de la tâche.",
+  "Turning Dreamer off and saving stops new additions. Existing candidates, facts and intents remain.": "Désactivez Dreamer et enregistrez pour arrêter les ajouts. Les candidats, faits et intentions existants sont conservés.",
+  "Enable Dreamer for this task": "Activer Dreamer pour cette tâche",
+  "Off by default. Runs only while the task is active, with at least five minutes between attempts and up to 48 attempts per day.": "Désactivé par défaut. Fonctionne uniquement pendant l’activité de la tâche, avec au moins cinq minutes entre les tentatives et au maximum 48 tentatives par jour.",
+  "Attempts today: {count}": "Tentatives aujourd’hui : {count}",
+  "Dreamer tokens: {input} input / {output} output": "Jetons Dreamer : {input} en entrée / {output} en sortie",
+  "Last completed pass: {time}": "Dernier passage terminé : {time}",
+  "Configure an available LLM profile to run Dreamer.": "Configurez un profil LLM disponible pour exécuter Dreamer.",
+  "The last attempt did not complete. It will retry within the normal limits.": "La dernière tentative n’a pas abouti. Une nouvelle tentative respectera les limites habituelles.",
+  "View Dreamer candidates": "Voir les propositions de Dreamer"
 }
