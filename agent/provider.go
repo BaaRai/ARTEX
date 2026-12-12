@@ -12,6 +12,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -42,6 +43,10 @@ type Config struct {
 	BaseURL string
 	APIKey  string
 	Model   string
+	// CyberAccessProgram selects OpenAI's cyber access program for Responses API
+	// requests. Empty omits access_programs; accepted values are standard,
+	// daybreak_blue, and daybreak_red.
+	CyberAccessProgram string
 	// Proxy routes all LLM requests through the given proxy URL (http/https/socks5,
 	// optionally with user:pass@ credentials). Empty means direct — it does NOT
 	// fall back to the standard *_PROXY environment variables.
@@ -414,6 +419,10 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	cyberProgram, err := normalizeCyberAccessProgram(c.CyberAccessProgram)
+	if err != nil {
+		return nil, err
+	}
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
@@ -435,6 +444,9 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		// leaves the configured origin so a 30x cannot replay them at another
 		// host; same-origin redirects still work.
 		client.CheckRedirect = sameOriginRedirect
+	}
+	if c.Format == llm.FormatOpenAIResponses && cyberProgram != "" {
+		client.Transport = cyberAccessTransport{base: client.Transport, program: cyberProgram}
 	}
 	wireFormat := c.Format
 	baseURL := c.BaseURL
@@ -501,6 +513,45 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		return nil, err
 	}
 	return &affinityProvider{inner: inner}, nil
+}
+
+func normalizeCyberAccessProgram(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "standard", "daybreak_blue", "daybreak_red":
+		return v, nil
+	default:
+		return "", fmt.Errorf("invalid cyber access program %q", raw)
+	}
+}
+
+type cyberAccessTransport struct {
+	base    http.RoundTripper
+	program string
+}
+
+func (t cyberAccessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body == nil || req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/responses") {
+		return t.base.RoundTrip(req)
+	}
+	raw, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read Responses request for cyber access program: %w", err)
+	}
+	_ = req.Body.Close()
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, fmt.Errorf("decode Responses request for cyber access program: %w", err)
+	}
+	body["access_programs"] = map[string]string{"cyber": t.program}
+	raw, err = json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode Responses request for cyber access program: %w", err)
+	}
+	req.Body = io.NopCloser(bytes.NewReader(raw))
+	req.ContentLength = int64(len(raw))
+	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(raw)), nil }
+	return t.base.RoundTrip(req)
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
