@@ -379,6 +379,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
+	s.applyInterceptRiskThreshold()
 	return s
 }
 
@@ -4162,6 +4163,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, false),
 		"triage_profile_id":        s.triageProfileID(),
 		"triage_min_confidence":    s.triageMinConfidence(),
+		"intercept_risk_threshold": s.interceptRiskThreshold(),
 		"llm_record":               s.m.LLMRecordEnabled(),
 		"web_search_enabled":       on,
 		"web_search_backend":       backend,
@@ -4274,6 +4276,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// duplicates and risks suppressing a distinct one; the caller is told to
 		// re-register in that case, which is what makes the low end affordable.
 		TriageMinConfidence *float64 `json:"triage_min_confidence"`
+		// Approval floor for tool calls that match no interception rule (0..100).
+		// 0/omitted keeps today's behavior; null = unchanged.
+		InterceptRiskThreshold *int `json:"intercept_risk_threshold"`
 		// Experimental: noa context compaction switch (default off); read per run, applies to runs started afterwards, no agent rebuild needed.
 		NoaCompaction *bool `json:"noa_compaction"`
 		notifySettingsPatch
@@ -4323,6 +4328,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "triage_min_confidence must be between 0 and 1")
 		return
 	}
+	if req.InterceptRiskThreshold != nil && (*req.InterceptRiskThreshold < 0 || *req.InterceptRiskThreshold > 100) {
+		writeErr(w, 400, "intercept_risk_threshold must be between 0 and 100")
+		return
+	}
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
 	req.WebSearchProxy, req.GlobalProxy = keepIfMasked(req.WebSearchProxy), keepIfMasked(req.GlobalProxy)
@@ -4354,6 +4363,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.applyTriageThreshold()
+	}
+	if req.InterceptRiskThreshold != nil {
+		if err := s.m.pg.SetSetting(settingInterceptRiskThreshold, strconv.Itoa(*req.InterceptRiskThreshold)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		s.applyInterceptRiskThreshold()
 	}
 	if req.TriageProfileID != nil {
 		if err := s.m.pg.SetSetting(settingTriageProfile, strconv.FormatInt(*req.TriageProfileID, 10)); err != nil {
