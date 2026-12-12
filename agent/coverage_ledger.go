@@ -13,9 +13,13 @@ import (
 // recordCoverage writes one coverage-ledger entry (db/coverage_ledger.go). It is a
 // coverage-only tool: dropped from the tool list when the task's coverage_enabled
 // is false, and its handler refuses to write in that case. Missing evidence or
-// reason is accepted and surfaced as a gap (warn, do not block).
+// reason is accepted and surfaced as a gap (warn, do not block). It opts out of
+// the harness schema check (writeRawTool): the handler decodes the input itself,
+// coercing a bare string into a one-element list wherever the schema declares
+// []string, so a model that sends one does not lose a round to a generic
+// "expected array" (#1197).
 func (t *ToolSet) recordCoverage() actool.CoreTool {
-	return writeTool(
+	return writeRawTool(
 		"record_coverage",
 		"Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target.",
 		recordCoverageSchema(),
@@ -26,12 +30,9 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 			if t.as == nil || t.taskID <= 0 {
 				return actool.Errorf("record_coverage requires a task context"), nil
 			}
-			var raw struct {
-				db.CoverageEntry
-				DiscoveryArtifact *DiscoveryArtifact `json:"discovery_artifact"`
-			}
-			if err := json.Unmarshal(in, &raw); err != nil {
-				return actool.Errorf(err.Error()), nil
+			raw, err := decodeCoverageInput(in)
+			if err != nil {
+				return actool.Errorf("invalid record_coverage input: " + err.Error()), nil
 			}
 			e := raw.CoverageEntry
 			e.Outcome = strings.ToLower(strings.TrimSpace(e.Outcome))
