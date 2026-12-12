@@ -19,89 +19,68 @@ interface DreamerSettingsValue {
   last_run_at?: string;
 }
 
-async function requestSettings(path: string, init: RequestInit) {
-  const value = await http<DreamerSettingsValue>(path, { cache: "no-store", ...init });
+type Change = Pick<DreamerSettingsValue, "enabled" | "revision">;
+
+async function requestSettings(path: string, signal: AbortSignal, change?: Change) {
+  const init = change ? { method: "PUT", body: JSON.stringify(change) } : {};
+  const value = await http<DreamerSettingsValue>(path, { cache: "no-store", signal, ...init });
   if (typeof value.enabled !== "boolean" || typeof value.revision !== "string" || !/^[0-9]+$/.test(value.revision)) {
     throw new Error("invalid settings");
   }
+  if (change && value.enabled !== change.enabled) throw new Error("unexpected saved setting");
   return value;
 }
 
 export function DreamerSettings({ taskId }: { taskId: string }) {
   const [stored, setStored] = React.useState<DreamerSettingsValue | null>(null);
   const [enabled, setEnabled] = React.useState(false);
-  const [loading, setLoading] = React.useState(true);
-  const [saving, setSaving] = React.useState(false);
+  const [pending, setPending] = React.useState<"load" | "save" | null>("load");
   const [error, setError] = React.useState("");
-  const [reload, setReload] = React.useState(0);
-  const saveRequest = React.useRef<AbortController | null>(null);
-  const path = `/tasks/${encodeURIComponent(taskId)}/dreamer/settings`;
+  const active = React.useRef<AbortController | null>(null);
+  const id = encodeURIComponent(taskId);
+  const path = `/tasks/${id}/dreamer/settings`;
+  const locked = !!pending || !stored;
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reload is an explicit retry/refresh signal.
-  React.useEffect(() => {
-    const request = new AbortController();
-    setLoading(true);
-    setStored(null);
-    setError("");
-    requestSettings(path, { signal: request.signal })
-      .then((value) => {
-        if (request.signal.aborted) return;
-        setStored(value);
-        setEnabled(value.enabled);
-      })
-      .catch(() => {
-        if (!request.signal.aborted) setError(t("Could not load Dreamer settings. Reload to retry."));
-      })
-      .finally(() => {
-        if (!request.signal.aborted) setLoading(false);
-      });
-    return () => {
-      request.abort();
-      saveRequest.current?.abort();
-    };
-  }, [path, reload]);
-
-  async function save() {
-    if (loading || saving || !stored) return;
-    const request = new AbortController();
-    saveRequest.current = request;
-    setSaving(true);
-    setError("");
-    try {
-      const value = await requestSettings(path, {
-        method: "PUT",
-        body: JSON.stringify({ enabled, revision: stored.revision }),
-        signal: request.signal,
-      });
-      if (value.enabled !== enabled) throw new Error("unexpected saved setting");
-      if (request.signal.aborted) return;
-      setStored(value);
-      setEnabled(value.enabled);
-    } catch (err) {
-      if (request.signal.aborted) return;
-      // A lost response can hide a committed change. Read once without replaying the PUT.
-      setStored(null);
+  const sync = React.useCallback(
+    async (change?: Change) => {
+      active.current?.abort();
+      active.current = new AbortController();
+      const { signal } = active.current;
+      setPending(change ? "save" : "load");
+      setError("");
+      if (!change) setStored(null);
       try {
-        const current = await requestSettings(path, { signal: request.signal });
-        if (request.signal.aborted) return;
-        setStored(current);
-        if (err instanceof ApiError && err.status === 409) {
-          setEnabled(current.enabled);
+        let conflict = false;
+        const value = await requestSettings(path, signal, change).catch((err) => {
+          if (!change || signal.aborted) throw err;
+          // A lost response can hide a commit. Read once without repeating the write.
+          conflict = err instanceof ApiError && err.status === 409;
+          setStored(null);
+          return requestSettings(path, signal);
+        });
+        if (signal.aborted) return;
+        setStored(value);
+        if (!change || conflict) setEnabled(value.enabled);
+        if (conflict) {
           setError(t("Dreamer settings changed elsewhere. Review the current setting before saving again."));
-        } else if (current.enabled !== enabled) {
+        } else if (change && value.enabled !== change.enabled) {
           setError(t("Could not save Dreamer settings. Your change is still here."));
         }
       } catch {
-        if (!request.signal.aborted) setError(t("Could not load Dreamer settings. Reload to retry."));
+        if (!signal.aborted) setError(t("Could not load Dreamer settings. Reload to retry."));
+      } finally {
+        if (!signal.aborted) setPending(null);
       }
-    } finally {
-      if (!request.signal.aborted) {
-        setSaving(false);
-        saveRequest.current = null;
-      }
-    }
-  }
+    },
+    [path],
+  );
 
+  React.useEffect(() => {
+    void sync();
+    return () => active.current?.abort();
+  }, [sync]);
+
+  const save = () => stored && sync({ enabled, revision: stored.revision });
   return (
     <Card data-testid="dreamer-settings">
       <CardHeader>
@@ -127,7 +106,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
             aria-describedby="dreamer-effects"
             checked={enabled}
             onCheckedChange={setEnabled}
-            disabled={loading || saving || !stored}
+            disabled={locked}
           />
         </div>
         <p className="text-sm text-muted-foreground">
@@ -165,16 +144,13 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
           </p>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <Button onClick={save} disabled={loading || saving || !stored || enabled === stored.enabled}>
-            {saving ? t("Saving…") : t("Save")}
+          <Button onClick={save} disabled={locked || enabled === stored.enabled}>
+            {pending === "save" ? t("Saving…") : t("Save")}
           </Button>
-          <Button variant="outline" onClick={() => setReload((n) => n + 1)} disabled={loading || saving}>
+          <Button variant="outline" onClick={() => sync()} disabled={!!pending}>
             {t("Reload")}
           </Button>
-          <a
-            className="text-sm underline"
-            href={`/function/tasks/detail/?id=${encodeURIComponent(taskId)}&tab=broadcast`}
-          >
+          <a className="text-sm underline" href={`/function/tasks/detail/?id=${id}&tab=broadcast`}>
             {t("View Dreamer candidates")}
           </a>
         </div>

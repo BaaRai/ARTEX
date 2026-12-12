@@ -1,9 +1,8 @@
-"""Chromium checks against a non-mock static build; all HTTP APIs are fixtures.
-ARTEX_TEST_URL=http://127.0.0.1:18956 python3 scripts/dreamer-settings-browser.py
-"""
+"""Run against a static build at ARTEX_TEST_URL. All HTTP APIs use fixtures."""
 import json
 import os
 import re
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlparse
 from playwright.sync_api import Error, expect, sync_playwright
@@ -14,48 +13,30 @@ with sync_playwright() as p:
     for width in [375, 1440]:
         context = browser.new_context(viewport={'width': width, 'height': 900})
         context.add_init_script("localStorage.setItem('artex_token','x.eyJzdWIiOiJmaXh0dXJlIn0.x');localStorage.setItem('artex.locale','en')")
-        flags = {'load_error': True, 'save_error': True, 'lost_response': False, 'hold': False}
-        saved = {'1': False, '2': False}
-        revisions = {'1': 0, '2': 0}
-        writes, pending, errors = [], [], []
-
-        def settings(task_id):
-            return {'enabled': saved[task_id], 'revision': str(revisions[task_id]), 'passes_today': 2, 'input_tokens': 11, 'output_tokens': 13}
+        replies, writes, pending, errors = [503], [], [], []
 
         def mock(route):
             path = urlparse(route.request.url).path.removeprefix('/api/')
             data = {}
-            if path.endswith('/dreamer/settings'):
-                task_id = path.split('/')[1]
-                if route.request.method == 'PUT':
-                    body = route.request.post_data_json
-                    assert type(body.get('enabled')) is bool and set(body) == {'enabled', 'revision'}, body
-                    writes.append((task_id, body['enabled']))
-                    if flags['save_error']:
-                        flags['save_error'] = False
-                        route.fulfill(status=503, json={'error': 'fixture unavailable'})
-                        return
-                    if body['revision'] != str(revisions[task_id]):
-                        route.fulfill(status=409, json={'error': 'settings changed'})
-                        return
-                    saved[task_id] = body['enabled']
-                    revisions[task_id] += 1
-                    if flags['lost_response']:
-                        flags['lost_response'] = False
-                        route.fulfill(status=503, json={'error': 'fixture response lost'})
-                        return
-                    if flags['hold']:
-                        pending.append((route, settings(task_id)))
-                        return
-                elif flags['load_error']:
-                    flags['load_error'] = False
-                    route.fulfill(status=503, json={'error': 'fixture unavailable'})
+            if route.request.method not in ['GET', 'HEAD']:
+                assert path == 'tasks/1/dreamer/settings' and route.request.method == 'PUT', path
+                body = route.request.post_data_json
+                assert type(body.get('enabled')) is bool and set(body) == {'enabled', 'revision'}, body
+                writes.append((body['enabled'], body['revision']))
+            if path == 'tasks/1/dreamer/settings':
+                reply = replies.pop(0)
+                if reply == 'hold':
+                    pending.append(route)
                     return
-                data = settings(task_id)
-            elif route.request.method not in ['GET', 'HEAD']:
-                raise AssertionError('Unexpected write: ' + path)
+                if isinstance(reply, int):
+                    return route.fulfill(status=reply, json={'error': 'fixture'})
+                enabled, revision = reply
+                data = {'enabled': enabled, 'revision': revision, 'passes_today': 2, 'input_tokens': 11, 'output_tokens': 13}
+            elif path == 'tasks/2/dreamer/settings':
+                data = {'enabled': False, 'revision': '0'}
             elif path in ['tasks/1', 'tasks/2']:
-                data = {'id': path[-1], 'name': 'Memory fixture', 'description': 'Review records', 'goal': 'Review records', 'status': 'paused', 'paused': True, 'created_at': '2026-01-01T00:00:00Z', 'created_unix': 1767225600, 'tokens': {'input_tokens': 0, 'output_tokens': 0, 'cache_read_tokens': 0, 'cache_write_tokens': 0}, 'findings': {'critical': 0, 'high': 0, 'medium': 0, 'low': 0}, 'llm_profile_ids': [], 'source_task_ids': [], 'company_ids': []}
+                data = {'id': path[-1], 'name': 'Memory fixture', 'status': 'paused', 'paused': True,
+                        'tokens': {}, 'findings': {}, 'llm_profile_ids': [], 'source_task_ids': [], 'company_ids': []}
             elif path == 'exploration/graph':
                 node = {'id': '42', 'type': 'fact', 'origin': 'dreamer', 'state': 'confirmed', 'priority': 5,
                         'ts': '2026-01-01T00:00:00Z', 'payload': '{"summary":"Example note","provenance":"unverified"}'}
@@ -76,97 +57,88 @@ with sync_playwright() as p:
         save = panel.get_by_role('button', name='Save', exact=True)
         reload = panel.get_by_role('button', name='Reload', exact=True)
         status = panel.get_by_test_id('dreamer-saved-status')
+        alert = panel.get_by_role('alert')
 
-        expect(panel.get_by_role('alert')).to_have_text('Could not load Dreamer settings. Reload to retry.')
-        expect(toggle).to_be_disabled()
-        expect(save).to_be_disabled()
-        assert not writes
-        reload.click()
-        expect(toggle).to_be_enabled()
-        expect(toggle).not_to_be_checked()
+        def unavailable():
+            expect(alert).to_have_text('Could not load Dreamer settings. Reload to retry.')
+            expect(status).to_have_count(0)
+            expect(toggle).to_be_disabled()
+            expect(save).to_be_disabled()
+
+        def saved(label, *, draft=None):
+            expect(status.get_by_text(label, exact=True)).to_be_visible()
+            expect(toggle).to_be_enabled()
+            expect(toggle).to_be_checked(checked=label == 'Enabled' if draft is None else draft)
+            expect(save).to_be_enabled(enabled=draft is not None)
+
+        def click(button, *responses, expected=None):
+            assert not replies, replies
+            replies.extend(responses)
+            button.click()
+            if expected:
+                saved(expected)
+
+        unavailable()
+        click(reload, (False, '0'), expected='Disabled')
         expect(toggle).to_have_accessible_description(re.compile(r'without further approval.*facts and intents remain'))
-        expect(save).to_be_disabled()
-        expect(status.get_by_text('Disabled', exact=True)).to_be_visible()
         expect(status).to_contain_text('Dreamer tokens: 11 input / 13 output')
-        assert not writes  # Loading never enables the feature.
+        assert not writes
 
+        # The same save error can mean a rejected write or a lost response.
         toggle.click()
-        save.click()
-        expect(panel.get_by_role('alert')).to_have_text('Could not save Dreamer settings. Your change is still here.')
-        expect(toggle).to_be_checked()
-        expect(status.get_by_text('Disabled', exact=True)).to_be_visible()
-        expect(save).to_be_enabled()
-        flags['lost_response'] = True
-        save.click()
-        expect(status.get_by_text('Enabled', exact=True)).to_be_visible()
-        expect(panel.get_by_role('alert')).to_have_count(0)
-        expect(save).to_be_disabled()
+        click(save, 503, (False, '0'))
+        expect(alert).to_have_text('Could not save Dreamer settings. Your change is still here.')
+        saved('Disabled', draft=True)
+        click(save, 503, (True, '1'), expected='Enabled')
+        expect(alert).to_have_count(0)
         toggle.click()
         expect(save).to_be_enabled()
         toggle.click()
-        reload.click()
-        expect(toggle).to_be_checked()
-        expect(toggle).to_be_enabled()
+        expect(save).to_be_disabled()
 
-        # A failed refresh must not leave stale settings available for writes.
-        flags['load_error'] = True
-        reload.click()
-        expect(panel.get_by_role('alert')).to_be_visible()
-        expect(toggle).to_be_disabled()
-        expect(save).to_be_disabled()
-        reload.click()
-        expect(toggle).to_be_enabled()
+        click(reload, 503)
+        unavailable()
+        click(reload, (True, '1'), expected='Enabled')
         toggle.click()
-        flags['lost_response'] = flags['load_error'] = True
-        save.click()
-        expect(panel.get_by_role('alert')).to_be_visible()
-        expect(status).to_have_count(0)
-        expect(save).to_be_disabled()
-        expect(toggle).to_be_disabled()
-        reload.click()
-        expect(status.get_by_text('Disabled', exact=True)).to_be_visible()
-        expect(toggle).not_to_be_checked()
+        click(save, 503, 503)
+        unavailable()
+        click(reload, (False, '2'), expected='Disabled')
 
         box = panel.bounding_box()
         assert box['x'] >= 0 and box['x'] + box['width'] <= width + 1, box
         expect(panel.get_by_role('link', name='View Dreamer candidates')).to_have_attribute('href', '/function/tasks/detail/?id=1&tab=broadcast')
 
-        # A different client enabled and disabled the feature since our last read.
-        revisions['1'] += 2
         toggle.click()
-        save.click()
-        expect(panel.get_by_role('alert')).to_have_text('Dreamer settings changed elsewhere. Review the current setting before saving again.')
-        expect(toggle).not_to_be_checked()
-        expect(save).to_be_disabled()
-        assert not saved['1']
+        click(save, 409, (False, '4'), expected='Disabled')
+        expect(alert).to_have_text('Dreamer settings changed elsewhere. Review the current setting before saving again.')
+        toggle.click()
+        click(save, (True, '5'), expected='Enabled')
+        expect(alert).to_have_count(0)
+        toggle.click()
+        click(save, (False, '6'), expected='Disabled')
 
-        # A late write response belongs to the task that initiated it.
-        flags['hold'] = True
+        # A late save for the first task must not enable the second one.
         toggle.click()
         with page.expect_request('**/tasks/1/dreamer/settings'):
-            save.click()
+            click(save, 'hold')
         expect(toggle).to_be_disabled()
         expect(reload).to_be_disabled()
-        assert len(pending) == 1
+        assert len(pending) == 1 and not replies
         page.evaluate("history.pushState(null, '', '/function/tasks/detail/?id=2&tab=dreamer')")
-        expect(toggle).to_be_enabled()
-        expect(toggle).not_to_be_checked()
-        expect(status.get_by_text('Disabled', exact=True)).to_be_visible()
-        for route, body in pending:
-            try:
-                route.fulfill(status=200, json=body)
-            except Error:
-                pass  # Navigation may already have aborted the first task's request.
-        expect(toggle).not_to_be_checked()
-        expect(save).to_be_disabled()
-        assert writes == [('1', True), ('1', True), ('1', False), ('1', True), ('1', True)], writes
+        saved('Disabled')
+        with suppress(Error):  # Navigation may already have aborted the request.
+            pending[0].fulfill(json={'enabled': True, 'revision': '7'})
+        saved('Disabled')
+        assert writes == [(True, '0'), (True, '0'), (False, '1'), (True, '2'),
+                          (True, '4'), (False, '5'), (True, '6')], writes
+
         page.goto(detail + 'graph')
         page.get_by_text('Example note', exact=True).click()
         dialog = page.get_by_role('dialog')
         expect(dialog.get_by_text('Unverified', exact=True)).to_be_visible()
         expect(dialog.get_by_text('confirmed', exact=True)).to_have_count(0)
         assert not errors, errors
-        results.append({'width': width, 'passed': True, 'checks': 'default off, load retry, failed-save edit retention, enable/disable persistence, stale refresh, conflicting edits, pending save, task switch, graph status, layout'})
+        results.append({'width': width, 'passed': True, 'checks': 'settings, save recovery, revisions, task switch, graph status, layout'})
         context.close()
     browser.close()
 Path(os.environ.get('ARTEX_TEST_RESULTS', 'dreamer-settings-browser-results.json')).write_text(json.dumps(results, indent=2))
