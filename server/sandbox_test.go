@@ -29,6 +29,13 @@ type stubSandboxClient struct {
 	execs    []sandbox.ExecRequest
 	kills    []string
 	deletes  []string
+	// Worker memory override surface (issue #1331).
+	memCfg     sandbox.WorkerMemoryConfig
+	memCfgEr   error
+	memSets    []string
+	memSetResp sandbox.WorkerMemoryApply
+	memSetEr   error
+	memSetFn   func(context.Context, string) (sandbox.WorkerMemoryApply, error)
 }
 
 func (c *stubSandboxClient) Health(context.Context) (sandbox.HealthResponse, error) {
@@ -58,6 +65,22 @@ func (c *stubSandboxClient) Delete(_ context.Context, taskID string) (sandbox.De
 	defer c.mu.Unlock()
 	c.deletes = append(c.deletes, taskID)
 	return sandbox.DeleteResponse{Deleted: true}, nil
+}
+func (c *stubSandboxClient) WorkerMemoryConfig(context.Context) (sandbox.WorkerMemoryConfig, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.memCfg, c.memCfgEr
+}
+func (c *stubSandboxClient) SetWorkerMemoryLimit(ctx context.Context, spec string) (sandbox.WorkerMemoryApply, error) {
+	c.mu.Lock()
+	c.memSets = append(c.memSets, spec)
+	fn := c.memSetFn
+	resp, err := c.memSetResp, c.memSetEr
+	c.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, spec)
+	}
+	return resp, err
 }
 
 func TestSandboxRequiredRoutesBashAndPausesWhenRunnerDown(t *testing.T) {

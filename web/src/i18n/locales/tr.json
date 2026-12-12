@@ -2925,5 +2925,19 @@
   "Original excerpt": "Orijinal alıntı",
   "Source unavailable": "Kaynak kullanılamıyor",
   "Older candidates": "Daha eski adaylar",
-  "Activity": "Etkinlik"
+  "Activity": "Etkinlik",
+  "Worker memory limit": "Worker bellek sınırı",
+  "Hard memory limit of every task worker container. The egress proxy keeps its own 256 MiB cap and stdio MCP containers keep their per-profile memory. A configured limit must sit between 256 MiB and 64 GiB; Unlimited lifts the limit entirely.": "Her görev worker konteynerinin katı bellek sınırı. Egress proxy kendi 256 MiB sınırını korur ve stdio MCP konteynerleri profil başına belleklerini korur. Yapılandırılan sınır 256 MiB ile 64 GiB arasında olmalıdır; Unlimited sınırı tamamen kaldırır.",
+  "Limit": "Sınır",
+  "Runner default": "Runner varsayılanı",
+  "Unlimited": "Sınırsız",
+  "MiB": "MiB",
+  "GiB": "GiB",
+  "Memory unit": "Bellek birimi",
+  "New workers are created with the limit. Running workers are rewritten in place on Docker; on Kubernetes the limit applies when worker pods are recreated. After a runner restart the boot value (ARTEX_WORKER_MEMORY_LIMIT) stands until the panel re-pushes this setting.": "Yeni worker’lar sınır ile oluşturulur. Çalışan worker’lar Docker’da yerinde yeniden yazılır; Kubernetes’tte sınır, worker pod’ları yeniden oluşturulduğunda uygulanır. Runner yeniden başlatıldıktan sonra, panel bu ayarı yeniden gönderene kadar önyükleme değeri (ARTEX_WORKER_MEMORY_LIMIT) geçerlidir.",
+  "Saved the worker memory limit": "Worker bellek sınırı kaydedildi",
+  "Saved; the runner will apply it when it is next contacted": "Kaydedildi; runner bir sonraki temasta uygulayacak",
+  "Runner effective: {limit}": "Runner geçerli: {limit}",
+  "Runner unreachable: {error}": "Runner erişilemez: {error}",
+  "Amount must be a positive whole number": "Değer pozitif bir tam sayı olmalı"
 }

@@ -2368,6 +2368,18 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     ssrfVerificationURL = String(b.url ?? "");
     return { url: ssrfVerificationURL };
   }
+  if (path === "/settings/worker-memory" && m === "GET")
+    return {
+      worker_memory_limit: workerMemoryLimit,
+      runner: { reachable: true, worker_memory_limit: workerMemoryLimit || "2g", worker_memory_bytes: 2147483648 },
+    };
+  if (path === "/settings/worker-memory" && m === "PUT") {
+    workerMemoryLimit = String(b.worker_memory_limit ?? "");
+    return {
+      worker_memory_limit: workerMemoryLimit,
+      runner: { reachable: true, worker_memory_limit: workerMemoryLimit || "2g", worker_memory_bytes: 2147483648 },
+    };
+  }
   if (path === "/settings" && m === "GET") return D.settings;
   if (path === "/settings" && m === "PUT") return { ...D.settings, ...b };
   if (path === "/settings/web-search/test") return { ok: true, count: 5, backend: D.settings.web_search_backend };
@@ -2657,3 +2669,4 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 }
 
 let ssrfVerificationURL = "";
+let workerMemoryLimit = "";

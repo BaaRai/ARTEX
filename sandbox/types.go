@@ -176,6 +176,10 @@ type HealthResponse struct {
 	Docker  bool   `json:"docker"`
 	Workers int    `json:"workers"`
 	Version string `json:"version"`
+	// WorkerMemoryBytes is the runner's effective worker memory limit in
+	// bytes (WorkerMemoryUnlimited when lifted); 0 when the backend exposes
+	// no worker memory configuration. Additive field (issue #1331).
+	WorkerMemoryBytes int64 `json:"worker_memory_bytes"`
 }
 
 // PanelConfig holds panel-side sandbox configuration parsed from env.

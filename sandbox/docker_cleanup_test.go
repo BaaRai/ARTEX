@@ -17,6 +17,12 @@ import (
 // fakeDocker is a minimal Docker Engine API stub over a unix socket. It records
 // the request sequence so tests can assert cleanup ordering, and lets each test
 // fail specific delete calls.
+// workerMemoryUpdateRequest is one recorded POST /containers/{id}/update call.
+type workerMemoryUpdateRequest struct {
+	ID   string
+	Body map[string]any
+}
+
 type fakeDocker struct {
 	mu                   sync.Mutex
 	calls                []string
@@ -24,6 +30,8 @@ type fakeDocker struct {
 	deleteCode           map[string]int // container name -> status, 0 means 204
 	networkCode          int            // 0 means 204
 	requireWorkerRemoval bool           // model Docker rejecting a network with a live worker endpoint
+	updateCode           map[string]int // container ID -> status for POST /containers/{id}/update, 0 means 204
+	updates              []workerMemoryUpdateRequest
 	execExitCode         int
 	execRunning          bool
 	execStream           []byte
@@ -90,6 +98,19 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/update"):
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/update")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.updates = append(f.updates, workerMemoryUpdateRequest{ID: id, Body: body})
+		code := f.updateCode[id]
+		f.mu.Unlock()
+		if code >= 300 {
+			w.WriteHeader(code)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/networks/"):
 		if f.requireWorkerRemoval && !f.seen("DELETE /containers/worker-1") {
 			http.Error(w, "network has active endpoints", http.StatusForbidden)
@@ -114,6 +135,16 @@ func (f *fakeDocker) seen(prefix string) bool {
 		}
 	}
 	return false
+}
+
+// lastUpdate returns the most recent container update call, if any.
+func (f *fakeDocker) lastUpdate() (workerMemoryUpdateRequest, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.updates) == 0 {
+		return workerMemoryUpdateRequest{}, false
+	}
+	return f.updates[len(f.updates)-1], true
 }
 
 func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {

@@ -129,6 +129,7 @@ import type {
   TrafficStreamDirection,
   TrafficStreamPage,
   UsageStats,
+  WorkerMemorySettings,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -1147,6 +1148,11 @@ export const api = {
   testDNSLog: () => post<{ ok: boolean }>(`/settings/dnslog/test`, {}),
   ssrfVerification: () => get<{ url: string }>(`/settings/ssrf-verification`),
   setSSRFVerification: (url: string) => put<{ url: string }>(`/settings/ssrf-verification`, { url }),
+  // Worker container memory limit (issue #1331): spec "" = the runner's boot
+  // default, a size spec, or "unlimited".
+  workerMemory: () => get<WorkerMemorySettings>(`/settings/worker-memory`),
+  setWorkerMemory: (spec: string) =>
+    put<WorkerMemorySettings>(`/settings/worker-memory`, { worker_memory_limit: spec }),
   settings: () => get<Settings>(`/settings`),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),

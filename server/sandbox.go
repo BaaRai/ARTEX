@@ -22,6 +22,10 @@ type SandboxClient interface {
 	Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error)
 	Kill(ctx context.Context, taskID string) (sandbox.KillResponse, error)
 	Delete(ctx context.Context, taskID string) (sandbox.DeleteResponse, error)
+	// WorkerMemoryConfig / SetWorkerMemoryLimit carry the worker memory
+	// override of issue #1331 between the System settings page and the runner.
+	WorkerMemoryConfig(ctx context.Context) (sandbox.WorkerMemoryConfig, error)
+	SetWorkerMemoryLimit(ctx context.Context, spec string) (sandbox.WorkerMemoryApply, error)
 }
 
 // pauseTaskForSandboxFailure shares the task-control transition so runtime, UI
@@ -75,6 +79,9 @@ func (s *Server) checkSandboxReady(ctx context.Context) error {
 	if !h.OK || !h.Docker {
 		return fmt.Errorf("cannot start task: %w (health ok=%v docker=%v)", sandbox.ErrDockerUnavailable, h.OK, h.Docker)
 	}
+	// A runner restart falls back to its boot worker memory limit; re-push a
+	// stored System-page override before the task runs. Best effort.
+	s.syncRunnerWorkerMemory(ctx, h.WorkerMemoryBytes)
 	return nil
 }
 

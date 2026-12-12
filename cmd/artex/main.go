@@ -286,6 +286,10 @@ func run() int {
 	}
 
 	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	// Re-push a stored System-page worker memory override (issue #1331): a
+	// runner restart falls back to its boot value. Best effort, never blocks
+	// serving; the task-start path re-syncs as well.
+	go srv.SyncRunnerWorkerMemory(ctx)
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.

@@ -170,6 +170,23 @@ func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
 	return out, err
 }
 
+// WorkerMemoryConfig calls GET /v1/config: the runner's effective worker
+// memory configuration (issue #1331).
+func (c *Client) WorkerMemoryConfig(ctx context.Context) (WorkerMemoryConfig, error) {
+	var out WorkerMemoryConfig
+	err := c.doJSON(ctx, http.MethodGet, "/v1/config", nil, &out)
+	return out, err
+}
+
+// SetWorkerMemoryLimit calls PUT /v1/config. spec "" resets the runner to its
+// boot value, "unlimited" lifts the limit; any other spec is a size the
+// runner parses.
+func (c *Client) SetWorkerMemoryLimit(ctx context.Context, spec string) (WorkerMemoryApply, error) {
+	var out WorkerMemoryApply
+	err := c.doJSON(ctx, http.MethodPut, "/v1/config", map[string]any{"worker_memory_limit": spec}, &out)
+	return out, err
+}
+
 // Exec calls POST /v1/tasks/{id}/exec.
 func (c *Client) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
 	if err := ValidateTaskID(taskID); err != nil {

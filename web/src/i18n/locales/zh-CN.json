@@ -2925,5 +2925,19 @@
   "Original excerpt": "原始摘录",
   "Source unavailable": "来源不可用",
   "Older candidates": "更早的候选信息",
-  "Activity": "活动"
+  "Activity": "活动",
+  "Worker memory limit": "Worker 内存限制",
+  "Hard memory limit of every task worker container. The egress proxy keeps its own 256 MiB cap and stdio MCP containers keep their per-profile memory. A configured limit must sit between 256 MiB and 64 GiB; Unlimited lifts the limit entirely.": "每个任务 worker 容器的硬内存限制。Egress 代理保留自己的 256 MiB 上限，stdio MCP 容器保留各自 profile 的内存限制。配置的限制必须在 256 MiB 到 64 GiB 之间；Unlimited 完全取消限制。",
+  "Limit": "限制",
+  "Runner default": "Runner 默认值",
+  "Unlimited": "无限制",
+  "MiB": "MiB",
+  "GiB": "GiB",
+  "Memory unit": "内存单位",
+  "New workers are created with the limit. Running workers are rewritten in place on Docker; on Kubernetes the limit applies when worker pods are recreated. After a runner restart the boot value (ARTEX_WORKER_MEMORY_LIMIT) stands until the panel re-pushes this setting.": "新创建的 worker 在创建时应用该限制。运行中的 worker 在 Docker 上原地重写；在 Kubernetes 上，限制在 worker pod 重建时生效。Runner 重启后，启动值（ARTEX_WORKER_MEMORY_LIMIT）生效，直到面板重新推送此设置。",
+  "Saved the worker memory limit": "已保存 worker 内存限制",
+  "Saved; the runner will apply it when it is next contacted": "已保存；runner 下次被联系时应用",
+  "Runner effective: {limit}": "Runner 实际生效：{limit}",
+  "Runner unreachable: {error}": "Runner 不可达：{error}",
+  "Amount must be a positive whole number": "数值必须是正整数"
 }

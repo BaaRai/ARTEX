@@ -48,6 +48,8 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	}
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
+	rs.mux.HandleFunc("GET /v1/config", rs.withAuth(rs.handleGetConfig))
+	rs.mux.HandleFunc("PUT /v1/config", rs.withAuth(rs.handlePutConfig))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
@@ -85,11 +87,68 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Workers: workers,
 		Version: rs.version,
 	}
+	if cb, ok := rs.backend.(WorkerMemoryConfigurator); ok {
+		resp.WorkerMemoryBytes = cb.WorkerMemoryLimitBytes()
+	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, resp)
+}
+
+// workerMemoryConfigurator resolves the backend's runtime worker memory
+// configuration (issue #1331). A backend that implements nothing exposes no
+// configuration; the panel reports that instead of failing a task.
+func (rs *RunnerServer) workerMemoryConfigurator() (WorkerMemoryConfigurator, bool) {
+	if rs.backend == nil {
+		return nil, false
+	}
+	cb, ok := rs.backend.(WorkerMemoryConfigurator)
+	return cb, ok
+}
+
+// handleGetConfig answers GET /v1/config with the runner's effective worker
+// memory configuration.
+func (rs *RunnerServer) handleGetConfig(w http.ResponseWriter, r *http.Request) {
+	cb, ok := rs.workerMemoryConfigurator()
+	if !ok {
+		writeRunnerErr(w, http.StatusNotImplemented, "backend does not expose a worker memory configuration")
+		return
+	}
+	n := cb.WorkerMemoryLimitBytes()
+	writeRunnerJSON(w, http.StatusOK, WorkerMemoryConfig{WorkerMemoryLimit: FormatWorkerMemoryBytes(n), WorkerMemoryBytes: n})
+}
+
+// handlePutConfig answers PUT /v1/config: the body carries the new worker
+// memory limit ("" resets to the runner's boot value, "unlimited" lifts it).
+// The live workers the limit reaches and any warning come back with it.
+func (rs *RunnerServer) handlePutConfig(w http.ResponseWriter, r *http.Request) {
+	cb, ok := rs.workerMemoryConfigurator()
+	if !ok {
+		writeRunnerErr(w, http.StatusNotImplemented, "backend does not expose a worker memory configuration")
+		return
+	}
+	var req struct {
+		WorkerMemoryLimit *string `json:"worker_memory_limit"`
+	}
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.WorkerMemoryLimit == nil {
+		writeRunnerErr(w, http.StatusBadRequest, "worker_memory_limit is required (\"\" resets to the boot default)")
+		return
+	}
+	apply, err := cb.SetWorkerMemoryLimit(r.Context(), *req.WorkerMemoryLimit)
+	if err != nil {
+		if errors.Is(err, ErrBadRequest) {
+			writeRunnerErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		log.Printf("[runner] worker memory limit: %v", err)
+		writeRunnerErr(w, http.StatusInternalServerError, "cannot apply the worker memory limit")
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, apply)
 }
 
 func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {

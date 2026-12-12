@@ -60,11 +60,15 @@ func buildBackend() (sandbox.Backend, error) {
 		if err != nil {
 			return nil, fmt.Errorf("load MCP profiles: %w", err)
 		}
+		memLimit, err := sandbox.ParseWorkerMemoryLimit(os.Getenv(sandbox.EnvWorkerMemoryLimit))
+		if err != nil {
+			return nil, fmt.Errorf("parse %s: %w", sandbox.EnvWorkerMemoryLimit, err)
+		}
 		sock := envOr("DOCKER_SOCK", "/var/run/docker.sock")
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
 			sock = strings.TrimPrefix(dh, "unix://")
 		}
-		log.Printf("[runner] backend=docker socket=%s", sock)
+		log.Printf("[runner] backend=docker socket=%s worker_memory=%s", sock, sandbox.FormatWorkerMemoryBytes(memLimit))
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			SocketPath:        sock,
 			MCPProfiles:       profiles,
@@ -81,6 +85,7 @@ func buildBackend() (sandbox.Backend, error) {
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
 			CaptureUpstream:   strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)),
 			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
+			WorkerMemoryLimit: memLimit,
 		}), nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()
@@ -89,6 +94,15 @@ func buildBackend() (sandbox.Backend, error) {
 		}
 		cfg.WorkerImage, cfg.ProxyImage = workerImage, proxyImage
 		cfg.WorkspaceRoot, cfg.AuditRoot = wsRoot, auditRoot
+		// The shared boot knob covers both backends; the Kubernetes-specific
+		// variable keeps precedence when both are set.
+		if v := strings.TrimSpace(os.Getenv(sandbox.EnvWorkerMemoryLimit)); v != "" && strings.TrimSpace(cfg.WorkerMemoryLimit) == "" {
+			mem, err := sandbox.ParseWorkerMemoryLimit(v)
+			if err != nil {
+				return nil, fmt.Errorf("parse %s: %w", sandbox.EnvWorkerMemoryLimit, err)
+			}
+			cfg.WorkerMemoryLimit = sandbox.FormatWorkerMemoryQuantity(mem)
+		}
 		b, err := sandbox.NewKubernetesBackend(cfg)
 		if err != nil {
 			return nil, err

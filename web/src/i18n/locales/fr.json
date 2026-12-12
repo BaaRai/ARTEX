@@ -2925,5 +2925,19 @@
   "Original excerpt": "Extrait original",
   "Source unavailable": "Source indisponible",
   "Older candidates": "Candidats plus anciens",
-  "Activity": "Activité"
+  "Activity": "Activité",
+  "Worker memory limit": "Limite de mémoire du worker",
+  "Hard memory limit of every task worker container. The egress proxy keeps its own 256 MiB cap and stdio MCP containers keep their per-profile memory. A configured limit must sit between 256 MiB and 64 GiB; Unlimited lifts the limit entirely.": "Limite mémoire dure de chaque conteneur worker de tâche. Le proxy egress conserve sa propre limite de 256 Mio et les conteneurs MCP stdio conservent leur mémoire par profil. Une limite configurée doit se situer entre 256 Mio et 64 Gio ; Unlimited la supprime entièrement.",
+  "Limit": "Limite",
+  "Runner default": "Défaut du runner",
+  "Unlimited": "Illimitée",
+  "MiB": "Mio",
+  "GiB": "Gio",
+  "Memory unit": "Unité de mémoire",
+  "New workers are created with the limit. Running workers are rewritten in place on Docker; on Kubernetes the limit applies when worker pods are recreated. After a runner restart the boot value (ARTEX_WORKER_MEMORY_LIMIT) stands until the panel re-pushes this setting.": "Les nouveaux workers sont créés avec la limite. Les workers en cours sont réécrits en place sur Docker ; sur Kubernetes, la limite s’applique quand les pods worker sont recréés. Après un redémarrage du runner, la valeur de démarrage (ARTEX_WORKER_MEMORY_LIMIT) s’applique jusqu’au prochain renvoi du panneau.",
+  "Saved the worker memory limit": "Limite de mémoire du worker enregistrée",
+  "Saved; the runner will apply it when it is next contacted": "Enregistrée ; le runner l’appliquera à son prochain contact",
+  "Runner effective: {limit}": "Runner effectif : {limit}",
+  "Runner unreachable: {error}": "Runner inaccessible : {error}",
+  "Amount must be a positive whole number": "La valeur doit être un entier positif"
 }

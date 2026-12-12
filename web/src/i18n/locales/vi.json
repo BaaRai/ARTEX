@@ -2925,5 +2925,19 @@
   "Original excerpt": "Trích đoạn gốc",
   "Source unavailable": "Nguồn không khả dụng",
   "Older candidates": "Thông tin ứng viên cũ hơn",
-  "Activity": "Hoạt động"
+  "Activity": "Hoạt động",
+  "Worker memory limit": "Giới hạn bộ nhớ worker",
+  "Hard memory limit of every task worker container. The egress proxy keeps its own 256 MiB cap and stdio MCP containers keep their per-profile memory. A configured limit must sit between 256 MiB and 64 GiB; Unlimited lifts the limit entirely.": "Giới hạn bộ nhớ cứng của mỗi container worker tác vụ. Proxy egress giữ giới hạn 256 MiB riêng và các container MCP stdio giữ bộ nhớ theo hồ sơ. Một giới hạn cấu hình phải nằm trong khoảng 256 MiB đến 64 GiB; Unlimited xóa bỏ giới hạn hoàn toàn.",
+  "Limit": "Giới hạn",
+  "Runner default": "Mặc định của runner",
+  "Unlimited": "Không giới hạn",
+  "MiB": "MiB",
+  "GiB": "GiB",
+  "Memory unit": "Đơn vị bộ nhớ",
+  "New workers are created with the limit. Running workers are rewritten in place on Docker; on Kubernetes the limit applies when worker pods are recreated. After a runner restart the boot value (ARTEX_WORKER_MEMORY_LIMIT) stands until the panel re-pushes this setting.": "Worker mới được tạo với giới hạn này. Worker đang chạy được ghi lại tại chỗ trên Docker; trên Kubernetes, giới hạn áp dụng khi pod worker được tạo lại. Sau khi runner khởi động lại, giá trị khởi động (ARTEX_WORKER_MEMORY_LIMIT) có hiệu lực cho đến khi panel gửi lại thiết lập này.",
+  "Saved the worker memory limit": "Đã lưu giới hạn bộ nhớ worker",
+  "Saved; the runner will apply it when it is next contacted": "Đã lưu; runner sẽ áp dụng khi được liên hệ lần tới",
+  "Runner effective: {limit}": "Runner hiệu lực: {limit}",
+  "Runner unreachable: {error}": "Runner không truy cập được: {error}",
+  "Amount must be a positive whole number": "Giá trị phải là số nguyên dương"
 }

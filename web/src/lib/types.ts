@@ -1140,6 +1140,24 @@ export interface Settings {
   noise_profile?: NoiseProfileName;
 }
 
+// GET/PUT /api/settings/worker-memory: the hard memory limit of every task
+// worker container (issue #1331). worker_memory_limit is the stored spec:
+// "" = the runner's boot default (ARTEX_WORKER_MEMORY_LIMIT, 2 GiB), a size
+// spec such as "4g", or "unlimited". The runner reports the limit it
+// enforces; live workers are rewritten in place (Docker) or at pod
+// recreation (Kubernetes).
+export interface WorkerMemoryRunnerState {
+  reachable: boolean;
+  worker_memory_limit?: string;
+  worker_memory_bytes?: number;
+  error?: string;
+}
+
+export interface WorkerMemorySettings {
+  worker_memory_limit: string;
+  runner?: WorkerMemoryRunnerState;
+}
+
 export type NoiseProfileName = "off" | "quiet" | "balanced" | "aggressive";
 
 // GET /api/settings/noise: the current profile and its per-host counters (current minute, no reset).

@@ -132,6 +132,10 @@ type KubernetesBackend struct {
 	// never: prefixes no task scope may open (neverCIDRs, ClusterCIDRs, API
 	// server, NAT64 forms of ProxyDeniedCIDRs).
 	never []netip.Prefix
+	// workerMemMu guards workerMem: the effective worker memory limit and
+	// the boot value it started from (issue #1331).
+	workerMemMu sync.Mutex
+	workerMem   workerMemoryState
 }
 
 // DefaultProxyDeniedCIDRs mirrors the proxy's default-denied IPv4 prefixes that a
@@ -263,6 +267,10 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	if cfg.WorkerMemoryLimit == "" {
 		cfg.WorkerMemoryLimit = "2Gi"
 	}
+	bootBytes, err := ParseKubeMemoryQuantity(cfg.WorkerMemoryLimit)
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes backend: %w", err)
+	}
 	if cfg.PodReadyTimeout <= 0 {
 		cfg.PodReadyTimeout = kubeDefaultTimeout
 	}
@@ -277,11 +285,74 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 		tasks:      map[string]*kubeTask{},
 		locks:      map[string]*kubeTaskLock{},
 		never:      never,
+		workerMem: workerMemoryState{
+			bytes:     bootBytes,
+			bootBytes: bootBytes,
+		},
 	}, nil
 }
 
 // Namespace returns the namespace task pods are created in.
 func (b *KubernetesBackend) Namespace() string { return b.cfg.Namespace }
+
+// WorkerMemoryLimitBytes returns the effective worker memory limit in bytes
+// (WorkerMemoryUnlimited when lifted). It implements WorkerMemoryConfigurator.
+func (b *KubernetesBackend) WorkerMemoryLimitBytes() int64 {
+	b.workerMemMu.Lock()
+	defer b.workerMemMu.Unlock()
+	return b.workerMem.bytes
+}
+
+// workerMemoryQuantity renders the effective limit as a pod-spec quantity;
+// the empty string is the unlimited marker that omits limits.memory.
+func (b *KubernetesBackend) workerMemoryQuantity() string {
+	b.workerMemMu.Lock()
+	n := b.workerMem.bytes
+	b.workerMemMu.Unlock()
+	if n == WorkerMemoryUnlimited {
+		return ""
+	}
+	return FormatWorkerMemoryQuantity(n)
+}
+
+// workerLimits builds the worker container's limits map.
+func (b *KubernetesBackend) workerLimits() map[string]string {
+	limits := map[string]string{"cpu": b.cfg.WorkerCPULimit, "ephemeral-storage": "1Gi"}
+	if mem := b.workerMemoryQuantity(); mem != "" {
+		limits["memory"] = mem
+	}
+	return limits
+}
+
+// SetWorkerMemoryLimit applies a new worker memory limit (issue #1331);
+// spec "" resets to the boot value. It implements WorkerMemoryConfigurator.
+//
+// Timing: a pod's resources cannot be updated in place, so the limit reaches
+// tracked tasks when their worker pods are recreated; pods created
+// afterwards get it at creation.
+func (b *KubernetesBackend) SetWorkerMemoryLimit(ctx context.Context, spec string) (WorkerMemoryApply, error) {
+	b.workerMemMu.Lock()
+	boot := b.workerMem.bootBytes
+	b.workerMemMu.Unlock()
+	n, err := parseWorkerMemorySpec(spec, boot)
+	if err != nil {
+		return WorkerMemoryApply{}, fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	b.workerMemMu.Lock()
+	b.workerMem.bytes = n
+	b.workerMemMu.Unlock()
+	b.mu.Lock()
+	live := len(b.tasks)
+	b.mu.Unlock()
+	apply := WorkerMemoryApply{
+		WorkerMemoryConfig: WorkerMemoryConfig{WorkerMemoryLimit: FormatWorkerMemoryBytes(n), WorkerMemoryBytes: n},
+		LiveWorkers:        live,
+	}
+	if live > 0 {
+		apply.Warnings = append(apply.Warnings, "running worker pods keep their old limit until they are recreated")
+	}
+	return apply, nil
+}
 
 // KubeConfigFromEnv reads the Kubernetes backend settings:
 //
@@ -643,7 +714,10 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 		"securityContext": ctrSec,
 		"resources": map[string]any{
 			"requests": map[string]string{"cpu": "100m", "memory": "128Mi"},
-			"limits":   map[string]string{"cpu": b.cfg.WorkerCPULimit, "memory": b.cfg.WorkerMemoryLimit, "ephemeral-storage": "1Gi"},
+			// The worker memory limit (issue #1331): the runtime override when
+			// the panel set one, otherwise the boot quantity. An unlimited
+			// limit omits the memory key.
+			"limits": b.workerLimits(),
 		},
 		"volumeMounts": []any{
 			map[string]any{"name": "data", "mountPath": "/workspace", "subPath": path.Join(b.cfg.TasksSubPath, kt.taskID)},
