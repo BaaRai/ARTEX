@@ -76,6 +76,20 @@ func nodeState(t *testing.T, s *db.ExplorationStore, id int64) string {
 	return n.State
 }
 
+// A rejected heartbeat only discards a completed result when another worker
+// holds a strictly newer claim epoch (#1195).
+func TestClaimLostCauseOnlyOnNewerEpoch(t *testing.T) {
+	if got := ClaimLostCause(7, 8); got == nil || got.Code != "work_claim_lost" {
+		t.Fatalf("newer epoch: want a work_claim_lost cause, got %#v", got)
+	}
+	if got := ClaimLostCause(7, 7); got != nil {
+		t.Fatalf("same epoch: want no claim loss, got %q", got.Error())
+	}
+	if got := ClaimLostCause(7, 6); got != nil {
+		t.Fatalf("stale epoch: want no claim loss, got %q", got.Error())
+	}
+}
+
 // goal_met refuses while a goal node is open, and ends the task once every goal
 // is met (#124, F5).
 func TestGoalMetRefusesWhileGoalsOpen(t *testing.T) {

@@ -20,6 +20,18 @@ func cause(code, short, text string) *AbortCause {
 	return &AbortCause{Code: code, Short: short, Text: text}
 }
 
+// ClaimLostCause reports why a heartbeat renewal lost the intent claim. A
+// rejected heartbeat is only a real claim loss when another worker holds a
+// strictly newer claim epoch; a same-epoch or stale rejection must not discard
+// work the worker already completed (#1195).
+func ClaimLostCause(claimEpoch, heldEpoch int64) *AbortCause {
+	if heldEpoch <= claimEpoch {
+		return nil
+	}
+	return Causef(AbortWorkClaimLost.Code, AbortWorkClaimLost.Short,
+		"This Worker's claim on the intent expired (no heartbeat reached the database within the claim TTL) and another Worker took the intent over at claim epoch %d, so its heartbeat was rejected. This run was cancelled and its result is discarded; the intent now belongs to the new claimer", heldEpoch)
+}
+
 // Causef builds a cause that includes runtime-specific detail.
 func Causef(code, short, format string, args ...any) *AbortCause {
 	return &AbortCause{Code: code, Short: short, Text: fmt.Sprintf(format, args...)}
