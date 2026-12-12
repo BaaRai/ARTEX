@@ -1,7 +1,6 @@
 "use client";
 
-import * as React from "react";
-
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { HttpCodeBlock } from "@/components/http-code-block";
@@ -12,7 +11,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { FindingTrafficDetail, TrafficDetail } from "@/lib/types";
+import { writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import type { FindingTrafficDetail } from "@/lib/types";
 
 export function TrafficEvidenceViewer({
   findingId,
@@ -25,43 +26,32 @@ export function TrafficEvidenceViewer({
   contextTask?: string;
   onClose: () => void;
 }) {
-  const [detail, setDetail] = React.useState<FindingTrafficDetail | null>(null);
-  const [error, setError] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  React.useEffect(() => {
-    if (!bindingId) return;
-    let active = true;
-    setDetail(null);
-    setError("");
-    api
-      .findingTrafficDetail(findingId, bindingId, contextTask)
-      .then((d) => {
-        if (active) setDetail(d);
-      })
-      .catch((e: Error) => {
-        if (active) setError(e.message);
-      });
-    return () => {
-      active = false;
-    };
-  }, [findingId, bindingId, contextTask]);
+  const queryClient = useQueryClient();
+  const detailQuery = useQuery({
+    queryKey: queryKeys.findingTrafficDetail(findingId, bindingId, contextTask),
+    queryFn: () => api.findingTrafficDetail(findingId, bindingId as string, contextTask),
+    enabled: bindingId !== null,
+    placeholderData: (previous) => (bindingId ? undefined : previous),
+  });
+  const detail = detailQuery.data ?? null;
+  const error = detailQuery.isError && !detailQuery.isFetching ? detailQuery.error.message : "";
 
-  async function more(side: "request" | "response") {
-    if (!detail || !bindingId) return;
-    setBusy(true);
-    try {
-      const next = await api.findingTrafficBody(findingId, bindingId, side, detail[side].next_offset, contextTask);
-      setDetail((current) =>
-        current?.binding.id === bindingId
-          ? { ...current, [side]: { ...next, content: current[side].content + next.content } }
-          : current,
-      );
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const more = useMutation({
+    mutationFn: ({ binding, side, offset }: { binding: string; side: "request" | "response"; offset: number }) =>
+      api.findingTrafficBody(findingId, binding, side, offset, contextTask),
+    onSuccess: (next, { binding, side, offset }) =>
+      void writeQueryData<FindingTrafficDetail>(
+        queryClient,
+        queryKeys.findingTrafficDetail(findingId, binding, contextTask),
+        (current) =>
+          current && current[side].next_offset === offset
+            ? { ...current, [side]: { ...next, content: current[side].content + next.content } }
+            : current,
+        { restart: false },
+      ),
+    onError: (e) => toast.error(e.message),
+  });
+  const busy = more.isPending;
 
   return (
     <Dialog
@@ -120,7 +110,14 @@ export function TrafficEvidenceViewer({
                     raw={`${(side === "request" ? detail.binding.snapshot.req_head : detail.binding.snapshot.resp_head)?.trimEnd() ?? ""}\n\n${detail[side].content}`}
                   />
                   {detail[side].truncated && !detail[side].binary ? (
-                    <Button variant="outline" size="sm" disabled={busy} onClick={() => void more(side)}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || detailQuery.isFetching}
+                      onClick={() =>
+                        more.mutate({ binding: detail.binding.id, side, offset: detail[side].next_offset })
+                      }
+                    >
                       {t("Load more body")}
                     </Button>
                   ) : null}
@@ -137,25 +134,14 @@ export function TrafficEvidenceViewer({
 }
 
 export function CapturedTrafficViewer({ id, onClose }: { id: string | null; onClose: () => void }) {
-  const [detail, setDetail] = React.useState<TrafficDetail | null>(null);
-  const [error, setError] = React.useState("");
-  React.useEffect(() => {
-    if (!id) return;
-    let active = true;
-    setDetail(null);
-    setError("");
-    api
-      .trafficExchange(id)
-      .then((d) => {
-        if (active) setDetail(d);
-      })
-      .catch((e: Error) => {
-        if (active) setError(e.message);
-      });
-    return () => {
-      active = false;
-    };
-  }, [id]);
+  const detailQuery = useQuery({
+    queryKey: queryKeys.trafficExchange(id),
+    queryFn: () => api.trafficExchange(id as string),
+    enabled: id !== null,
+    placeholderData: (previous) => (id ? undefined : previous),
+  });
+  const detail = detailQuery.data ?? null;
+  const error = detailQuery.isError && !detailQuery.isFetching ? detailQuery.error.message : "";
   return (
     <Dialog
       open={id !== null}

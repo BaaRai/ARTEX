@@ -5,6 +5,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon, ArrowUpRightIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -24,8 +25,10 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { findingReturnHref } from "@/lib/navigation";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingReportState, FindingStatus, Severity } from "@/lib/types";
 
@@ -69,74 +72,90 @@ function FindingDetailInner() {
   const id = searchParams.get("id") ?? "";
   const backHref = findingReturnHref(searchParams.get("from_task") ?? searchParams.get("context_task"));
   const contextTaskId = searchParams.get("context_task") ?? "";
-  const [finding, setFinding] = React.useState<Finding | null>(null);
-  const [loaded, setLoaded] = React.useState(false);
   const [tab, setTab] = useQueryState("tab", "overview", ["overview", "lineage"]);
 
-  const load = React.useCallback(() => {
-    if (!id) {
-      setLoaded(true);
-      return;
-    }
-    api
-      .getFinding(id, contextTaskId || undefined)
-      .then((f) => setFinding(f))
-      .catch(() => setFinding(null))
-      .finally(() => setLoaded(true));
-  }, [contextTaskId, id]);
-  React.useEffect(() => {
-    load();
-  }, [load]);
+  const queryClient = useQueryClient();
+  const findingKey = React.useMemo(() => queryKeys.getFinding(id, contextTaskId || undefined), [contextTaskId, id]);
+  const findingQuery = useQuery({
+    queryKey: findingKey,
+    queryFn: () => api.getFinding(id, contextTaskId || undefined),
+    enabled: !!id,
+    placeholderData: keepPreviousData,
+  });
+  const missing = findingQuery.error instanceof ApiError && findingQuery.error.status === 404;
+  const finding = missing ? null : (findingQuery.data ?? null);
+  const loaded = !id || !findingQuery.isPending;
+  const patchFinding = React.useCallback(
+    (patch: Partial<Finding>) =>
+      void writeQueryData<Finding>(
+        queryClient,
+        findingKey,
+        (current) => {
+          const error = queryClient.getQueryState(findingKey)?.error;
+          if (error instanceof ApiError && error.status === 404) return undefined;
+          return current && { ...current, ...patch };
+        },
+        { restart: false },
+      ),
+    [findingKey, queryClient],
+  );
+  const load = React.useCallback(
+    () => void refreshQueries(queryClient, { queryKey: findingKey }),
+    [findingKey, queryClient],
+  );
 
   const changeSeverity = React.useCallback(
     async (next: Severity) => {
       if (!finding || finding.inherited || next === finding.severity) return;
       const prev = finding.severity;
-      setFinding({ ...finding, severity: next });
+      patchFinding({ severity: next });
       try {
         const updated = await api.setFindingSeverity(id, next);
-        setFinding(updated);
+        void writeQueryData(queryClient, findingKey, updated);
         toast.success(t('Severity changed to "{label}"', { label: statusMeta("severity", next).label }));
       } catch (e) {
-        setFinding((cur) => (cur ? { ...cur, severity: prev } : cur));
+        patchFinding({ severity: prev });
         toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+        void refreshQueries(queryClient, { queryKey: findingKey });
       }
     },
-    [finding, id],
+    [finding, findingKey, id, patchFinding, queryClient],
   );
 
   const changeStatus = React.useCallback(
     async (next: FindingStatus) => {
       if (!finding || finding.inherited || next === finding.status) return;
       const prev = finding.status;
-      setFinding({ ...finding, status: next });
+      patchFinding({ status: next });
       try {
         const updated = await api.setFindingStatus(id, next);
-        setFinding(updated);
+        void writeQueryData(queryClient, findingKey, updated);
         toast.success(t('Status changed to "{label}"', { label: statusMeta("finding", next).label }));
       } catch (e) {
-        setFinding((cur) => (cur ? { ...cur, status: prev } : cur));
+        patchFinding({ status: prev });
         toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+        void refreshQueries(queryClient, { queryKey: findingKey });
       }
     },
-    [finding, id],
+    [finding, findingKey, id, patchFinding, queryClient],
   );
 
   const changeReportState = React.useCallback(
     async (next: FindingReportState) => {
       if (!finding || finding.inherited || next === (finding.report_state ?? "none")) return;
       const prev = finding.report_state ?? "none";
-      setFinding({ ...finding, report_state: next });
+      patchFinding({ report_state: next });
       try {
         const updated = await api.setFindingReportState(id, next);
-        setFinding(updated);
+        void writeQueryData(queryClient, findingKey, updated);
         toast.success(t('Report stage changed to "{label}"', { label: REPORT_STATE_META[next].label }));
       } catch (e) {
-        setFinding((cur) => (cur ? { ...cur, report_state: prev } : cur));
+        patchFinding({ report_state: prev });
         toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+        void refreshQueries(queryClient, { queryKey: findingKey });
       }
     },
-    [finding, id],
+    [finding, findingKey, id, patchFinding, queryClient],
   );
 
   if (!finding) {
