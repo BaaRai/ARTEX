@@ -66,31 +66,36 @@ export default function NotifyPage() {
   const metaQuery = useQuery({ queryKey: queryKeys.notifyMeta(), queryFn: api.notifyMeta });
   const meta = metaQuery.data ?? null;
   const metaFresh = useFreshRead(queryKeys.notifyMeta());
-  const globalsBase = React.useRef({ baseURL: "", digestMin: "", summaryMax: "", assetsMax: "" });
-  const metaReseed = React.useRef(true);
-  React.useEffect(() => {
-    const m = metaQuery.data;
-    if (!metaFresh || !m || !metaReseed.current) return;
-    metaReseed.current = false;
-    const patch = { baseURL: m.public_base_url, digestMin: String(m.digest_interval_min ?? "") };
-    globalsBase.current = { ...globalsBase.current, ...patch };
-    dispatch({ type: "globalsChanged", patch });
-  }, [metaFresh, metaQuery.data]);
-  // The two render limits are not part of /notify/meta; they are only exposed through /api/settings.
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
   const settingsFresh = useFreshRead(queryKeys.settings());
-  const limitsReseed = React.useRef(true);
+  const { globalLoad } = state;
+  const globalsBase = React.useRef({ baseURL: "", digestMin: "", summaryMax: "", assetsMax: "" });
+  // Both reads are needed before the URL (including an intentional empty URL) can be safely submitted.
   React.useEffect(() => {
+    const m = metaQuery.data;
     const s = settingsQuery.data;
-    if (!settingsFresh || !s || !limitsReseed.current) return;
-    limitsReseed.current = false;
-    const patch = {
+    if (globalLoad !== "loading" || !metaFresh || !settingsFresh || !m || !s) return;
+    globalsBase.current = {
+      baseURL: m.public_base_url,
+      digestMin: String(m.digest_interval_min),
       summaryMax: String(s.notify_summary_max_runes ?? ""),
       assetsMax: String(s.notify_assets_max_shown ?? ""),
     };
-    globalsBase.current = { ...globalsBase.current, ...patch };
-    dispatch({ type: "globalsChanged", patch });
-  }, [settingsFresh, settingsQuery.data]);
+    dispatch({ type: "globalsLoaded", meta: m, settings: s });
+  }, [globalLoad, metaFresh, settingsFresh, metaQuery.data, settingsQuery.data]);
+  const readFailed = (q: { isError: boolean; isFetchedAfterMount: boolean; isFetching: boolean }) =>
+    q.isError && q.isFetchedAfterMount && !q.isFetching;
+  const globalsFailed = readFailed(metaQuery) || readFailed(settingsQuery);
+  React.useEffect(() => {
+    if (globalLoad === "loading" && globalsFailed) dispatch({ type: "globalsLoadFailed" });
+  }, [globalLoad, globalsFailed]);
+  const retryGlobals = async () => {
+    await Promise.all([
+      refreshQueries(queryClient, { queryKey: queryKeys.notifyMeta() }),
+      refreshQueries(queryClient, { queryKey: queryKeys.settings() }),
+    ]);
+    dispatch({ type: "globalsRetried" });
+  };
   // Channel-list load failures must be reported: failing silently would render as "no channels at all",
   // and users would think their config was lost — scarier than a straight-up error.
   const channelsQuery = useQuery({
@@ -259,16 +264,23 @@ export default function NotifyPage() {
 
   const saveGlobal = useMutation({
     mutationFn: (patch: Record<string, unknown>) => api.setSettings(patch),
-    onSuccess: () => {
+    onSuccess: (settings) => {
       toast.success(t("Saved"));
-      metaReseed.current = true;
-      limitsReseed.current = true;
+      const base = globalsBase.current;
+      globalsBase.current = {
+        baseURL: settings.notify_public_base_url ?? base.baseURL,
+        digestMin: String(settings.notify_digest_interval_min ?? base.digestMin),
+        summaryMax: String(settings.notify_summary_max_runes ?? base.summaryMax),
+        assetsMax: String(settings.notify_assets_max_shown ?? base.assetsMax),
+      };
+      dispatch({ type: "globalsSaved", settings });
       reload();
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
   });
 
   function submitGlobal() {
+    if (globalDisabled) return;
     // Checked before anything is sent: the backend applies the fields of one PUT in order,
     // so a 400 on a limit would leave the URL and digest interval already saved.
     if (limitInvalid(summaryMax, SUMMARY_LIMIT_MAX)) {
@@ -291,6 +303,7 @@ export default function NotifyPage() {
   }
 
   const globalSaving = toggleGlobal.isPending || saveGlobal.isPending;
+  const globalDisabled = globalLoad !== "ready" || globalSaving;
 
   const fields = CHANNEL_FIELDS[form.kind] ?? [];
   const secretKeys = new Set(meta?.kinds.find((k) => k.kind === form.kind)?.secret_keys ?? []);
@@ -355,6 +368,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-base">{t("Link-back URL")}</Label>
             <Input
               id="n-base"
+              disabled={globalDisabled}
               placeholder="https://artex.example.com"
               value={baseURL}
               onChange={(e) => dispatch({ type: "globalsChanged", patch: { baseURL: e.target.value } })}
@@ -367,6 +381,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-digest">{t("Digest interval (minutes)")}</Label>
             <Input
               id="n-digest"
+              disabled={globalDisabled}
               type="number"
               min={1}
               max={1440}
@@ -380,6 +395,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-summary-max">{t("Summary length (characters)")}</Label>
             <Input
               id="n-summary-max"
+              disabled={globalDisabled}
               type="number"
               min={0}
               max={SUMMARY_LIMIT_MAX}
@@ -397,6 +413,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-assets-max">{t("Assets listed per finding")}</Label>
             <Input
               id="n-assets-max"
+              disabled={globalDisabled}
               type="number"
               min={0}
               max={ASSETS_LIMIT_MAX}
@@ -413,9 +430,15 @@ export default function NotifyPage() {
             </p>
           </div>
           <div className="sm:col-span-2">
-            <Button onClick={submitGlobal} disabled={globalSaving}>
-              {t("Save global settings")}
-            </Button>
+            {globalLoad === "failed" ? (
+              <Button variant="outline" onClick={() => void retryGlobals()}>
+                {t("Retry")}
+              </Button>
+            ) : (
+              <Button onClick={submitGlobal} disabled={globalDisabled}>
+                {globalLoad === "loading" ? t("Loading…") : t("Save global settings")}
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>

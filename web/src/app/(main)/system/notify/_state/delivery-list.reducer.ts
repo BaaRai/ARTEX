@@ -1,6 +1,7 @@
 import {
   createPagination,
   isPaginationAction,
+  lastPage,
   type Pagination,
   type PaginationAction,
   paginationReducer,
@@ -26,7 +27,8 @@ export type DeliveryListState = {
 export type DeliveryListAction =
   | PaginationAction
   | { type: "filtersChanged"; patch: Partial<DeliveryFilters> }
-  | { type: "pageStepped"; delta: number };
+  | { type: "pageStepped"; delta: number }
+  | { type: "pageClamped"; total: number };
 
 export const initialDeliveryListState: DeliveryListState = {
   filters: { channelID: undefined, state: undefined },
@@ -43,6 +45,15 @@ export function deliveryListReducer(state: DeliveryListState, action: DeliveryLi
       const pagination = toFirstPage(state.pagination);
       if (same && pagination === state.pagination) return state;
       return { ...state, filters: same ? state.filters : filters, pagination };
+    }
+    case "pageClamped": {
+      const last = lastPage(state.pagination, action.total);
+      if (state.pagination.page <= last) return state;
+      return setSlice(
+        state,
+        "pagination",
+        paginationReducer(state.pagination, { type: "pagination/pageChanged", page: last }),
+      );
     }
     case "pageStepped": {
       const page = state.pagination.page + action.delta;

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCwIcon, RotateCcwIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -32,12 +32,16 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
   const deliveries = useQuery({
     queryKey: queryKeys.notifyDeliveries(q),
     queryFn: () => api.notifyDeliveries(q),
-    placeholderData: keepPreviousData,
   });
   useQueryErrorToast(deliveries, (message) => t("Failed to load delivery records: {error}", { error: message }));
   const rows = deliveries.data?.deliveries ?? [];
   const total = deliveries.data?.total ?? 0;
   const loading = deliveries.isFetching;
+  const settledTotal = deliveries.isSuccess && !deliveries.isFetching ? total : null;
+  React.useEffect(() => {
+    if (settledTotal !== null) dispatch({ type: "pageClamped", total: settledTotal });
+  }, [settledTotal]);
+  const emptyLabel = deliveries.isError ? t("Failed to load") : t("No delivery records");
 
   async function retry(id: number) {
     try {
@@ -113,7 +117,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
             {rows.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={7} className="text-muted-foreground py-8 text-center">
-                  {loading ? t("Loading…") : t("No delivery records")}
+                  {loading ? t("Loading…") : emptyLabel}
                 </TableCell>
               </TableRow>
             ) : (
