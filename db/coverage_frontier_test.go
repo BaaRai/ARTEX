@@ -111,6 +111,23 @@ func TestBuildFrontierSummaryStagePriority(t *testing.T) {
 	}
 }
 
+func TestNormalizeFrontierSeedInputsDeduplicatesAndPrefersAssetAnchor(t *testing.T) {
+	surfaces, risks := normalizeFrontierSeedInputs(
+		[]frontierSurface{
+			{Surface: " https://api.example.test ", AssetID: 0},
+			{Surface: "https://api.example.test", AssetID: 42},
+			{Surface: ""},
+		},
+		[]string{" IDOR_BOLA ", "idor_bola", ""},
+	)
+	if len(surfaces) != 1 || surfaces[0].Surface != "https://api.example.test" || surfaces[0].AssetID != 42 {
+		t.Fatalf("unexpected normalized surfaces: %+v", surfaces)
+	}
+	if len(risks) != 1 || risks[0] != "idor_bola" {
+		t.Fatalf("unexpected normalized risks: %v", risks)
+	}
+}
+
 func TestFrontierActorInvariantsAndRunningLifecyclePG(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
