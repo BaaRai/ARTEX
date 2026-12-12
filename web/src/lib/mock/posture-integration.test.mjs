@@ -112,8 +112,15 @@ test("mock Turbo is counted on its own and its PATCH refreshes posture", async (
     method: "POST",
     body: JSON.stringify({ name: "plain", description: "plain", goal: "fixture" }),
   });
-  assert.equal(plain.turbo, false);
+  assert.equal(plain.turbo, true);
   await http(`/tasks/${plain.id}`, { method: "DELETE", body: JSON.stringify({}) });
+
+  const manual = await http("/tasks", {
+    method: "POST",
+    body: JSON.stringify({ name: "manual", description: "manual", goal: "fixture", turbo: false }),
+  });
+  assert.equal(manual.turbo, false);
+  await http(`/tasks/${manual.id}`, { method: "DELETE", body: JSON.stringify({}) });
 });
 
 test("mock posture counts unfinished Turbo tasks independently of the gate", () => {

@@ -3279,7 +3279,7 @@ function CreateTaskSheet({
         taskMode: taskMode === "coverage" ? "coverage" : undefined,
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
-        turbo: turbo ? true : undefined, // omitted when off, so an untouched form sends the same payload as before
+        turbo, // always sent explicitly because the server defaults omitted turbo to true
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),

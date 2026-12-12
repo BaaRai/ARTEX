@@ -540,8 +540,60 @@ SELECT id, label FROM target WHERE label <> '' ORDER BY id`, taskID, expID)
 	return s.seedFrontierMatrix(taskID, surfaces, riskAreas)
 }
 
+// SeedFrontierAssetsInDeclaredScope seeds frontier cells only for the subset of
+// assetIDs that match the task's declared scope (declaredScopeFilter), using the
+// normalized label stored in assets rather than raw caller input.
+func (s *AssetStore) SeedFrontierAssetsInDeclaredScope(taskID int64, assetIDs []int64) (int, bool, error) {
+	if s == nil || s.db == nil || taskID <= 0 || len(assetIDs) == 0 {
+		return 0, false, nil
+	}
+	riskAreas, active, err := s.effectiveCoverageRiskAreas(taskID)
+	if err != nil || !active {
+		return 0, false, err
+	}
+	cleanIDs := make([]int64, 0, len(assetIDs))
+	seen := make(map[int64]struct{}, len(assetIDs))
+	for _, id := range assetIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+	if len(cleanIDs) == 0 {
+		return 0, false, nil
+	}
+	var expID int64
+	if err := s.db.QueryRow(`SELECT COALESCE(exploration_id,0) FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil {
+		return 0, false, err
+	}
+	rows, err := s.db.Query(`WITH `+covTargetCTE+`
+SELECT id, label FROM target WHERE id = ANY($3::bigint[]) AND label <> '' ORDER BY id`, taskID, expID, cleanIDs)
+	if err != nil {
+		return 0, false, err
+	}
+	defer rows.Close()
+	var surfaces []frontierSurface
+	for rows.Next() {
+		var sf frontierSurface
+		if err := rows.Scan(&sf.AssetID, &sf.Surface); err != nil {
+			return 0, false, err
+		}
+		surfaces = append(surfaces, sf)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, false, err
+	}
+	return s.seedFrontierMatrix(taskID, surfaces, riskAreas)
+}
+
 // SeedFrontierSurfaces seeds explicit surfaces (for example newly discovered
-// assets from a worker run or insert_assets) when the task is in coverage mode.
+// assets from a worker run) when the task is in coverage mode. Labels are
+// normalized (lowercased host, userinfo stripped) so credentials never reach
+// coverage_frontier.surface and mixed-case duplicates collapse.
 func (s *AssetStore) SeedFrontierSurfaces(taskID int64, assets []*Asset) (int, bool, error) {
 	if s == nil || s.db == nil || taskID <= 0 || len(assets) == 0 {
 		return 0, false, nil
@@ -555,11 +607,12 @@ func (s *AssetStore) SeedFrontierSurfaces(taskID int64, assets []*Asset) (int, b
 		if a == nil {
 			continue
 		}
-		label := strings.TrimSpace(a.URL)
-		if label == "" {
-			label = strings.TrimSpace(a.Domain)
-		}
-		if label == "" {
+		label := ""
+		if rawURL := strings.TrimSpace(a.URL); rawURL != "" {
+			label = normalizeURL(rawURL)
+		} else if dom := DomainKey(a.Domain); dom != "" {
+			label = dom
+		} else {
 			label = strings.TrimSpace(a.IP)
 		}
 		if label == "" {
@@ -653,13 +706,19 @@ WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=$4`,
 	if n, _ := res.RowsAffected(); n > 0 {
 		return nil
 	}
-	// An actor-specific negative or out-of-scope result must NEVER close an
-	// actor-agnostic (actor='') cell, because other identities remain untested.
-	// Only a confirmed vulnerability (OutcomeReported) promotes the actor-agnostic
-	// cell as well.
-	if e.Actor != "" && nextState == FrontierStateVulnerable {
+	// On actor-scoped risk classes (idor_bola, authn_authz, ...), an actor-specific
+	// negative or out-of-scope result must NEVER close an actor-agnostic (actor='')
+	// cell, because other identities remain untested; only a confirmed vulnerability
+	// promotes actor='' there.
+	// On generic risk classes (injection, ssrf, route_discovery, misconfig, ...),
+	// only the actor='' cell is seeded, so an actor-labeled recording closes it
+	// cleanly instead of leaving actor='' permanently open with an orphan cell.
+	if e.Actor != "" && (nextState == FrontierStateVulnerable || !isActorScopedRiskArea(e.RiskArea)) {
 		res2, err := tx.Exec(`UPDATE coverage_frontier
-SET state = $4,
+SET state = CASE
+      WHEN state = 'waived' AND $4 <> 'vulnerable' THEN state
+      ELSE $4
+    END,
     intent_id = COALESCE($5, intent_id),
     evidence = CASE WHEN $6 <> '' THEN $6 ELSE evidence END,
     updated_at = now()
