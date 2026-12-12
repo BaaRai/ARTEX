@@ -302,6 +302,47 @@ type frontierSurface struct {
 	AssetID int64
 }
 
+// normalizeFrontierSeedInputs validates and deduplicates the matrix before it
+// reaches SQL so duplicate discovery rows do not consume the cap and anchored
+// asset IDs are preferred deterministically.
+func normalizeFrontierSeedInputs(surfaces []frontierSurface, riskAreas []string) ([]frontierSurface, []string) {
+	validSurfaces := make([]frontierSurface, 0, len(surfaces))
+	seenSurfaces := make(map[string]int, len(surfaces))
+	for _, sf := range surfaces {
+		surf := NormalizeCoverageField(sf.Surface)
+		if surf == "" || utf8.RuneCountInString(surf) > MaxCoverageSurface {
+			continue
+		}
+		if sf.AssetID < 0 {
+			sf.AssetID = 0
+		}
+		if previous, ok := seenSurfaces[surf]; ok {
+			if validSurfaces[previous].AssetID == 0 && sf.AssetID > 0 {
+				validSurfaces[previous].AssetID = sf.AssetID
+			}
+			continue
+		}
+		seenSurfaces[surf] = len(validSurfaces)
+		sf.Surface = surf
+		validSurfaces = append(validSurfaces, sf)
+	}
+
+	validRiskAreas := make([]string, 0, len(riskAreas))
+	seenRiskAreas := make(map[string]struct{}, len(riskAreas))
+	for _, ra := range riskAreas {
+		risk := normRiskArea(ra)
+		if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
+			continue
+		}
+		if _, ok := seenRiskAreas[risk]; ok {
+			continue
+		}
+		seenRiskAreas[risk] = struct{}{}
+		validRiskAreas = append(validRiskAreas, risk)
+	}
+	return validSurfaces, validRiskAreas
+}
+
 // SeedCoverageFrontier inserts untested frontier cells for surfaces x riskAreas
 // up to MaxFrontierCellsPerTask. Existing cells are preserved untouched.
 func (s *AssetStore) SeedCoverageFrontier(taskID int64, surfaces []frontierSurface, riskAreas []string, actor string) (int, bool, error) {
@@ -327,37 +368,53 @@ func (s *AssetStore) SeedCoverageFrontier(taskID int64, surfaces []frontierSurfa
 	if current >= MaxFrontierCellsPerTask {
 		return 0, true, tx.Commit()
 	}
-	added := 0
-	capped := false
-	for _, sf := range surfaces {
-		surf := NormalizeCoverageField(sf.Surface)
-		if surf == "" || utf8.RuneCountInString(surf) > MaxCoverageSurface {
-			continue
-		}
-		for _, ra := range riskAreas {
-			risk := normRiskArea(ra)
-			if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
-				continue
-			}
-			if current+added >= MaxFrontierCellsPerTask {
-				capped = true
-				break
-			}
-			res, err := tx.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, state, asset_id)
-VALUES ($1,$2,$3,$4,'untested',$5)
-ON CONFLICT (task_id, surface, risk_area, actor) DO NOTHING`,
-				taskID, surf, risk, normActor, nullID(sf.AssetID))
-			if err != nil {
-				return 0, false, err
-			}
-			if n, _ := res.RowsAffected(); n > 0 {
-				added++
-			}
-		}
-		if capped {
-			break
-		}
+
+	validSurfaces, validRiskAreas := normalizeFrontierSeedInputs(surfaces, riskAreas)
+	if len(validSurfaces) == 0 || len(validRiskAreas) == 0 {
+		return 0, false, tx.Commit()
 	}
+
+	surfaceNames := make([]string, len(validSurfaces))
+	assetIDs := make([]int64, len(validSurfaces))
+	for i, sf := range validSurfaces {
+		surfaceNames[i] = sf.Surface
+		assetIDs[i] = sf.AssetID
+	}
+	capacity := MaxFrontierCellsPerTask - current
+	candidateCount := len(surfaceNames) * len(validRiskAreas)
+	if candidateCount > capacity {
+		candidateCount = capacity
+	}
+	res, err := tx.Exec(`
+WITH candidates AS (
+    SELECT sf.surface, ra.risk_area, sf.asset_id, sf.s_ord, ra.r_ord
+    FROM unnest($2::text[], $3::bigint[]) WITH ORDINALITY AS sf(surface, asset_id, s_ord)
+    CROSS JOIN unnest($4::text[]) WITH ORDINALITY AS ra(risk_area, r_ord)
+), new_candidates AS (
+    SELECT c.surface, c.risk_area, c.asset_id
+    FROM candidates c
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM coverage_frontier f
+        WHERE f.task_id = $1
+          AND f.surface = c.surface
+          AND f.risk_area = c.risk_area
+          AND f.actor = $5
+    )
+    ORDER BY c.s_ord, c.r_ord
+    LIMIT $6
+)
+INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, state, asset_id)
+SELECT $1, surface, risk_area, $5, 'untested', NULLIF(asset_id, 0)
+FROM new_candidates
+ON CONFLICT (task_id, surface, risk_area, actor) DO NOTHING`,
+		taskID, surfaceNames, assetIDs, validRiskAreas, normActor, candidateCount)
+	if err != nil {
+		return 0, false, err
+	}
+	added64, _ := res.RowsAffected()
+	added := int(added64)
+	capped := current+added >= MaxFrontierCellsPerTask
 	return added, capped, tx.Commit()
 }
 
@@ -369,9 +426,11 @@ func (s *AssetStore) effectiveCoverageRiskAreas(taskID int64) ([]string, bool, e
 		return nil, false, err
 	}
 	var goalClasses []string
-	_ = s.scanStrings(&goalClasses, `SELECT DISTINCT lower(btrim(n.payload->>'vulnclass')) FROM exploration_nodes n
+	if err := s.scanStrings(&goalClasses, `SELECT DISTINCT lower(btrim(n.payload->>'vulnclass')) FROM exploration_nodes n
 JOIN tasks t ON t.exploration_id=n.exploration_id
-WHERE t.id=$1 AND n.kind='goal' AND COALESCE(btrim(n.payload->>'vulnclass'),'')<>'' ORDER BY 1`, taskID)
+WHERE t.id=$1 AND n.kind='goal' AND COALESCE(btrim(n.payload->>'vulnclass'),'')<>'' ORDER BY 1`, taskID); err != nil {
+		return nil, false, err
+	}
 	_, _, riskAreas, err := NormalizeTaskModeAndCoverage(TaskModeCoverage, "", append(append([]string(nil), configured...), goalClasses...))
 	if err != nil || len(riskAreas) == 0 {
 		return nil, false, err
