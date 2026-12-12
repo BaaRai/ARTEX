@@ -26,6 +26,27 @@ func envOr(k, def string) string {
 	return def
 }
 
+// parseWorkerMemoryMiB reads ARTEX_WORKER_MEMORY_MIB. An unset value keeps 0,
+// which leaves the backend on its 2 GiB default. A value outside 512..32768 is
+// clamped with a warning rather than failing the runner, the same way
+// ARTEX_TASK_DNS drops bad entries.
+func parseWorkerMemoryMiB(v string) int64 {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		log.Printf("[runner] %s: ignoring %q (want an integer MiB value)", sandbox.EnvWorkerMemoryMiB, v)
+		return 0
+	}
+	if n < sandbox.MinWorkerMemoryMiB || n > sandbox.MaxWorkerMemoryMiB {
+		log.Printf("[runner] %s: %d MiB is out of range %d..%d MiB", sandbox.EnvWorkerMemoryMiB, n, sandbox.MinWorkerMemoryMiB, sandbox.MaxWorkerMemoryMiB)
+		return 0
+	}
+	return n
+}
+
 // parseDNSList splits ARTEX_TASK_DNS (comma, space, tab or newline separated
 // IPv4/IPv6 addresses) into the DockerConfig.TaskDNS slice. Invalid entries
 // are dropped with a warning rather than failing the runner: DNS placement
@@ -102,6 +123,7 @@ func buildBackend() (sandbox.Backend, error) {
 			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
 			CaptureUpstream:   strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)),
 			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
+			WorkerMemoryMiB:   parseWorkerMemoryMiB(os.Getenv(sandbox.EnvWorkerMemoryMiB)),
 		}), nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()

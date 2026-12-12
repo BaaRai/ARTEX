@@ -12,17 +12,26 @@ const (
 	ModeRequired = "required"
 	ModeOff      = "off"
 
-	EnvSandboxMode   = "ARTEX_SANDBOX"
-	EnvRunnerURL     = "ARTEX_RUNNER_URL"
-	EnvRunnerToken   = "ARTEX_RUNNER_TOKEN"
-	EnvWorkerImage   = "ARTEX_WORKER_IMAGE"
-	EnvProxyImage    = "ARTEX_EGRESS_PROXY_IMAGE"
-	EnvWorkspaceRoot = "ARTEX_WORKSPACE_ROOT"
-	EnvAuditRoot     = "ARTEX_AUDIT_ROOT"
-	EnvKeysRoot      = "ARTEX_KEYS_ROOT"
-	EnvTaskNetPrefix = "ARTEX_TASK_NET_PREFIX"
-	EnvEgressNet     = "ARTEX_EGRESS_NET"
-	EnvRunnerBackend = "ARTEX_RUNNER_BACKEND"
+	EnvSandboxMode = "ARTEX_SANDBOX"
+	EnvRunnerURL   = "ARTEX_RUNNER_URL"
+	EnvRunnerToken = "ARTEX_RUNNER_TOKEN"
+	EnvWorkerImage = "ARTEX_WORKER_IMAGE"
+	// EnvWorkerMemoryMiB raises the Docker worker's memory limit. The default
+	// is what every deployment has today; a task whose file searches or MCP
+	// servers were OOM-killed at 2 GiB needs a way to ask for more without a
+	// patched runner (#1331). The Kubernetes backend has the same knob as
+	// ARTEX_KUBE_WORKER_MEMORY_LIMIT.
+	EnvWorkerMemoryMiB     = "ARTEX_WORKER_MEMORY_MIB"
+	DefaultWorkerMemoryMiB = 2048
+	MinWorkerMemoryMiB     = 512
+	MaxWorkerMemoryMiB     = 32768
+	EnvProxyImage          = "ARTEX_EGRESS_PROXY_IMAGE"
+	EnvWorkspaceRoot       = "ARTEX_WORKSPACE_ROOT"
+	EnvAuditRoot           = "ARTEX_AUDIT_ROOT"
+	EnvKeysRoot            = "ARTEX_KEYS_ROOT"
+	EnvTaskNetPrefix       = "ARTEX_TASK_NET_PREFIX"
+	EnvEgressNet           = "ARTEX_EGRESS_NET"
+	EnvRunnerBackend       = "ARTEX_RUNNER_BACKEND"
 
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
@@ -70,6 +79,7 @@ const (
 	DefaultTimeoutMS = 600000
 	MaxTimeoutMS     = 3600000
 	MaxOutputBytes   = 1 << 20 // 1 MiB per stream
+
 	MaxEnvValueBytes = 8192
 	// MaxDenyRules bounds the block rules a panel run may hand the runner; the
 	// list is serialized into the proxy environment.
