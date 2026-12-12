@@ -2915,7 +2915,7 @@
   "Prune failed: {error}": "清理失败：{error}",
   "Pruning…": "清理中…",
   "Dreamer candidates": "Dreamer 候选信息",
-  "Display only. These candidates are not supplied to the planner or task tools.": "仅供查看。这些候选信息不会提供给规划器或任务工具。",
+  "When enabled, Dreamer automatically adds new candidates to this task as unverified facts or open intents. Turning it off leaves existing candidates and task records in place.": "启用后，Dreamer 会自动将新的候选信息作为未经验证的事实或待处理的意图添加到本任务。关闭后，已有的候选信息和任务记录会保留。",
   "Could not load Dreamer candidates. Reload to retry.": "无法加载 Dreamer 候选信息，请重新加载。",
   "No Dreamer candidates yet.": "暂无 Dreamer 候选信息。",
   "Inferred connection": "推断关联",
@@ -2925,5 +2925,18 @@
   "Original excerpt": "原始摘录",
   "Source unavailable": "来源不可用",
   "Older candidates": "更早的候选信息",
-  "Activity": "活动"
+  "Activity": "活动",
+  "Could not load Dreamer settings. Reload to retry.": "无法加载 Dreamer 设置，请重新加载。",
+  "Dreamer settings changed elsewhere. Review the current setting before saving again.": "Dreamer 设置已在其他地方更改。请确认当前设置后再保存。",
+  "Could not save Dreamer settings. Your change is still here.": "无法保存 Dreamer 设置，你的修改已保留。",
+  "When you enable Dreamer and save, it reviews task records and adds unverified facts or open intents without further approval. These can affect what the task does next.": "启用并保存后，Dreamer 会回顾任务记录，自动添加未经验证的事实或待处理的意图，无需逐条确认。这些记录可能影响任务的后续操作。",
+  "Turning Dreamer off and saving stops new additions. Existing candidates, facts and intents remain.": "关闭并保存后，Dreamer 会停止添加新记录，已有的候选信息、事实和意图会保留。",
+  "Enable Dreamer for this task": "为此任务启用 Dreamer",
+  "Off by default. Runs only while the task is active, with at least five minutes between attempts and up to 48 attempts per day.": "默认关闭。仅在任务运行时整理，两次尝试至少间隔五分钟，每天最多 48 次。",
+  "Attempts today: {count}": "今日尝试：{count} 次",
+  "Dreamer tokens: {input} input / {output} output": "Dreamer 用量：输入 {input} / 输出 {output} token",
+  "Last completed pass: {time}": "上次完成整理：{time}",
+  "Configure an available LLM profile to run Dreamer.": "请配置可用的 LLM 以运行 Dreamer。",
+  "The last attempt did not complete. It will retry within the normal limits.": "上次尝试未完成，将按常规频率和额度重试。",
+  "View Dreamer candidates": "查看 Dreamer 候选"
 }

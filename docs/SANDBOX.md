@@ -222,7 +222,7 @@ traffic of a sandboxed worker's commands lands in the traffic store, as a local 
    each plain-HTTP request and each `CONNECT` against the task policy (scope, never-list), with the
    same denial and the same audit entry (`http`, `https-connect`) as without capture.
 2. An allowed request is handed to the recording proxy at `ARTEX_CAPTURE_UPSTREAM` with the
-   `Proxy-Authorization` marker `artex-capture:<direct port>:<capture token>`; the recording proxy
+   `Proxy-Authorization` marker `artex-capture:<direct port>:<capture token>[:<task id>]` (the task id attributes the recorded exchanges; it is not part of the authenticated secret); the recording proxy
    records it (and paces it under the noise profile, as it paces local Bash). The token is a secret
    the recording proxy makes at startup; the panel sends it with each exec request and the runner
    gives it to the task's egress proxy only. The recording proxy opens the chain for a marker with
