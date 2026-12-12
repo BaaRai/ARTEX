@@ -2305,3 +2305,22 @@ func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
 // globalProxyTestURL is fetched through the proxy by testGlobalProxy: a cheap
 // HTTPS GET whose plain-text body is the caller's (the proxy's egress) IP.
 var globalProxyTestURL = "https://api.ipify.org"
+
+func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
+	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
+	cfg.ContextWindowK = p.ContextWindowK
+	cfg.ThinkingType = p.ThinkingType
+	cfg.ReasoningEffort = p.ReasoningEffort
+	cfg.Stream = p.Streaming
+	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
+	cfg.SessionHeaderKey = p.SessionHeaderKey
+	cfg.UserAgent = p.UserAgent
+	cfg.CustomHeaders = p.CustomHeaders
+	cfg.Options = p.Options
+	// Ollama profiles run keyless (local server); the other formats need a key.
+	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
+		return cfg, false
+	}
+	return cfg, true
+}
