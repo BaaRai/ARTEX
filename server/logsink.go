@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,25 +38,19 @@ func logLineFromDB(row *db.DBLog) LogLine {
 	}
 }
 
-// dbWriteReq carries a log line to the async DB writer.
-type dbWriteReq struct {
-	seq int64
-	ll  LogLine
-}
-
 // logSinkT tees the standard logger into an in-memory ring buffer and fans new
 // lines out to SSE subscribers, so the UI can show a live backend log stream.
 // It still passes everything through to stderr (the terminal keeps working).
 type logSinkT struct {
 	mu   sync.Mutex
-	ring []LogLine
+	ring []LogLine // Contiguous sequences ending at seq, including restored history.
 	cap  int
 	seq  int64
 	subs map[chan LogLine]struct{}
 	out  io.Writer // passthrough (stderr)
 
 	dbOnce sync.Once
-	dbCh   chan dbWriteReq // buffered async channel; nil until SetDB is called
+	dbCh   chan LogLine // buffered async channel; nil until SetDB is called
 }
 
 var logSink = &logSinkT{cap: 3000, subs: map[chan LogLine]struct{}{}, out: os.Stderr}
@@ -73,7 +68,7 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 		return
 	}
 	s.dbOnce.Do(func() {
-		ch := make(chan dbWriteReq, 2000)
+		ch := make(chan LogLine, 2000)
 		s.mu.Lock()
 		s.dbCh = ch
 		s.mu.Unlock()
@@ -99,30 +94,36 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 		go func() {
 			for {
 				select {
-				case req, ok := <-ch:
+				case line, ok := <-ch:
 					if !ok {
 						return
 					}
-					id, err := pg.InsertLog(req.ll.Level, req.ll.Tag, req.ll.Text)
+					id, err := pg.InsertLog(line.Level, line.Tag, line.Text)
 					if err != nil {
 						_, _ = os.Stderr.Write([]byte("[logsink] db write: " + err.Error() + "\n"))
 						continue
 					}
-					// Stamp DBID back into the ring entry so history pagination works.
-					s.mu.Lock()
-					for i := range s.ring {
-						if s.ring[i].Seq == req.seq {
-							s.ring[i].DBID = id
-							break
-						}
-					}
-					s.mu.Unlock()
+					s.stampDBID(line.Seq, id)
 				case <-ctx.Done():
 					return
 				}
 			}
 		}()
 	})
+}
+
+// stampDBID makes persisted lines usable as pagination cursors. A slow insert
+// can finish after its line has already fallen out of the ring.
+func (s *logSinkT) stampDBID(seq, id int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.ring) == 0 {
+		return
+	}
+	i := seq - s.ring[0].Seq
+	if i >= 0 && i < int64(len(s.ring)) && s.ring[i].Seq == seq {
+		s.ring[i].DBID = id
+	}
 }
 
 // urlCredentials matches scheme://user:password@ up to the last @ of the
@@ -152,13 +153,13 @@ func (s *logSinkT) Write(p []byte) (int, error) {
 
 func (s *logSinkT) add(l LogLine) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.seq = max(s.seq, logRestoreLimit) + 1
 	l.Seq = s.seq
 	s.ring = append(s.ring, l)
 	if len(s.ring) > s.cap {
 		s.ring = s.ring[len(s.ring)-s.cap:]
 	}
-	ch := s.dbCh
 	// Fan-out stays under the lock. subscribe's cancel removes the channel and
 	// then closes it; a send on a closed channel panics even inside select, so
 	// the send and the close must not interleave. The send does not block: a
@@ -169,14 +170,11 @@ func (s *logSinkT) add(l LogLine) {
 		default:
 		}
 	}
-	s.mu.Unlock()
-
-	// Async DB write (non-blocking; drops if channel is full under extreme load).
-	if ch != nil {
-		select {
-		case ch <- dbWriteReq{seq: l.Seq, ll: l}:
-		default:
-		}
+	// Enqueue under the same lock so concurrent writers preserve sequence
+	// order. A nil or full queue never blocks the live stream.
+	select {
+	case s.dbCh <- l:
+	default:
 	}
 }
 
@@ -184,19 +182,17 @@ func (s *logSinkT) add(l LogLine) {
 func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cursor = s.seq
-	if limit <= 0 || limit > s.cap {
-		limit = s.cap
+	if len(s.ring) == 0 || since >= s.seq {
+		return nil, s.seq
 	}
-	for _, l := range s.ring {
-		if l.Seq > since {
-			lines = append(lines, l)
-		}
+	start := 0
+	if first := s.ring[0].Seq; since >= first {
+		start = int(since-first) + 1
 	}
-	if len(lines) > limit {
-		lines = lines[len(lines)-limit:]
+	if limit > 0 {
+		start = max(start, len(s.ring)-limit)
 	}
-	return lines, cursor
+	return slices.Clone(s.ring[start:]), s.seq
 }
 
 func (s *logSinkT) subscribe() (<-chan LogLine, func()) {
