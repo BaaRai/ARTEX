@@ -409,6 +409,9 @@ func (s *HookSet) commitRequest(h *compiledHook, origReq rewrite.Request, origRe
 		}
 		cp := *origReq.URL
 		cp.Path, cp.RawPath, cp.RawQuery, cp.ForceQuery = u.Path, u.RawPath, u.RawQuery, u.ForceQuery
+		if vmReq.RawQuery == "" && origReq.URL.RawQuery == "" && origReq.URL.ForceQuery && !u.ForceQuery {
+			cp.ForceQuery = true
+		}
 		nextReq.URL = &cp
 		emit("url", []byte(origURI), []byte(cp.RequestURI()))
 	}

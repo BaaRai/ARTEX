@@ -346,6 +346,28 @@ func OnRequest(req *Request) error {
 			t.Fatalf("RequestURI = %q, want %q", got, "/files/a%2Fb?dl=1")
 		}
 	})
+
+	t.Run("path_edit_keeps_empty_force_query", func(t *testing.T) {
+		pathSrc := `package hook
+func OnRequest(req *Request) error {
+	req.Path = "/b"
+	return nil
+}`
+		phs, errs := CompileHooks([]HookDef{{ID: 32, Name: "set-path", Enabled: true, Phase: rewrite.PhaseRequest, Source: pathSrc}}, nil)
+		if len(errs) != 0 {
+			t.Fatalf("compile path hook: %v", errs)
+		}
+		u, _ := url.Parse("https://api.example.test/a?")
+		res := phs.Apply(rewrite.PhaseRequest, rewrite.Input{
+			Request: rewrite.Request{Method: "GET", URL: u, Header: http.Header{}},
+		}, nil)
+		if !res.Changed {
+			t.Fatalf("expected path change, lines=%+v", res.Lines)
+		}
+		if got := res.Request.URL.RequestURI(); got != "/b?" {
+			t.Fatalf("RequestURI = %q, want %q", got, "/b?")
+		}
+	})
 }
 
 func waitProxyReady(t *testing.T, addr string) {
