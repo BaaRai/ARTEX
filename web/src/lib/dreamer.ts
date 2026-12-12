@@ -1,3 +1,5 @@
+import type { TaskNode } from "@/lib/types";
+
 // Display artifacts. Never merge these candidates into exploration nodes/edges.
 export interface DreamerSource {
   kind: "activity" | "fact";
@@ -24,4 +26,16 @@ export interface DreamerBatch {
 export interface DreamerPage {
   items: DreamerBatch[];
   next_before: string;
+}
+
+// A stored fact can be confirmed as a record without verifying its content.
+export function isUnverifiedFact(node: TaskNode): boolean {
+  if (node.type !== "fact" || node.state !== "confirmed") return false;
+  if (node.origin === "dreamer") return true;
+  if (!node.payload) return false;
+  try {
+    return JSON.parse(node.payload)?.provenance === "unverified";
+  } catch {
+    return false; // Legacy facts can contain plain text.
+  }
 }
