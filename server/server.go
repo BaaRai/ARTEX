@@ -4971,7 +4971,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
-		Quality: quality,
+		Quality: quality, DeliverableOnly: deliverableRequested(r),
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
@@ -5029,6 +5029,15 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]any{"error": msg})
+}
+
+// deliverableRequested reports whether the caller asked for the client
+// deliverable, in which only machine-verified findings are listed.
+// `?deliverable=1` (or `true`) turns it on; anything else keeps the plain
+// report, so existing callers see the same output as before.
+func deliverableRequested(r *http.Request) bool {
+	v := r.URL.Query().Get("deliverable")
+	return v == "1" || strings.EqualFold(v, "true")
 }
 
 func atoiDefault(s string, d int) int {
