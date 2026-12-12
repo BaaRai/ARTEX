@@ -17,6 +17,12 @@ interface DreamerSettingsValue {
   last_run_at?: string;
 }
 
+async function readSettings(path: string, signal: AbortSignal) {
+  const value = await http<DreamerSettingsValue>(path, { signal, cache: "no-store" });
+  if (typeof value.enabled !== "boolean") throw new Error("invalid settings");
+  return value;
+}
+
 export function DreamerSettings({ taskId }: { taskId: string }) {
   const [stored, setStored] = React.useState<DreamerSettingsValue | null>(null);
   const [enabled, setEnabled] = React.useState(false);
@@ -33,9 +39,8 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
     setLoading(true);
     setStored(null);
     setError("");
-    http<DreamerSettingsValue>(path, { signal: request.signal })
+    readSettings(path, request.signal)
       .then((value) => {
-        if (typeof value.enabled !== "boolean") throw new Error("invalid settings");
         if (request.signal.aborted) return;
         setStored(value);
         setEnabled(value.enabled);
@@ -64,12 +69,23 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
         body: JSON.stringify({ enabled }),
         signal: request.signal,
       });
-      if (typeof value.enabled !== "boolean") throw new Error("invalid settings");
+      if (value.enabled !== enabled) throw new Error("unexpected saved setting");
       if (request.signal.aborted) return;
       setStored(value);
       setEnabled(value.enabled);
     } catch {
-      if (!request.signal.aborted) setError(t("Could not save Dreamer settings. Your change is still here."));
+      if (request.signal.aborted) return;
+      // The write may have committed even if its response was lost. Reconcile
+      // once without replaying the PUT or replacing an unsaved edit.
+      setStored(null);
+      try {
+        const current = await readSettings(path, request.signal);
+        if (request.signal.aborted) return;
+        setStored(current);
+        if (current.enabled !== enabled) setError(t("Could not save Dreamer settings. Your change is still here."));
+      } catch {
+        if (!request.signal.aborted) setError(t("Could not load Dreamer settings. Reload to retry."));
+      }
     } finally {
       if (!request.signal.aborted) {
         setSaving(false);
