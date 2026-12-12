@@ -246,6 +246,10 @@ func TestCancelChatThenWaitTaskQuiescent(t *testing.T) {
 	e := NewEngine(nil)
 	chatCtx, chatCancel := context.WithCancelCause(context.Background())
 	s := &Server{
+		// finishTaskChat reaps the sandbox of a terminal task through the
+		// manager (#1337): an empty one keeps this test on its own subject,
+		// the cancel/quiescence barrier, and a nil manager would panic.
+		m:          &Manager{tasks: map[string]*Task{}},
 		engine:     e,
 		chatBusy:   map[string]bool{"7": true},
 		chatCancel: map[string]context.CancelCauseFunc{"7": chatCancel},
