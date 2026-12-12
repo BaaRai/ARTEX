@@ -295,10 +295,15 @@ func TestDreamerSettingsRoute(t *testing.T) {
 		}
 	}
 	check("GET", "", 200, `"enabled":false`)
-	for _, body := range []string{`{}`, `{"enabled":"true"}`, `{"enabled":true,"extra":1}`, `{"enabled":true} {}`} {
+	check("GET", "", 200, `"revision":"0"`)
+	for _, body := range []string{
+		`{}`, `{"enabled":true}`, `{"enabled":"true","revision":"0"}`, `{"enabled":true,"revision":"-1"}`,
+		`{"enabled":true,"revision":"0","extra":1}`, `{"enabled":true,"revision":"0"} {}`,
+	} {
 		check("PUT", body, 400, "")
 	}
-	check("PUT", `{"enabled":true}`, 200, `"enabled":true`)
+	check("PUT", `{"enabled":true,"revision":"1"}`, 409, "")
+	check("PUT", `{"enabled":true,"revision":"0"}`, 200, `"enabled":true`)
 
 	state, err := s.m.pg.DreamerSettings(t.Context(), mustTaskID(t, task.ID))
 	if err != nil || !state.Enabled {
@@ -310,14 +315,17 @@ func TestDreamerSettingsRoute(t *testing.T) {
 	s.dreamer.taskID, s.dreamer.revision, s.dreamer.cancel = task.ID, state.Revision, cancel
 	s.dreamer.mu.Unlock()
 
-	check("PUT", `{"enabled":true}`, 200, `"enabled":true`)
+	check("PUT", `{"enabled":true,"revision":"0"}`, 200, `"enabled":true`)
 	if ctx.Err() != nil {
 		t.Fatal("retry canceled the current pass")
 	}
-	check("PUT", `{"enabled":false}`, 200, `"enabled":false`)
+	check("PUT", `{"enabled":false,"revision":"1"}`, 200, `"enabled":false`)
 	if ctx.Err() == nil {
 		t.Fatal("disable did not cancel the current pass")
 	}
+	check("PUT", `{"enabled":true,"revision":"0"}`, 409, "")
+	check("GET", "", 200, `"enabled":false`)
+	check("PUT", `{"enabled":true,"revision":"2"}`, 200, `"enabled":true`)
 }
 
 func TestDreamerLateActivityCommitAndModelFence(t *testing.T) {

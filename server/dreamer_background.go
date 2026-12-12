@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -93,15 +94,21 @@ func (s *Server) taskDreamerSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPut {
 		var input struct {
-			Enabled *bool `json:"enabled"`
+			Enabled  *bool  `json:"enabled"`
+			Revision *int64 `json:"revision,string"`
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&input) != nil || input.Enabled == nil || dec.Decode(new(any)) != io.EOF {
-			writeErr(w, 400, "enabled must be a boolean")
+		if dec.Decode(&input) != nil || input.Enabled == nil || input.Revision == nil ||
+			*input.Revision < 0 || dec.Decode(new(any)) != io.EOF {
+			writeErr(w, 400, "expected enabled and a settings revision")
 			return
 		}
-		state, err := s.m.pg.SaveDreamerSettings(r.Context(), id, *input.Enabled)
+		state, err := s.m.pg.SaveDreamerSettings(r.Context(), id, *input.Enabled, input.Revision)
+		if errors.Is(err, db.ErrDreamerSettingsConflict) {
+			writeErr(w, http.StatusConflict, "Dreamer settings changed. Reload before saving.")
+			return
+		}
 		if err != nil {
 			writeErr(w, 500, "could not save Dreamer settings")
 			return

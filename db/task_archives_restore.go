@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,34 @@ import (
 )
 
 var dreamerArchiveTables = [...]string{"task_dreamer_state", "task_dreamer_activity", "task_dreamer_batches"}
+
+// An archived task has no live settings row. Serialize with restore so late
+// usage lands either in the archive metadata or in the restored row, once.
+func (d *DB) recordLateDreamerUsage(ctx context.Context, taskID int64, input, output int) error {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var archived bool
+	err = tx.QueryRowContext(ctx, `SELECT t.archived_at IS NOT NULL FROM task_archives a
+JOIN tasks t ON t.id=a.task_id WHERE a.task_id=$1 FOR UPDATE OF a,t`, taskID).Scan(&archived)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	query := `UPDATE task_dreamer_state SET input_tokens=input_tokens+$2,output_tokens=output_tokens+$3 WHERE task_id=$1`
+	if archived {
+		query = `UPDATE task_archives SET aggregate_stats=aggregate_stats || jsonb_build_object(
+'dreamer_late_input',COALESCE((aggregate_stats->>'dreamer_late_input')::bigint,0)+$2,
+'dreamer_late_output',COALESCE((aggregate_stats->>'dreamer_late_output')::bigint,0)+$3)
+WHERE task_id=$1 AND data_counts->>'task_dreamer_state'='1'`
+	}
+	var updated int64
+	if err := tx.QueryRowContext(ctx, query+" RETURNING task_id", taskID, input, output).Scan(&updated); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
 // CompleteTaskArchive performs the hot-store compaction only after the external
 // package has been fully written and checksummed. The task/exploration rows remain
@@ -211,9 +240,11 @@ func (d *DB) restoreTaskArchive(
 	}
 	var taskID, expID int64
 	var state string
-	if err := tx.QueryRow(`SELECT archive.task_id,task.exploration_id,archive.state
+	var hasDreamer bool
+	if err := tx.QueryRow(`SELECT archive.task_id,task.exploration_id,archive.state,
+archive.data_counts ? 'task_dreamer_state'
 FROM task_archives archive JOIN tasks task ON task.id=archive.task_id
-WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state); err != nil {
+WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state, &hasDreamer); err != nil {
 		return nil, err
 	}
 	if state != Restoring || taskID != snapshot.TaskID || expID != snapshot.ExplorationID {
@@ -256,11 +287,13 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	if err := restoreTaskStub(tx, taskRow, taskID, remainingTimeoutSeconds); err != nil {
 		return nil, err
 	}
+	missing := 0
 	for _, table := range dreamerArchiveTables {
 		raw, present := snapshot.Tables[table]
 		count, counted := snapshot.DataCounts[table]
 		if !present && !counted {
-			continue // Older archives predate Dreamer.
+			missing++
+			continue
 		}
 		if !present || !counted {
 			return nil, fmt.Errorf("%w: incomplete %s", ErrTaskArchiveFormatMismatch, table)
@@ -277,6 +310,17 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 		if n, err := res.RowsAffected(); err != nil || n != count {
 			return nil, fmt.Errorf("%w: invalid %s rows", ErrTaskArchiveFormatMismatch, table)
 		}
+	}
+
+	// Legacy archives omit the entire group, including all three counts.
+	if missing != 0 && (hasDreamer || missing != len(dreamerArchiveTables)) {
+		return nil, fmt.Errorf("%w: incomplete Dreamer archive", ErrTaskArchiveFormatMismatch)
+	}
+	if _, err := tx.Exec(`UPDATE task_dreamer_state s SET
+input_tokens=s.input_tokens+(a.aggregate_stats->>'dreamer_late_input')::bigint,
+output_tokens=s.output_tokens+(a.aggregate_stats->>'dreamer_late_output')::bigint
+FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats ? 'dreamer_late_input'`, archiveID); err != nil {
+		return nil, err
 	}
 
 	remappedTables, err := remapArchiveAssetReferences(snapshot.Tables, assetMap)
