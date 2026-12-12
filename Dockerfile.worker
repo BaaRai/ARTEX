@@ -4,11 +4,35 @@
 # the per-task internal network artex-task-<id>.
 FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS wrap-build
 WORKDIR /src
+ARG TARGETOS=linux
+ARG TARGETARCH
+# Keep FFUF_VERSION and checksums in sync with Dockerfile.
+ARG FFUF_VERSION=v2.3.0
+ARG FFUF_SHA256_AMD64=b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb
+ARG FFUF_SHA256_ARM64=e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) FFUF_ARCH=amd64; FFUF_SUM="$FFUF_SHA256_AMD64" ;; \
+      arm64) FFUF_ARCH=arm64; FFUF_SUM="$FFUF_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /out /tmp/ffuf/x; \
+    asset="ffuf_${FFUF_VERSION#v}_linux_${FFUF_ARCH}.tar.gz"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/ffuf/ffuf/releases/download/${FFUF_VERSION}/${asset}" \
+      -o "/tmp/ffuf/${asset}"; \
+    got="$(sha256sum "/tmp/ffuf/${asset}" | cut -d' ' -f1)"; \
+    if [ "$FFUF_SUM" != "$got" ]; then \
+      echo "checksum mismatch for ${asset}: want ${FFUF_SUM} got ${got}" >&2; \
+      exit 1; \
+    fi; \
+    tar -xzf "/tmp/ffuf/${asset}" -C /tmp/ffuf/x; \
+    find /tmp/ffuf/x -type f -name ffuf -exec install -m 0755 {} /out/ffuf \; ; \
+    [ -x /out/ffuf ] || { echo "ffuf not found in ${asset}" >&2; exit 1; }; \
+    rm -rf /tmp/ffuf
 COPY go.mod go.sum ./
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 COPY cmd/artex-nmap/ ./cmd/artex-nmap/
-ARG TARGETOS=linux
-ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap
 
@@ -17,12 +41,14 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
-      nmap openssh-client perl python3 procps; \
+      nmap openssh-client perl python3 procps tmux; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
-    mkdir -p /workspace /home/exec; \
+    mkdir -p /workspace /home/exec /mnt/extra; \
     chown -R 10001:10001 /workspace /home/exec; \
+    chown 0:0 /mnt/extra; \
+    chmod 0755 /mnt/extra; \
     find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
 # artex-runner sets PYTHONPYCACHEPREFIX to this directory so Python never reads
@@ -39,7 +65,9 @@ RUN chmod 0755 /usr/local/bin/artex-exec-wrap
 COPY --from=wrap-build /out/artex-nmap /usr/local/bin/nmap
 RUN chmod 0755 /usr/local/bin/nmap
 
-# Bundled ffuf wordlists: the agent runs in this image, not in the panel.
+# Bundled ffuf binary + wordlists: the agent runs in this image, not in the panel.
+COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf
+RUN chmod 0755 /usr/local/bin/ffuf
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 

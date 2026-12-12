@@ -68,6 +68,7 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
 	})
+	defer clearArtexPassword(t, m)()
 
 	s.setupToken = "setup-ok"
 	initBody := `{"password":"correct-horse-1","setup_token":"setup-ok"}`
@@ -204,6 +205,7 @@ func TestLoginRereadsPasswordVersionWhenUnreadable(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
 	})
+	defer clearArtexPassword(t, m)()
 	s.setupToken = "setup-ok"
 	w := httptest.NewRecorder()
 	s.authInit(w, httptest.NewRequest("POST", "/api/auth/init", strings.NewReader(`{"password":"correct-horse-1","setup_token":"setup-ok"}`)))

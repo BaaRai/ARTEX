@@ -72,3 +72,22 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   }
   return r;
 }
+
+// signOut revokes the server session (POST /api/auth/logout), then drops the
+// token and the route-guard cookie and goes to /login. A failed or slow logout
+// (given up after SIGN_OUT_TIMEOUT_MS) still signs out here: the token leaves
+// this browser either way.
+const SIGN_OUT_TIMEOUT_MS = 5000;
+
+export async function signOut(): Promise<void> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), SIGN_OUT_TIMEOUT_MS);
+  try {
+    await apiFetch("/auth/logout", { method: "POST", signal: ctl.signal });
+  } catch {
+    // Ignored, see above.
+  } finally {
+    clearTimeout(timer);
+  }
+  clearSession();
+}

@@ -68,3 +68,30 @@ export function createPostureRefresher<T>(
     },
   };
 }
+
+export type TargetGatePostureCounts = { ungated: number; optedOut: number; turbo: number };
+
+// readPostureCounts validates a posture response. Invalid gate counts make the whole posture
+// unknown (null). The Turbo count is independent of them: an older backend omits it, so a missing
+// or invalid value reads as 0 and never turns a valid gate posture into "unavailable".
+export function readPostureCounts(result: {
+  ungated_unfinished_tasks: number;
+  explicit_opt_out_tasks: number;
+  turbo_unfinished_tasks?: number;
+}): TargetGatePostureCounts | null {
+  if (
+    !Number.isSafeInteger(result.ungated_unfinished_tasks) ||
+    !Number.isSafeInteger(result.explicit_opt_out_tasks) ||
+    result.ungated_unfinished_tasks < 0 ||
+    result.explicit_opt_out_tasks < 0 ||
+    result.explicit_opt_out_tasks > result.ungated_unfinished_tasks
+  ) {
+    return null;
+  }
+  const turbo = result.turbo_unfinished_tasks;
+  return {
+    ungated: result.ungated_unfinished_tasks,
+    optedOut: result.explicit_opt_out_tasks,
+    turbo: typeof turbo === "number" && Number.isSafeInteger(turbo) && turbo > 0 ? turbo : 0,
+  };
+}
