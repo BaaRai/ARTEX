@@ -89,6 +89,7 @@ type taskContainers struct {
 	taskID    string
 	workerID  string
 	proxyID   string
+	proxyAddr string
 	netName   string
 	scopeHash string
 	// capture is the traffic capture state the last exec request asked for,
@@ -496,16 +497,26 @@ func (b *DockerBackend) removeContainer(ctx context.Context, idOrName string) er
 }
 
 func (b *DockerBackend) startContainer(ctx context.Context, id string) error {
+	_, err := b.startContainerStatus(ctx, id)
+	return err
+}
+
+// startContainerStatus reports started=false when the container was already
+// running (HTTP 304).
+func (b *DockerBackend) startContainerStatus(ctx context.Context, id string) (started bool, err error) {
 	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/start", nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotModified {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("start container %s: HTTP %d: %s", id, resp.StatusCode, string(raw))
+	if resp.StatusCode == http.StatusNotModified {
+		return false, nil
 	}
-	return nil
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return false, fmt.Errorf("start container %s: HTTP %d: %s", id, resp.StatusCode, string(raw))
+	}
+	return true, nil
 }
 
 // A create that fails with 409 is usually an artifact of daemon contention:
@@ -1125,7 +1136,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	taskID := tc.taskID
 	netName := b.cfg.TaskNetPrefix + taskID
 	tc.netName = netName
-	proxyName := "artex-egress-" + taskID
+	proxyName := ProxyName(taskID)
 	workerName := "artex-worker-" + taskID
 	if capture != nil {
 		tc.capture = capture.on && b.cfg.CaptureUpstream != ""
@@ -1148,10 +1159,18 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	}
 
 	if tc.scopeHash == sh {
-		proxyOK := tc.proxyID != "" && b.startContainer(ctx, tc.proxyID) == nil
+		proxyOK := false
+		if tc.proxyID != "" {
+			started, err := b.startContainerStatus(ctx, tc.proxyID)
+			proxyOK = err == nil
+			if started {
+				// A restarted container can come back on a different address.
+				tc.proxyAddr = b.containerAddr(ctx, tc.proxyID, netName)
+			}
+		}
 		if !proxyOK && tc.proxyID != "" {
 			b.removeContainer(ctx, tc.proxyID)
-			tc.proxyID = ""
+			tc.proxyID, tc.proxyAddr = "", ""
 		}
 		if proxyOK {
 			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
@@ -1190,7 +1209,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if tc.proxyID == "" || tc.scopeHash != sh {
 		// The old proxy goes first: it must not outlive a failed replacement.
 		b.removeContainer(ctx, proxyName)
-		tc.proxyID = ""
+		tc.proxyID, tc.proxyAddr = "", ""
 		if tc.capture {
 			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
 				return nil, err
@@ -1281,6 +1300,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			return nil, err
 		}
 		tc.proxyID = pid
+		tc.proxyAddr = b.containerAddr(ctx, pid, netName)
 		tc.scopeHash = sh
 	}
 
@@ -1420,13 +1440,40 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	}
 	tc.cleanupMu.Lock()
 	workerID := tc.workerID
+	proxyHosts := []string{ProxyName(taskID)}
+	if tc.proxyAddr != "" {
+		proxyHosts = append(proxyHosts, tc.proxyAddr)
+	}
 	tc.cleanupMu.Unlock()
 	req.Env = captureExecEnv(req.Env, capture, chained)
 	if workerID == "" {
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
 	}
 
-	return b.execContainer(ctx, workerID, req, func(ctx context.Context) error { return b.removeExecWorker(ctx, tc, workerID) })
+	resp, err := b.execContainer(ctx, workerID, req, func(ctx context.Context) error { return b.removeExecWorker(ctx, tc, workerID) })
+	resp.ProxyHosts = proxyHosts
+	return resp, err
+}
+
+// containerAddr returns "" when the inspect fails. Only the proxy's name is
+// then kept out of task scope.
+func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) string {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var info struct {
+		NetworkSettings struct {
+			Networks map[string]struct {
+				IPAddress string `json:"IPAddress"`
+			} `json:"Networks"`
+		} `json:"NetworkSettings"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&info) != nil {
+		return ""
+	}
+	return info.NetworkSettings.Networks[netName].IPAddress
 }
 
 func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error) (ExecResponse, error) {
