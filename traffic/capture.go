@@ -250,6 +250,14 @@ func (t *Traffic) takeFlowTaskID(f *mproxy.Flow) string {
 	return t.taskIDForConn(flowClientConn(f))
 }
 
+// forgetFlowTask drops any task id captured for a flow that ends without being
+// recorded (transport error, streamed large response, incomplete flow).
+func (t *Traffic) forgetFlowTask(f *mproxy.Flow) {
+	if f != nil {
+		t.flowTasks.Delete(keyOf(f))
+	}
+}
+
 // taskIDForConn returns the task a chained connection records for, or "" for
 // panel traffic and unknown connections.
 func (t *Traffic) taskIDForConn(c *mproxy.ClientConn) string {

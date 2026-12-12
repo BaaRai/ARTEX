@@ -3,6 +3,7 @@ package traffic
 import (
 	"bufio"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -302,5 +303,71 @@ func TestTaskIDSurvivesConnClose(t *testing.T) {
 	}
 	if got := tr.takeFlowTaskID(f); got != "" {
 		t.Fatalf("second take = %q, want empty", got)
+	}
+}
+
+// Flows that never reach Response (CONNECT tunnels, transport errors, streamed
+// large bodies, incomplete responses) must not leave entries in flowTasks, and
+// recorded streams must consume and stamp their task id.
+func TestFlowTasksReleasedWithoutRecording(t *testing.T) {
+	tr, _ := openTraffic(t)
+	s := tr.proxy.Addons[0].(*sink)
+	cc := &mproxy.ClientConn{Id: uuid.New()}
+	tr.routes.Store(cc.Id, &upstreamRoute{taskID: "42", chained: true})
+
+	u, _ := url.Parse("https://example.com/resource")
+	newFlowForConn := func(method string) *mproxy.Flow {
+		return &mproxy.Flow{
+			Id:          uuid.New(),
+			ConnContext: &mproxy.ConnContext{ClientConn: cc},
+			Request:     &mproxy.Request{Method: method, URL: u, Header: http.Header{}},
+		}
+	}
+
+	// 1. CONNECT tunnel handshake must not populate flowTasks.
+	connFlow := newFlowForConn(http.MethodConnect)
+	s.Requestheaders(connFlow)
+	if _, leaked := tr.flowTasks.Load(keyOf(connFlow)); leaked {
+		t.Fatal("CONNECT flow leaked into flowTasks")
+	}
+
+	// 2. RequestError releases flowTasks.
+	errFlow := newFlowForConn(http.MethodGet)
+	s.Requestheaders(errFlow)
+	s.RequestError(errFlow, errors.New("connection reset"))
+	if _, leaked := tr.flowTasks.Load(keyOf(errFlow)); leaked {
+		t.Fatal("RequestError leaked flowTasks entry")
+	}
+
+	// 3. StreamResponseModifier (non-SSE large body) releases flowTasks.
+	streamFlow := newFlowForConn(http.MethodGet)
+	streamFlow.Stream = true
+	s.Requestheaders(streamFlow)
+	s.StreamResponseModifier(streamFlow, strings.NewReader("large"))
+	if _, leaked := tr.flowTasks.Load(keyOf(streamFlow)); leaked {
+		t.Fatal("StreamResponseModifier leaked flowTasks entry")
+	}
+
+	// 4. Incomplete Response (Response == nil) releases flowTasks.
+	nilRespFlow := newFlowForConn(http.MethodGet)
+	s.Requestheaders(nilRespFlow)
+	s.Response(nilRespFlow)
+	if _, leaked := tr.flowTasks.Load(keyOf(nilRespFlow)); leaked {
+		t.Fatal("nil Response leaked flowTasks entry")
+	}
+
+	// 5. Recorded WebSocket stream consumes flowTasks and stamps task_id.
+	wsFlow := newFlowForConn(http.MethodGet)
+	s.Requestheaders(wsFlow)
+	s.WebSocketStart(wsFlow)
+	if _, leaked := tr.flowTasks.Load(keyOf(wsFlow)); leaked {
+		t.Fatal("WebSocketStart leaked flowTasks entry")
+	}
+	var gotTaskID string
+	if err := tr.DB().QueryRow(`SELECT task_id FROM exchanges WHERE host='example.com'`).Scan(&gotTaskID); err != nil {
+		t.Fatalf("query websocket exchange: %v", err)
+	}
+	if gotTaskID != "42" {
+		t.Fatalf("websocket task_id = %q, want 42", gotTaskID)
 	}
 }
