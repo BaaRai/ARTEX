@@ -464,6 +464,56 @@ export function WorkspaceSpreadsheetPreview({ path, size, type }: { path: string
     tooLarge ? { status: "too_large" } : { status: "loading" },
   );
   const [sheetIdx, setSheetIdx] = React.useState(0);
+  const [colWidths, setColWidths] = React.useState<Record<string, number>>({});
+  const [resizingCol, setResizingCol] = React.useState<number | null>(null);
+
+  const DEFAULT_COL_WIDTH = 160;
+  const MIN_COL_WIDTH = 48;
+  const MAX_COL_WIDTH = 900;
+
+  const getColWidth = React.useCallback(
+    (sIdx: number, cIdx: number) => colWidths[`${sIdx}:${cIdx}`] ?? DEFAULT_COL_WIDTH,
+    [colWidths],
+  );
+
+  const startColResize = React.useCallback(
+    (ev: React.PointerEvent<HTMLButtonElement>, cIdx: number) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const key = `${sheetIdx}:${cIdx}`;
+      const startX = ev.clientX;
+      const startW = colWidths[key] ?? DEFAULT_COL_WIDTH;
+      setResizingCol(cIdx);
+
+      const onMove = (m: PointerEvent) => {
+        const nextW = Math.max(MIN_COL_WIDTH, Math.min(MAX_COL_WIDTH, Math.round(startW + (m.clientX - startX))));
+        setColWidths((prev) => (prev[key] === nextW ? prev : { ...prev, [key]: nextW }));
+      };
+      const onUp = () => {
+        setResizingCol(null);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [sheetIdx, colWidths],
+  );
+
+  const resetColWidth = React.useCallback(
+    (cIdx: number) => {
+      const key = `${sheetIdx}:${cIdx}`;
+      setColWidths((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    },
+    [sheetIdx],
+  );
 
   React.useEffect(() => {
     if (tooLarge) return;
@@ -545,8 +595,21 @@ export function WorkspaceSpreadsheetPreview({ path, size, type }: { path: string
             })}
           </p>
         )}
-        <div className="min-h-0 flex-1 overflow-auto">
-          <table className="w-full border-collapse text-left font-mono text-xs">
+        <div className={cn("min-h-0 flex-1 overflow-auto", resizingCol !== null && "select-none")}>
+          <table
+            className="border-collapse text-left font-mono text-xs"
+            style={{
+              tableLayout: "fixed",
+              width: `${40 + Array.from({ length: sheet.totalColumns }, (_, i) => getColWidth(sheetIdx, i)).reduce((a, b) => a + b, 0)}px`,
+            }}
+          >
+            <colgroup>
+              <col style={{ width: "40px" }} />
+              {Array.from({ length: sheet.totalColumns }, (_, colIdx) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: column index identifies a spreadsheet column.
+                <col key={colIdx} style={{ width: `${getColWidth(sheetIdx, colIdx)}px` }} />
+              ))}
+            </colgroup>
             <thead className="sticky top-0 z-10 bg-muted/95 backdrop-blur-xs">
               <tr className="border-b">
                 <th className="w-10 border-r px-2 py-1.5 text-right font-normal text-muted-foreground">#</th>
@@ -554,10 +617,20 @@ export function WorkspaceSpreadsheetPreview({ path, size, type }: { path: string
                   <th
                     // biome-ignore lint/suspicious/noArrayIndexKey: column index identifies a spreadsheet column.
                     key={colIdx}
-                    className="max-w-[280px] truncate border-r px-2.5 py-1.5 font-semibold last:border-r-0"
+                    className="group relative border-r px-2.5 py-1.5 font-semibold last:border-r-0"
                     title={headers[colIdx] ?? ""}
                   >
-                    {headers[colIdx] || `Col ${colIdx + 1}`}
+                    <div className="truncate pr-1.5">{headers[colIdx] || `Col ${colIdx + 1}`}</div>
+                    <button
+                      type="button"
+                      aria-label={`Resize column ${colIdx + 1}`}
+                      onPointerDown={(ev) => startColResize(ev, colIdx)}
+                      onDoubleClick={() => resetColWidth(colIdx)}
+                      className={cn(
+                        "absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize bg-transparent transition-colors hover:bg-primary/50",
+                        resizingCol === colIdx && "bg-primary",
+                      )}
+                    />
                   </th>
                 ))}
               </tr>
@@ -576,7 +649,7 @@ export function WorkspaceSpreadsheetPreview({ path, size, type }: { path: string
                       <td
                         // biome-ignore lint/suspicious/noArrayIndexKey: column index identifies a spreadsheet cell.
                         key={colIdx}
-                        className="max-w-[320px] truncate border-r px-2.5 py-1 last:border-r-0"
+                        className="truncate border-r px-2.5 py-1 last:border-r-0"
                         title={cell}
                       >
                         {cell}
