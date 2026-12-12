@@ -1150,6 +1150,9 @@ export interface WorkerMemoryRunnerState {
   reachable: boolean;
   worker_memory_limit?: string;
   worker_memory_bytes?: number;
+  // Live worker warnings from the runner's last push: a worker that could
+  // not be rewritten keeps its old limit until it is recreated.
+  warnings?: string[];
   error?: string;
 }
 

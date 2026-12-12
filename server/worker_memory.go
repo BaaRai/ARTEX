@@ -17,7 +17,7 @@ import (
 // edits it; the runner applies it to worker containers.
 const settingWorkerMemoryLimit = "worker_memory_limit"
 
-// workerMemoryPushTimeout bounds one runner configuration call: a PUT may
+// workerMemoryRunnerTimeout bounds one runner configuration call: a PUT may
 // rewrite every live worker container, a GET must not outlive a task start.
 const workerMemoryRunnerTimeout = 15 * time.Second
 
@@ -34,11 +34,14 @@ type WorkerMemorySettings struct {
 // WorkerMemoryRunnerState reports what the runner itself enforces. A push
 // that fails (runner down) stores the value and reports the error: the panel
 // re-pushes it whenever the runner reports a different effective limit.
+// Warnings come from the runner when a live worker could not be rewritten;
+// that worker keeps its old limit until it is recreated.
 type WorkerMemoryRunnerState struct {
-	Reachable         bool   `json:"reachable"`
-	WorkerMemoryLimit string `json:"worker_memory_limit,omitempty"`
-	WorkerMemoryBytes int64  `json:"worker_memory_bytes,omitempty"`
-	Error             string `json:"error,omitempty"`
+	Reachable         bool     `json:"reachable"`
+	WorkerMemoryLimit string   `json:"worker_memory_limit,omitempty"`
+	WorkerMemoryBytes int64    `json:"worker_memory_bytes,omitempty"`
+	Warnings          []string `json:"warnings,omitempty"`
+	Error             string   `json:"error,omitempty"`
 }
 
 // getWorkerMemory returns the stored override and the runner's effective
@@ -54,6 +57,9 @@ func (s *Server) getWorkerMemory(w http.ResponseWriter, r *http.Request) {
 
 // putWorkerMemory stores the override and pushes it to the runner. The value
 // is validated before anything is written, so a bad spec changes nothing.
+// Save and push share s.workerMemMu with the sync paths: the stored value
+// and the last value pushed to the runner are always written under one lock,
+// so a stale sync can never land after a newer save.
 func (s *Server) putWorkerMemory(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		WorkerMemoryLimit *string `json:"worker_memory_limit"`
@@ -69,6 +75,8 @@ func (s *Server) putWorkerMemory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.workerMemMu.Lock()
+	defer s.workerMemMu.Unlock()
 	if err := s.m.pg.SetSetting(settingWorkerMemoryLimit, spec); err != nil {
 		writeErr(w, 500, "cannot save the worker memory limit")
 		return
@@ -94,6 +102,7 @@ func (s *Server) workerMemoryRunnerState(ctx context.Context) *WorkerMemoryRunne
 // pushWorkerMemoryLimit sends the stored spec to the runner ("" resets it to
 // its boot value). A push failure does not undo the stored value: the panel
 // re-pushes it whenever the runner reports a different effective limit.
+// The caller holds s.workerMemMu.
 func (s *Server) pushWorkerMemoryLimit(ctx context.Context, spec string) *WorkerMemoryRunnerState {
 	if s.sandboxMode != sandbox.ModeRequired || s.sandboxClient == nil {
 		return nil
@@ -104,7 +113,12 @@ func (s *Server) pushWorkerMemoryLimit(ctx context.Context, spec string) *Worker
 	if err != nil {
 		return &WorkerMemoryRunnerState{Error: err.Error()}
 	}
-	return &WorkerMemoryRunnerState{Reachable: true, WorkerMemoryLimit: apply.WorkerMemoryLimit, WorkerMemoryBytes: apply.WorkerMemoryBytes}
+	return &WorkerMemoryRunnerState{
+		Reachable:         true,
+		WorkerMemoryLimit: apply.WorkerMemoryLimit,
+		WorkerMemoryBytes: apply.WorkerMemoryBytes,
+		Warnings:          apply.Warnings,
+	}
 }
 
 // SyncRunnerWorkerMemory re-pushes the stored worker memory override to the
@@ -112,34 +126,27 @@ func (s *Server) pushWorkerMemoryLimit(ctx context.Context, spec string) *Worker
 // and the override must not wait for the first task to come back. It is
 // best effort and only logs.
 func (s *Server) SyncRunnerWorkerMemory(ctx context.Context) {
-	if s.sandboxMode != sandbox.ModeRequired || s.sandboxClient == nil {
-		return
-	}
-	s.syncRunnerWorkerMemory(ctx, 0)
+	s.syncRunnerWorkerMemory(ctx, nil)
 }
 
 // syncRunnerWorkerMemory re-pushes the stored override when the runner
-// reports a different effective limit. reportedBytes 0 means the caller has
-// no health response at hand: the helper fetches the runner's configuration
-// itself. Called from checkSandboxReady (task start) and panel start.
-func (s *Server) syncRunnerWorkerMemory(ctx context.Context, reportedBytes int64) {
+// reports a different effective limit. reported nil: the helper fetches the
+// runner's configuration itself. A stored "" keeps the runner's boot value,
+// so a reset whose push failed is re-applied like any other override.
+// Called from checkSandboxReady (task start), the task resume control and
+// panel start.
+func (s *Server) syncRunnerWorkerMemory(ctx context.Context, reported *sandbox.WorkerMemoryConfig) {
 	if s.sandboxMode != sandbox.ModeRequired || s.sandboxClient == nil {
 		return
 	}
-	spec, ok, err := s.m.pg.GetSetting(settingWorkerMemoryLimit)
+	s.workerMemMu.Lock()
+	defer s.workerMemMu.Unlock()
+	stored, ok, err := s.m.pg.GetSetting(settingWorkerMemoryLimit)
 	if err != nil || !ok {
 		return
 	}
-	spec = strings.TrimSpace(spec)
-	if spec == "" {
-		return // no override stored: the runner's boot value stands
-	}
-	want, err := sandbox.ParseWorkerMemoryLimit(spec)
-	if err != nil {
-		log.Printf("[sandbox] worker memory sync: stored %q is invalid: %v", spec, err)
-		return
-	}
-	if reportedBytes == 0 {
+	stored = strings.TrimSpace(stored)
+	if reported == nil {
 		cctx, cancel := context.WithTimeout(ctx, workerMemoryRunnerTimeout)
 		cfg, err := s.sandboxClient.WorkerMemoryConfig(cctx)
 		cancel()
@@ -147,17 +154,35 @@ func (s *Server) syncRunnerWorkerMemory(ctx context.Context, reportedBytes int64
 			log.Printf("[sandbox] worker memory sync: runner configuration unreadable: %v", err)
 			return
 		}
-		reportedBytes = cfg.WorkerMemoryBytes
+		reported = &cfg
 	}
-	if reportedBytes == want {
+	var desired int64
+	if stored == "" {
+		// No override stored: the runner's boot value must stand. A runner
+		// that drifted from it (a reset whose push failed) is re-reset.
+		desired = reported.WorkerMemoryBootBytes
+	} else {
+		n, err := sandbox.ParseWorkerMemoryLimit(stored)
+		if err != nil {
+			log.Printf("[sandbox] worker memory sync: stored %q is invalid: %v", stored, err)
+			return
+		}
+		desired = n
+	}
+	if reported.WorkerMemoryBytes == desired {
 		return
 	}
 	cctx, cancel := context.WithTimeout(ctx, workerMemoryRunnerTimeout)
-	_, err = s.sandboxClient.SetWorkerMemoryLimit(cctx, spec)
+	apply, err := s.sandboxClient.SetWorkerMemoryLimit(cctx, stored)
 	cancel()
 	if err != nil {
-		log.Printf("[sandbox] worker memory sync: runner reports %d bytes, stored %q; re-push failed: %v", reportedBytes, spec, err)
+		log.Printf("[sandbox] worker memory sync: runner reports %d bytes, stored %q; re-push failed: %v", reported.WorkerMemoryBytes, stored, err)
 		return
 	}
-	log.Printf("[sandbox] worker memory sync: re-applied %q to the runner (was %d bytes)", spec, reportedBytes)
+	if len(apply.Warnings) > 0 {
+		log.Printf("[sandbox] worker memory sync: re-applied %q to the runner (was %d bytes); %d live worker warning(s): %s",
+			stored, reported.WorkerMemoryBytes, len(apply.Warnings), strings.Join(apply.Warnings, "; "))
+		return
+	}
+	log.Printf("[sandbox] worker memory sync: re-applied %q to the runner (was %d bytes)", stored, reported.WorkerMemoryBytes)
 }

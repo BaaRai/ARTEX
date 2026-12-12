@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,7 +129,7 @@ func TestDockerSetWorkerMemoryLimitUpdatesLiveWorkers(t *testing.T) {
 }
 
 func TestDockerSetWorkerMemoryLimitUnlimitedRecreates(t *testing.T) {
-	f := &fakeDocker{}
+	f := &fakeDocker{mem: map[string]int64{"worker-1": DefaultWorkerMemoryBytes}}
 	b := newWorkerMemoryDockerBackend(t, f, DockerConfig{})
 	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
 
@@ -195,7 +196,7 @@ func TestDockerSetWorkerMemoryLimitUpdateFails(t *testing.T) {
 func TestDockerSetWorkerMemoryLimitInvalid(t *testing.T) {
 	f := &fakeDocker{}
 	b := newWorkerMemoryDockerBackend(t, f, DockerConfig{})
-	for _, spec := range []string{"abc", "0", "0.5x", "65g"} {
+	for _, spec := range []string{"abc", "0.5x", "65g", "1.2.3g", ".5g"} {
 		_, err := b.SetWorkerMemoryLimit(context.Background(), spec)
 		if !errors.Is(err, ErrBadRequest) {
 			t.Errorf("SetWorkerMemoryLimit(%q) = %v, want ErrBadRequest", spec, err)
@@ -203,6 +204,152 @@ func TestDockerSetWorkerMemoryLimitInvalid(t *testing.T) {
 	}
 	if f.seen("POST /containers/") {
 		t.Fatalf("an invalid spec touched the Docker API: %v", f.calls)
+	}
+}
+
+// TestDockerSetWorkerMemoryLimitUnlimitedRePushSkips is the regression for the
+// repeated-Unlimited deletion: a worker already at the unlimited target must
+// not be removed again — a re-push (the panel re-syncs, an operator saves the
+// same value twice) must not kill the commands running inside it.
+func TestDockerSetWorkerMemoryLimitUnlimitedRePushSkips(t *testing.T) {
+	f := &fakeDocker{mem: map[string]int64{"worker-1": 0}} // unlimited worker
+	b := newWorkerMemoryDockerBackend(t, f, DockerConfig{})
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+
+	apply, err := b.SetWorkerMemoryLimit(context.Background(), "unlimited")
+	if err != nil {
+		t.Fatalf("SetWorkerMemoryLimit: %v", err)
+	}
+	if apply.LiveWorkers != 1 {
+		t.Fatalf("LiveWorkers = %d, want the already-unlimited worker counted", apply.LiveWorkers)
+	}
+	if f.seen("DELETE /containers/worker-1") {
+		t.Fatalf("a repeated Unlimited removed a running worker: %v", f.calls)
+	}
+	if tc.workerID != "worker-1" {
+		t.Fatalf("workerID = %q, want it kept", tc.workerID)
+	}
+}
+
+// TestDockerSetWorkerMemoryLimitSameSizeNoChurn pins the inspect-first rule
+// for bounded workers: re-pushing the size a worker already runs does not
+// send an update.
+func TestDockerSetWorkerMemoryLimitSameSizeNoChurn(t *testing.T) {
+	f := &fakeDocker{mem: map[string]int64{"worker-1": 4 << 30}}
+	b := newWorkerMemoryDockerBackend(t, f, DockerConfig{})
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+
+	apply, err := b.SetWorkerMemoryLimit(context.Background(), "4g")
+	if err != nil {
+		t.Fatalf("SetWorkerMemoryLimit: %v", err)
+	}
+	if apply.LiveWorkers != 1 {
+		t.Fatalf("LiveWorkers = %d, want 1", apply.LiveWorkers)
+	}
+	if _, ok := f.lastUpdate(); ok {
+		t.Fatalf("a repeated set sent an update: %v", f.calls)
+	}
+	if tc.workerID != "worker-1" {
+		t.Fatalf("workerID = %q, want it kept", tc.workerID)
+	}
+}
+
+// TestDockerSetWorkerMemoryLimitInspectGone covers the inspect 404: the
+// tracked container is already gone, the stale ID is cleared without a
+// warning and the next exec recreates it with the new limit.
+func TestDockerSetWorkerMemoryLimitInspectGone(t *testing.T) {
+	f := &fakeDocker{memCode: map[string]int{"worker-1": http.StatusNotFound}}
+	b := newWorkerMemoryDockerBackend(t, f, DockerConfig{})
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+
+	apply, err := b.SetWorkerMemoryLimit(context.Background(), "4g")
+	if err != nil {
+		t.Fatalf("SetWorkerMemoryLimit: %v", err)
+	}
+	if len(apply.Warnings) != 0 {
+		t.Fatalf("warnings = %v, want none", apply.Warnings)
+	}
+	if apply.LiveWorkers != 1 {
+		t.Fatalf("LiveWorkers = %d, want the recreated worker counted", apply.LiveWorkers)
+	}
+	if tc.workerID != "" {
+		t.Fatalf("workerID = %q, want it cleared", tc.workerID)
+	}
+	if !f.seen("DELETE /containers/worker-1") {
+		t.Fatalf("gone worker not removed: %v", f.calls)
+	}
+}
+
+// TestDockerSetWorkerMemoryLimitInspectFails covers an unreadable inspect:
+// the worker keeps its old limit, the warning says so, and nothing running is
+// touched.
+func TestDockerSetWorkerMemoryLimitInspectFails(t *testing.T) {
+	f := &fakeDocker{mem: map[string]int64{"worker-1": DefaultWorkerMemoryBytes}, memCode: map[string]int{"worker-1": http.StatusInternalServerError}}
+	b := newWorkerMemoryDockerBackend(t, f, DockerConfig{})
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+
+	apply, err := b.SetWorkerMemoryLimit(context.Background(), "4g")
+	if err != nil {
+		t.Fatalf("SetWorkerMemoryLimit: %v", err)
+	}
+	if len(apply.Warnings) != 1 {
+		t.Fatalf("warnings = %v, want one", apply.Warnings)
+	}
+	if apply.LiveWorkers != 0 {
+		t.Fatalf("LiveWorkers = %d, want 0", apply.LiveWorkers)
+	}
+	if tc.workerID != "worker-1" {
+		t.Fatalf("workerID = %q, want it kept", tc.workerID)
+	}
+	if _, ok := f.lastUpdate(); ok {
+		t.Fatalf("an unreadable inspect still sent an update: %v", f.calls)
+	}
+}
+
+// TestRunnerHealthAndConfigReportWorkerMemory pins the additive health/config
+// fields the panel reconciles against: the effective limit and the boot value
+// a "" spec resets to, before and after a push.
+func TestRunnerHealthAndConfigReportWorkerMemory(t *testing.T) {
+	f := &fakeDocker{}
+	b := newWorkerMemoryDockerBackend(t, f, DockerConfig{WorkerMemoryLimit: 4 << 30})
+	rs, err := NewRunnerServer("tok", "test-v1", b)
+	if err != nil {
+		t.Fatalf("NewRunnerServer: %v", err)
+	}
+	srv := httptest.NewServer(rs.Handler())
+	defer srv.Close()
+	cl := NewClient(srv.URL, "tok")
+
+	h, err := cl.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health: %v", err)
+	}
+	if h.WorkerMemoryBytes != 4<<30 || h.WorkerMemoryBootBytes != 4<<30 {
+		t.Fatalf("health = %+v, want bytes and boot 4 GiB", h)
+	}
+
+	apply, err := cl.SetWorkerMemoryLimit(context.Background(), "8g")
+	if err != nil {
+		t.Fatalf("SetWorkerMemoryLimit: %v", err)
+	}
+	if apply.WorkerMemoryBytes != 8<<30 || apply.WorkerMemoryBootBytes != 4<<30 {
+		t.Fatalf("apply = %+v, want 8 GiB effective over the 4 GiB boot", apply)
+	}
+
+	h, err = cl.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health after push: %v", err)
+	}
+	if h.WorkerMemoryBytes != 8<<30 || h.WorkerMemoryBootBytes != 4<<30 {
+		t.Fatalf("health after push = %+v, want 8 GiB effective, 4 GiB boot", h)
+	}
+
+	cfg, err := cl.WorkerMemoryConfig(context.Background())
+	if err != nil {
+		t.Fatalf("WorkerMemoryConfig: %v", err)
+	}
+	if cfg.WorkerMemoryBytes != 8<<30 || cfg.WorkerMemoryBootBytes != 4<<30 || cfg.WorkerMemoryLimit != "8g" {
+		t.Fatalf("config = %+v, want 8g effective over the 4 GiB boot", cfg)
 	}
 }
 

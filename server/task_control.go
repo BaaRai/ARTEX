@@ -142,6 +142,12 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		out.Paused, out.Status = true, "paused"
 		go s.reconcileConcurrency()
 	case "resume":
+		// A resumed task execs on the worker it already has; re-sync the stored
+		// worker memory override the way a task start does. Best effort and
+		// detached from the control request (the resume must not fail over it).
+		syncCtx, syncCancel := context.WithTimeout(context.Background(), workerMemoryRunnerTimeout)
+		s.syncRunnerWorkerMemory(syncCtx, nil)
+		syncCancel()
 		// Admission lifts the pause through Engine.Resume, or keeps it as the
 		// queue barrier until the task is dequeued. Then the operator's resume
 		// also clears the planner recovery state.

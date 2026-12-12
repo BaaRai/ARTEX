@@ -32,15 +32,20 @@ type fakeDocker struct {
 	requireWorkerRemoval bool           // model Docker rejecting a network with a live worker endpoint
 	updateCode           map[string]int // container ID -> status for POST /containers/{id}/update, 0 means 204
 	updates              []workerMemoryUpdateRequest
-	execExitCode         int
-	execRunning          bool
-	execStream           []byte
-	execStartCode        int
-	inspectCode          int
-	inspectBody          string
-	streamReady          chan struct{}
-	streamStarted        bool
-	execDelay            time.Duration // delay before the exec stream answers, as a running command would
+	// mem / memCode model GET /containers/{id}/json: the container's current
+	// Memory limit and an optional per-container status (0 means 200). The
+	// update handler writes Memory back into mem, as the daemon does.
+	mem           map[string]int64
+	memCode       map[string]int
+	execExitCode  int
+	execRunning   bool
+	execStream    []byte
+	execStartCode int
+	inspectCode   int
+	inspectBody   string
+	streamReady   chan struct{}
+	streamStarted bool
+	execDelay     time.Duration // delay before the exec stream answers, as a running command would
 }
 
 func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -50,6 +55,8 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 
 	switch {
+	case r.Method == http.MethodGet && p == "/_ping":
+		w.WriteHeader(http.StatusOK)
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/start"):
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/exec"):
@@ -91,6 +98,17 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ExitCode": f.execExitCode, "Running": f.execRunning})
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/json"):
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/json")
+		f.mu.Lock()
+		memCode := f.memCode[id]
+		memValue := f.mem[id]
+		f.mu.Unlock()
+		if memCode >= 300 {
+			w.WriteHeader(memCode)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"HostConfig": map[string]any{"Memory": memValue}})
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
 		name := strings.TrimPrefix(p, "/containers/")
 		if code := f.deleteCode[name]; code >= 300 {
@@ -105,6 +123,12 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.updates = append(f.updates, workerMemoryUpdateRequest{ID: id, Body: body})
 		code := f.updateCode[id]
+		if memVal, ok := body["Memory"].(float64); ok {
+			if f.mem == nil {
+				f.mem = map[string]int64{}
+			}
+			f.mem[id] = int64(memVal)
+		}
 		f.mu.Unlock()
 		if code >= 300 {
 			w.WriteHeader(code)

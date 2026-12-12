@@ -178,8 +178,10 @@ type HealthResponse struct {
 	Version string `json:"version"`
 	// WorkerMemoryBytes is the runner's effective worker memory limit in
 	// bytes (WorkerMemoryUnlimited when lifted); 0 when the backend exposes
-	// no worker memory configuration. Additive field (issue #1331).
-	WorkerMemoryBytes int64 `json:"worker_memory_bytes"`
+	// no worker memory configuration. WorkerMemoryBootBytes is the boot
+	// value a "" spec resets to. Additive fields (issue #1331).
+	WorkerMemoryBytes     int64 `json:"worker_memory_bytes"`
+	WorkerMemoryBootBytes int64 `json:"worker_memory_boot_bytes"`
 }
 
 // PanelConfig holds panel-side sandbox configuration parsed from env.

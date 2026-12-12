@@ -89,6 +89,7 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	if cb, ok := rs.backend.(WorkerMemoryConfigurator); ok {
 		resp.WorkerMemoryBytes = cb.WorkerMemoryLimitBytes()
+		resp.WorkerMemoryBootBytes = cb.WorkerMemoryBootBytes()
 	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)
@@ -117,7 +118,11 @@ func (rs *RunnerServer) handleGetConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	n := cb.WorkerMemoryLimitBytes()
-	writeRunnerJSON(w, http.StatusOK, WorkerMemoryConfig{WorkerMemoryLimit: FormatWorkerMemoryBytes(n), WorkerMemoryBytes: n})
+	writeRunnerJSON(w, http.StatusOK, WorkerMemoryConfig{
+		WorkerMemoryLimit:     FormatWorkerMemoryBytes(n),
+		WorkerMemoryBytes:     n,
+		WorkerMemoryBootBytes: cb.WorkerMemoryBootBytes(),
+	})
 }
 
 // handlePutConfig answers PUT /v1/config: the body carries the new worker

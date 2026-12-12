@@ -267,6 +267,14 @@ func (b *DockerBackend) WorkerMemoryLimitBytes() int64 {
 	return b.workerMem.bytes
 }
 
+// WorkerMemoryBootBytes returns the boot value the backend started with (the
+// value a "" spec resets to). It implements WorkerMemoryConfigurator.
+func (b *DockerBackend) WorkerMemoryBootBytes() int64 {
+	b.workerMemMu.Lock()
+	defer b.workerMemMu.Unlock()
+	return b.workerMem.bootBytes
+}
+
 // workerMemoryBytes reads the effective worker memory limit for a container
 // spec without the configurator interface's wrapper.
 func (b *DockerBackend) workerMemoryBytes() int64 {
@@ -283,14 +291,16 @@ var errWorkerGone = errors.New("worker container is gone")
 // SetWorkerMemoryLimit applies a new worker memory limit (issue #1331);
 // spec "" resets to the boot value. It implements WorkerMemoryConfigurator.
 //
-// Timing: workers created afterwards get the new limit at creation. A live
-// bounded worker is rewritten in place through Docker's update API — Memory
-// plus the MemorySwap the daemon would have resolved at create, since an
-// update that raises Memory above the container's resolved swap limit
-// without setting it is refused. A live worker under a newly unlimited
-// limit cannot be rewritten (the update API reads Memory 0 as "unset"), so
-// it is removed and recreated, unlimited, at its next exec: the workspace
-// bind mount survives, running commands inside it do not.
+// Timing: workers created afterwards get the new limit at creation. Every
+// live worker is inspected first, so a set that does not change it (Unlimited
+// over an Unlimited worker, the same size over a worker already at it) never
+// churns a running container. A live bounded worker is rewritten in place
+// through Docker's update API — Memory plus the MemorySwap the daemon would
+// have resolved at create, since an update that raises Memory above the
+// container's resolved swap limit is refused. A live worker under a newly
+// unlimited limit cannot be rewritten (the update API reads Memory 0 as
+// "unset"), so it is removed and recreated, unlimited, at its next exec: the
+// workspace bind mount survives, running commands inside it do not.
 func (b *DockerBackend) SetWorkerMemoryLimit(ctx context.Context, spec string) (WorkerMemoryApply, error) {
 	b.workerMemMu.Lock()
 	boot := b.workerMem.bootBytes
@@ -303,8 +313,16 @@ func (b *DockerBackend) SetWorkerMemoryLimit(ctx context.Context, spec string) (
 	b.workerMem.bytes = n
 	b.workerMemMu.Unlock()
 
+	target := n
+	if target == WorkerMemoryUnlimited {
+		target = 0 // Docker reports an unlimited container's Memory as 0.
+	}
 	apply := WorkerMemoryApply{
-		WorkerMemoryConfig: WorkerMemoryConfig{WorkerMemoryLimit: FormatWorkerMemoryBytes(n), WorkerMemoryBytes: n},
+		WorkerMemoryConfig: WorkerMemoryConfig{
+			WorkerMemoryLimit:     FormatWorkerMemoryBytes(n),
+			WorkerMemoryBytes:     n,
+			WorkerMemoryBootBytes: boot,
+		},
 	}
 	b.mu.Lock()
 	tasks := make([]*taskContainers, 0, len(b.tasks))
@@ -314,34 +332,79 @@ func (b *DockerBackend) SetWorkerMemoryLimit(ctx context.Context, spec string) (
 	b.mu.Unlock()
 	for _, tc := range tasks {
 		tc.cleanupMu.Lock()
-		wid := tc.workerID
-		if wid != "" {
-			switch {
-			case n == WorkerMemoryUnlimited:
-				if rmErr := b.removeContainer(ctx, wid); rmErr != nil {
-					apply.Warnings = append(apply.Warnings, fmt.Sprintf("task %s: worker keeps its old limit until it is recreated: %v", tc.taskID, rmErr))
-				} else {
-					tc.workerID = ""
-					apply.LiveWorkers++
-				}
-			default:
-				if upErr := b.updateWorkerMemory(ctx, wid, n); upErr != nil {
-					if errors.Is(upErr, errWorkerGone) {
-						// The tracked container is already gone; clear the stale ID
-						// so the next exec recreates it with the new limit.
-						_ = b.removeContainer(ctx, wid)
-						tc.workerID = ""
-					} else {
-						apply.Warnings = append(apply.Warnings, fmt.Sprintf("task %s: worker keeps its old limit until it is recreated: %v", tc.taskID, upErr))
-					}
-				} else {
-					apply.LiveWorkers++
-				}
-			}
+		if wid := tc.workerID; wid != "" {
+			b.applyWorkerMemoryLimit(ctx, tc, wid, n, target, &apply)
 		}
 		tc.cleanupMu.Unlock()
 	}
 	return apply, nil
+}
+
+// applyWorkerMemoryLimit brings one live worker to the target limit under the
+// task lifecycle lock. The container's actual limit is read first, so a
+// repeated set over a worker already at it changes nothing running.
+func (b *DockerBackend) applyWorkerMemoryLimit(ctx context.Context, tc *taskContainers, wid string, n, target int64, apply *WorkerMemoryApply) {
+	cur, err := b.containerMemoryLimit(ctx, wid)
+	switch {
+	case err != nil && errors.Is(err, errWorkerGone):
+		// The tracked container is already gone; clear the stale ID so the
+		// next exec recreates it with the new limit.
+		_ = b.removeContainer(ctx, wid)
+		tc.workerID = ""
+		apply.LiveWorkers++
+	case err != nil:
+		apply.Warnings = append(apply.Warnings, fmt.Sprintf("task %s: worker keeps its old limit until it is recreated: %v", tc.taskID, err))
+	case cur == target:
+		// Already at the target limit: no update, no removal.
+		apply.LiveWorkers++
+	case target == 0:
+		// The update API reads Memory 0 as "unset", so a lifted limit can only
+		// reach a live worker by recreation.
+		if rmErr := b.removeContainer(ctx, wid); rmErr != nil {
+			apply.Warnings = append(apply.Warnings, fmt.Sprintf("task %s: worker keeps its old limit until it is recreated: %v", tc.taskID, rmErr))
+		} else {
+			tc.workerID = ""
+			apply.LiveWorkers++
+		}
+	default:
+		if upErr := b.updateWorkerMemory(ctx, wid, n); upErr != nil {
+			if errors.Is(upErr, errWorkerGone) {
+				_ = b.removeContainer(ctx, wid)
+				tc.workerID = ""
+				apply.LiveWorkers++
+			} else {
+				apply.Warnings = append(apply.Warnings, fmt.Sprintf("task %s: worker keeps its old limit until it is recreated: %v", tc.taskID, upErr))
+			}
+		} else {
+			apply.LiveWorkers++
+		}
+	}
+}
+
+// containerMemoryLimit reads one container's current hard memory limit in
+// bytes (0 = no limit). errWorkerGone marks a 404.
+func (b *DockerBackend) containerMemoryLimit(ctx context.Context, id string) (int64, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return 0, fmt.Errorf("%w: %s", errWorkerGone, id)
+	}
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return 0, fmt.Errorf("inspect container %s: HTTP %d: %s", id, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var info struct {
+		HostConfig struct {
+			Memory int64 `json:"Memory"`
+		}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return 0, fmt.Errorf("inspect container %s: %w", id, err)
+	}
+	return info.HostConfig.Memory, nil
 }
 
 // updateWorkerMemory rewrites one worker's memory limit in place. MemorySwap

@@ -303,6 +303,14 @@ func (b *KubernetesBackend) WorkerMemoryLimitBytes() int64 {
 	return b.workerMem.bytes
 }
 
+// WorkerMemoryBootBytes returns the boot value the backend started with (the
+// value a "" spec resets to). It implements WorkerMemoryConfigurator.
+func (b *KubernetesBackend) WorkerMemoryBootBytes() int64 {
+	b.workerMemMu.Lock()
+	defer b.workerMemMu.Unlock()
+	return b.workerMem.bootBytes
+}
+
 // workerMemoryQuantity renders the effective limit as a pod-spec quantity;
 // the empty string is the unlimited marker that omits limits.memory.
 func (b *KubernetesBackend) workerMemoryQuantity() string {

@@ -2939,5 +2939,9 @@
   "Saved; the runner will apply it when it is next contacted": "已保存；runner 下次被联系时应用",
   "Runner effective: {limit}": "Runner 实际生效：{limit}",
   "Runner unreachable: {error}": "Runner 不可达：{error}",
-  "Amount must be a positive whole number": "数值必须是正整数"
+  "Amount must be a positive whole number": "数值必须是正整数",
+  "Amount must be a positive number": "数值必须是正数",
+  "Saved with warnings: {warnings}": "已保存，但有警告：{warnings}",
+  "Warnings: {warnings}": "警告：{warnings}",
+  "New workers are created with the limit. Running workers are rewritten in place on Docker; a worker switched to Unlimited is removed and recreated at its next command, so commands running inside it do not survive. On Kubernetes the limit applies when worker pods are recreated. After a runner restart the boot value (ARTEX_WORKER_MEMORY_LIMIT) stands until the panel re-pushes this setting.": "新创建的 worker 在创建时应用该限制。运行中的 worker 在 Docker 上原地重写；切到 Unlimited 的 worker 会被移除并在下条命令时重建，其中正在运行的命令不会幸存；在 Kubernetes 上，限制在 worker pod 重建时生效。Runner 重启后，启动值（ARTEX_WORKER_MEMORY_LIMIT）生效，直到面板重新推送此设置。"
 }

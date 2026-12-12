@@ -218,12 +218,13 @@ searches and MCP servers OOM-killed at 2 GiB had no way to ask for more).
 Two ways to set it:
 
 1. **Runner boot value** — `ARTEX_WORKER_MEMORY_LIMIT` on `artex-runner` (the
-   compose files pass it through). A size spec (`4g`, `512m`, plain bytes;
-   binary suffixes `b`/`k`/`m`/`g` and the `kb`/`mib`/`gib` spellings,
-   case-insensitive) or `unlimited`. A sized limit must sit within **256 MiB –
-   64 GiB**; a malformed or out-of-range spec fails the runner startup instead
-   of capping a worker silently. Under the Kubernetes backend
-   `ARTEX_KUBE_WORKER_MEMORY_LIMIT` keeps precedence over the shared knob.
+   compose files pass it through). A size spec (`4g`, `512m`, `1.5g`, plain
+   bytes; binary suffixes `b`/`k`/`m`/`g` and the `kb`/`mib`/`gib` spellings,
+   case-insensitive) or `unlimited`; `0` is the unset value and keeps the
+   default. A sized limit must sit within **256 MiB – 64 GiB**; a malformed or
+   out-of-range spec fails the runner startup instead of capping a worker
+   silently. Under the Kubernetes backend `ARTEX_KUBE_WORKER_MEMORY_LIMIT`
+   keeps precedence over the shared knob.
 2. **System-page override** — System → Settings → **Worker memory limit**:
    *Runner default* (the boot value), *Custom* (a size within the bounds) or
    *Unlimited*. The panel stores the spec and pushes it to the runner
@@ -233,21 +234,23 @@ Two ways to set it:
 **When a configured limit takes effect:**
 
 - Workers created afterwards get the limit at creation.
-- On **Docker**, a live bounded worker is rewritten in place through the
-  container update API (`Memory` plus the `MemorySwap` the daemon resolved at
-  create, since an update raising `Memory` above the resolved swap limit is
-  refused). Switching a live worker to **Unlimited** cannot be expressed as an
-  update — the update API reads `Memory 0` as unset — so the worker container
-  is removed and recreated unlimited at its next exec: the `/workspace` bind
-  mount survives, running commands inside it do not. A worker the update
-  cannot reach (already gone, or a failed rewrite) keeps its old limit until
-  the next recreation; the response reports it as a warning.
+- On **Docker**, every live worker is inspected first, so a repeated set over
+  a worker already at the limit changes nothing running. A live bounded worker
+  is rewritten in place through the container update API (`Memory` plus the
+  `MemorySwap` the daemon resolved at create, since an update raising `Memory`
+  above the resolved swap limit is refused). Switching a live worker to
+  **Unlimited** cannot be expressed as an update — the update API reads
+  `Memory 0` as unset — so the worker container is removed and recreated
+  unlimited at its next exec: the `/workspace` bind mount survives, running
+  commands inside it do not. A worker the update cannot reach (already gone, or
+  a failed rewrite) keeps its old limit until the next recreation; the response
+  reports it as a warning.
 - On **Kubernetes** a running pod's resources cannot be updated in place: the
   limit reaches tracked tasks when their worker pods are recreated.
 - After a **runner restart** the boot value stands. The panel re-pushes a
-  stored override at startup and on every task start (when the runner reports
-  a different effective limit), so the override does not wait for the first
-  task to come back.
+  stored override at startup, on every task start and on task resume (when the
+  runner reports a different effective limit), so the override does not wait
+  for the first task to come back.
 
 **Scope:** the setting caps the worker container only. The egress proxy keeps
 its own 256 MiB cap, and a task's stdio MCP containers keep their per-profile

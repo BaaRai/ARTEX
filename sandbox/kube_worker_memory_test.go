@@ -37,6 +37,17 @@ func TestKubeWorkerMemoryBoot(t *testing.T) {
 	if got := b.WorkerMemoryLimitBytes(); got != WorkerMemoryUnlimited {
 		t.Fatalf("unlimited = %d, want %d", got, WorkerMemoryUnlimited)
 	}
+	// Every quantity the Kubernetes API server accepts in limits.memory
+	// parses here: a decimal quantity used to fail the runner constructor
+	// instead of reaching the pod spec.
+	b = newWorkerMemoryKubeBackend(t, "0.5Gi")
+	if got := b.WorkerMemoryLimitBytes(); got != 512<<20 {
+		t.Fatalf("0.5Gi = %d, want %d", got, 512<<20)
+	}
+	b = newWorkerMemoryKubeBackend(t, "2G")
+	if got := b.WorkerMemoryLimitBytes(); got != 2_000_000_000 {
+		t.Fatalf("2G = %d, want the decimal 2 G", got)
+	}
 	// A quantity the backend cannot read fails the constructor instead of
 	// silently capping a worker.
 	if _, err := NewKubernetesBackend(KubeConfig{

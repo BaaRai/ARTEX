@@ -63,6 +63,10 @@ type Server struct {
 	isolation     IsolationStatus
 	sandboxMode   string
 	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
+	// workerMemMu serializes the worker memory override's stored-value reads,
+	// runner pushes and re-syncs (worker_memory.go), so the stored value and
+	// the last value pushed to the runner are always written under one lock.
+	workerMemMu sync.Mutex
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 

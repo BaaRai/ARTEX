@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -131,7 +132,7 @@ func TestWorkerMemorySettingsAPI(t *testing.T) {
 	}
 
 	// Invalid bodies are refused before anything is written.
-	for _, body := range []string{`{}`, `{"worker_memory_limit":null}`, `{"worker_memory_limit":4}`, `{"worker_memory_limit":"abc"}`, `{"worker_memory_limit":"65g"}`, `{"worker_memory_limit":"0"}`, `invalid`} {
+	for _, body := range []string{`{}`, `{"worker_memory_limit":null}`, `{"worker_memory_limit":4}`, `{"worker_memory_limit":"abc"}`, `{"worker_memory_limit":"65g"}`, `invalid`} {
 		if w := send("PUT", "/api/settings/worker-memory", body); w.Code != 400 {
 			t.Errorf("PUT %s returned %d, want 400", body, w.Code)
 		}
@@ -275,5 +276,139 @@ func TestSyncRunnerWorkerMemoryStartup(t *testing.T) {
 	s.SyncRunnerWorkerMemory(context.Background())
 	if len(stub.memSets) != 0 {
 		t.Fatalf("a matching startup sync pushed anyway: %v", stub.memSets)
+	}
+}
+
+// TestWorkerMemoryPushWarningsReachTheResponse pins the P1 fix for the
+// silent-success page: a live worker the runner could not rewrite comes back
+// as a warning on the settings response, not a bare success.
+func TestWorkerMemoryPushWarningsReachTheResponse(t *testing.T) {
+	stub := &stubSandboxClient{
+		memSetResp: sandbox.WorkerMemoryApply{
+			WorkerMemoryConfig: sandbox.WorkerMemoryConfig{WorkerMemoryLimit: "4g", WorkerMemoryBytes: 4 << 30},
+			Warnings:           []string{"task 7: worker keeps its old limit until it is recreated: HTTP 500"},
+		},
+	}
+	send, _, _ := newWorkerMemoryFixture(t, stub, sandbox.ModeRequired)
+	w := send("PUT", "/api/settings/worker-memory", `{"worker_memory_limit":"4g"}`)
+	if w.Code != 200 {
+		t.Fatalf("PUT: %d %s", w.Code, w.Body)
+	}
+	got := decodeSettings(t, w)
+	if got.Runner == nil || len(got.Runner.Warnings) != 1 || !strings.Contains(got.Runner.Warnings[0], "task 7") {
+		t.Fatalf("runner state = %+v, want the live-worker warning", got.Runner)
+	}
+}
+
+// TestWorkerMemoryResetSync covers the stored-"" case of the re-sync: a reset
+// whose push failed leaves the runner above its boot value, and the next sync
+// re-resets it. The boot value comes from the runner's own report — the panel
+// cannot know it.
+func TestWorkerMemoryResetSync(t *testing.T) {
+	stub := &stubSandboxClient{
+		health: sandbox.HealthResponse{OK: true, Docker: true, WorkerMemoryBytes: 8 << 30, WorkerMemoryBootBytes: sandbox.DefaultWorkerMemoryBytes},
+		memCfg: sandbox.WorkerMemoryConfig{WorkerMemoryLimit: "8g", WorkerMemoryBytes: 8 << 30, WorkerMemoryBootBytes: sandbox.DefaultWorkerMemoryBytes},
+	}
+	_, s, pg := newWorkerMemoryFixture(t, stub, sandbox.ModeRequired)
+
+	// A failed reset: the stored value is "" but the runner still runs 8g.
+	if err := pg.SetSetting(settingWorkerMemoryLimit, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.checkSandboxReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.memSets) != 1 || stub.memSets[0] != "" {
+		t.Fatalf("the failed reset was not re-applied: %v", stub.memSets)
+	}
+
+	// The runner now reports its boot value: nothing more to push.
+	stub.mu.Lock()
+	stub.memSets = nil
+	stub.health.WorkerMemoryBytes = sandbox.DefaultWorkerMemoryBytes
+	stub.memCfg.WorkerMemoryBytes = sandbox.DefaultWorkerMemoryBytes
+	stub.mu.Unlock()
+	if err := s.checkSandboxReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.memSets) != 0 {
+		t.Fatalf("a clean runner was re-reset anyway: %v", stub.memSets)
+	}
+
+	// No stored row at all: no runner contact.
+	stub.mu.Lock()
+	stub.memSets = nil
+	stub.mu.Unlock()
+	if _, err := pg.Exec(`DELETE FROM settings WHERE key=$1`, settingWorkerMemoryLimit); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.checkSandboxReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.memSets) != 0 {
+		t.Fatalf("an unstored setting pushed anyway: %v", stub.memSets)
+	}
+}
+
+// TestWorkerMemorySyncOnTaskResume verifies the resume-path re-sync: a resumed
+// task execs on the worker it already has, so the stored override is re-pushed
+// the way a task start does it.
+func TestWorkerMemorySyncOnTaskResume(t *testing.T) {
+	stub := &stubSandboxClient{
+		health: sandbox.HealthResponse{OK: true, Docker: true, WorkerMemoryBytes: sandbox.DefaultWorkerMemoryBytes, WorkerMemoryBootBytes: sandbox.DefaultWorkerMemoryBytes},
+		memCfg: sandbox.WorkerMemoryConfig{WorkerMemoryLimit: "2g", WorkerMemoryBytes: sandbox.DefaultWorkerMemoryBytes, WorkerMemoryBootBytes: sandbox.DefaultWorkerMemoryBytes},
+		memSetResp: sandbox.WorkerMemoryApply{
+			WorkerMemoryConfig: sandbox.WorkerMemoryConfig{WorkerMemoryLimit: "8g", WorkerMemoryBytes: 8 << 30, WorkerMemoryBootBytes: sandbox.DefaultWorkerMemoryBytes},
+		},
+	}
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { m.Close() })
+	old, present, err := m.pg.GetSetting(settingWorkerMemoryLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if present {
+			_ = m.pg.SetSetting(settingWorkerMemoryLimit, old)
+		} else {
+			_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1`, settingWorkerMemoryLimit)
+		}
+	})
+	if err := m.pg.SetSetting(settingWorkerMemoryLimit, "8g"); err != nil {
+		t.Fatal(err)
+	}
+
+	td := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, td, td, td)
+	s.sandboxMode = sandbox.ModeRequired
+	s.sandboxClient = stub
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+
+	task, err := m.CreateTask("resume memory sync", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	t.Cleanup(func() { _ = m.pg.DeleteTask(tid) })
+	tk, ok := m.Task(task.ID)
+	if !ok {
+		t.Fatal("task not found in the manager")
+	}
+
+	if _, err := s.applyTaskControl(tk, "pause"); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	stub.mu.Lock()
+	stub.memSets = nil
+	stub.mu.Unlock()
+	if _, err := s.applyTaskControl(tk, "resume"); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if len(stub.memSets) != 1 || stub.memSets[0] != "8g" {
+		t.Fatalf("resume did not re-push the override: %v", stub.memSets)
 	}
 }

@@ -12,6 +12,8 @@ func TestParseWorkerMemoryLimit(t *testing.T) {
 	ok := map[string]int64{
 		"":            DefaultWorkerMemoryBytes, // unset keeps the 2 GiB default
 		"   ":         DefaultWorkerMemoryBytes,
+		"0":           DefaultWorkerMemoryBytes, // zero is the unset value
+		"0g":          DefaultWorkerMemoryBytes,
 		"unlimited":   WorkerMemoryUnlimited,
 		"UNLIMITED":   WorkerMemoryUnlimited,
 		" Unlimited ": WorkerMemoryUnlimited,
@@ -24,7 +26,11 @@ func TestParseWorkerMemoryLimit(t *testing.T) {
 		"512M":        512 * MiB,
 		"512mb":       512 * MiB,
 		"512mib":      512 * MiB,
-		"2147483648":  2 * GiB, // plain bytes
+		"2147483648":  2 * GiB,                   // plain bytes
+		"1.5g":        int64(1.5 * float64(GiB)), // decimal specs
+		"0.5g":        512 * MiB,
+		"1.1g":        1181116006, // int64(1.1 GiB), truncated
+		"1536m":       int64(1.5 * float64(GiB)),
 		"256m":        MinWorkerMemoryBytes,
 		"64g":         MaxWorkerMemoryBytes,
 	}
@@ -36,15 +42,16 @@ func TestParseWorkerMemoryLimit(t *testing.T) {
 	}
 
 	bad := []string{
-		"0",                     // below the minimum
 		"255m",                  // below the minimum
 		"65g",                   // above the maximum
-		"4.5g",                  // not whole
 		"-4g",                   // negative
 		"4x",                    // unknown suffix
 		"4 gib",                 // space before the suffix
 		"abc",                   // not a size
 		"g",                     // no digits
+		".5g",                   // no leading digits
+		"1.2.3g",                // two decimal points
+		"4.5.5m",                // two decimal points
 		"99999999999999999999g", // overflows before the maximum check
 		strings.Repeat("1", 33), // longer than the spec guard
 	}
@@ -52,6 +59,10 @@ func TestParseWorkerMemoryLimit(t *testing.T) {
 		if got, err := ParseWorkerMemoryLimit(spec); err == nil {
 			t.Errorf("ParseWorkerMemoryLimit(%q) = %d, nil; want an error", spec, got)
 		}
+	}
+	// "0.0g" is zero times the multiplier: the unset value, not an error.
+	if got, err := ParseWorkerMemoryLimit("0.0g"); err != nil || got != DefaultWorkerMemoryBytes {
+		t.Errorf("ParseWorkerMemoryLimit(\"0.0g\") = %d, %v; want the default", got, err)
 	}
 }
 
@@ -106,9 +117,14 @@ func TestParseKubeMemoryQuantity(t *testing.T) {
 		"unlimited":  WorkerMemoryUnlimited,
 		"Unlimited":  WorkerMemoryUnlimited,
 		"2Gi":        2 * GiB,
-		"2g":         2 * GiB,
 		"512Mi":      512 * MiB,
 		"1073741824": 1 * GiB,
+		"0.5Gi":      512 * MiB, // the decimal quantity the strict grammar used to refuse
+		"1.5Gi":      int64(1.5 * float64(GiB)),
+		"1500Mi":     1500 * MiB,
+		"2G":         2_000_000_000, // decimal powers are case-sensitive in Kubernetes
+		"512Ki":      512 * 1024,
+		"1Ti":        1 << 40,
 	}
 	for q, want := range ok {
 		got, err := ParseKubeMemoryQuantity(q)
@@ -116,7 +132,7 @@ func TestParseKubeMemoryQuantity(t *testing.T) {
 			t.Errorf("ParseKubeMemoryQuantity(%q) = %d, %v; want %d", q, got, err, want)
 		}
 	}
-	for _, q := range []string{"2Xg", "Gi", "abc", "99999999999999999999g"} {
+	for _, q := range []string{"2Xg", "Gi", "abc", "2g", "2gi", "2Gib", "99999999999999999999g"} {
 		if got, err := ParseKubeMemoryQuantity(q); err == nil {
 			t.Errorf("ParseKubeMemoryQuantity(%q) = %d, nil; want an error", q, got)
 		}
@@ -125,16 +141,19 @@ func TestParseKubeMemoryQuantity(t *testing.T) {
 
 func TestParseWorkerMemorySpec(t *testing.T) {
 	const GiB = int64(1) << 30
-	boot := 2 * GiB
+	boot := 4 * GiB
 
-	// "" keeps the boot value; a size or "unlimited" replaces it.
+	// "" keeps the boot value; a size or "unlimited" replaces it; "0" is the
+	// unset value and keeps the built-in default even under a boot override.
 	cases := []struct {
 		spec string
 		want int64
 	}{
 		{"", boot},
 		{"   ", boot},
+		{"0", DefaultWorkerMemoryBytes},
 		{"4g", 4 * GiB},
+		{"1.5g", int64(1.5 * float64(GiB))},
 		{"unlimited", WorkerMemoryUnlimited},
 	}
 	for _, c := range cases {
@@ -143,7 +162,7 @@ func TestParseWorkerMemorySpec(t *testing.T) {
 			t.Errorf("parseWorkerMemorySpec(%q) = %d, %v; want %d", c.spec, got, err, c.want)
 		}
 	}
-	for _, spec := range []string{"abc", "0"} {
+	for _, spec := range []string{"abc", "0.5x", "1.2.3g"} {
 		if _, err := parseWorkerMemorySpec(spec, boot); err == nil {
 			t.Errorf("parseWorkerMemorySpec(%q) accepted", spec)
 		}

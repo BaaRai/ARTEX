@@ -2939,5 +2939,9 @@
   "Saved; the runner will apply it when it is next contacted": "Enregistrée ; le runner l’appliquera à son prochain contact",
   "Runner effective: {limit}": "Runner effectif : {limit}",
   "Runner unreachable: {error}": "Runner inaccessible : {error}",
-  "Amount must be a positive whole number": "La valeur doit être un entier positif"
+  "Amount must be a positive whole number": "La valeur doit être un entier positif",
+  "Amount must be a positive number": "La valeur doit être un nombre positif",
+  "Saved with warnings: {warnings}": "Enregistrée, avec avertissement : {warnings}",
+  "Warnings: {warnings}": "Avertissement : {warnings}",
+  "New workers are created with the limit. Running workers are rewritten in place on Docker; a worker switched to Unlimited is removed and recreated at its next command, so commands running inside it do not survive. On Kubernetes the limit applies when worker pods are recreated. After a runner restart the boot value (ARTEX_WORKER_MEMORY_LIMIT) stands until the panel re-pushes this setting.": "Les nouveaux workers sont créés avec la limite. Les workers en cours sont réécrits en place sur Docker ; un worker passé en Illimitée est supprimé et recréé à sa prochaine commande, les commandes en cours à l'intérieur ne survivant pas ; sur Kubernetes, la limite s'applique quand les pods worker sont recréés. Après un redémarrage du runner, la valeur de démarrage (ARTEX_WORKER_MEMORY_LIMIT) s'applique jusqu'au prochain renvoi du panneau."
 }

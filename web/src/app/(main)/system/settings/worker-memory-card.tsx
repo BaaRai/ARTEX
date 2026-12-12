@@ -96,8 +96,10 @@ export function WorkerMemoryCard() {
   const save = async () => {
     let spec = currentSpec;
     if (mode === "custom") {
-      if (!/^[0-9]+$/.test(amount) || Number(amount) < 1) {
-        toast.error(t("Amount must be a positive whole number"));
+      // The runner accepts decimal specs ("1.5g"), so the input keeps the
+      // decimal point instead of stripping it into a different number.
+      if (!/^[0-9]+(?:\.[0-9]+)?$/.test(amount) || Number(amount) < 1) {
+        toast.error(t("Amount must be a positive number"));
         return;
       }
       spec = `${amount}${unit}`;
@@ -109,6 +111,8 @@ export function WorkerMemoryCard() {
       apply(result);
       if (result.runner?.error) {
         toast(t("Saved; the runner will apply it when it is next contacted"));
+      } else if (result.runner?.warnings?.length) {
+        toast(t("Saved with warnings: {warnings}", { warnings: result.runner.warnings.join("; ") }));
       } else {
         toast.success(t("Saved the worker memory limit"));
       }
@@ -151,13 +155,13 @@ export function WorkerMemoryCard() {
               <Input
                 id="worker-memory-amount"
                 type="text"
-                inputMode="numeric"
+                inputMode="decimal"
                 value={amount}
                 placeholder="4"
                 className="w-28"
                 disabled={busy || loaded === null}
                 autoComplete="off"
-                onChange={(e) => setAmount(e.target.value.replace(/[^0-9]/g, ""))}
+                onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ""))}
               />
               <Select value={unit} onValueChange={(v) => setUnit(v as Unit)} disabled={busy || loaded === null}>
                 <SelectTrigger aria-label={t("Memory unit")} className="w-28">
@@ -173,7 +177,7 @@ export function WorkerMemoryCard() {
         </div>
         <p className="text-xs text-muted-foreground">
           {t(
-            "New workers are created with the limit. Running workers are rewritten in place on Docker; on Kubernetes the limit applies when worker pods are recreated. After a runner restart the boot value (ARTEX_WORKER_MEMORY_LIMIT) stands until the panel re-pushes this setting.",
+            "New workers are created with the limit. Running workers are rewritten in place on Docker; a worker switched to Unlimited is removed and recreated at its next command, so commands running inside it do not survive. On Kubernetes the limit applies when worker pods are recreated. After a runner restart the boot value (ARTEX_WORKER_MEMORY_LIMIT) stands until the panel re-pushes this setting.",
           )}
         </p>
         {runner &&
@@ -184,6 +188,11 @@ export function WorkerMemoryCard() {
               {t("Runner unreachable: {error}", { error: runner.error ?? "" })}
             </p>
           ))}
+        {runner?.warnings && runner.warnings.length > 0 && (
+          <p className="text-xs text-muted-foreground">
+            {t("Warnings: {warnings}", { warnings: runner.warnings.join("; ") })}
+          </p>
+        )}
         {error && (
           <p role="alert" className="break-words text-sm text-destructive">
             {error}

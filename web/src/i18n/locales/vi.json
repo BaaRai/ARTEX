@@ -2939,5 +2939,9 @@
   "Saved; the runner will apply it when it is next contacted": "Đã lưu; runner sẽ áp dụng khi được liên hệ lần tới",
   "Runner effective: {limit}": "Runner hiệu lực: {limit}",
   "Runner unreachable: {error}": "Runner không truy cập được: {error}",
-  "Amount must be a positive whole number": "Giá trị phải là số nguyên dương"
+  "Amount must be a positive whole number": "Giá trị phải là số nguyên dương",
+  "Amount must be a positive number": "Giá trị phải là số dương",
+  "Saved with warnings: {warnings}": "Đã lưu, kèm cảnh báo: {warnings}",
+  "Warnings: {warnings}": "Cảnh báo: {warnings}",
+  "New workers are created with the limit. Running workers are rewritten in place on Docker; a worker switched to Unlimited is removed and recreated at its next command, so commands running inside it do not survive. On Kubernetes the limit applies when worker pods are recreated. After a runner restart the boot value (ARTEX_WORKER_MEMORY_LIMIT) stands until the panel re-pushes this setting.": "Worker mới được tạo với giới hạn này. Worker đang chạy được ghi lại tại chỗ trên Docker; worker chuyển sang Không giới hạn sẽ bị xóa và tạo lại ở lệnh kế tiếp, các lệnh đang chạy bên trong không sống sót; trên Kubernetes, giới hạn áp dụng khi pod worker được tạo lại. Sau khi runner khởi động lại, giá trị khởi động (ARTEX_WORKER_MEMORY_LIMIT) có hiệu lực cho đến khi panel gửi lại thiết lập này."
 }

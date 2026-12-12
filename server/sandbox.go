@@ -81,7 +81,10 @@ func (s *Server) checkSandboxReady(ctx context.Context) error {
 	}
 	// A runner restart falls back to its boot worker memory limit; re-push a
 	// stored System-page override before the task runs. Best effort.
-	s.syncRunnerWorkerMemory(ctx, h.WorkerMemoryBytes)
+	s.syncRunnerWorkerMemory(ctx, &sandbox.WorkerMemoryConfig{
+		WorkerMemoryBytes:     h.WorkerMemoryBytes,
+		WorkerMemoryBootBytes: h.WorkerMemoryBootBytes,
+	})
 	return nil
 }
 

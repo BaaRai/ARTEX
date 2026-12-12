@@ -38,18 +38,21 @@ const (
 	MaxWorkerMemoryBytes = int64(64) << 30
 )
 
-// workerMemorySpecRE is one size spec: digits with an optional binary
-// suffix (Docker-style b/k/m/g, the kb/mib/gb spellings and the Kubernetes
-// Ki/Mi/Gi spellings), case-insensitive. Every suffix is 1024-based.
-var workerMemorySpecRE = regexp.MustCompile(`^([0-9]+)(b|k|ki|kb|kib|m|mi|mb|mib|g|gi|gb|gib)?$`)
+// workerMemorySpecRE is one size spec: a number (optionally decimal, e.g.
+// "1.5g") with an optional binary suffix (Docker-style b/k/m/g, the
+// kb/mib/gb spellings and the Kubernetes Ki/Mi/Gi spellings), case-insensitive.
+// Every suffix is 1024-based.
+var workerMemorySpecRE = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)(b|k|ki|kb|kib|m|mi|mb|mib|g|gi|gb|gib)?$`)
 
 var errWorkerMemorySpec = errors.New("worker memory limit must be a size (e.g. 4g), \"unlimited\", or empty for the default")
 
 // ParseWorkerMemoryLimit parses an administrator worker memory spec:
 //
-//	""          -> DefaultWorkerMemoryBytes
+//	"" or "0" -> DefaultWorkerMemoryBytes (zero is the unset value, the same
+//	                    way DockerConfig.WorkerMemoryLimit zero is)
 //	"unlimited" -> WorkerMemoryUnlimited
-//	<digits><suffix> or <digits> -> bytes; suffixes b, kb/kib, m/mb/mib,
+//	<number><suffix> or <number> -> bytes; the number may be decimal
+//	                            ("1.5g"), suffixes b, kb/kib, m/mb/mib,
 //	                            g/gb/gib are binary (1024-based)
 //
 // A sized limit must fall within [MinWorkerMemoryBytes, MaxWorkerMemoryBytes].
@@ -68,9 +71,14 @@ func ParseWorkerMemoryLimit(spec string) (int64, error) {
 	if m == nil {
 		return 0, errWorkerMemorySpec
 	}
-	n, err := strconv.ParseUint(m[1], 10, 64)
+	n, err := strconv.ParseFloat(m[1], 64)
 	if err != nil {
 		return 0, errWorkerMemorySpec
+	}
+	if n == 0 {
+		// "0" in any spelling is the unset value: it keeps the default
+		// instead of failing, like the zero DockerConfig field.
+		return DefaultWorkerMemoryBytes, nil
 	}
 	var mult int64 = 1
 	switch m[2] {
@@ -81,12 +89,13 @@ func ParseWorkerMemoryLimit(spec string) (int64, error) {
 	case "g", "gi", "gb", "gib":
 		mult = 1024 << 20
 	}
-	// Guard the multiply: n is at most 64-bit and mult at most 2^30, so
-	// n > Max/mult is the only overflow window, checked before multiplying.
-	if n > uint64(MaxWorkerMemoryBytes)/uint64(mult) {
+	// Guard the multiply before it can overflow: a spec above the bound is a
+	// configuration error, not a wrap. float64 holds every bound-exact value
+	// exactly at these magnitudes.
+	if n > float64(MaxWorkerMemoryBytes)/float64(mult) {
 		return 0, fmt.Errorf("worker memory limit %q exceeds %d bytes", spec, MaxWorkerMemoryBytes)
 	}
-	bytes := int64(n) * mult
+	bytes := int64(n * float64(mult))
 	if bytes < MinWorkerMemoryBytes {
 		return 0, fmt.Errorf("worker memory limit %q is below %d bytes", spec, MinWorkerMemoryBytes)
 	}
@@ -125,9 +134,33 @@ func FormatWorkerMemoryQuantity(n int64) string {
 	return strconv.FormatInt(n, 10)
 }
 
-// ParseKubeMemoryQuantity reads the Kubernetes memory quantity forms the
-// backend accepts in ARTEX_KUBE_WORKER_MEMORY_LIMIT (plain bytes or a Ki/Mi/Gi
-// style suffix) plus the "unlimited" marker, into bytes.
+// kubeQuantityRE is one Kubernetes quantity: an optionally decimal number
+// with a case-sensitive suffix. m is milli; k/M/G/T/P/E are decimal powers;
+// Ki/Mi/Gi/Ti/Pi/Ei are binary powers. A bare number is bytes. This is the
+// grammar the Kubernetes backend accepts in ARTEX_KUBE_WORKER_MEMORY_LIMIT
+// (plus the "unlimited" marker), so every quantity the API server accepts in
+// limits.memory parses here instead of failing the runner startup.
+var kubeQuantityRE = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E|m)?$`)
+
+var kubeQuantityMult = map[string]float64{
+	"":   1,
+	"m":  1e-3,
+	"k":  1e3,
+	"M":  1e6,
+	"G":  1e9,
+	"T":  1e12,
+	"P":  1e15,
+	"E":  1e18,
+	"Ki": 1 << 10,
+	"Mi": 1 << 20,
+	"Gi": 1 << 30,
+	"Ti": 1 << 40,
+	"Pi": 1 << 50,
+	"Ei": 1 << 60,
+}
+
+// ParseKubeMemoryQuantity reads a Kubernetes memory quantity (plain bytes,
+// decimal or binary suffixes, milli) plus the "unlimited" marker, into bytes.
 func ParseKubeMemoryQuantity(q string) (int64, error) {
 	s := strings.TrimSpace(q)
 	if s == "" {
@@ -136,35 +169,28 @@ func ParseKubeMemoryQuantity(q string) (int64, error) {
 	if strings.EqualFold(s, "unlimited") {
 		return WorkerMemoryUnlimited, nil
 	}
-	m := workerMemorySpecRE.FindStringSubmatch(strings.ToLower(s))
+	m := kubeQuantityRE.FindStringSubmatch(s)
 	if m == nil {
-		return 0, fmt.Errorf("kubernetes memory quantity %q is not a plain bytes or Ki/Mi/Gi value", q)
+		return 0, fmt.Errorf("kubernetes memory quantity %q is not a plain bytes, Ki/Mi/Gi-style or decimal value", q)
 	}
-	n, err := strconv.ParseUint(m[1], 10, 64)
+	n, err := strconv.ParseFloat(m[1], 64)
 	if err != nil {
 		return 0, fmt.Errorf("kubernetes memory quantity %q: %w", q, err)
 	}
-	var mult int64 = 1
-	switch m[2] {
-	case "k", "ki", "kb", "kib":
-		mult = 1024
-	case "m", "mi", "mb", "mib":
-		mult = 1024 << 10
-	case "g", "gi", "gb", "gib":
-		mult = 1024 << 20
-	}
-	if n > uint64(math.MaxInt64)/uint64(mult) {
+	mult := kubeQuantityMult[m[2]]
+	if n*mult > math.MaxInt64 {
 		return 0, fmt.Errorf("kubernetes memory quantity %q overflows", q)
 	}
-	return int64(n) * mult, nil
+	return int64(n * mult), nil
 }
 
 // WorkerMemoryConfig is a runner's effective worker memory configuration:
-// the canonical spec string and the limit in bytes (WorkerMemoryUnlimited
-// when the limit is lifted).
+// the canonical spec string, the limit in bytes (WorkerMemoryUnlimited when
+// the limit is lifted) and the boot value a "" spec resets to.
 type WorkerMemoryConfig struct {
-	WorkerMemoryLimit string `json:"worker_memory_limit"`
-	WorkerMemoryBytes int64  `json:"worker_memory_bytes"`
+	WorkerMemoryLimit     string `json:"worker_memory_limit"`
+	WorkerMemoryBytes     int64  `json:"worker_memory_bytes"`
+	WorkerMemoryBootBytes int64  `json:"worker_memory_boot_bytes"`
 }
 
 // workerMemoryState holds one backend's effective worker memory limit and
@@ -198,5 +224,6 @@ type WorkerMemoryApply struct {
 // KubernetesBackend). spec "" resets the limit to the backend's boot value.
 type WorkerMemoryConfigurator interface {
 	WorkerMemoryLimitBytes() int64
+	WorkerMemoryBootBytes() int64
 	SetWorkerMemoryLimit(ctx context.Context, spec string) (WorkerMemoryApply, error)
 }
