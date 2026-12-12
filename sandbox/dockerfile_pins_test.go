@@ -116,8 +116,9 @@ func TestWorkerDockerfilePinsFfufMatchingMainDockerfile(t *testing.T) {
 	}
 }
 
-// Skill prompts name /app/skills/... paths, and in sandbox mode the agent's
-// Bash runs in the worker, so the worker must ship skills at the panel path.
+// The Skill tool's base directory and ${SKILL_DIR} name the panel skill dir,
+// and in sandbox mode the agent's Bash runs in the worker, so the worker must
+// ship skills at the panel path for skill scripts/ and references/ to resolve.
 func TestWorkerImageShipsSkillsAtPanelPath(t *testing.T) {
 	read := func(f string) string {
 		raw, err := os.ReadFile(filepath.Join("..", f))
@@ -135,14 +136,8 @@ func TestWorkerImageShipsSkillsAtPanelPath(t *testing.T) {
 		t.Error("Dockerfile.worker does not make /app/skills readable by the worker user")
 	}
 
-	const promptPath = "/app/skills/api-recon/wordlists/api.txt"
-	for _, f := range []string{"agent/worker.go", "agent/planner.go"} {
-		if !strings.Contains(read(f), promptPath) {
-			t.Errorf("%s no longer names %s; update this test", f, promptPath)
-		}
-	}
-	if _, err := os.Stat(filepath.Join("..", filepath.FromSlash(strings.TrimPrefix(promptPath, "/app/")))); err != nil {
-		t.Errorf("%s from the prompts is not in the repository: %v", promptPath, err)
+	if _, err := os.Stat(filepath.Join("..", "skills", "api-recon", "wordlists", "api.txt")); err != nil {
+		t.Errorf("skills/api-recon/wordlists/api.txt is not in the repository: %v", err)
 	}
 
 	for _, line := range strings.Split(read(".dockerignore"), "\n") {

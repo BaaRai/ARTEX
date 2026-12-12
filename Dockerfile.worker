@@ -71,8 +71,7 @@ RUN chmod 0755 /usr/local/bin/ffuf
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 
-# Same path as the panel image's default skill dir: skill prompts name
-# /app/skills paths, and Bash runs here in sandbox mode.
+# Panel's default skill dir, so ${SKILL_DIR} paths resolve for Bash run here.
 COPY skills/ /app/skills/
 RUN chmod -R a+rX /app/skills
 
