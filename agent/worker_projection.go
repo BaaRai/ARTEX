@@ -104,12 +104,12 @@ func hostMatchesText(hosts []string, text string) bool {
 	return false
 }
 
-func assetIDsOverlap(anchors []int64, targetSet map[int64]bool) bool {
+func assetIDsOverlap(anchors []int64, targetSet map[int64]struct{}) bool {
 	if len(anchors) == 0 || len(targetSet) == 0 {
 		return false
 	}
 	for _, id := range anchors {
-		if targetSet[id] {
+		if _, ok := targetSet[id]; ok {
 			return true
 		}
 	}
@@ -139,13 +139,13 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 		TargetFacts:    []map[string]any{},
 		TargetFindings: []map[string]any{},
 	}
-	targetAssetSet := map[int64]bool{}
+	targetAssetSet := map[int64]struct{}{}
 	if intent != nil {
 		proj.IntentID = intent.ID
 		proj.TargetHosts = t.extractIntentHostsFromNode(intent)
 		for _, id := range intentAssetIDs(intent) {
 			if id > 0 {
-				targetAssetSet[id] = true
+				targetAssetSet[id] = struct{}{}
 			}
 		}
 	}
@@ -274,8 +274,9 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 	if !t.coverageDisabled {
 		if rep, err := t.loadCoverageFrontier(200); err == nil && rep != nil && rep.TaskMode == db.TaskModeCoverage {
 			for _, cell := range rep.TopUncovered {
+				_, assetMatch := targetAssetSet[cell.AssetID]
 				cellMatches := !hasTargetScope ||
-					(cell.AssetID > 0 && targetAssetSet[cell.AssetID]) ||
+					(cell.AssetID > 0 && assetMatch) ||
 					hostMatchesText(proj.TargetHosts, cell.Surface)
 				if !cellMatches {
 					continue
