@@ -4,6 +4,7 @@ FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY sandbox/ ./sandbox/
+COPY internal/managementnet/ ./internal/managementnet/
 COPY cmd/artex-mcp-bridge/ ./cmd/artex-mcp-bridge/
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 ARG TARGETOS=linux
