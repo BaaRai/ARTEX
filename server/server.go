@@ -3742,6 +3742,16 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	ch, unsub := s.engine.Broadcaster().Subscribe(t.ID)
 	defer unsub()
 
+	// Open the stream before the history replay below, which runs DB queries: until
+	// the first bytes arrive the client's fetch has not resolved, the stream is not
+	// open, and the task page shows "Reconnecting" (#1201). The comment goes after
+	// the subscription so an event published right after the client sees the open
+	// bytes is already buffered (the race the review on #1202 flagged). A comment
+	// line is body data, so buffering proxies pass it on too; the web SSE parser
+	// and native EventSource both ignore it.
+	_, _ = io.WriteString(w, ": ok\n\n")
+	flusher.Flush()
+
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
 	// auto-reconnect (see cursor precedence above).
 	sendSSE := func(a db.Activity) {
