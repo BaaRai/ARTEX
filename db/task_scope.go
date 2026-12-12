@@ -196,6 +196,19 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 	return s.addScopeInternal(taskID, kind, value, reason, source, false)
 }
 
+// singleHostCIDR reports whether v is a single-host prefix (/32 for IPv4 or
+// /128 for IPv6): one address written in CIDR form. Such an entry is treated as
+// kind "ip" so an operator approving an auto-discovered host promotes that row
+// instead of creating a duplicate "cidr" row.
+func singleHostCIDR(v string) bool {
+	ip, ipnet, err := net.ParseCIDR(v)
+	if err != nil {
+		return false
+	}
+	ones, bits := ipnet.Mask.Size()
+	return ones == bits && ip.Equal(ipnet.IP)
+}
+
 func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source string, approvedByOperator bool) (TaskScope, error) {
 	if source == "" {
 		source = "agent"
@@ -249,7 +262,17 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			v = ipToHostCIDR(stripHostPort(v))
 			ts.Kind = "ip"
 		} else {
-			ts.Kind = "cidr"
+			// A single-host prefix (/32 IPv4, /128 IPv6) is one host, not a range.
+			// Auto-discovery stores a discovered host as kind "ip" with a /32 net;
+			// classifying the operator's /32 approval as "cidr" would insert a
+			// duplicate row instead of promoting that auto row, so the approval
+			// banner never clears. Normalise it to "ip" so the upsert's
+			// (task_id, kind, net) conflict key matches and the row is approved.
+			if singleHostCIDR(v) {
+				ts.Kind = "ip"
+			} else {
+				ts.Kind = "cidr"
+			}
 		}
 		if v == "" {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
