@@ -28,7 +28,12 @@ func (d *DB) InsertLog(level, tag, text string) (int64, error) {
 
 // RecentLogs returns the most recent limit rows, oldest-first.
 func (d *DB) RecentLogs(limit int) ([]*DBLog, error) {
-	return d.logsOldestFirst(`SELECT id, created_at, level, tag, text
+	return d.RecentLogsContext(context.Background(), limit)
+}
+
+// RecentLogsContext is RecentLogs with a caller-provided context.
+func (d *DB) RecentLogsContext(ctx context.Context, limit int) ([]*DBLog, error) {
+	return d.logsOldestFirst(ctx, `SELECT id, created_at, level, tag, text
 		   FROM server_logs
 		  ORDER BY id DESC
 		  LIMIT $1`, limit)
@@ -36,15 +41,20 @@ func (d *DB) RecentLogs(limit int) ([]*DBLog, error) {
 
 // ListLogsBefore returns up to limit rows with id < beforeID, oldest-first.
 func (d *DB) ListLogsBefore(beforeID int64, limit int) ([]*DBLog, error) {
-	return d.logsOldestFirst(`SELECT id, created_at, level, tag, text
+	return d.ListLogsBeforeContext(context.Background(), beforeID, limit)
+}
+
+// ListLogsBeforeContext is ListLogsBefore with a caller-provided context.
+func (d *DB) ListLogsBeforeContext(ctx context.Context, beforeID int64, limit int) ([]*DBLog, error) {
+	return d.logsOldestFirst(ctx, `SELECT id, created_at, level, tag, text
 		   FROM server_logs
 		  WHERE id < $1
 		  ORDER BY id DESC
 		  LIMIT $2`, beforeID, limit)
 }
 
-func (d *DB) logsOldestFirst(q string, args ...any) ([]*DBLog, error) {
-	out, err := queryList(d, func(rows *sql.Rows) (*DBLog, error) {
+func (d *DB) logsOldestFirst(ctx context.Context, q string, args ...any) ([]*DBLog, error) {
+	out, err := queryListContext(ctx, d, func(rows *sql.Rows) (*DBLog, error) {
 		l := &DBLog{}
 		err := rows.Scan(&l.ID, &l.CreatedAt, &l.Level, &l.Tag, &l.Text)
 		return l, err

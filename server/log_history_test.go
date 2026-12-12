@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	_ "modernc.org/sqlite"
@@ -78,6 +81,64 @@ func TestLogsHistoryPaging(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLogsHistoryBlockedQuery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pg := logHistoryDB(t)
+		// Hold the only connection so each query waits in database/sql.
+		conn, err := pg.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		s := &Server{m: &Manager{pg: pg}}
+		read := func(ctx context.Context, query string, wait time.Duration) *httptest.ResponseRecorder {
+			t.Helper()
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/logs/history"+query, nil)
+			rec := httptest.NewRecorder()
+			start := time.Now()
+			waits := pg.Stats().WaitCount
+			s.getLogsHistory(rec, req)
+			if pg.Stats().WaitCount != waits+1 || time.Since(start) != wait {
+				t.Fatalf("got %d waits in %v, want one wait for %v", pg.Stats().WaitCount-waits, time.Since(start), wait)
+			}
+			return rec
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		if rec := read(ctx, "?before=7", time.Second); rec.Body.Len() != 0 {
+			t.Fatalf("wrote response after cancellation: %s", rec.Body.String())
+		}
+
+		short, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+		checkLogHistoryError(t, read(short, "", time.Second), http.StatusGatewayTimeout, "log history query timed out")
+		checkLogHistoryError(t, read(t.Context(), "?before=7", 5*time.Second), http.StatusGatewayTimeout, "log history query timed out")
+	})
+}
+
+func TestLogsHistoryDatabaseError(t *testing.T) {
+	pg := logHistoryDB(t)
+	if err := pg.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{m: &Manager{pg: pg}}
+	rec := httptest.NewRecorder()
+	s.getLogsHistory(rec, httptest.NewRequest(http.MethodGet, "/api/logs/history", nil))
+	checkLogHistoryError(t, rec, http.StatusInternalServerError, "log history unavailable")
+}
+
+func checkLogHistoryError(t *testing.T, rec *httptest.ResponseRecorder, status int, message string) {
+	t.Helper()
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != status || len(body) != 1 || body["error"] != message {
+		t.Fatalf("got %d %v, want %d with error %q", rec.Code, body, status, message)
 	}
 }
 

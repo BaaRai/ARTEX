@@ -3582,6 +3582,8 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": lines, "cursor": cursor})
 }
 
+const logHistoryQueryTimeout = 5 * time.Second
+
 // getLogsHistory returns older log lines from the DB (before a given db_id).
 // GET /api/logs/history?before=<db_id>&limit=200
 // Returns {items:[LogLine], has_more: bool}.
@@ -3601,14 +3603,25 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	// Fetch one extra row to distinguish a full final page from one with more
 	// history. IDs can have gaps, so the oldest ID alone cannot tell us.
+	ctx, cancel := context.WithTimeout(r.Context(), logHistoryQueryTimeout)
+	defer cancel()
 	var rows []*db.DBLog
 	if before <= 0 {
-		rows, err = s.m.pg.RecentLogs(limit + 1)
+		rows, err = s.m.pg.RecentLogsContext(ctx, limit+1)
 	} else {
-		rows, err = s.m.pg.ListLogsBefore(before, limit+1)
+		rows, err = s.m.pg.ListLogsBeforeContext(ctx, before, limit+1)
 	}
 	if err != nil {
-		writeErr(w, 500, "db: "+err.Error())
+		switch {
+		case r.Context().Err() == context.Canceled:
+			return // The client has gone away.
+		case ctx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded):
+			writeErr(w, http.StatusGatewayTimeout, "log history query timed out")
+		default:
+			// Keep database diagnostics out of both the response and the log sink.
+			fmt.Fprintf(os.Stderr, "[logsink] history read: %s\n", maskURLCredentials(err.Error()))
+			writeErr(w, http.StatusInternalServerError, "log history unavailable")
+		}
 		return
 	}
 	hasMore := len(rows) > limit
