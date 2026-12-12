@@ -2925,5 +2925,22 @@
   "Original excerpt": "Orijinal alıntı",
   "Source unavailable": "Kaynak kullanılamıyor",
   "Older candidates": "Daha eski adaylar",
-  "Activity": "Etkinlik"
+  "Activity": "Etkinlik",
+  "Assign to company ({count})": "Şirkete ata ({count})",
+  "Assign to company": "Şirkete ata",
+  "The selected domains are added to the company scope. An existing operator entry stays as it is, and an agent entry becomes operator-approved.": "Seçilen alan adları şirket kapsamına eklenir. Mevcut bir operatör kaydı olduğu gibi kalır, bir ajan kaydı operatör onaylı hale gelir.",
+  "Select a company": "Bir şirket seçin",
+  "Domains": "Alan adları",
+  "No domains selected": "Alan adı seçilmedi",
+  "{count} domains will be written to the scope": "{count} alan adı kapsama yazılacak",
+  "Reason": "Gerekçe",
+  "Why these domains belong to the company": "Bu alan adları neden şirkete ait",
+  "Assigning.": "Atanıyor.",
+  "Assign {count}": "{count} ata",
+  "Assigned from the assets table": "Varlık tablosundan atandı",
+  "{count} added": "{count} eklendi",
+  "{count} already present": "{count} zaten mevcut",
+  "{count} invalid": "{count} geçersiz",
+  "Company scope updated: {summary}": "Şirket kapsamı güncellendi: {summary}",
+  "Assign failed: {error}": "Atama başarısız: {error}"
 }

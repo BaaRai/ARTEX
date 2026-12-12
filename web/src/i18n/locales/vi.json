@@ -2925,5 +2925,22 @@
   "Original excerpt": "Trích đoạn gốc",
   "Source unavailable": "Nguồn không khả dụng",
   "Older candidates": "Thông tin ứng viên cũ hơn",
-  "Activity": "Hoạt động"
+  "Activity": "Hoạt động",
+  "Assign to company ({count})": "Gán cho công ty ({count})",
+  "Assign to company": "Gán cho công ty",
+  "The selected domains are added to the company scope. An existing operator entry stays as it is, and an agent entry becomes operator-approved.": "Các tên miền đã chọn được thêm vào phạm vi của công ty. Mục do người vận hành tạo giữ nguyên, mục do tác nhân tạo sẽ được người vận hành phê duyệt.",
+  "Select a company": "Chọn một công ty",
+  "Domains": "Tên miền",
+  "No domains selected": "Chưa chọn tên miền nào",
+  "{count} domains will be written to the scope": "{count} tên miền sẽ được ghi vào phạm vi",
+  "Reason": "Lý do",
+  "Why these domains belong to the company": "Vì sao các tên miền này thuộc về công ty",
+  "Assigning.": "Đang gán.",
+  "Assign {count}": "Gán {count}",
+  "Assigned from the assets table": "Được gán từ bảng tài sản",
+  "{count} added": "{count} đã thêm",
+  "{count} already present": "{count} đã có sẵn",
+  "{count} invalid": "{count} không hợp lệ",
+  "Company scope updated: {summary}": "Đã cập nhật phạm vi công ty: {summary}",
+  "Assign failed: {error}": "Gán thất bại: {error}"
 }
