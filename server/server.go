@@ -3590,33 +3590,36 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"items": []any{}, "has_more": false})
 		return
 	}
-	before := int64(atoiDefault(r.URL.Query().Get("before"), 0))
-	limit := min(atoiDefault(r.URL.Query().Get("limit"), 200), 500)
-	// If no before given, return the most recent DB rows (mirrors ring restore).
-	var (
-		rows []*db.DBLog
-		err  error
-	)
+	query := r.URL.Query()
+	before, err := strconv.ParseInt(query.Get("before"), 10, 64)
+	if err != nil {
+		before = 0
+	}
+	limit := min(atoiDefault(query.Get("limit"), 200), 500)
+	if limit <= 0 {
+		limit = 200
+	}
+	// Fetch one extra row to distinguish a full final page from one with more
+	// history. IDs can have gaps, so the oldest ID alone cannot tell us.
+	var rows []*db.DBLog
 	if before <= 0 {
-		rows, err = s.m.pg.RecentLogs(limit)
+		rows, err = s.m.pg.RecentLogs(limit + 1)
 	} else {
-		rows, err = s.m.pg.ListLogsBefore(before, limit)
+		rows, err = s.m.pg.ListLogsBefore(before, limit+1)
 	}
 	if err != nil {
 		writeErr(w, 500, "db: "+err.Error())
 		return
 	}
-	items := make([]LogLine, 0, len(rows))
-	for _, r := range rows {
-		items = append(items, LogLine{
-			DBID:  r.ID,
-			TS:    r.CreatedAt.Format(time.RFC3339),
-			Level: r.Level,
-			Tag:   r.Tag,
-			Text:  maskURLCredentials(r.Text), // rows written before the sink masked them
-		})
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[1:] // Both queries return oldest first.
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "has_more": len(rows) == limit})
+	items := make([]LogLine, len(rows))
+	for i, row := range rows {
+		items[i] = logLineFromDB(row)
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "has_more": hasMore})
 }
 
 // streamLogs is the live SSE tail of the backend log: replays history after
