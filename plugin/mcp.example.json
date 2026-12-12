@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "artex": {
+      "command": "/absolute/path/to/ARTEX/plugin/bin/artex-mcp",
+      "args": ["serve", "--data", "/home/you/.artex", "--proxy", "127.0.0.1:8788"]
+    },
+    "artex_l1_approved": {
+      "command": "/absolute/path/to/ARTEX/plugin/bin/artex-mcp",
+      "args": ["serve", "--data", "/home/you/.artex", "--proxy", "127.0.0.1:8788", "--enable-replay"]
+    }
+  }
+}
