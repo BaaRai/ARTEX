@@ -95,9 +95,8 @@ export type WorkerControlState = {
 
 /** Streamed task-wide status. */
 export type TaskStatusState = {
-  // SSE connection state — surfaced so a dropped realtime link is visible, never
-  // silently shown as "no messages".
-  sseLive: boolean;
+  // Pending until the first open or error event for this task.
+  sseLive: boolean | null;
 };
 
 export type SessionsTabState = {
@@ -189,7 +188,7 @@ export function initSessionsTabState(mainId: string): SessionsTabState {
     composer: { input: "", attachments: [] },
     workerChat: { message: "", requestId: "" },
     workerControl: { controllingIntent: null, cancelIntent: null, cancelReason: "", deleteMode: "soft" },
-    taskStatus: { sseLive: false },
+    taskStatus: { sseLive: null },
     tick: 0,
   };
 }
@@ -270,7 +269,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
           olderHasMore: false,
           hasLoadedOlderPage: false,
         },
-        taskStatus: { ...state.taskStatus, sseLive: false },
+        taskStatus: { ...state.taskStatus, sseLive: null },
       };
 
     case "mainSegmentsResolved": {
