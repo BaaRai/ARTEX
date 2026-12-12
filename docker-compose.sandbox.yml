@@ -18,6 +18,11 @@ services:
     networks:
       - default
       - runner-net
+      # Traffic capture in sandbox mode: the chained task egress proxies reach
+      # the recording proxy (:8788) here, on an internal network of its own.
+      # The panel stays off egress-net, where every task proxy and any
+      # container an operator attaches would reach :8787 and :8788.
+      - capture-net
     depends_on:
       artex-runner:
         condition: service_healthy
@@ -40,18 +45,39 @@ services:
       - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
       - ./data/tasks:/app/data/tasks
       - ./data/egress-audit:/app/data/egress-audit
+      # Each ARTEX_WORKER_EXTRA_BIND_ROOTS entry MUST also be identity-mounted here,
+      # read-only, at the SAME host path, so the runner can resolve the real
+      # (symlink-followed) source and prove it stays inside the root. Example:
+      # - /srv/kb:/srv/kb:ro
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
       ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-artex-worker:local}
       ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-artex-egress-proxy:local}
+      # Extra operator bind mounts added to every worker (HOST:/mnt/extra/<subpath>[:ro], read-only, strictly under /mnt/extra outside /workspace); see .env.example.
+      ARTEX_WORKER_EXTRA_BINDS: ${ARTEX_WORKER_EXTRA_BINDS:-}
+      # Allowlist of host roots (comma-separated absolute paths) extra-bind sources
+      # must sit under; each MUST also be identity-mounted RO into this runner (see
+      # volumes). Empty => extra binds are refused. See .env.example.
+      ARTEX_WORKER_EXTRA_BIND_ROOTS: ${ARTEX_WORKER_EXTRA_BIND_ROOTS:-}
       ARTEX_WORKSPACE_ROOT: /app/data/tasks
       ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_HOST_WORKSPACE_ROOT:-./data/tasks}
       ARTEX_AUDIT_ROOT: /app/data/egress-audit
       ARTEX_HOST_AUDIT_ROOT: ${ARTEX_HOST_AUDIT_ROOT:-./data/egress-audit}
+      # Optional: host path of the key dir, used only to refuse extra binds that
+      # resolve into it. Unset => derived from the host data dir (keys/ is a sibling
+      # of data/). Set this only if your keys live outside the compose install dir.
+      ARTEX_HOST_KEYS_ROOT: ${ARTEX_HOST_KEYS_ROOT:-}
       ARTEX_TASK_NET_PREFIX: ${ARTEX_TASK_NET_PREFIX:-artex-task-}
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
+      # Recording proxy on capture-net. While traffic capture is on, each task's
+      # egress proxy joins that network, checks a request against the task scope
+      # first, then sends it through here to be recorded. Set to an empty value
+      # to keep worker traffic out of the recording (the proxy then dials
+      # targets directly).
+      ARTEX_CAPTURE_UPSTREAM: ${ARTEX_CAPTURE_UPSTREAM-artex:8788}
+      ARTEX_CAPTURE_NET: ${ARTEX_CAPTURE_NET:-capture-net}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
       interval: 5s
@@ -79,3 +105,7 @@ networks:
   egress-net:
     name: ${ARTEX_EGRESS_NET:-egress-net}
     driver: bridge
+  capture-net:
+    name: ${ARTEX_CAPTURE_NET:-capture-net}
+    driver: bridge
+    internal: true

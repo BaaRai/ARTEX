@@ -273,6 +273,9 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 
 			var results []result
 			var errs []errEntry
+			// Batch frontier seeding after the asset loop so multi-asset inserts
+			// filter by declared scope and use normalized stored labels in one pass.
+			frontierAssetIDs := make([]int64, 0, len(a.Assets))
 
 			// Interception rules = global ∪ task-level block; allow rules = task-level allow.
 			// Fail closed: a rule-load error must not evaluate as an empty set (allow all).
@@ -427,7 +430,13 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						svcIP = item.IP
 					}
 					_ = t.as.AddAutoScope(taskID, typ, item.Domain, item.URL, svcIP)
+					if taskID > 0 && !t.coverageDisabled {
+						frontierAssetIDs = append(frontierAssetIDs, id)
+					}
 				}
+			}
+			if len(frontierAssetIDs) > 0 {
+				_, _, _ = t.as.SeedFrontierAssetsInDeclaredScope(taskID, frontierAssetIDs)
 			}
 
 			if len(results) > 0 && t.notify != nil {
