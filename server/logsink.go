@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,12 +41,13 @@ func logLineFromDB(row *db.DBLog) LogLine {
 // lines out to SSE subscribers, so the UI can show a live backend log stream.
 // It still passes everything through to stderr (the terminal keeps working).
 type logSinkT struct {
-	mu   sync.Mutex
-	ring []LogLine // Contiguous sequences ending at seq, including restored history.
-	cap  int
-	seq  int64
-	subs map[chan LogLine]struct{}
-	out  io.Writer // passthrough (stderr)
+	mu    sync.Mutex
+	ring  []LogLine // Contiguous sequences ending at seq, including restored history.
+	first int       // Oldest slot. Zero until the ring is full and starts wrapping.
+	cap   int
+	seq   int64
+	subs  map[chan LogLine]struct{}
+	out   io.Writer // passthrough (stderr)
 
 	dbOnce sync.Once
 	dbCh   chan LogLine // buffered async channel; nil until SetDB is called
@@ -81,10 +81,11 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 			}
 			s.mu.Lock()
 			s.seq = max(s.seq, logRestoreLimit)
-			// Prepend history before any in-memory startup logs already in ring.
-			s.ring = append(restored, s.ring...)
-			if len(s.ring) > s.cap {
-				s.ring = s.ring[len(s.ring)-s.cap:]
+			// Only a ring that has not wrapped can have room for older rows.
+			if n := min(len(restored), s.cap-len(s.ring)); n > 0 {
+				ring := make([]LogLine, n, s.cap)
+				copy(ring, restored[len(restored)-n:])
+				s.ring = append(ring, s.ring...)
 			}
 			s.mu.Unlock()
 		}
@@ -112,18 +113,26 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 	})
 }
 
+// slot maps a logical offset from the oldest line to its backing slot.
+// The caller holds mu and supplies an offset in [0, len(s.ring)).
+func (s *logSinkT) slot(offset int) int {
+	i := s.first + offset
+	if i >= len(s.ring) {
+		i -= len(s.ring)
+	}
+	return i
+}
+
 // stampDBID makes persisted lines usable as pagination cursors. A slow insert
 // can finish after its line has already fallen out of the ring.
 func (s *logSinkT) stampDBID(seq, id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.ring) == 0 {
+	if len(s.ring) == 0 || seq < s.ring[s.first].Seq || seq > s.seq {
 		return
 	}
-	i := seq - s.ring[0].Seq
-	if i >= 0 && i < int64(len(s.ring)) && s.ring[i].Seq == seq {
-		s.ring[i].DBID = id
-	}
+	i := s.slot(int(seq - s.ring[s.first].Seq))
+	s.ring[i].DBID = id
 }
 
 // urlCredentials matches scheme://user:password@ up to the last @ of the
@@ -156,9 +165,17 @@ func (s *logSinkT) add(l LogLine) {
 	defer s.mu.Unlock()
 	s.seq = max(s.seq, logRestoreLimit) + 1
 	l.Seq = s.seq
-	s.ring = append(s.ring, l)
-	if len(s.ring) > s.cap {
-		s.ring = s.ring[len(s.ring)-s.cap:]
+	if len(s.ring) < s.cap {
+		if s.ring == nil {
+			s.ring = make([]LogLine, 0, s.cap)
+		}
+		s.ring = append(s.ring, l)
+	} else if s.cap > 0 {
+		s.ring[s.first] = l
+		s.first++
+		if s.first == s.cap {
+			s.first = 0
+		}
 	}
 	// Fan-out stays under the lock. subscribe's cancel removes the channel and
 	// then closes it; a send on a closed channel panics even inside select, so
@@ -186,13 +203,17 @@ func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64
 		return nil, s.seq
 	}
 	start := 0
-	if first := s.ring[0].Seq; since >= first {
+	if first := s.ring[s.first].Seq; since >= first {
 		start = int(since-first) + 1
 	}
 	if limit > 0 {
 		start = max(start, len(s.ring)-limit)
 	}
-	return slices.Clone(s.ring[start:]), s.seq
+	// Copy at most two spans to keep the result independent of future writes.
+	lines = make([]LogLine, len(s.ring)-start)
+	n := copy(lines, s.ring[s.slot(start):])
+	copy(lines[n:], s.ring)
+	return lines, s.seq
 }
 
 func (s *logSinkT) subscribe() (<-chan LogLine, func()) {

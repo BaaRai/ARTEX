@@ -98,6 +98,89 @@ func TestLogSinkStampDBIDAfterEviction(t *testing.T) {
 	}
 }
 
+func TestLogSinkWrappedWindows(t *testing.T) {
+	for _, capacity := range []int{0, 1, 7} {
+		s := &logSinkT{cap: capacity}
+		for i := 1; i <= 30; i++ {
+			s.add(LogLine{})
+			last := int64(logRestoreLimit + i)
+			s.stampDBID(last, last+900)
+			s.stampDBID(last-int64(capacity), -1) // retired slot, possibly reused
+			for _, limit := range []int{0, 1, 3, 10} {
+				for _, lag := range []int{0, 1, 4, 9} {
+					lines, cursor := s.recent(last-int64(lag), limit)
+					want := min(i, capacity, lag)
+					if limit > 0 {
+						want = min(want, limit)
+					}
+					if len(lines) != want || cursor != last {
+						t.Fatalf("capacity=%d i=%d lag=%d limit=%d: got count=%d cursor=%d, want %d and %d", capacity, i, lag, limit, len(lines), cursor, want, last)
+					}
+					for j, line := range lines {
+						seq := last - int64(want-1-j)
+						if line.Seq != seq || line.DBID != seq+900 {
+							t.Fatalf("capacity=%d i=%d lag=%d limit=%d: got %+v, want sequence %d with its own DBID", capacity, i, lag, limit, line, seq)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestLogSinkConcurrentSnapshots(t *testing.T) {
+	const n = 2048
+	s := &logSinkT{cap: 17, dbCh: make(chan LogLine, n)}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := 1; i <= n; i++ {
+			s.add(LogLine{Text: "original"})
+		}
+		close(s.dbCh)
+	})
+	wg.Go(func() {
+		for l := range s.dbCh {
+			s.stampDBID(l.Seq, l.Seq+1)
+		}
+	})
+	for range 3 {
+		wg.Go(func() {
+			for range n {
+				lines, cursor := s.recent(0, 0)
+				for i, l := range lines {
+					want := cursor - int64(len(lines)-1-i)
+					if l.Seq != want || (l.DBID != 0 && l.DBID != want+1) || l.Text != "original" {
+						t.Errorf("inconsistent snapshot at cursor %d: %+v", cursor, l)
+						return
+					}
+					lines[i].Text = "reader copy"
+				}
+			}
+		})
+	}
+	wg.Wait()
+	lines, cursor := s.recent(0, 0)
+	if len(lines) != s.cap || cursor != logRestoreLimit+n {
+		t.Fatalf("final count=%d cursor=%d", len(lines), cursor)
+	}
+	for _, line := range lines {
+		if line.DBID != line.Seq+1 || line.Text != "original" {
+			t.Fatalf("inconsistent final line: %+v", line)
+		}
+	}
+}
+
+func BenchmarkLogSinkAddFull(b *testing.B) {
+	s := &logSinkT{cap: 3000}
+	for range s.cap {
+		s.add(LogLine{Text: "log entry"})
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		s.add(LogLine{Text: "log entry"})
+	}
+}
+
 func BenchmarkLogSinkStampDBID(b *testing.B) {
 	s := &logSinkT{cap: 3000}
 	for range s.cap {
