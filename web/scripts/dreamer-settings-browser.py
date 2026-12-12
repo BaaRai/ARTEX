@@ -13,7 +13,7 @@ with sync_playwright() as p:
     for width in [375, 1440]:
         context = browser.new_context(viewport={'width': width, 'height': 900})
         context.add_init_script("localStorage.setItem('artex_token','x.eyJzdWIiOiJmaXh0dXJlIn0.x');localStorage.setItem('artex.locale','en')")
-        flags = {'load_error': True, 'save_error': True, 'hold': False}
+        flags = {'load_error': True, 'save_error': True, 'lost_response': False, 'hold': False}
         saved = {'1': False, '2': False}
         writes, pending, errors = [], [], []
 
@@ -34,6 +34,10 @@ with sync_playwright() as p:
                         route.fulfill(status=503, json={'error': 'fixture unavailable'})
                         return
                     saved[task_id] = body['enabled']
+                    if flags['lost_response']:
+                        flags['lost_response'] = False
+                        route.fulfill(status=503, json={'error': 'fixture response lost'})
+                        return
                     if flags['hold']:
                         pending.append((route, settings(task_id)))
                         return
@@ -80,9 +84,14 @@ with sync_playwright() as p:
         expect(toggle).to_be_checked()
         expect(status.get_by_text('Disabled', exact=True)).to_be_visible()
         expect(save).to_be_enabled()
+        flags['lost_response'] = True
         save.click()
         expect(status.get_by_text('Enabled', exact=True)).to_be_visible()
+        expect(panel.get_by_role('alert')).to_have_count(0)
         expect(save).to_be_disabled()
+        toggle.click()
+        expect(save).to_be_enabled()
+        toggle.click()
         reload.click()
         expect(toggle).to_be_checked()
         expect(toggle).to_be_enabled()
@@ -96,7 +105,13 @@ with sync_playwright() as p:
         reload.click()
         expect(toggle).to_be_enabled()
         toggle.click()
+        flags['lost_response'] = flags['load_error'] = True
         save.click()
+        expect(panel.get_by_role('alert')).to_be_visible()
+        expect(status).to_have_count(0)
+        expect(save).to_be_disabled()
+        expect(toggle).to_be_disabled()
+        reload.click()
         expect(status.get_by_text('Disabled', exact=True)).to_be_visible()
         expect(toggle).not_to_be_checked()
 
