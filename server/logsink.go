@@ -23,6 +23,20 @@ type LogLine struct {
 	Text  string `json:"text"`
 }
 
+// Keep the first sequence numbers available for history, even when startup
+// logs arrive before the database is ready. Published cursors never move.
+const logRestoreLimit = 100
+
+func logLineFromDB(row *db.DBLog) LogLine {
+	return LogLine{
+		DBID:  row.ID,
+		TS:    row.CreatedAt.Format(time.RFC3339),
+		Level: row.Level,
+		Tag:   row.Tag,
+		Text:  maskURLCredentials(row.Text), // Older rows may predate masking.
+	}
+}
+
 // dbWriteReq carries a log line to the async DB writer.
 type dbWriteReq struct {
 	seq int64
@@ -64,21 +78,14 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 		s.dbCh = ch
 		s.mu.Unlock()
 
-		// Restore last 100 rows from DB → prepend to ring as history context.
-		if logs, err := pg.RecentLogs(100); err == nil && len(logs) > 0 {
-			s.mu.Lock()
-			restored := make([]LogLine, 0, len(logs))
-			for _, l := range logs {
-				s.seq++
-				restored = append(restored, LogLine{
-					Seq:   s.seq,
-					DBID:  l.ID,
-					TS:    l.CreatedAt.Format(time.RFC3339),
-					Level: l.Level,
-					Tag:   l.Tag,
-					Text:  maskURLCredentials(l.Text), // rows written before the sink masked them
-				})
+		if logs, err := pg.RecentLogs(logRestoreLimit); err == nil && len(logs) > 0 {
+			restored := make([]LogLine, len(logs))
+			for i, row := range logs {
+				restored[i] = logLineFromDB(row)
+				restored[i].Seq = int64(logRestoreLimit - len(logs) + i + 1)
 			}
+			s.mu.Lock()
+			s.seq = max(s.seq, logRestoreLimit)
 			// Prepend history before any in-memory startup logs already in ring.
 			s.ring = append(restored, s.ring...)
 			if len(s.ring) > s.cap {
@@ -145,7 +152,7 @@ func (s *logSinkT) Write(p []byte) (int, error) {
 
 func (s *logSinkT) add(l LogLine) {
 	s.mu.Lock()
-	s.seq++
+	s.seq = max(s.seq, logRestoreLimit) + 1
 	l.Seq = s.seq
 	s.ring = append(s.ring, l)
 	if len(s.ring) > s.cap {
