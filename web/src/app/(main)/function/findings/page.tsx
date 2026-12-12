@@ -43,6 +43,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { findingReportMarkdown } from "@/lib/finding-report";
 import { formatShortDateTime } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
@@ -716,7 +717,7 @@ export default function FindingsPage() {
       dispatch({ type: "reportLoadStarted", key });
       api
         .getFinding(fid)
-        .then((full) => dispatch({ type: "reportLoaded", key, text: full.report ?? "" }))
+        .then((full) => dispatch({ type: "reportLoaded", key, text: findingReportMarkdown(full) }))
         .catch(() => dispatch({ type: "reportLoadFailed", key }));
     },
     [expanded, reports],

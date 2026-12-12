@@ -1150,6 +1150,7 @@
   "http (API request)": "http (API isteği)",
   "http (remote)": "http (uzak)",
   "HTTP 200 with a normal stop finish_reason, yet not a single content block in the response — gateway empty frames, dropped thinking-field frames and sampling hiccups all look like this.": "HTTP 200 ve normal bir stop finish_reason var, ancak yanıtta tek bir içerik bloğu yok — ağ geçidinin boş çerçeveleri, düşen thinking alanı çerçeveleri ve örnekleme aksaklıkları hep böyle görünür.",
+  "HTTP excerpts are part of the report text. See linked traffic for original captured messages.": "HTTP alıntıları rapor metninin bir parçasıdır. Yakalanan özgün iletiler için bağlantılı trafiğe bakın.",
   "HTTP message code": "HTTP mesaj kodu",
   "HTTP method": "HTTP yöntemi",
   "HTTP method GET/POST/PUT/…": "HTTP yöntemi GET/POST/PUT/…",
