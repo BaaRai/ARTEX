@@ -111,3 +111,16 @@ func TestLogSinkRestorePreservesStartupCursor(t *testing.T) {
 		t.Fatalf("older history replayed after startup: %+v", replay)
 	}
 }
+
+func TestLogSinkRestoreAfterWrap(t *testing.T) {
+	s := &logSinkT{cap: 3, out: io.Discard}
+	for _, text := range []string{"evicted", "first", "second", "third"} {
+		s.add(LogLine{Text: text})
+	}
+	_, startupCursor := s.recent(0, 0)
+	s.SetDB(t.Context(), logHistoryDB(t))
+	lines, cursor := s.recent(0, 0)
+	if len(lines) != 3 || lines[0].Text != "first" || lines[1].Text != "second" || lines[2].Text != "third" || cursor != startupCursor {
+		t.Fatalf("restore displaced newer startup logs: cursor=%d lines=%+v", cursor, lines)
+	}
+}
