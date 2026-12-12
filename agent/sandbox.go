@@ -343,6 +343,12 @@ type recordingProxyRegistration struct {
 
 var recordingProxy atomic.Pointer[recordingProxyRegistration]
 
+// recordingProxyCA is the registered recording proxy's CA certificate path,
+// used when WebFetch has no configured proxy but still goes through the
+// recording proxy (capture off). It is stored separately because it is only
+// needed to verify the HTTPS the recording proxy re-signs.
+var recordingProxyCA atomic.Pointer[string]
+
 // SetSandboxRecordingProxy registers the address of the panel's traffic
 // recording proxy (traffic.ProxyAddr, "http://127.0.0.1:8788" by default) and
 // its pin. In ARTEX_SANDBOX=required mode a panel tool that goes through this
@@ -353,7 +359,45 @@ var recordingProxy atomic.Pointer[recordingProxyRegistration]
 // task egress policy instead (sandboxScopeDialContextDynamic). "" or a nil pin
 // clears the registration: without a pin there is no hop.
 func SetSandboxRecordingProxy(proxyURL string, pin RecordingProxyPin) {
-	recordingProxy.Store(&recordingProxyRegistration{hop: proxyHostPort(proxyURL), pin: pin})
+	hop := proxyHostPort(proxyURL)
+	if hop == "" {
+		recordingProxyCA.Store(nil)
+	}
+	recordingProxy.Store(&recordingProxyRegistration{hop: hop, pin: pin})
+}
+
+// SetSandboxRecordingProxyCA records the CA certificate path of the registered
+// recording proxy. It lets WebFetch trust the HTTPS certificates the proxy
+// re-signs when it falls back to the recording proxy with capture off, where
+// the manager does not otherwise pass a CA to the agents.
+func SetSandboxRecordingProxyCA(caCert string) {
+	caCert = strings.TrimSpace(caCert)
+	if caCert == "" {
+		recordingProxyCA.Store(nil)
+		return
+	}
+	recordingProxyCA.Store(&caCert)
+}
+
+// SandboxRecordingProxyCA returns the registered recording proxy's CA path, or
+// "" when none was registered.
+func SandboxRecordingProxyCA() string {
+	if ca := recordingProxyCA.Load(); ca != nil {
+		return *ca
+	}
+	return ""
+}
+
+// SandboxRecordingProxy returns the URL of the registered recording proxy, or
+// "" when no proxy with a pin was registered. WebFetch uses it in sandbox
+// required mode when no proxy is configured, so it never falls back to a
+// panel-side direct fetch.
+func SandboxRecordingProxy() string {
+	reg := recordingProxy.Load()
+	if reg == nil || reg.hop == "" || reg.pin == nil {
+		return ""
+	}
+	return "http://" + reg.hop
 }
 
 // SandboxProxyHop returns the host:port the sandbox dialer opens as a proxy

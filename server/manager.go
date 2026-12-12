@@ -598,6 +598,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			// pins the connection so the proxy's own dial of the target is
 			// made by the task egress policy.
 			agent.SetSandboxRecordingProxy(tr.ProxyAddr(), tr.PinUpstream)
+			// The CA is kept separately so sandbox WebFetch can fall back to
+			// the recording proxy when capture is off (no proxy is injected
+			// then) and still verify the HTTPS it re-signs.
+			agent.SetSandboxRecordingProxyCA(tr.CACertPath())
 			go func() {
 				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
 				if err := tr.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
