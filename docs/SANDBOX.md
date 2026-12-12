@@ -55,6 +55,17 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    closed. URL-only and fuzzy-IP rules remain enforced by the target gate
    because they have no safe raw-socket equivalent. Logs one JSON line per connection to
    `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
+   The proxy refuses SOCKS5 UDP ASSOCIATE unless the runner has
+   `ARTEX_SANDBOX_UDP_EGRESS=1`, which makes it start each task's proxy with UDP
+   relay on. The relay is IPv4 only and does not reassemble fragments. It checks
+   the destination of every datagram against the same scope, deny rules and
+   management-network block as a TCP connection before forwarding it, drops one
+   that fails and logs the deny once per destination, and accepts replies only
+   from a destination it forwarded to. An association is closed after 10,000
+   datagrams, 32 MiB or 30 seconds without traffic, and a proxy serves at most 4
+   at once. Allowed datagrams are audited as `udp` and `udp-reply`. Changing the
+   flag recreates each task's proxy at its next command; update the
+   `artex-egress-proxy` image together with the runner.
 
 ## Running with the sandbox
 

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,7 +29,13 @@ type EgressProxy struct {
 	Capture *CaptureChain
 	// LogPrefix is put before the protocol of every audit entry; the direct
 	// leg of a chained proxy logs "capture-https-connect" and "capture-http".
-	LogPrefix  string
+	LogPrefix string
+	// UDPEnabled opts in to SOCKS5 UDP ASSOCIATE; UDPBounds carries its caps.
+	UDPEnabled bool
+	UDPBounds  UDPRelayConfig
+
+	udpActive atomic.Int64
+
 	httpServer *http.Server
 	httpLn     net.Listener
 	socksLn    net.Listener
@@ -309,7 +316,8 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	if _, err := io.ReadFull(br, hdr); err != nil || hdr[0] != 0x05 {
 		return
 	}
-	if hdr[1] != 0x01 { // Only CONNECT (0x01); refuse BIND / UDP ASSOCIATE
+	udpAssociate := hdr[1] == 0x03 && p.UDPEnabled
+	if hdr[1] != 0x01 && !udpAssociate { // CONNECT, or UDP ASSOCIATE when enabled; refuse BIND
 		_, _ = c.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
@@ -349,6 +357,11 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	}
 	port := int(binary.BigEndian.Uint16(portBuf))
 
+	if udpAssociate {
+		p.serveUDPAssociate(ctx, c, hdr[3], host, port)
+		return
+	}
+
 	up, addr, err := p.Policy.DialPinned(ctx, host, port, p.proto("socks5"))
 	if err != nil {
 		_, _ = c.Write([]byte{0x05, socksReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -360,6 +373,61 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 	n := relayBidirectional(c, br, up)
 	p.Policy.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
+}
+
+// serveUDPAssociate hands an ASSOCIATE request to the UDP relay, gating every
+// datagram destination through the egress policy and auditing each one.
+// HandleUDPAssociate writes its own SOCKS5 reply.
+func (p *EgressProxy) serveUDPAssociate(ctx context.Context, c net.Conn, reqAtyp byte, reqHost string, reqPort int) {
+	if limit := int64(p.UDPBounds.MaxConcurrent); limit > 0 {
+		if p.udpActive.Add(1) > limit {
+			p.udpActive.Add(-1)
+			_, _ = c.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		defer p.udpActive.Add(-1)
+	}
+	_ = c.SetDeadline(time.Time{})
+	cfg := p.UDPBounds
+	// Per-association state: resolved IP per host:port (for allow rows) and
+	// the denies already logged (one deny row per host:port per association).
+	var mu sync.Mutex
+	resolved := map[string]string{}
+	denied := map[string]bool{}
+	cfg.Resolve = func(ctx context.Context, host string, port int) (*net.UDPAddr, error) {
+		key := net.JoinHostPort(host, strconv.Itoa(port))
+		addr, err := p.Policy.ResolveAndCheck(ctx, host)
+		if err == nil && !addr.Unmap().Is4() {
+			err = errors.New("egress denied: UDP relay supports IPv4 only")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			if !denied[key] {
+				denied[key] = true
+				ipText := ""
+				if addr.IsValid() {
+					ipText = addr.String()
+				}
+				p.Policy.logDecision(host, port, ipText, "udp", "deny", 0)
+			}
+			return nil, err
+		}
+		addr = addr.Unmap()
+		resolved[key] = addr.String()
+		return &net.UDPAddr{IP: addr.AsSlice(), Port: port}, nil
+	}
+	cfg.OnDatagram = func(host string, port int, dir string, size int) {
+		protocol := "udp"
+		if dir == "s2c" {
+			protocol = "udp-reply"
+		}
+		mu.Lock()
+		ipText := resolved[net.JoinHostPort(host, strconv.Itoa(port))]
+		mu.Unlock()
+		p.Policy.logDecision(host, port, ipText, protocol, "allow", int64(size))
+	}
+	HandleUDPAssociate(ctx, cfg, c, reqAtyp, reqHost, reqPort)
 }
 
 func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {

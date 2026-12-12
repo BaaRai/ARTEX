@@ -24,6 +24,9 @@ const (
 	EnvEgressNet     = "ARTEX_EGRESS_NET"
 	EnvRunnerBackend = "ARTEX_RUNNER_BACKEND"
 
+	// EnvSandboxUDPEgress opts the runner into SOCKS5 UDP egress (off by default).
+	EnvSandboxUDPEgress = "ARTEX_SANDBOX_UDP_EGRESS"
+
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
 
