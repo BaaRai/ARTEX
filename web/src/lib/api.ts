@@ -1080,6 +1080,7 @@ export const api = {
       /** Inclusive RFC 3339 capture bounds. */
       since?: string;
       until?: string;
+      company?: number | null;
     } = {},
   ): Promise<TrafficHARExportMeta> => {
     if (MOCK) throw new Error(t("HAR export is not available in mock mode"));
@@ -1095,6 +1096,7 @@ export const api = {
     if (opts.respMax) qs.set("resp_max", opts.respMax);
     if (opts.since) qs.set("since", opts.since);
     if (opts.until) qs.set("until", opts.until);
+    if (opts.company) qs.set("company", String(opts.company));
     const suffix = qs.toString();
     const r = await apiFetch(`/traffic/export/har${suffix ? `?${suffix}` : ""}`);
     if (!r.ok) {
