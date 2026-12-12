@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"strings"
 
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -30,6 +31,18 @@ import (
 func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert string) []actool.CoreTool {
 	scope, scoped := intercept.TargetScopeFromContext(ctx)
 	gated := scoped && scope.Enabled != nil && scope.Enabled()
+	// In sandbox required mode WebFetch must not silently leave the panel
+	// directly when the run has no configured proxy. The registered recording
+	// proxy is still an egress path (capture may simply have no entries yet, or
+	// may have been off when the agent was built), so fall back to it.
+	if SandboxRequired() && strings.TrimSpace(proxy) == "" {
+		if recording := SandboxRecordingProxy(); recording != "" {
+			proxy = recording
+			if strings.TrimSpace(caCert) == "" {
+				caCert = SandboxRecordingProxyCA()
+			}
+		}
+	}
 	dialer := intercept.PinnedDialer("WebFetch", scoped)
 	disableDirect := gated
 	checkRedirect := intercept.RedirectCheck("WebFetch")

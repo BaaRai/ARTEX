@@ -59,6 +59,27 @@ func TestSandboxWebFetchWithoutProxyRequiresCurrentGrant(t *testing.T) {
 	})
 }
 
+// Traffic capture can be on with an empty recording. When no proxy is injected
+// for the run, WebFetch falls back to the registered recording proxy instead
+// of fetching directly from the panel.
+func TestSandboxWebFetchEmptyProxyUsesRecordingProxy(t *testing.T) {
+	requireSandboxForTest(t)
+	pinNoiseOff(t)
+
+	const first = "http://allowed.example/start"
+	const location = "http://www.allowed.example/next"
+	proxy, seen := redirectProxy(t, first, location)
+	registerRecordingProxy(t, proxy.URL)
+
+	text, isErr := callWebFetch(t, recordingProxyCtx(), "", first)
+	if isErr || !strings.Contains(text, "PROXIED_BODY") {
+		t.Fatalf("want the fallback fetch through the recording proxy, got isError=%v text=%q", isErr, text)
+	}
+	if got := seen(); len(got) != 2 || got[0] != first || got[1] != location {
+		t.Fatalf("proxy log = %q, want %s then %s", got, first, location)
+	}
+}
+
 // The first request through a recorder can fail before it records a response.
 // The target is in scope, so a direct retry would actually reach the canary.
 func TestSandboxWebFetchRecordingFailureNeverRetriesDirectly(t *testing.T) {
