@@ -1,0 +1,50 @@
+# docker-compose.harden.yml — opt-in blast-radius hardening for the `artex` service.
+#
+# WHY: the agent core and all external pentest tools share one container; the only
+# in-container isolation today is a UID drop (agent subprocesses run as uid 10001,
+# server as root). If a scanned honeypot/target induces code execution via the
+# LLM-driven Bash tool, it lands as uid 10001 with the container's default Linux
+# capabilities (incl. NET_RAW) and a writable root FS. This overlay shrinks that
+# blast radius without changing any application code.
+#
+# USAGE (compose last, so it wins):
+#   docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.harden.yml up -d
+#
+# ROLLBACK: drop the `-f docker-compose.harden.yml` flag. Nothing here is persisted.
+#
+# VERIFY the container still starts and a scan still runs before relying on it:
+#   docker compose ... up -d && docker compose logs -f artex
+#   (watch for permission-denied on a write path -> add a tmpfs entry for that path.)
+#
+# NOTE on read_only: it is included but is the most likely thing to need per-deploy
+# tuning (chromium/bbot/playwright write caches). The tmpfs list below covers the
+# usual write paths; if a tool fails with EROFS, add its dir to tmpfs. To defer
+# read_only entirely, comment out the two marked lines.
+
+services:
+  artex:
+    # Drop ALL Linux capabilities, then re-add only NET_RAW so `nmap -sS` raw-packet
+    # scanning keeps working. If you only ever run connect scans (`nmap -sT`), delete
+    # the cap_add block too — then an injected process cannot craft raw packets at all.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW            # nmap SYN/UDP scan; remove if you only use -sT connect scans
+    # (no-new-privileges is already set in docker-compose.yml and carries over.)
+    # Cap process explosion from a fork-bomb payload (the agent + tools stay well under this).
+    pids_limit: 2048
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 16384
+    # Read-only root filesystem. The three bind/volume mounts (data, keys, skills)
+    # stay writable; everything a tool legitimately writes at runtime goes to tmpfs.
+    read_only: true        # <-- comment out this line to defer read_only
+    tmpfs:                  # <-- and this block
+      - /tmp:size=512m,mode=1777
+      - /run:size=64m,mode=0755
+      - /app/run:size=256m,mode=0750
+      - /root/.cache:size=512m,mode=0700     # chromium/playwright cache
+      - /root/.config:size=64m,mode=0700
+      - /home:size=64m,mode=0755
+      - /dev/shm:size=256m,mode=1777         # chromium shared memory

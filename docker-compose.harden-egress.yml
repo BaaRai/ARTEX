@@ -1,0 +1,44 @@
+# docker-compose.harden-egress.yml — network-layer egress enforcement sidecar.
+#
+# Runs egress-firewall.sh inside the artex network namespace (network_mode:
+# service:artex) with NET_ADMIN, so the iptables rules govern the shared netns while
+# the artex container itself keeps cap_drop: [ALL] from docker-compose.harden.yml.
+#
+# USAGE (start in "detect" mode — blocks nothing, logs tool egress):
+#   docker compose -f docker-compose.yml -f docker-compose.override.yml \
+#                  -f docker-compose.harden.yml -f docker-compose.harden-egress.yml up -d
+#
+# Switch modes with MODE in your .env (detect | enforce-strict | enforce-allowlist).
+# See harden/egress-firewall.sh and harden/README.md for what each mode does and
+# which scanning styles each one permits.
+#
+# Fail-open note: enforcement lives in artex's netns. The script self-heals (it
+# re-applies the rules if they are flushed or the netns is reset), and the sidecar is
+# restart: unless-stopped. There is still a brief window at artex startup before the
+# first install, and on a full artex re-create the sidecar restarts a few seconds
+# behind it. For zero-window guarantees, run egress-firewall.sh from artex's own
+# entrypoint before the privilege drop instead of as a sidecar.
+
+services:
+  egress-firewall:
+    image: alpine:3.20
+    # Share artex's network namespace so OUTPUT rules apply to artex's tools.
+    network_mode: "service:artex"
+    cap_add:
+      - NET_ADMIN
+    depends_on:
+      artex:
+        condition: service_started
+        # Recreate/restart this sidecar whenever artex is restarted or recreated, so
+        # it re-pins to artex's current network namespace (the firewall cannot re-pin
+        # a torn-down netns itself).
+        restart: true
+    environment:
+      MODE: ${ARTEX_EGRESS_MODE:-detect}
+      TOOL_UID: ${ARTEX_EXEC_UID:-10001}
+      PROXY_PORT: "8788"
+    volumes:
+      - ./harden/egress-firewall.sh:/egress-firewall.sh:ro
+    # iptables (+ ipset for enforce-allowlist) then run the script.
+    command: ["sh", "-c", "apk add --no-cache iptables ipset >/dev/null && sh /egress-firewall.sh"]
+    restart: unless-stopped

@@ -528,7 +528,7 @@ export default function LLMRecordsPage() {
         {selected && (
           <Card className="flex h-[42%] min-h-0 flex-col overflow-hidden py-0">
             {/* Detail header */}
-            <div className="flex items-center gap-2 border-b px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2">
               <Badge variant="outline" className="text-xs font-mono">
                 #{selected.id}
               </Badge>
@@ -577,7 +577,7 @@ export default function LLMRecordsPage() {
               </Button>
             </div>
             {/* Request / Response split */}
-            <div className="grid min-h-0 flex-1 grid-cols-2 divide-x">
+            <div className="grid min-h-0 flex-1 grid-cols-1 divide-y md:grid-cols-2 md:divide-x md:divide-y-0">
               <div className="flex min-h-0 min-w-0 flex-col">
                 <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
                   <span>{showRaw ? t("Request · raw") : t("Request")}</span>
