@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -364,5 +365,73 @@ func TestIntentAssetIDsAcceptsLegacyStringIDsAndDeduplicates(t *testing.T) {
 	got := intentAssetIDs(intent)
 	if !slices.Equal(got, []int64{42}) {
 		t.Fatalf("intentAssetIDs() = %v, want [42]", got)
+	}
+}
+
+func TestWorkerIntentProjectionPrioritizesIntentAssetFrontierCells(t *testing.T) {
+	d, ts, taskID := impactFixture(t)
+	as := d.Assets()
+	tools := NewToolSet(ts, "worker")
+	tools.SetTaskID(taskID)
+	tools.SetAssetStore(as, as.Companies())
+	tools.SetCoverageEnabled(true)
+
+	targetAssetID, err := as.UpsertEndpoint(db.UpsertEndpointReq{
+		URL:    "https://api.alpha.test/checkout",
+		Method: "POST",
+		TaskID: taskID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build >200 open cells across the task, including 15 untested cells on the
+	// same host plus 2 cells anchored to targetAssetID (even in running state,
+	// which BuildFrontierSummary sorts after untested).
+	cells := make([]db.FrontierCell, 0, 220)
+	for i := 0; i < 200; i++ {
+		cells = append(cells, db.FrontierCell{
+			Surface:  "https://other.beta.test/ep-" + strconv.Itoa(i),
+			RiskArea: "route_discovery",
+			State:    db.FrontierStateUntested,
+		})
+	}
+	for i := 0; i < 15; i++ {
+		cells = append(cells, db.FrontierCell{
+			Surface:  "https://api.alpha.test/other-" + strconv.Itoa(i),
+			RiskArea: "route_discovery",
+			State:    db.FrontierStateUntested,
+		})
+	}
+	cells = append(cells,
+		db.FrontierCell{Surface: "https://api.alpha.test/checkout", RiskArea: "idor_bola", Actor: "alice", State: db.FrontierStateRunning, AssetID: targetAssetID},
+		db.FrontierCell{Surface: "https://api.alpha.test/checkout", RiskArea: "injection", State: db.FrontierStateRunning, AssetID: targetAssetID},
+	)
+	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return db.BuildFrontierSummary(db.TaskModeCoverage, "web_api", []string{"route_discovery", "idor_bola", "injection"}, cells, db.MaxFrontierCellsPerTask), nil
+	}
+
+	intentID, err := ts.AddNode(db.KindIntent, map[string]any{
+		"summary":   "Inspect https://api.alpha.test/checkout",
+		"asset_ids": []int64{targetAssetID},
+	}, 8, "running", "planner", []int64{targetAssetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := ts.GetNode(intentID)
+	if err != nil || intent == nil {
+		t.Fatalf("GetNode intent: %v", err)
+	}
+
+	proj := tools.buildWorkerIntentProjection(context.Background(), intent)
+	if len(proj.FrontierCells) != workerProjectionMaxFrontier {
+		t.Fatalf("expected %d frontier cells, got %d", workerProjectionMaxFrontier, len(proj.FrontierCells))
+	}
+	if proj.FrontierCells[0].AssetID != targetAssetID || proj.FrontierCells[1].AssetID != targetAssetID {
+		t.Fatalf("expected intent asset cells ranked first, got %+v", proj.FrontierCells[:3])
+	}
+	// Total matching cells = 15 host + 2 asset = 17; 12 shown => 5 omitted.
+	if proj.OmittedFrontierCells != 5 {
+		t.Fatalf("OmittedFrontierCells = %d, want 5", proj.OmittedFrontierCells)
 	}
 }
