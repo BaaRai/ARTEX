@@ -19,6 +19,13 @@ Usage:
     --delete-local    Delete each local file only after verified upload (implies --verify)
     --manifest FILE   Append TSV manifest rows (s3_path, size, sha256, status, error)
     --retries N       Retry transient 5xx/network errors per file (default: 3)
+  artex-s3 pack <local_dir> <s3_path> [options]
+    Stream a directory as a single .tar (or .tar.gz with --gzip) directly to S3
+    with zero local temp archive — 10x+ faster than thousands of small-file PUTs.
+    --gzip            Compress stream with gzip (.tar.gz)
+    --verify          HEAD-verify uploaded archive size matches streamed byte count
+    --delete-local    Remove local_dir only after verified upload (implies --verify)
+    --manifest FILE   Append TSV manifest row (s3_path, size, sha256, status, error)
 """
 
 import argparse
@@ -27,6 +34,8 @@ import hashlib
 import http.client
 import json
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -334,6 +343,95 @@ def cmd_sync(local_dir, s3_prefix, concurrency=4, skip_existing=False, verify=Fa
         sys.exit(1)
 
 
+def cmd_pack(local_dir, s3_path, use_gzip=False, verify=False, delete_local=False, manifest=None):
+    if not os.path.isdir(local_dir):
+        sys.stderr.write(f"artex-s3 pack: local_dir not found: {local_dir}\n")
+        sys.exit(2)
+    if delete_local:
+        verify = True
+
+    t0 = time.monotonic()
+    tar_flags = "-czf" if use_gzip else "-cf"
+    parent = os.path.dirname(os.path.abspath(local_dir))
+    base = os.path.basename(os.path.abspath(local_dir))
+    proc = subprocess.Popen(
+        ["tar", tar_flags, "-", "-C", parent, base],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+    conn, token = get_conn(timeout=3600)
+    hasher = hashlib.sha256()
+    streamed = 0
+    try:
+        q = urllib.parse.urlencode({"path": s3_path})
+        conn.putrequest("PUT", f"/stream?{q}")
+        conn.putheader("Authorization", f"Bearer {token}")
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.putheader("Content-Type", "application/gzip" if use_gzip else "application/x-tar")
+        conn.endheaders()
+
+        assert proc.stdout is not None
+        while True:
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                break
+            hasher.update(chunk)
+            streamed += len(chunk)
+            conn.send(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+        conn.send(b"0\r\n\r\n")
+
+        resp = conn.getresponse()
+        body = resp.read()
+        stderr_out = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
+        rc = proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"tar exited with {rc}: {stderr_out}")
+        if resp.status != 200:
+            raise RuntimeError(f"HTTP {resp.status}: {body.decode('utf-8', 'replace').strip()}")
+    except Exception as e:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        sys.stderr.write(f"artex-s3 pack failed: {e}\n")
+        sys.exit(1)
+    finally:
+        conn.close()
+
+    digest = hasher.hexdigest()
+    verified_ok = False
+    if verify:
+        h = head_object(s3_path)
+        if not h.get("exists") or int(h.get("size", -1)) != streamed:
+            sys.stderr.write(f"artex-s3 pack verification failed: expected size={streamed}, got {h}\n")
+            sys.exit(1)
+        verified_ok = True
+
+    deleted = False
+    if delete_local and verified_ok:
+        shutil.rmtree(local_dir)
+        deleted = True
+
+    if manifest:
+        need_header = not os.path.exists(manifest) or os.path.getsize(manifest) == 0
+        with open(manifest, "a", encoding="utf-8", newline="\n") as fp:
+            if need_header:
+                fp.write("s3_path\tsize\tsha256\tstatus\terror\n")
+            fp.write(f"{s3_path}\t{streamed}\t{digest}\tpacked\t\n")
+
+    print(json.dumps({
+        "ok": True,
+        "path": s3_path,
+        "bytes_uploaded": streamed,
+        "sha256": digest,
+        "gzip": use_gzip,
+        "verified": verified_ok,
+        "deleted_local": deleted,
+        "elapsed_s": round(time.monotonic() - t0, 2),
+    }))
+
+
 def main():
     parser = argparse.ArgumentParser(prog="artex-s3", add_help=True, description="ARTEX S3 Storage CLI helper")
     sub = parser.add_subparsers(dest="cmd")
@@ -371,6 +469,14 @@ def main():
     p_sync.add_argument("--manifest", default=None)
     p_sync.add_argument("--retries", type=int, default=3)
 
+    p_pack = sub.add_parser("pack", help="Stream local directory directly as a single .tar/.tar.gz to S3")
+    p_pack.add_argument("local_dir")
+    p_pack.add_argument("s3_path")
+    p_pack.add_argument("--gzip", dest="use_gzip", action="store_true")
+    p_pack.add_argument("--verify", action="store_true")
+    p_pack.add_argument("--delete-local", action="store_true")
+    p_pack.add_argument("--manifest", default=None)
+
     args = parser.parse_args()
     if not args.cmd:
         parser.print_help()
@@ -397,6 +503,15 @@ def main():
             delete_local=args.delete_local,
             manifest=args.manifest,
             retries=args.retries,
+        )
+    elif args.cmd == "pack":
+        cmd_pack(
+            args.local_dir,
+            args.s3_path,
+            use_gzip=args.use_gzip,
+            verify=args.verify,
+            delete_local=args.delete_local,
+            manifest=args.manifest,
         )
 
 

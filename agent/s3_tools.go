@@ -175,7 +175,7 @@ func (t *ToolSet) s3Read() actool.CoreTool {
 
 func (t *ToolSet) s3Upload() actool.CoreTool {
 	return writeTool("s3_upload",
-		"Upload a local workspace file or inline text directly to S3 Storage (encrypted on the fly with rclone crypt if enabled, using streaming S3 Multipart Upload for large files). For streaming target commands without local disk usage (`cmd | artex-s3 put <s3_path>`) or parallel resumable directory trees (`artex-s3 sync <local_dir> <s3_prefix> --skip-existing --verify --concurrency 4`), use `artex-s3` in Bash.",
+		"Upload a local workspace file or inline text directly to S3 Storage (encrypted on the fly with rclone crypt if enabled, using streaming S3 Multipart Upload for large files). For streaming target commands without local disk usage (`cmd | artex-s3 put <s3_path>`), parallel resumable directory trees (`artex-s3 sync <local_dir> <s3_prefix> --skip-existing --verify --concurrency 4`), or bundling folders with many small files into a single streaming archive (`artex-s3 pack <local_dir> <s3_path.tar> --verify` — 10x+ faster over WAN/VPN than individual PUTs), use `artex-s3` in Bash.",
 		obj(map[string]any{
 			"s3_path":    str("destination path in S3 Storage (e.g. 'exfil/host1/dump.txt')"),
 			"local_path": str("optional local file path inside the workspace to stream-upload to S3"),
