@@ -113,6 +113,11 @@ test("late replies cannot finish a new save of the same text after reopening the
   assert.equal(workspacePageReducer(reopened, { type: "saveFailed", snapshot }), reopened);
 });
 
+test("closing an editor while a save is active keeps the in-flight write attached", () => {
+  const saving = startSave({ content: "new version" });
+  assert.equal(workspacePageReducer(saving, { type: "editorClosed" }), saving);
+});
+
 test("navigating removes old actions and a failed listing remains distinct from an empty directory", () => {
   const next = reduce([
     { type: "directoryLoaded", request: initialWorkspacePageState.directory, entries: [file] },

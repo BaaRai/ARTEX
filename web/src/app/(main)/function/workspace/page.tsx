@@ -135,6 +135,10 @@ export default function WorkspacePage() {
   };
 
   const closeEditor = () => {
+    if (edit?.saving) {
+      toast.info(t("Saving…"));
+      return;
+    }
     if (hasPendingChanges && !window.confirm(t("Discard unsaved changes?"))) return;
     dispatch({ type: "editorClosed" });
   };

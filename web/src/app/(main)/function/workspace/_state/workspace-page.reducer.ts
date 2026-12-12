@@ -90,6 +90,7 @@ export function workspacePageReducer(state: WorkspacePageState, action: Workspac
         editor: { file: action.file, content: action.file.content ?? "", dirty: false, saving: null, mode: "preview" },
       };
     case "editorClosed":
+      if (state.editor?.saving) return state;
       return { ...state, editor: null };
     case "editorModeChanged":
       return withEditor(state, (e) => ({ ...e, mode: action.mode }));
