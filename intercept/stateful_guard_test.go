@@ -464,3 +464,70 @@ func TestStatefulGuardRefusesAttachedValueUploadWithoutBaseline(t *testing.T) {
 		t.Fatal("a mutating upload was recorded as the read-only baseline")
 	}
 }
+
+// A multi-host mutating command blocked on a later host must not leak leases
+// for earlier free hosts, while preserving any lease the caller already held.
+func TestCheckStatefulToolMultiHostLeaseAcquisitionIsAtomic(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	g.RecordBaseline("task-1", "a.lab.local")
+	g.RecordBaseline("task-1", "b.lab.local")
+	g.RecordBaseline("task-1", "c.lab.local")
+	if ok, _ := g.AcquireMutationLease("task-1", "b.lab.local", 10); !ok {
+		t.Fatal("setup lease on b.lab.local failed")
+	}
+	if ok, _ := g.AcquireMutationLease("task-1", "c.lab.local", 20); !ok {
+		t.Fatal("setup lease on c.lab.local failed")
+	}
+
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 20)
+	input := json.RawMessage(`{"command":"curl -X POST https://a.lab.local/api && curl -X POST https://c.lab.local/api && curl -X POST https://b.lab.local/api"}`)
+	err := CheckStatefulTool(ctx, "Bash", input, "", "")
+	if err == nil || !strings.Contains(err.Error(), "b.lab.local") || !strings.Contains(err.Error(), "intent #10") {
+		t.Fatalf("expected conflict on b.lab.local held by #10, got %v", err)
+	}
+	if sts := g.LeaseStatuses("task-1", "a.lab.local"); len(sts) != 0 {
+		t.Fatalf("blocked multi-host call leaked lease on a.lab.local: %+v", sts)
+	}
+	if sts := g.LeaseStatuses("task-1", "c.lab.local"); len(sts) != 1 || sts[0].HolderIntentID != 20 {
+		t.Fatalf("existing lease on c.lab.local must stay held by #20, got %+v", sts)
+	}
+}
+
+// Canceling WaitForMutationLease must not acquire the lease even if the host is
+// already free or becomes free as the context cancels.
+func TestWaitForMutationLeaseCancelledDoesNotAcquire(t *testing.T) {
+	t.Run("already_cancelled_free_host", func(t *testing.T) {
+		g := NewStatefulTargetGuard()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		res := g.WaitForMutationLease(ctx, "task-1", "api.lab.local", 2, time.Second, 5*time.Millisecond)
+		if res.Acquired {
+			t.Fatalf("cancelled wait acquired lease: %+v", res)
+		}
+		if sts := g.LeaseStatuses("task-1", "api.lab.local"); len(sts) != 0 {
+			t.Fatalf("cancelled wait left lease behind: %+v", sts)
+		}
+	})
+
+	t.Run("cancelled_after_holder_releases", func(t *testing.T) {
+		g := NewStatefulTargetGuard()
+		if ok, _ := g.AcquireMutationLease("task-1", "api.lab.local", 1); !ok {
+			t.Fatal("setup lease failed")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(15 * time.Millisecond)
+			g.ReleaseIntent("task-1", 1)
+			cancel()
+		}()
+		// Long poll interval guarantees the select wakes on ctx.Done() after the
+		// holder has released the lease.
+		res := g.WaitForMutationLease(ctx, "task-1", "api.lab.local", 2, 2*time.Second, time.Second)
+		if res.Acquired {
+			t.Fatalf("cancelled wait acquired lease on ctx.Done(): %+v", res)
+		}
+		if sts := g.LeaseStatuses("task-1", "api.lab.local"); len(sts) != 0 {
+			t.Fatalf("cancelled wait left lease behind after release: %+v", sts)
+		}
+	})
+}
