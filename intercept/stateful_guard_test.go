@@ -530,4 +530,27 @@ func TestWaitForMutationLeaseCancelledDoesNotAcquire(t *testing.T) {
 			t.Fatalf("cancelled wait left lease behind after release: %+v", sts)
 		}
 	})
+
+	t.Run("cancelled_while_waiting_on_mutex", func(t *testing.T) {
+		g := NewStatefulTargetGuard()
+		ctx, cancel := context.WithCancel(context.Background())
+
+		g.mu.Lock()
+		done := make(chan WaitLeaseResult, 1)
+		go func() {
+			done <- g.WaitForMutationLease(ctx, "task-1", "api.lab.local", 12, time.Second, 5*time.Millisecond)
+		}()
+		// Allow WaitForMutationLease to pass the initial ctx.Err() check and block on g.mu.Lock().
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+		g.mu.Unlock()
+
+		res := <-done
+		if res.Acquired {
+			t.Fatalf("cancelled wait acquired lease under mutex contention: %+v", res)
+		}
+		if sts := g.LeaseStatuses("task-1", "api.lab.local"); len(sts) != 0 {
+			t.Fatalf("cancelled wait left lease behind under mutex contention: %+v", sts)
+		}
+	})
 }
