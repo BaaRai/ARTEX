@@ -41,6 +41,7 @@ var executorEnvNames = nameSet(
 	"PLAYWRIGHT_BROWSERS_PATH",
 	envExecBash, envExecUID, envExecGID, envExecHome,
 	agent.ExecTaskEnv,
+	agent.ExecS3APIEnv, agent.ExecS3TokenEnv,
 )
 
 func nameSet(names ...string) map[string]bool {

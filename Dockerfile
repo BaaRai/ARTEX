@@ -319,6 +319,7 @@ COPY --from=build /out/artex /app/artex
 COPY start.sh /app/start.sh
 COPY scripts/artex-s3 /usr/local/bin/artex-s3
 RUN chmod 0711 /app \
+    && sed -i 's/\r$//' /app/start.sh /usr/local/bin/artex-s3 \
     && chmod +x /app/artex /app/start.sh /usr/local/bin/artex-s3 \
     && mkdir -p -m 0700 /app/keys \
     && chmod 0711 /root

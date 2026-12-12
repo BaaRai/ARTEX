@@ -64,6 +64,14 @@ func SetGlobalS3Helper(apiURL, token string) {
 	globalS3Mu.Unlock()
 }
 
+const (
+	// ExecS3APIEnv and ExecS3TokenEnv are passed to agent Bash shells so the
+	// loopback `artex-s3` CLI helper can stream uploads/downloads without
+	// exposing real S3 or rclone crypt credentials to agent processes.
+	ExecS3APIEnv   = "ARTEX_S3_API"
+	ExecS3TokenEnv = "ARTEX_S3_TOKEN"
+)
+
 func s3HelperEnv() []string {
 	globalS3Mu.RLock()
 	apiURL, tok := globalS3HelperAPI, globalS3HelperToken
@@ -72,8 +80,8 @@ func s3HelperEnv() []string {
 		return nil
 	}
 	return []string{
-		"ARTEX_S3_API=" + apiURL,
-		"ARTEX_S3_TOKEN=" + tok,
+		ExecS3APIEnv + "=" + apiURL,
+		ExecS3TokenEnv + "=" + tok,
 	}
 }
 
