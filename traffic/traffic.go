@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS exchanges (
 );
 -- Replaces idx_ex_host(host): host lists skip the ts sort and Hosts() reads only the index.
 CREATE INDEX IF NOT EXISTS idx_ex_host_ts ON exchanges(host, ts);
+CREATE INDEX IF NOT EXISTS idx_ex_host_lower_ts ON exchanges(lower(host), ts);
 DROP INDEX IF EXISTS idx_ex_host;
 CREATE INDEX IF NOT EXISTS idx_ex_tmpl ON exchanges(host, url_template);
 CREATE INDEX IF NOT EXISTS idx_ex_ts   ON exchanges(ts);
@@ -2980,7 +2981,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool()}
+	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(), t.surfaceTool()}
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the
