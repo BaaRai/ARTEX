@@ -165,78 +165,53 @@ type TaskEvent struct {
 // NewFindingsSince returns findings with node id > lastID across all live tasks,
 // ordered by id (monotonic watermark → no double-fire).
 func (d *DB) NewFindingsSince(lastID int64) ([]TaskEvent, error) {
-	rows, err := d.Query(`
-SELECT n.id, t.id, t.description, t.goal, n.payload
-FROM exploration_nodes n JOIN tasks t ON t.exploration_id = n.exploration_id
-WHERE n.kind='finding' AND n.id > $1 AND t.deleted_at IS NULL
-ORDER BY n.id`, lastID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []TaskEvent{}
-	for rows.Next() {
+	return queryList(d, func(rows *sql.Rows) (TaskEvent, error) {
 		var e TaskEvent
 		var payload []byte
 		if err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &payload); err != nil {
-			return nil, err
+			return e, err
 		}
 		var p struct{ Summary, Vulnclass, Severity string }
 		_ = json.Unmarshal(payload, &p)
 		e.Summary, e.VulnClass, e.Severity = p.Summary, p.Vulnclass, p.Severity
-		out = append(out, e)
-	}
-	return out, rows.Err()
+		return e, nil
+	}, `
+SELECT n.id, t.id, t.description, t.goal, n.payload
+FROM exploration_nodes n JOIN tasks t ON t.exploration_id = n.exploration_id
+WHERE n.kind='finding' AND n.id > $1 AND t.deleted_at IS NULL
+ORDER BY n.id`, lastID)
 }
 
 // TimedOutTasks returns all live tasks in status='timeout', ordered by id. Tasks
 // time out in deadline order, not id order, so the scheduler filters out the
 // ones it already fired for via its persisted fired-set, not an id watermark.
 func (d *DB) TimedOutTasks() ([]TaskEvent, error) {
-	rows, err := d.Query(`
+	return queryList(d, scanTaskRowEvent, `
 SELECT id, description, goal FROM tasks
 WHERE status='timeout' AND deleted_at IS NULL
 ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []TaskEvent{}
-	for rows.Next() {
-		var e TaskEvent
-		if err := rows.Scan(&e.NodeID, &e.TaskDesc, &e.TaskGoal); err != nil {
-			return nil, err
-		}
-		e.TaskID = e.NodeID // task id doubles as NodeID for the fired-set
-		e.Summary = e.TaskGoal
-		out = append(out, e)
-	}
-	return out, rows.Err()
 }
 
 // NewTasksSince returns tasks created with id > lastID (excluding deleted),
 // ordered by id (monotonic watermark → no double-fire across restarts). Triggered
 // agent runs are conversations, not tasks, so this never fires on its own output.
 func (d *DB) NewTasksSince(lastID int64) ([]TaskEvent, error) {
-	rows, err := d.Query(`
+	return queryList(d, scanTaskRowEvent, `
 SELECT id, description, goal FROM tasks
 WHERE deleted_at IS NULL AND id > $1
 ORDER BY id`, lastID)
-	if err != nil {
-		return nil, err
+}
+
+// scanTaskRowEvent reads an (id, description, goal) task row. The task id doubles
+// as NodeID for the scheduler's watermark and fired-set.
+func scanTaskRowEvent(rows *sql.Rows) (TaskEvent, error) {
+	var e TaskEvent
+	if err := rows.Scan(&e.NodeID, &e.TaskDesc, &e.TaskGoal); err != nil {
+		return e, err
 	}
-	defer rows.Close()
-	out := []TaskEvent{}
-	for rows.Next() {
-		var e TaskEvent
-		if err := rows.Scan(&e.NodeID, &e.TaskDesc, &e.TaskGoal); err != nil {
-			return nil, err
-		}
-		e.TaskID = e.NodeID // task id doubles as NodeID for the watermark
-		e.Summary = e.TaskGoal
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	e.TaskID = e.NodeID
+	e.Summary = e.TaskGoal
+	return e, nil
 }
 
 // NewToolCallsSince returns completed tool calls (a tool_result row) with activity
@@ -246,46 +221,27 @@ ORDER BY id`, lastID)
 // Only task-execution activity is scanned — triggered agent runs are conversations
 // (conversation_activities), so a tool-call trigger never fires on its own output.
 func (d *DB) NewToolCallsSince(lastID int64) ([]TaskEvent, error) {
-	rows, err := d.Query(`
+	return queryList(d, func(rows *sql.Rows) (TaskEvent, error) {
+		var e TaskEvent
+		err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &e.Tool, &e.ToolInput, &e.ToolOutput, &e.ToolIsErr)
+		return e, err
+	}, `
 SELECT r.id, t.id, t.description, t.goal, r.tool, COALESCE(u.detail,''), COALESCE(r.detail,''), r.is_error
 FROM activity r
 JOIN tasks t ON t.exploration_id = r.exploration_id
 LEFT JOIN activity u ON u.exploration_id = r.exploration_id AND u.tool_use_id = r.tool_use_id AND u.kind='tool_use'
 WHERE r.kind='tool_result' AND r.id > $1 AND r.tool <> '' AND t.deleted_at IS NULL
 ORDER BY r.id`, lastID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []TaskEvent{}
-	for rows.Next() {
-		var e TaskEvent
-		if err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &e.Tool, &e.ToolInput, &e.ToolOutput, &e.ToolIsErr); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
 }
 
 // MetGoals returns all met goals across live tasks (the scheduler filters out the
 // ones it already fired for via the persisted fired-set).
 func (d *DB) MetGoals() ([]TaskEvent, error) {
-	rows, err := d.Query(`
-SELECT n.id, t.id, t.description, t.goal, n.payload
-FROM exploration_nodes n JOIN tasks t ON t.exploration_id = n.exploration_id
-WHERE n.kind='goal' AND n.state='met' AND t.deleted_at IS NULL
-ORDER BY n.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []TaskEvent{}
-	for rows.Next() {
+	return queryList(d, func(rows *sql.Rows) (TaskEvent, error) {
 		var e TaskEvent
 		var payload []byte
 		if err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &payload); err != nil {
-			return nil, err
+			return e, err
 		}
 		var p struct{ Text, Summary string }
 		_ = json.Unmarshal(payload, &p)
@@ -294,7 +250,10 @@ ORDER BY n.id`)
 		} else {
 			e.Summary = p.Summary
 		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+		return e, nil
+	}, `
+SELECT n.id, t.id, t.description, t.goal, n.payload
+FROM exploration_nodes n JOIN tasks t ON t.exploration_id = n.exploration_id
+WHERE n.kind='goal' AND n.state='met' AND t.deleted_at IS NULL
+ORDER BY n.id`)
 }

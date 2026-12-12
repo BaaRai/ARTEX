@@ -54,3 +54,27 @@ func TestEnrichProbeDialsThroughPinnedDialer(t *testing.T) {
 		})
 	}
 }
+
+// insert_assets queues the probe under the worker run's context, and the
+// engine runs it later. The run's context is cancelled as soon as the run
+// ends (AbortWorkFinished), often before a queued probe starts: the probe must
+// still run, under the scope that context carries.
+func TestEnrichProbeRunsAfterQueuingCallEnds(t *testing.T) {
+	g := intercept.NewDialGate(t)
+	g.Resolve("app.example.com", "203.0.113.7")
+	g.Pin("app.example.com", 8080, "203.0.113.7")
+	e := enrich.New(nil, nil, 1)
+	t.Cleanup(e.Close)
+
+	ctx, cancel := context.WithCancel(g.Ctx())
+	e.ProbeSite(ctx, 1, "http://app.example.com:8080/")
+	cancel() // the worker run finished before the queued probe started
+
+	deadline := time.Now().Add(5 * time.Second)
+	for len(g.Calls()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := g.Calls(); !slices.Equal(got, []string{"203.0.113.7:8080"}) {
+		t.Fatalf("dialled %v, want the pinned address: the probe was dropped when the queuing run ended", got)
+	}
+}
