@@ -37,6 +37,15 @@ func TestDreamerCandidatesReadOnlyRoute(t *testing.T) {
 	if _, err := m.pg.SaveDreamerBatch(ctx, numericID, strings.Repeat("a", 64), body); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := m.pg.Exec(`UPDATE task_dreamer_batches SET record_ids=ARRAY[9007199254740995] WHERE task_id=$1`, numericID); err != nil {
+		t.Fatal(err)
+	}
+	empty := json.RawMessage(fmt.Sprintf(`{"task_id":%s,"status":"candidate","origin":"dreamer","proposals":[]}`, task.ID))
+	for i := range 11 {
+		if _, err := m.pg.SaveDreamerBatch(ctx, numericID, fmt.Sprintf("%064x", i), empty); err != nil {
+			t.Fatal(err)
+		}
+	}
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +74,10 @@ func TestDreamerCandidatesReadOnlyRoute(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Items) != 1 || page.Items[0].Sources[0].ID != "9007199254740993" || page.Items[0].Sources[0].RecordedAt != "2026-01-02T03:04:05Z" || page.Items[0].Sources[0].Text != "Original <script>fixture</script> text" || page.Next != "" {
+	if len(page.Items) != 1 || len(page.Items[0].Proposals) != 1 || !strings.Contains(w.Body.String(), `"record_id":"9007199254740995"`) || page.Next != "" {
+		t.Fatalf("empty attempts hid a candidate or its record ID: %s", w.Body)
+	}
+	if len(page.Items[0].Sources) != 1 || page.Items[0].Sources[0].ID != "9007199254740993" || page.Items[0].Sources[0].RecordedAt != "2026-01-02T03:04:05Z" || page.Items[0].Sources[0].Text != "Original <script>fixture</script> text" {
 		t.Fatalf("wrong source: %+v", page)
 	}
 	if w := request("GET", other.ID, "", true); w.Code != 200 || !strings.Contains(w.Body.String(), `"items":[]`) {

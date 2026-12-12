@@ -32,6 +32,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatFactScopeChips, parseFactScope } from "@/lib/coverage-frontier";
+import { isUnverifiedFact } from "@/lib/dreamer";
 import { setVisibleInterval } from "@/lib/polling";
 import { type Tone, toneClasses, toneDot } from "@/lib/status";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
@@ -118,6 +119,7 @@ const REL_LABEL: Record<string, string> = {
 const STATE_META: Record<string, Record<string, { label: string; tone: Tone }>> = {
   fact: {
     origin: { label: t("Start"), tone: "slate" },
+    unverified: { label: t("Unverified"), tone: "amber" },
     confirmed: { label: t("Confirmed"), tone: "green" },
     dismissed: { label: t("Dismissed"), tone: "slate" },
   },
@@ -197,7 +199,7 @@ const clockFmt = new Intl.DateTimeFormat(intlLocale, {
 function NodeStateBadge({ node }: { node: TaskNode }) {
   if (node.type === "goal") return <StatusBadge domain="goal" value={node.state} dot />;
   if (node.type === "intent") return <StatusBadge domain="intent" value={node.state} dot />;
-  const meta = STATE_META[node.type]?.[node.state];
+  const meta = STATE_META[node.type]?.[isUnverifiedFact(node) ? "unverified" : node.state];
   if (!meta) return null;
   return (
     <span

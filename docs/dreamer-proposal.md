@@ -2,6 +2,10 @@
 
 Discussion: [issue #1254](https://github.com/BaaRai/ARTEX/issues/1254).
 
+> This document records the original display-only proposal for #1255.
+> See [current Dreamer behavior](dreamer-background.md) for automatic additions
+> to the task and what remains after Dreamer is disabled.
+
 Scope: display-only memory consolidation. Candidates are stored separately from
 the task graph and shown in the Facts area of the Broadcast tab. They never enter
 planner context, task tools or triggers. Background processing and its enable

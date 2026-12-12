@@ -21,6 +21,7 @@ type dreamerCitationDTO struct {
 	Quote string `json:"quote"`
 }
 type dreamerProposalDTO struct {
+	RecordID   string               `json:"record_id,omitempty"`
 	Kind       string               `json:"kind"`
 	Text       string               `json:"text"`
 	Relation   string               `json:"relation,omitempty"`
@@ -54,7 +55,7 @@ func (s *Server) taskDreamerCandidates(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	batches, more, err := s.m.pg.DreamerBatches(r.Context(), id, before, 10)
+	batches, more, err := s.m.pg.DreamerCandidates(r.Context(), id, before, 10)
 	if err != nil {
 		writeErr(w, 500, "could not load Dreamer candidates")
 		return
@@ -74,8 +75,11 @@ func (s *Server) taskDreamerCandidates(w http.ResponseWriter, r *http.Request) {
 			}
 			item.Sources = append(item.Sources, dreamerSourceDTO{source.Kind, i64s(source.ID), source.Origin, source.RecordedAt, source.Text})
 		}
-		for _, p := range review.Proposals {
+		for i, p := range review.Proposals {
 			proposal := dreamerProposalDTO{Kind: p.Kind, Text: p.Text, Relation: p.Relation, Evidence: []dreamerCitationDTO{}}
+			if len(b.RecordIDs) == len(review.Proposals) && b.RecordIDs[i] > 0 {
+				proposal.RecordID = i64s(b.RecordIDs[i])
+			}
 			if p.Kind == "relation" {
 				proposal.FromFactID, proposal.ToFactID = i64s(p.FromFactID), i64s(p.ToFactID)
 			}
