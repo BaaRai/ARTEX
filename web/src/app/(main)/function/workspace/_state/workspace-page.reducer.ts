@@ -3,6 +3,9 @@ import type { WorkspaceFile } from "@/lib/types";
 /** Whether the sheet shows the file's preview or the text editor. */
 export type WorkspaceEditorMode = "preview" | "edit";
 
+/** Each write owns one snapshot, even if a reopened file has identical contents. */
+type SaveSnapshot = Readonly<{ content: string }>;
+
 /** File open in the view / edit sheet. */
 export type WorkspaceEditor = {
   file: WorkspaceFile;
@@ -10,9 +13,7 @@ export type WorkspaceEditor = {
   dirty: boolean;
   /** A file opens in preview; the preview shows unsaved edits too. */
   mode: WorkspaceEditorMode;
-  /** Kept on the editor (not a shared request flag): reopening a file starts idle, and a save that settles after
-   * the sheet closed is ignored. */
-  saving: boolean;
+  saving: SaveSnapshot | null;
 };
 
 /** "New folder" dialog. */
@@ -22,23 +23,24 @@ export type WorkspaceMkdir = {
 };
 
 export type WorkspacePageState = {
+  path: string;
   editor: WorkspaceEditor | null;
   mkdir: WorkspaceMkdir;
 };
 
 export type WorkspacePageAction =
+  | { type: "pathChanged"; path: string }
   | { type: "fileOpened"; file: WorkspaceFile }
   | { type: "editorClosed" }
   | { type: "editorModeChanged"; mode: WorkspaceEditorMode }
   | { type: "editorContentChanged"; content: string }
-  | { type: "saveStarted" }
-  | { type: "saveSucceeded" }
-  | { type: "saveFailed" }
+  | { type: "saveStarted" | "saveSucceeded" | "saveFailed"; snapshot: SaveSnapshot }
   | { type: "mkdirOpenChanged"; open: boolean }
   | { type: "mkdirNameChanged"; name: string }
-  | { type: "directoryCreated" };
+  | { type: "directoryCreated"; mkdir: WorkspaceMkdir };
 
 export const initialWorkspacePageState: WorkspacePageState = {
+  path: "",
   editor: null,
   mkdir: { open: false, name: "" },
 };
@@ -53,28 +55,46 @@ function withEditor(
 
 export function workspacePageReducer(state: WorkspacePageState, action: WorkspacePageAction): WorkspacePageState {
   switch (action.type) {
+    case "pathChanged":
+      if (action.path === state.path) return state;
+      return { ...state, path: action.path, mkdir: initialWorkspacePageState.mkdir };
     case "fileOpened":
       return {
         ...state,
-        editor: { file: action.file, content: action.file.content ?? "", dirty: false, saving: false, mode: "preview" },
+        editor: { file: action.file, content: action.file.content ?? "", dirty: false, saving: null, mode: "preview" },
       };
     case "editorClosed":
+      if (state.editor?.saving) return state;
       return { ...state, editor: null };
     case "editorModeChanged":
       return withEditor(state, (e) => ({ ...e, mode: action.mode }));
     case "editorContentChanged":
-      return withEditor(state, (e) => ({ ...e, content: action.content, dirty: true }));
+      return withEditor(state, (e) => ({
+        ...e,
+        content: action.content,
+        dirty: action.content !== (e.file.content ?? ""),
+      }));
     case "saveStarted":
-      return withEditor(state, (e) => ({ ...e, saving: true }));
-    case "saveSucceeded":
-      return withEditor(state, (e) => ({ ...e, dirty: false, saving: false }));
+      return withEditor(state, (e) => ({ ...e, saving: action.snapshot }));
+    case "saveSucceeded": {
+      if (state.editor?.saving !== action.snapshot) return state;
+      const { content } = action.snapshot;
+      return withEditor(state, (e) => ({
+        ...e,
+        file: { ...e.file, content, size: new TextEncoder().encode(content).length },
+        dirty: e.content !== content,
+        saving: null,
+      }));
+    }
     case "saveFailed":
-      return withEditor(state, (e) => ({ ...e, saving: false }));
+      if (state.editor?.saving !== action.snapshot) return state;
+      return withEditor(state, (e) => ({ ...e, saving: null }));
     case "mkdirOpenChanged":
       return { ...state, mkdir: { ...state.mkdir, open: action.open } };
     case "mkdirNameChanged":
       return { ...state, mkdir: { ...state.mkdir, name: action.name } };
     case "directoryCreated":
+      if (action.mkdir !== state.mkdir) return state;
       return { ...state, mkdir: { open: false, name: "" } };
   }
 }
