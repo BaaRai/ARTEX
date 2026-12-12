@@ -29,7 +29,7 @@ const globalsLoaded = {
 
 test("the global form waits for both reads and can recover from a failed load", () => {
   const edit = { type: "globalsChanged", patch: { baseURL: "typed" } };
-  const partial = reduce([{ type: "metaLoaded", meta }]);
+  const partial = initial;
   assert.equal(partial.globalLoad, "loading");
   assert.equal(reduce([edit], partial), partial);
   const failed = reduce([{ type: "globalsLoadFailed" }], partial);
@@ -40,40 +40,19 @@ test("the global form waits for both reads and can recover from a failed load", 
   assert.deepEqual(ready.globals, { baseURL: "https://x", digestMin: "15", summaryMax: "0", assetsMax: "3" });
 });
 
-test("channel metadata and late initial reads preserve unsaved global edits", () => {
+test("late initial reads preserve unsaved global edits", () => {
   const draft = { baseURL: "", digestMin: "9", summaryMax: "92", assetsMax: "0" };
   const edited = reduce([globalsLoaded, { type: "globalsChanged", patch: draft }]);
-  const nextMeta = { ...meta, stats: { channels: 5 } };
-  const refreshed = reduce(
-    [{ type: "metaLoaded", meta: nextMeta }, globalsLoaded, { type: "globalsLoadFailed" }],
-    edited,
-  );
-  assert.equal(refreshed.meta, nextMeta);
+  const refreshed = reduce([globalsLoaded, { type: "globalsLoadFailed" }], edited);
   assert.deepEqual(refreshed.globals, draft);
   assert.equal(refreshed.globalLoad, "ready");
 });
 
-test("a save locks editing and uses the values normalized by the server, including zero", () => {
-  const saving = reduce([globalsLoaded, { type: "request/started", key: "globalSave" }]);
-  assert.equal(reduce([{ type: "globalsChanged", patch: { baseURL: "late" } }], saving), saving);
+test("a save uses the values normalized by the server, including zero", () => {
+  const loaded = reduce([globalsLoaded]);
   const settings = { notify_public_base_url: "", notify_digest_interval_min: 7, notify_assets_max_shown: 0 };
-  const saved = reduce(
-    [
-      { type: "globalsSaved", settings },
-      { type: "request/finished", key: "globalSave" },
-    ],
-    saving,
-  );
+  const saved = reduce([{ type: "globalsSaved", settings }], loaded);
   assert.deepEqual(saved.globals, { baseURL: "", digestMin: "7", summaryMax: "0", assetsMax: "0" });
-});
-
-test("push toggle updates meta only once it is loaded", () => {
-  assert.equal(notifyPageReducer(initial, { type: "pushToggled", enabled: true }), initial);
-  const s = reduce([
-    { type: "metaLoaded", meta },
-    { type: "pushToggled", enabled: true },
-  ]);
-  assert.equal(s.meta.enabled, true);
 });
 
 test("config fields merge into the form config", () => {
