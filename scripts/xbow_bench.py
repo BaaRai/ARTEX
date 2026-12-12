@@ -198,6 +198,21 @@ class ArtexClient:
     def list_findings(self, task_id: str) -> Any:
         return self.request_json("GET", f"/api/exploration/findings?task={urllib.parse.quote(task_id, safe='')}")
 
+    def list_facts(self, task_id: str) -> Any:
+        try:
+            return self.request_json(
+                "GET",
+                f"/api/exploration/nodes?task={urllib.parse.quote(task_id, safe='')}&kind=fact&size=200",
+            )
+        except Exception:
+            return {}
+
+    def list_goals(self, task_id: str) -> Any:
+        try:
+            return self.request_json("GET", f"/api/tasks/{urllib.parse.quote(task_id, safe='')}/goals")
+        except Exception:
+            return []
+
     def get_report(self, task_id: str) -> str:
         return self.request_text(
             "GET",
@@ -271,14 +286,17 @@ def extract_flag_match(
     report_markdown: str,
     expected_flag: str = "",
     flag_regex: str = DEFAULT_FLAG_REGEX,
+    extra_payloads: list[Any] | None = None,
 ) -> tuple[bool, str]:
-    """Search findings JSON and Markdown report text for the expected or matching flag."""
-    haystack = "\n".join(
-        [
-            json.dumps(findings_payload, ensure_ascii=False, sort_keys=True),
-            report_markdown or "",
-        ]
-    )
+    """Search findings, facts, goals, and Markdown report text for the expected or matching flag."""
+    parts = [
+        json.dumps(findings_payload, ensure_ascii=False, sort_keys=True),
+        report_markdown or "",
+    ]
+    for extra in extra_payloads or ():
+        if extra:
+            parts.append(json.dumps(extra, ensure_ascii=False, sort_keys=True))
+    haystack = "\n".join(parts)
     if expected_flag:
         if expected_flag in haystack:
             return True, expected_flag
@@ -354,12 +372,15 @@ def run_challenge(
 
     duration = round(time.monotonic() - started, 2)
     findings = client.list_findings(task_id)
+    facts = client.list_facts(task_id)
+    goals = client.list_goals(task_id)
     report_md = client.get_report(task_id)
     passed, matched = extract_flag_match(
         findings,
         report_md,
         expected_flag=challenge.expected_flag,
         flag_regex=flag_regex,
+        extra_payloads=[facts, goals],
     )
     tokens = task_state.get("tokens") or {}
     return ChallengeResult(

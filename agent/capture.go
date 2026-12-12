@@ -144,7 +144,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 						}
 					}
 				}
-				if sweepDetected {
+				if sweepDetected && !gateHooks.DisableSweepAbort {
 					cancelPoll(ErrSweepLoopDetected)
 					return finalText, reason, ErrSweepLoopDetected
 				}

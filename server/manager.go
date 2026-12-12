@@ -321,6 +321,27 @@ type Manager struct {
 	// value, the active pool entry and what is applied all come from the same
 	// write. Never held with mu by the caller: apply takes mu itself.
 	globalProxyMu sync.Mutex
+
+	// onTerminal is notified after a task transitions into a terminal status
+	// (SetTaskStatus / won SetTaskStatusGuarded). Guarded by mu.
+	onTerminal func(taskID string)
+}
+
+// SetTerminalHook registers a callback fired whenever a task reaches a terminal
+// status (done, failed, timeout). The callback must be non-blocking.
+func (m *Manager) SetTerminalHook(fn func(taskID string)) {
+	m.mu.Lock()
+	m.onTerminal = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) notifyTerminal(taskID string) {
+	m.mu.Lock()
+	fn := m.onTerminal
+	m.mu.Unlock()
+	if fn != nil {
+		fn(taskID)
+	}
 }
 
 // Settings keys the UI toggles at runtime.
@@ -1833,6 +1854,7 @@ func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, 
 	}
 	m.mu.Unlock()
 	m.extractLessons(n)
+	m.notifyTerminal(id)
 	return true, nil
 }
 
@@ -1866,6 +1888,7 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	m.mu.Unlock()
 	if pgdb.IsTerminal(status) {
 		m.extractLessons(n)
+		m.notifyTerminal(id)
 	}
 	return nil
 }

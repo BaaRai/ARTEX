@@ -172,10 +172,11 @@ type DeleteResponse struct {
 
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
-	OK      bool   `json:"ok"`
-	Docker  bool   `json:"docker"`
-	Workers int    `json:"workers"`
-	Version string `json:"version"`
+	OK      bool     `json:"ok"`
+	Docker  bool     `json:"docker"`
+	Workers int      `json:"workers"`
+	TaskIDs []string `json:"task_ids,omitempty"`
+	Version string   `json:"version"`
 }
 
 // PanelConfig holds panel-side sandbox configuration parsed from env.
