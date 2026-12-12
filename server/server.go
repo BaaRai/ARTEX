@@ -3601,14 +3601,25 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	// Fetch one extra row to distinguish a full final page from one with more
 	// history. IDs can have gaps, so the oldest ID alone cannot tell us.
+	ctx, cancel := context.WithTimeout(r.Context(), logDatabaseTimeout)
+	defer cancel()
 	var rows []*db.DBLog
 	if before <= 0 {
-		rows, err = s.m.pg.RecentLogs(limit + 1)
+		rows, err = s.m.pg.RecentLogsContext(ctx, limit+1)
 	} else {
-		rows, err = s.m.pg.ListLogsBefore(before, limit+1)
+		rows, err = s.m.pg.ListLogsBeforeContext(ctx, before, limit+1)
 	}
 	if err != nil {
-		writeErr(w, 500, "db: "+err.Error())
+		switch {
+		case r.Context().Err() == context.Canceled:
+			return // The client has gone away.
+		case ctx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded):
+			writeErr(w, http.StatusGatewayTimeout, "log history query timed out")
+		default:
+			// Keep database diagnostics out of both the response and the log sink.
+			fmt.Fprintln(os.Stderr, "[logsink] history read: failed")
+			writeErr(w, http.StatusInternalServerError, "log history unavailable")
+		}
 		return
 	}
 	hasMore := len(rows) > limit
