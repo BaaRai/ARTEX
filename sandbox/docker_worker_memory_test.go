@@ -4,22 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // workerMemoryLimit starts one task against a fake Docker API and returns the
 // worker container's declared memory limit in bytes.
 func workerMemoryLimit(t *testing.T, cfg DockerConfig) int64 {
 	t.Helper()
-	wsRoot, auditRoot, _, _, _ := extraBindsTestDirs(t)
-	cfg.WorkspaceRoot = wsRoot
-	cfg.AuditRoot = auditRoot
+	cfg.WorkspaceRoot = t.TempDir()
+	cfg.AuditRoot = t.TempDir()
 
 	var mu sync.Mutex
 	var got int64
-	b := newExtraBindsBackend(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	b := newFakeDockerBackendWithConfig(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"Mounts": []map[string]string{}})
@@ -68,18 +70,44 @@ func workerMemoryLimit(t *testing.T, cfg DockerConfig) int64 {
 	return got
 }
 
-// The 2 GiB default is what every deployment has today, so an unset knob must
-// keep the exact same spec.
 func TestWorkerMemoryLimitKeepsTheTwoGiBDefault(t *testing.T) {
-	if got := workerMemoryLimit(t, DockerConfig{}); got != int64(DefaultWorkerMemoryMiB)<<20 {
-		t.Fatalf("worker Memory = %d, want the %d MiB default", got, DefaultWorkerMemoryMiB)
+	const wantBytes = 2_147_483_648 // 2 GiB, independent of the production default.
+	if got := workerMemoryLimit(t, DockerConfig{}); got != wantBytes {
+		t.Fatalf("worker Memory = %d, want %d", got, wantBytes)
 	}
 }
 
-// #1331: a task whose greps or MCP servers are OOM-killed at 2 GiB needs a way
-// to raise the limit without patching the runner.
 func TestWorkerMemoryLimitFollowsTheConfiguredValue(t *testing.T) {
-	if got := workerMemoryLimit(t, DockerConfig{WorkerMemoryMiB: 6144}); got != int64(6144)<<20 {
-		t.Fatalf("worker Memory = %d, want %d", got, int64(6144)<<20)
+	const wantBytes = 6_442_450_944 // 6144 MiB
+	if got := workerMemoryLimit(t, DockerConfig{WorkerMemoryMiB: 6144}); got != wantBytes {
+		t.Fatalf("worker Memory = %d, want %d", got, wantBytes)
+	}
+}
+
+// Check each file separately. A merged Compose project can hide a missing
+// variable in the overlay by inheriting it from the base file.
+func TestComposeWorkerMemory(t *testing.T) {
+	for _, file := range []string{"docker-compose.yml", "docker-compose.ghcr.yml", "docker-compose.sandbox.yml"} {
+		t.Run(file, func(t *testing.T) {
+			raw, err := os.ReadFile("../" + file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var project struct {
+				Services map[string]struct{ Environment map[string]string }
+			}
+			if err := yaml.Unmarshal(raw, &project); err != nil {
+				t.Fatal(err)
+			}
+			const want = "${ARTEX_WORKER_MEMORY_MIB:-}"
+			if got := project.Services["artex-runner"].Environment[EnvWorkerMemoryMiB]; got != want {
+				t.Errorf("artex-runner %s = %q, want %q", EnvWorkerMemoryMiB, got, want)
+			}
+			for name, svc := range project.Services {
+				if _, ok := svc.Environment[EnvWorkerMemoryMiB]; ok && name != "artex-runner" {
+					t.Errorf("unexpected %s on %s", EnvWorkerMemoryMiB, name)
+				}
+			}
+		})
 	}
 }
