@@ -531,16 +531,40 @@ func workerRunLimitsLine(ctx context.Context, maxDur time.Duration, maxTurns int
 // (planner's add_intent stores them as a numeric asset_ids array). nil on absence
 // or malformed payload.
 func intentAssetIDs(intent *db.Node) []int64 {
-	if intent == nil {
+	if intent == nil || len(intent.Payload) == 0 {
 		return nil
 	}
 	var p struct {
-		AssetIDs []int64 `json:"asset_ids"`
+		AssetIDs []json.RawMessage `json:"asset_ids"`
 	}
 	if err := json.Unmarshal(intent.Payload, &p); err != nil {
 		return nil
 	}
-	return p.AssetIDs
+	ids := make([]int64, 0, len(p.AssetIDs))
+	seen := make(map[int64]struct{}, len(p.AssetIDs))
+	for _, raw := range p.AssetIDs {
+		var id int64
+		if json.Unmarshal(raw, &id) != nil {
+			var text string
+			if json.Unmarshal(raw, &text) != nil {
+				continue
+			}
+			parsed, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+			if err != nil {
+				continue
+			}
+			id = parsed
+		}
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func renderIntentTask(intent *db.Node) string {
