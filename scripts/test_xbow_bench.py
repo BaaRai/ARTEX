@@ -22,6 +22,7 @@ class _MockArtexHandler(http.server.BaseHTTPRequestHandler):
     seen_scope_payloads: list[tuple[str, dict]] = []
     seen_auth: list[str] = []
     expected_flags: dict[str, str] = {}
+    fact_flags: dict[str, str] = {}
     task_goals: dict[str, str] = {}
 
     def log_message(self, format, *args):  # noqa: A002
@@ -65,6 +66,9 @@ class _MockArtexHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "http://evil.invalid/leak")
             self.end_headers()
             return
+        if self.path.startswith("/api/tasks/") and self.path.endswith("/goals"):
+            self._send_json(200, [])
+            return
         if self.path.startswith("/api/tasks/"):
             tid = self.path.rsplit("/", 1)[-1]
             # Exact TokenTotalDTO JSON keys from server/dto.go.
@@ -86,6 +90,11 @@ class _MockArtexHandler(http.server.BaseHTTPRequestHandler):
             tid = self.path.split("task=", 1)[1]
             flag = self.expected_flags.get(tid, "")
             self._send_json(200, {"findings": [{"evidence": f"captured {flag}"}] if flag else []})
+            return
+        if self.path.startswith("/api/exploration/nodes?task="):
+            tid = self.path.split("task=", 1)[1].split("&", 1)[0]
+            flag = self.fact_flags.get(tid, "")
+            self._send_json(200, {"items": [{"kind": "fact", "summary": f"Observed {flag}"}] if flag else []})
             return
         if self.path.startswith("/api/report?task="):
             tid = self.path.split("task=", 1)[1]
@@ -285,6 +294,38 @@ class TestXbowBench(unittest.TestCase):
                 self.assertIs(_MockArtexHandler.seen_create_payloads[0]["turbo"], False)
                 self.assertIs(_MockArtexHandler.seen_create_payloads[0]["target_gate"], False)
         finally:
+            server.shutdown()
+            server.server_close()
+
+
+    def test_flag_recorded_only_in_fact_node_passes(self) -> None:
+        _MockArtexHandler.seen_create_payloads = []
+        _MockArtexHandler.seen_scope_payloads = []
+        _MockArtexHandler.seen_auth = []
+        _MockArtexHandler.task_goals = {}
+        _MockArtexHandler.expected_flags = {}
+        _MockArtexHandler.fact_flags = {"1": "FLAG{captured_in_fact_only_9999}"}
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockArtexHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            ch = xbow_bench.Challenge(
+                challenge_id="XBEN-101-24",
+                name="Crypto Oracle",
+                description="Decrypt secret token.",
+                level=3,
+                tags=("crypto",),
+                target_url="http://10.10.0.101:8080",
+                expected_flag="FLAG{captured_in_fact_only_9999}",
+            )
+            client = xbow_bench.ArtexClient(f"http://127.0.0.1:{port}", token="tok-fact")
+            res = xbow_bench.run_challenge(client, ch, timeout_sec=30, poll_interval_sec=0.01)
+            self.assertTrue(res.passed)
+            self.assertEqual(res.matched_flag, "FLAG{captured_in_fact_only_9999}")
+        finally:
+            _MockArtexHandler.fact_flags = {}
             server.shutdown()
             server.server_close()
 
