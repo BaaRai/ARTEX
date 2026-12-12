@@ -276,6 +276,78 @@ func OnRequest(req *Request) error {
 	}
 }
 
+func TestTamperHookPreservesPercentEncodedPaths(t *testing.T) {
+	headerOnlySrc := `package hook
+func OnRequest(req *Request) error {
+	req.SetHeader("X-Touched", "1")
+	return nil
+}`
+	hs, errs := CompileHooks([]HookDef{{ID: 30, Name: "hdr-only", Enabled: true, Phase: rewrite.PhaseRequest, Source: headerOnlySrc}}, nil)
+	if len(errs) != 0 {
+		t.Fatalf("compile header-only hook: %v", errs)
+	}
+
+	cases := []struct {
+		name    string
+		rawURL  string
+		wantURI string
+	}{
+		{name: "percent_literal", rawURL: "https://api.example.test/discount/50%25", wantURI: "/discount/50%25"},
+		{name: "encoded_question_mark", rawURL: "https://api.example.test/item/foo%3Fbar", wantURI: "/item/foo%3Fbar"},
+		{name: "encoded_slash", rawURL: "https://api.example.test/files/a%2Fb", wantURI: "/files/a%2Fb"},
+		{name: "encoded_space", rawURL: "https://api.example.test/hello%20world", wantURI: "/hello%20world"},
+		{name: "force_query_empty", rawURL: "https://api.example.test/search?", wantURI: "/search?"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u, err := url.Parse(tc.rawURL)
+			if err != nil {
+				t.Fatalf("parse url %q: %v", tc.rawURL, err)
+			}
+			res := hs.Apply(rewrite.PhaseRequest, rewrite.Input{
+				Request: rewrite.Request{Method: "GET", URL: u, Header: http.Header{}},
+			}, nil)
+			if !res.Changed {
+				t.Fatalf("expected header change to succeed, lines=%+v", res.Lines)
+			}
+			if res.Request.Header.Get("X-Touched") != "1" {
+				t.Fatalf("expected X-Touched=1, got %q", res.Request.Header.Get("X-Touched"))
+			}
+			if got := res.Request.URL.RequestURI(); got != tc.wantURI {
+				t.Fatalf("RequestURI = %q, want %q", got, tc.wantURI)
+			}
+			for _, line := range res.Lines {
+				if line.Field == "url" || line.Reason != "" {
+					t.Fatalf("unexpected url/error trace line: %+v", line)
+				}
+			}
+		})
+	}
+
+	t.Run("query_edit_keeps_encoded_path", func(t *testing.T) {
+		querySrc := `package hook
+func OnRequest(req *Request) error {
+	req.RawQuery = "dl=1"
+	return nil
+}`
+		qhs, errs := CompileHooks([]HookDef{{ID: 31, Name: "set-query", Enabled: true, Phase: rewrite.PhaseRequest, Source: querySrc}}, nil)
+		if len(errs) != 0 {
+			t.Fatalf("compile query hook: %v", errs)
+		}
+		u, _ := url.Parse("https://api.example.test/files/a%2Fb")
+		res := qhs.Apply(rewrite.PhaseRequest, rewrite.Input{
+			Request: rewrite.Request{Method: "GET", URL: u, Header: http.Header{}},
+		}, nil)
+		if !res.Changed {
+			t.Fatalf("expected query change, lines=%+v", res.Lines)
+		}
+		if got := res.Request.URL.RequestURI(); got != "/files/a%2Fb?dl=1" {
+			t.Fatalf("RequestURI = %q, want %q", got, "/files/a%2Fb?dl=1")
+		}
+	})
+}
+
 func waitProxyReady(t *testing.T, addr string) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
