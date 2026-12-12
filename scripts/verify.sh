@@ -11,12 +11,12 @@
 #   --keep-going continue after a failed step and report every failure at the end
 #   -h, --help   show this help
 #
-# The default is the fast set: gofmt, build, vet, tests, web type-check and web
+# The default checks gofmt, Go modules, build, vet, tests, web type-check and web
 # unit tests, shellcheck and the shell/python checks. It does not need Docker.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \?//'; }
+usage() { sed -n '2,15p' "$0" | sed 's/^# \?//'; }
 
 FULL=0
 SECURITY=0
@@ -112,6 +112,8 @@ if want_go; then
   }
 
   run_step "gofmt" check_gofmt
+  run_step "go mod tidy -diff" go mod tidy -diff
+  run_step "go mod verify" go mod verify
   run_step "go build" go build ./...
   run_step "go vet" go vet ./...
   run_step "go test -p 1" go test -p 1 ./...
