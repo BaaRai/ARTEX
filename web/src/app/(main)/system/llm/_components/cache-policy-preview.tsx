@@ -2,9 +2,12 @@
 
 import * as React from "react";
 
+import { useQuery } from "@tanstack/react-query";
+
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
+import { queryKeys } from "@/lib/query/keys";
+import type { LLMPolicyInput } from "@/lib/types";
 
 const PLATFORMS: Record<string, string> = {
   tokenhub: "Tencent TokenHub",
@@ -20,28 +23,22 @@ export function CachePolicyPreview({ input, enabled }: { input: LLMPolicyInput; 
   // Key responses to all relevant draft fields so an earlier request can never
   // describe newer settings, including while the next request is debouncing.
   const requestKey = JSON.stringify(input);
-  const [result, setResult] = React.useState<{ key: string; policy?: LLMCachePolicy; error?: string }>();
+  const [sentKey, setSentKey] = React.useState("");
   React.useEffect(() => {
     if (!enabled) return;
-    let active = true;
-    const timer = setTimeout(() => {
-      const draft: LLMPolicyInput = JSON.parse(requestKey);
-      api.previewLLMPolicy(draft).then(
-        (policy) => {
-          if (active) setResult({ key: requestKey, policy });
-        },
-        (error: unknown) => {
-          if (active) setResult({ key: requestKey, error: error instanceof Error ? error.message : String(error) });
-        },
-      );
-    }, 250);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
+    const timer = setTimeout(() => setSentKey(requestKey), 250);
+    return () => clearTimeout(timer);
   }, [enabled, requestKey]);
+  const preview = useQuery({
+    queryKey: queryKeys.previewLLMPolicy(sentKey),
+    queryFn: () => api.previewLLMPolicy(JSON.parse(sentKey)),
+    enabled: enabled && sentKey === requestKey,
+  });
 
-  const current = result?.key === requestKey ? result : undefined;
+  const current =
+    sentKey === requestKey
+      ? { policy: preview.data, error: preview.error ? preview.error.message : undefined }
+      : undefined;
   const policy = current?.policy;
   const notSent = t("Not sent (disabled).");
   return (

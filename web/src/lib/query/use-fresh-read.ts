@@ -23,7 +23,12 @@ export function retryToast(id: string, message: string, retry: () => Promise<voi
   });
 }
 
-export function useReadState(queryKey: QueryKey, { enabled = true }: { enabled?: boolean } = {}): ReadState {
+type ReadOptions = { enabled?: boolean; quietAfterSeen?: boolean };
+
+export function useReadState(
+  queryKey: QueryKey,
+  { enabled = true, quietAfterSeen = false }: ReadOptions = {},
+): ReadState {
   const queryClient = useQueryClient();
   const keyHash = hashKey(queryKey);
   const keyRef = React.useRef(queryKey);
@@ -32,21 +37,26 @@ export function useReadState(queryKey: QueryKey, { enabled = true }: { enabled?:
   React.useEffect(() => {
     setState(null);
     if (!enabled) return;
+    let seen = false;
     const watch = watchFreshRead(queryClient, keyRef.current, {
       onChange: (_key, read) => {
+        seen = read.seen;
         setState({ key: keyHash, read });
         if (read.fresh) toast.dismiss(keyHash);
       },
-      onFailed: (_key, error, retry) => retryToast(keyHash, error.message, retry),
+      onFailed: (_key, error, retry) => {
+        if (quietAfterSeen && seen) return;
+        retryToast(keyHash, error.message, retry);
+      },
     });
     return () => {
       watch.stop();
       toast.dismiss(keyHash);
     };
-  }, [queryClient, keyHash, enabled]);
+  }, [queryClient, keyHash, enabled, quietAfterSeen]);
   return enabled && state?.key === keyHash ? state.read : NOT_READ;
 }
 
-export function useFreshRead(queryKey: QueryKey, options?: { enabled?: boolean }): boolean {
+export function useFreshRead(queryKey: QueryKey, options?: ReadOptions): boolean {
   return useReadState(queryKey, options).fresh;
 }
