@@ -15,7 +15,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 )
 
-// M. POST /api/tasks takes turbo; omitted means off. It never changes the gate.
+// M. POST /api/tasks takes turbo; omitted means on. It never changes the gate.
 func TestCreateTaskAcceptsTurbo(t *testing.T) {
 	g := newGateServer(t)
 	for _, tc := range []struct {
@@ -24,7 +24,7 @@ func TestCreateTaskAcceptsTurbo(t *testing.T) {
 	}{
 		{`,"turbo":true`, true},
 		{`,"turbo":false`, false},
-		{``, false},
+		{``, true},
 	} {
 		code, body := g.do(t, "POST", "/api/tasks", `{"description":"turbo create","goal":"`+gateTestGoal+`"`+tc.field+`}`)
 		id, _ := body["id"].(string)
