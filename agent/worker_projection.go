@@ -25,9 +25,11 @@ func workerFullOverviewEnabled() bool {
 }
 
 const (
-	workerProjectionMaxFacts      = 12
-	workerProjectionMaxFindings   = 8
-	workerProjectionFallbackFacts = 5
+	workerProjectionMaxFacts        = 12
+	workerProjectionMaxFindings     = 8
+	workerProjectionMaxFrontier     = 12
+	workerProjectionMaxCapabilities = 8
+	workerProjectionFallbackFacts   = 5
 )
 
 // WorkerIntentProjection is the host- and lineage-scoped subgraph delivered to
@@ -35,12 +37,15 @@ const (
 // long-horizon context growth while keeping graph_overview and list_facts
 // available as pull tools.
 type WorkerIntentProjection struct {
-	IntentID        int64            `json:"intent_id"`
-	TargetHosts     []string         `json:"target_hosts,omitempty"`
-	TargetFacts     []map[string]any `json:"target_facts"`
-	TargetFindings  []map[string]any `json:"target_findings"`
-	OmittedFacts    int              `json:"omitted_facts,omitempty"`
-	OmittedFindings int              `json:"omitted_findings,omitempty"`
+	IntentID             int64             `json:"intent_id"`
+	TargetHosts          []string          `json:"target_hosts,omitempty"`
+	TargetFacts          []map[string]any  `json:"target_facts"`
+	TargetFindings       []map[string]any  `json:"target_findings"`
+	HeldCapabilities     []map[string]any  `json:"held_capabilities,omitempty"`
+	FrontierCells        []db.FrontierCell `json:"frontier_cells,omitempty"`
+	OmittedFacts         int               `json:"omitted_facts,omitempty"`
+	OmittedFindings      int               `json:"omitted_findings,omitempty"`
+	OmittedFrontierCells int               `json:"omitted_frontier_cells,omitempty"`
 	// TaskFields are the graph_overview fields that do not depend on the intent's
 	// host (see overviewTaskFields). They are not part of the projection frame:
 	// renderOverviewSections renders them, which keeps what the operator wrote
@@ -100,21 +105,58 @@ func hostMatchesText(hosts []string, text string) bool {
 	return false
 }
 
+func assetIDsOverlap(anchors []int64, targetSet map[int64]struct{}) bool {
+	if len(anchors) == 0 || len(targetSet) == 0 {
+		return false
+	}
+	for _, id := range anchors {
+		if _, ok := targetSet[id]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func compactHeldCapability(n *db.Node, cap capabilityPayload) map[string]any {
+	m := map[string]any{
+		"id":         n.ID,
+		"holder":     cap.Holder,
+		"verb":       cap.Verb,
+		"object":     cap.Object,
+		"verified":   cap.Verified,
+		"confidence": cap.Confidence,
+	}
+	if cap.Precondition != "" {
+		m["precondition"] = cap.Precondition
+	}
+	if cap.Evidence != "" {
+		m["evidence"] = cap.Evidence
+	}
+	return m
+}
+
 func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.Node) WorkerIntentProjection {
 	proj := WorkerIntentProjection{
 		TargetFacts:    []map[string]any{},
 		TargetFindings: []map[string]any{},
 	}
+	targetAssetSet := map[int64]struct{}{}
 	if intent != nil {
 		proj.IntentID = intent.ID
 		proj.TargetHosts = t.extractIntentHostsFromNode(intent)
+		for _, id := range intentAssetIDs(intent) {
+			if id > 0 {
+				targetAssetSet[id] = struct{}{}
+			}
+		}
 	}
 	if t.ts == nil {
 		return proj
 	}
 
-	// Collect explicitly linked parent/reference node IDs for this intent so
-	// upstream lineage facts are always retained regardless of host string match.
+	// Collect explicitly linked parent/reference node IDs and asset-anchored
+	// fact/finding IDs for this intent so upstream lineage and asset-anchored
+	// observations are retained even when hostnames are not repeated in prose.
 	refSet := map[int64]bool{}
 	if intent != nil && intent.ID > 0 {
 		if ids, _, _, err := t.ts.IntentReferenceIDs(ctx, intent.ID, 0, 32); err == nil {
@@ -123,12 +165,26 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 			}
 		}
 	}
+	anchoredNodes := map[int64]bool{}
+	if len(targetAssetSet) > 0 {
+		ids := make([]int64, 0, len(targetAssetSet))
+		for id := range targetAssetSet {
+			ids = append(ids, id)
+		}
+		if m, err := t.ts.NodeIDsAnchoredToAssets(ids); err == nil {
+			anchoredNodes = m
+		}
+	}
 
-	// 1. Facts: prioritize lineage refs, target-host gate_constant facts, and
-	// target-host facts. When no target hosts can be extracted, fall back to a
-	// small bounded window of the latest facts.
+	hasTargetScope := len(proj.TargetHosts) > 0 || len(targetAssetSet) > 0
+
+	// 1. Facts: prioritize lineage refs, target-host/asset gate_constant facts,
+	// and target-host/asset facts. Retain held capability nodes across hosts in
+	// HeldCapabilities so cross-host state remains visible without pulling in
+	// unrelated host facts. When no target hosts or assets can be extracted,
+	// fall back to a small bounded window of the latest facts.
 	if facts, err := t.ts.ListByKind(db.KindFact, 200); err == nil {
-		var lineage, gateConsts, hostMatched, fallback []map[string]any
+		var lineage, gateConsts, matched, fallback []map[string]any
 		omitted := 0
 		for _, f := range facts {
 			if f.State == "origin" {
@@ -137,7 +193,10 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 			if _, ok := isHypothesisNode(f); ok {
 				continue
 			}
-			if _, ok := isCapabilityNode(f); ok {
+			if cap, ok := isCapabilityNode(f); ok {
+				if cap.Status == "held" && len(proj.HeldCapabilities) < workerProjectionMaxCapabilities {
+					proj.HeldCapabilities = append(proj.HeldCapabilities, compactHeldCapability(f, cap))
+				}
 				continue
 			}
 			cf := compactFact(f)
@@ -145,17 +204,18 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 				lineage = append(lineage, cf)
 				continue
 			}
+			assetHit := anchoredNodes[f.ID] || assetIDsOverlap(f.Anchors, targetAssetSet)
 			if gc, ok := isGateConstantNode(f); ok {
-				if len(proj.TargetHosts) == 0 || hostMatchesText(proj.TargetHosts, gc.Host+" "+gc.Path+" "+string(f.Payload)) {
+				if !hasTargetScope || assetHit || hostMatchesText(proj.TargetHosts, gc.Host+" "+gc.Path+" "+string(f.Payload)) {
 					gateConsts = append(gateConsts, cf)
 					continue
 				}
 				omitted++
 				continue
 			}
-			if len(proj.TargetHosts) > 0 {
-				if hostMatchesText(proj.TargetHosts, string(f.Payload)) {
-					hostMatched = append(hostMatched, cf)
+			if hasTargetScope {
+				if assetHit || hostMatchesText(proj.TargetHosts, string(f.Payload)) {
+					matched = append(matched, cf)
 				} else {
 					omitted++
 				}
@@ -181,8 +241,8 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 		omitted += extraDrop
 		proj.TargetFacts, extraDrop = appendCapped(proj.TargetFacts, gateConsts, workerProjectionMaxFacts)
 		omitted += extraDrop
-		if len(proj.TargetHosts) > 0 {
-			proj.TargetFacts, extraDrop = appendCapped(proj.TargetFacts, hostMatched, workerProjectionMaxFacts)
+		if hasTargetScope {
+			proj.TargetFacts, extraDrop = appendCapped(proj.TargetFacts, matched, workerProjectionMaxFacts)
 		} else {
 			proj.TargetFacts, extraDrop = appendCapped(proj.TargetFacts, fallback, workerProjectionMaxFacts)
 		}
@@ -190,12 +250,12 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 		proj.OmittedFacts = omitted
 	}
 
-	// 2. Findings: retain findings matching target hosts (or latest 5 if hostless)
-	// so workers avoid filing duplicates on the same surface.
+	// 2. Findings: retain findings matching target hosts or asset anchors
+	// (or latest 8 if hostless/assetless) so workers avoid filing duplicates.
 	if findings, err := t.ts.ListByKind(db.KindFinding, 100); err == nil {
 		omitted := 0
 		for _, fd := range findings {
-			matched := len(proj.TargetHosts) == 0 || refSet[fd.ID] || hostMatchesText(proj.TargetHosts, string(fd.Payload))
+			matched := !hasTargetScope || refSet[fd.ID] || anchoredNodes[fd.ID] || assetIDsOverlap(fd.Anchors, targetAssetSet) || hostMatchesText(proj.TargetHosts, string(fd.Payload))
 			if !matched {
 				omitted++
 				continue
@@ -209,7 +269,45 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 		proj.OmittedFindings = omitted
 	}
 
-	// 3. The task and its goal, the goal nodes, the hints and the task
+	// 3. Open coverage frontier cells matching this intent's assets or target
+	// hosts (when the task runs in coverage mode), so the worker knows the exact
+	// surface, risk_area, and actor keys to record via record_coverage.
+	// Load up to the task's hard frontier cap so large tasks never drop an
+	// intent's own asset cells, and prioritize exact asset_id matches before
+	// broader host matches.
+	if !t.coverageDisabled {
+		if rep, err := t.loadCoverageFrontier(db.MaxFrontierCellsPerTask); err == nil && rep != nil && rep.TaskMode == db.TaskModeCoverage {
+			var assetCells, hostCells []db.FrontierCell
+			for _, cell := range rep.TopUncovered {
+				_, assetMatch := targetAssetSet[cell.AssetID]
+				if cell.AssetID > 0 && assetMatch {
+					assetCells = append(assetCells, cell)
+					continue
+				}
+				if !hasTargetScope || hostMatchesText(proj.TargetHosts, cell.Surface) {
+					hostCells = append(hostCells, cell)
+				}
+			}
+			totalMatched := len(assetCells) + len(hostCells)
+			for _, cell := range assetCells {
+				if len(proj.FrontierCells) >= workerProjectionMaxFrontier {
+					break
+				}
+				proj.FrontierCells = append(proj.FrontierCells, cell)
+			}
+			for _, cell := range hostCells {
+				if len(proj.FrontierCells) >= workerProjectionMaxFrontier {
+					break
+				}
+				proj.FrontierCells = append(proj.FrontierCells, cell)
+			}
+			if totalMatched > len(proj.FrontierCells) {
+				proj.OmittedFrontierCells = totalMatched - len(proj.FrontierCells)
+			}
+		}
+	}
+
+	// 4. The task and its goal, the goal nodes, the hints and the task
 	// credentials, as the full overview gives them. Credentials are not filtered
 	// by host: an account declared for a parent domain serves its subdomains.
 	proj.TaskFields = t.overviewTaskFields(ctx)
