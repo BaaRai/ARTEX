@@ -45,6 +45,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request.Method == http.MethodConnect || f.Request.URL == nil {
 		return
 	}
+	if s.t != nil {
+		s.t.rememberFlowTask(f)
+	}
 	if otherUpstream(f) {
 		f.UseSeparateClient = true
 	}
