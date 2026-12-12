@@ -1,3 +1,5 @@
+import { createRecordHistoryCache } from "@/hooks/record-history-cache.ts";
+
 import { initialLLMRecordsPageState, llmRecordsPageReducer } from "./llm-records-page.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -57,4 +59,76 @@ test("deleting a task's records resets the view and bumps the reload tick", () =
   assert.deepEqual([s.detail.selected, s.detail.data], [null, null]);
   assert.equal(s.deleteDialogOpen, false);
   assert.deepEqual(s.requests.deleteTask, { pending: false, error: "" });
+});
+
+test("filter change clears stale rows and listLoadFailed keeps list empty with error", () => {
+  const loaded = reduce([
+    { type: "taskFilterChanged", task: "task-a" },
+    { type: "list/loadStarted" },
+    { type: "list/loaded", items: [{ id: 1, task_id: "task-a" }], total: 1 },
+    { type: "list/loadFinished" },
+  ]);
+  assert.equal(loaded.list.items.length, 1);
+
+  const switched = llmRecordsPageReducer(loaded, { type: "taskFilterChanged", task: "task-b" });
+  assert.deepEqual(switched.list, { items: [], total: 0, loading: false, loaded: false });
+  assert.equal(switched.listError, "");
+
+  const failed = reduce([{ type: "list/loadStarted" }, { type: "listLoadFailed", error: "502 bad gateway" }], switched);
+  assert.deepEqual(failed.list, { items: [], total: 0, loading: false, loaded: false });
+  assert.equal(failed.listError, "502 bad gateway");
+
+  const retried = llmRecordsPageReducer(failed, { type: "reloadRequested" });
+  assert.equal(retried.listError, "");
+  assert.equal(retried.reloadTick, 1);
+});
+
+test("late recordingLoaded does not overwrite a user toggle", () => {
+  const toggled = reduce([
+    { type: "recordingToggleStarted", on: true },
+    { type: "recordingSaved", enabled: true },
+    { type: "recordingToggleFinished" },
+  ]);
+  assert.deepEqual(toggled.recording, { enabled: true, known: true, busy: false });
+
+  const afterLateRead = llmRecordsPageReducer(toggled, { type: "recordingLoaded", enabled: false });
+  assert.deepEqual(afterLateRead.recording, { enabled: true, known: true, busy: false });
+
+  const inFlight = llmRecordsPageReducer(initialLLMRecordsPageState, { type: "recordingToggleStarted", on: true });
+  const lateDuringFlight = llmRecordsPageReducer(inFlight, { type: "recordingLoaded", enabled: false });
+  assert.deepEqual(lateDuringFlight.recording, { enabled: true, known: true, busy: true });
+});
+
+test("detailLoadFailed records error and clears stale payload", () => {
+  const failed = reduce([
+    { type: "recordSelected", record: { id: 9 } },
+    { type: "detailLoadStarted" },
+    { type: "detailLoadFailed", error: "404 not found" },
+  ]);
+  assert.equal(failed.detail.loading, false);
+  assert.equal(failed.detail.data, null);
+  assert.equal(failed.detail.error, "404 not found");
+
+  const reloaded = llmRecordsPageReducer(failed, { type: "detailLoadStarted" });
+  assert.equal(reloaded.detail.error, "");
+  assert.equal(reloaded.detail.loading, true);
+});
+
+test("recordHistoryCache evicts deleted task rows without touching other tasks or routes", () => {
+  const cache = createRecordHistoryCache(3);
+  cache.remember("/function/llm-records:record:1", { id: 1, task_id: "task-a" });
+  cache.remember("/function/llm-records:record:2", { id: 2, task_id: "task-b" });
+  cache.remember("/function/commands:command:1", { id: 1, task_id: "task-a" });
+
+  cache.evict("/function/llm-records:record:", (row) => row.task_id === "task-a");
+
+  assert.equal(cache.get("/function/llm-records:record:1"), undefined);
+  assert.deepEqual(cache.get("/function/llm-records:record:2"), { id: 2, task_id: "task-b" });
+  assert.deepEqual(cache.get("/function/commands:command:1"), { id: 1, task_id: "task-a" });
+
+  // Bounded LRU eviction still drops the oldest entry once over limit.
+  cache.remember("/function/llm-records:record:3", { id: 3, task_id: "task-c" });
+  cache.remember("/function/llm-records:record:4", { id: 4, task_id: "task-d" });
+  assert.equal(cache.get("/function/llm-records:record:2"), undefined);
+  assert.deepEqual(cache.get("/function/llm-records:record:4"), { id: 4, task_id: "task-d" });
 });
