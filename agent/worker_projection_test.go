@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -355,5 +356,13 @@ func TestWorkerIntentProjectionIncludesAssetAnchoredFactsFrontierAndCapabilities
 	}
 	if strings.Contains(rendered, "other.beta.test") {
 		t.Fatalf("unrelated host leaked into projection:\n%s", rendered)
+	}
+}
+
+func TestIntentAssetIDsAcceptsLegacyStringIDsAndDeduplicates(t *testing.T) {
+	intent := &db.Node{Payload: []byte(`{"asset_ids":["42",42,0,"-1","not-an-id"]}`)}
+	got := intentAssetIDs(intent)
+	if !slices.Equal(got, []int64{42}) {
+		t.Fatalf("intentAssetIDs() = %v, want [42]", got)
 	}
 }
