@@ -210,7 +210,10 @@ func buildS3Client(ctx context.Context, cfg s3StorageConfig, useTor bool) (*s3.C
 	}
 
 	httpClient := awshttp.NewBuildableClient().WithTransportOptions(func(t *http.Transport) {
-		t.ResponseHeaderTimeout = 60 * time.Second
+		t.ResponseHeaderTimeout = 5 * time.Minute
+		t.MaxIdleConns = 32
+		t.MaxIdleConnsPerHost = 16
+		t.IdleConnTimeout = 90 * time.Second
 		if cfg.InsecureSkipVerify {
 			if t.TLSClientConfig == nil {
 				t.TLSClientConfig = &tls.Config{}
@@ -298,8 +301,8 @@ func buildS3Runtime(ctx context.Context, cfg s3StorageConfig) (*s3Runtime, error
 		}
 	}
 	uploader := manager.NewUploader(uploadClient, func(u *manager.Uploader) {
-		u.PartSize = 10 * 1024 * 1024 // 10 MiB parts for streaming multi-GB uploads
-		u.Concurrency = 3
+		u.PartSize = 5 * 1024 * 1024 // 5 MiB parts for reliable streaming over WAN/VPN tunnels
+		u.Concurrency = 2
 	})
 	return &s3Runtime{cfg: cfg, client: readClient, uploadClient: uploadClient, uploader: uploader, cipher: cipher}, nil
 }
