@@ -31,9 +31,6 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request == nil || f.ConnContext == nil || f.ConnContext.ClientConn == nil {
 		return
 	}
-	if s.t != nil {
-		s.t.rememberFlowTask(f)
-	}
 	id := f.ConnContext.ClientConn.Id
 	auth := f.Request.Header.Get("Proxy-Authorization")
 	if egress.IsPaceMarker(auth) {
@@ -47,6 +44,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	f.Request.Header.Del("Proxy-Authorization")
 	if f.Request.Method == http.MethodConnect || f.Request.URL == nil {
 		return
+	}
+	if s.t != nil {
+		s.t.rememberFlowTask(f)
 	}
 	if otherUpstream(f) {
 		f.UseSeparateClient = true

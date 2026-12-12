@@ -502,6 +502,9 @@ func (s *sink) Request(f *mproxy.Flow) {
 // the plain record.
 func (s *sink) Response(f *mproxy.Flow) {
 	if f.Request == nil || f.Response == nil {
+		if s.t != nil {
+			s.t.forgetFlowTask(f)
+		}
 		return
 	}
 	if _, bypassed := s.bypass.LoadAndDelete(keyOf(f)); bypassed {
@@ -644,6 +647,9 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
 	if f != nil {
 		s.bypass.Delete(keyOf(f))
+		if s.t != nil {
+			s.t.forgetFlowTask(f)
+		}
 		if snap := s.t.snaps.take(keyOf(f)); snap != nil && snap.requestRewritten() {
 			ids := snap.appliedRuleIDs()
 			for _, id := range ids {
@@ -670,6 +676,7 @@ func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Read
 		return in
 	}
 	s.bypass.Delete(keyOf(f))
+	s.t.forgetFlowTask(f)
 	snap := s.t.snaps.take(keyOf(f))
 	if snap == nil {
 		return in

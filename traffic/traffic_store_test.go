@@ -513,7 +513,7 @@ func TestQueryHostDefaultPort(t *testing.T) {
 	tr.record(v6)
 	ws := newFlow("x", "GET", "/", nil, nil)
 	ws.Request.URL, _ = url.Parse("https://chat.example.com/socket")
-	if _, err := tr.recordStreamStart(flowRequestView(ws.Request), responseView{}, "websocket", nil); err != nil {
+	if _, err := tr.recordStreamStart(flowRequestView(ws.Request), responseView{}, "websocket", nil, ""); err != nil {
 		t.Fatal(err)
 	}
 
