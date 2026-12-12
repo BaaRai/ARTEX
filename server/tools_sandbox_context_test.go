@@ -17,7 +17,10 @@ func TestToolResolveWithholdsCustomToolsWithoutSandboxContext(t *testing.T) {
 	pg := openToolsPG(t)
 	wireTools(pg, nil)
 	t.Cleanup(func() { agent.SetToolResolve(nil) })
-	wireAgentAugment(pg, t.TempDir(), func() ([]actool.CoreTool, map[string][]string) {
+	wireAgentAugment(pg, t.TempDir(), func(ctx context.Context) ([]actool.CoreTool, map[string][]string) {
+		if agent.SandboxContextMissing(ctx) {
+			return nil, nil
+		}
 		return nil, map[string][]string{"t805_command": {"worker"}}
 	}, ExecPrivilege{}, nil)
 	t.Cleanup(func() { agent.SetToolAugment(nil) })
@@ -70,4 +73,23 @@ func TestToolResolveWithholdsCustomToolsWithoutSandboxContext(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("standalone_host_tools_omits_custom_before_resolve", func(t *testing.T) {
+		srv := &Server{m: &Manager{pg: pg}}
+		gotStandalone, defStandalone := srv.hostTools(context.Background())
+		for key := range keys {
+			if _, ok := names(gotStandalone)[key]; ok {
+				t.Errorf("hostTools(standalone) assembled custom tool %s", key)
+			}
+		}
+		if len(defStandalone) != 0 {
+			t.Errorf("hostTools(standalone) returned deferred custom tools: %v", defStandalone)
+		}
+		gotSandboxed, _ := srv.hostTools(sandboxed)
+		for key := range keys {
+			if _, ok := names(gotSandboxed)[key]; !ok {
+				t.Errorf("hostTools(sandboxed) missing custom tool %s", key)
+			}
+		}
+	})
 }
