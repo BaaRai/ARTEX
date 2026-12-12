@@ -1103,7 +1103,7 @@ func workerKVMSpec(gid int) (devices []map[string]string, groups []string) {
 	devices = []map[string]string{{
 		"PathOnHost":        "/dev/kvm",
 		"PathInContainer":   "/dev/kvm",
-		"CgroupPermissions": "rwm",
+		"CgroupPermissions": "rw",
 	}}
 	if gid > 0 {
 		groups = []string{strconv.Itoa(gid)}

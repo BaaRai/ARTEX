@@ -10,7 +10,7 @@ func TestWorkerKVMSpec(t *testing.T) {
 		t.Fatalf("devices = %v", devices)
 	}
 	d := devices[0]
-	if d["PathOnHost"] != "/dev/kvm" || d["PathInContainer"] != "/dev/kvm" || d["CgroupPermissions"] != "rwm" {
+	if d["PathOnHost"] != "/dev/kvm" || d["PathInContainer"] != "/dev/kvm" || d["CgroupPermissions"] != "rw" {
 		t.Fatalf("device = %v", d)
 	}
 	if len(groups) != 1 || groups[0] != "108" {
@@ -18,5 +18,8 @@ func TestWorkerKVMSpec(t *testing.T) {
 	}
 	if _, g := workerKVMSpec(0); len(g) != 0 {
 		t.Fatalf("gid 0 must add no group, got %v", g)
+	}
+	if _, g := workerKVMSpec(-1); len(g) != 0 {
+		t.Fatalf("negative gid must add no group, got %v", g)
 	}
 }
