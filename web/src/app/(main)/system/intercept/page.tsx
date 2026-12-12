@@ -188,10 +188,6 @@ function JudgeCard() {
     if (cfg.enabled) void loadUsage();
   }, [cfg.enabled, loadUsage]);
 
-  function patch(p: Partial<JudgeConfig>) {
-    dispatch({ type: "configChanged", patch: p });
-  }
-
   async function save() {
     dispatch({ type: "request/started", key: "save" });
     try {
@@ -245,7 +241,11 @@ function JudgeCard() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className="text-xs text-muted-foreground">{cfg.enabled ? t("Enabled") : t("Disabled")}</span>
-          <Switch checked={cfg.enabled} disabled={loading} onCheckedChange={(v) => patch({ enabled: v })} />
+          <Switch
+            checked={cfg.enabled}
+            disabled={loading}
+            onCheckedChange={(v) => dispatch({ type: "configChanged", patch: { enabled: v } })}
+          />
         </div>
       </div>
 
@@ -304,7 +304,7 @@ function JudgeCard() {
               <Textarea
                 className="min-h-[22rem] flex-1 resize-none font-mono text-xs leading-relaxed"
                 value={cfg.prompt}
-                onChange={(e) => patch({ prompt: e.target.value })}
+                onChange={(e) => dispatch({ type: "configChanged", patch: { prompt: e.target.value } })}
                 placeholder={t("Leave empty to use the built-in template")}
                 spellCheck={false}
               />
@@ -322,7 +322,10 @@ function JudgeCard() {
                   {t("Judge model and policy")}
                 </p>
                 <Field label={t("Approval model")}>
-                  <Select value={String(cfg.profile_id || 0)} onValueChange={(v) => patch({ profile_id: Number(v) })}>
+                  <Select
+                    value={String(cfg.profile_id || 0)}
+                    onValueChange={(v) => dispatch({ type: "configChanged", patch: { profile_id: Number(v) } })}
+                  >
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
@@ -337,7 +340,12 @@ function JudgeCard() {
                   </Select>
                 </Field>
                 <Field label={t("Judge mode")}>
-                  <Select value={cfg.mode ?? "closed"} onValueChange={(v) => patch({ mode: v as JudgeConfig["mode"] })}>
+                  <Select
+                    value={cfg.mode ?? "closed"}
+                    onValueChange={(v) =>
+                      dispatch({ type: "configChanged", patch: { mode: v as JudgeConfig["mode"] } })
+                    }
+                  >
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
@@ -356,14 +364,16 @@ function JudgeCard() {
                     value={cfg.timeout_seconds}
                     onChange={(e) => {
                       const n = parseInt(e.target.value, 10);
-                      if (n > 0) patch({ timeout_seconds: n });
+                      if (n > 0) dispatch({ type: "configChanged", patch: { timeout_seconds: n } });
                     }}
                   />
                 </Field>
                 <Field label={t("When the model fails (error / timeout / unparsable)")}>
                   <Select
                     value={cfg.fail_action}
-                    onValueChange={(v) => patch({ fail_action: v as JudgeConfig["fail_action"] })}
+                    onValueChange={(v) =>
+                      dispatch({ type: "configChanged", patch: { fail_action: v as JudgeConfig["fail_action"] } })
+                    }
                   >
                     <SelectTrigger>
                       <SelectValue />
@@ -390,14 +400,19 @@ function JudgeCard() {
                     value={cfg.ask_timeout_seconds}
                     onChange={(e) => {
                       const n = parseInt(e.target.value, 10);
-                      if (n > 0) patch({ ask_timeout_seconds: n });
+                      if (n > 0) dispatch({ type: "configChanged", patch: { ask_timeout_seconds: n } });
                     }}
                   />
                 </Field>
                 <Field label={t("Default action after timeout")}>
                   <Select
                     value={cfg.ask_timeout_action}
-                    onValueChange={(v) => patch({ ask_timeout_action: v as JudgeConfig["ask_timeout_action"] })}
+                    onValueChange={(v) =>
+                      dispatch({
+                        type: "configChanged",
+                        patch: { ask_timeout_action: v as JudgeConfig["ask_timeout_action"] },
+                      })
+                    }
                   >
                     <SelectTrigger>
                       <SelectValue />
@@ -483,16 +498,19 @@ export default function InterceptPage() {
 
   // ---- rule handlers ----
 
+  const draft = React.useRef<RuleForm | null>(null);
+  React.useEffect(() => {
+    if (open && !editing) draft.current = form;
+  }, [open, editing, form]);
+
   function set(patch: Partial<RuleForm>) {
+    if (!editing) draft.current = { ...form, ...patch };
     dispatch({ type: "formFieldChanged", patch });
   }
 
   function openNew() {
     dispatch({ type: "newRuleOpened" });
-  }
-
-  function openEdit(rule: InterceptRule) {
-    dispatch({ type: "editRuleOpened", rule });
+    if (draft.current) dispatch({ type: "formFieldChanged", patch: draft.current });
   }
 
   async function handleSave() {
@@ -512,6 +530,7 @@ export default function InterceptPage() {
       } else {
         await api.createInterceptRule(form);
         toast.success(t("Rule created"));
+        draft.current = null;
       }
       dispatch({ type: "editorChanged", patch: { open: false } });
       void load();
@@ -554,10 +573,6 @@ export default function InterceptPage() {
     } finally {
       dispatch({ type: "request/finished", key: "scopeLoad" });
     }
-  }
-
-  function toggleTool(key: string, val: boolean) {
-    dispatch({ type: "scopeToolChecked", key, checked: val });
   }
 
   async function saveScope() {
@@ -706,7 +721,12 @@ export default function InterceptPage() {
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center justify-end gap-0.5">
-                            <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => openEdit(rule)}>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7"
+                              onClick={() => dispatch({ type: "editRuleOpened", rule })}
+                            >
                               <PencilIcon className="h-3.5 w-3.5" />
                             </Button>
                             <Button
@@ -921,7 +941,13 @@ export default function InterceptPage() {
           </div>
 
           <SheetFooter className="border-t px-6 py-4 flex-row justify-end gap-2">
-            <Button variant="outline" onClick={() => dispatch({ type: "editorChanged", patch: { open: false } })}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (!editing) draft.current = null;
+                dispatch({ type: "editorChanged", patch: { open: false } });
+              }}
+            >
               {t("Cancel")}
             </Button>
             <Button onClick={handleSave} disabled={saving}>
@@ -965,7 +991,7 @@ export default function InterceptPage() {
                         <Switch
                           id={`scope-${tool.key}`}
                           checked={enabledTools.has(tool.key)}
-                          onCheckedChange={(v) => toggleTool(tool.key, v)}
+                          onCheckedChange={(v) => dispatch({ type: "scopeToolChecked", key: tool.key, checked: v })}
                         />
                         <label htmlFor={`scope-${tool.key}`} className="flex-1 min-w-0 cursor-pointer">
                           <div className="flex items-center gap-1.5">

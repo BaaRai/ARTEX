@@ -123,6 +123,7 @@ const decidedByLabels: Record<string, string> = {
   rule: t("Rule"),
   model: t("Model"),
   system: t("System"),
+  turbo: t("Turbo"),
 };
 
 // decided_by is shown exactly as stored, so a row always sits under the
@@ -134,6 +135,15 @@ function DecidedByBadge({ row }: { row: InterceptApprovalRow }) {
     return (
       <Badge variant="outline" className="text-muted-foreground">
         {t("Legacy")}
+      </Badge>
+    );
+  }
+  // A Turbo decision was accepted automatically by the task's Turbo mode, not by a person: it gets its
+  // own colour so it never reads as a human approval.
+  if (row.decided_by === "turbo") {
+    return (
+      <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-300">
+        {decidedByLabels.turbo}
       </Badge>
     );
   }
@@ -949,8 +959,6 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     };
   }, [load]);
 
-  const changePageSize = (next: number) => dispatch({ type: "pagination/sizeChanged", size: next });
-
   const changeFilter = (next: InterceptApprovalFilter) => {
     // An in-flight response for the old filter must not repopulate the table.
     request.current++;
@@ -1145,6 +1153,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
                 <SelectItem value="human">{t("Human")}</SelectItem>
                 <SelectItem value="rule">{t("Rule")}</SelectItem>
                 <SelectItem value="system">{t("System")}</SelectItem>
+                <SelectItem value="turbo">{t("Turbo")}</SelectItem>
               </SelectGroup>
             </SelectContent>
           </Select>
@@ -1302,7 +1311,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
             pageSize={pageSize}
             total={total}
             onPageChange={(next) => dispatch({ type: "pagination/pageChanged", page: next })}
-            onPageSizeChange={changePageSize}
+            onPageSizeChange={(size) => dispatch({ type: "pagination/sizeChanged", size })}
             pageSizeOptions={[10, 20, 50]}
           />
         ) : null}

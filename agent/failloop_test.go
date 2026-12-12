@@ -8,12 +8,13 @@ import (
 
 func TestFailLoopDetector(t *testing.T) {
 	type step struct {
-		id      string
-		tool    string
-		input   string
-		output  string
-		isError bool
-		want    bool // onToolResult returns a *FailLoopError on this step
+		id        string
+		tool      string
+		input     string
+		output    string
+		isError   bool
+		noToolUse bool
+		want      bool // onToolResult returns a *FailLoopError on this step
 	}
 	cases := []struct {
 		name  string
@@ -31,7 +32,7 @@ func TestFailLoopDetector(t *testing.T) {
 			name: "two_failures_do_not_trigger",
 			steps: []step{
 				{id: "1", tool: "Bash", input: `{"command":"ls /nope"}`, output: "missing", isError: true},
-				{id: "2", tool: "Bash", input: `{"command":"ls /nope"}`, output: "missing"},
+				{id: "2", tool: "Bash", input: `{"command":"ls /nope"}`, output: "missing", isError: true},
 			},
 		},
 		{
@@ -102,7 +103,9 @@ func TestFailLoopDetector(t *testing.T) {
 			name: "results_without_a_pending_call_are_ignored",
 			steps: []step{
 				{id: "1", tool: "Bash", input: `{"command":"ls /nope"}`, output: "missing", isError: true},
-				{id: "x", tool: "Bash", input: `{"command":"ls /nope"}`, output: "orphan result", isError: true},
+				{id: "x1", output: "orphan result", isError: true, noToolUse: true},
+				{id: "x2", output: "orphan result", isError: true, noToolUse: true},
+				{id: "x3", output: "orphan result", isError: true, noToolUse: true},
 				{id: "2", tool: "Bash", input: `{"command":"ls /nope"}`, output: "missing", isError: true},
 			},
 		},
@@ -127,7 +130,9 @@ func TestFailLoopDetector(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newFailLoopDetector()
 			for i, st := range tc.steps {
-				d.onToolUse(st.id, st.tool, st.input)
+				if !st.noToolUse {
+					d.onToolUse(st.id, st.tool, st.input)
+				}
 				got := d.onToolResult(st.id, st.output, st.isError)
 				if (got != nil) != st.want {
 					t.Fatalf("step %d (%s): got triggered=%v (err=%v), want %v", i, st.tool, got != nil, got, st.want)

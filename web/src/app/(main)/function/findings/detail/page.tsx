@@ -12,6 +12,7 @@ import { CopyButton } from "@/components/copy-button";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
+import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -190,7 +191,7 @@ function FindingDetailInner() {
       <div className="flex-1 p-4 lg:p-6">
         {/* Overview: left (digest + evidence) / right (status panel) */}
         <TabsContent value="overview" className="mt-0">
-          <div className="grid gap-4 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             {/* Left column */}
             <div className="flex flex-col gap-4 lg:col-span-2">
               <Card>
@@ -208,9 +209,12 @@ function FindingDetailInner() {
                 </CardHeader>
                 <CardContent>
                   {finding.evidence ? (
-                    <pre className="max-h-[46vh] overflow-auto rounded-md bg-muted px-3 py-2 font-mono text-xs whitespace-pre-wrap">
-                      {finding.evidence}
-                    </pre>
+                    <ScrollToEndArea
+                      contentKey={finding.evidence}
+                      viewportClassName="max-h-[46vh] rounded-md bg-muted px-3 py-2"
+                    >
+                      <pre className="font-mono text-xs whitespace-pre-wrap">{finding.evidence}</pre>
+                    </ScrollToEndArea>
                   ) : (
                     <p className="text-sm text-muted-foreground">{t("(no evidence)")}</p>
                   )}
@@ -258,7 +262,12 @@ function FindingDetailInner() {
                     </Alert>
                   ) : null}
                   {finding.report ? (
-                    <Markdown text={finding.report} />
+                    <ScrollToEndArea
+                      contentKey={finding.report}
+                      viewportClassName="max-h-[60vh] rounded-md border bg-muted/20 p-4"
+                    >
+                      <Markdown text={finding.report} />
+                    </ScrollToEndArea>
                   ) : (
                     <p className="text-sm text-muted-foreground">{t("No detailed report yet.")}</p>
                   )}
@@ -362,7 +371,9 @@ function FindingDetailInner() {
                 {/* Vulnerability type */}
                 <FieldRow label={t("Vulnerability type")}>
                   {finding.vulnclass ? (
-                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{finding.vulnclass}</code>
+                    <code className="wrap-anywhere rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+                      {finding.vulnclass}
+                    </code>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
@@ -375,7 +386,7 @@ function FindingDetailInner() {
                       {finding.assets.map((a) => (
                         <code
                           key={a.id}
-                          className="max-w-[16rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
+                          className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs sm:max-w-[16rem]"
                           title={`${a.type} · ${a.label}`}
                         >
                           {a.label}
@@ -392,7 +403,7 @@ function FindingDetailInner() {
                   {finding.task_id ? (
                     <Link
                       href={`/function/tasks/detail?id=${finding.task_id}`}
-                      className="inline-flex max-w-[16rem] items-center gap-1 text-primary hover:underline"
+                      className="inline-flex max-w-full items-center gap-1 text-primary hover:underline sm:max-w-[16rem]"
                       title={finding.task_description}
                     >
                       <span className="truncate">{finding.task_description || `#${finding.task_id}`}</span>

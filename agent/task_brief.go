@@ -127,10 +127,20 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 			}
 			cf := compactFact(f)
 			summ, _ := cf["summary"].(string)
-			brief.LastFacts = append(brief.LastFacts, map[string]any{
+			entry := map[string]any{
 				"id":      f.ID,
 				"summary": truncOutput(strings.TrimSpace(summ), 160),
-			})
+			}
+			if outcome, ok := cf["outcome"]; ok {
+				entry["outcome"] = outcome
+			}
+			if scope, ok := cf["observation_scope"]; ok {
+				entry["observation_scope"] = scope
+			}
+			if warn, ok := cf["scope_warning"]; ok {
+				entry["scope_warning"] = warn
+			}
+			brief.LastFacts = append(brief.LastFacts, entry)
 		}
 	}
 

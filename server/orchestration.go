@@ -42,6 +42,7 @@ func jsonResult(v any) (actool.Result, error) {
 //nolint:unused // used as the hostTools provider in wireAgentAugment
 func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
+	tools = append(tools, s.dnslogTool())
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
 	custom, err := s.customTools()
@@ -376,6 +377,8 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
 				InterceptRules:       blockRules,
 				TargetGate:           gate,
+				Turbo:                true,
+				TurboChangedBy:       "system",
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -395,7 +398,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 }
 
 func (s *Server) toolPauseTask() actool.CoreTool {
-	return wrTool("pause_task", "Pause the given task (stops its planner/worker loops).",
+	return wrTool("pause_task", "Pause the given task by stopping its active planner and worker loops while preserving all graph progress and artifacts. Reversible via operator resume or adding a new goal with set_goals.",
 		objSchema(map[string]any{"task_id": strParam("the id of the task to pause")}, "task_id"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -706,8 +709,11 @@ func (s *Server) seedTaskScopeDescription() {
 		if seed.Key != "add_task_scope" {
 			continue
 		}
+		previousCoverageDescription := strings.Replace(seed.Desc,
+			"it is the denominator of asset test coverage; this tool does not grant network access. In Docker mode the proxy enforces operator-approved scope; use network_access for a network approval request.",
+			"it is the denominator of asset test coverage; nothing blocks a tool call outside it.", 1)
 		_, err := s.m.pg.Exec(`UPDATE tools SET description=$1,updated_at=now()
-WHERE key='add_task_scope' AND system AND description=$2`, seed.Desc, oldTaskScopeDescription)
+WHERE key='add_task_scope' AND system AND description IN ($2,$3)`, seed.Desc, oldTaskScopeDescription, previousCoverageDescription)
 		if err != nil {
 			log.Printf("[tools] upgrade add_task_scope description: %v", err)
 		}

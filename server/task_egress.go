@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,6 +21,11 @@ const (
 	egressTailBytes  = 256 << 10
 	egressMaxEntries = 100
 )
+
+// taskEgressScopeErrorLabel is what the card shows when the task scope cannot
+// be read (#1066): the raw error text (Postgres messages, table names) goes to
+// the server log instead of the response, which the operator's browser reads.
+const taskEgressScopeErrorLabel = "The task scope could not be read; see the server log."
 
 type taskEgressResponse struct {
 	SandboxMode      string                   `json:"sandbox_mode"`
@@ -58,7 +64,9 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 	pg := s.m.PG()
 	info, scopeErr := taskSandboxRunInfoChecked(pg, s.m.dir, id)
 	if scopeErr != nil {
-		resp.ScopeError = scopeErr.Error()
+		// Raw error text stays server-side; the card gets the generic label.
+		log.Printf("[task %s] egress scope read failed: %v", id, scopeErr)
+		resp.ScopeError = taskEgressScopeErrorLabel
 	}
 	if len(info.ScopeDomains) > 0 {
 		resp.Domains = info.ScopeDomains
@@ -74,7 +82,7 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 // countTaskAllowRules reports the task's enabled allow rules that actually grant
 // egress. Only these kinds are folded into the allowlist (server/sandbox.go);
 // exact_url and the fuzzy kinds match tool-call interception, not connections.
-// A read error counts as 0: the same error already lands in scope_error.
+// A read error counts as 0: the same error is already in the server log.
 func countTaskAllowRules(pg *db.DB, tid int64) int {
 	if pg == nil {
 		return 0
@@ -91,6 +99,11 @@ func countTaskAllowRules(pg *db.DB, tid int64) int {
 // under the server's data dir). Any error leaves the log reported as unwritten
 // so the caller can say the audit trail is missing.
 func tailEgressLog(dataDir, taskID string) (written bool, size int64, mtime string, entries []sandbox.EgressLogEntry, truncated bool) {
+	return tailEgressLogN(dataDir, taskID, egressMaxEntries)
+}
+
+// tailEgressLogN is tailEgressLog keeping at most maxEntries records.
+func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size int64, mtime string, entries []sandbox.EgressLogEntry, truncated bool) {
 	entries = []sandbox.EgressLogEntry{}
 	root, err := os.OpenRoot(dataDir)
 	if err != nil {
@@ -148,8 +161,8 @@ func tailEgressLog(dataDir, taskID string) (written bool, size int64, mtime stri
 		}
 		entries = append(entries, e)
 	}
-	if len(entries) > egressMaxEntries {
-		entries = entries[len(entries)-egressMaxEntries:]
+	if len(entries) > maxEntries {
+		entries = entries[len(entries)-maxEntries:]
 		truncated = true
 	}
 	return
