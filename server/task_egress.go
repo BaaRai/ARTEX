@@ -99,6 +99,11 @@ func countTaskAllowRules(pg *db.DB, tid int64) int {
 // under the server's data dir). Any error leaves the log reported as unwritten
 // so the caller can say the audit trail is missing.
 func tailEgressLog(dataDir, taskID string) (written bool, size int64, mtime string, entries []sandbox.EgressLogEntry, truncated bool) {
+	return tailEgressLogN(dataDir, taskID, egressMaxEntries)
+}
+
+// tailEgressLogN is tailEgressLog keeping at most maxEntries records.
+func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size int64, mtime string, entries []sandbox.EgressLogEntry, truncated bool) {
 	entries = []sandbox.EgressLogEntry{}
 	root, err := os.OpenRoot(dataDir)
 	if err != nil {
@@ -156,8 +161,8 @@ func tailEgressLog(dataDir, taskID string) (written bool, size int64, mtime stri
 		}
 		entries = append(entries, e)
 	}
-	if len(entries) > egressMaxEntries {
-		entries = entries[len(entries)-egressMaxEntries:]
+	if len(entries) > maxEntries {
+		entries = entries[len(entries)-maxEntries:]
 		truncated = true
 	}
 	return
