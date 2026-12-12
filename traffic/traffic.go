@@ -326,10 +326,13 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err := checkCATree(dir); err != nil {
 		return nil, fmt.Errorf("check the MITM CA directory: %w", err)
 	}
-	for _, d := range []string{dir, filepath.Join(dir, "_index"), filepath.Join(dir, "_ca")} {
+	for _, d := range []string{dir, filepath.Join(dir, "_ca")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
 		}
+	}
+	if err := prepareIndex(dir); err != nil {
+		return nil, fmt.Errorf("protect traffic index: %w", err)
 	}
 	blobsRoot := filepath.Join(dir, "_blobs")
 	if err := os.MkdirAll(blobsRoot, 0o700); err != nil {
