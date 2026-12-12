@@ -558,7 +558,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				if ctx.Err() != nil {
 					finishStatus, finishReason = "stopped", "retest stopped or service shut down"
 				}
-				s.finishRetest(r.ID, finishStatus, finishReason)
+				s.finishRetest(r.ID, r.FindingID, finishStatus, finishReason)
 			}()
 			if ctx.Err() != nil {
 				return
