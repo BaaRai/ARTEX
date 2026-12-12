@@ -18,6 +18,32 @@
 - **Describe the change.** State the problem, the behavior change and what you tested. A pull request with no description is a request for changes.
 - **Provider support stays generic.** Any OpenAI- or Anthropic-compatible endpoint works through a model profile; provider convenience goes in as a neutral preset (name and base URL) or a docs recipe, with no vendor logos, promotional codes, baked vendor endpoints, or vendor-specific environment variables. A new wire format needs a schema migration, a profile save/load test, and a live connection test.
 
+## Checking the web app
+
+Use Node 22 and run `bash scripts/verify.sh --web-only --keep-going` from the
+repository root. This checks TypeScript and runs every `test:*` script in
+`web/package.json`. The failure summary gives the command to rerun each
+failed check. Omit `--keep-going` to stop at the first failure.
+
+Add `--full` for Biome and the static build. Use a checkout with LF line
+endings for Biome and a POSIX shell for the static build. To reproduce a
+clean CI install, run `(cd web && npm ci)` first. The verifier reuses an
+existing `web/node_modules` unless the lockfile is newer.
+
+For each new `test:*` script, add a matching `npm run test:…` step to the
+`web` job in `.github/workflows/ci.yml`. Run `bash scripts/test-verify.sh`
+to check that the local and CI commands agree without installing dependencies.
+
+## Checking Go dependencies
+
+The main CI job and release builds use the Go version in `go.mod`. Before building, CI and
+`scripts/verify.sh --go-only` run `go mod tidy -diff` to report stale module
+files and `go mod verify` to check the downloaded module cache for changes.
+If the first check shows a diff, run `go mod tidy` with the project's Go version
+and review the changes to `go.mod` and `go.sum` together. If every line of
+`go.sum` shows up as changed in an existing Windows checkout, save it with LF
+line endings and repeat the check.
+
 ## Updating Docker image pins
 
 The Dockerfile and the PostgreSQL service in `docker-compose.yml` use a readable tag followed

@@ -60,6 +60,23 @@ test("an exhausted page stays exhausted on live updates, even if the first ID ex
   assert.equal(s.hasMore, false);
 });
 
+test("loading history at the live cap keeps it across both single and batched arrivals until reset", () => {
+  const expanded = reduce([
+    live(...rows(201, LIVE_LINES_MAX - 200)),
+    { type: "olderLoaded", items: rows(1, 200), hasMore: false },
+    { type: "lineReceived", line: line(LIVE_LINES_MAX + 1, { db_id: LIVE_LINES_MAX + 1 }) },
+    live(...rows(LIVE_LINES_MAX + 2, 2)),
+  ]);
+  assert.equal(expanded.lines.length, LIVE_LINES_MAX + 3);
+  assert.equal(expanded.beforeId, 1);
+  assert.equal(expanded.hasMore, false);
+  for (const reset of [{ type: "cleared" }, { type: "linesReplaced", lines: [] }]) {
+    const tail = reduce([reset, live(...rows(1, LIVE_LINES_MAX + 1))], expanded);
+    assert.equal(tail.lines.length, LIVE_LINES_MAX);
+    assert.equal(tail.beforeId, 2);
+  }
+});
+
 test("history pagination stops when the window is full and the next live line displaces just one row", () => {
   const s = reduce([
     live(...rows(3001, LIVE_LINES_MAX)),
