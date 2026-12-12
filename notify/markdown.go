@@ -75,6 +75,10 @@ func markdownText(s string, maxRunes int) string {
 	return markdownEscape(OneLine(s, maxRunes))
 }
 
+// markdownLabel escapes a severity label for a Markdown body (see
+// withSeverityEscaped).
+func markdownLabel(s string) string { return markdownText(s, 0) }
+
 // markdownTitle returns the message title (the title bar of IM platforms / card
 // title); its content is the **unescaped original text**.
 //
@@ -94,7 +98,9 @@ func markdownTitle(m Message) string {
 		return "Vulnerability notification"
 	}
 	it := m.Items[0]
-	return fmt.Sprintf("[%s] %s", SeverityLabel(it.Severity), OneLine(it.Title(), 0))
+	return withSeverityEscaped("[%s] %s", it.Severity, OneLine(it.Title(), 0), func(s string) string {
+		return OneLine(s, 0)
+	})
 }
 
 // markdownBody renders the message body and returns it together with the
@@ -169,7 +175,7 @@ func markdownBatchIntro(m Message, items []Item, total int) string {
 		counts[it.Severity]++
 	}
 	var parts []string
-	for _, sev := range []string{"critical", "high", "medium", "low"} {
+	for _, sev := range severityOrder {
 		if n := counts[sev]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", SeverityLabel(sev), n))
 		}
@@ -192,7 +198,7 @@ func markdownBatchIntro(m Message, items []Item, total int) string {
 // admin-configured public_base_url, is not untrusted content, and must be a
 // clickable link, so it is emitted as-is.
 func writeItem(b *strings.Builder, it Item, prefix string, single bool, lim Limits) {
-	line := fmt.Sprintf("%s**%s · %s**", prefix, SeverityLabel(it.Severity), markdownText(it.Title(), 0))
+	line := fmt.Sprintf("%s**%s**", prefix, withSeverityEscaped("%s · %s", it.Severity, markdownText(it.Title(), 0), markdownLabel))
 	if !single {
 		// Digest mode: single-line presentation, with assets and summary
 		// compressed and appended.
