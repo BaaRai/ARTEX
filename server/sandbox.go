@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -112,6 +114,16 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		return fresh.ScopeDomains, fresh.ScopeCIDRs, nil
 	}
+	info.ResolveDeny = func(ctx context.Context) ([]sandbox.DenyRule, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		if err != nil {
+			return nil, err
+		}
+		return fresh.DenyRules, nil
+	}
 	info.NetworkAccessRules = func(ctx context.Context) ([]db.AssetInterceptRule, error) {
 		if pg == nil {
 			return nil, errors.New("no database")
@@ -172,6 +184,45 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 			seenCIDR[c] = true
 			info.ScopeCIDRs = append(info.ScopeCIDRs, c)
 		}
+	}
+	seenDeny := map[string]bool{}
+	ignoredDenyKinds := 0
+	addDeny := func(kind, pattern string) error {
+		pattern = strings.TrimSpace(pattern)
+		if pattern == "" {
+			return fmt.Errorf("deny rule %q has an empty pattern", kind)
+		}
+		switch kind {
+		case "exact_domain", "fuzzy_domain":
+			pattern = db.CanonicalInterceptDomain(pattern)
+		case "domain_suffix":
+			pattern = db.DomainSuffixPattern(pattern)
+		case "exact_ip":
+			ip, ok := db.CanonicalInterceptIP(pattern)
+			if !ok {
+				return fmt.Errorf("deny rule exact_ip has invalid address %q", pattern)
+			}
+			pattern = ip
+		case "cidr":
+			if _, err := netip.ParsePrefix(pattern); err != nil {
+				return fmt.Errorf("deny rule cidr %q: %w", pattern, err)
+			}
+		default:
+			// URL and fuzzy-IP rules remain enforced by the target gate; they have
+			// no safe L3/L4 representation for a raw socket policy.
+			ignoredDenyKinds++
+			return nil
+		}
+		if pattern == "" {
+			return fmt.Errorf("deny rule %q has an empty canonical pattern", kind)
+		}
+		key := kind + "\x00" + pattern
+		if seenDeny[key] {
+			return nil
+		}
+		seenDeny[key] = true
+		info.DenyRules = append(info.DenyRules, sandbox.DenyRule{Kind: kind, Pattern: pattern})
+		return nil
 	}
 	var companyIDs []int64
 	seenComp := map[int64]bool{}
@@ -251,6 +302,51 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	} else {
 		errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
 	}
+	// Global asset rules are blocks by definition. Task-level block rules must
+	// reach the same egress policy as the target gate; otherwise worker sockets
+	// can bypass an operator's deny rule (#802).
+	blockReadFailed := false
+	if rules, err := pg.ListAssetInterceptRules(); err == nil {
+		for _, r := range rules {
+			if r.Enabled {
+				if err := addDeny(r.Kind, r.Pattern); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		}
+	} else {
+		log.Printf("[sandbox] task %s: read global block rules: %v", taskID, err)
+		errs = append(errs, fmt.Errorf("asset_intercept_rules: %w", err))
+		blockReadFailed = true
+	}
+	if block, _, err := pg.Assets().TaskInterceptRulesSplit(tid); err == nil {
+		for _, r := range block {
+			if r.Enabled {
+				if err := addDeny(r.Kind, r.Pattern); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		}
+	} else {
+		log.Printf("[sandbox] task %s: read task block rules: %v", taskID, err)
+		errs = append(errs, fmt.Errorf("task_intercept_rules(block): %w", err))
+		blockReadFailed = true
+	}
+	if blockReadFailed {
+		// A failed deny read must not silently widen an allowlist. The refresh
+		// callback also returns the error, so callers fail closed immediately.
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+	}
+	if ignoredDenyKinds > 0 {
+		log.Printf("[sandbox] task %s: %d block rule(s) have no network-layer equivalent; target gate still enforces them", taskID, ignoredDenyKinds)
+	}
+	sort.Slice(info.DenyRules, func(i, j int) bool {
+		if info.DenyRules[i].Kind != info.DenyRules[j].Kind {
+			return info.DenyRules[i].Kind < info.DenyRules[j].Kind
+		}
+		return info.DenyRules[i].Pattern < info.DenyRules[j].Pattern
+	})
 	return info, errors.Join(errs...)
 }
 
