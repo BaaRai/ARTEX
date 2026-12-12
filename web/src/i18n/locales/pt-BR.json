@@ -2915,7 +2915,7 @@
   "Prune failed: {error}": "Falha na limpeza: {error}",
   "Pruning…": "Limpando…",
   "Dreamer candidates": "Candidatos do Dreamer",
-  "Display only. These candidates are not supplied to the planner or task tools.": "Somente para visualização. Estes candidatos não são enviados ao planejador nem às ferramentas da tarefa.",
+  "When enabled, Dreamer automatically adds new candidates to this task as unverified facts or open intents. Turning it off leaves existing candidates and task records in place.": "Quando ativo, o Dreamer adiciona automaticamente os novos candidatos a esta tarefa como fatos não verificados ou intenções em aberto. Ao desativá-lo, os candidatos e registros existentes da tarefa são mantidos.",
   "Could not load Dreamer candidates. Reload to retry.": "Não foi possível carregar os candidatos do Dreamer. Recarregue para tentar novamente.",
   "No Dreamer candidates yet.": "Ainda não há candidatos do Dreamer.",
   "Inferred connection": "Conexão inferida",

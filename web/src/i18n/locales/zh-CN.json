@@ -2915,7 +2915,7 @@
   "Prune failed: {error}": "清理失败：{error}",
   "Pruning…": "清理中…",
   "Dreamer candidates": "Dreamer 候选信息",
-  "Display only. These candidates are not supplied to the planner or task tools.": "仅供查看。这些候选信息不会提供给规划器或任务工具。",
+  "When enabled, Dreamer automatically adds new candidates to this task as unverified facts or open intents. Turning it off leaves existing candidates and task records in place.": "启用后，Dreamer 会自动将新的候选信息作为未经验证的事实或待处理的意图添加到本任务。关闭后，已有的候选信息和任务记录会保留。",
   "Could not load Dreamer candidates. Reload to retry.": "无法加载 Dreamer 候选信息，请重新加载。",
   "No Dreamer candidates yet.": "暂无 Dreamer 候选信息。",
   "Inferred connection": "推断关联",
