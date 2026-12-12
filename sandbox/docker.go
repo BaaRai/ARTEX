@@ -1125,7 +1125,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	taskID := tc.taskID
 	netName := b.cfg.TaskNetPrefix + taskID
 	tc.netName = netName
-	proxyName := "artex-egress-" + taskID
+	proxyName := ProxyName(taskID)
 	workerName := "artex-worker-" + taskID
 	if capture != nil {
 		tc.capture = capture.on && b.cfg.CaptureUpstream != ""
