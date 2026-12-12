@@ -1232,7 +1232,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       status: "created",
       target_gate: requestedTargetGate ?? hasScope,
       target_gate_opt_out: requestedTargetGate === false,
-      turbo: b.turbo === true,
+      turbo: b.turbo !== false,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
