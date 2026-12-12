@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { type Query, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangleIcon,
   ChevronRightIcon,
@@ -39,10 +40,23 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { type ReadState, watchFreshRead } from "@/lib/query/fresh-read";
+import { queryKeys } from "@/lib/query/keys";
+import { retryToast, useReadState } from "@/lib/query/use-fresh-read";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { MissingSkill, SkillItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { type Creating, initialSkillsPageState, skillsPageReducer } from "./_state/skills-page.reducer";
+import {
+  type Creating,
+  initialSkillsPageState,
+  type PendingDelete,
+  type Selected,
+  skillsPageReducer,
+} from "./_state/skills-page.reducer";
+
+const NO_SKILLS: SkillItem[] = [];
 
 // ── Tree node ──────────────────────────────────────────────────────────────
 interface TreeNode {
@@ -283,15 +297,14 @@ function SkillsOverview({
 }
 
 // ── Page ──────────────────────────────────────────────────────────────────
+const VISIBILITY_TOAST = "skill-visibility-failed";
+
 export default function SkillsPage() {
   const [state, dispatch] = React.useReducer(skillsPageReducer, initialSkillsPageState);
-  const { library, expanded, selected, editor, inlineCreate, newSkill, detailMcps, usage, pendingDelete, requests } =
-    state;
-  const { skills, agents, mcpOptions, missing, visibility } = library;
+  const { expanded, selected, editor, inlineCreate, newSkill, detailMcps, pendingDelete } = state;
 
   // file editor
-  const { content: fileContent, loading: fileLoading, dirty } = editor;
-  const saving = requests.saveFile.pending;
+  const { content: fileContent, dirty } = editor;
 
   // inline create — using a ref to avoid stale closure in onBlur
   const { creating, name: newEntryName } = inlineCreate;
@@ -310,75 +323,125 @@ export default function SkillsPage() {
     mcps: newMcps,
     visibility: newVisibility,
   } = newSkillForm;
-  const creatingSkill = requests.createSkill.pending;
-  const uploading = requests.upload.pending;
   const uploadRef = React.useRef<HTMLInputElement>(null);
 
-  // delete confirmation
-  const deleting = requests.delete.pending;
+  // ── Data ──────────────────────────────────────────────────────────────────
+  const queryClient = useQueryClient();
+  const agentsQuery = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents });
+  useQueryErrorToast(agentsQuery, (message) => t("Load failed: {error}", { error: message }));
+  const agents = agentsQuery.data ?? [];
+  const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
+  useQueryErrorToast(mcpQuery, (message) => t("Load failed: {error}", { error: message }));
+  const mcpOptions = mcpQuery.data ?? [];
+  const missing = useQuery({ queryKey: queryKeys.missingSkills(), queryFn: () => api.missingSkills() }).data ?? [];
+  const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
+  const skills = skillsQuery.data ?? NO_SKILLS;
+  const skillsRead = useReadState(queryKeys.skills());
+  const skillsFresh = skillsRead.fresh;
+  const visibility = useQueries({
+    queries: skills.map((s) => ({
+      queryKey: queryKeys.skillVisibility(s.name),
+      queryFn: () => api.skillVisibility(s.name),
+    })),
+    combine: (results) => Object.fromEntries(skills.map((s, i) => [s.name, results[i]?.data ?? []])),
+  });
+  const [visibilityRead, setVisibilityRead] = React.useState<Record<string, ReadState>>({});
+  const [visibilityFailed, setVisibilityFailed] = React.useState<Record<string, string>>({});
+  React.useEffect(() => {
+    const watch = watchFreshRead(
+      queryClient,
+      queryKeys.skillVisibilityAll(),
+      {
+        onChange: (key, read) => {
+          const name = String(key[1]);
+          setVisibilityRead((current) => ({ ...current, [name]: read }));
+          if (read.fresh) {
+            setVisibilityFailed((current) => Object.fromEntries(Object.entries(current).filter(([k]) => k !== name)));
+          }
+        },
+        onFailed: (key, error) => setVisibilityFailed((current) => ({ ...current, [String(key[1])]: error.message })),
+      },
+      { exact: false },
+    );
+    return () => {
+      watch.stop();
+      toast.dismiss(VISIBILITY_TOAST);
+    };
+  }, [queryClient]);
+  const failedSkills = skills.filter((s) => visibilityFailed[s.name] !== undefined).map((s) => s.name);
+  const failedNames = failedSkills.join("\n");
+  const visibilityFailure = failedSkills.map((name) => `${name}: ${visibilityFailed[name]}`).join("; ");
+  React.useEffect(() => {
+    if (!visibilityFailure) {
+      toast.dismiss(VISIBILITY_TOAST);
+      return;
+    }
+    const failed = {
+      queryKey: queryKeys.skillVisibilityAll(),
+      predicate: (query: Query) => failedNames.split("\n").includes(String(query.queryKey[1])),
+    };
+    retryToast(VISIBILITY_TOAST, visibilityFailure, async () => {
+      await queryClient.cancelQueries(failed);
+      await queryClient.refetchQueries(failed);
+    });
+  }, [visibilityFailure, failedNames, queryClient]);
+  const canToggleVisibility = (skillName: string, on: boolean) =>
+    on ? !!visibilityRead[skillName]?.seen : !!visibilityRead[skillName]?.fresh && skillsFresh;
 
   // Call stats: counts/last-used come back with api.skills(); selecting a skill fetches its
   // recent call details. missing = skills invoked by name that do not exist (wanted but absent).
-  const { calls: usageCalls, loading: usageLoading } = usage;
+  const detailSkill = selected?.path === null ? selected.skill : null;
+  const usageQuery = useQuery({
+    queryKey: queryKeys.skillUsage(detailSkill ?? "", 20),
+    queryFn: () => api.skillUsage(detailSkill ?? "", 20),
+    enabled: detailSkill !== null,
+  });
+  const usageCalls = usageQuery.data ?? [];
+  const usageLoading = detailSkill !== null && usageQuery.isPending;
 
-  // ── Data ──────────────────────────────────────────────────────────────────
-  const load = React.useCallback(() => {
-    api
-      .agents()
-      .then((items) => dispatch({ type: "libraryChanged", patch: { agents: items } }))
-      .catch((error) => console.error("Failed to load agents for skill visibility:", error));
-    api
-      .mcpServers()
-      .then((items) => dispatch({ type: "libraryChanged", patch: { mcpOptions: items } }))
-      .catch((error) => console.error("Failed to load MCP servers for skills:", error));
-    api
-      .missingSkills()
-      .then((items) => dispatch({ type: "libraryChanged", patch: { missing: items } }))
-      .catch((error) => console.error("Failed to load missing skills:", error));
-    api
-      .skills()
-      .then((ss) => {
-        dispatch({ type: "libraryChanged", patch: { skills: ss } });
-        ss.forEach((s) => {
-          void api
-            .skillVisibility(s.name)
-            .then((ids) => dispatch({ type: "visibilityLoaded", skill: s.name, ids }))
-            .catch((error) => console.error(`Failed to load visibility for skill ${s.name}:`, error));
-        });
-      })
-      .catch((error) => console.error("Failed to load skills:", error));
-  }, []);
+  const openFile = selected?.path != null ? { skill: selected.skill, path: selected.path } : null;
+  const fileQuery = useQuery({
+    queryKey: queryKeys.readSkillFile(openFile?.skill ?? "", openFile?.path ?? ""),
+    queryFn: () => api.readSkillFile(openFile?.skill ?? "", openFile?.path ?? ""),
+    enabled: openFile !== null,
+    gcTime: 0,
+  });
+  useQueryErrorToast(fileQuery, () => t("Failed to read the file"));
 
-  React.useEffect(() => {
-    load();
-  }, [load]);
+  const reload = () => {
+    void refreshQueries(queryClient, { queryKey: queryKeys.skills() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.missingSkills() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.skillVisibilityAll() });
+  };
 
   // ── Upload a .zip skill ───────────────────────────────────────────────────
-  async function uploadZip(file: File, overwrite = false) {
-    dispatch({ type: "request/started", key: "upload" });
-    try {
-      const r = await api.uploadSkill(file, overwrite);
-      toast.success(t("Skill installed: {name} ({count} files)", { name: r.name, count: r.files }));
-      load();
-    } catch (e) {
-      const msg = (e as Error).message;
-      // offer overwrite when the skill already exists
-      if (!overwrite && msg.includes("already exists")) {
-        if (window.confirm(`${msg}\n\n${t("Overwrite the skill with the same name?")}`)) {
-          await uploadZip(file, true);
-          return;
-        }
-      } else {
-        toast.error(t("Upload failed: {error}", { error: msg }));
+  const upload = useMutation({
+    mutationFn: async (file: File) => {
+      try {
+        return await api.uploadSkill(file, false);
+      } catch (e) {
+        const msg = (e as Error).message;
+        // offer overwrite when the skill already exists
+        if (!msg.includes("already exists")) throw e;
+        if (!window.confirm(`${msg}\n\n${t("Overwrite the skill with the same name?")}`)) return null;
+        return api.uploadSkill(file, true);
       }
-    } finally {
-      dispatch({ type: "request/finished", key: "upload" });
-    }
-  }
+    },
+    onSuccess: (r) => {
+      if (!r) return;
+      toast.success(t("Skill installed: {name} ({count} files)", { name: r.name, count: r.files }));
+      reload();
+    },
+    onError: (e) => toast.error(t("Upload failed: {error}", { error: e.message })),
+    gcTime: 0,
+    onSettled: () => {
+      upload.reset();
+    },
+  });
   function onUploadPick(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     e.target.value = ""; // reset so picking the same file again re-fires
-    if (f) void uploadZip(f);
+    if (f) upload.mutate(f);
   }
 
   React.useEffect(() => {
@@ -395,33 +458,26 @@ export default function SkillsPage() {
     dispatch({ type: "detailMcpsSet", mcps: sk?.mcps ?? [] });
   }, [selected, skills]);
 
-  // Recent calls for the selected skill (detail panel only).
-  React.useEffect(() => {
-    if (!selected || selected.path !== null) {
-      dispatch({ type: "usageChanged", patch: { calls: [] } });
-      return;
-    }
-    const name = selected.skill;
-    dispatch({ type: "usageChanged", patch: { loading: true } });
-    api
-      .skillUsage(name, 20)
-      .then((calls) => dispatch({ type: "usageChanged", patch: { calls } }))
-      .catch(() => dispatch({ type: "usageChanged", patch: { calls: [] } }))
-      .finally(() => dispatch({ type: "usageChanged", patch: { loading: false } }));
-  }, [selected]);
-
+  const [fileLoadedFor, setFileLoadedFor] = React.useState<Selected | null>(null);
+  const fileLoading = openFile !== null && fileLoadedFor !== selected && !fileQuery.isError;
+  const selectedAt = React.useRef(0);
   React.useEffect(() => {
     if (!selected || selected.path === null) {
       dispatch({ type: "fileCleared" });
       return;
     }
-    dispatch({ type: "editorChanged", patch: { loading: true } });
-    api
-      .readSkillFile(selected.skill, selected.path)
-      .then((c) => dispatch({ type: "fileLoaded", content: c }))
-      .catch(() => toast.error(t("Failed to read the file")))
-      .finally(() => dispatch({ type: "editorChanged", patch: { loading: false } }));
-  }, [selected]);
+    selectedAt.current = Date.now();
+    void refreshQueries(queryClient, {
+      queryKey: queryKeys.readSkillFile(selected.skill, selected.path),
+      exact: true,
+    });
+  }, [selected, queryClient]);
+  React.useEffect(() => {
+    if (!selected || selected.path === null || fileQuery.data === undefined) return;
+    if (fileLoadedFor === selected || fileQuery.dataUpdatedAt < selectedAt.current) return;
+    setFileLoadedFor(selected);
+    dispatch({ type: "fileLoaded", content: fileQuery.data });
+  }, [selected, fileQuery.data, fileQuery.dataUpdatedAt, fileLoadedFor]);
 
   // ── Inline create ─────────────────────────────────────────────────────────
   function startCreate(skill: string, inDir: string, kind: "file" | "dir") {
@@ -462,7 +518,7 @@ export default function SkillsPage() {
         dispatch({ type: "selected", selected: { skill: c.skill, path: fullPath } });
         dispatch({ type: "pathExpanded", skill: c.skill, dirPath: c.inDir });
       }
-      load();
+      reload();
     } catch (e) {
       toast.error(t("Create failed: {error}", { error: (e as Error).message }));
     }
@@ -473,64 +529,54 @@ export default function SkillsPage() {
     dispatch({ type: "inlineCreateEnded" });
   }
 
-  async function deletePath(skill: string, path: string) {
-    try {
-      await api.deleteSkillPath(skill, path);
-      toast.success(t("Deleted: {path}", { path }));
-      // Deselects only when the deleted file is the one open.
-      dispatch({ type: "pathDeleted", skill, path });
-      load();
-    } catch (e) {
-      toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
-    }
+  const deletion = useMutation({
+    mutationFn: async (p: NonNullable<PendingDelete>) => {
+      if (p.kind === "skill") await api.deleteSkill(p.skill);
+      else await api.deleteSkillPath(p.skill, p.path);
+    },
+    onSuccess: (_, p) => {
+      if (p.kind === "skill") {
+        toast.success(t("Skill deleted: {name}", { name: p.skill }));
+        // Deselects only when the deleted skill is the one open.
+        dispatch({ type: "skillDeleted", skill: p.skill });
+      } else {
+        toast.success(t("Deleted: {path}", { path: p.path }));
+        // Deselects only when the deleted file is the one open.
+        dispatch({ type: "pathDeleted", skill: p.skill, path: p.path });
+      }
+      reload();
+    },
+    onError: (e) => toast.error(t("Delete failed: {error}", { error: e.message })),
+    onSettled: () => dispatch({ type: "pendingDeleteChanged", pendingDelete: null }),
+  });
+
+  function runPendingDelete() {
+    if (pendingDelete && skillsRead.seen) deletion.mutate(pendingDelete);
   }
 
-  async function deleteSkill(name: string) {
-    try {
-      await api.deleteSkill(name);
-      toast.success(t("Skill deleted: {name}", { name }));
-      // Deselects only when the deleted skill is the one open.
-      dispatch({ type: "skillDeleted", skill: name });
-      load();
-    } catch (e) {
-      toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
-    }
-  }
-
-  async function runPendingDelete() {
-    const p = pendingDelete;
-    if (!p) return;
-    dispatch({ type: "request/started", key: "delete" });
-    try {
-      if (p.kind === "skill") await deleteSkill(p.skill);
-      else await deletePath(p.skill, p.path);
-    } finally {
-      dispatch({ type: "request/finished", key: "delete" });
-      dispatch({ type: "pendingDeleteChanged", pendingDelete: null });
-    }
-  }
-
-  async function saveFile() {
-    if (!selected || selected.path === null) return;
-    dispatch({ type: "request/started", key: "saveFile" });
-    try {
-      await api.writeSkillFile(selected.skill, selected.path, fileContent);
+  const fileSave = useMutation({
+    mutationFn: (f: { skill: string; path: string; content: string }) => api.writeSkillFile(f.skill, f.path, f.content),
+    onSuccess: (_, f) => {
+      void writeQueryData(queryClient, queryKeys.readSkillFile(f.skill, f.path), f.content);
       toast.success(t("Saved"));
       dispatch({ type: "fileSaved" });
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "saveFile" });
-    }
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
+
+  function saveFile() {
+    if (!selected || selected.path === null) return;
+    fileSave.mutate({ skill: selected.skill, path: selected.path, content: fileContent });
   }
 
   async function toggleSkillMcp(skillName: string, mcpName: string, mcpOn: boolean) {
+    if (!skillsFresh) return;
     const next = mcpOn ? [...detailMcps, mcpName] : detailMcps.filter((n) => n !== mcpName);
     dispatch({ type: "detailMcpsSet", mcps: next });
     try {
       await api.updateSkillMeta(skillName, { mcps: next });
       toast.success(mcpOn ? t('Linked "{name}"', { name: mcpName }) : t('Unlinked "{name}"', { name: mcpName }));
-      load();
+      reload();
     } catch (e) {
       // roll back on error
       dispatch({ type: "detailMcpsSet", mcps: detailMcps });
@@ -540,6 +586,7 @@ export default function SkillsPage() {
 
   async function toggleVisibility(skillName: string, agentId: string, agentName: string) {
     const on = (visibility[skillName] ?? []).includes(agentId);
+    if (!canToggleVisibility(skillName, on)) return;
     try {
       await api.toggleSkillVisibility(agentId, skillName, !on);
       toast.success(
@@ -547,14 +594,33 @@ export default function SkillsPage() {
           ? t('Revoked visibility to "{name}"', { name: agentName })
           : t('Granted visibility to "{name}"', { name: agentName }),
       );
-      const ids = await api.skillVisibility(skillName);
-      dispatch({ type: "visibilityLoaded", skill: skillName, ids });
+      void writeQueryData(queryClient, queryKeys.skillVisibility(skillName), await api.skillVisibility(skillName));
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
     }
   }
 
-  async function createNewSkill() {
+  const skillCreate = useMutation({
+    mutationFn: async ({
+      skill,
+      visibility,
+    }: {
+      skill: Parameters<typeof api.createSkill>[0];
+      visibility: string[];
+    }) => {
+      await api.createSkill(skill);
+      // apply initial visibility (fire-and-forget per agent; best-effort)
+      await Promise.all(visibility.map((id) => api.toggleSkillVisibility(id, skill.name, true)));
+    },
+    onSuccess: () => {
+      toast.success(t("Skill created"));
+      dispatch({ type: "newSkillCreated" });
+      reload();
+    },
+    onError: (e) => toast.error(t("Create failed: {error}", { error: e.message })),
+  });
+
+  function createNewSkill() {
     if (!newName.trim()) {
       toast.error(t("Please fill in the name"));
       return;
@@ -563,27 +629,17 @@ export default function SkillsPage() {
       toast.error(t("description is required"));
       return;
     }
-    dispatch({ type: "request/started", key: "createSkill" });
-    try {
-      const name = newName.trim();
-      await api.createSkill({
-        name,
+    skillCreate.mutate({
+      skill: {
+        name: newName.trim(),
         description: newDesc.trim(),
         license: newLicense.trim() || undefined,
         compatibility: newCompat.trim() || undefined,
         mcps: newMcps.length ? newMcps : undefined,
         instructions: newInst.trim() || undefined,
-      });
-      // apply initial visibility (fire-and-forget per agent; best-effort)
-      await Promise.all(newVisibility.map((id) => api.toggleSkillVisibility(id, name, true)));
-      toast.success(t("Skill created"));
-      dispatch({ type: "newSkillCreated" });
-      load();
-    } catch (e) {
-      toast.error(t("Create failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "createSkill" });
-    }
+      },
+      visibility: newVisibility,
+    });
   }
 
   // ── Inline input JSX helper (NOT a React component — avoids remount on re-render) ──
@@ -815,12 +871,12 @@ export default function SkillsPage() {
               size="sm"
               variant="outline"
               className="w-full"
-              disabled={uploading}
+              disabled={upload.isPending}
               onClick={() => uploadRef.current?.click()}
               title={t("Upload a .zip archive containing SKILL.md")}
             >
               <UploadIcon className="size-3.5" />
-              {uploading ? t("Uploading…") : t("Upload archive")}
+              {upload.isPending ? t("Uploading…") : t("Upload archive")}
             </Button>
           </div>
           {/* Radix viewport wraps children in a display:table div that grows with
@@ -1043,7 +1099,11 @@ export default function SkillsPage() {
                       </div>
                     </div>
                   ) : (
-                    <p className="text-xs text-muted-foreground">{t("No call records yet.")}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {usageQuery.isError
+                        ? t("Load failed: {error}", { error: usageQuery.error.message })
+                        : t("No call records yet.")}
+                    </p>
                   )}
                 </div>
 
@@ -1068,6 +1128,7 @@ export default function SkillsPage() {
                             <Checkbox
                               aria-label={m.name}
                               checked={detailMcps.includes(m.name)}
+                              disabled={!skillsFresh}
                               onCheckedChange={(on) => toggleSkillMcp(selectedSkill.name, m.name, !!on)}
                             />
                             {m.name}
@@ -1085,6 +1146,12 @@ export default function SkillsPage() {
                           <Checkbox
                             aria-label={a.name}
                             checked={(visibility[selectedSkill.name] ?? []).includes(a.id)}
+                            disabled={
+                              !canToggleVisibility(
+                                selectedSkill.name,
+                                (visibility[selectedSkill.name] ?? []).includes(a.id),
+                              )
+                            }
                             onCheckedChange={() => toggleVisibility(selectedSkill.name, a.id, a.name)}
                           />
                           {a.name}
@@ -1104,8 +1171,8 @@ export default function SkillsPage() {
                 <span className="font-medium text-foreground">{selected.skill}</span>
                 <span>/</span>
                 <span className="font-mono">{selected.path}</span>
-                <Button size="sm" className="ml-auto" onClick={saveFile} disabled={!dirty || saving}>
-                  {saving ? t("Saving…") : t("Save")}
+                <Button size="sm" className="ml-auto" onClick={saveFile} disabled={!dirty || fileSave.isPending}>
+                  {fileSave.isPending ? t("Saving…") : t("Save")}
                 </Button>
               </div>
               {fileLoading ? (
@@ -1147,15 +1214,15 @@ export default function SkillsPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
+            <AlertDialogCancel disabled={deletion.isPending}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
-              disabled={deleting}
+              disabled={deletion.isPending || !skillsRead.seen}
               onClick={(e) => {
                 e.preventDefault();
-                void runPendingDelete();
+                runPendingDelete();
               }}
             >
-              {deleting ? t("Deleting…") : t("Delete")}
+              {deletion.isPending ? t("Deleting…") : t("Delete")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1314,8 +1381,8 @@ export default function SkillsPage() {
             <Button variant="outline" onClick={() => dispatch({ type: "newSkillOpenChanged", open: false })}>
               {t("Cancel")}
             </Button>
-            <Button onClick={createNewSkill} disabled={creatingSkill}>
-              {creatingSkill ? t("Creating…") : t("Create")}
+            <Button onClick={createNewSkill} disabled={skillCreate.isPending}>
+              {skillCreate.isPending ? t("Creating…") : t("Create")}
             </Button>
           </SheetFooter>
         </SheetContent>
