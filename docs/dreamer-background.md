@@ -2,7 +2,10 @@
 
 Depends on the candidate storage/API/display in #1255. A separate UI change adds
 the per-task switch. This layer is off by default and exposes authenticated
-`GET`/`PUT /api/tasks/{id}/dreamer/settings` (`{"enabled":true|false}`).
+`GET`/`PUT /api/tasks/{id}/dreamer/settings`. GET returns a decimal string
+revision. PUT requires the revision read by the client, for example
+`{"enabled":true,"revision":"0"}`. A conflicting change returns HTTP 409.
+A retry that already matches the saved setting leaves it unchanged.
 
 The service reads existing task records and writes `task_dreamer_batches`, its
 own processed-record and usage rows, and — for each candidate of a newly
@@ -50,6 +53,15 @@ history. Failed passes retry on the normal cadence, subject to the daily limit.
 
 The source snapshots remain display artifacts even if original records are later
 edited or deleted. The first stored result for an input hash remains immutable.
+
+## Archive and restore
+
+The archive includes settings, token counts, processed activity IDs and
+candidate batches. Restore rejects incomplete groups and accepts legacy
+archives that predate these tables. Active leases stay out of the package.
+Usage received after compaction is stored in the archive metadata and
+added to the saved counts on restore. An uncertain commit cannot be charged
+again through this path.
 
 ## Candidate write-back
 

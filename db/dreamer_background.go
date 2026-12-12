@@ -14,7 +14,7 @@ const DreamerDailyPassLimit = 48
 
 type DreamerState struct {
 	Enabled      bool       `json:"enabled"`
-	Revision     int64      `json:"-"`
+	Revision     int64      `json:"revision,string"`
 	Cursor       int64      `json:"-"`
 	PassesToday  int        `json:"passes_today"`
 	InputTokens  int64      `json:"input_tokens"`
@@ -72,29 +72,36 @@ func (d *DB) DreamerSettings(ctx context.Context, taskID int64) (DreamerState, e
 }
 
 func (d *DB) SetDreamerEnabled(ctx context.Context, taskID int64, enabled bool) error {
-	_, err := d.SaveDreamerSettings(ctx, taskID, enabled)
+	_, err := d.SaveDreamerSettings(ctx, taskID, enabled, nil)
 	return err
 }
 
+var ErrDreamerSettingsConflict = errors.New("Dreamer settings changed")
+
 // Read the response before commit. An identical PUT must leave the lease,
 // budget and last error untouched, including when retrying a lost response.
-func (d *DB) SaveDreamerSettings(ctx context.Context, taskID int64, enabled bool) (DreamerState, error) {
+func (d *DB) SaveDreamerSettings(ctx context.Context, taskID int64, enabled bool, expected *int64) (DreamerState, error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return DreamerState{}, err
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT INTO task_dreamer_state(task_id,enabled)
-SELECT id,$2 FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE
+SELECT id,$2 FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL
+AND (COALESCE($3::bigint,0)=0 OR EXISTS (SELECT 1 FROM task_dreamer_state WHERE task_id=$1)) FOR UPDATE
 ON CONFLICT(task_id) DO UPDATE SET enabled=EXCLUDED.enabled,revision=task_dreamer_state.revision+1,
 lease_token='',lease_until=NULL,last_error=''
-WHERE task_dreamer_state.enabled IS DISTINCT FROM EXCLUDED.enabled`, taskID, enabled)
+WHERE task_dreamer_state.enabled IS DISTINCT FROM EXCLUDED.enabled
+AND ($3 IS NULL OR task_dreamer_state.revision=$3)`, taskID, enabled, expected)
 	if err != nil {
 		return DreamerState{}, err
 	}
 	state, err := scanDreamerSettings(tx.QueryRowContext(ctx, dreamerSettingsSQL, taskID))
 	if err != nil {
 		return DreamerState{}, err
+	}
+	if state.Enabled != enabled {
+		return DreamerState{}, ErrDreamerSettingsConflict
 	}
 	return state, tx.Commit()
 }
@@ -295,7 +302,10 @@ WHERE task_id=$1 AND ($5<>'commit_unknown' OR lease_token=$4)`, c.TaskID, max(c.
 	if n, err := res.RowsAffected(); err != nil {
 		return err
 	} else if n == 0 {
-		return sql.ErrNoRows
+		if code == "commit_unknown" || (c.InputTokens <= 0 && c.OutputTokens <= 0) {
+			return sql.ErrNoRows
+		}
+		return d.recordLateDreamerUsage(ctx, c.TaskID, max(c.InputTokens, 0), max(c.OutputTokens, 0))
 	}
 	return nil
 }
