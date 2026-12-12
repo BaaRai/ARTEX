@@ -53,6 +53,23 @@ func TestSandboxRunRecordsProxy(t *testing.T) {
 	}
 }
 
+func TestSandboxProxyRotationReplacesOldAddress(t *testing.T) {
+	execReportingProxy(t, "9004", "192.0.2.21")
+	if !isSandboxProxy(9004, "192.0.2.21") {
+		t.Fatal("initial proxy address was not recorded")
+	}
+	execReportingProxy(t, "9004", "192.0.2.22")
+	if isSandboxProxy(9004, "192.0.2.21") {
+		t.Fatal("retired proxy address remained classified as proxy after rotation")
+	}
+	if !isSandboxProxy(9004, "192.0.2.22") {
+		t.Fatal("new proxy address was not recorded after rotation")
+	}
+	if !isSandboxProxy(9004, "artex-egress-9004:3128") {
+		t.Fatal("stable proxy name was lost after rotation")
+	}
+}
+
 func TestNetworkAccessOwnProxyIsNotRequested(t *testing.T) {
 	previous := CurrentSandboxExecutor()
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
