@@ -858,9 +858,14 @@ func (c *checker) variations(reqs []recorded) {
 		setEnv(p, "ARTEX_SCOPE_DOMAINS", strings.Join(d, ","))
 		setEnv(p, "ARTEX_SCOPE_CIDRS", strings.Join(cs, ","))
 	})
-	// Every value of both environments, with something before or after it.
+	// Every value of both environments, with something before or after it,
+	// except the task's block rules: like the scope, the runner sets them per
+	// task, and they only narrow what the proxy allows.
 	for _, comp := range []string{"worker", "egress-proxy"} {
 		for _, e := range c0(pod(comp)).Env {
+			if e.Name == "ARTEX_DENY_RULES" {
+				continue
+			}
 			for _, v := range []string{e.Value + " x", "x " + e.Value} {
 				p := pod(comp)
 				setEnv(p, e.Name, v)

@@ -622,9 +622,11 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 			t.Fatalf("task-%s: %v", s.name, err)
 		}
 	}
-	// A scope change replaces both pods and updates the policies; Kill execs
-	// into the worker; Delete removes every task object.
-	req := ExecRequest{Argv: []string{"true"}, ScopeCIDRs: []string{"203.0.113.0/24"}}
+	// A scope change, with block rules, replaces both pods and updates the
+	// policies; Kill execs into the worker; Delete removes every task object.
+	req := ExecRequest{Argv: []string{"true"}, ScopeCIDRs: []string{"203.0.113.0/24"}, DenyRules: []DenyRule{
+		{Kind: "domain_suffix", Pattern: "blocked.example.com"}, {Kind: "cidr", Pattern: "203.0.113.128/25"},
+	}}
 	if err := ValidateExecRequest(&req); err != nil {
 		t.Fatal(err)
 	}
