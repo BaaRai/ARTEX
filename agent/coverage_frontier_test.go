@@ -154,3 +154,64 @@ func TestRenderCoverageFrontierEnvelope(t *testing.T) {
 		t.Fatalf("goal mode must render empty frontier block, got %q", goalOut)
 	}
 }
+
+func TestInsertAssetsSeedsCoverageFrontier(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("insert frontier seed", "check coverage seed on insert_assets", db.TaskCreateOptions{
+		TaskMode:            db.TaskModeCoverage,
+		CoverageRiskClasses: []string{"route_discovery", "idor_bola"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", "example.test", "declared test root"); err != nil {
+		t.Fatal(err)
+	}
+	tools := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
+	tools.SetTaskID(task.ID)
+	tools.SetAssetStore(as, as.Companies())
+	tools.SetCoverageEnabled(true)
+
+	// Insert: (1) an in-scope URL with uppercase host and embedded credentials,
+	// (2) the same URL in lowercase (must collapse to one normalized surface),
+	// (3) an out-of-scope host (must NOT seed any frontier cells).
+	res := callGuardTool(t, tools.insertAssets(), `{"assets":[
+		{"type":"endpoint","url":"https://probeuser:SuperSecret@API.example.test/v2/invoices","method":"GET"},
+		{"type":"endpoint","url":"https://api.example.test/v2/invoices","method":"GET"},
+		{"type":"endpoint","url":"https://cdn.outside1318a.test/app.js","method":"GET"}
+	]}`)
+	if res.IsError {
+		t.Fatalf("insert_assets failed: %s", res.Flatten())
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.OpenCount != 2 {
+		t.Fatalf("expected 2 seeded frontier cells (in-scope normalized only), got %d (%+v)", rep.OpenCount, rep.TopUncovered)
+	}
+	for _, c := range rep.TopUncovered {
+		if strings.Contains(c.Surface, "outside1318a") {
+			t.Fatalf("out-of-scope host leaked into frontier: %+v", c)
+		}
+		if strings.Contains(c.Surface, "probeuser") || strings.Contains(c.Surface, "SuperSecret") {
+			t.Fatalf("URL credentials leaked into frontier surface: %+v", c)
+		}
+		if c.Surface != "https://api.example.test/v2/invoices" {
+			t.Fatalf("expected normalized lowercase surface, got %q", c.Surface)
+		}
+	}
+	if rep.TopUncovered[0].RiskArea != "route_discovery" {
+		t.Fatalf("expected route_discovery ranked first for inserted endpoint, got %+v", rep.TopUncovered)
+	}
+}

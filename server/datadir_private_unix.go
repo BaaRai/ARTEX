@@ -14,7 +14,7 @@ import (
 	"github.com/Autumn-27/artex/traffic"
 )
 
-// LockDownPrivateDataDirs keeps <dataDir>/transcripts and <dataDir>/noa
+// LockDownPrivateDataDirs keeps the traffic index, transcripts and noa
 // owner-only. Each directory in them, the top one included, keeps at most its
 // owner bits (0700), and each regular file at most owner read and write (0600);
 // a mode already narrower is left as it is. A missing top directory is created
@@ -51,6 +51,9 @@ func LockDownPrivateDataDirs(dataDir string) error {
 	}
 	defer root.Close()
 	var errs []error
+	if err := traffic.LockDownIndex(filepath.Join(dataDir, "traffic")); err != nil {
+		errs = append(errs, fmt.Errorf("protect traffic index: %w", err))
+	}
 	for _, name := range privateDataDirs {
 		shown := filepath.Join(dataDir, name)
 		if err := root.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {

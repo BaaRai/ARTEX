@@ -1,51 +1,30 @@
 package llmpool
 
 import (
-	"sync/atomic"
+	"slices"
 	"testing"
-	"time"
 )
 
-// persist and forget run under the registry lock. A second update on the same
-// profile cannot enqueue until the first callback returns, so the queue cannot
-// observe the later state first.
+// Both callbacks must run in the same critical section as the state change.
+// Probe the mutex directly inside each callback, before another operation
+// can take it. A scheduling delay cannot make an unlocked callback look safe.
 func TestHealthCallbacksStayInStateOrder(t *testing.T) {
-	var entered atomic.Int32
-	firstIn := make(chan struct{})
-	release := make(chan struct{})
-	block := func() {
-		if entered.Add(1) == 1 {
-			close(firstIn)
-			<-release
+	var reg *Registry
+	var events []string
+	record := func(event string) {
+		if reg.mu.TryLock() {
+			reg.mu.Unlock()
+			t.Errorf("%s callback ran outside the registry lock", event)
 		}
+		events = append(events, event)
 	}
-	reg := NewRegistry(
-		func(int64, State) { block() },
-		func(int64) { block() },
+	reg = NewRegistry(
+		func(int64, State) { record("persist") },
+		func(int64) { record("forget") },
 	)
-	go reg.Trip(1, "down", true)
-	select {
-	case <-firstIn:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Trip did not reach persist")
-	}
-	passed := make(chan struct{})
-	go func() {
-		reg.Pass(1)
-		close(passed)
-	}()
-	select {
-	case <-passed:
-		t.Fatal("Pass enqueued while Trip's persist was still running")
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	select {
-	case <-passed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Pass did not finish after Trip released the lock")
-	}
-	if entered.Load() != 2 {
-		t.Fatalf("callbacks=%d, want Trip then Pass", entered.Load())
+	reg.Trip(1, "down", true)
+	reg.Pass(1)
+	if want := []string{"persist", "forget"}; !slices.Equal(events, want) {
+		t.Fatalf("callbacks = %v, want %v", events, want)
 	}
 }

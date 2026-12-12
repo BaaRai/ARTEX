@@ -18,8 +18,12 @@ import (
 	"github.com/andybalholm/brotli"
 )
 
-const identityBodyLimit = 1 << 20
-const identityFieldLimit = 20
+const (
+	identityBodyLimit      = 1 << 20
+	identityFieldLimit     = 20
+	identityMaxDiffDepth   = 6
+	identityMaxArraySample = 16
+)
 
 // IdentityDiff describes captured evidence, not an authorization verdict. Different
 // credentials do not establish different users, resource ownership or permissions.
@@ -133,38 +137,113 @@ func (t *Traffic) DiffIdentity(ctx context.Context, baselineID, comparisonID str
 	equal := bytes.Equal(a.body, b.body)
 	if leftOK && rightOK {
 		equal = reflect.DeepEqual(left, right)
-		lm, lok := left.(map[string]any)
-		rm, rok := right.(map[string]any)
-		if lok && rok {
-			keys := make(map[string]bool, len(lm)+len(rm))
-			for k := range lm {
-				keys[k] = true
-			}
-			for k := range rm {
-				keys[k] = true
-			}
-			for k := range keys {
-				lv, lp := lm[k]
-				rv, rp := rm[k]
-				if lp != rp || !reflect.DeepEqual(lv, rv) {
-					result.ChangedJSONFields = append(result.ChangedJSONFields, k)
-				}
-			}
-			slices.Sort(result.ChangedJSONFields)
-			if len(result.ChangedJSONFields) > identityFieldLimit {
-				result.ChangedJSONFields = result.ChangedJSONFields[:identityFieldLimit]
-				result.FieldsTruncated = true
-			}
-			for i, field := range result.ChangedJSONFields {
-				if len(field) > 128 {
-					result.ChangedJSONFields[i] = truncateUTF8([]byte(field), 128)
-					result.FieldsTruncated = true
-				}
-			}
+		if !equal {
+			paths, truncated := diffJSONPaths(left, right)
+			result.ChangedJSONFields = paths
+			result.FieldsTruncated = truncated
 		}
 	}
 	result.BodyEqual = &equal
 	return result, nil
+}
+
+// diffJSONPaths collects sorted, bounded dotted JSON paths whose values differ
+// between left and right (including nested object keys and array length/element
+// changes). Only structural paths are emitted; no body values are returned.
+func diffJSONPaths(left, right any) ([]string, bool) {
+	var paths []string
+	truncated := false
+	var walk func(prefix string, l, r any, depth int)
+	walk = func(prefix string, l, r any, depth int) {
+		if reflect.DeepEqual(l, r) {
+			return
+		}
+		if depth >= identityMaxDiffDepth {
+			if prefix != "" {
+				paths = append(paths, prefix)
+			}
+			truncated = true
+			return
+		}
+		lm, lok := l.(map[string]any)
+		rm, rok := r.(map[string]any)
+		if lok && rok {
+			keys := make([]string, 0, len(lm)+len(rm))
+			seen := make(map[string]bool, len(lm)+len(rm))
+			for k := range lm {
+				if !seen[k] {
+					seen[k] = true
+					keys = append(keys, k)
+				}
+			}
+			for k := range rm {
+				if !seen[k] {
+					seen[k] = true
+					keys = append(keys, k)
+				}
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				lv, lp := lm[k]
+				rv, rp := rm[k]
+				next := k
+				if prefix != "" {
+					next = prefix + "." + k
+				}
+				if lp != rp {
+					paths = append(paths, next)
+					continue
+				}
+				if !reflect.DeepEqual(lv, rv) {
+					walk(next, lv, rv, depth+1)
+				}
+			}
+			return
+		}
+		la, laok := l.([]any)
+		ra, raok := r.([]any)
+		if laok && raok {
+			if len(la) != len(ra) {
+				if prefix != "" {
+					paths = append(paths, prefix+".length")
+				} else {
+					paths = append(paths, "length")
+				}
+			}
+			common := min(len(la), len(ra))
+			limit := common
+			if limit > identityMaxArraySample {
+				limit = identityMaxArraySample
+				truncated = true
+			}
+			for i := range limit {
+				if !reflect.DeepEqual(la[i], ra[i]) {
+					next := fmt.Sprintf("[%d]", i)
+					if prefix != "" {
+						next = fmt.Sprintf("%s[%d]", prefix, i)
+					}
+					walk(next, la[i], ra[i], depth+1)
+				}
+			}
+			return
+		}
+		if prefix != "" {
+			paths = append(paths, prefix)
+		}
+	}
+	walk("", left, right, 0)
+	slices.Sort(paths)
+	if len(paths) > identityFieldLimit {
+		paths = paths[:identityFieldLimit]
+		truncated = true
+	}
+	for i, field := range paths {
+		if len(field) > 128 {
+			paths[i] = truncateUTF8([]byte(field), 128)
+			truncated = true
+		}
+	}
+	return paths, truncated
 }
 
 // Unlike the recorder's preview decoder, comparison requires a complete stream:
@@ -221,7 +300,7 @@ func (t *Traffic) identityDiffTool() actool.CoreTool {
 		Name: "diff_identity",
 		Description: "Compare two already-recorded HTTP exchanges from authorization tests using different sessions. " +
 			"Returns status codes, whether method/URL/non-credential headers/request body match, observed credential differences (Authorization, Cookie, X-API-Key), " +
-			"response equality and changed top-level JSON fields. JSON key order and whitespace are ignored. " +
+			"response equality and changed JSON field paths (including nested objects and array lengths). JSON key order and whitespace are ignored. " +
 			"Read-only: sends no requests, returns no credential or body values, and never verifies a finding. " +
 			"Different credentials do not prove different users. Establish resource ownership and expected permissions, then inspect and bind the traffic IDs as evidence; " +
 			"matching 200 responses alone do not prove BOLA/IDOR. Body comparison is omitted when evidence is incomplete or rewritten.",

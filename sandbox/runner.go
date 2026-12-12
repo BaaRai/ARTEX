@@ -73,16 +73,25 @@ func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+type taskIDLister interface {
+	TaskIDs() []string
+}
+
 func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	dockerOK := rs.backend != nil && rs.backend.Ping(r.Context()) == nil
 	workers := 0
+	var taskIDs []string
 	if rs.backend != nil {
 		workers = rs.backend.WorkerCount()
+		if lister, ok := rs.backend.(taskIDLister); ok {
+			taskIDs = lister.TaskIDs()
+		}
 	}
 	resp := HealthResponse{
 		OK:      dockerOK,
 		Docker:  dockerOK,
 		Workers: workers,
+		TaskIDs: taskIDs,
 		Version: rs.version,
 	}
 	if !dockerOK {

@@ -1,10 +1,14 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 )
 
 // Settings is a tiny key-value store for global app config the UI toggles at
@@ -36,15 +40,43 @@ func sealSetting(key, value string) (string, error) {
 	return value, nil
 }
 
+const (
+	insertSettings = "INSERT INTO settings(key, value) VALUES "
+	updateSettings = " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP"
+)
+
 // SetSetting upserts a setting value.
 func (d *DB) SetSetting(key, value string) error {
 	value, err := sealSetting(key, value)
 	if err != nil {
 		return err
 	}
-	_, err = d.Exec(`
-INSERT INTO settings(key, value) VALUES ($1, $2)
-ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, value)
+	_, err = d.Exec(insertSettings+"($1, $2)"+updateSettings, key, value)
+	return err
+}
+
+// SetSettingsAtomic upserts a group of settings in one statement. Omitted
+// keys are left untouched. Sort keys so concurrent updates lock rows in order.
+func (d *DB) SetSettingsAtomic(ctx context.Context, values map[string]string) error {
+	if len(values) == 0 {
+		return nil
+	}
+	var query strings.Builder
+	query.WriteString(insertSettings)
+	args := make([]any, 0, 2*len(values))
+	for i, key := range slices.Sorted(maps.Keys(values)) {
+		value, err := sealSetting(key, values[key])
+		if err != nil {
+			return err
+		}
+		if i > 0 {
+			query.WriteString(", ")
+		}
+		fmt.Fprintf(&query, "($%d, $%d)", 2*i+1, 2*i+2)
+		args = append(args, key, value)
+	}
+	query.WriteString(updateSettings)
+	_, err := d.ExecContext(ctx, query.String(), args...)
 	return err
 }
 

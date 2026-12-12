@@ -51,6 +51,7 @@ jobs:
             shell:
               - '**/*.sh'
               - 'scripts/**'
+              - 'web/package.json'
               - 'CHANGELOG.md'
               - '.github/**'
               - added: '**'
@@ -84,6 +85,10 @@ jobs:
         run: |
           files=$(gofmt -l $(git ls-files '*.go'))
           if [ -n "$files" ]; then echo "gofmt required:"; echo "$files"; exit 1; fi
+      - name: Check Go module files and cached dependencies
+        run: |
+          go mod tidy -diff
+          go mod verify
       - run: go build ./...
       - name: cross-compile the release targets
         # release.yml builds darwin and windows binaries. A Linux-only build left
@@ -194,7 +199,8 @@ jobs:
       # shellcheck is preinstalled on the ubuntu runners. -S warning: the scripts
       # currently have only info-level notes (intentional A && B || C chains in
       # update.sh, an unquoted glob in backup.sh's prune), so fail on warnings.
-      - run: shellcheck -S warning install.sh update.sh start.sh scripts/backup.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-start-sh.sh scripts/test-docker-sock.sh
+      - run: shellcheck -S warning install.sh update.sh start.sh scripts/backup.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-start-sh.sh scripts/test-docker-sock.sh scripts/test-verify.sh
+      - run: bash scripts/test-verify.sh
       - run: bash scripts/test-extract-changelog-section.sh
       # start.sh is the Docker ENTRYPOINT and runs under dash there, as /bin/sh does here.
       - run: bash scripts/test-start-sh.sh

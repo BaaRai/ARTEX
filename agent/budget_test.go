@@ -5,6 +5,7 @@ import (
 	"errors"
 	"iter"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Autumn-27/norma/llm"
@@ -156,6 +157,77 @@ func TestRestoreSpendCountsTowardCap(t *testing.T) {
 	}
 	var none *BudgetLedger
 	none.RestoreSpend(Spend{Tokens: 1, Turns: 1})
+}
+
+func TestBudgetMeterFinishIsTerminalAndIdempotent(t *testing.T) {
+	l := NewBudgetLedger(NewBudget(145_000, 0), NewBudget(0, 0))
+	l.StartIntent().Finish() // cancelled before any metered call
+	if got := l.State().Estimate.Tokens; got != DefaultWorkerEstimateTokens {
+		t.Errorf("empty run changed worker estimate to %d", got)
+	}
+
+	w := l.StartIntent()
+	w.Record(llm.Usage{InputTokens: 10_000})
+	p := l.StartPlannerRound(false)
+	p.Record(llm.Usage{OutputTokens: 1_000})
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(w.Finish)
+		wg.Go(p.Finish)
+	}
+	wg.Wait()
+	if w.Remaining() != (Budget{}) || p.Remaining() != (Budget{}) {
+		t.Errorf("finished meters have allowance: worker=%+v planner=%+v", w.Remaining(), p.Remaining())
+	}
+
+	// Late usage must still count toward the task, without reopening either
+	// meter or adding another completed run to the estimates.
+	w.Record(llm.Usage{InputTokens: 2_000})
+	p.Record(llm.Usage{OutputTokens: 3_000})
+	w.Finish()
+	p.Finish()
+	finishWorker(l, 90_000)
+	st := l.State()
+	if st.Spent != (Spend{106_000, 5}) || st.Estimate != (Spend{50_000, 1}) || st.PlannerEstimate != (Spend{1_000, 1}) {
+		t.Errorf("unexpected totals or averages after duplicate Finish: %+v", st)
+	}
+	if st.Dispatch || st.Plan || !w.Exhausted() || !p.Exhausted() {
+		t.Fatalf("finished meters or duplicate samples allowed new work: %+v", st)
+	}
+}
+
+func TestBudgetEarlyWrapupConsumesReserveOnce(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		task Budget
+		want Budget
+	}{
+		{"both", NewBudget(100_000, 30), Budget{8_000, 1}},
+		{"tokens", NewBudget(100_000, 0), Budget{8_000, Unlimited}},
+		{"turns", NewBudget(0, 30), Budget{Unlimited, 1}},
+		{"parent tighter", NewBudget(75_000, 0), Budget{3_000, Unlimited}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := NewBudgetLedger(tt.task, NewBudget(0, 0))
+			l.RestoreSpend(Spend{Tokens: 60_000, Turns: 21})
+			if l.State().Plan || !l.BeginWrapup() {
+				t.Fatal("expected a forced wrap-up")
+			}
+			m := l.StartPlannerRound(true)
+			m.Record(llm.Usage{InputTokens: 12_000})
+			if got := m.Remaining(); got != tt.want {
+				t.Errorf("after first call remaining=%+v, want %+v", got, tt.want)
+			}
+			m.Record(llm.Usage{OutputTokens: 8_000})
+			if !m.Exhausted() || m.HardExhausted() {
+				t.Errorf("expected exhausted round below lifetime ceiling, remaining=%+v", m.Remaining())
+			}
+			h := wrapPlannerBudgetHooks(nil, BudgetRound{WrapUp: true, Meter: m})
+			if blocked, _, _ := h.PreToolUse(t.Context(), "node_detail", nil); !blocked {
+				t.Fatal("read allowed after the round spent its reserve")
+			}
+		})
+	}
 }
 
 func TestPlannerRoundReservationAndMetering(t *testing.T) {

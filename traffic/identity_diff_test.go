@@ -48,6 +48,8 @@ func TestDiffIdentityEvidence(t *testing.T) {
 		{"missing versus null", `{"field":null}`, `{}`, 200, false, []string{"field"}},
 		{"access rejected", `{"owner":7}`, `{"error":"forbidden"}`, 403, false, []string{"error", "owner"}},
 		{"expired session", `{"owner":7}`, `{"error":"expired"}`, 401, false, []string{"error", "owner"}},
+		{"nested object diff", `{"user":{"id":1,"role":"member"},"ok":true}`, `{"user":{"id":1,"role":"admin"},"ok":true}`, 200, false, []string{"user.role"}},
+		{"array length and element diff", `{"items":[{"id":1,"email":"a@test"}]}`, `{"items":[{"id":1,"email":"b@test"},{"id":2,"email":"c@test"}]}`, 200, false, []string{"items.length", "items[0].email"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := recordIdentityFixture(t, tr, ExternalExchange{RequestHeaders: map[string]string{"Authorization": "Bearer baseline-secret"}, ResponseBody: tc.left})
