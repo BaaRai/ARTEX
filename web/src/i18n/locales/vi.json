@@ -2914,7 +2914,7 @@
   "Prune failed: {error}": "Dọn thất bại: {error}",
   "Pruning…": "Đang dọn…",
   "Dreamer candidates": "Thông tin ứng viên Dreamer",
-  "Display only. These candidates are not supplied to the planner or task tools.": "Chỉ để xem. Thông tin này không được gửi đến bộ lập kế hoạch hoặc công cụ tác vụ.",
+  "When enabled, Dreamer automatically adds new candidates to this task as unverified facts or open intents. Turning it off leaves existing candidates and task records in place.": "Khi được bật, Dreamer tự động thêm thông tin ứng viên mới vào tác vụ này dưới dạng dữ kiện chưa xác minh hoặc ý định đang chờ xử lý. Khi bạn tắt Dreamer, thông tin ứng viên và bản ghi tác vụ hiện có vẫn được giữ lại.",
   "Could not load Dreamer candidates. Reload to retry.": "Không tải được thông tin Dreamer. Hãy tải lại để thử lại.",
   "No Dreamer candidates yet.": "Chưa có thông tin ứng viên Dreamer.",
   "Inferred connection": "Liên kết suy luận",

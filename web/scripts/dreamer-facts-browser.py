@@ -3,6 +3,7 @@ ARTEX_TEST_URL=http://127.0.0.1:18956 python3 scripts/dreamer-facts-browser.py
 """
 import json
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 from playwright.sync_api import expect, sync_playwright, Error
@@ -56,6 +57,7 @@ with sync_playwright() as p:
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.goto(os.environ.get('ARTEX_TEST_URL', 'http://127.0.0.1:18956') + '/function/tasks/detail/?id=1&tab=broadcast', wait_until='domcontentloaded')
         panel = page.get_by_test_id('dreamer-facts')
+        expect(panel.get_by_text(re.compile(r'automatically adds .*existing candidates and task records in place'))).to_be_visible()
         expect(page.get_by_text('Unverified', exact=True).first).to_be_visible()
         expect(page.get_by_text('Confirmed', exact=True)).to_have_count(0)
         expect(panel.get_by_role('alert')).to_be_visible()

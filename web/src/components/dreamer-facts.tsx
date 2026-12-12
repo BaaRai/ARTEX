@@ -65,7 +65,9 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">
-        {t("Display only. These candidates are not supplied to the planner or task tools.")}
+        {t(
+          "When enabled, Dreamer automatically adds new candidates to this task as unverified facts or open intents. Turning it off leaves existing candidates and task records in place.",
+        )}
       </p>
       {error && (
         <p role="alert" className="text-sm text-destructive">
