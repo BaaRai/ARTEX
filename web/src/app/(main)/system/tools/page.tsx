@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlayIcon, PlusIcon, RotateCcwIcon, SaveIcon, SearchIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -20,6 +21,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { refreshQueries } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
 import type { Agent, Tool } from "@/lib/types";
 
 import {
@@ -127,12 +131,14 @@ function ToolEditor({
   tool,
   agents,
   captureOn,
+  ready,
   onSaved,
   onClose,
 }: {
   tool: Tool;
   agents: Agent[];
   captureOn: boolean;
+  ready: boolean;
   onSaved: () => void;
   onClose: () => void;
 }) {
@@ -142,26 +148,22 @@ function ToolEditor({
     createToolEditorState(initial, toRows(initial.schema)),
   );
   const { description, bound, enabled, rows } = state.form;
-  const saving = state.requests.save.pending;
 
-  async function save() {
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      await api.saveTool(tool.key, {
+  const save = useMutation({
+    mutationFn: () =>
+      api.saveTool(tool.key, {
         description,
         schema: applyRows(tool.schema, rows),
         agents: bound,
         enabled,
-      });
+      }),
+    onSuccess: () => {
       toast.success(t('Tool "{key}" saved', { key: tool.key }));
       onSaved();
       onClose();
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
-  }
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
   async function reset() {
     try {
       await api.resetTool(tool.key);
@@ -290,7 +292,7 @@ function ToolEditor({
 
       <Separator className="mt-4" />
       <div className="flex flex-wrap gap-2 p-4">
-        <Button size="sm" onClick={save} disabled={saving}>
+        <Button size="sm" onClick={() => ready && save.mutate()} disabled={save.isPending || !ready}>
           <SaveIcon /> {t("Save")}
         </Button>
         <Button size="sm" variant="outline" onClick={reset}>
@@ -356,27 +358,19 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
 export default function ToolsPage() {
   const [tab, setTab] = useQueryState("tab", "system", ["system", "custom"]);
   const [state, dispatch] = React.useReducer(toolsPageReducer, initialToolsPageState);
-  const { tools, agents, captureOn } = state.data;
   const { query } = state;
   const { selectedKey, customEdit } = state.editing;
 
-  const reload = React.useCallback(() => {
-    api
-      .tools()
-      .then((tools) => dispatch({ type: "toolsLoaded", tools }))
-      .catch(() => dispatch({ type: "toolsLoaded", tools: [] }));
-  }, []);
-  React.useEffect(() => {
-    reload();
-    api
-      .agents()
-      .then((agents) => dispatch({ type: "agentsLoaded", agents }))
-      .catch((error) => console.error("Failed to load agents for tools:", error));
-    api
-      .settings()
-      .then((s) => dispatch({ type: "captureLoaded", captureOn: !!s.traffic_capture }))
-      .catch((error) => console.error("Failed to load traffic capture settings:", error));
-  }, [reload]);
+  const queryClient = useQueryClient();
+  const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
+  const tools = toolsQuery.data ?? [];
+  const toolsRead = useReadState(queryKeys.tools());
+  const toolsFresh = toolsRead.fresh;
+  const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
+  const captureOn =
+    useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, select: (s) => !!s.traffic_capture }).data ??
+    false;
+  const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.tools() });
 
   const selected = tools.find((t) => t.key === selectedKey) ?? null;
   const matchTool = React.useCallback(
@@ -447,7 +441,11 @@ export default function ToolsPage() {
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {systemTools.map((t) => (
-                    <ToolGridCard key={t.key} tool={t} onClick={() => dispatch({ type: "toolOpened", tool: t })} />
+                    <ToolGridCard
+                      key={t.key}
+                      tool={t}
+                      onClick={() => toolsFresh && dispatch({ type: "toolOpened", tool: t })}
+                    />
                   ))}
                 </div>
               )}
@@ -488,7 +486,11 @@ export default function ToolsPage() {
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {customTools.map((t) => (
-                    <ToolGridCard key={t.key} tool={t} onClick={() => dispatch({ type: "toolOpened", tool: t })} />
+                    <ToolGridCard
+                      key={t.key}
+                      tool={t}
+                      onClick={() => toolsFresh && dispatch({ type: "toolOpened", tool: t })}
+                    />
                   ))}
                 </div>
               )}
@@ -510,6 +512,7 @@ export default function ToolsPage() {
                 tool={selected}
                 agents={agents}
                 captureOn={captureOn}
+                ready={toolsFresh}
                 onSaved={reload}
                 onClose={() => dispatch({ type: "toolEditorClosed" })}
               />
@@ -521,6 +524,8 @@ export default function ToolsPage() {
       <CustomToolDialog
         edit={customEdit}
         agents={agents}
+        ready={toolsFresh}
+        canDelete={toolsRead.seen}
         onClose={() => dispatch({ type: "customEditorClosed" })}
         onSaved={() => {
           dispatch({ type: "customEditorClosed" });
@@ -536,11 +541,15 @@ export default function ToolsPage() {
 function CustomToolDialog({
   edit,
   agents,
+  ready,
+  canDelete,
   onClose,
   onSaved,
 }: {
   edit: Tool | "new" | null;
   agents: Agent[];
+  ready: boolean;
+  canDelete: boolean;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -550,8 +559,6 @@ function CustomToolDialog({
   const { key, description, kind, ex, schemaText, bound, deferred, enabled } = state.form;
   const draft = React.useRef<CustomToolForm | null>(null);
   const { paramsText, result: testResult } = state.test;
-  const saving = state.requests.save.pending;
-  const testing = state.requests.test.pending;
 
   // (re)load form state when opening.
   React.useEffect(() => {
@@ -588,7 +595,25 @@ function CustomToolDialog({
     };
   }
 
-  async function save() {
+  const saveMutation = useMutation({
+    mutationFn: async (v: { isNew: boolean; key: string; payload: Parameters<typeof api.updateCustomTool>[1] }) => {
+      if (v.isNew) await api.createCustomTool({ key: v.key, ...v.payload });
+      else await api.updateCustomTool(v.key, v.payload);
+    },
+    onSuccess: (_, v) => {
+      if (v.isNew) draft.current = null;
+      toast.success(v.isNew ? t("Custom tool created") : t("Saved"));
+      onSaved();
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+    gcTime: 0,
+    onSettled: () => {
+      saveMutation.reset();
+    },
+  });
+
+  function save() {
+    if (!isNew && !ready) return;
     if (isNew && !/^[a-z][a-z0-9_]*$/.test(key.trim())) {
       toast.error(t("key must start with a lowercase letter and contain only lowercase letters/digits/underscores"));
       return;
@@ -617,7 +642,6 @@ function CustomToolDialog({
         return;
       }
     }
-    dispatch({ type: "request/started", key: "save" });
     const payload = {
       description,
       schema: kind === "shell" ? {} : schema,
@@ -627,20 +651,10 @@ function CustomToolDialog({
       exec: buildExec(),
       deferred: kind === "shell" ? false : deferred,
     };
-    try {
-      if (isNew) await api.createCustomTool({ key: key.trim(), ...payload });
-      else await api.updateCustomTool(tool!.key, payload);
-      if (isNew) draft.current = null;
-      toast.success(isNew ? t("Custom tool created") : t("Saved"));
-      onSaved();
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+    saveMutation.mutate({ isNew, key: isNew ? key.trim() : tool!.key, payload });
   }
   async function del() {
-    if (!tool) return;
+    if (!tool || !canDelete) return;
     try {
       await api.deleteCustomTool(tool.key);
       toast.success(t("Deleted"));
@@ -649,9 +663,18 @@ function CustomToolDialog({
       toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
     }
   }
+  const testMutation = useMutation({
+    mutationFn: api.testCustomTool,
+    onSuccess: (r) => dispatch({ type: "testChanged", patch: { result: r } }),
+    onError: (e) => dispatch({ type: "testChanged", patch: { result: { output: e.message, is_error: true } } }),
+    gcTime: 0,
+    onSettled: () => {
+      testMutation.reset();
+    },
+  });
   // runTest dry-runs the CURRENT form (unsaved) with the sample params, so a
   // template/script/request can be debugged before saving.
-  async function runTest() {
+  function runTest() {
     let params: Record<string, unknown> = {};
     if (paramsText.trim()) {
       try {
@@ -669,16 +692,9 @@ function CustomToolDialog({
         return;
       }
     }
-    dispatch({ type: "testStarted" });
-    try {
-      // key: a saved tool's stored secrets replace the masked placeholders.
-      const r = await api.testCustomTool({ key: tool?.key, kind, exec: buildExec(), params });
-      dispatch({ type: "testChanged", patch: { result: r } });
-    } catch (e) {
-      dispatch({ type: "testChanged", patch: { result: { output: (e as Error).message, is_error: true } } });
-    } finally {
-      dispatch({ type: "request/finished", key: "test" });
-    }
+    dispatch({ type: "testChanged", patch: { result: null } });
+    // key: a saved tool's stored secrets replace the masked placeholders.
+    testMutation.mutate({ key: tool?.key, kind, exec: buildExec(), params });
   }
 
   return (
@@ -915,8 +931,8 @@ function CustomToolDialog({
                 onChange={(e) => dispatch({ type: "testChanged", patch: { paramsText: e.target.value } })}
               />
               <div>
-                <Button size="sm" variant="outline" onClick={runTest} disabled={testing}>
-                  <PlayIcon /> {testing ? t("Running…") : t("Test run")}
+                <Button size="sm" variant="outline" onClick={runTest} disabled={testMutation.isPending}>
+                  <PlayIcon /> {testMutation.isPending ? t("Running…") : t("Test run")}
                 </Button>
               </div>
               {testResult && (
@@ -935,11 +951,11 @@ function CustomToolDialog({
 
         <Separator />
         <div className="flex items-center gap-2 p-4">
-          <Button size="sm" onClick={save} disabled={saving}>
+          <Button size="sm" onClick={save} disabled={saveMutation.isPending || (!isNew && !ready)}>
             <SaveIcon /> {isNew ? t("Create") : t("Save")}
           </Button>
           {!isNew && (
-            <Button size="sm" variant="outline" className="text-destructive" onClick={del}>
+            <Button size="sm" variant="outline" className="text-destructive" onClick={del} disabled={!canDelete}>
               <Trash2Icon /> {t("Delete")}
             </Button>
           )}
