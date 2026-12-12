@@ -39,6 +39,49 @@ func TestSandboxSkipsStdioMCPDiscovery(t *testing.T) {
 	}
 }
 
+// The only panel-side stdio exception in required mode is a prepared,
+// per-run Playwright MCP pointed at the shared browser's authenticated
+// loopback CDP endpoint. Arbitrary stdio MCPs still go through the runner.
+func TestSandboxPreparedSharedBrowserMCPIsNarrowlyAllowlisted(t *testing.T) {
+	withSandboxRequired(t)
+	ctx := t.Context()
+	prepared := &db.MCPServer{
+		Name: "browser", Transport: "stdio", Command: filepath.Join(t.TempDir(), "playwright-mcp"),
+		Args: json.RawMessage(`["--cdp-endpoint","ws://127.0.0.1:9222/cdp/test-token/devtools/browser"]`),
+	}
+	if !isPreparedSharedBrowserMCP(prepared) {
+		t.Fatal("prepared loopback shared-browser MCP was not recognized")
+	}
+	if _, err := connectMCP(ctx, prepared, ExecPrivilege{}); err == nil || !strings.Contains(err.Error(), "task-scoped stdio MCP requires task context") {
+		t.Fatalf("generic stdio dispatch bypassed the sandbox runner: %v", err)
+	}
+	for name, row := range map[string]*db.MCPServer{
+		"ordinary stdio":     {Name: "other", Transport: "stdio", Command: "playwright-mcp", Args: prepared.Args},
+		"unprepared browser": {Name: "browser", Transport: "stdio", Command: "playwright-mcp", Args: json.RawMessage(`[]`)},
+		"remote CDP":         {Name: "browser", Transport: "stdio", Command: "playwright-mcp", Args: json.RawMessage(`["--cdp-endpoint","ws://example.com:9222/cdp/token/devtools/browser"]`)},
+		"wrong path":         {Name: "browser", Transport: "stdio", Command: "playwright-mcp", Args: json.RawMessage(`["--cdp-endpoint","ws://127.0.0.1:9222/devtools/browser"]`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if isPreparedSharedBrowserMCP(row) {
+				t.Fatal("untrusted row was accepted as a prepared shared browser")
+			}
+			if _, err := connectPreparedSharedBrowserMCP(ctx, row, ExecPrivilege{}); err == nil {
+				t.Fatal("unprepared or non-browser MCP was allowed to run on the panel")
+			}
+		})
+	}
+	// A valid prepared row takes the local stdio path rather than the task-runner
+	// path (which would fail here because this context has no task).
+	client, err := connectPreparedSharedBrowserMCP(ctx, prepared, ExecPrivilege{})
+	if err == nil && client != nil {
+		_, err = client.Tools(ctx) // command is intentionally absent from PATH
+		_ = client.Close()
+	}
+	if err == nil || strings.Contains(err.Error(), "task-scoped stdio MCP requires task context") {
+		t.Fatalf("prepared shared-browser connection did not use the local MCP path: %v", err)
+	}
+}
+
 func TestSandboxMCPToolGuardsStdioOnly(t *testing.T) {
 	withSandboxRequired(t)
 	for _, tc := range []struct {
