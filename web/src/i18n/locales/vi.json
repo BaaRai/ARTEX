@@ -802,6 +802,7 @@
   "Disabled": "Đã tắt",
   "Disabled automatic agent traffic binding": "Đã tắt tự động liên kết lưu lượng cho agent",
   "Disabled noa context compaction (built-in compaction restored)": "Đã tắt nén ngữ cảnh noa (đã khôi phục nén tích hợp)",
+  "Discard unsaved changes?": "Hủy các thay đổi chưa lưu?",
   "Discovery time": "Thời gian phát hiện",
   "Discovery time currently ascending, click to toggle sort direction": "Thời gian phát hiện hiện đang tăng dần, nhấp để chuyển chiều sắp xếp",
   "Discovery time currently descending, click to toggle sort direction": "Thời gian phát hiện hiện đang giảm dần, nhấp để chuyển chiều sắp xếp",
