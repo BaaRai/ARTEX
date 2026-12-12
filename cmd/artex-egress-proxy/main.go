@@ -37,6 +37,16 @@ func main() {
 
 	logger := sandbox.NewEgressLogger(taskID, logPath, os.Stdout)
 	defer logger.Close()
+	// Refuse to drop audit lines silently when the filesystem holding the log is
+	// nearly full. The audit trail is the only record of what this boundary
+	// permitted or refused, so "out of space" has to be a hard failure, not a
+	// quiet gap. Default 64 MiB; override with ARTEX_AUDIT_MIN_FREE_MB (0 = off).
+	logger.AuditMinFreeBytes = uint64(envInt("ARTEX_AUDIT_MIN_FREE_MB", 64)) << 20
+	if err := logger.AuditErr(); err != nil {
+		// The log could not even be opened. Start anyway so the deny rule still
+		// protects the worker, but make it impossible to miss that auditing is off.
+		log.Printf("[egress-proxy] STARTING WITHOUT AN AUDIT FILE task=%s: %v", taskID, err)
+	}
 
 	policy, err := sandbox.NewEgressPolicy(taskID, domains, cidrs, logger)
 	if err != nil {

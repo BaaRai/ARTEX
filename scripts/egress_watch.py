@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Egress + disk watchdog for a running ARTEX deployment.
+"""Egress + audit-integrity + disk watchdog for a running ARTEX deployment.
 
 Answers the question the audit could not: "did the agent try to reach something
 it should not have, and did anyone notice?" Denials in /audit/egress.jsonl were
 silent; this script makes them visible and exits non-zero so a scheduler can
 alert.
 
-Three independent checks:
-  1. egress denials   - new "deny" lines per running egress proxy since last run
-  2. scope sentinel   - any live proxy still running with ARTEX_SCOPE_* = "*"
-  3. disk pressure    - host free space below a floor (builds die at ~200MiB)
+Four independent checks:
+  1. egress denials    - new "deny" lines per running egress proxy since last run
+  2. audit integrity   - the proxy said its audit trail is broken or disk is low
+  3. scope sentinel    - any live proxy still running with ARTEX_SCOPE_* = "*"
+  4. disk pressure     - host free space below a floor (builds die at ~200MiB)
+
+Check 2 is the important addition. sandbox/policy.go now records every failed
+audit write and emits a single "[egress-audit]" line to stderr the first time
+the trail breaks; that stderr is the container's Docker log. A broken trail is
+otherwise invisible, because the failure IS the missing log line.
 
 State is kept in a small JSON file (default .posture-scratch.json next to this
 script) holding the last-seen line count per audit log, so a scheduled run only
@@ -27,16 +33,22 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
+import time
 
 STATE_PATH = pathlib.Path(__file__).with_name(".posture-scratch.json")
 AUDIT_LOG = "/audit/egress.jsonl"
 # Hosts that should never appear as an "allow" from a task worker.
 DENY_INTERESTING = ("169.254.", "127.0.0.1", "localhost", "172.19.0.2", "172.19.0.3")
+
+# The single line sandbox.EgressLogger emits when the audit trail first breaks
+# (see failAudit / the disk-floor branch in Log). Kept as a regex so the task id
+# is captured rather than matched literally.
+AUDIT_BROKEN_RE = re.compile(r"\[egress-audit\]\s+(AUDIT TRAIL BROKEN|DISK LOW)\s+task=(\S+):\s*(.*)")
 
 
 def docker(*args: str, timeout: int = 20) -> subprocess.CompletedProcess:
@@ -90,6 +102,32 @@ def count_denials(container: str) -> tuple[int, list[dict]]:
     return total, entries
 
 
+def check_audit_integrity(container: str) -> dict:
+    """Read the proxy's own stderr (its Docker log) for audit-breakage lines.
+
+    sandbox.EgressLogger writes one line the first time a write fails or the
+    filesystem falls below the floor. Without this check a broken trail looks
+    exactly like a quiet, healthy one.
+    """
+    result: dict = {"container": container, "broken": False, "lines": []}
+    try:
+        p = docker("logs", "--tail", "500", container)
+    except subprocess.TimeoutExpired:
+        result["error"] = "docker logs timed out"
+        return result
+    if p.returncode != 0 and "no such container" in (p.stderr or "").lower():
+        result["error"] = "container gone"
+        return result
+    for line in ((p.stdout or "") + (p.stderr or "")).splitlines():
+        m = AUDIT_BROKEN_RE.search(line)
+        if not m:
+            continue
+        kind, task, detail = m.group(1), m.group(2), m.group(3)
+        result["broken"] = True
+        result["lines"].append({"kind": kind, "task": task, "detail": detail.strip()})
+    return result
+
+
 def load_state() -> dict:
     try:
         return json.loads(STATE_PATH.read_text())
@@ -109,6 +147,11 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--disk-floor-gb", type=float, default=3.0)
     ap.add_argument("--reset", action="store_true", help="re-baseline and exit")
+    ap.add_argument(
+        "--skip-audit-integrity",
+        action="store_true",
+        help="skip reading proxy stderr (use when docker logs is unavailable)",
+    )
     args = ap.parse_args()
 
     if shutil.which("docker") is None:
@@ -125,7 +168,7 @@ def main() -> int:
     seen: dict = state.get("deny_totals", {})
     first_run = not state
     findings: list[dict] = []
-    report: dict = {"checked_at": int(__import__("time").time()), "proxies": [], "findings": findings}
+    report: dict = {"checked_at": int(time.time()), "proxies": [], "findings": findings}
 
     for c in containers:
         domains, cidrs = read_scope(c)
@@ -144,6 +187,24 @@ def main() -> int:
             "deny_new": delta,
             "recent_denials": entries[-5:],
         }
+
+        # The audit trail itself: is it still recording?
+        if not args.skip_audit_integrity:
+            integrity = check_audit_integrity(c)
+            entry["audit_broken"] = integrity.get("broken", False)
+            if integrity.get("lines"):
+                entry["audit_alerts"] = integrity["lines"]
+                findings.append(
+                    {
+                        "kind": "audit_trail_broken",
+                        "container": c,
+                        "detail": integrity["lines"][-1]["detail"],
+                        "alert_kind": integrity["lines"][-1]["kind"],
+                    }
+                )
+            if integrity.get("error"):
+                entry["audit_error"] = integrity["error"]
+
         report["proxies"].append(entry)
 
         if sentinel:
@@ -195,7 +256,7 @@ def main() -> int:
     else:
         report["disk_free_gb"] = round(shutil.disk_usage("/").free / (1024**3), 1)
 
-    # Dedupe sensitive_deny to one finding per host.
+    # Dedupe to one finding per (kind, container, host).
     deduped: list[dict] = []
     seen_key: set = set()
     for f in findings:
@@ -219,6 +280,8 @@ def main() -> int:
         print(f"proxies checked: {len(containers)}")
         for e in report["proxies"]:
             flag = "  << WILDCARD" if e["wildcard_scope"] else ""
+            if e.get("audit_broken"):
+                flag += "  << AUDIT BROKEN"
             print(
                 f"  {e['container']}: scope={','.join(e['scope_domains']) or '-'} "
                 f"denies_total={e['deny_total']} new={e['deny_new']}{flag}"

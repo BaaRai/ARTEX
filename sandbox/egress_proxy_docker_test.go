@@ -24,16 +24,27 @@ type createRecorder struct {
 	// failStart makes POST /containers/{id}/start fail, so a test can force the
 	// "container is gone" path.
 	failStart bool
+	// egressNet/captureNet are the configured network names, reported by the
+	// GET /networks handler so the proxy's never-list finds their subnets.
+	egressNet, captureNet string
 }
 
 func newCreateRecorder() *createRecorder {
-	return &createRecorder{creates: map[string]map[string]any{}}
+	return &createRecorder{creates: map[string]map[string]any{}, egressNet: "egress-net", captureNet: "capture-net"}
 }
 
 func (f *createRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	method := r.Method
 	switch {
+	case method == http.MethodGet && p == "/networks":
+		// ensureTask asks for the network subnets to build the proxy's
+		// never-list; the egress and capture networks it manages are reported
+		// with fixed, internal subnets.
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"Name": f.egressNet, "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},
+			{"Name": f.captureNet, "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.31.7.0/24", "Gateway": "172.31.7.1"}}}},
+		})
 	case method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
 		// First inspect of a network 404s (so it gets created); the created one
 		// is then internal=true with the runner labels, as ensureNetwork re-reads.
@@ -115,6 +126,7 @@ func newCreateRecorderBackend(t *testing.T, f *createRecorder, mods ...func(*Doc
 	for _, m := range mods {
 		m(&cfg)
 	}
+	f.egressNet, f.captureNet = cfg.EgressNet, cfg.CaptureNet
 	return NewDockerBackend(cfg)
 }
 
@@ -139,7 +151,7 @@ func TestDockerProxyContainerSpecCarriesUpstream(t *testing.T) {
 	})
 
 	upstream := "socks5://artex-host-gateway:9050"
-	if _, err := b.ensureTask(t.Context(), "up1", []string{"allowed.example"}, nil, upstream); err != nil {
+	if _, err := b.ensureTask(t.Context(), "up1", []string{"allowed.example"}, nil, nil, upstream); err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
 	spec := rec.spec("artex-egress-up1")
@@ -175,7 +187,7 @@ func TestDockerProxyContainerOmitsUpstreamWhenUnset(t *testing.T) {
 		c.EgressHostAlias = "artex-host-gateway:host-gateway"
 	})
 
-	if _, err := b.ensureTask(t.Context(), "up0", []string{"allowed.example"}, nil, ""); err != nil {
+	if _, err := b.ensureTask(t.Context(), "up0", []string{"allowed.example"}, nil, nil, ""); err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
 	spec := rec.spec("artex-egress-up0")
@@ -203,7 +215,7 @@ func TestDockerUpstreamChangeRecreatesProxy(t *testing.T) {
 	b := newCreateRecorderBackend(t, rec)
 	ctx := t.Context()
 
-	first, err := b.ensureTask(ctx, "up2", []string{"allowed.example"}, nil, "")
+	first, err := b.ensureTask(ctx, "up2", []string{"allowed.example"}, nil, nil, "")
 	if err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
@@ -213,7 +225,7 @@ func TestDockerUpstreamChangeRecreatesProxy(t *testing.T) {
 	firstID := first.proxyID
 	firstCreates := rec.count()
 
-	second, err := b.ensureTask(ctx, "up2", []string{"allowed.example"}, nil, "socks5://127.0.0.1:9050")
+	second, err := b.ensureTask(ctx, "up2", []string{"allowed.example"}, nil, nil, "socks5://127.0.0.1:9050")
 	if err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
@@ -236,7 +248,7 @@ func TestDockerUpstreamChangeRecreatesProxy(t *testing.T) {
 
 	// Same upstream again: reuse, no churn per exec.
 	before := rec.count()
-	third, err := b.ensureTask(ctx, "up2", []string{"allowed.example"}, nil, "socks5://127.0.0.1:9050")
+	third, err := b.ensureTask(ctx, "up2", []string{"allowed.example"}, nil, nil, "socks5://127.0.0.1:9050")
 	if err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
@@ -258,7 +270,7 @@ func TestDockerHostAliasChangeRecreatesProxy(t *testing.T) {
 	})
 	ctx := t.Context()
 
-	first, err := b.ensureTask(ctx, "up3", []string{"allowed.example"}, nil, "socks5://artex-host-gateway:9050")
+	first, err := b.ensureTask(ctx, "up3", []string{"allowed.example"}, nil, nil, "socks5://artex-host-gateway:9050")
 	if err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
@@ -268,7 +280,7 @@ func TestDockerHostAliasChangeRecreatesProxy(t *testing.T) {
 	firstID := first.proxyID
 
 	b.cfg.EgressHostAlias = ""
-	second, err := b.ensureTask(ctx, "up3", []string{"allowed.example"}, nil, "socks5://artex-host-gateway:9050")
+	second, err := b.ensureTask(ctx, "up3", []string{"allowed.example"}, nil, nil, "socks5://artex-host-gateway:9050")
 	if err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}

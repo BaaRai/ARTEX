@@ -55,6 +55,13 @@ func launchSandboxRetest(t *testing.T, s *Server, fid int64) db.FindingRetest {
 }
 
 func TestRetestSandboxSharesWorkspaceAndApprovedScope(t *testing.T) {
+	// This test pins the exact scope that reaches the runner, so it has to fix
+	// the advisory baseline too: with ARTEX_BASELINE_DOMAINS set, the baseline is
+	// appended to the egress domains the runner receives (it is deliberately not
+	// merged into ScopeDomains itself, but a retest sandbox builds its egress
+	// policy from the union). Pinning the environment keeps the assertion below
+	// meaningful instead of ambient-dependent.
+	t.Setenv("ARTEX_BASELINE_DOMAINS", "")
 	s, fid, stub := newSandboxRetestServer(t)
 	task, err := s.m.pg.CreateTaskWithOptions("retest source", "", db.TaskCreateOptions{})
 	if err != nil {

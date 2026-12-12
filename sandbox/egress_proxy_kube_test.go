@@ -13,7 +13,7 @@ func TestKubeProxyPodCarriesUpstream(t *testing.T) {
 	b := newTestKubeBackend(t, f, srv)
 	ctx := context.Background()
 
-	kt, err := b.ensureTask(ctx, "ku1", []string{"allowed.example"}, nil, "socks5://127.0.0.1:9050")
+	kt, err := b.ensureTask(ctx, "ku1", []string{"allowed.example"}, nil, nil, "socks5://127.0.0.1:9050")
 	if err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
@@ -41,7 +41,7 @@ func TestKubeProxyPodOmitsUpstreamWhenUnset(t *testing.T) {
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 
-	kt, err := b.ensureTask(context.Background(), "ku0", []string{"allowed.example"}, nil, "")
+	kt, err := b.ensureTask(context.Background(), "ku0", []string{"allowed.example"}, nil, nil, "")
 	if err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
@@ -58,13 +58,13 @@ func TestKubeUpstreamChangeReplacesProxyPod(t *testing.T) {
 	b := newTestKubeBackend(t, f, srv)
 	ctx := context.Background()
 
-	first, err := b.ensureTask(ctx, "ku2", []string{"allowed.example"}, nil, "socks5://127.0.0.1:9050")
+	first, err := b.ensureTask(ctx, "ku2", []string{"allowed.example"}, nil, nil, "socks5://127.0.0.1:9050")
 	if err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
 	firstPod := first.proxyPod
 
-	second, err := b.ensureTask(ctx, "ku2", []string{"allowed.example"}, nil, "socks5://proxy.example:9050")
+	second, err := b.ensureTask(ctx, "ku2", []string{"allowed.example"}, nil, nil, "socks5://proxy.example:9050")
 	if err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestKubeUpstreamChangeReplacesProxyPod(t *testing.T) {
 
 	// Same upstream again: the pod is reused, not churned on every exec.
 	before := f.count("pods")
-	third, err := b.ensureTask(ctx, "ku2", []string{"allowed.example"}, nil, "socks5://proxy.example:9050")
+	third, err := b.ensureTask(ctx, "ku2", []string{"allowed.example"}, nil, nil, "socks5://proxy.example:9050")
 	if err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestKubeWorkerPodHasNoUpstream(t *testing.T) {
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 
-	kt, err := b.ensureTask(context.Background(), "ku3", []string{"allowed.example"}, nil, "socks5://127.0.0.1:9050")
+	kt, err := b.ensureTask(context.Background(), "ku3", []string{"allowed.example"}, nil, nil, "socks5://127.0.0.1:9050")
 	if err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}

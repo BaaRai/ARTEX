@@ -356,6 +356,12 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		info.ScopeDomains = append(info.ScopeDomains, sandbox.ScopeSentinel)
 		info.ScopeCIDRs = append(info.ScopeCIDRs, sandbox.ScopeSentinel)
 	}
+	// Advisory baseline is NOT merged here: ScopeDomains must stay a faithful
+	// record of operator-approved target scope, which the drift tests, the #830
+	// empty-scope warning and the audit trail all depend on. It is enforced as a
+	// separate widening at the points that build an egress policy (see
+	// SandboxRunInfo.EgressDomains).
+	info.BaselineDomains = sandbox.BaselineDomainsEnv()
 	return info, errors.Join(errs...)
 }
 

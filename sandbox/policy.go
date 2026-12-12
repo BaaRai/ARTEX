@@ -76,11 +76,29 @@ type EgressLogEntry struct {
 }
 
 // EgressLogger writes JSONL connection records to stdout and optionally a per-task file.
+//
+// The egress proxy is the security boundary, so its audit trail must not be able
+// to stop recording silently. Every write is checked: the first failure is
+// recorded (AuditErr) and repeated to stderr once per state change, and further
+// writes are still attempted so a transient failure (full disk freed, fd
+// restored) recovers on its own. Stdout is exempt from the audio-on-failure
+// warning on purpose: it is a log sink the proxy's own supervisor owns, and a
+// closed stdout would otherwise make every connection complain twice.
 type EgressLogger struct {
 	mu     sync.Mutex
 	stdout io.Writer
 	file   *os.File
 	taskID string
+
+	// auditErr is the last write or disk-space failure, nil while the trail is
+	// intact. auditRecovered records whether we already warned about it.
+	auditErr      error
+	auditWarned   bool
+	auditDiskWarn bool
+	// AuditMinFreeBytes, when > 0, makes Log check free space before writing and
+	// fail loudly once the filesystem drops below it (a full disk is the usual
+	// way an egress audit disappears).
+	AuditMinFreeBytes uint64
 }
 
 // NewEgressLogger creates a logger writing to stdout (or w) and optionally logPath.
@@ -89,13 +107,74 @@ func NewEgressLogger(taskID, logPath string, stdout io.Writer) *EgressLogger {
 		stdout = os.Stdout
 	}
 	l := &EgressLogger{taskID: taskID, stdout: stdout}
-	if strings.TrimSpace(logPath) != "" {
-		_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
-		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+	if path := strings.TrimSpace(logPath); path != "" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			l.failAudit(fmt.Errorf("create audit log dir for %s: %w", path, err))
+		} else if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err != nil {
+			l.failAudit(fmt.Errorf("open audit log %s: %w", path, err))
+		} else {
 			l.file = f
 		}
 	}
 	return l
+}
+
+// failAudit records an audit-trail failure and warns on stderr. Must be called
+// with l.mu held (or before the logger is shared).
+func (l *EgressLogger) failAudit(err error) {
+	if err == nil {
+		return
+	}
+	l.auditErr = err
+	if l.auditWarned {
+		return // already shouted; do not spam per connection
+	}
+	l.auditWarned = true
+	fmt.Fprintf(os.Stderr, "[egress-audit] AUDIT TRAIL BROKEN task=%s: %v\n", l.taskID, err)
+}
+
+// AuditErr reports why the audit trail is incomplete, or nil when it is intact.
+func (l *EgressLogger) AuditErr() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.auditErr
+}
+
+// Cleared reports the previous AuditErr and resets the warning flag so a
+// recovery followed by a new failure is reported again.
+func (l *EgressLogger) Cleared() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	err := l.auditErr
+	l.auditErr = nil
+	l.auditWarned = false
+	l.auditDiskWarn = false
+	return err
+}
+
+// FreeBytes reports the free space of the filesystem holding the audit log, or
+// false when the logger has no file (stdout only) or the query fails.
+func (l *EgressLogger) FreeBytes() (uint64, bool) {
+	if l == nil {
+		return 0, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil {
+		return 0, false
+	}
+	name := l.file.Name()
+	i, ok := diskFree(name)
+	if !ok {
+		return 0, false
+	}
+	return i, true
 }
 
 // Close closes the underlying log file if open.
@@ -130,10 +209,32 @@ func (l *EgressLogger) Log(e EgressLogEntry) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.stdout != nil {
+		// Stdout is a sink the supervisor owns; a failure there is not the audit
+		// trail, so it is not escalated (see the type comment).
 		_, _ = l.stdout.Write(raw)
 	}
 	if l.file != nil {
-		_, _ = l.file.Write(raw)
+		// A full disk is the usual way this trail disappears: check before write
+		// so the failure is recorded instead of silently dropping the line.
+		if l.AuditMinFreeBytes > 0 {
+			if free, ok := diskFree(l.file.Name()); ok && free < l.AuditMinFreeBytes {
+				n := l.auditDiskWarn
+				l.auditDiskWarn = true
+				err := fmt.Errorf("audit log filesystem has %d bytes free, below the %d byte floor", free, l.AuditMinFreeBytes)
+				l.auditErr = err
+				if !n {
+					fmt.Fprintf(os.Stderr, "[egress-audit] DISK LOW task=%s: %v\n", l.taskID, err)
+				}
+				return
+			}
+			l.auditDiskWarn = false
+		}
+		if _, err := l.file.Write(raw); err != nil {
+			l.failAudit(fmt.Errorf("write audit log %s: %w", l.file.Name(), err))
+			return
+		}
+		l.auditErr = nil
+		l.auditWarned = false
 	}
 }
 
@@ -567,6 +668,18 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 		current.Logger = p.Logger
 	}
 	return &current, nil
+}
+
+// DomainAllowed reports whether host passes the domain allowlist on its name
+// alone, without resolving DNS or checking addresses.
+//
+// It is the name-only half of ResolveAndCheck, exported so a caller (or a test)
+// can ask "would this host be admitted by name?" without a network lookup. It
+// deliberately does NOT mean the host is reachable: a name that passes here is
+// still refused at dial time if it resolves to loopback, link-local, private or
+// cloud-metadata space. Never use it as the authorization decision on its own.
+func (p *EgressPolicy) DomainAllowed(host string) bool {
+	return p.domainAllowed(host)
 }
 
 func (p *EgressPolicy) inNever(addr netip.Addr) bool {

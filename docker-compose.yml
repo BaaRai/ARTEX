@@ -73,6 +73,13 @@ services:
       # Optional: key for secrets at rest; empty = keys/secret.key (generated at first start).
       ARTEX_SECRET_KEY: ${ARTEX_SECRET_KEY:-}
       ARTEX_TRUSTED_PROXIES: ${ARTEX_TRUSTED_PROXIES:-}
+      # Advisory baseline: read-only reference hosts (NVD, GHSA, vendor advisory
+      # pages) every task's egress proxy may reach, so investigating a component
+      # does not need an operator to re-approve an advisory feed per task. Comma-
+      # separated domain suffixes, same syntax as task scope. Empty = no baseline;
+      # it never opens loopback, link-local or cloud metadata. NOT merged into
+      # task scope: approved target scope stays exactly what the operator approved.
+      ARTEX_BASELINE_DOMAINS: ${ARTEX_BASELINE_DOMAINS:-}
       # Untrusted-output boundary: on by default (empty = on); ARTEX_UNTRUSTED_BOUNDARY=0 in .env
       # disables it. Cost: about 154 bytes per tool result plus one system note.
       ARTEX_UNTRUSTED_BOUNDARY: ${ARTEX_UNTRUSTED_BOUNDARY:-}

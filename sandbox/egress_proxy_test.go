@@ -180,18 +180,6 @@ func readFull(c net.Conn, buf []byte) (int, error) {
 	return total, nil
 }
 
-func itoa(v int) string {
-	if v == 0 {
-		return "0"
-	}
-	var b []byte
-	for v > 0 {
-		b = append([]byte{byte('0' + v%10)}, b...)
-		v /= 10
-	}
-	return string(b)
-}
-
 // The upstream is handed the domain name for socks5 so the exit proxy resolves
 // it (Tor needs the name for .onion and refuses local resolution).
 func TestDialPinnedSocks5UpstreamGetsHostname(t *testing.T) {
