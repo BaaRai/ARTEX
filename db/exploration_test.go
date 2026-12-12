@@ -1,7 +1,11 @@
 package db
 
 import (
+	"context"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -292,5 +296,86 @@ func TestNodesPageQueryMatchesID(t *testing.T) {
 		t.Fatal(err)
 	} else if total != 0 || len(nodes) != 0 {
 		t.Fatalf("non-existent id: total=%d nodes=%+v, want empty", total, nodes)
+	}
+}
+
+func TestMissingAnchorAssetIDs(t *testing.T) {
+	found := map[int64]bool{2: true, 5: true}
+	if got := missingAnchorAssetIDs([]int64{2, 5, 2}, found); len(got) != 0 {
+		t.Fatalf("expected no missing IDs, got %v", got)
+	}
+	got := missingAnchorAssetIDs([]int64{9, 2, 7, 9, 5, 7, 0}, found)
+	want := []int64{9, 7, 0}
+	if !slices.Equal(got, want) {
+		t.Fatalf("missingAnchorAssetIDs = %v, want %v", got, want)
+	}
+}
+
+func TestAddNodeAndRecordFindingRejectMissingAnchors(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTask("missing anchors", "validate all anchor inserts", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+
+	assets := d.Assets()
+	existingID, err := assets.UpsertRootDomain(UpsertRootDomainReq{Domain: "anchor-existing.example", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletedID, err := assets.UpsertRootDomain(UpsertRootDomainReq{Domain: "anchor-deleted.example", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer assets.DeleteByIDs([]int64{existingID, deletedID})
+	if _, err := assets.DeleteByIDs([]int64{deletedID}); err != nil {
+		t.Fatal(err)
+	}
+
+	es := d.Exploration(task.ExplorationID)
+	checkMissingErr := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("expected missing-asset error, got nil")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "do not exist") || !strings.Contains(msg, strconv.FormatInt(deletedID, 10)) ||
+			strings.Contains(msg, "23503") || strings.Contains(msg, "foreign key") {
+			t.Fatalf("unexpected error: %q", msg)
+		}
+	}
+
+	if _, err := es.AddIntent(map[string]any{"summary": "stale anchor intent"}, 5, []int64{existingID, deletedID, deletedID}, "planner"); true {
+		checkMissingErr(t, err)
+	}
+	if _, err := es.AddNode(KindHint, map[string]any{"text": "stale anchor hint"}, 0, "active", "human", []int64{deletedID}); true {
+		checkMissingErr(t, err)
+	}
+	if _, err := es.RecordFinding(context.Background(), RecordFindingInput{
+		TaskID:        task.ID,
+		ExplorationID: task.ExplorationID,
+		VulnClass:     "idor",
+		Name:          "stale anchor finding",
+		Severity:      "medium",
+		Summary:       "summary",
+		Evidence:      "evidence",
+		Worker:        "worker-1",
+		AssetIDs:      []int64{existingID, deletedID},
+	}); true {
+		checkMissingErr(t, err)
+	}
+
+	var leaked int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind IN ('intent','hint','finding')`, task.ExplorationID).Scan(&leaked); err != nil {
+		t.Fatal(err)
+	}
+	if leaked != 0 {
+		t.Fatalf("rejected anchor writes left %d orphan nodes", leaked)
 	}
 }
