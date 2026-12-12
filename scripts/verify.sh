@@ -189,6 +189,7 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
       install.sh update.sh start.sh scripts/backup.sh scripts/verify.sh \
       wordlists/fetch-seclists.sh \
       reset-password.sh scripts/extract-changelog-section.sh \
+      scripts/test-update-sync.sh \
       scripts/test-extract-changelog-section.sh .github/scripts/bot.sh \
       scripts/test-bot-context.sh scripts/test-docker-sock.sh scripts/test-verify.sh
   else
@@ -197,6 +198,7 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   run_step "posture check" python3 scripts/posture_check_test.py
   run_step "benchmark tests" python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
   run_step "changelog section tests" bash scripts/test-extract-changelog-section.sh
+  run_step "update repository sync tests" bash scripts/test-update-sync.sh
   run_step "bot context tests" bash scripts/test-bot-context.sh
   run_step "docker socket tests" bash scripts/test-docker-sock.sh
   run_step "verification script tests" bash scripts/test-verify.sh
