@@ -7,9 +7,11 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Switch } from "@/components/ui/switch";
 import { intlLocale, t } from "@/i18n";
 import { http } from "@/lib/api";
+import { ApiError } from "@/lib/api-fetch";
 
 interface DreamerSettingsValue {
   enabled: boolean;
+  revision: string;
   passes_today: number;
   input_tokens: number;
   output_tokens: number;
@@ -17,9 +19,11 @@ interface DreamerSettingsValue {
   last_run_at?: string;
 }
 
-async function readSettings(path: string, signal: AbortSignal) {
-  const value = await http<DreamerSettingsValue>(path, { signal, cache: "no-store" });
-  if (typeof value.enabled !== "boolean") throw new Error("invalid settings");
+async function requestSettings(path: string, init: RequestInit) {
+  const value = await http<DreamerSettingsValue>(path, { cache: "no-store", ...init });
+  if (typeof value.enabled !== "boolean" || typeof value.revision !== "string" || !/^[0-9]+$/.test(value.revision)) {
+    throw new Error("invalid settings");
+  }
   return value;
 }
 
@@ -39,7 +43,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
     setLoading(true);
     setStored(null);
     setError("");
-    readSettings(path, request.signal)
+    requestSettings(path, { signal: request.signal })
       .then((value) => {
         if (request.signal.aborted) return;
         setStored(value);
@@ -64,25 +68,29 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
     setSaving(true);
     setError("");
     try {
-      const value = await http<DreamerSettingsValue>(path, {
+      const value = await requestSettings(path, {
         method: "PUT",
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify({ enabled, revision: stored.revision }),
         signal: request.signal,
       });
       if (value.enabled !== enabled) throw new Error("unexpected saved setting");
       if (request.signal.aborted) return;
       setStored(value);
       setEnabled(value.enabled);
-    } catch {
+    } catch (err) {
       if (request.signal.aborted) return;
-      // The write may have committed even if its response was lost. Reconcile
-      // once without replaying the PUT or replacing an unsaved edit.
+      // A lost response can hide a committed change. Read once without replaying the PUT.
       setStored(null);
       try {
-        const current = await readSettings(path, request.signal);
+        const current = await requestSettings(path, { signal: request.signal });
         if (request.signal.aborted) return;
         setStored(current);
-        if (current.enabled !== enabled) setError(t("Could not save Dreamer settings. Your change is still here."));
+        if (err instanceof ApiError && err.status === 409) {
+          setEnabled(current.enabled);
+          setError(t("Dreamer settings changed elsewhere. Review the current setting before saving again."));
+        } else if (current.enabled !== enabled) {
+          setError(t("Could not save Dreamer settings. Your change is still here."));
+        }
       } catch {
         if (!request.signal.aborted) setError(t("Could not load Dreamer settings. Reload to retry."));
       }
@@ -98,10 +106,15 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
     <Card data-testid="dreamer-settings">
       <CardHeader>
         <CardTitle>Dreamer</CardTitle>
-        <CardDescription>
-          {t(
-            "Recover overlooked information from existing records for display only. Candidates are not supplied to the planner or task tools.",
-          )}
+        <CardDescription id="dreamer-effects" className="space-y-1">
+          <p>
+            {t(
+              "When you enable Dreamer and save, it reviews task records and adds unverified facts or open intents without further approval. These can affect what the task does next.",
+            )}
+          </p>
+          <p>
+            {t("Turning Dreamer off and saving stops new additions. Existing candidates, facts and intents remain.")}
+          </p>
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -111,6 +124,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
           </label>
           <Switch
             id="dreamer-enabled"
+            aria-describedby="dreamer-effects"
             checked={enabled}
             onCheckedChange={setEnabled}
             disabled={loading || saving || !stored}

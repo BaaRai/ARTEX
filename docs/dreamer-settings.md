@@ -6,14 +6,20 @@ Save persists the selection through the background service's authenticated
 does not enable it. The tab shows saved state, today's attempts, separate token
 usage and the last completed pass. Reload refreshes that status.
 
-Candidates are display-only and linked from this tab to the Facts panel. They do
-not become canonical facts, planner context or task-tool input. There is no
-per-candidate approval step. Enabling Dreamer requires the background service
-PR; the candidate storage and display are supplied by #1255.
+When enabled and saved, Dreamer reviews existing records and adds unverified
+facts or open intents to the task without per-item approval. These can affect
+later steps. Turning Dreamer off and saving stops new additions. Existing
+candidates, facts and intents remain. The Facts panel (#1255) shows the
+record ID for new candidates saved by the background service (#1307).
+Graph details label Dreamer facts as unverified and retain their original
+storage state in the raw data.
 
-Load failures disable editing until a successful reload. Save failures preserve
-the unsaved selection. Controls are disabled during saves, and task navigation
-aborts old requests so their responses cannot replace the next task's settings.
+Save sends the revision returned by the last read. On a conflict the tab
+reloads the saved selection and asks the user to review it before saving
+again. Other save failures trigger one read to check whether the write
+succeeded. A failed read disables editing until a successful reload.
+Controls are disabled during saves. Task navigation aborts old requests
+so their responses cannot replace the next task's settings.
 
 `web/scripts/dreamer-settings-browser.py` checks these behaviors against a
 non-mock static build with fixture APIs at mobile and desktop widths. It makes
