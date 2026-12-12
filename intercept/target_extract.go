@@ -314,7 +314,7 @@ func (l *targetList) scan(s string) {
 			for _, host := range urlHosts(string(b[m[4]:m[5]])) {
 				// A host that is not a name ($HOST, a glob) is what the shell or the
 				// client will make of it, which the gate cannot read.
-				if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) {
+				if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) {
 					l.add(t)
 					found = true
 				}
@@ -499,6 +499,37 @@ func (l *targetList) scan(s string) {
 			return true
 		})
 	}
+}
+
+// appSchemeLabel reports whether a URL's authority is a reverse-DNS application
+// scheme's callback label rather than a host a client connects to. It holds
+// only for the narrow intersection of: the authority is a single dotless label,
+// no port is given, the host is not localhost, and the SCHEME CONTAINS A DOT.
+//
+// A scheme containing a dot is a reverse-DNS application scheme — the native
+// OAuth redirect convention of RFC 8252, e.g. "com.example.app://oauth" or the
+// "org.vendor.product://auth-code" that an authorization server hands back to a
+// mobile client. No network URI scheme contains a dot (http, https, ssh, redis,
+// ...), so the authority after such a scheme is an app callback label, never a
+// host. Read as a target it is requested, approved and then never resolves, so
+// a tool call whose input merely contains the text (a findings report, a note,
+// a heredoc body) stalls on a name that was never a host.
+//
+// The dot test is deliberately FAIL-CLOSED. A scheme WITHOUT a dot is never
+// dropped — not http/ssh/redis, and not an unknown or custom dotless scheme —
+// so no network target can slip past the gate through an "unrecognized scheme"
+// path. The cost is one-directional: an ambiguous dotless custom scheme
+// (e.g. "myapp://callback", indistinguishable from "redis://cache" by shape) is
+// over-declared and gated, never under-gated. Everything a client could dial is
+// kept: a single label under any dotless scheme ("http://intranet/",
+// "ssh://buildbox/x"), an explicit port ("redis://cache:6379"), a dotted host
+// under any scheme ("ssh://git.example.com/x"), and localhost; an address or
+// range is never a label.
+func appSchemeLabel(scheme string, t Target) bool {
+	if t.Kind != TargetDomain || t.Host == "localhost" || t.Port != 0 || strings.IndexByte(t.Host, '.') >= 0 {
+		return false
+	}
+	return strings.IndexByte(strings.TrimSuffix(scheme, "://"), '.') >= 0
 }
 
 // containsASCIIFold reports whether s contains needle (which must be lowercase ASCII)

@@ -222,6 +222,33 @@ func TestExtractTargets(t *testing.T) {
 		{"curl https://app.example.com/a https://APP.example.com/b", []Target{app}},
 		{"git clone git+ssh://git@code.example.com/x.git", []Target{{TargetDomain, "code.example.com", 0}}},
 		{"scp f 203.0.113.7:/tmp/f", []Target{{TargetIP, "203.0.113.7", 0}}},
+		// A reverse-DNS app scheme's authority is an application callback label,
+		// not a host: a dotted scheme with a single dotless authority and no port
+		// is not a target, including inside a heredoc body. No network scheme
+		// contains a dot, so dropping these cannot drop a dialable host.
+		{"cat > out.txt <<EOF\nlink: com.example.app://oauth\nEOF", nil},
+		{"echo org.vendor.product://auth-code", nil},
+		{"echo COM.Example.App://Callback", nil},
+		// Fail-closed: a dotless scheme is NEVER dropped, even an unknown/custom
+		// one, so no network target can slip past through an unrecognized scheme.
+		// An ambiguous dotless custom scheme is over-declared and still gated.
+		{"echo myapp://callback", []Target{{TargetDomain, "callback", 0}}},
+		// What a client could dial stays a target: a dotless scheme's single
+		// label, any scheme with an explicit port, a dotted host, and localhost.
+		{"curl http://intranet/", []Target{{TargetDomain, "intranet", 80}}},
+		{"redis-cli -u redis://cache:6379", []Target{{TargetDomain, "cache", 6379}}},
+		{"git clone ssh://git.example.com/x", []Target{{TargetDomain, "git.example.com", 0}}},
+		{"curl gopher://localhost/", []Target{{TargetDomain, "localhost", 0}}},
+		// A dialable scheme's single dotless label with no explicit port is a
+		// host, not an app label: it must still reach the gate.
+		{"git clone ssh://buildbox/repo", []Target{{TargetDomain, "buildbox", 0}}},
+		{"redis-cli -u redis://cache", []Target{{TargetDomain, "cache", 0}}},
+		{"psql postgres://db/app", []Target{{TargetDomain, "db", 0}}},
+		{"mongosh mongodb://mongo/test", []Target{{TargetDomain, "mongo", 0}}},
+		// A compound transport scheme is dotless, so it is kept: its single label
+		// is a real host, not an app label.
+		{"svn co svn+ssh://vcsbox/trunk", []Target{{TargetDomain, "vcsbox", 0}}},
+		{"git clone git+ssh://scmhost/x", []Target{{TargetDomain, "scmhost", 0}}},
 		{"docker run -p 203.0.113.7:8080:80 img", []Target{{TargetIP, "203.0.113.7", 8080}}},
 		{"curl 203.0.113.7/2024/report", []Target{{TargetIP, "203.0.113.7", 0}}},
 		{"dig @198.51.100.53 x", []Target{{TargetIP, "198.51.100.53", 0}}},
