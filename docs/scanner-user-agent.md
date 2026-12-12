@@ -82,6 +82,31 @@ The approved record for `FS-17` covers `shop.example.test` from `10:00` inclusiv
 
 `W04` still needs normal triage after the host and window filter. `W03` is recoverable through the request ID in the approved run record even though its User-Agent is missing from the log. The final join uses independent records already available in the exercise. In production, missing request IDs or incomplete records can leave the result unresolved.
 
+### Compare an engagement with receiver logs
+
+Run the comparison locally with Python 3.9 or newer. The example uses the seven events above.
+
+```sh
+python3 scripts/assessment_waf_check.py docs/examples/assessment-run.json docs/examples/assessment-waf-events.json
+```
+
+1. The tester prepares a [run record](examples/assessment-run.json) from their own evidence. For a recorded exchange, open **Traffic**, select the request, and copy the agreed public `X-Request-ID` from its response headers. Include the receiver that issues the IDs (`source`), the approved origin, the UTC window, and one entry per request with its public ID, method and exact request target, including its query. Record retries separately. The tester can supply the program's User-Agent, their own value, or omit `expected_user_agent`.
+2. The defender prepares [receiver events](examples/assessment-waf-events.json) independently from that receiver's log. Use the same source name and preserve exact IDs, methods and targets. Use `null` for unavailable fields. The window includes its start and excludes its end. An application log, a reverse proxy or a local HTTP receiver can supply these events.
+3. Review the JSON report together. A unique ID with matching source, scope, time and activity is **corroborated**, including a block or challenge. A UA-only match is a **candidate**. Duplicate IDs, missing records and conflicting details need investigation. A match identifies a request in the supplied records. The engagement record establishes authorization.
+
+If a program specifies an exact User-Agent, add `--check-required-ua`. In each receiver event, supply `user_agent_values` only when the receiver retained **every** occurrence. For example, `["ExampleResearch/1.0"]` records one value, `[]` records absence, and two entries record duplicate fields. A flattened log field can support a search, but leaves exact delivery indeterminate. This option evaluates the exports offline and has no effect on sending requests.
+
+### Link a receiver event to a task
+
+Add `--task-manifest /path/to/manifest.json` for each current format v3 task archive from the same ARTEX installation. Older v1/v2 manifests are refused for task attribution. Establish the archive's origin and integrity before extracting it. The checker validates internal ownership fields. A copied, edited or re-imported manifest can contain self-consistent fields, and the checker does not authenticate a standalone JSON file. Keep it local because it contains private task history. Supply only request IDs that the receiver owner has designated public. A token can look like a valid ID. The report includes public IDs and matching task/activity numbers and omits raw tool output, request targets and User-Agents.
+
+- **Native HTTP.** Select the built-in recording proxy on an HTTP custom tool used by a task. When the client receives one eligible `X-Request-ID`, ARTEX saves a `native_http_response_id` task activity with the UTC observation time, method, origin and SHA-256 digests of the request target and ID. Direct calls, results reused from the ARTEX cache, caller-supplied IDs, responses with recognized cache markers and redirects that leave the initial origin produce no matching receipt for that response. An eligible retry can have its own receipt. In `native_http_observations`, the checker matches the structured activity to an already corroborated receiver event, checking the time window, origin, method and request target. A repeated native observation of the same ID is marked ambiguous. Consult the receiver log to establish which hop issued the ID.
+- **Bash and MCP tool output.** `task_output_reports` lists successful tool outputs that reported the same public ID as a corroborated event. Several tasks may report the same ID. The archive's MCP tool name does not distinguish stdio from a remote service. This identifies the reporting task. The verified sender of a shared proxy exchange remains unknown.
+
+The native activity records response headers the client received. A response can end before ARTEX receives its ID, even when the receiver logged the request. Local tests observed this intermittently with concurrent intercepted HTTPS 204 responses. Keep those attempts unresolved unless independent records corroborate them.
+
+For the handoff, share the approved origin, UTC window, known UA if any, receiver source and corroborated public IDs over the engagement's agreed channel. Keep the full manifests and raw logs with their owners.
+
 ## Phase 2 proposal for attributable proxy traffic
 
 Revisit the capture-proxy route separately once it can bind each eligible shell request to a trusted task context and verify the destination against that task's approved scope. Internal attribution metadata should remain inside ARTEX. Apply the stable label once and define its precedence alongside existing proxy rewrite rules.

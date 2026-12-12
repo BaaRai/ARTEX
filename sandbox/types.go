@@ -19,6 +19,7 @@ const (
 	EnvProxyImage    = "ARTEX_EGRESS_PROXY_IMAGE"
 	EnvWorkspaceRoot = "ARTEX_WORKSPACE_ROOT"
 	EnvAuditRoot     = "ARTEX_AUDIT_ROOT"
+	EnvKeysRoot      = "ARTEX_KEYS_ROOT"
 	EnvTaskNetPrefix = "ARTEX_TASK_NET_PREFIX"
 	EnvEgressNet     = "ARTEX_EGRESS_NET"
 	EnvRunnerBackend = "ARTEX_RUNNER_BACKEND"
@@ -32,16 +33,55 @@ const (
 	DefaultProxyImage    = "artex-egress-proxy:local"
 	DefaultWorkspaceRoot = "/app/data/tasks"
 	DefaultAuditRoot     = "/app/data/egress-audit"
+	DefaultKeysRoot      = "/app/keys"
 	DefaultTaskNetPrefix = "artex-task-"
 	DefaultEgressNet     = "egress-net"
 
 	DefaultProxyPort = 3128
 	DefaultSocksPort = 1080
 
+	// Traffic capture through the egress proxy (docs/SANDBOX.md). The runner
+	// chains a task's egress proxy to the recording proxy at
+	// EnvCaptureUpstream (host:port on the capture network) while capture is
+	// on. The capture network (EnvCaptureNet) is internal and holds only the
+	// panel and the chained task proxies: the panel is not on the egress
+	// network, where every task proxy and any container an operator attaches
+	// could reach its ports.
+	EnvCaptureUpstream = "ARTEX_CAPTURE_UPSTREAM"
+	EnvCaptureNet      = "ARTEX_CAPTURE_NET"
+	DefaultCaptureNet  = "capture-net"
+	// EnvCaptureToken carries the recording proxy's capture token to a
+	// chained egress proxy (ExecCapture.Token).
+	EnvCaptureToken = "ARTEX_CAPTURE_TOKEN"
+	// DefaultCaptureDirectPort is the egress proxy's direct leg: the recording
+	// proxy sends a chained connection back here, and it is checked, pinned
+	// and dialled like any other connection of the proxy.
+	DefaultCaptureDirectPort = 3129
+	// CaptureMarkerUser is the Proxy-Authorization user the egress proxy sends
+	// to the recording proxy; the password is "<direct leg port>:<token>".
+	CaptureMarkerUser = "artex-capture"
+	// WorkerCaptureDir holds the recording proxy CA in the worker (read-only).
+	WorkerCaptureDir = "/etc/artex-capture"
+	// MaxCaptureCAPEMBytes bounds ExecCapture.CACertPEM.
+	MaxCaptureCAPEMBytes = 16 << 10
+	// MaxCaptureTokenBytes bounds ExecCapture.Token.
+	MaxCaptureTokenBytes = 128
+
 	DefaultTimeoutMS = 600000
 	MaxTimeoutMS     = 3600000
 	MaxOutputBytes   = 1 << 20 // 1 MiB per stream
 	MaxEnvValueBytes = 8192
+	// MaxDenyRules bounds the block rules a panel run may hand the runner; the
+	// list is serialized into the proxy environment.
+	MaxDenyRules        = 4096
+	MaxDenyPatternBytes = 512
+	// MaxDenyKindBytes bounds a rule kind. A kind is one of the fixed names the
+	// policy understands, so anything long is malformed input.
+	MaxDenyKindBytes = 32
+	// MaxDenyEnvBytes bounds the whole ARTEX_DENY_RULES environment entry,
+	// including the variable name. Linux rejects an entry above MAX_ARG_STRLEN
+	// (128 KiB) with E2BIG, which would keep the proxy from starting.
+	MaxDenyEnvBytes = 120 << 10
 
 	LabelTask      = "artex.task"
 	LabelComponent = "artex.component"
@@ -56,6 +96,13 @@ const (
 
 	// WorkerPycachePrefix is prebuilt by Dockerfile.worker on the read-only rootfs.
 	WorkerPycachePrefix = "/usr/local/lib/artex-pycache"
+
+	// WorkerExtraBindRoot is the dedicated, root-owned, read-only container
+	// prefix under which operator-configured extra bind mounts may land. Keeping
+	// extra binds strictly outside /workspace prevents unprivileged workers and
+	// MCP containers (which can write to /workspace) from planting symlinks on
+	// mount targets across worker restarts or concurrent container launches.
+	WorkerExtraBindRoot = "/mnt/extra"
 )
 
 // Typed client / runner errors.
@@ -80,10 +127,27 @@ type ExecRequest struct {
 	Env          map[string]string `json:"env,omitempty"`
 	ScopeDomains []string          `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
+	DenyRules    []DenyRule        `json:"deny_rules,omitempty"`
+	// Capture is set while traffic capture is on. A runner configured with a
+	// capture upstream then records the task's proxied HTTP(S) traffic and the
+	// worker trusts the recording CA; otherwise it only drops the panel's CA
+	// variables, whose paths do not exist in the worker.
+	Capture *ExecCapture `json:"capture,omitempty"`
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.
 	droppedScope []string
+}
+
+// ExecCapture is the traffic capture state of an exec request.
+type ExecCapture struct {
+	// CACertPEM is the recording proxy's CA certificate (PEM, certificates
+	// only; ValidateExecRequest refuses anything else).
+	CACertPEM string `json:"ca_cert_pem"`
+	// Token is the recording proxy's capture token. The task's egress proxy
+	// presents it in its capture marker; the recording proxy opens the
+	// capture chain for no other client.
+	Token string `json:"token"`
 }
 
 // ExecResponse is the response body for POST /v1/tasks/{id}/exec.

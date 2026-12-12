@@ -107,16 +107,14 @@ export default function AssetInterceptPage() {
     void load();
   }, [load]);
 
-  function set(patch: Partial<RuleForm>) {
-    dispatch({ type: "formFieldChanged", patch });
-  }
+  const draft = React.useRef<RuleForm | null>(null);
+  React.useEffect(() => {
+    if (open && !editing) draft.current = form;
+  }, [open, editing, form]);
 
   function openNew() {
     dispatch({ type: "newRuleOpened" });
-  }
-
-  function openEdit(rule: AssetInterceptRule) {
-    dispatch({ type: "editRuleOpened", rule });
+    if (draft.current) dispatch({ type: "formFieldChanged", patch: draft.current });
   }
 
   async function handleSave() {
@@ -134,6 +132,7 @@ export default function AssetInterceptPage() {
       } else {
         await api.createAssetInterceptRule(payload);
         toast.success(t("Rule created"));
+        draft.current = null;
       }
       dispatch({ type: "editorOpenChanged", open: false });
       void load();
@@ -248,7 +247,12 @@ export default function AssetInterceptPage() {
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center justify-end gap-0.5">
-                        <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => openEdit(rule)}>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7"
+                          onClick={() => dispatch({ type: "editRuleOpened", rule })}
+                        >
                           <PencilIcon className="h-3.5 w-3.5" />
                         </Button>
                         <Button
@@ -281,7 +285,10 @@ export default function AssetInterceptPage() {
 
           <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5">
             <Field label={t("Match type")}>
-              <Select value={form.kind} onValueChange={(v) => set({ kind: v as AssetInterceptKind })}>
+              <Select
+                value={form.kind}
+                onValueChange={(v) => dispatch({ type: "formFieldChanged", patch: { kind: v as AssetInterceptKind } })}
+              >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -315,7 +322,7 @@ export default function AssetInterceptPage() {
               <Input
                 placeholder={placeholder}
                 value={form.pattern}
-                onChange={(e) => set({ pattern: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { pattern: e.target.value } })}
               />
             </Field>
 
@@ -323,7 +330,7 @@ export default function AssetInterceptPage() {
               <Textarea
                 placeholder={t("Describe what this rule is for")}
                 value={form.note}
-                onChange={(e) => set({ note: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { note: e.target.value } })}
                 rows={2}
                 className="resize-none"
               />
@@ -332,7 +339,11 @@ export default function AssetInterceptPage() {
             <Separator />
 
             <div className="flex items-center gap-3">
-              <Switch id="asset-rule-enabled" checked={form.enabled} onCheckedChange={(v) => set({ enabled: v })} />
+              <Switch
+                id="asset-rule-enabled"
+                checked={form.enabled}
+                onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { enabled: v } })}
+              />
               <Label htmlFor="asset-rule-enabled" className="cursor-pointer">
                 {t("Enable this rule")}
               </Label>
@@ -340,7 +351,13 @@ export default function AssetInterceptPage() {
           </div>
 
           <SheetFooter className="border-t px-6 py-4 flex-row justify-end gap-2">
-            <Button variant="outline" onClick={() => dispatch({ type: "editorOpenChanged", open: false })}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (!editing) draft.current = null;
+                dispatch({ type: "editorOpenChanged", open: false });
+              }}
+            >
               {t("Cancel")}
             </Button>
             <Button onClick={handleSave} disabled={saving}>
