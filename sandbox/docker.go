@@ -1780,10 +1780,6 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	tc.cleanupMu.Lock()
 	workerID := tc.workerID
 	workerCapture := tc.workerCapture
-	proxyHosts := []string{ProxyName(taskID)}
-	if tc.proxyAddr != "" {
-		proxyHosts = append(proxyHosts, tc.proxyAddr)
-	}
 	tc.cleanupMu.Unlock()
 	callToken := ""
 	if req.Capture != nil {
@@ -1802,7 +1798,14 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		replaced = replaced || gone
 		return err
 	}, b.LandlockMode())
-	resp.ProxyHosts = proxyHosts
+	// Read the address after the command: another exec may have recreated the
+	// proxy meanwhile, and the panel keeps the address of the last response.
+	tc.cleanupMu.Lock()
+	resp.ProxyHosts = []string{ProxyName(taskID)}
+	if tc.proxyAddr != "" {
+		resp.ProxyHosts = append(resp.ProxyHosts, tc.proxyAddr)
+	}
+	tc.cleanupMu.Unlock()
 	if err != nil && replaced && ctx.Err() == nil {
 		// This command did not fail on its own and the runner is not broken:
 		// the cleanup of another command had already removed the worker.

@@ -243,3 +243,95 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 	mu.Unlock()
 	exec("restarted", "172.29.0.5", 2)
 }
+
+// A command reports the proxy address current when it finishes: another exec
+// that recreated the proxy meanwhile must not be overwritten by the retired one.
+func TestDockerBackendExecReportsProxyAddrAtCompletion(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+
+	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "8"}
+	var mu sync.Mutex
+	proxySeq := 0
+	nested := false
+	var nestedResp ExecResponse
+	var nestedErr error
+
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /networks/artex-task-8":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
+		case "GET /networks/egress-net":
+			_, _ = w.Write([]byte("{}"))
+		case "GET /networks":
+			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+		case "DELETE /containers/artex-egress-8":
+			w.WriteHeader(http.StatusNoContent)
+		case "DELETE /containers/artex-worker-8":
+			w.WriteHeader(http.StatusNotFound)
+		case "POST /networks/egress-net/connect":
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /containers/create":
+			switch r.URL.Query().Get("name") {
+			case "artex-egress-8":
+				mu.Lock()
+				proxySeq++
+				id := fmt.Sprintf("proxy-%d", proxySeq)
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
+			case "artex-worker-8":
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
+			default:
+				http.NotFound(w, r)
+			}
+		case "POST /containers/proxy-1/start", "POST /containers/proxy-2/start", "POST /containers/worker-1/start":
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /containers/proxy-1/json", "GET /containers/proxy-2/json":
+			n := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/containers/proxy-"), "/json")
+			fmt.Fprintf(w, `{"NetworkSettings":{"Networks":{"artex-task-8":{"IPAddress":"172.29.0.%s"}}}}`, n)
+		case "POST /containers/worker-1/exec":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+		case "POST /exec/exec-1/start":
+			mu.Lock()
+			first := !nested
+			nested = true
+			mu.Unlock()
+			if first {
+				// While the first command runs, a second exec with a new scope
+				// recreates the proxy at another address.
+				resp, err := b.Exec(ctx, "8", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, ScopeDomains: []string{"xxx.com"}})
+				mu.Lock()
+				nestedResp, nestedErr = resp, err
+				mu.Unlock()
+			}
+			w.WriteHeader(http.StatusOK)
+		case "GET /exec/exec-1/json":
+			_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fake.Close)
+
+	transport := b.http.Transport.(*http.Transport)
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", fake.Listener.Addr().String())
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	resp, err := b.Exec(ctx, "8", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000})
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil || nestedErr != nil {
+		t.Fatalf("Exec: %v, nested Exec: %v", err, nestedErr)
+	}
+	want := []string{"artex-egress-8", "172.29.0.2"}
+	if !slices.Equal(nestedResp.ProxyHosts, want) {
+		t.Fatalf("nested ProxyHosts = %q, want %q", nestedResp.ProxyHosts, want)
+	}
+	if !slices.Equal(resp.ProxyHosts, want) {
+		t.Fatalf("ProxyHosts of the command that started before the restart = %q, want %q", resp.ProxyHosts, want)
+	}
+}
