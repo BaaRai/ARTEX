@@ -334,6 +334,7 @@ export default function TrafficPage() {
   const harExport = useMutation({
     mutationFn: () =>
       api.trafficExportHAR({
+        company: companyId,
         host: applied.host,
         method: filters.method,
         q: applied.query,
