@@ -128,20 +128,13 @@ func scanTool(rows interface{ Scan(...any) error }) (*Tool, error) {
 
 // ListTools returns the whole tool catalog, ordered by key.
 func (d *DB) ListTools() ([]*Tool, error) {
-	rows, err := d.Query(`SELECT ` + toolCols + ` FROM tools ORDER BY key`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*Tool
-	for rows.Next() {
+	return queryList(d, func(rows *sql.Rows) (*Tool, error) {
 		t, err := scanTool(rows)
 		if err != nil {
-			return nil, err
+			return t, err
 		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
+		return t, nil
+	}, `SELECT `+toolCols+` FROM tools ORDER BY key`)
 }
 
 // GetTool fetches one tool row (nil if absent).
@@ -214,20 +207,13 @@ func (d *DB) DeleteCustomTool(key string) error {
 
 // ListCustomTools returns only the user-defined (system=false) tools.
 func (d *DB) ListCustomTools() ([]*Tool, error) {
-	rows, err := d.Query(`SELECT ` + toolCols + ` FROM tools WHERE system=false ORDER BY key`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*Tool
-	for rows.Next() {
+	return queryList(d, func(rows *sql.Rows) (*Tool, error) {
 		t, err := scanTool(rows)
 		if err != nil {
-			return nil, err
+			return t, err
 		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
+		return t, nil
+	}, `SELECT `+toolCols+` FROM tools WHERE system=false ORDER BY key`)
 }
 
 // UpdateTool saves the page-editable fields. key is never changed (it is welded to
