@@ -946,8 +946,16 @@ func (d *DB) SetFindingReportByNodeID(nodeID int64, report string) (int64, error
 // col and jsonKey MUST be trusted constants (they are interpolated into SQL) — never
 // pass user input.
 func (d *DB) setFindingCol(id int64, col, jsonKey, val string) (int64, error) {
+	// One transaction for both updates (like SetFindingStatus): a failed
+	// node-payload sync must not leave the finding row already updated.
+	ctx := context.Background()
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
 	var nodeID *int64
-	err := d.QueryRow(`UPDATE findings SET `+col+`=$1 WHERE id=$2 RETURNING node_id`, val, id).Scan(&nodeID)
+	err = tx.QueryRowContext(ctx, `UPDATE findings SET `+col+`=$1 WHERE id=$2 RETURNING node_id`, val, id).Scan(&nodeID)
 	if err == sql.ErrNoRows {
 		return 0, nil
 	}
@@ -955,11 +963,14 @@ func (d *DB) setFindingCol(id int64, col, jsonKey, val string) (int64, error) {
 		return 0, err
 	}
 	if nodeID != nil {
-		if _, err := d.Exec(`UPDATE exploration_nodes
+		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
 			SET payload = jsonb_set(payload, '{`+jsonKey+`}', to_jsonb($1::text))
 			WHERE id = $2`, val, *nodeID); err != nil {
 			return 0, fmt.Errorf("sync exploration node: %w", err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
 	}
 	return 1, nil
 }

@@ -2973,5 +2973,7 @@
   "Last completed pass: {time}": "Lần xử lý hoàn tất gần nhất: {time}",
   "Configure an available LLM profile to run Dreamer.": "Hãy cấu hình một hồ sơ LLM khả dụng để chạy Dreamer.",
   "The last attempt did not complete. It will retry within the normal limits.": "Lần thử gần nhất chưa hoàn tất. Hệ thống sẽ thử lại trong giới hạn thông thường.",
-  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer"
+  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer",
+  "Key changes apply immediately.": "Thay đổi khóa có hiệu lực ngay.",
+  "Deleting the last key makes the saved primary key active again.": "Xóa khóa cuối cùng sẽ kích hoạt lại khóa chính đã lưu."
 }

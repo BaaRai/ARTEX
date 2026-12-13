@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -372,9 +373,38 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 // must not leak the tunnel (and its goroutines) forever.
 const relayCloseGrace = 5 * time.Second
 
+type relayActivityWriter struct {
+	w     io.Writer
+	touch func()
+}
+
+func (a relayActivityWriter) Write(p []byte) (int, error) {
+	n, err := a.w.Write(p)
+	if n > 0 {
+		a.touch()
+	}
+	return n, err
+}
+
+type relayActivityReader struct {
+	r     io.Reader
+	touch func()
+}
+
+func (a relayActivityReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 {
+		a.touch()
+	}
+	return n, err
+}
+
 func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {
 	var wg sync.WaitGroup
 	var c2u, u2c int64
+	var lastActivity atomic.Int64
+	touch := func() { lastActivity.Store(time.Now().UnixNano()) }
+	touch()
 	var closeOnce sync.Once
 	closeBoth := func() {
 		closeOnce.Do(func() {
@@ -383,10 +413,23 @@ func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn)
 		})
 	}
 	var graceOnce sync.Once
-	var graceTimer *time.Timer
+	var graceTimer atomic.Pointer[time.Timer]
 	scheduleClose := func() {
 		graceOnce.Do(func() {
-			graceTimer = time.AfterFunc(relayCloseGrace, closeBoth)
+			// Activity-aware grace: closing on a fixed 5s timer would
+			// destroy a tunnel whose surviving direction is still
+			// transferring (request half-closed, then a long download).
+			// Re-arm while bytes moved within the last grace window;
+			// close only once the tunnel has gone idle.
+			var t *time.Timer
+			t = time.AfterFunc(relayCloseGrace, func() {
+				if time.Since(time.Unix(0, lastActivity.Load())) < relayCloseGrace {
+					t.Reset(relayCloseGrace)
+					return
+				}
+				closeBoth()
+			})
+			graceTimer.Store(t)
 		})
 	}
 	logCopyErr := func(dir string, err error) {
@@ -404,7 +447,7 @@ func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn)
 	go func() {
 		defer wg.Done()
 		var err error
-		c2u, err = io.Copy(upstream, clientBuf)
+		c2u, err = io.Copy(relayActivityWriter{w: upstream, touch: touch}, relayActivityReader{r: clientBuf, touch: touch})
 		logCopyErr("client->upstream", err)
 		closeWrite(upstream)
 		if err != nil {
@@ -416,7 +459,7 @@ func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn)
 	go func() {
 		defer wg.Done()
 		var err error
-		u2c, err = io.Copy(client, upstream)
+		u2c, err = io.Copy(relayActivityWriter{w: client, touch: touch}, relayActivityReader{r: upstream, touch: touch})
 		logCopyErr("upstream->client", err)
 		closeWrite(client)
 		if err != nil {
@@ -426,8 +469,8 @@ func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn)
 		}
 	}()
 	wg.Wait()
-	if graceTimer != nil {
-		graceTimer.Stop()
+	if t := graceTimer.Load(); t != nil {
+		t.Stop()
 	}
 	return c2u + u2c
 }

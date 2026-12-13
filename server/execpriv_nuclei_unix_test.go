@@ -27,13 +27,21 @@ func TestNucleiShimArgsInjectsFlagsAndOutput(t *testing.T) {
 func TestNucleiShimArgsRespectsCallerFlagsAndStripsUpdates(t *testing.T) {
 	cfg := nucleiShimConfig{Real: "/usr/bin/nuclei", RateLimit: 5, Concurrency: 10}
 	args, outPath := nucleiShimArgs(
-		[]string{"-u", "https://t.example", "-o", "mine.jsonl", "-rate-limit", "99", "-ut", "--update-templates"},
+		[]string{"-u", "https://t.example", "-o", "mine.jsonl", "-rate-limit", "99", "-ut", "--update-templates", "-duc=false", "-no-interactsh=false", "-ut=true"},
 		cfg, "generated.jsonl")
 	if outPath != "" {
 		t.Fatalf("outPath = %q, want empty (caller -o respected)", outPath)
 	}
 	if slices.Contains(args, "generated.jsonl") || slices.Contains(args, "-ut") || slices.Contains(args, "--update-templates") {
 		t.Fatalf("args %v retain stripped/generated output flags", args)
+	}
+	for _, bad := range []string{"-duc=false", "-no-interactsh=false", "-ut=true"} {
+		if slices.Contains(args, bad) {
+			t.Fatalf("args %v retain caller override %q (shim policy must win)", args, bad)
+		}
+	}
+	if !slices.Contains(args, "-duc") || !slices.Contains(args, "-no-interactsh") {
+		t.Fatalf("args %v missing shim-owned -duc/-no-interactsh", args)
 	}
 	// Caller rate-limit wins: exactly one -rate-limit pair, value 99.
 	n := 0

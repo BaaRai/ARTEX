@@ -299,6 +299,8 @@ func FromEnv() (Config, bool) {
 			prov = "openai"
 		case len(nvidiaKeys) > 0:
 			prov = "nvidia"
+		case len(openRouterKeys) > 0:
+			prov = "openrouter"
 		default:
 			return Config{}, false
 		}
@@ -500,6 +502,12 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	if c.Model == "" {
+		// nvidia/openrouter have no default model (operator-chosen
+		// catalogs); warn loudly here instead of failing as an opaque
+		// provider 400 on the first request.
+		slog.Warn("[llm] no model configured; the provider will reject requests until a model is set", "format", c.Format, "base_url", c.BaseURL)
+	}
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.

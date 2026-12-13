@@ -2973,5 +2973,7 @@
   "Last completed pass: {time}": "上次完成整理：{time}",
   "Configure an available LLM profile to run Dreamer.": "请配置可用的 LLM 以运行 Dreamer。",
   "The last attempt did not complete. It will retry within the normal limits.": "上次尝试未完成，将按常规频率和额度重试。",
-  "View Dreamer candidates": "查看 Dreamer 候选"
+  "View Dreamer candidates": "查看 Dreamer 候选",
+  "Key changes apply immediately.": "密钥更改会立即生效。",
+  "Deleting the last key makes the saved primary key active again.": "删除最后一个密钥将重新激活已保存的主密钥。"
 }

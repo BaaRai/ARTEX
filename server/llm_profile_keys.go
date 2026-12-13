@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -25,13 +26,20 @@ import (
 // response carries the masked LLMProfileKeyDTO shape only.
 
 // llmConfigEqual replaces the former `activeCfg == cfg` comparison in
-// applyLLM: agent.Config now carries the APIKeys ring ([]string), so it is no
-// longer comparable with == (this blocked the server package from compiling
-// at all). DeepEqual keeps the same cache-sharing decision — a false result
-// only builds a fresh provider instead of sharing the cached one. Transport
-// agent: replace with a Config equality helper if you add one while wiring
-// loadProfileConfig/loadLLMConfig to the keyring.
-func llmConfigEqual(a, b agent.Config) bool { return reflect.DeepEqual(a, b) }
+// applyLLM: agent.Config now carries the APIKeys ring ([]string) and the
+// keyring persistence callbacks (funcs), so it is no longer comparable
+// with ==. DeepEqual runs on copies with the func fields and the
+// transport-carrying fields nilled: closures and transports are never
+// meaningfully DeepEqual, and treating them as equal when every
+// value field matches preserves the provider-cache sharing invariant
+// (a fresh provider per call would reset rate limiters and ring state).
+func llmConfigEqual(a, b agent.Config) bool {
+	a.OnKeyFailure, a.OnKeySuccess = nil, nil
+	b.OnKeyFailure, b.OnKeySuccess = nil, nil
+	a.HTTPTransport, b.HTTPTransport = nil, nil
+	a.RedirectPolicy, b.RedirectPolicy = nil, nil
+	return reflect.DeepEqual(a, b)
+}
 
 // scrubLLMSecret removes a secret from an error/message string before it is
 // written to a response, so a provider or driver error that happens to echo
@@ -50,6 +58,29 @@ func scrubLLMError(msg string, keys ...string) string {
 	return config.RedactSecrets(msg, keys...)
 }
 
+// storedProfileKey resolves a stored profile's first effective key for
+// the secondary credential paths (connection test, model list, triage):
+// enabled keyring rows win in rotation order, the legacy scalar applies
+// only when the profile has no keyring rows, and an all-disabled keyring
+// resolves "" (fail closed, no legacy resurrection). On a keyring read
+// error it logs and falls back to the legacy scalar.
+func (s *Server) storedProfileKey(p *db.LLMProfile) string {
+	if p == nil {
+		return ""
+	}
+	if s != nil && s.m != nil && s.m.pg != nil {
+		keys, err := s.m.pg.ProfileAPIKeys(p.ID)
+		if err == nil {
+			if len(keys) > 0 {
+				return keys[0]
+			}
+			return ""
+		}
+		slog.Warn("[llm] stored profile key resolution failed; using legacy key", "profile_id", p.ID, "err", err)
+	}
+	return strings.TrimSpace(p.APIKey)
+}
+
 // applyProfileKeyring resolves the profile's effective keyring onto cfg:
 // DB keyring rows (enabled, rotation order) win as APIKeys with their ids
 // and persisted cooldown/fail state attached, and rotation outcomes are
@@ -63,12 +94,14 @@ func (s *Server) applyProfileKeyring(cfg *agent.Config, p *db.LLMProfile) {
 		return
 	}
 	pg := s.m.pg
-	all, err := pg.ListProfileKeys(p.ID)
-	if err != nil || len(all) == 0 {
+	rows, hasRows, err := pg.ProfileKeyringSnapshot(p.ID)
+	if err != nil {
+		// Fail-soft to the legacy scalar only when the keyring cannot be
+		// read at all (DB outage) — but never silently.
+		slog.Error("[llm] profile keyring snapshot failed; using legacy key", "profile_id", p.ID, "err", err)
 		return
 	}
-	rows, err := pg.EffectiveProfileKeys(p.ID)
-	if err != nil {
+	if !hasRows {
 		return
 	}
 	if len(rows) == 0 {
@@ -76,11 +109,19 @@ func (s *Server) applyProfileKeyring(cfg *agent.Config, p *db.LLMProfile) {
 		cfg.APIKey = ""
 		return
 	}
+	// Dedupe by secret value keeping the first row, so KeyIDs/cooldowns
+	// stay aligned with the transport's cleaned ring even if the same
+	// secret was added twice.
 	keys := make([]string, 0, len(rows))
 	ids := make([]int64, 0, len(rows))
 	untils := make([]time.Time, 0, len(rows))
 	fails := make([]int, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
 	for _, r := range rows {
+		if r.APIKey == "" || seen[r.APIKey] {
+			continue
+		}
+		seen[r.APIKey] = true
 		keys = append(keys, r.APIKey)
 		ids = append(ids, r.ID)
 		var until time.Time
@@ -90,15 +131,28 @@ func (s *Server) applyProfileKeyring(cfg *agent.Config, p *db.LLMProfile) {
 		untils = append(untils, until)
 		fails = append(fails, r.FailCount)
 	}
+	if len(keys) == 0 {
+		cfg.APIKeys = nil
+		cfg.APIKey = ""
+		return
+	}
 	cfg.APIKeys = keys
 	cfg.APIKey = keys[0]
 	cfg.KeyIDs = ids
 	cfg.KeyCooldownUntil = untils
 	cfg.KeyFailCounts = fails
-	cfg.OnKeyFailure = func(id int64, until time.Time) { _ = pg.FailLLMKey(id, until) }
+	cfg.OnKeyFailure = func(id int64, until time.Time) {
+		if err := pg.FailLLMKey(id, until); err != nil {
+			slog.Warn("[llm] persist key failure failed", "key_id", id, "err", err)
+		}
+	}
 	cfg.OnKeySuccess = func(id int64) {
-		_ = pg.ResetLLMKeyFailures(id)
-		_ = pg.TouchLLMKey(id)
+		if err := pg.ResetLLMKeyFailuresIfStale(id, time.Now()); err != nil {
+			slog.Warn("[llm] reset key failures failed", "key_id", id, "err", err)
+		}
+		if err := pg.TouchLLMKey(id); err != nil {
+			slog.Warn("[llm] touch key failed", "key_id", id, "err", err)
+		}
 	}
 }
 
@@ -241,6 +295,22 @@ func (s *Server) pgDeleteProfileKey(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// keyTestFailureBenches reports whether a per-key test error looks like
+// a key problem (auth/quota) worth a cooldown, as opposed to a transient
+// endpoint/model/network failure that must not bench a good key.
+func keyTestFailureBenches(msg string) bool {
+	if agent.IsQuotaExhaustedMessage(msg) {
+		return true
+	}
+	lower := strings.ToLower(msg)
+	for _, marker := range []string{"401", "403", "unauthorized", "invalid api key", "invalid x-api-key", "invalid token", "authentication failed", "incorrect api key"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // pgTestProfileKey handles POST /api/llm/profiles/{id}/keys/{keyId}/test ->
 // {ok, error?, latency_ms?}. It runs the ordinary POST /api/llm/test logic
 // (testLLM) as stored for this profile with this key as the form key, so the
@@ -309,7 +379,10 @@ func (s *Server) pgTestProfileKey(w http.ResponseWriter, r *http.Request) {
 	if out.OK {
 		_ = pg.TouchLLMKey(keyID)
 		_ = pg.ResetLLMKeyFailures(keyID)
-	} else {
+	} else if keyTestFailureBenches(out.Error) {
+		// Only auth/quota-shaped failures bench the key: a transient
+		// 5xx/network/model error from a test click must not push a
+		// good key into cooldown and the quota ladder.
 		_ = pg.FailLLMKey(keyID, time.Now().Add(5*time.Minute))
 	}
 	resp := map[string]any{"ok": out.OK}

@@ -68,7 +68,9 @@ type job struct {
 type Engine struct {
 	as     *db.AssetStore
 	resolv *dnsx.DNSX
-	client *http.Client
+	// client is atomic so SetProxyCA can swap it safely even if a
+	// worker is mid-probe (the documented contract is set-once).
+	client atomic.Pointer[http.Client]
 	proxy  func() string
 
 	// sandboxPolicy returns the task's egress policy while the panel runs in
@@ -101,10 +103,10 @@ func New(as *db.AssetStore, proxy func() string, workers int) *Engine {
 		as:     as,
 		resolv: resolv,
 		proxy:  proxy,
-		client: buildClientWithCA(proxy, ""),
 		jobs:   make(chan job, queueSize),
 		closed: make(chan struct{}),
 	}
+	e.client.Store(buildClientWithCA(proxy, ""))
 	for i := 0; i < workers; i++ {
 		go e.worker()
 	}
@@ -227,7 +229,7 @@ func normalizeResolver(entry string) (string, error) {
 // verify against system roots only and will fail TLS verification
 // against the MITM CA.
 func (e *Engine) SetProxyCA(caPath string) {
-	e.client = buildClientWithCA(e.proxy, caPath)
+	e.client.Store(buildClientWithCA(e.proxy, caPath))
 }
 
 func buildClient(proxy func() string) *http.Client { // retained for tests/callers without a CA path
@@ -505,7 +507,7 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 		return
 	}
 	intercept.ApplyAssessmentUserAgent(req)
-	client := e.client
+	client := e.client.Load()
 	if e.sandboxPolicy != nil {
 		if policy := e.sandboxPolicy(ctx); policy != nil {
 			if err := policy.CheckURL(ctx, rawURL); err != nil {

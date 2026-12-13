@@ -92,7 +92,18 @@ func UnwrapExtraTool(toolName string, input []byte) (inner string, innerInput []
 // ExtractTargets returns them, and the URLs it writes, as written, for the URL
 // block rules. A URL is kept only when it names a target.
 func extractDeclared(toolName string, input []byte) targetList {
-	if inner, innerInput, ok := UnwrapExtraTool(toolName, input); ok {
+	if toolName == executeExtraTool {
+		inner, innerInput, ok := UnwrapExtraTool(toolName, input)
+		if !ok {
+			// Malformed wrapper (bad JSON, missing/recursive tool_name):
+			// the inner call cannot be read declared, so fail closed via
+			// the malformed flag plus string-scan fallback, like the
+			// declared-field decode failures below.
+			var out targetList
+			out.malformed = true
+			out.scanStrings(input)
+			return out
+		}
 		toolName, input = inner, innerInput
 	}
 	if noTargetTools[toolName] {

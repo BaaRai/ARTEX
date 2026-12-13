@@ -38,7 +38,7 @@ func (s *Server) triageClient() agent.TriageClient {
 		return nil
 	}
 	slog.Info("[triage] initialized triage client", "profile_id", id)
-	return &agent.SystemOneClient{BaseURL: p.BaseURL, APIKey: p.APIKey, Model: p.Model, HTTP: client}
+	return &agent.SystemOneClient{BaseURL: p.BaseURL, APIKey: s.storedProfileKey(p), Model: p.Model, HTTP: client}
 }
 
 // triageHTTPClient builds the HTTP client for the decision endpoint under the same

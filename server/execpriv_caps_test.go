@@ -33,7 +33,8 @@ func TestExecDropBlocked(t *testing.T) {
 		{"non-root with all caps", 10000, full, 10001, false, ""},
 		{"non-root without caps", 10000, 0, 10001, true, "CAP_CHOWN"},
 		{"non-root missing setuid only", 10000, full &^ (1 << capSetuid), 10001, true, "CAP_SETUID"},
-		{"executor equals server uid (root)", 0, 0, 0, true, "server's own uid"},
+		{"executor equals server uid (root)", 0, 0, 0, true, "never run as root"},
+		{"executor uid zero from executor", 10001, full, 0, true, "never run as root"},
 		{"executor equals server uid (panel)", 10000, full, 10000, true, "server's own uid"},
 	}
 	for _, tc := range tests {

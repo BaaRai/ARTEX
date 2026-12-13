@@ -110,6 +110,9 @@ func missingDropCaps(eff uint64) []string {
 // is unavailable and callers fail closed or degrade loudly. The executor
 // uid equalling the server uid can never isolate anything.
 func execDropBlocked(euid int, eff uint64, execUID uint32) string {
+	if execUID == 0 {
+		return "the executor uid 0 is root: agent processes must never run as root"
+	}
 	if euid >= 0 && uint32(euid) == execUID {
 		return fmt.Sprintf("the executor uid %d is the server's own uid, so agent processes cannot be isolated from it", execUID)
 	}

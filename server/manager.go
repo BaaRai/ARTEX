@@ -826,7 +826,17 @@ func (m *Manager) deepSeekSearchCreds() (baseURL, apiKey, model string) {
 	if err != nil || p == nil {
 		return "", "", ""
 	}
-	return p.BaseURL, p.APIKey, p.Model
+	// First effective keyring key (legacy scalar only when no keyring
+	// rows exist; all-disabled resolves "" fail-closed).
+	key := ""
+	if keys, kerr := m.pg.ProfileAPIKeys(p.ID); kerr == nil {
+		if len(keys) > 0 {
+			key = keys[0]
+		}
+	} else {
+		key = strings.TrimSpace(p.APIKey)
+	}
+	return p.BaseURL, key, p.Model
 }
 
 // SetWebSearch persists and applies the web-search settings. braveKey, tavilyKey,

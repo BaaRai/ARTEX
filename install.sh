@@ -230,12 +230,14 @@ socket_gid_in_container(){
       [ "$gid" = "$(id -g)" ] && echo 0
       return 0
     fi
+    if [ "$gid" = "0" ]; then warn "socket group is 0 on a non-rootless engine; refusing ARTEX_DOCKER_GID=0 (compose default fails safe)"; return 0; fi
     echo "$gid"; return 0
   fi
   if docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}' 2>/dev/null | grep -qi rootless; then
     [ "$gid" = "$(id -g)" ] && echo 0
     return 0
   fi
+  if [ "$gid" = "0" ]; then warn "socket group is 0 on a rootful engine; refusing ARTEX_DOCKER_GID=0 (compose default fails safe)"; return 0; fi
   echo "$gid"
 }
 resolve_docker_sock(){

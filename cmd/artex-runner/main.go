@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -58,6 +59,24 @@ func checkDockerSocket(sock string) error {
 	return c.Close()
 }
 
+// envBool reads a boolean env var: 1, true, on or yes (any case) is true.
+func envBool(k string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
+}
+
+// envInt reads an integer env var, 0 when unset or invalid.
+func envInt(k string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(k)))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
 // buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
@@ -97,6 +116,8 @@ func buildBackend() (sandbox.Backend, error) {
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
 			CaptureUpstream:   strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)),
 			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
+			WorkerKVM:         envBool("ARTEX_WORKER_KVM"),
+			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
 		}), nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()

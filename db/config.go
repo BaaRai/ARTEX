@@ -390,6 +390,12 @@ func (d *DB) CreateProfileKey(profileID int64, label, apiKey string) (*LLMProfil
 	if apiKey == "" {
 		return nil, ErrLLMProfileKeyEmpty
 	}
+	// Commas/newlines are list separators in env-var keyrings; a stored
+	// key containing one would split/shift alignment in the transport
+	// ring (ids vs cleaned keys), so refuse it at the door.
+	if strings.ContainsAny(apiKey, ",\n\r") {
+		return nil, ErrLLMProfileKeyEmpty
+	}
 	label = strings.TrimSpace(label)
 	// The row-bound AAD needs the new row's id, known only after INSERT:
 	// insert under the table AAD in a transaction, then re-seal under the
@@ -457,6 +463,43 @@ func (d *DB) EffectiveProfileKeys(profileID int64) ([]*LLMProfileKey, error) {
 	}, `SELECT `+profileKeyColsSecret+` FROM llm_profile_keys WHERE profile_id=$1 AND enabled ORDER BY created_at ASC, id ASC`, profileID)
 }
 
+// ProfileKeyringSnapshot returns the enabled keyring rows (secrets
+// decrypted, rotation order) and whether the profile has any keyring
+// rows at all, read in one repeatable-read transaction so the
+// has-rows/enabled branch decision in applyProfileKeyring is atomic
+// (no TOCTOU between the existence and enabled reads).
+func (d *DB) ProfileKeyringSnapshot(profileID int64) (enabled []*LLMProfileKey, hasRows bool, err error) {
+	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var total int
+	if err := tx.QueryRow(`SELECT count(*) FROM llm_profile_keys WHERE profile_id=$1`, profileID).Scan(&total); err != nil {
+		return nil, false, err
+	}
+	hasRows = total > 0
+	rows, err := tx.Query(`SELECT `+profileKeyColsSecret+` FROM llm_profile_keys WHERE profile_id=$1 AND enabled ORDER BY created_at ASC, id ASC`, profileID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		k, serr := scanProfileKeySecret(rows)
+		if serr != nil {
+			return nil, false, serr
+		}
+		enabled = append(enabled, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return enabled, hasRows, nil
+}
+
 // ProfileAPIKeys returns the profile's effective API keys in rotation order:
 // the enabled keyring secrets when the profile has any keyring rows at all,
 // otherwise the legacy llm_profiles.api_key as a single-element list (the
@@ -464,35 +507,31 @@ func (d *DB) EffectiveProfileKeys(profileID int64) ([]*LLMProfileKey, error) {
 // disabled gets an empty result (nil), never the legacy fallback. A profile
 // with no usable key also gets nil. Missing profile: ErrLLMProfileNotFound.
 func (d *DB) ProfileAPIKeys(profileID int64) ([]string, error) {
-	var total int
-	if err := d.QueryRow(`SELECT count(*) FROM llm_profile_keys WHERE profile_id=$1`, profileID).Scan(&total); err != nil {
-		return nil, err
-	}
-	if total == 0 {
-		p, err := d.ProfileByID(profileID)
-		if err != nil {
-			return nil, err
-		}
-		if p == nil {
-			return nil, ErrLLMProfileNotFound
-		}
-		if legacy := strings.TrimSpace(p.APIKey); legacy != "" {
-			return []string{legacy}, nil
-		}
-		return nil, nil
-	}
-	eff, err := d.EffectiveProfileKeys(profileID)
+	eff, hasRows, err := d.ProfileKeyringSnapshot(profileID)
 	if err != nil {
 		return nil, err
 	}
-	if len(eff) == 0 {
-		return nil, nil
+	if hasRows {
+		if len(eff) == 0 {
+			return nil, nil
+		}
+		out := make([]string, 0, len(eff))
+		for _, k := range eff {
+			out = append(out, k.APIKey)
+		}
+		return out, nil
 	}
-	out := make([]string, 0, len(eff))
-	for _, k := range eff {
-		out = append(out, k.APIKey)
+	p, err := d.ProfileByID(profileID)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	if p == nil {
+		return nil, ErrLLMProfileNotFound
+	}
+	if legacy := strings.TrimSpace(p.APIKey); legacy != "" {
+		return []string{legacy}, nil
+	}
+	return nil, nil
 }
 
 // ProfileKeyByID returns one keyring row with its decrypted secret, or
@@ -583,7 +622,9 @@ func (d *DB) FailLLMKey(id int64, cooldownUntil time.Time) error {
 		return nil
 	}
 	until := sql.NullTime{Time: cooldownUntil, Valid: !cooldownUntil.IsZero()}
-	return llmKeyUpdateErr(d.Exec(`UPDATE llm_profile_keys SET fail_count=fail_count+1, cooldown_until=$2 WHERE id=$1`, id, until))
+	// GREATEST semantics: a concurrent older failure finishing last must
+	// never regress a newer, longer cooldown already persisted.
+	return llmKeyUpdateErr(d.Exec(`UPDATE llm_profile_keys SET fail_count=fail_count+1, cooldown_until=CASE WHEN cooldown_until IS NULL OR $2::timestamptz > cooldown_until THEN $2::timestamptz ELSE cooldown_until END WHERE id=$1`, id, until))
 }
 
 // ResetLLMKeyFailures clears a key's failure state after a success
@@ -594,6 +635,17 @@ func (d *DB) ResetLLMKeyFailures(id int64) error {
 		return nil
 	}
 	return llmKeyUpdateErr(d.Exec(`UPDATE llm_profile_keys SET fail_count=0, cooldown_until=NULL WHERE id=$1`, id))
+}
+
+// ResetLLMKeyFailuresIfStale is ResetLLMKeyFailures for the rotation
+// transport's async success callbacks: it only clears state whose
+// cooldown has already expired at now, so a success that finishes after
+// a newer failure was persisted cannot clear that failure's cooldown.
+func (d *DB) ResetLLMKeyFailuresIfStale(id int64, now time.Time) error {
+	if id <= 0 {
+		return nil
+	}
+	return llmKeyUpdateErr(d.Exec(`UPDATE llm_profile_keys SET fail_count=0, cooldown_until=NULL WHERE id=$1 AND (cooldown_until IS NULL OR cooldown_until <= $2)`, id, now))
 }
 
 var (

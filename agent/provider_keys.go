@@ -299,6 +299,18 @@ func (t *keyRingTransport) pick(exclude map[int]bool, allowCooling bool) (int, b
 // markFailure records a failed attempt against idx and returns the cooldown
 // applied. failCount grows monotonically until a success clears it, which
 // drives the quota ladder.
+// clearProbing releases a half-open probe claim without recording an
+// outcome (transport errors and pass-through responses that neither
+// succeed nor fail the key).
+func (t *keyRingTransport) clearProbing(idx int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.ensureStatesLocked()
+	if idx >= 0 && idx < len(t.states) {
+		t.states[idx].probing = false
+	}
+}
+
 func (t *keyRingTransport) markFailure(idx int, kind keyFailureKind, retryAfter string) time.Duration {
 	now := t.clock()
 	t.mu.Lock()
@@ -328,12 +340,18 @@ func (t *keyRingTransport) markSuccess(idx int) {
 	if idx < 0 || idx >= len(t.states) {
 		return
 	}
+	wasFailing := t.states[idx].failCount > 0 || !t.states[idx].cooldownUntil.IsZero()
 	t.states[idx].failCount = 0
 	t.states[idx].cooldownUntil = time.Time{}
 	t.states[idx].lastUsed = now
 	t.states[idx].probing = false
-	if id := t.states[idx].id; id > 0 && t.onSuccess != nil {
-		go t.onSuccess(id)
+	// Persist only on the failing→healthy transition: a write per
+	// successful call would hammer the DB, and the guarded reset in
+	// the callback makes ordering vs concurrent failures safe.
+	if wasFailing {
+		if id := t.states[idx].id; id > 0 && t.onSuccess != nil {
+			go t.onSuccess(id)
+		}
 	}
 }
 
@@ -520,6 +538,7 @@ func (t *keyRingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			capt.SetKeyIndex(idx)
 		}
 		if err != nil || resp == nil {
+			t.clearProbing(idx)
 			return resp, err
 		}
 
@@ -529,6 +548,7 @@ func (t *keyRingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			t.markSuccess(idx)
 			return resp, nil
 		case keyPassThrough:
+			t.clearProbing(idx)
 			return resp, nil
 		case keyRateLimitFailure:
 			// Ordinary 429: cool this key down, but return the response

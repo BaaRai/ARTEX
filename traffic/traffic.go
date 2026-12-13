@@ -1912,7 +1912,10 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 // seconds) — the retention sweep. Bound finding evidence is unaffected: those
 // bodies were copied into the evidence store when they were bound. Returns the
 // number of exchange rows deleted.
-func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
+func (t *Traffic) DeleteOlderThan(ctx context.Context, cutoffUnix int64) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if cutoffUnix <= 0 {
 		return 0, errors.New("traffic retention cutoff must be positive")
 	}
@@ -1924,7 +1927,7 @@ func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	tx, err := t.db.Begin()
+	tx, err := t.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -1943,7 +1946,7 @@ func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
 	t.reapStage(stageDir)
 	if n > 0 {
 		t.reclaim()
-		if err := t.gcBlobs(); err != nil {
+		if err := t.gcBlobsCtx(ctx); err != nil {
 			return n, err
 		}
 	}
@@ -1995,7 +1998,7 @@ func (t *Traffic) DeleteAll(ctx context.Context) (deleted int64, reclaimed int64
 		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
-	if err := t.gcBlobs(); err != nil {
+	if err := t.gcBlobsCtx(ctx); err != nil {
 		return deleted, 0, err
 	}
 	if err := t.compactIndex(ctx); err != nil {
@@ -2726,9 +2729,22 @@ func (t *Traffic) reclaimChunk(ctx context.Context, conn *sql.Conn, merges *int)
 // left the buckets behind permanently. Best-effort: walk errors only skip the
 // affected entries. Callers must hold wmu so this never races a concurrent
 // record() writing a fresh blob + reference.
-func (t *Traffic) gcBlobs() error {
+func (t *Traffic) gcBlobs() error { return t.gcBlobsCtx(context.Background()) }
+
+// gcBlobsCtx is gcBlobs with cancellation: ctx is checked before the
+// reference scan and during the blob walk, so a bounded caller (the GC
+// handler's 5-minute budget) stops instead of unlinking unboundedly.
+// A cancelled walk leaves the remaining unreferenced blobs for the next
+// sweep — safe, they are unreachable either way.
+func (t *Traffic) gcBlobsCtx(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	refs := make(map[string]struct{})
-	rows, err := t.db.Query(`SELECT DISTINCT hash FROM blob_refs`)
+	rows, err := t.db.QueryContext(ctx, `SELECT DISTINCT hash FROM blob_refs`)
 	if err != nil {
 		return err
 	}
@@ -2751,6 +2767,9 @@ func (t *Traffic) gcBlobs() error {
 	root := filepath.Join(t.dir, "_blobs", "sha256")
 	var buckets []string
 	if err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		if err != nil || d == nil {
 			return nil
 		}

@@ -40,7 +40,7 @@ func trafficRetentionCutoff(days int, now time.Time) int64 {
 
 // sweepTrafficRetention applies the stored window once; it is a no-op when
 // retention is off or the traffic store is not running.
-func (s *Server) sweepTrafficRetention(now time.Time) {
+func (s *Server) sweepTrafficRetention(ctx context.Context, now time.Time) {
 	tr := s.m.Traffic()
 	if tr == nil {
 		return
@@ -55,7 +55,7 @@ func (s *Server) sweepTrafficRetention(now time.Time) {
 		// exchange; treat it as a no-op, not a failed sweep.
 		return
 	}
-	n, err := tr.DeleteOlderThan(cutoff)
+	n, err := tr.DeleteOlderThan(ctx, cutoff)
 	if err != nil {
 		slog.Error("[traffic] retention sweep failed", "days", days, "err", err)
 		return
@@ -71,7 +71,7 @@ func (s *Server) runTrafficRetention(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	s.sweepTrafficRetention(time.Now())
+	s.sweepTrafficRetention(ctx, time.Now())
 	ticker := time.NewTicker(trafficRetentionInterval)
 	defer ticker.Stop()
 	for {
@@ -79,7 +79,7 @@ func (s *Server) runTrafficRetention(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			s.sweepTrafficRetention(now)
+			s.sweepTrafficRetention(ctx, now)
 		}
 	}
 }
@@ -103,7 +103,7 @@ func (s *Server) pruneTrafficRetention(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"deleted": 0, "days": days})
 		return
 	}
-	n, err := tr.DeleteOlderThan(cutoff)
+	n, err := tr.DeleteOlderThan(r.Context(), cutoff)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

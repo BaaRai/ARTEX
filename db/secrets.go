@@ -289,13 +289,17 @@ func openSecretRow(c secretColumn, profileID, id int64, v string) (string, error
 }
 
 // decryptRowBound decrypts with the row-bound AAD, falling back to the
-// legacy table AAD so rows sealed before row-binding (dev databases from
-// before this change) still open — backfillSecrets re-seals them under
-// the row AAD at startup, after which the fallback never triggers.
+// legacy table AAD only until InitSecrets completes (see rowBoundStrict).
+// rowBoundStrict turns on in InitSecrets after backfillSecrets has
+// re-sealed every legacy-AAD row: from then on the row-bound AAD is the
+// only accepted one, so the legacy fallback cannot be simmered forever
+// by a writer that keeps producing table-AAD ciphertext.
+var rowBoundStrict atomic.Bool
+
 func (b *secretBox) decryptRowBound(c secretColumn, profileID, id int64, v string) (string, error) {
 	plain, err := b.decrypt(c.aadFor(profileID, id), v)
-	if err == nil {
-		return plain, nil
+	if err == nil || rowBoundStrict.Load() {
+		return plain, err
 	}
 	return b.decrypt(c.aad(), v)
 }
@@ -371,6 +375,7 @@ func (d *DB) InitSecrets(keyDir string) error {
 		if err != nil {
 			return err
 		}
+		rowBoundStrict.Store(true)
 		slog.Info("[secrets] at-rest encryption ready", "backfilled_plaintext_values", n)
 		activeSecretBox.Store(box)
 		sub := deriveSubKey(key, trafficTraceDomain)

@@ -169,7 +169,7 @@ func TestDoHTTPUsesSandboxClient(t *testing.T) {
 	var normalCalls atomic.Int32
 	e := New(nil, nil, 1)
 	defer e.Close()
-	e.client = &http.Client{Transport: countingRoundTripper{calls: &normalCalls}}
+	e.client.Store(&http.Client{Transport: countingRoundTripper{calls: &normalCalls}})
 	policy, err := sandbox.NewEgressPolicy("t1", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)

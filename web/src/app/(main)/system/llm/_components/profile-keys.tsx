@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { formatShortDateTime } from "@/lib/format";
 import type { LLMProfileKey } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -28,12 +29,15 @@ export function ProfileKeysSection({
   profileId,
   initialKeys,
   onChanged,
+  onBusyChange,
 }: {
   profileId: string;
   initialKeys: LLMProfileKey[];
   onChanged?: (keys: LLMProfileKey[]) => void;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const [keys, setKeys] = React.useState(initialKeys);
+  const keysRef = React.useRef(initialKeys);
   const [label, setLabel] = React.useState("");
   const [newKey, setNewKey] = React.useState("");
   const [adding, setAdding] = React.useState(false);
@@ -42,7 +46,16 @@ export function ProfileKeysSection({
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
 
+  const busy = adding || togglingId !== null || testingId !== null || deletingId !== null;
+  React.useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
+
+  // Commits always derive from keysRef (the latest committed list), never
+  // from a stale render snapshot, so overlapping operations cannot
+  // overwrite each other's results.
   function commit(next: LLMProfileKey[]) {
+    keysRef.current = next;
     setKeys(next);
     onChanged?.(next);
   }
@@ -57,7 +70,7 @@ export function ProfileKeysSection({
     setAdding(true);
     try {
       const created = await api.addLLMProfileKey(profileId, label.trim(), newKey.trim());
-      commit([...keys, created]);
+      commit([...keysRef.current, created]);
       setLabel("");
       setNewKey("");
       toast.success(t("API key added"));
@@ -73,7 +86,7 @@ export function ProfileKeysSection({
     setTogglingId(key.id);
     try {
       const updated = await api.updateLLMProfileKey(profileId, key.id, { enabled });
-      commit(keys.map((k) => (k.id === key.id ? updated : k)));
+      commit(keysRef.current.map((k) => (k.id === key.id ? updated : k)));
     } catch (err) {
       toast.error(t("Failed to update key: {error}", { error: (err as Error).message }));
     } finally {
@@ -103,7 +116,7 @@ export function ProfileKeysSection({
     setDeletingId(key.id);
     try {
       await api.deleteLLMProfileKey(profileId, key.id);
-      commit(keys.filter((k) => k.id !== key.id));
+      commit(keysRef.current.filter((k) => k.id !== key.id));
       setConfirmDeleteId(null);
       toast.success(t("Key deleted"));
     } catch (err) {
@@ -118,7 +131,8 @@ export function ProfileKeysSection({
       <div className="grid gap-0.5">
         <Label className="text-sm">{t("API keys")}</Label>
         <p className="text-muted-foreground text-xs">
-          {t("Multiple keys rotate automatically; a failing key cools down and is skipped until it recovers.")}
+          {t("Multiple keys rotate automatically; a failing key cools down and is skipped until it recovers.")}{" "}
+          {t("Key changes apply immediately.")}
         </p>
       </div>
 
@@ -141,15 +155,15 @@ export function ProfileKeysSection({
                   {cooling && (
                     <Badge variant="outline" className="border-amber-500/50 text-amber-600 dark:text-amber-400">
                       {t("Cooling down until {time}", {
-                        time: new Date(key.cooldown_until as string).toLocaleString(),
+                        time: formatShortDateTime(key.cooldown_until as string, { seconds: false }),
                       })}
                     </Badge>
                   )}
                   <Switch
                     checked={key.enabled}
-                    disabled={togglingId === key.id}
+                    disabled={busy}
                     onCheckedChange={(v) => void toggleKey(key, v)}
-                    aria-label={t("Enabled")}
+                    aria-label={`${t("Enabled")} — ${key.label?.trim() || key.hint}`}
                   />
                 </div>
                 {fails > 0 && (
@@ -160,7 +174,7 @@ export function ProfileKeysSection({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={testingId === key.id}
+                    disabled={busy}
                     onClick={() => void testKey(key)}
                   >
                     {testingId === key.id ? <Loader2Icon className="animate-spin" /> : null}
@@ -168,12 +182,19 @@ export function ProfileKeysSection({
                   </Button>
                   {confirmDeleteId === key.id ? (
                     <>
-                      <span className="text-xs">{t("Delete this key?")}</span>
+                      <span className="text-xs">
+                        {t("Delete this key?")}{" "}
+                        {keys.length === 1 && (
+                          <span className="text-amber-600 dark:text-amber-400">
+                            {t("Deleting the last key makes the saved primary key active again.")}
+                          </span>
+                        )}
+                      </span>
                       <Button
                         type="button"
                         size="sm"
                         variant="destructive"
-                        disabled={deletingId === key.id}
+                        disabled={busy}
                         onClick={() => void deleteKey(key)}
                       >
                         {deletingId === key.id ? <Loader2Icon className="animate-spin" /> : null}
@@ -183,7 +204,7 @@ export function ProfileKeysSection({
                         type="button"
                         size="sm"
                         variant="ghost"
-                        disabled={deletingId === key.id}
+                        disabled={busy}
                         onClick={() => setConfirmDeleteId(null)}
                       >
                         {t("Cancel")}
@@ -195,6 +216,7 @@ export function ProfileKeysSection({
                       size="sm"
                       variant="ghost"
                       className="text-destructive"
+                      disabled={busy}
                       aria-label={t("Delete key")}
                       onClick={() => setConfirmDeleteId(key.id)}
                     >
@@ -235,7 +257,7 @@ export function ProfileKeysSection({
               data-1p-ignore="true"
               data-lpignore="true"
             />
-            <Button type="submit" variant="outline" className="shrink-0" disabled={adding}>
+            <Button type="submit" variant="outline" className="shrink-0" disabled={busy}>
               {adding ? <Loader2Icon className="animate-spin" /> : <PlusIcon />}
               {t("Add key")}
             </Button>

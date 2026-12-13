@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,7 +19,7 @@ func TestDeleteOlderThanRemovesOnlyOldExchanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, err := tr.DeleteOlderThan(1000)
+	n, err := tr.DeleteOlderThan(context.Background(), 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +41,7 @@ func TestDeleteOlderThanRejectsNonPositiveCutoff(t *testing.T) {
 	tr, _ := openTraffic(t)
 	tr.record(newFlow("keep.example.com", "GET", "/", nil, []byte("keep"), withRespType("application/octet-stream")))
 	for _, cutoff := range []int64{0, -1} {
-		if _, err := tr.DeleteOlderThan(cutoff); err == nil {
+		if _, err := tr.DeleteOlderThan(context.Background(), cutoff); err == nil {
 			t.Fatalf("DeleteOlderThan(%d) returned no error", cutoff)
 		}
 	}
@@ -67,7 +68,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?),(?,?,?,?,?,?,?,?,?,?,?)`,
 		"new", time.Now().Unix(), host, "GET", "/", "http://"+host+"/", 200, "text/plain", 0, 0, "request.http"); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := tr.DeleteOlderThan(1000); err != nil || n != 1 {
+	if n, err := tr.DeleteOlderThan(context.Background(), 1000); err != nil || n != 1 {
 		t.Fatalf("DeleteOlderThan=(%d,%v), want (1,nil)", n, err)
 	}
 	tr.reaping.Wait()
@@ -75,7 +76,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?),(?,?,?,?,?,?,?,?,?,?,?)`,
 		t.Fatalf("retained legacy body removed: %v", err)
 	}
 	// Once every row of the host is expired the directory may go.
-	if _, err := tr.DeleteOlderThan(time.Now().Add(time.Hour).Unix()); err != nil {
+	if _, err := tr.DeleteOlderThan(context.Background(), time.Now().Add(time.Hour).Unix()); err != nil {
 		t.Fatal(err)
 	}
 	tr.reaping.Wait()

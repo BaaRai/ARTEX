@@ -65,7 +65,7 @@ const (
 // objects (rows/files) it removed.
 type gcCollector struct {
 	name string
-	run  func(ctx context.Context) (int64, error)
+	run  func(ctx context.Context) (int64, bool, error)
 }
 
 type gcOutcome struct {
@@ -110,9 +110,11 @@ func executeGC(ctx context.Context, dryRun bool, collectors []gcCollector) gcRep
 	if dryRun {
 		return report
 	}
-	report.attempted = len(collectors)
 	for _, c := range collectors {
-		n, err := c.run(ctx)
+		n, attempted, err := c.run(ctx)
+		if attempted {
+			report.attempted++
+		}
 		if n < 0 {
 			n = 0
 		}
@@ -165,34 +167,33 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 		store := s.evidenceStore()
 		collectors = append(collectors, gcCollector{
 			name: gcComponentEvidence,
-			run: func(ctx context.Context) (int64, error) {
+			run: func(ctx context.Context) (int64, bool, error) {
 				st, err := store.CollectCounted(ctx, time.Now())
 				evStats = st
 				// Removed counts storage objects: snapshot rows deleted
 				// plus blob files unlinked. The breakdown is reported
 				// separately below so the sum is not mistaken for a
 				// count of logical evidence items.
-				return st.SnapshotsDeleted + st.BlobsRemoved, err
+				return st.SnapshotsDeleted + st.BlobsRemoved, true, err
 			},
 		})
 		if tr := s.m.Traffic(); tr != nil {
 			trafficDays = trafficRetentionDays(s.m.pg)
 			collectors = append(collectors, gcCollector{
 				name: gcComponentTraffic,
-				run: func(ctx context.Context) (int64, error) {
+				run: func(ctx context.Context) (int64, bool, error) {
 					// Retention off (0) keeps traffic forever; GC must
-					// not invent a window of its own. DeleteOlderThan
-					// takes no context — the sweep runs to completion
-					// under the traffic store's own writer lock, and
-					// also reclaims traffic blobs internally.
+					// not invent a window of its own, and a no-op sweep
+					// does not count as an attempt for allFailed.
 					if trafficDays <= 0 {
-						return 0, nil
+						return 0, false, nil
 					}
 					cutoff := trafficRetentionCutoff(trafficDays, time.Now())
 					if cutoff <= 0 {
-						return 0, nil
+						return 0, false, nil
 					}
-					return tr.DeleteOlderThan(cutoff)
+					n, err := tr.DeleteOlderThan(ctx, cutoff)
+					return n, true, err
 				},
 			})
 		}

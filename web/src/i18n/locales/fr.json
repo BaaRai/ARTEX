@@ -2973,5 +2973,7 @@
   "Last completed pass: {time}": "Dernier passage terminé : {time}",
   "Configure an available LLM profile to run Dreamer.": "Configurez un profil LLM disponible pour exécuter Dreamer.",
   "The last attempt did not complete. It will retry within the normal limits.": "La dernière tentative n’a pas abouti. Une nouvelle tentative respectera les limites habituelles.",
-  "View Dreamer candidates": "Voir les propositions de Dreamer"
+  "View Dreamer candidates": "Voir les propositions de Dreamer",
+  "Key changes apply immediately.": "Les modifications de clés s'appliquent immédiatement.",
+  "Deleting the last key makes the saved primary key active again.": "La suppression de la dernière clé réactive la clé principale enregistrée."
 }

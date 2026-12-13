@@ -82,6 +82,11 @@ func applyExecCredential(c *exec.Cmd, p ExecPrivilege) {
 		c.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	c.SysProcAttr.Credential = &syscall.Credential{Uid: p.UID, Gid: p.GID, Groups: []uint32{p.GID}}
+	// Note: credential children exec without no_new_privs (stdlib
+	// SysProcAttr has no such field; the shims set PR_SET_NO_NEW_PRIVS
+	// themselves). They still cannot abuse the panel binary's file
+	// capabilities through the drop shim: dropTo refuses non-root uid
+	// transitions unless the shim's parent is the server binary itself.
 	if home := execHomeEnv(); home != nil {
 		if c.Env == nil {
 			c.Env = os.Environ()
@@ -857,10 +862,22 @@ func nucleiShimArgs(args []string, cfg nucleiShimConfig, outName string) ([]stri
 		}
 		return false
 	}
+	// Strip caller-supplied update/interactsh controls in every form
+	// (bare, -flag=value, --flag=value): shim-owned policy must not be
+	// re-enabled by -duc=false, -no-interactsh=false or -ut=true, and
+	// the injected -duc/-no-interactsh below are appended last so they
+	// win regardless. Rate/concurrency stay caller-wins by design.
+	strip := func(a string) bool {
+		for _, n := range []string{"-ut", "--ut", "-update-templates", "--update-templates", "-duc", "--disable-update-check", "-no-interactsh"} {
+			if a == n || strings.HasPrefix(a, n+"=") {
+				return true
+			}
+		}
+		return false
+	}
 	out := make([]string, 0, len(args)+6)
 	for _, a := range args {
-		switch a {
-		case "-ut", "--update-templates", "-update-templates":
+		if strip(a) {
 			continue
 		}
 		out = append(out, a)
@@ -872,12 +889,7 @@ func nucleiShimArgs(args []string, cfg nucleiShimConfig, outName string) ([]stri
 	} else if !has("-jsonl") {
 		out = append(out, "-jsonl")
 	}
-	if !has("-duc", "--disable-update-check") {
-		out = append(out, "-duc")
-	}
-	if !has("-no-interactsh") {
-		out = append(out, "-no-interactsh")
-	}
+	out = append(out, "-duc", "-no-interactsh")
 	if cfg.RateLimit > 0 && !has("-rate-limit") {
 		out = append(out, "-rate-limit", strconv.Itoa(cfg.RateLimit))
 	}
@@ -902,11 +914,14 @@ func runNucleiShim(argv []string) {
 	}
 	cfg := nucleiShimConfig{Real: os.Getenv(envExecNuclei)}
 	if b, err := os.ReadFile(os.Getenv(envExecNucleiCfg)); err == nil {
-		_ = json.Unmarshal(b, &cfg)
+		var fileCfg nucleiShimConfig
+		if json.Unmarshal(b, &fileCfg) == nil {
+			cfg.RateLimit, cfg.Concurrency = fileCfg.RateLimit, fileCfg.Concurrency
+		}
 	}
-	if cfg.Real == "" {
-		cfg.Real = os.Getenv(envExecNuclei)
-	}
+	// The config file may only tune rate/concurrency: the real binary is
+	// the installer-resolved env value, never file-controlled.
+	cfg.Real = os.Getenv(envExecNuclei)
 	outName := ".artex-nuclei-" + rand.Text()[:12] + ".jsonl"
 	args, outPath := nucleiShimArgs(argv[1:], cfg, outName)
 	if outPath != "" {
@@ -994,12 +1009,47 @@ func execIDsFromEnv() (int, int, error) {
 // dropTo switches the calling process to uid and gid, for good: the supplementary
 // groups, gid and uid all change, and the result is checked. A process already
 // running as the executor (a nested bash) passes straight through.
+// parentIsServerBinary reports whether this process's parent is the
+// server binary itself (same executable), by kernel-reported /proc exe.
+func parentIsServerBinary() bool {
+	self, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(self); err == nil {
+		self = resolved
+	}
+	parentExe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", os.Getppid()))
+	if err != nil {
+		return false
+	}
+	return parentExe == self
+}
+
 func dropTo(uid, gid int) error {
 	if os.Getuid() == uid && os.Getgid() == gid {
 		return nil
 	}
+	if uid == 0 {
+		return fmt.Errorf("cannot switch to uid 0: the executor identity is never root")
+	}
 	if why := execDropBlocked(os.Geteuid(), effectiveCapEff(), uint32(uid)); why != "" {
 		return fmt.Errorf("cannot switch to uid %d: %s", uid, why)
+	}
+	if os.Geteuid() != 0 {
+		// Non-root transitions are legitimate only from the panel process
+		// itself: a shim re-exec'd by an agent process (custom tool,
+		// nested shell) must not be able to switch uid at all — with the
+		// panel binary's file capabilities granting CAP_SETUID on exec,
+		// an unguarded shim would be a setuid-to-any-uid binary for
+		// panel-local children that run without no_new_privs. The target
+		// must also be the configured executor, never argv/env-chosen.
+		if envUID, err := strconv.Atoi(os.Getenv(envExecUID)); err == nil && envUID != uid {
+			return fmt.Errorf("cannot switch to uid %d: configured executor uid is %d", uid, envUID)
+		}
+		if !parentIsServerBinary() {
+			return fmt.Errorf("cannot switch to uid %d from uid %d: only the server process may drop privileges", uid, os.Geteuid())
+		}
 	}
 	if err := syscall.Setgroups([]int{gid}); err != nil {
 		return fmt.Errorf("setgroups: %w", err)

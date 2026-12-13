@@ -149,6 +149,11 @@ type Server struct {
 	// (a WaitGroup exposes none) for the drain-timeout log line.
 	bgWG     sync.WaitGroup
 	bgActive atomic.Int64
+	// bgMu gates bgWG Add vs Wait: closed is set by Wait before it waits,
+	// and launchBackground drops launches after that instead of racing
+	// Add against Wait (WaitGroup misuse) or spawning work after drain.
+	bgMu     sync.Mutex
+	bgClosed bool
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
@@ -440,8 +445,15 @@ func (s *Server) restoreTaskRuntimes() {
 // launchBackground runs fn on a goroutine tracked by bgWG (and counted in
 // bgActive), so Wait drains it before the manager closes the database.
 func (s *Server) launchBackground(fn func()) {
+	s.bgMu.Lock()
+	if s.bgClosed {
+		s.bgMu.Unlock()
+		log.Printf("[shutdown] dropping background launch after Wait began")
+		return
+	}
 	s.bgWG.Add(1)
 	s.bgActive.Add(1)
+	s.bgMu.Unlock()
 	go func() {
 		defer s.bgActive.Add(-1)
 		defer s.bgWG.Done()
@@ -463,6 +475,9 @@ func (s *Server) Wait(ctx context.Context) error {
 			return err
 		}
 	}
+	s.bgMu.Lock()
+	s.bgClosed = true
+	s.bgMu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		s.conversationWG.Wait()
@@ -536,27 +551,17 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	if err != nil || p == nil {
 		return agent.Config{}, false
 	}
-	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	cfg, _ := configFromProfile(p)
 	s.applyProfileKeyring(&cfg, p)
-	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
-	cfg.ContextWindowK = p.ContextWindowK
-	cfg.ThinkingType = p.ThinkingType
-	cfg.ReasoningEffort = p.ReasoningEffort
-	cfg.Stream = p.Streaming
-	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
-	cfg.SessionHeaderKey = p.SessionHeaderKey
-	cfg.UserAgent = p.UserAgent
-	cfg.CustomHeaders = p.CustomHeaders
-	cfg.Options = p.Options
 	s.applyProfileRetry(&cfg, p)
 	// Ollama profiles run keyless (local server); the other formats need a key.
-	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
-		return cfg, false
+	ok := !(cfg.APIKey == "" && cfg.NeedsAPIKey())
+	if ok {
+		s.cfgMu.Lock()
+		s.llmProf = p.Name
+		s.cfgMu.Unlock()
 	}
-	s.cfgMu.Lock()
-	s.llmProf = p.Name
-	s.cfgMu.Unlock()
-	return cfg, true
+	return cfg, ok
 }
 
 // prepareLegacyLLMProfile merges settings omitted by the legacy API without persisting them.
@@ -725,18 +730,8 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	if err != nil || p == nil {
 		return agent.Config{}, false
 	}
-	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	cfg, _ := configFromProfile(p)
 	s.applyProfileKeyring(&cfg, p)
-	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
-	cfg.ContextWindowK = p.ContextWindowK
-	cfg.ThinkingType = p.ThinkingType
-	cfg.ReasoningEffort = p.ReasoningEffort
-	cfg.Stream = p.Streaming
-	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
-	cfg.SessionHeaderKey = p.SessionHeaderKey
-	cfg.UserAgent = p.UserAgent
-	cfg.CustomHeaders = p.CustomHeaders
-	cfg.Options = p.Options
 	s.applyProfileRetry(&cfg, p)
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false
@@ -1909,7 +1904,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 				// Trim like ConfigFrom does for form values: a key stored with
 				// surrounding whitespace runs fine in conversations (the runtime
 				// path re-trims) but would be sent raw here and fail auth.
-				cfg.APIKey = strings.TrimSpace(stored.APIKey)
+				cfg.APIKey = s.storedProfileKey(stored)
 			} else {
 				withheld = true
 			}

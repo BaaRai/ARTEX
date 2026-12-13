@@ -2973,5 +2973,7 @@
   "Last completed pass: {time}": "Son tamamlanan işlem: {time}",
   "Configure an available LLM profile to run Dreamer.": "Dreamer’ı çalıştırmak için kullanılabilir bir LLM profili yapılandırın.",
   "The last attempt did not complete. It will retry within the normal limits.": "Son deneme tamamlanmadı. Normal sınırlar içinde yeniden denenecek.",
-  "View Dreamer candidates": "Dreamer adaylarını görüntüle"
+  "View Dreamer candidates": "Dreamer adaylarını görüntüle",
+  "Key changes apply immediately.": "Anahtar değişiklikleri hemen uygulanır.",
+  "Deleting the last key makes the saved primary key active again.": "Son anahtarın silinmesi, kayıtlı birincil anahtarı yeniden etkinleştirir."
 }

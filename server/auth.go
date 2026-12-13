@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -815,6 +816,48 @@ func requireCSRF(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+// requireJSONContentType rejects non-JSON bodies on auth endpoints: a
+// cross-origin simple request (text/plain form) must not be able to reach
+// login with a JSON body where the requireCSRFWithCookie session check
+// passes vacuously (no cookie). Browsers always send a Content-Type on
+// such requests, so a present-but-non-JSON type is the CSRF signal;
+// an absent type (non-browser clients) and empty bodies pass.
+func requireJSONContentType(w http.ResponseWriter, r *http.Request) bool {
+	if r.ContentLength == 0 {
+		return true
+	}
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if ct != "" && !strings.Contains(ct, "application/json") {
+		writeErr(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+		return false
+	}
+	return true
+}
+
+// revokePresentedSession revokes the session a login request already
+// carries (cookie or Bearer), so re-login does not leave the previous
+// session valid until expiry alongside the fresh one. Best-effort: an
+// unparseable/absent presented token is not a login failure.
+func (s *Server) revokePresentedSession(r *http.Request) {
+	tok := extractToken(r)
+	if tok == "" {
+		return
+	}
+	p, err := s.principalForToken(tok)
+	if err != nil || p.SessionID == "" {
+		return
+	}
+	store := s.sessionStore()
+	if store == nil {
+		return
+	}
+	if _, err := store.RevokeSession(p.SessionID); err != nil {
+		logSessionStoreError("revoking the presented session at login", err)
+		return
+	}
+	s.sessCache.revoked(p.SessionID)
+}
+
 // requireCSRFWithCookie is requireCSRF for endpoints that need no session
 // (login, init): it applies only when the request carries a session cookie,
 // so a cookie-less API client logging in is unaffected while a browser
@@ -826,11 +869,21 @@ func requireCSRFWithCookie(w http.ResponseWriter, r *http.Request) bool {
 	return requireCSRF(w, r)
 }
 
-// requestIsHTTPS reports whether the request arrived over HTTPS, directly or
-// via an X-Forwarded-Proto header from a trusted proxy in front of us.
-func requestIsHTTPS(r *http.Request) bool {
+// requestIsHTTPS reports whether the request arrived over HTTPS, directly
+// or via X-Forwarded-Proto from a TRUSTED proxy (ARTEX_TRUSTED_PROXIES
+// peer). An untrusted client can spoof XFP to force or suppress the
+// Secure cookie attribute, so — like clientIP — the header is honoured
+// only when the immediate peer is a configured trusted proxy.
+func (s *Server) requestIsHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
+	}
+	if s == nil {
+		return false
+	}
+	addr, err := netip.ParseAddr(peerIP(r))
+	if err != nil || !isTrusted(addr, s.trustedProxies) {
+		return false
 	}
 	proto := r.Header.Get("X-Forwarded-Proto")
 	if i := strings.IndexByte(proto, ','); i >= 0 {
@@ -842,8 +895,8 @@ func requestIsHTTPS(r *http.Request) bool {
 // setSessionCookies sets the HttpOnly session cookie holding tok and the
 // credential-free marker cookie the route guard reads. Max-Age matches the
 // token's jwtTTL expiry; Secure is set only on HTTPS requests.
-func setSessionCookies(w http.ResponseWriter, r *http.Request, tok string) {
-	secure := requestIsHTTPS(r)
+func (s *Server) setSessionCookies(w http.ResponseWriter, r *http.Request, tok string) {
+	secure := s.requestIsHTTPS(r)
 	maxAge := int(jwtTTL.Seconds())
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -867,8 +920,8 @@ func setSessionCookies(w http.ResponseWriter, r *http.Request, tok string) {
 // clearSessionCookies expires the session and marker cookies with the same
 // Path/SameSite/Secure attributes setSessionCookies used, on logout and on
 // password change (which revokes every session, this one included).
-func clearSessionCookies(w http.ResponseWriter, r *http.Request) {
-	secure := requestIsHTTPS(r)
+func (s *Server) clearSessionCookies(w http.ResponseWriter, r *http.Request) {
+	secure := s.requestIsHTTPS(r)
 	for _, name := range []string{sessionCookieName, markerCookieName} {
 		// MaxAge -1 serializes as Max-Age=0; 0 would omit the attribute.
 		http.SetCookie(w, &http.Cookie{
@@ -1125,6 +1178,9 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	if !requireCSRFWithCookie(w, r) {
 		return
 	}
+	if !requireJSONContentType(w, r) {
+		return
+	}
 	// As in authStatus: a hash may still wait in the old setting.
 	if s.pwdState.Load() == pwdUnreadable {
 		writeErr(w, 503, errDataSourceUnavailable)
@@ -1194,7 +1250,7 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		issueSessionFailed(w, err)
 		return
 	}
-	setSessionCookies(w, r, tok)
+	s.setSessionCookies(w, r, tok)
 	writeJSON(w, 200, map[string]any{"token": tok})
 }
 
@@ -1283,7 +1339,7 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	// Every session was revoked above, this one included, and no replacement
 	// token is issued (unchanged semantics): expire the browser cookies so
 	// the console does not keep presenting the dead session.
-	clearSessionCookies(w, r)
+	s.clearSessionCookies(w, r)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -1310,7 +1366,7 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 		}
 		s.sessCache.revoked(p.SessionID)
 	}
-	clearSessionCookies(w, r)
+	s.clearSessionCookies(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1358,6 +1414,9 @@ const dummyPasswordHash = "$2a$10$q3PtCPdK54phQysOf2IZZOHePImU5CNoJzh0KZMQzAGcM3
 // it. There is no per-account lockout and no password length check here.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !requireCSRFWithCookie(w, r) {
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	ip := clientIP(r, s.trustedProxies)
@@ -1414,6 +1473,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Incorrect username or password")
 		return
 	}
+	s.revokePresentedSession(r)
 	tok, err := s.issueSession(r, u, version)
 	if err != nil {
 		issueSessionFailed(w, err)
@@ -1422,7 +1482,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	// Only a login that gets a token clears the IP's count: a disabled
 	// account with its right password does not.
 	s.loginLimit.reset(ip)
-	setSessionCookies(w, r, tok)
+	s.setSessionCookies(w, r, tok)
 	writeJSON(w, 200, map[string]any{"token": tok})
 }
 

@@ -106,6 +106,10 @@ worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
 [the worker Dockerfile](../Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
 
+### Android emulator (optional KVM)
+
+The worker has no `/dev/kvm`, so an Android emulator inside it runs in TCG (software): it works, but slowly. With `ARTEX_WORKER_KVM=on` the runner passes `/dev/kvm` into the worker and adds `ARTEX_WORKER_KVM_GID` as a supplementary group (the device is `root:kvm 0660` on the host and the worker runs as uid 10001). The host must expose the device and the worker image must carry the emulator. Off by default: `/dev/kvm` lets the agent create virtual machines, which widens the sandbox.
+
 `nmap` on the worker PATH is a TCP connect scan through the task proxy
 ([cmd/artex-nmap](../cmd/artex-nmap), installed as `/usr/local/bin/nmap`). The
 worker has no default route and stock nmap ignores `ALL_PROXY`, so
@@ -156,6 +160,8 @@ Neither long-running service runs as root:
 | panel (`artex`) | `10000:10000` (`artex`) | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`, `KILL`, `SYS_PTRACE` |
 | runner (`artex-runner`) | `10001:10001` | `CHOWN`, `DAC_OVERRIDE`, plus the engine socket's group (below) |
 | worker / egress proxy (per task) | `10001:10001` | none (`--cap-drop ALL`), as before |
+
+The Helm chart's short-lived volume-provisioning init containers are the one exception: they run as root only to chown provisioned volumes to the panel/runner uids and exit before the main container starts; the long-running panel and runner containers themselves never run as root.
 
 The panel's uid is deliberately **not** 10001: 10001 is the executor/worker
 identity, and the local-exec isolation model requires agent processes to run
@@ -248,7 +254,7 @@ In Helm, ownership is set by the init containers and `fsGroup` (panel
 
 With the executor privilege drop enabled, the first start
 repairs existing task/session workspace permissions recursively. Successful
-directory migrations are recorded in `<data>/.exec-permissions-v1` (root-owned,
+directory migrations are recorded in `<data>/.exec-permissions-v1` (server-owned,
 0700, outside task archives). Later starts check task/session/run directory
 metadata without opening the contents of unchanged, migrated workspaces.
 

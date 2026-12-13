@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ func cookieTestServer(t *testing.T) (*Server, *memSessions) {
 func postLogin(t *testing.T, s *Server, headers map[string]string, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest("POST", target, strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`))
+	r.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
 		r.Header.Set(k, v)
 	}
@@ -73,10 +75,19 @@ func TestLoginSetsHttpOnlySessionCookie(t *testing.T) {
 	if w.Code != 200 || !findCookie(t, w, sessionCookieName).Secure {
 		t.Errorf("HTTPS login: status=%d Secure not set (%v)", w.Code, w.Header().Values("Set-Cookie"))
 	}
-	// X-Forwarded-Proto=https behind a proxy: Secure is set.
+	// X-Forwarded-Proto=https behind a TRUSTED proxy: Secure is set.
+	// (httptest's peer 192.0.2.1 must be a configured trusted proxy;
+	// untrusted XFP is ignored — see TestXFPUntrustedPeerNoSecure.)
+	s.trustedProxies = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
 	w = postLogin(t, s, map[string]string{"X-Forwarded-Proto": "https"}, "/api/auth/login")
 	if w.Code != 200 || !findCookie(t, w, sessionCookieName).Secure {
 		t.Errorf("X-Forwarded-Proto login: status=%d Secure not set (%v)", w.Code, w.Header().Values("Set-Cookie"))
+	}
+	// Untrusted peer: XFP is ignored, Secure stays off.
+	s.trustedProxies = nil
+	w = postLogin(t, s, map[string]string{"X-Forwarded-Proto": "https"}, "/api/auth/login")
+	if w.Code != 200 || findCookie(t, w, sessionCookieName).Secure {
+		t.Errorf("untrusted XFP login: status=%d Secure set (%v)", w.Code, w.Header().Values("Set-Cookie"))
 	}
 }
 
@@ -211,6 +222,7 @@ func TestLoginWithSessionCookieRequiresCSRFHeader(t *testing.T) {
 
 	// A browser login riding a stale session cookie needs the CSRF header…
 	r := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`))
+	r.Header.Set("Content-Type", "application/json")
 	r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
 	w := httptest.NewRecorder()
 	s.login(w, r)
@@ -219,6 +231,7 @@ func TestLoginWithSessionCookieRequiresCSRFHeader(t *testing.T) {
 	}
 	// …which the web client always sends.
 	r = httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`))
+	r.Header.Set("Content-Type", "application/json")
 	r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
 	r.Header.Set(csrfHeaderName, csrfHeaderValue)
 	w = httptest.NewRecorder()

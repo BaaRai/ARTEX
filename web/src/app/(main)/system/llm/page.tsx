@@ -95,7 +95,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 // resolves the public endpoint), so its preset sets "". The preset shown is
 // derived from the current field values, so manual edits fall back to Custom.
 function providerPresetOf(format: string, baseUrl: string, compatPreset: boolean): string {
-  const b = baseUrl.trim();
+  const b = baseUrl.trim().replace(/\/+$/, "");
   if (format === "ollama" && b === OLLAMA_DEFAULT_BASE_URL) return "ollama";
   if (format === "anthropic" && b === "") return "anthropic";
   if (compatPreset && b === NVIDIA_NIM_BASE_URL) return "nvidia-nim";
@@ -459,6 +459,9 @@ function ProfileSheet({
   // the drawer was open (the list is refreshed on close in that case).
   const [keyCount, setKeyCount] = React.useState(0);
   const keysChangedRef = React.useRef(false);
+  // Block drawer close while a keyring mutation is in flight: closing
+  // then would lose the change notification and reopen on stale keys.
+  const [keysBusy, setKeysBusy] = React.useState(false);
 
   // Editing reloads the saved profile; creating resumes the unfinished draft.
   React.useEffect(() => {
@@ -676,6 +679,7 @@ function ProfileSheet({
     <Sheet
       open={open}
       onOpenChange={(next) => {
+        if (!next && keysBusy) return;
         if (!next && isNew) draft.current = form;
         // Keys are saved immediately via their own endpoints; refresh the
         // profile list (key counts) once when the drawer closes.
@@ -1034,6 +1038,7 @@ function ProfileSheet({
                 keysChangedRef.current = true;
                 setKeyCount(keys.length);
               }}
+              onBusyChange={setKeysBusy}
             />
           )}
 

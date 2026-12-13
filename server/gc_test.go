@@ -219,9 +219,9 @@ func TestGCExecuteCollectors(t *testing.T) {
 	boom := errors.New("boom")
 	ran := map[string]int{}
 	mk := func(name string, n int64, err error) gcCollector {
-		return gcCollector{name: name, run: func(context.Context) (int64, error) {
+		return gcCollector{name: name, run: func(context.Context) (int64, bool, error) {
 			ran[name]++
-			return n, err
+			return n, true, err
 		}}
 	}
 	ctx := context.Background()
