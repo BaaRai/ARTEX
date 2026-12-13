@@ -61,7 +61,27 @@ const sources = {
 function browser(respond, protocol = "https:") {
   const storage = new Map([["artex_token", "synthetic-session"]]);
   const window = { location: { protocol, href: "/tasks" } };
-  const document = { cookie: "artex_token=1" };
+  const downloads = [];
+  const revokedObjectURLs = [];
+  const document = {
+    cookie: "artex_token=1",
+    body: {
+      appendChild(link) {
+        downloads.push(link);
+      },
+    },
+    createElement(tag) {
+      assert.equal(tag, "a");
+      return {
+        click() {
+          this.clicked = true;
+        },
+        remove() {
+          this.removed = true;
+        },
+      };
+    },
+  };
   const requests = [];
   const sseCalls = [];
   const loaded = {};
@@ -77,6 +97,14 @@ function browser(respond, protocol = "https:") {
         document,
         FormData,
         URLSearchParams,
+        URL: class extends URL {
+          static createObjectURL() {
+            return "blob:fixture";
+          }
+          static revokeObjectURL(url) {
+            revokedObjectURLs.push(url);
+          }
+        },
         localStorage: {
           getItem: (k) => storage.get(k) ?? null,
           setItem: (k, v) => storage.set(k, v),
@@ -122,6 +150,8 @@ function browser(respond, protocol = "https:") {
     window,
     document,
     requests,
+    downloads,
+    revokedObjectURLs,
   };
 }
 
@@ -135,6 +165,30 @@ test("clearSession drops the token and the cookie and goes to /login", () => {
     assert.ok(b.document.cookie.includes("SameSite=Lax"));
     assert.equal(b.document.cookie.includes("; Secure"), protocol === "https:");
     assert.equal(b.window.location.href, "/login");
+  }
+});
+
+test("HAR export keeps the active company and other traffic filters", async () => {
+  for (const company of [42, null, undefined]) {
+    const b = browser(() => ({ status: 200, body: "fixture HAR" }));
+    await b.api.trafficExportHAR({
+      company,
+      host: "api.example.test",
+      method: "GET",
+      since: "2026-06-01T08:00:00Z",
+      until: "2026-06-01T09:00:00Z",
+    });
+    const url = new URL(b.requests[0].url, "https://console.test");
+    assert.equal(url.pathname, "/api/traffic/export/har");
+    assert.equal(url.searchParams.get("company"), company == null ? null : String(company));
+    assert.equal(url.searchParams.get("host"), "api.example.test");
+    assert.equal(url.searchParams.get("method"), "GET");
+    assert.equal(url.searchParams.get("since"), "2026-06-01T08:00:00Z");
+    assert.equal(url.searchParams.get("until"), "2026-06-01T09:00:00Z");
+    assert.equal(b.downloads[0].download, "artex-traffic.har");
+    assert.equal(b.downloads[0].clicked, true);
+    assert.equal(b.downloads[0].removed, true);
+    assert.deepEqual(b.revokedObjectURLs, ["blob:fixture"]);
   }
 });
 

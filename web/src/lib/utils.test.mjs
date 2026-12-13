@@ -14,7 +14,7 @@ globalThis.document = {
   querySelector: (selector) => elements.find((el) => matchesAny(el, selector)) ?? null,
 };
 
-const { preventDismissUnlessOverlayClick } = await import("@/lib/utils");
+const { copyText, preventDismissUnlessOverlayClick } = await import("@/lib/utils");
 
 // Supports exactly the selector forms the guard uses: [a], [a='v'] and :not([a='v']), compounded,
 // joined by commas. Anything else throws, so a new selector form fails this test instead of silently not matching.
@@ -86,3 +86,80 @@ test("the trigger of the open sheet/dialog does not block its own overlay close"
 test("an expanded Collapsible (sidebar group) does not block the overlay close", () => {
   assert.equal(blocked([{ "aria-expanded": "true", "data-state": "open", "data-slot": "collapsible-trigger" }]), false);
 });
+
+function clipboardFallback(t, outcome) {
+  const previousDocument = globalThis.document;
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const nodes = [];
+  const button = {
+    isConnected: true,
+    focus() {
+      document.activeElement = this;
+    },
+  };
+  let textarea;
+  const body = {
+    appendChild(node) {
+      nodes.push(node);
+    },
+    removeChild(node) {
+      nodes.splice(nodes.indexOf(node), 1);
+      if (document.activeElement === node) document.activeElement = body;
+    },
+  };
+  globalThis.document = {
+    activeElement: button,
+    body,
+    createElement(tag) {
+      assert.equal(tag, "textarea");
+      textarea = {
+        value: "",
+        style: {},
+        focus() {
+          document.activeElement = this;
+        },
+        select() {
+          this.selected = true;
+        },
+        remove() {
+          body.removeChild(this);
+        },
+      };
+      return textarea;
+    },
+    execCommand(command) {
+      assert.equal(command, "copy");
+      assert.equal(textarea.value, "copied fixture");
+      assert.equal(textarea.selected, true);
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    },
+  };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { isSecureContext: false } });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  t.after(() => {
+    globalThis.document = previousDocument;
+    for (const [key, descriptor] of [
+      ["window", previousWindow],
+      ["navigator", previousNavigator],
+    ]) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+  return { nodes, button };
+}
+
+for (const [name, outcome, expected] of [
+  ["succeeds", true, true],
+  ["returns false", false, false],
+  ["throws", new Error("clipboard denied"), false],
+]) {
+  test(`clipboard fallback cleans up and restores keyboard focus when copy ${name}`, async (t) => {
+    const fixture = clipboardFallback(t, outcome);
+    assert.equal(await copyText("copied fixture"), expected);
+    assert.deepEqual(fixture.nodes, [], "the temporary textarea must always be removed");
+    assert.equal(document.activeElement, fixture.button, "keyboard focus returns to the caller");
+  });
+}

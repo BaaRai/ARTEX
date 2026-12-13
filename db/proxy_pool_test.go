@@ -385,3 +385,47 @@ func TestProxyPoolAddressChangeResetsCheckAndFollowsGlobal(t *testing.T) {
 		t.Fatalf("the active entry moved but the global proxy is %q", v)
 	}
 }
+
+// A check result is stored with its time; one that saw no exit IP clears the
+// previous one; a result for an entry written since it was read, even back
+// to the same address, is refused.
+func TestProxyPoolRecordCheck(t *testing.T) {
+	d := openProxyPool(t)
+	e, err := d.CreateProxyPoolEntry("t-pp-check", "http://u:check-pass@check1.example:3128", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip := "203.0.113.7"
+	got, err := d.RecordProxyPoolCheck(e.ID, e.Address, e.UpdatedAt, true, &ip)
+	if err != nil || got.EgressIP == nil || *got.EgressIP != ip || got.LastCheckAt == nil || got.LastCheckOK == nil || !*got.LastCheckOK {
+		t.Fatalf("passing check: %+v, %v", got, err)
+	}
+	first := *got.LastCheckAt
+	got, err = d.RecordProxyPoolCheck(e.ID, got.Address, got.UpdatedAt, false, nil)
+	if err != nil || got.EgressIP != nil || got.LastCheckOK == nil || *got.LastCheckOK || got.LastCheckAt == nil || got.LastCheckAt.Before(first) {
+		t.Fatalf("failing check kept the old exit IP or time: %+v, %v", got, err)
+	}
+
+	// Edited away and back (A to B to A) while a check of A ran.
+	read := got
+	away, back := "http://u:check-pass@check2.example:3128", read.Address
+	if _, err := d.UpdateProxyPoolEntry(e.ID, ProxyPoolEdit{Address: &away}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.UpdateProxyPoolEntry(e.ID, ProxyPoolEdit{Address: &back}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RecordProxyPoolCheck(e.ID, read.Address, read.UpdatedAt, true, &ip); !errors.Is(err, ErrProxyPoolMoved) {
+		t.Fatalf("a result across an A-B-A edit: %v, want ErrProxyPoolMoved", err)
+	}
+	now, err := d.GetProxyPoolEntry(e.ID)
+	if err != nil || now.EgressIP != nil || now.LastCheckAt != nil {
+		t.Fatalf("the refused result was written: %+v, %v", now, err)
+	}
+	if _, err := d.RecordProxyPoolCheck(e.ID, "http://other.example:1", now.UpdatedAt, true, &ip); !errors.Is(err, ErrProxyPoolMoved) {
+		t.Fatalf("a result for another address: %v, want ErrProxyPoolMoved", err)
+	}
+	if _, err := d.RecordProxyPoolCheck(1<<62, e.Address, now.UpdatedAt, true, nil); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unknown id: %v, want sql.ErrNoRows", err)
+	}
+}

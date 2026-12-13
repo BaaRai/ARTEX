@@ -365,6 +365,7 @@ export default function TrafficPage() {
     dispatch({ type: "request/started", key: "harExport" });
     try {
       const meta = await api.trafficExportHAR({
+        company: companyId,
         host: applied.host,
         method: filters.method,
         q: applied.query,
