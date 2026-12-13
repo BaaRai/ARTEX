@@ -26,6 +26,7 @@ export type LogsPageState = {
   /** Smallest persisted ID in the current window, or 0 for an unpersisted stream. */
   beforeId: number;
   hasMore: boolean;
+  historyLoaded: boolean;
   requests: Requests<"history">;
 };
 
@@ -46,6 +47,7 @@ export const initialLogsPageState: LogsPageState = {
   paused: false,
   beforeId: 0,
   hasMore: false,
+  historyLoaded: false,
   requests: createRequests(["history"]),
 };
 
@@ -61,8 +63,8 @@ function withLines(state: LogsPageState, lines: LogLine[], historyHasMore?: bool
 }
 
 function appendLive(state: LogsPageState, fresh: LogLine[]): LogsPageState {
-  // One new event should not discard an entire page of expanded history.
-  const limit = state.lines.length > LIVE_LINES_MAX ? HISTORY_LINES_MAX : LIVE_LINES_MAX;
+  // A user can load older rows before the live tail reaches its limit.
+  const limit = state.historyLoaded ? HISTORY_LINES_MAX : LIVE_LINES_MAX;
   const merged = state.lines.concat(fresh);
   return withLines(state, merged.length > limit ? merged.slice(-limit) : merged);
 }
@@ -87,7 +89,7 @@ export function logsPageReducer(state: LogsPageState, action: LogsPageAction): L
   if (isRequestAction<"history">(action)) return setSlice(state, "requests", requestReducer(state.requests, action));
   switch (action.type) {
     case "linesReplaced":
-      return withLines(state, action.lines, true);
+      return withLines({ ...state, historyLoaded: false }, action.lines, true);
     case "lineReceived":
       if (state.paused || state.lines.some((line) => line.seq === action.line.seq)) return state;
       return appendLive(state, [action.line]);
@@ -104,7 +106,7 @@ export function logsPageReducer(state: LogsPageState, action: LogsPageAction): L
     }
     case "olderLoaded": {
       if (!action.items.length || state.lines.length >= HISTORY_LINES_MAX) return setSlice(state, "hasMore", false);
-      return withLines(state, prependOlder(state.lines, action.items), action.hasMore);
+      return withLines({ ...state, historyLoaded: true }, prependOlder(state.lines, action.items), action.hasMore);
     }
     case "queryChanged":
       return { ...state, filters: { ...state.filters, q: action.q } };
