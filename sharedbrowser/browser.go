@@ -175,6 +175,7 @@ type Browser struct {
 
 	operator      bool
 	operatorSince time.Time
+	operatorLabel string // task label stashed while the operator holds control
 	lease         sbLease
 	acks          map[string]time.Time // holder → time of its last ask_operator call
 	captcha       map[string]sbCaptcha // target id → detected human check
@@ -855,15 +856,26 @@ func (b *Browser) Status() Status {
 // ---------- operator control ----------
 
 // SetOperator gives control to the operator (true) or hands it back (false).
-// While the operator holds control the agent's browser tools are refused.
+// While the operator holds control the agent's browser tools are refused. The
+// task label leaves the profile scope on handoff and returns with the agent
+// holder: the operator's view carries no agent identity, and a return must not
+// re-advertise a label the lease no longer holds.
 func (b *Browser) SetOperator(on bool) {
 	b.mu.Lock()
 	b.operator = on
 	if on {
 		b.operatorSince = b.now()
+		if b.lease.label != "" {
+			b.operatorLabel = b.lease.label
+			b.lease.label = ""
+		}
 	} else {
 		b.operatorSince = time.Time{}
 		b.pinned = false
+		if b.lease.label == "" && b.operatorLabel != "" {
+			b.lease.label = b.operatorLabel
+		}
+		b.operatorLabel = ""
 	}
 	b.mu.Unlock()
 	b.broadcastStatus()

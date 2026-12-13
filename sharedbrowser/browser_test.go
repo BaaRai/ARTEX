@@ -357,6 +357,25 @@ func TestAgentGateLeaseAndOperator(t *testing.T) {
 	}
 }
 
+func TestSetOperatorClearsAndRestoresTaskLabel(t *testing.T) {
+	ctx := context.Background()
+	b := fakeRunning()
+	if r := b.AgentGate(ctx, "t1/i1", "task 1 · intent 1", "browser_click"); r != "" {
+		t.Fatalf("first run should get the browser: %s", r)
+	}
+	if st := b.Status(); st.Agent != "task 1 · intent 1" {
+		t.Fatalf("status agent = %q, want the task label", st.Agent)
+	}
+	b.SetOperator(true)
+	if st := b.Status(); st.Agent != "" {
+		t.Fatalf("operator handoff must clear the label, got %q", st.Agent)
+	}
+	b.SetOperator(false)
+	if st := b.Status(); st.Agent != "task 1 · intent 1" {
+		t.Fatalf("hand back must restore the label, got %q", st.Agent)
+	}
+}
+
 func TestAskOperatorHoldsTheBrowser(t *testing.T) {
 	ctx := context.Background()
 	b := fakeRunning()
