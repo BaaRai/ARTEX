@@ -215,6 +215,14 @@ func TestAssertionAPIRecompute(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("bind: %d %s", w.Code, w.Body)
 	}
+	// A2: an assertion-backed finding also needs an independent validator that
+	// executed and bound its own control/reproduction traffic.
+	if _, err := s.m.pg.RecordFindingValidatorVerdict(t.Context(), f.FindingID, db.FindingValidatorVerdictInput{
+		Validator: "validator#a2", Verdict: db.ValidatorAgree,
+		BaselineTrafficID: "a1-ctrl", VerificationTrafficID: "a1-repro",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	spec := `{"assertions":[
 		{"role":"baseline","kind":"not_match","traffic_id":"a1-ctrl","spec":{"kind":"body_quote","spec":{"quote":"s3cr3t-value"}}},
 		{"role":"proof","kind":"body_quote","traffic_id":"a1-proof","spec":{"quote":"s3cr3t-value"}},
