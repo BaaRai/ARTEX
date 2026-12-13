@@ -62,6 +62,88 @@ INSERT INTO exchange_rewrites(exchange_id,seq,phase,rule_id,outcome) VALUES
 	}
 }
 
+func TestExportHostsSplitsLegacyHTTPBodies(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		requestHead  string
+		requestBody  []byte
+		responseHead string
+		responseBody []byte
+		blankLine    string
+	}{
+		{
+			name:         "CRLF head",
+			requestHead:  "POST /upload HTTP/1.1\r\nHost: legacy.example\r\n",
+			requestBody:  []byte("request body"),
+			responseHead: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n",
+			responseBody: []byte("response body"),
+			blankLine:    "\r\n",
+		},
+		{
+			name:         "LF head",
+			requestHead:  "POST /upload HTTP/1.1\nHost: legacy.example\n",
+			requestBody:  []byte("request body"),
+			responseHead: "HTTP/1.1 200 OK\nContent-Type: text/plain\n",
+			responseBody: []byte("response body"),
+			blankLine:    "\n",
+		},
+		{
+			name:         "LF head with multipart body",
+			requestHead:  "POST /upload HTTP/1.1\nHost: legacy.example\nContent-Type: multipart/form-data; boundary=part\n",
+			requestBody:  []byte("--part\r\nContent-Disposition: form-data; name=field\r\n\r\nvalue\r\n--part--\r\n"),
+			responseHead: "HTTP/1.1 200 OK\nContent-Type: multipart/mixed; boundary=part\n",
+			responseBody: []byte("--part\r\nContent-Type: text/plain\r\n\r\nresponse body\r\n--part--\r\n"),
+			blankLine:    "\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, root := openTraffic(t)
+			legacyDir := filepath.Join(root, "legacy")
+			if err := os.Mkdir(legacyDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(legacyDir, "request.http"), append([]byte(tc.requestHead+tc.blankLine), tc.requestBody...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(legacyDir, "response.http"), append([]byte(tc.responseHead+tc.blankLine), tc.responseBody...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := src.db.Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+VALUES('legacy',1,'legacy.example','POST','/upload','https://legacy.example/upload',200,'text/plain',?,?, 'legacy')`, len(tc.requestBody), len(tc.responseBody)); err != nil {
+				t.Fatal(err)
+			}
+
+			archiveDir := t.TempDir()
+			if n, err := src.ExportHosts([]string{"legacy.example"}, archiveDir); err != nil || n != 1 {
+				t.Fatalf("ExportHosts = (%d, %v), want (1, nil)", n, err)
+			}
+			dst, _ := openTraffic(t)
+			if n, err := dst.ImportArchive(archiveDir); err != nil || n != 1 {
+				t.Fatalf("ImportArchive = (%d, %v), want (1, nil)", n, err)
+			}
+			var gotReqHead, gotRespHead string
+			var gotReqBody, gotRespBody []byte
+			if err := dst.db.QueryRow(`SELECT req_head,req_body,resp_head,resp_body FROM exchange_bodies WHERE id='legacy'`).
+				Scan(&gotReqHead, &gotReqBody, &gotRespHead, &gotRespBody); err != nil {
+				t.Fatal(err)
+			}
+			if gotReqHead != tc.requestHead || !slices.Equal(gotReqBody, tc.requestBody) ||
+				gotRespHead != tc.responseHead || !slices.Equal(gotRespBody, tc.responseBody) {
+				t.Errorf("imported legacy HTTP = req head %q body %q; resp head %q body %q", gotReqHead, gotReqBody, gotRespHead, gotRespBody)
+			}
+			gotReq, gotResp, err := dst.Get("legacy")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantReq := tc.requestHead + "\n" + string(tc.requestBody)
+			wantResp := tc.responseHead + "\n" + string(tc.responseBody)
+			if gotReq != wantReq || gotResp != wantResp {
+				t.Fatalf("Get = req %q, resp %q; want req %q, resp %q", gotReq, gotResp, wantReq, wantResp)
+			}
+		})
+	}
+}
+
 func BenchmarkExportHosts(b *testing.B) {
 	for _, bodySize := range []int{128, 16 << 10} {
 		b.Run(fmt.Sprintf("%dB", bodySize), func(b *testing.B) {
@@ -96,5 +178,14 @@ SELECT id,0,'request',7,'applied' FROM exchanges WHERE rowid%4=0`); err != nil {
 				}
 			}
 		})
+	}
+}
+
+func TestSplitLegacyArchiveHTTPWithoutBlankLine(t *testing.T) {
+	for _, raw := range []string{"", "legacy request", "GET / HTTP/1.1\nHost: legacy.example\n"} {
+		head, body := splitLegacyArchiveHTTP([]byte(raw))
+		if head != raw || body != nil {
+			t.Errorf("splitLegacyArchiveHTTP(%q) = (%q, %q), want (%q, nil)", raw, head, body, raw)
+		}
 	}
 }
