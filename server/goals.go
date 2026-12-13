@@ -165,8 +165,10 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if blockTimeoutRevive && lifecycle.Status == "timeout" {
 		return false, fmt.Errorf("task %s is timed out and cannot be revived automatically", t.ID)
 	}
-	if wasTerminal && s.engine.budgetBlocksPlan(t.ID) {
-		return false, fmt.Errorf("task %s run budget is exhausted", t.ID)
+	if wasTerminal {
+		if err := s.engine.checkPlanBudget(t.ID); err != nil {
+			return false, err
+		}
 	}
 	wasPaused := lifecycle.Paused || s.engine.IsPaused(t.ID)
 	wasQueued := lifecycle.Queued
