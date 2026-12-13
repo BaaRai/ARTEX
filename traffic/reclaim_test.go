@@ -180,7 +180,7 @@ func TestDeleteAllPurgesAndCompacts(t *testing.T) {
 		t.Fatalf("index is only %d bytes, not enough sample", grown)
 	}
 
-	deleted, reclaimed, err := tr.DeleteAll()
+	deleted, reclaimed, err := tr.DeleteAll(t.Context())
 	if err != nil {
 		t.Fatalf("DeleteAll: %v", err)
 	}
@@ -238,7 +238,7 @@ func TestDeleteAllConvertsLegacyIndex(t *testing.T) {
 	}
 
 	bulkRecord(tr, "legacy.example.com", 10, 200*1024)
-	if _, _, err := tr.DeleteAll(); err != nil {
+	if _, _, err := tr.DeleteAll(t.Context()); err != nil {
 		t.Fatalf("DeleteAll: %v", err)
 	}
 	if !tr.incrementalVacuum {

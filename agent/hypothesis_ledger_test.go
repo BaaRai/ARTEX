@@ -37,7 +37,7 @@ func TestHypothesisLedgerOverviewAndClosedVariantRejection(t *testing.T) {
 	}
 
 	// 2. graph_overview surfaces closed_hypotheses.
-	ov := tsx.graphOverviewData()
+	ov := tsx.graphOverviewData(context.Background())
 	closed, _ := ov["closed_hypotheses"].([]map[string]any)
 	if len(closed) != 1 || closed[0]["close_reason"] != "negative_sweep_identical_responses" {
 		t.Fatalf("expected 1 closed hypothesis in overview, got %+v", ov["closed_hypotheses"])
@@ -67,7 +67,7 @@ func TestHypothesisLedgerOverviewAndClosedVariantRejection(t *testing.T) {
 	if res := callGuardTool(t, tsx.addIntent(), string(reopen)); res.IsError {
 		t.Fatalf("reopen add_intent failed: %s", res.Flatten())
 	}
-	ov2 := tsx.graphOverviewData()
+	ov2 := tsx.graphOverviewData(context.Background())
 	if openH, _ := ov2["open_hypotheses"].([]map[string]any); len(openH) != 1 {
 		t.Fatalf("expected reopened hypothesis in open_hypotheses, got %+v", ov2["open_hypotheses"])
 	}

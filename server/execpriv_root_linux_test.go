@@ -423,29 +423,36 @@ func TestCheckNormaTaskDir(t *testing.T) {
 	const path = "/tmp/norma" // named in the errors only: nothing is read from it
 	const dir, sticky = fs.ModeDir, fs.ModeSticky
 	const tmpMode = dir | sticky | 0o777 // a parent like /tmp
+	// "Server-owned" is the panel's euid (0 when the test runs as root,
+	// the dev uid otherwise, 10000 in the container image).
+	srvUID := uint32(serverUID())
+	otherUID := srvUID + 7
+	if otherUID == execUID {
+		otherUID++
+	}
 	for _, tc := range []struct {
 		name    string
 		f       normaTaskDirFacts
 		refused string // a part of the reason in the error, "" when the start goes on
 		warned  bool
 	}{
-		{"created by the server: root 0755 in /tmp", normaTaskDirFacts{mode: dir | 0o755, parentMode: tmpMode}, "", false},
+		{"created by the server: server-owned 0755 in /tmp", normaTaskDirFacts{mode: dir | 0o755, uid: srvUID, parentMode: tmpMode}, "", false},
 		{"a symlink", normaTaskDirFacts{mode: fs.ModeSymlink | 0o777, parentMode: tmpMode}, "symbolic link", false},
 		{"a regular file", normaTaskDirFacts{mode: 0o644, parentMode: tmpMode}, "not a directory", false},
 		{"owned by the executor uid", normaTaskDirFacts{mode: dir | 0o755, uid: execUID, gid: execGID, parentMode: tmpMode}, "owned by the executor uid", false},
 		{"owned by the executor uid, no write bit", normaTaskDirFacts{mode: dir | 0o555, uid: execUID, parentMode: tmpMode}, "owned by the executor uid", false},
 		{"group-writable for the executor gid", normaTaskDirFacts{mode: dir | 0o775, gid: execGID, parentMode: tmpMode}, "group-writable", false},
 		{"other-writable", normaTaskDirFacts{mode: dir | 0o757, parentMode: tmpMode}, "writable by others", false},
-		{"another user, not writable by the executor", normaTaskDirFacts{mode: dir | 0o755, uid: 1000, gid: 1000, parentMode: tmpMode}, "", true},
-		{"another user, the executor gid without the group write bit", normaTaskDirFacts{mode: dir | 0o755, uid: 1000, gid: execGID, parentMode: tmpMode}, "", true},
-		{"root-owned, writable by the root group", normaTaskDirFacts{mode: dir | 0o775, parentMode: tmpMode}, "", true},
+		{"another user, not writable by the executor", normaTaskDirFacts{mode: dir | 0o755, uid: otherUID, gid: otherUID, parentMode: tmpMode}, "", true},
+		{"another user, the executor gid without the group write bit", normaTaskDirFacts{mode: dir | 0o755, uid: otherUID, gid: execGID, parentMode: tmpMode}, "", true},
+		{"server-owned, writable by the server group", normaTaskDirFacts{mode: dir | 0o775, uid: srvUID, parentMode: tmpMode}, "", true},
 		{"parent world-writable, not sticky", normaTaskDirFacts{mode: dir | 0o755, parentMode: dir | 0o777}, "not sticky", false},
 		{"parent group-writable for the executor gid, not sticky", normaTaskDirFacts{mode: dir | 0o755, parentMode: dir | 0o775, parentGID: execGID}, "not sticky", false},
-		{"parent group-writable for the executor gid, sticky", normaTaskDirFacts{mode: dir | 0o755, parentMode: dir | sticky | 0o775, parentGID: execGID}, "", false},
+		{"parent group-writable for the executor gid, sticky", normaTaskDirFacts{mode: dir | 0o755, uid: srvUID, parentMode: dir | sticky | 0o775, parentGID: execGID}, "", false},
 		{"parent owned by the executor uid", normaTaskDirFacts{mode: dir | 0o755, parentMode: dir | 0o700, parentUID: execUID}, "owned by the executor", false},
 		{"parent owned by the executor uid, sticky", normaTaskDirFacts{mode: dir | 0o755, parentMode: tmpMode, parentUID: execUID}, "owned by the executor", false},
-		{"parent root 0755, not sticky", normaTaskDirFacts{mode: dir | 0o755, parentMode: dir | 0o755}, "", false},
-		{"parent of another user, not writable by the executor", normaTaskDirFacts{mode: dir | 0o755, parentMode: dir | 0o755, parentUID: 1000, parentGID: 1000}, "", false},
+		{"parent server-owned 0755, not sticky", normaTaskDirFacts{mode: dir | 0o755, uid: srvUID, parentMode: dir | 0o755}, "", false},
+		{"parent of another user, not writable by the executor", normaTaskDirFacts{mode: dir | 0o755, uid: srvUID, parentMode: dir | 0o755, parentUID: otherUID, parentGID: otherUID}, "", false},
 	} {
 		warning, err := checkNormaTaskDir(path, tc.f, execUID, execGID)
 		if tc.refused == "" {
@@ -536,7 +543,7 @@ func TestPrepareNormaTaskDirAlreadyThere(t *testing.T) {
 			} else if err != nil {
 				t.Fatalf("a directory the executor cannot write in was refused: %v", err)
 			}
-			wantWarning := tc.refused == "" && st.Uid != 0
+			wantWarning := tc.refused == "" && int(st.Uid) != serverUID()
 			if warned := strings.Contains(logged.String(), dir); warned != wantWarning {
 				t.Fatalf("warning logged = %v, want %v:\n%s", warned, wantWarning, logged.String())
 			}

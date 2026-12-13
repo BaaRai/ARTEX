@@ -207,11 +207,28 @@ func (g *Governor) jitterBound() time.Duration {
 
 func (g *Governor) jitter() time.Duration { return rand.N(g.jitterBound() + 1) }
 
+const (
+	// maxGovernorHosts soft-bounds per-host pacing state: past it, idle
+	// hosts (no inflight work, token bucket long refilled, no 429 backoff
+	// pending) are swept when a new host arrives. Active hosts are never
+	// evicted, so the bound is soft under real load.
+	maxGovernorHosts = 4096
+	hostIdleSweepAge = 10 * time.Minute
+)
+
 func (g *Governor) host(key string) *hostState {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	h := g.hosts[key]
 	if h == nil {
+		if len(g.hosts) >= maxGovernorHosts {
+			now := time.Now()
+			for k, old := range g.hosts {
+				if old.inflight == 0 && now.Sub(old.last) >= hostIdleSweepAge && !now.Before(old.notBefore) {
+					delete(g.hosts, k)
+				}
+			}
+		}
 		h = &hostState{slots: make(chan struct{}, max(g.p.MaxPerHost, 1)), tokens: float64(g.p.Burst), last: time.Now()}
 		g.hosts[key] = h
 	}

@@ -3,6 +3,7 @@ package intercept
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"sort"
@@ -147,6 +148,16 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 		}
 	}
 	declared := extractDeclared(toolName, input)
+	if declared.malformed {
+		// The declared url/command fields could not be decoded into the
+		// shapes the tools run: the gate cannot read what target the call
+		// names, so it fails closed instead of treating the call as
+		// target-free.
+		if scope.Interceptor == nil {
+			scope.Interceptor = i
+		}
+		return nil, undeterminedTarget(ctx, scope, toolName, input, "the target of the call could not be read (declared fields have unexpected types)")
+	}
 	if len(declared.targets) == 0 {
 		return nil, TargetResult{}
 	}
@@ -564,8 +575,10 @@ func (c *targetCheck) log(status, reason, configDigest string, targets ...db.Int
 	}
 	audit.Targets = targets
 	_, agentName := taskInfoFromCtx(c.ctx)
-	_ = c.i.targets.LogDecision(db.TargetDecision{Scope: c.ref, AgentName: agentName, ToolName: c.tool,
-		ToolInput: c.input, Status: status, Reason: reason, Audit: audit})
+	if err := c.i.targets.LogDecision(db.TargetDecision{Scope: c.ref, AgentName: agentName, ToolName: c.tool,
+		ToolInput: c.input, Status: status, Reason: reason, Audit: audit}); err != nil {
+		slog.Error("[target-gate] log decision failed", "tool", c.tool, "status", status, "err", err)
+	}
 }
 
 // exemptUsed logs the first call of this process that passes through an

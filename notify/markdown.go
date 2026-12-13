@@ -86,6 +86,16 @@ func markdownText(s string, maxRunes int) string {
 // see writeItem / feishuItemLines / telegramEscape. A markdown escape was once
 // added to the shared function, and Telegram messages ended up showing visible
 // backslashes like `\(1\)`.
+// truncatedTitle appends the "showing the first N, M more in the next
+// message" notice to a digest title when fewer than total items fit in
+// this message. Shared by the Telegram and Slack digest titles.
+func truncatedTitle(title string, shown, total int) string {
+	if extra := total - shown; extra > 0 {
+		title += fmt.Sprintf(" (showing the first %d, %d more in the next message)", shown, extra)
+	}
+	return title
+}
+
 func markdownTitle(m Message) string {
 	if m.Batch {
 		return fmt.Sprintf("Vulnerability digest · %d total", len(m.Items))

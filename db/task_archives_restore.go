@@ -221,6 +221,9 @@ func (d *DB) restoreTaskArchive(
 	if snapshot == nil || !IsTaskArchiveFormatSupported(snapshot.FormatVersion) {
 		return nil, ErrTaskArchiveFormatMismatch
 	}
+	if snapshot.FormatVersion == TaskArchiveLegacyFormatVersion {
+		noteLegacyTaskArchiveV1Restore()
+	}
 	streamedLLMRecords := snapshot.StreamedTables["llm_records"]
 	if (len(snapshot.StreamedTables) > 0 && snapshot.FormatVersion < 2) ||
 		len(snapshot.StreamedTables) > 1 ||

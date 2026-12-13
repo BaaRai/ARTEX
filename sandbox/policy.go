@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"net/url"
@@ -74,6 +75,10 @@ type EgressLogger struct {
 	stdout io.Writer
 	file   *os.File
 	taskID string
+	// stdoutErrLogged/fileErrLogged (guarded by mu) make a failing sink log
+	// once instead of once per entry or never.
+	stdoutErrLogged bool
+	fileErrLogged   bool
 }
 
 // NewEgressLogger creates a logger writing to stdout (or w) and optionally logPath.
@@ -83,9 +88,12 @@ func NewEgressLogger(taskID, logPath string, stdout io.Writer) *EgressLogger {
 	}
 	l := &EgressLogger{taskID: taskID, stdout: stdout}
 	if strings.TrimSpace(logPath) != "" {
-		_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
-		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+			slog.Error("[egress] cannot create egress log directory; per-task file logging disabled", "task_id", taskID, "path", logPath, "err", err)
+		} else if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 			l.file = f
+		} else {
+			slog.Error("[egress] cannot open egress log file; per-task file logging disabled", "task_id", taskID, "path", logPath, "err", err)
 		}
 	}
 	return l
@@ -99,7 +107,9 @@ func (l *EgressLogger) Close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.file != nil {
-		_ = l.file.Close()
+		if err := l.file.Close(); err != nil {
+			slog.Warn("[egress] close egress log file failed", "task_id", l.taskID, "err", err)
+		}
 		l.file = nil
 	}
 }
@@ -117,16 +127,23 @@ func (l *EgressLogger) Log(e EgressLogEntry) {
 	}
 	raw, err := json.Marshal(e)
 	if err != nil {
+		slog.Error("[egress] marshal egress log entry failed", "task_id", l.taskID, "err", err)
 		return
 	}
 	raw = append(raw, '\n')
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.stdout != nil {
-		_, _ = l.stdout.Write(raw)
+		if _, err := l.stdout.Write(raw); err != nil && !l.stdoutErrLogged {
+			l.stdoutErrLogged = true
+			slog.Error("[egress] write egress log to stdout failed", "task_id", l.taskID, "err", err)
+		}
 	}
 	if l.file != nil {
-		_, _ = l.file.Write(raw)
+		if _, err := l.file.Write(raw); err != nil && !l.fileErrLogged {
+			l.fileErrLogged = true
+			slog.Error("[egress] write egress log file failed", "task_id", l.taskID, "err", err)
+		}
 	}
 }
 

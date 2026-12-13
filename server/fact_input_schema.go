@@ -54,11 +54,15 @@ func (s *Server) refreshRecordFactContract() {
 		return
 	}
 	legacyTool, legacyFacts, legacyItems := agent.RecordFactLegacyDescriptions()
+	// Telemetry (counters in finding_workflow.go): true only when a known
+	// legacy default text is actually replaced below.
+	legacyTextReplaced := false
 	desc := row.Description
 	switch {
 	case desc == seed.Desc:
 	case sliceHas(legacyTool, desc):
 		desc = seed.Desc
+		legacyTextReplaced = true
 	default:
 		log.Printf("[facts] record_fact description does not match a known default (operator edit or an older release); the facts-only schema is published anyway, review the text in the tool catalog")
 	}
@@ -72,6 +76,7 @@ func (s *Server) refreshRecordFactContract() {
 	canonFacts := seed.Schema["properties"].(map[string]any)["facts"].(map[string]any)
 	if d, ok := facts["description"].(string); ok && sliceHas(legacyFacts, d) {
 		facts["description"] = canonFacts["description"]
+		legacyTextReplaced = true
 	}
 	items := facts["items"].(map[string]any)["properties"].(map[string]any)
 	canonItems := canonFacts["items"].(map[string]any)["properties"].(map[string]any)
@@ -80,6 +85,7 @@ func (s *Server) refreshRecordFactContract() {
 		want, _ := canonItems[name].(map[string]any)
 		if prop != nil && want != nil && prop["description"] == old {
 			prop["description"] = want["description"]
+			legacyTextReplaced = true
 		}
 	}
 	raw, err := json.Marshal(repaired)
@@ -91,6 +97,9 @@ WHERE key='record_fact' AND system AND kind='builtin'
   AND (description IS DISTINCT FROM $1 OR schema IS DISTINCT FROM $2::jsonb)`, desc, string(raw)); err != nil {
 		log.Printf("[facts] refresh record_fact contract: %v", err)
 		return
+	}
+	if legacyTextReplaced { // a legacy default text was actually replaced
+		noteLegacyRecordFactContractRewrite()
 	}
 	done()
 	log.Printf("[facts] record_fact now publishes the current contract texts (one-time)")
@@ -121,9 +130,11 @@ func (s *Server) seedFactInputSchema() {
 	}
 	// Compare-and-swap preserves concurrent operator edits; JSONB equality
 	// avoids changing updated_at again on every startup.
-	if _, err := s.m.pg.Exec(`UPDATE tools SET schema=$2::jsonb, updated_at=now()
+	if result, err := s.m.pg.Exec(`UPDATE tools SET schema=$2::jsonb, updated_at=now()
 WHERE key='record_fact' AND system AND kind='builtin'
   AND schema=$1::jsonb AND schema IS DISTINCT FROM $2::jsonb`, string(row.Schema), string(raw)); err != nil {
 		log.Printf("[facts] repair record_fact schema: %v", err)
+	} else if n, _ := result.RowsAffected(); n > 0 { // legacy schema actually repaired
+		noteLegacyRecordFactSchemaRepair()
 	}
 }

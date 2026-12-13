@@ -100,7 +100,7 @@ func TestGraphOverviewIncludesAssociatedCompanyAssets(t *testing.T) {
 			t.Errorf("scope %s=%q want %q", input.Kind, rules[input.Kind], input.Value)
 		}
 	}
-	overview := tools.graphOverviewData()
+	overview := tools.graphOverviewData(context.Background())
 	coverage, ok := overview["coverage"].(map[string]any)
 	if !ok {
 		t.Fatalf("coverage missing: %#v", overview["coverage"])
@@ -149,7 +149,7 @@ func TestGraphOverviewIncludesAssociatedCompanyAssets(t *testing.T) {
 	disabledTools.SetTaskID(disabledTask.ID)
 	disabledTools.SetCoverageEnabled(false)
 	disabledTools.SetAssetStore(assets, companies)
-	disabledOverview := disabledTools.graphOverviewData()
+	disabledOverview := disabledTools.graphOverviewData(context.Background())
 	disabledCoverage, ok := disabledOverview["coverage"].(map[string]any)
 	if !ok {
 		t.Fatalf("coverage-disabled task lost asset context: %#v", disabledOverview["coverage"])
@@ -279,7 +279,7 @@ func TestBlackboardToolsReadDirectSources(t *testing.T) {
 	if len(afterFacts) != len(beforeFacts) {
 		t.Fatalf("rejected inherited write persisted a fact: before=%d after=%d", len(beforeFacts), len(afterFacts))
 	}
-	overview := tools.graphOverviewData()
+	overview := tools.graphOverviewData(context.Background())
 	related, ok := overview["related_tasks"].([]map[string]any)
 	if !ok || len(related) != 1 {
 		t.Fatalf("related_tasks: %#v", overview["related_tasks"])

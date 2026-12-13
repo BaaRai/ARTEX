@@ -43,9 +43,27 @@ services:
   artex:
     image: ghcr.io/baarai/artex:${ARTEX_IMAGE_TAG:-0.7.1}
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
-    # or file capability may raise them back to root.
-    security_opt:
-      - "no-new-privileges:true"
+    # or file capability may raise them back to root. The panel process itself runs
+    # as the image's non-root artex user (uid 10000, distinct from the executor
+    # 10001) with cap_drop ALL plus only the capabilities its own operations need
+    # (same set as docker-compose.yml; see there for the per-capability list):
+    # CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL, SYS_PTRACE. No SYS_ADMIN,
+    # NET_ADMIN; the panel still has no engine socket (only the runner does).
+    # NOTE: images up to 0.7.1 have no artex user and run as root; the non-root
+    # USER takes effect with the first image built from this change. The caps
+    # below are the bounding set the new image expects either way. There is
+    # deliberately NO no-new-privileges: the new image's panel binary carries
+    # its capabilities as file caps, which no-new-privileges would disable.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+      - KILL
+      - SYS_PTRACE
     depends_on:
       postgres:
         condition: service_healthy
@@ -116,14 +134,23 @@ services:
     image: ghcr.io/baarai/artex-runner:${ARTEX_IMAGE_TAG:-0.7.1}
     # The runner dials the engine socket (it is the one service that holds it)
     # and chowns each task's workspace and audit directories to the worker
-    # (sandbox/docker.go), so it keeps CHOWN only, as the Helm runner does,
-    # and must never gain privileges.
-    security_opt:
-      - "no-new-privileges:true"
+    # (sandbox/docker.go prepareDirs), so it keeps only CHOWN (chown to the
+    # worker 10001) and DAC_OVERRIDE (create task dirs under the panel-owned
+    # 0755 tasks/egress-audit parents), runs as uid/gid 10001, and must never
+    # gain privileges beyond its binary's file caps. NOTE: runner images up
+    # to 0.7.1 run as root; the non-root USER takes effect with the first
+    # image built from this change. No no-new-privileges: it would disable
+    # the runner binary's file capabilities (see docker-compose.yml).
     cap_drop:
       - ALL
     cap_add:
       - CHOWN
+      - DAC_OVERRIDE
+    # Supplementary group of the HOST engine socket, so uid 10001 can open it
+    # (see docker-compose.yml for how to set ARTEX_DOCKER_GID; the default 999
+    # fails safe with a socket permission error if wrong). Never 0 rootful.
+    group_add:
+      - "${ARTEX_DOCKER_GID:-999}"
     networks:
       - runner-net
     volumes:

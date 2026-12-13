@@ -2938,5 +2938,9 @@
   "Last completed pass: {time}": "上次完成整理：{time}",
   "Configure an available LLM profile to run Dreamer.": "请配置可用的 LLM 以运行 Dreamer。",
   "The last attempt did not complete. It will retry within the normal limits.": "上次尝试未完成，将按常规频率和额度重试。",
-  "View Dreamer candidates": "查看 Dreamer 候选"
+  "View Dreamer candidates": "查看 Dreamer 候选",
+  "Failed to check server health: {error}": "检查服务器健康状态失败：{error}",
+  "Failed to load finding {id}: {error}": "加载发现 {id} 失败：{error}",
+  "Detect failed: {error}": "检测失败：{error}",
+  "Failed to save to local storage: {error}": "保存到本地存储失败：{error}"
 }

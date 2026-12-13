@@ -18,6 +18,9 @@ func execPrivilegeSupported() bool { return false }
 
 func serverIsRoot() bool { return false }
 
+// effectiveCapEff has no source off Linux; the drop is unsupported there anyway.
+func effectiveCapEff() uint64 { return 0 }
+
 func applyExecCredential(c *exec.Cmd, p ExecPrivilege) {}
 
 func agentProcessEnv(p ExecPrivilege) []string { return os.Environ() }

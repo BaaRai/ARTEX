@@ -222,7 +222,7 @@ func TestPlannerRefusesEmptyContextAndOverviewOmitsEmptyFields(t *testing.T) {
 	}
 
 	tsx := NewToolSet(ts, "planner")
-	overview := tsx.graphOverviewData()
+	overview := tsx.graphOverviewData(context.Background())
 	if goals, _ := overview["goals"].([]map[string]any); len(goals) != 0 {
 		t.Fatalf("graphOverviewData materialized empty goals: %+v", goals)
 	}
@@ -257,7 +257,7 @@ func TestPlannerRefusesEmptyContextAndOverviewOmitsEmptyFields(t *testing.T) {
 	if _, err := ts.AddNode(db.KindGoal, map[string]any{"text": "Audit /admin"}, 0, "open", "goals", nil); err != nil {
 		t.Fatal(err)
 	}
-	overview = tsx.graphOverviewData()
+	overview = tsx.graphOverviewData(context.Background())
 	goals, _ := overview["goals"].([]map[string]any)
 	if len(goals) != 1 || goals[0]["text"] != "Audit /admin" {
 		t.Fatalf("expected 1 non-empty goal in overview, got %+v", overview["goals"])

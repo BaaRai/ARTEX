@@ -57,14 +57,6 @@ type DockerConfig struct {
 	// are on it; a proxy joins it while it is chained and its subnet is on
 	// every proxy's never-list.
 	CaptureNet string
-	// WorkerKVM hands /dev/kvm to the task worker so an Android emulator runs
-	// with hardware acceleration instead of TCG. Off by default: the device
-	// lets the agent create virtual machines, which widens the sandbox.
-	WorkerKVM bool
-	// WorkerKVMGID is the group of /dev/kvm on the host (usually root:kvm 0660).
-	// The worker runs as uid 10001, so it needs this supplementary group to open
-	// the device. 0 adds no group.
-	WorkerKVMGID int
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -185,12 +177,18 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		cfg.CaptureNet = DefaultCaptureNet
 	}
 	sock := cfg.SocketPath
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", sock)
+			return dialer.DialContext(ctx, "unix", sock)
 		},
+		// Bound a daemon that accepts the connection but never answers.
+		// ResponseHeaderTimeout does not bound streamed bodies (exec
+		// start replies with headers immediately, then streams), so
+		// long-running exec calls keep their caller-context budget.
+		ResponseHeaderTimeout: 60 * time.Second,
+		ExpectContinueTimeout: 5 * time.Second,
 	}
 	return &DockerBackend{
 		cfg:   cfg,
@@ -1380,14 +1378,6 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			hc["Binds"] = append(hc["Binds"].([]string), b.hostCaptureDir(ctx, taskID)+":"+WorkerCaptureDir+":ro")
 			workerSpec["Labels"].(map[string]string)[labelCaptureCA] = "1"
 		}
-		if b.cfg.WorkerKVM {
-			hc := workerSpec["HostConfig"].(map[string]any)
-			devices, groups := workerKVMSpec(b.cfg.WorkerKVMGID)
-			hc["Devices"] = devices
-			if len(groups) > 0 {
-				hc["GroupAdd"] = groups
-			}
-		}
 		wid, err := b.createContainer(ctx, workerName, workerSpec)
 		if err != nil {
 			return nil, err
@@ -1715,7 +1705,9 @@ func (b *DockerBackend) killWorkerByProcScan(ctx context.Context, workerID strin
 	_, _ = io.Copy(io.Discard, sresp.Body)
 	sresp.Body.Close()
 
-	insResp, err := b.dockerDo(context.Background(), http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
+	ictx, icancel := context.WithTimeout(ctx, 30*time.Second)
+	defer icancel()
+	insResp, err := b.dockerDo(ictx, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
 	if err != nil {
 		return err
 	}

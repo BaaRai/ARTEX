@@ -897,7 +897,7 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 			if err := os.MkdirAll(filepath.Dir(target), archiveDirMode); err != nil {
 				return err
 			}
-			output, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fs.FileMode(header.Mode)&0o777)
+			output, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fs.FileMode(header.Mode)&0o600)
 			if err != nil {
 				return err
 			}

@@ -8,7 +8,9 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -406,12 +408,16 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(up, buf)
+		if _, err := io.Copy(up, buf); err != nil {
+			slog.Warn("[capture] tunnel client-to-upstream copy failed", "host", r.Host, "err", err)
+		}
 		if hc, ok := up.(interface{ CloseWrite() error }); ok {
 			_ = hc.CloseWrite()
 		}
 	}()
-	_, _ = io.Copy(client, up)
+	if _, err := io.Copy(client, up); err != nil {
+		slog.Warn("[capture] tunnel upstream-to-client copy failed", "host", r.Host, "err", err)
+	}
 	_ = client.Close()
 	_ = up.Close()
 	wg.Wait()
@@ -443,7 +449,11 @@ func pinForward(w http.ResponseWriter, r *http.Request, dial DialFunc) {
 	// an idle one useless to every other pin.
 	w.Header().Set("Connection", "close")
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	// The header is already flushed, so a copy failure cannot become a 502:
+	// log it with the request context instead of dropping it silently.
+	if _, err := io.Copy(w, resp.Body); err != nil {
+		slog.Warn("[capture] forward response body copy failed", "url", r.URL.String(), "status", resp.StatusCode, "err", err)
+	}
 }
 
 // openUpstream opens addr the way the recording proxy leaves this host:
@@ -465,23 +475,23 @@ func (t *Traffic) openUpstream(ctx context.Context, network, addr string) (net.C
 		}
 		d, err := xproxy.SOCKS5("tcp", u.Host, auth, xproxy.Direct)
 		if err != nil {
-			return nil, errors.New("global egress proxy: " + err.Error())
+			return nil, fmt.Errorf("global egress proxy: %w", err)
 		}
 		return d.(xproxy.ContextDialer).DialContext(ctx, network, addr)
 	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", u.Host)
 	if err != nil {
-		return nil, errors.New("global egress proxy: cannot connect")
+		return nil, fmt.Errorf("global egress proxy: cannot connect: %w", err)
 	}
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	if u.Scheme == "https" {
-		// Unverified, as every other connection the recording proxy opens to
-		// this proxy (SslInsecure in Open).
-		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: true})
+		// Verified against system roots unless the operator explicitly opted
+		// into insecure TLS (ARTEX_PENTEST_INSECURE_TLS), as in Open.
+		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: pentestInsecureTLS()})
 		if err := tc.HandshakeContext(ctx); err != nil {
 			conn.Close()
-			return nil, errors.New("global egress proxy: TLS handshake failed")
+			return nil, fmt.Errorf("global egress proxy: TLS handshake failed: %w", err)
 		}
 		conn = tc
 	}
@@ -492,7 +502,7 @@ func (t *Traffic) openUpstream(ctx context.Context, network, addr string) (net.C
 	}
 	if err := req.Write(conn); err != nil {
 		conn.Close()
-		return nil, errors.New("global egress proxy: CONNECT failed")
+		return nil, fmt.Errorf("global egress proxy: CONNECT failed: %w", err)
 	}
 	// Byte by byte up to the end of the header: nothing of the tunnel is read
 	// ahead, so the connection can be handed over as it is.
@@ -500,11 +510,11 @@ func (t *Traffic) openUpstream(ctx context.Context, network, addr string) (net.C
 	resp, err := http.ReadResponse(br, req)
 	if err != nil {
 		conn.Close()
-		return nil, errors.New("global egress proxy: CONNECT failed")
+		return nil, fmt.Errorf("global egress proxy: CONNECT failed: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		conn.Close()
-		return nil, errors.New("global egress proxy: CONNECT refused with status " + strconv.Itoa(resp.StatusCode))
+		return nil, fmt.Errorf("global egress proxy: CONNECT refused with status %d", resp.StatusCode)
 	}
 	return conn, nil
 }

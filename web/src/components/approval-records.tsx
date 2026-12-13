@@ -129,6 +129,9 @@ const decidedByLabels: Record<string, string> = {
 // decided_by is shown exactly as stored, so a row always sits under the
 // "Decided by" filter option matching its badge. A decided row without an actor
 // predates the column: it reads "Legacy" and matches no option.
+// Telemetry note: this and the other "legacy" branches in this file only
+// render genuinely old records verbatim (data parsing of history), so they
+// are intentionally not instrumented or sunsetted — see docs/legacy-compat.md.
 function DecidedByBadge({ row }: { row: InterceptApprovalRow }) {
   if (row.status === "pending") return <span className="text-muted-foreground">—</span>;
   if (!row.decided_by) {
@@ -237,6 +240,9 @@ const executionLabels: Record<InterceptAudit["execution_status"], string> = {
   unknown: t("Execution result unknown"),
 };
 
+// Renders the review-input snapshot exactly as saved. Versions < 4 (and the
+// digest-only snapshots handled by the caller) are historical records, not a
+// compatibility path: shown verbatim, no telemetry — see docs/legacy-compat.md.
 function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
   return (
     <section className="flex min-w-0 flex-col gap-4" aria-label={t("Model review context")}>

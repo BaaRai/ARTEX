@@ -228,16 +228,54 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 	}()
 	defer func() { <-stopWatchDone }()
 
-	// Idle timer bounds inactive associations.
-	var idleTimer *time.Timer
+	// Idle timer bounds inactive associations. touchIdle is called from both
+	// relay goroutines, so every Reset/Stop of the timer is serialized under
+	// idleMu with Stop/drain discipline, and the expiry callback re-checks
+	// the last-activity timestamp under the same lock — an activity racing
+	// the expiry reschedules instead of closing a just-active association.
+	// The timer lives in an atomic pointer because the AfterFunc callback
+	// may run before the assignment from time.AfterFunc is visible to it.
+	var idleTimer atomic.Pointer[time.Timer]
+	var idleMu sync.Mutex
+	var lastActivity atomic.Int64 // unix-nano of the last forwarded datagram
 	if s.cfg.UDPIdleTimeout > 0 {
-		idleTimer = time.AfterFunc(s.cfg.UDPIdleTimeout, closeAssoc)
-		defer idleTimer.Stop()
+		lastActivity.Store(time.Now().UnixNano())
+		expire := func() {
+			idleMu.Lock()
+			defer idleMu.Unlock()
+			remaining := time.Until(time.Unix(0, lastActivity.Load()).Add(s.cfg.UDPIdleTimeout))
+			if remaining > 0 {
+				if t := idleTimer.Load(); t != nil {
+					t.Reset(remaining)
+				}
+				return
+			}
+			closeAssoc()
+		}
+		idleTimer.Store(time.AfterFunc(s.cfg.UDPIdleTimeout, expire))
+		defer func() {
+			idleMu.Lock()
+			defer idleMu.Unlock()
+			if t := idleTimer.Load(); t != nil {
+				t.Stop()
+			}
+		}()
 	}
 	touchIdle := func() {
-		if idleTimer != nil {
-			idleTimer.Reset(s.cfg.UDPIdleTimeout)
+		t := idleTimer.Load()
+		if t == nil {
+			return
 		}
+		idleMu.Lock()
+		defer idleMu.Unlock()
+		lastActivity.Store(time.Now().UnixNano())
+		if !t.Stop() {
+			select {
+			case <-t.C:
+			default:
+			}
+		}
+		t.Reset(s.cfg.UDPIdleTimeout)
 	}
 
 	var (

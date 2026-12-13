@@ -367,7 +367,11 @@ func (s *ExplorationStore) UpdateGoalPayload(id int64, text, vulnclass string) e
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count updated goal rows: %w", err)
+	}
+	if n == 0 {
 		return fmt.Errorf("open goal does not exist")
 	}
 	return nil
@@ -429,7 +433,11 @@ func (s *ExplorationStore) DeleteGoal(id int64) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count deleted goal rows: %w", err)
+	}
+	if n == 0 {
 		return fmt.Errorf("goal does not exist")
 	}
 	return nil
@@ -478,7 +486,10 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent'
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("count reopened intent rows: %w", err)
+	}
 	return n > 0, nil
 }
 
@@ -491,7 +502,10 @@ WHERE exploration_id=$1 AND kind='intent' AND state='blocked'`, s.expID)
 	if err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count reopened intent rows: %w", err)
+	}
 	return n, nil
 }
 
@@ -712,7 +726,11 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 		if err != nil {
 			return out, err
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return out, fmt.Errorf("count deleted activity rows: %w", err)
+		}
+		if n > 0 {
 			out.Activities += n
 		}
 		for _, bucket := range tokenBuckets {
@@ -752,7 +770,11 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 		if err != nil {
 			return out, err
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return out, fmt.Errorf("count deleted node rows: %w", err)
+		}
+		if n > 0 {
 			removed += n
 		}
 	}
@@ -1386,7 +1408,11 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open' AND `+inten
 	if err != nil {
 		return "", err
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return "", fmt.Errorf("count claimed intent rows: %w", err)
+	}
+	if n != 1 {
 		return "", nil
 	}
 	return token, nil
@@ -1407,7 +1433,11 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'`, id, s.e
 	if err != nil {
 		return "", err
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return "", fmt.Errorf("count claimed intent rows: %w", err)
+	}
+	if n != 1 {
 		return "", nil
 	}
 	return token, nil
@@ -1422,7 +1452,11 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='running' AND uncl
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count heartbeat rows for intent %d: %w", id, err)
+	}
+	if n != 1 {
 		return fmt.Errorf("%w: heartbeat for intent %d rejected", ErrIntentClaimLost, id)
 	}
 	return nil
@@ -1457,7 +1491,11 @@ func (s *ExplorationStore) settleIntentClaimResult(id int64, token string, res s
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 1 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count settled intent rows for intent %d: %w", id, err)
+	}
+	if n == 1 {
 		return nil
 	}
 	var current sql.NullString

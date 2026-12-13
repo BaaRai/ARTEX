@@ -121,6 +121,29 @@ func TestSandboxInteractiveShellOptInDefaultOff(t *testing.T) {
 	}
 }
 
+func TestSandboxShellSocketStablePerTaskWithRandomSuffix(t *testing.T) {
+	a1 := sandboxShellSocket("socktask-a")
+	a2 := sandboxShellSocket("socktask-a")
+	if a1 != a2 {
+		t.Fatalf("socket must be stable per task within a run: %q != %q", a1, a2)
+	}
+	if !strings.HasPrefix(a1, "/tmp/artex-shell-socktask-a-") || !strings.HasSuffix(a1, ".sock") {
+		t.Fatalf("unexpected socket path %q", a1)
+	}
+	suffix := strings.TrimSuffix(strings.TrimPrefix(a1, "/tmp/artex-shell-socktask-a-"), ".sock")
+	if len(suffix) != 16 {
+		t.Fatalf("expected 16-hex-char random suffix, got %q in %q", suffix, a1)
+	}
+	b := sandboxShellSocket("socktask-b")
+	if strings.TrimSuffix(strings.TrimPrefix(b, "/tmp/artex-shell-socktask-b-"), ".sock") == suffix {
+		t.Fatalf("distinct tasks must not share the random suffix: %q vs %q", a1, b)
+	}
+	forgetSandboxShellSocket("socktask-a")
+	if a3 := sandboxShellSocket("socktask-a"); a3 == a1 {
+		t.Fatalf("forgotten socket must be regenerated, got same %q", a3)
+	}
+}
+
 func TestSandboxShellToolsFailClosedWithoutSandboxOrContext(t *testing.T) {
 	prev := CurrentSandboxExecutor()
 	t.Cleanup(func() { SetSandboxExecutor(prev) })
@@ -254,7 +277,7 @@ func TestSandboxShellFullLifecycleUsesExactTargetsAndHexSend(t *testing.T) {
 			if taskID != "task-7" {
 				t.Errorf("unexpected taskID %q", taskID)
 			}
-			if len(req.Argv) < 4 || req.Argv[0] != "tmux" || req.Argv[1] != "-S" || req.Argv[2] != "/tmp/artex-shell-task-7.sock" {
+			if len(req.Argv) < 4 || req.Argv[0] != "tmux" || req.Argv[1] != "-S" || !strings.HasPrefix(req.Argv[2], "/tmp/artex-shell-task-7-") || !strings.HasSuffix(req.Argv[2], ".sock") {
 				t.Errorf("unexpected tmux prefix argv: %#v", req.Argv)
 			}
 			switch {

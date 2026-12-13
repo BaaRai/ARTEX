@@ -16,12 +16,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/norma/llm"
@@ -31,6 +33,47 @@ import (
 
 const protocolVersion = "2025-11-25"
 const legacySSEProtocolVersion = "2024-11-05"
+
+// Legacy SSE transport telemetry. The pre-2025 GET /sse + POST /message
+// transport (NewSSE, legacyRoundTrip) exists only for MCP servers that
+// cannot speak Streamable HTTP. Sunset criterion: remove NewSSE,
+// legacyRoundTrip and legacySSEProtocolVersion when LegacyUsage reports
+// zero connects and zero round trips for one full release cycle (no
+// configured MCP server uses the sse transport) — see docs/legacy-compat.md.
+var (
+	legacySSEConnects     atomic.Int64
+	legacySSERoundTrips   atomic.Int64
+	legacySSEConnectLog   sync.Once
+	legacySSERoundTripLog sync.Once
+)
+
+// LegacyUsageStats counts legacy SSE transport use since process start.
+type LegacyUsageStats struct {
+	SSEConnects   int64 `json:"sse_connects"`
+	SSERoundTrips int64 `json:"sse_round_trips"`
+}
+
+// LegacyUsage returns the legacy SSE transport counters since process start.
+func LegacyUsage() LegacyUsageStats {
+	return LegacyUsageStats{
+		SSEConnects:   legacySSEConnects.Load(),
+		SSERoundTrips: legacySSERoundTrips.Load(),
+	}
+}
+
+func noteLegacySSEConnect() {
+	legacySSEConnects.Add(1)
+	legacySSEConnectLog.Do(func() {
+		slog.Warn("[mcphttp] legacy SSE transport (GET /sse + POST /message, protocol 2024-11-05) connected; sunset when LegacyUsage counters stay 0 for one full release, see docs/legacy-compat.md", "connects", legacySSEConnects.Load())
+	})
+}
+
+func noteLegacySSERoundTrip() {
+	legacySSERoundTrips.Add(1)
+	legacySSERoundTripLog.Do(func() {
+		slog.Warn("[mcphttp] legacy SSE round trip in use; sunset when LegacyUsage counters stay 0 for one full release, see docs/legacy-compat.md", "round_trips", legacySSERoundTrips.Load())
+	})
+}
 
 // mcpMaxRPCBytes is the largest JSON-RPC response (JSON body or SSE data
 // payload) the client will buffer. A remote MCP server is untrusted.
@@ -281,6 +324,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		streamErr:    make(chan error, 1),
 		protocol:     legacySSEProtocolVersion,
 	}
+	noteLegacySSEConnect() // legacy SSE stream established (endpoint announced)
 	go c.readLegacySSE(reader)
 	if err := c.initialize(ctx); err != nil {
 		_ = c.Close()
@@ -545,7 +589,9 @@ func (c *Client) Close() error {
 	if sid == "" {
 		return nil
 	}
-	req, err := http.NewRequest(http.MethodDelete, c.url, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.url, nil)
 	if err != nil {
 		return nil
 	}
@@ -658,6 +704,7 @@ func decodeRPC(r io.Reader) (*rpcResponse, error) {
 // legacyRoundTrip posts to the endpoint announced by GET /sse. The HTTP POST
 // only acknowledges receipt; the JSON-RPC response arrives on the SSE stream.
 func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectResp bool) (*rpcResponse, error) {
+	noteLegacySSERoundTrip()
 	// Serializing calls keeps the first implementation deterministic while the
 	// shared SSE reader still handles asynchronous delivery.
 	c.legacyMu.Lock()

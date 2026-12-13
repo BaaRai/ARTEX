@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"strconv"
 	"strings"
@@ -224,7 +225,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			if w.id == 0 {
 				continue
 			}
-			err := i.turboAccept(w.id)
+			err := i.turboAccept(ctx, w.id)
 			switch {
 			case err == nil, errors.Is(err, db.ErrTurboNotApplied):
 			case errors.Is(err, ErrTargetAddressBlocked):
@@ -393,7 +394,9 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 		Detail:  string(detail),
 	}
 	if scope.ConversationID != 0 {
-		_, _ = i.db.AppendConvActivity(scope.ConversationID, activity)
+		if _, err := i.db.AppendConvActivity(scope.ConversationID, activity); err != nil {
+			slog.Error("[intercept] append conversation activity failed", "pending_id", id, "conv_id", scope.ConversationID, "err", err)
+		}
 	} else if emit := taskEmitFromCtx(ctx); emit != nil {
 		emit(activity)
 	}
@@ -456,7 +459,7 @@ func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTime
 		}
 		if turbo != nil && !turboTried && turbo() {
 			turboTried = true
-			switch err := i.turboAccept(id); {
+			switch err := i.turboAccept(ctx, id); {
 			case err == nil:
 				continue // decided: the next read returns it
 			case errors.Is(err, ErrTargetAddressBlocked):

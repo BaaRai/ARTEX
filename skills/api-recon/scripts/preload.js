@@ -39,6 +39,16 @@
   window.__API_RECON_DETAIL__ = window.__API_RECON_DETAIL__ || [];
   window.__API_RECON_ROUTES__ = window.__API_RECON_ROUTES__ || new Set();
   window.__API_RECON_OBSERVE__ = window.__API_RECON_OBSERVE__ || { storage: [], headers: [] };
+  // Failures that used to be swallowed by empty catches (e.g. an unreadable
+  // cloned response body) are collected here for the harvester to surface.
+  window.__API_RECON_FAILURES__ = window.__API_RECON_FAILURES__ || [];
+
+  function recordFailure(stage, e) {
+    window.__API_RECON_FAILURES__.push({
+      stage: stage,
+      message: e && e.message ? String(e.message) : String(e),
+    });
+  }
 
   function trunc(s, n) {
     n = n || CONFIG.respMax || 600;
@@ -264,7 +274,7 @@
     const resp = await rawFetch.apply(this, arguments);
     const clone = resp.clone();
     let text = '';
-    try { text = await clone.text(); } catch (e) { /* ignore */ }
+    try { text = await clone.text(); } catch (e) { recordFailure('fetch clone.text', e); }
 
     recordApiDetail({
       method: method, url: url, reqHeaders: reqHeaders, reqBody: reqBody,

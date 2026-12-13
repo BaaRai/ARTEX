@@ -644,8 +644,15 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 		var in struct {
 			Method string `json:"method"`
 		}
-		_ = json.Unmarshal(input, &in)
-		mutating = isMutatingHTTPMethod(in.Method)
+		if err := json.Unmarshal(input, &in); err != nil {
+			// A method that cannot be read (malformed JSON or a non-string
+			// method) must not default to a non-mutating read: fail closed
+			// and treat the call as mutating.
+			slog.Warn("[stateful-guard] WebFetch method could not be decoded; treating call as mutating", "err", err)
+			mutating = true
+		} else {
+			mutating = isMutatingHTTPMethod(in.Method)
+		}
 	default:
 		text := renderedText
 		if text == "" && len(input) > 0 {

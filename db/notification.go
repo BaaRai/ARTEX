@@ -178,7 +178,11 @@ WHERE id=$1`,
 	if err != nil {
 		return 0, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count updated notification channel rows: %w", err)
+	}
+	if n == 0 {
 		return 0, ErrNotificationChannelNotFound
 	}
 	return c.ID, nil
@@ -195,7 +199,11 @@ func (d *DB) SetNotificationChannelEnabled(ctx context.Context, id int64, enable
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("count updated notification channel rows: %w", err)
+		}
+		if n == 0 {
 			return ErrNotificationChannelNotFound
 		}
 		if !enabled {
@@ -216,7 +224,11 @@ func (d *DB) DeleteNotificationChannel(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count deleted notification channel rows: %w", err)
+	}
+	if n == 0 {
 		return ErrNotificationChannelNotFound
 	}
 	return nil

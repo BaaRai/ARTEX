@@ -510,7 +510,11 @@ SELECT $1, id FROM tasks WHERE id=$2 AND deleted_at IS NULL`, taskID, sourceID)
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n != 1 {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("count inserted task relation rows for source task %d: %w", sourceID, err)
+		}
+		if n != 1 {
 			return fmt.Errorf("source task %d not found", sourceID)
 		}
 	}
@@ -783,7 +787,10 @@ UPDATE tasks
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("count terminal status rows: %w", err)
+	}
 	return n > 0, nil
 }
 
@@ -911,27 +918,43 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 		if err != nil {
 			return result, err
 		}
-		result.AssetsDeleted, _ = res.RowsAffected()
+		n, err := res.RowsAffected()
+		if err != nil {
+			return result, fmt.Errorf("count deleted assets rows: %w", err)
+		}
+		result.AssetsDeleted = n
 
 		res, err = tx.Exec(`UPDATE assets SET task_ids = array_remove(task_ids, $1) WHERE $1 = ANY(task_ids)`, id)
 		if err != nil {
 			return result, err
 		}
-		result.AssetsDetached, _ = res.RowsAffected()
+		n, err = res.RowsAffected()
+		if err != nil {
+			return result, fmt.Errorf("count detached assets rows: %w", err)
+		}
+		result.AssetsDetached = n
 	}
 	if deleteFindings {
 		res, err := tx.Exec(`DELETE FROM findings WHERE task_id = $1`, id)
 		if err != nil {
 			return result, err
 		}
-		result.FindingsDeleted, _ = res.RowsAffected()
+		n, err := res.RowsAffected()
+		if err != nil {
+			return result, fmt.Errorf("count deleted findings rows: %w", err)
+		}
+		result.FindingsDeleted = n
 	}
 	if deleteLLMRecords {
 		res, err := tx.Exec(`DELETE FROM llm_records WHERE COALESCE(task_id,'')=$1`, strconv.FormatInt(id, 10))
 		if err != nil {
 			return result, err
 		}
-		result.LLMRecordsDeleted, _ = res.RowsAffected()
+		n, err := res.RowsAffected()
+		if err != nil {
+			return result, fmt.Errorf("count deleted LLM records rows: %w", err)
+		}
+		result.LLMRecordsDeleted = n
 	}
 	// llm_usage (the token metering ledger) is intentionally NOT deleted with the
 	// task — it is kept as historical accounting even after the task is gone.

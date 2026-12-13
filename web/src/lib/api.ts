@@ -5,7 +5,7 @@ import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
 // are passed through and formatted at the call site.
 
 import { t } from "@/i18n";
-import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
+import { ApiError, apiFetch, errorMessage } from "@/lib/api-fetch";
 import { clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
@@ -197,8 +197,10 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 // to the Go backend on :8787, whose CORS is open.
 //
 // Override either default with NEXT_PUBLIC_SSE_BASE (set it to "" to force same-origin).
-// openSSE sends Authorization on both same-origin and direct development streams;
-// a reusable session token never becomes part of the URL.
+// Streams authenticate with the HttpOnly session cookie, sent by the fetch in
+// lib/sse.ts (credentials included): same-origin in production, and in dev to
+// the loopback backend, whose CORS reflects the loopback origin with
+// credentials allowed. A reusable session token never becomes part of the URL.
 // mockReport returns a canned Markdown report for the demo.
 function mockReport(_task?: string): string {
   return `# ARTEX Penetration Test Report — Acme Corp
@@ -235,7 +237,7 @@ export function sseUrl(path: string): string {
 }
 
 export function openSSE(path: string): SSEStream {
-  return new SSEStream(sseUrl(path), getToken, clearSession);
+  return new SSEStream(sseUrl(path), clearSession);
 }
 
 const get = <T>(p: string) => http<T>(p);
@@ -354,9 +356,14 @@ export const api = {
 
   // ---- auth ----
   authStatus: () => get<{ initialized: boolean }>("/auth/status"),
-  login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
-  initPassword: (password: string, setupToken: string) =>
-    post<{ token: string }>("/auth/init", { password, setup_token: setupToken }),
+  // The server still returns the token in JSON for API clients; the web UI
+  // ignores it — the session is the HttpOnly cookie that login response sets.
+  login: async (username: string, password: string): Promise<void> => {
+    await post<unknown>("/auth/login", { username, password });
+  },
+  initPassword: async (password: string, setupToken: string): Promise<void> => {
+    await post<unknown>("/auth/init", { password, setup_token: setupToken });
+  },
   changePassword: (oldPassword: string, newPassword: string) =>
     post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
 

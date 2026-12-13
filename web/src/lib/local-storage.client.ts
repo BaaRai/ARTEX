@@ -1,5 +1,9 @@
 "use client";
 
+import { toast } from "sonner";
+
+import { t } from "@/i18n";
+
 export function setLocalStorageValue(key: string, value: string) {
   try {
     window.localStorage.setItem(key, value);
@@ -7,6 +11,14 @@ export function setLocalStorageValue(key: string, value: string) {
     if (process.env.NODE_ENV !== "production") {
       console.error("[localStorage] Failed to write value:", error);
     }
+    // Surface the failure (quota/private mode) instead of only logging in
+    // dev; a stable id keeps repeated writes from stacking toasts.
+    toast.error(
+      t("Failed to save to local storage: {error}", {
+        error: error instanceof Error ? error.message : String(error),
+      }),
+      { id: "local-storage-write" },
+    );
   }
 }
 

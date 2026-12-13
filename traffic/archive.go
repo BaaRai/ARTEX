@@ -99,6 +99,7 @@ WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
 			if strings.TrimSpace(legacyPath) == "" {
 				return 0, sql.ErrNoRows
 			}
+			noteLegacyArchiveRead() // legacy-directory body fallback actually exercised; see LegacyUsage in evidence.go
 			req, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "request.http"))
 			if readErr != nil && !os.IsNotExist(readErr) {
 				return 0, readErr

@@ -92,7 +92,7 @@ func TestCapabilityLedgerCreationOverviewStrictRejectionAndUnverifiedGoalBlock(t
 		t.Fatalf("required record_capability failed: %s", reqRes.Flatten())
 	}
 
-	ov := tsx.graphOverviewData()
+	ov := tsx.graphOverviewData(context.Background())
 	held, _ := ov["capabilities_held"].([]map[string]any)
 	req, _ := ov["capabilities_required"].([]map[string]any)
 	if len(held) != 2 || len(req) != 1 {

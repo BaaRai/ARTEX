@@ -1,10 +1,12 @@
 import { t } from "@/i18n";
 import { clearSession } from "@/lib/auth";
 
-export function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("artex_token");
-}
+// The session token is never read from storage: it rides the server's
+// HttpOnly `artex_session` cookie, sent automatically by the same-origin
+// credentials below. X-Requested-With is the CSRF proof for cookie-backed
+// mutations — the server requires it on non-safe cookie-authenticated
+// requests, and a foreign page cannot set it cross-origin without a
+// preflight the API only answers for this console's own origin.
 
 // ApiError is what http() throws for a non-2xx response: the message is the
 // server's {error} (or "METHOD path: status"), and status lets callers tell
@@ -40,7 +42,8 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
   return fallback;
 }
 
-// apiFetch sends a request to /api<path> with the session token. Every API
+// apiFetch sends a request to /api<path>, authenticated by the HttpOnly
+// session cookie the browser attaches itself. Every API
 // call goes through it, so a 401 and a 403 are handled in one place:
 //   - 401: the session is gone. clearSession() sends the browser to /login
 //     and the call throws. /auth/login is the exception: its 401 means bad
@@ -48,13 +51,12 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
 //   - 403: throws ForbiddenError with the server's message.
 // Any other response is returned for the caller to read.
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
-  const token = getToken();
   const r = await fetch(`/api${path}`, {
     ...init,
     credentials: "same-origin",
     redirect: "error",
     headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      "X-Requested-With": "XMLHttpRequest",
       ...(init?.headers as Record<string, string> | undefined),
     },
   });
@@ -73,10 +75,10 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   return r;
 }
 
-// signOut revokes the server session (POST /api/auth/logout), then drops the
-// token and the route-guard cookie and goes to /login. A failed or slow logout
-// (given up after SIGN_OUT_TIMEOUT_MS) still signs out here: the token leaves
-// this browser either way.
+// signOut revokes the server session (POST /api/auth/logout; the server
+// expires the HttpOnly session cookie in that response), then drops the
+// marker cookie and goes to /login. A failed or slow logout
+// (given up after SIGN_OUT_TIMEOUT_MS) still signs out here.
 const SIGN_OUT_TIMEOUT_MS = 5000;
 
 export async function signOut(): Promise<void> {

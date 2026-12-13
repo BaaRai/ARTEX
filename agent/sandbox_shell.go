@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -110,12 +112,69 @@ func SandboxShellSessionTools() []actool.CoreTool {
 	}
 }
 
+// sandboxShellSockets holds the tmux socket path minted per task. The path is
+// generated once with a crypto/rand suffix and reused for every tool call of
+// that task, so it cannot be guessed from the task id alone; the task segment
+// is kept for debuggability. There is no panel-side session struct to hang
+// this on (session state lives in the in-container tmux server), so the
+// registry is keyed by task id, bounded with FIFO eviction, and an entry is
+// dropped when shell_close removes the task's last session.
+var (
+	sandboxShellSockMu    sync.Mutex
+	sandboxShellSocks     = map[string]string{}
+	sandboxShellSockOrder []string
+)
+
+const sandboxShellMaxSockEntries = 512
+
 func sandboxShellSocket(taskID string) string {
-	if sandboxShellTaskIDRe.MatchString(taskID) {
-		return "/tmp/artex-shell-" + taskID + ".sock"
+	sandboxShellSockMu.Lock()
+	defer sandboxShellSockMu.Unlock()
+	if sock, ok := sandboxShellSocks[taskID]; ok {
+		return sock
 	}
-	sum := sha256.Sum256([]byte(taskID))
-	return "/tmp/artex-shell-" + hex.EncodeToString(sum[:8]) + ".sock"
+	seg := taskID
+	if !sandboxShellTaskIDRe.MatchString(taskID) {
+		sum := sha256.Sum256([]byte(taskID))
+		seg = hex.EncodeToString(sum[:8])
+	}
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		// crypto/rand failure means the host RNG is broken; keep the session
+		// usable with the deterministic segment rather than failing every call.
+		sum := sha256.Sum256([]byte(taskID))
+		sock := "/tmp/artex-shell-" + hex.EncodeToString(sum[:8]) + ".sock"
+		sandboxShellStoreSocketLocked(taskID, sock)
+		return sock
+	}
+	sock := "/tmp/artex-shell-" + seg + "-" + hex.EncodeToString(rnd[:]) + ".sock"
+	sandboxShellStoreSocketLocked(taskID, sock)
+	return sock
+}
+
+func sandboxShellStoreSocketLocked(taskID, sock string) {
+	sandboxShellSocks[taskID] = sock
+	sandboxShellSockOrder = append(sandboxShellSockOrder, taskID)
+	for len(sandboxShellSockOrder) > sandboxShellMaxSockEntries {
+		oldest := sandboxShellSockOrder[0]
+		sandboxShellSockOrder = sandboxShellSockOrder[1:]
+		delete(sandboxShellSocks, oldest)
+	}
+}
+
+func forgetSandboxShellSocket(taskID string) {
+	sandboxShellSockMu.Lock()
+	defer sandboxShellSockMu.Unlock()
+	if _, ok := sandboxShellSocks[taskID]; !ok {
+		return
+	}
+	delete(sandboxShellSocks, taskID)
+	for i, id := range sandboxShellSockOrder {
+		if id == taskID {
+			sandboxShellSockOrder = append(sandboxShellSockOrder[:i], sandboxShellSockOrder[i+1:]...)
+			break
+		}
+	}
 }
 
 // exactSessionTarget returns tmux's exact-match session selector ("=s1"),
@@ -692,7 +751,7 @@ func newSandboxShellRead() actool.CoreTool {
 func newSandboxShellClose() actool.CoreTool {
 	schema := obj(map[string]any{"session_id": str("session id")}, "session_id")
 	return sandboxShellTool("shell_close", "Close a sandbox interactive session (kills the tmux session and its processes inside the worker container).", schema, false, func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-		_, sock, err := sandboxShellContext(ctx)
+		info, sock, err := sandboxShellContext(ctx)
 		if err != nil {
 			return actool.Errorf("Error: " + err.Error()), nil
 		}
@@ -718,6 +777,9 @@ func newSandboxShellClose() actool.CoreTool {
 		}
 		if resp.ExitCode != 0 {
 			return actool.Errorf("session not found: " + a.SessionID), nil
+		}
+		if remaining, listErr := listSandboxTmuxSessions(ctx, sock, tc); listErr == nil && len(remaining) == 0 {
+			forgetSandboxShellSocket(info.TaskID)
 		}
 		return sandboxShellJSON(map[string]any{"session_id": a.SessionID, "closed": true})
 	})

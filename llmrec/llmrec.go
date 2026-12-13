@@ -363,7 +363,7 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		Status:        status,
 	})
 	if err != nil {
-		slog.Error("[llmusage] insert failed", "err", err)
+		slog.Error("[llmusage] insert failed", "task_id", taskID, "worker", worker, "model", r.model, "err", err)
 	}
 }
 
@@ -424,7 +424,7 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 	}
 
 	if err := r.pg.InsertLLMRecord(rec); err != nil {
-		slog.Error("[llmrec] insert failed", "err", err)
+		slog.Error("[llmrec] insert failed", "task_id", taskID, "worker", worker, "model", model, "err", err)
 	}
 }
 

@@ -228,6 +228,10 @@ const (
 	// reclaimBudget caps one background reclamation. Deleting a busy host can free
 	// gigabytes, and the next deletion resumes wherever this one stopped.
 	reclaimBudget = 5 * time.Minute
+	// compactIndexTimeout bounds one full compaction (DeleteAll on an emptied
+	// index, so the VACUUM itself is cheap) even when the caller passed an
+	// unbounded context.
+	compactIndexTimeout = 5 * time.Minute
 )
 
 // TrafficSearchDescription is persisted into the tool catalog for new and
@@ -342,7 +346,9 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err := os.MkdirAll(blobsRoot, 0o700); err != nil {
 		return nil, err
 	}
-	tightenBlobPerms(blobsRoot)
+	if err := tightenBlobPerms(blobsRoot); err != nil {
+		return nil, err
+	}
 	// busy_timeout is a per-connection setting, so it belongs in the DSN rather
 	// than in a one-off Exec: the pool opens connections on demand, and an Exec
 	// only configures whichever one happened to serve it — leaving every other
@@ -382,9 +388,12 @@ func Open(dir, addr string) (*Traffic, error) {
 		db.Close()
 		return nil, fmt.Errorf("load the MITM CA: %w", err)
 	}
+	if pentestInsecureTLS() {
+		slog.Warn("traffic: ARTEX_PENTEST_INSECURE_TLS is set — upstream TLS certificates will NOT be verified (self-signed pentest targets only)")
+	}
 	p, err := mproxy.NewProxy(&mproxy.Options{
 		Addr:        addr,
-		SslInsecure: true,
+		SslInsecure: pentestInsecureTLS(),
 		NewCaFunc:   func() (cert.CA, error) { return ca, nil },
 	})
 	if err != nil {
@@ -456,7 +465,10 @@ func Open(dir, addr string) (*Traffic, error) {
 // auto_vacuum=0 until a full compaction converts the file; incrementalVacuum
 // records that so reclaim can say so instead of pretending to reclaim.
 func (t *Traffic) initIndex() error {
-	ctx := context.Background()
+	// No caller ctx exists at Open time; bound the setup so a wedged driver
+	// cannot hang startup forever. These are pragmas on a fresh index.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
 	conn, err := t.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -683,7 +695,9 @@ func (t *Traffic) Start() error { return t.proxy.Start() }
 // closing the index, so shutdown never leaves a goroutine unlinking files out
 // from under a removed data directory. Index-space reclamation is signalled first:
 // it holds a whole minutes-long budget, and finishing it is never worth delaying
-// shutdown for — the next deletion resumes it.
+// shutdown for — the next deletion resumes it. Closing t.closed also cancels
+// the reclamation pass's context (see reclaim), so the wait below ends when
+// the chunk in flight aborts.
 func (t *Traffic) Close() error {
 	if t.closed != nil {
 		t.closeOnce.Do(func() { close(t.closed) })
@@ -1017,29 +1031,29 @@ type storedBody struct {
 // tightenBlobPerms restricts existing spilled blob directories to 0700 and
 // regular blob files to 0600 on startup so pre-existing 0755/0644 artifacts
 // from earlier versions do not stay world-readable.
-func tightenBlobPerms(root string) {
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+func tightenBlobPerms(root string) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return fmt.Errorf("restrict blob path %q: %w", path, err)
 		}
 		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
-			return nil
+			return fmt.Errorf("stat blob path %q: %w", path, err)
 		}
 		if d.IsDir() {
 			if info.Mode().Perm() != 0o700 {
 				if err := os.Chmod(path, 0o700); err != nil {
-					slog.Error("[traffic] failed to restrict blob directory", "path", path, "err", err)
+					return fmt.Errorf("restrict blob directory %q: %w", path, err)
 				}
 			}
 			return nil
 		}
 		if info.Mode().IsRegular() && info.Mode().Perm() != 0o600 {
 			if err := os.Chmod(path, 0o600); err != nil {
-				slog.Error("[traffic] failed to restrict blob", "path", path, "err", err)
+				return fmt.Errorf("restrict blob %q: %w", path, err)
 			}
 		}
 		return nil
@@ -1077,7 +1091,8 @@ func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) stored
 		return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
 	}
 	if err := os.Chmod(blobDir, 0o700); err != nil {
-		slog.Error("[traffic] failed to restrict blob directory", "err", err)
+		slog.Error("[traffic] failed to restrict blob directory", "path", blobDir, "err", err)
+		return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
 	}
 	blobPath := filepath.Join(blobDir, h+".bin")
 	if _, err := os.Stat(blobPath); os.IsNotExist(err) {
@@ -1085,8 +1100,12 @@ func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) stored
 			slog.Error("[traffic] failed to write blob", "hash", h, "err", err)
 			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
 		}
+	} else if err != nil {
+		slog.Error("[traffic] failed to stat blob", "hash", h, "path", blobPath, "err", err)
+		return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
 	} else if err := os.Chmod(blobPath, 0o600); err != nil {
-		slog.Error("[traffic] failed to restrict blob", "hash", h, "err", err)
+		slog.Error("[traffic] failed to restrict blob", "hash", h, "path", blobPath, "err", err)
+		return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
 	}
 	sb := storedBody{hash: h, index: indexText()}
 	if text {
@@ -1752,6 +1771,7 @@ FROM exchange_bodies b JOIN exchanges e ON e.id=b.id WHERE b.id=?`, id).
 	if strings.TrimSpace(rel) == "" {
 		return "", "", fmt.Errorf("exchange %s has no body record", id)
 	}
+	noteLegacyGetRead() // legacy-directory body fallback actually exercised; see LegacyUsage in evidence.go
 	rb, _ := os.ReadFile(filepath.Join(t.dir, rel, "request.http"))
 	pb, _ := os.ReadFile(filepath.Join(t.dir, rel, "response.http"))
 	return string(rb), string(pb), nil
@@ -1903,9 +1923,14 @@ func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
 // into the evidence store when they were bound, precisely so that disposable
 // traffic could be cleared without taking proof with it.
 //
+// ctx bounds the index transaction and the compaction (see compactIndex).
+//
 // Returns the number of exchanges deleted and how many bytes of index the
 // compaction handed back.
-func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
+func (t *Traffic) DeleteAll(ctx context.Context) (deleted int64, reclaimed int64, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	before := t.indexBytes()
@@ -1913,7 +1938,7 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	tx, err := t.db.Begin()
+	tx, err := t.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1934,7 +1959,7 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	if err := t.gcBlobs(); err != nil {
 		return deleted, 0, err
 	}
-	if err := t.compactIndex(); err != nil {
+	if err := t.compactIndex(ctx); err != nil {
 		// The deletion is already durable; compaction is disk space, not
 		// correctness, so it must not turn a completed purge into a failed one.
 		slog.Error("[traffic] failed to compact index", "err", err)
@@ -1968,8 +1993,17 @@ func (t *Traffic) allHostTrees() ([]string, error) {
 // path for a database created before auto_vacuum=incremental: that pragma only
 // takes effect through the VACUUM that follows it, and both must run on the same
 // connection. Callers must hold wmu.
-func (t *Traffic) compactIndex() error {
-	ctx := context.Background()
+func (t *Traffic) compactIndex(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Bound the compaction even for a caller with an unbounded ctx. The
+	// bound is at statement granularity: cancellation is honoured while
+	// waiting for a connection and between statements, but a VACUUM already
+	// executing inside the driver runs to the end of that statement — ctx
+	// bounds the wait, it does not interrupt VACUUM mid-flight.
+	ctx, cancel := context.WithTimeout(ctx, compactIndexTimeout)
+	defer cancel()
 	conn, err := t.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -2549,7 +2583,22 @@ func (t *Traffic) reclaim() {
 		// hundreds of statements, and letting the pool hand each one a different
 		// connection would both churn connections and split the freelist readings
 		// that decide when to stop away from the vacuum they measure.
-		ctx := context.Background()
+		// The pass has no caller ctx (it runs in the background), so derive
+		// one that Close cancels: shutting t.closed cancels ctx, aborting
+		// the chunk in flight via its ExecContext calls instead of running
+		// out the remaining budget. That is what bounds Close's
+		// reaping.Wait to at most one aborted chunk.
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if t.closed != nil {
+			go func() {
+				select {
+				case <-t.closed:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+		}
 		conn, err := t.db.Conn(ctx)
 		if err != nil {
 			slog.Error("[traffic] failed to reclaim index space", "step", "get connection", "err", err)

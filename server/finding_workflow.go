@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"strconv"
+	"sync"
+	"sync/atomic"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -14,35 +17,125 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
+// Legacy tool-row upgrade telemetry. The one-time startup upgrades in this
+// file and in fact_input_schema.go rewrite tool rows seeded by older
+// releases (legacy built-in descriptions, the v2 reporter schema/bindings,
+// the pre-facts-only record_fact contract and schema). Each counter fires
+// only when a rewrite actually changes a row, never on a fresh install
+// whose rows already carry the current texts. Sunset criterion per path:
+// remove that path's legacy strings and rewrite block when its counter
+// stays 0 for one full release cycle — see docs/legacy-compat.md.
+var (
+	legacyTrafficSearchDescRewrites  atomic.Int64
+	legacyTrafficGetDescRewrites     atomic.Int64
+	legacyReporterMigrations         atomic.Int64
+	legacyRecordFactContractRewrites atomic.Int64
+	legacyRecordFactSchemaRepairs    atomic.Int64
+
+	legacyTrafficSearchDescLog  sync.Once
+	legacyTrafficGetDescLog     sync.Once
+	legacyReporterMigrationLog  sync.Once
+	legacyRecordFactContractLog sync.Once
+	legacyRecordFactSchemaLog   sync.Once
+)
+
+// LegacyUsageStats counts legacy tool-row upgrades since process start.
+type LegacyUsageStats struct {
+	TrafficSearchDescriptionRewrites  int64 `json:"traffic_search_description_rewrites"`
+	TrafficGetDescriptionRewrites     int64 `json:"traffic_get_description_rewrites"`
+	FindingWorkflowReporterMigrations int64 `json:"finding_workflow_reporter_migrations"`
+	RecordFactContractRewrites        int64 `json:"record_fact_contract_rewrites"`
+	RecordFactSchemaRepairs           int64 `json:"record_fact_schema_repairs"`
+}
+
+// LegacyUsage returns the legacy tool-row upgrade counters since process
+// start. Surface it next to the other counters in the stats handler
+// (see docs/legacy-compat.md).
+func LegacyUsage() LegacyUsageStats {
+	return LegacyUsageStats{
+		TrafficSearchDescriptionRewrites:  legacyTrafficSearchDescRewrites.Load(),
+		TrafficGetDescriptionRewrites:     legacyTrafficGetDescRewrites.Load(),
+		FindingWorkflowReporterMigrations: legacyReporterMigrations.Load(),
+		RecordFactContractRewrites:        legacyRecordFactContractRewrites.Load(),
+		RecordFactSchemaRepairs:           legacyRecordFactSchemaRepairs.Load(),
+	}
+}
+
+func noteLegacyTrafficSearchDescRewrite() {
+	legacyTrafficSearchDescRewrites.Add(1)
+	legacyTrafficSearchDescLog.Do(func() {
+		slog.Warn("[evidence] legacy traffic_search description rewritten to the current text; sunset when LegacyUsage stays 0 for one full release, see docs/legacy-compat.md", "rewrites", legacyTrafficSearchDescRewrites.Load())
+	})
+}
+
+func noteLegacyTrafficGetDescRewrite() {
+	legacyTrafficGetDescRewrites.Add(1)
+	legacyTrafficGetDescLog.Do(func() {
+		slog.Warn("[evidence] legacy traffic_get description rewritten to the current text; sunset when LegacyUsage stays 0 for one full release, see docs/legacy-compat.md", "rewrites", legacyTrafficGetDescRewrites.Load())
+	})
+}
+
+func noteLegacyReporterMigration() {
+	legacyReporterMigrations.Add(1)
+	legacyReporterMigrationLog.Do(func() {
+		slog.Warn("[evidence] legacy finding-workflow reporter migration changed tool rows; sunset when LegacyUsage stays 0 for one full release, see docs/legacy-compat.md", "migrations", legacyReporterMigrations.Load())
+	})
+}
+
+func noteLegacyRecordFactContractRewrite() {
+	legacyRecordFactContractRewrites.Add(1)
+	legacyRecordFactContractLog.Do(func() {
+		slog.Warn("[facts] legacy record_fact contract texts rewritten to the current texts; sunset when LegacyUsage stays 0 for one full release, see docs/legacy-compat.md", "rewrites", legacyRecordFactContractRewrites.Load())
+	})
+}
+
+func noteLegacyRecordFactSchemaRepair() {
+	legacyRecordFactSchemaRepairs.Add(1)
+	legacyRecordFactSchemaLog.Do(func() {
+		slog.Warn("[facts] legacy record_fact schema repaired on startup; sunset when LegacyUsage stays 0 for one full release, see docs/legacy-compat.md", "repairs", legacyRecordFactSchemaRepairs.Load())
+	})
+}
+
 func (s *Server) seedFindingWorkflowTools() {
 	const hostSearchDescriptionFlag = "finding_workflow_tools_v3_host_search_description"
 	if value, _, _ := s.m.pg.GetSetting(hostSearchDescriptionFlag); value != "true" {
 		// Only replace the original built-in text. A user-edited description is
 		// authoritative and must survive upgrades.
 		legacy := "Query the target traffic already captured by the recording proxy (host is required; URL substrings or body keywords can further filter). body_contains runs a full-text search across captured request/response headers and bodies, supporting any substring and Chinese (at least 3 characters) — useful for finding passwords, keys, errors, intranet addresses, etc. in responses. Only an ultra-light index (id/method/url/status/resp_len) is returned, without any response content. By default only 3 entries are returned, at most 10 per page; use page to paginate when there are many results (page starts at 0); use traffic_get(id) to see the raw request/response of an entry. Use it first to review visited resources and find endpoints, avoiding repeated curl of the same URL."
-		if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1,updated_at=now() WHERE key='traffic_search' AND system AND description=$2`, traffic.TrafficSearchDescription, legacy); err != nil {
+		if result, err := s.m.pg.Exec(`UPDATE tools SET description=$1,updated_at=now() WHERE key='traffic_search' AND system AND description=$2`, traffic.TrafficSearchDescription, legacy); err != nil {
 			// Log and leave the flag unset so the next startup retries; do not
 			// return, or a transient error here would also skip the reporter
 			// migration below — the two are independent.
 			log.Printf("[evidence] upgrade traffic_search description: %v", err)
 		} else {
 			_ = s.m.pg.SetSetting(hostSearchDescriptionFlag, "true")
+			if n, _ := result.RowsAffected(); n > 0 { // legacy text actually replaced
+				noteLegacyTrafficSearchDescRewrite()
+			}
 		}
 	}
 	const getRewriteDescriptionFlag = "traffic_get_rewrite_description_v1"
 	if value, _, _ := s.m.pg.GetSetting(getRewriteDescriptionFlag); value != "true" {
 		// Same rule: only the original built-in text is replaced.
 		legacy := "Fetch the raw request/response of one captured traffic record by id (truncated when too large). Use together with traffic_search to avoid re-curling. A WebSocket (status 101) or SSE (text/event-stream) record shows only its handshake here; read its messages with traffic_messages."
-		if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1,updated_at=now() WHERE key='traffic_get' AND system AND description=$2`, traffic.TrafficGetDescription, legacy); err != nil {
+		if result, err := s.m.pg.Exec(`UPDATE tools SET description=$1,updated_at=now() WHERE key='traffic_get' AND system AND description=$2`, traffic.TrafficGetDescription, legacy); err != nil {
 			log.Printf("[evidence] upgrade traffic_get description: %v", err)
 		} else {
 			_ = s.m.pg.SetSetting(getRewriteDescriptionFlag, "true")
+			if n, _ := result.RowsAffected(); n > 0 { // legacy text actually replaced
+				noteLegacyTrafficGetDescRewrite()
+			}
 		}
 	}
 	const flag = "finding_workflow_tools_v2_reporter"
 	if value, _, _ := s.m.pg.GetSetting(flag); value == "true" {
 		return
 	}
+	// True only when this run actually upgrades a legacy row (a missing
+	// property inserted, or an agents UPDATE that matches an old binding);
+	// a CAS update that rewrites identical content on a fresh install does
+	// not count. Counted once, when the flag is set below.
+	reporterLegacyChanged := false
 	for _, key := range []string{"report_finding", "add_hint", "add_task_hint"} {
 		row, err := s.m.pg.GetTool(key)
 		if err != nil {
@@ -65,23 +158,28 @@ func (s *Server) seedFindingWorkflowTools() {
 		if key == "report_finding" {
 			if _, exists := props["evidence_hint_id"]; !exists {
 				props["evidence_hint_id"] = map[string]any{"type": "integer", "description": "optional: the hint ID in this task corresponding to this finding; the traffic_refs saved with that hint are bound as well; omit when there is no hint"}
+				reporterLegacyChanged = true
 			}
 		} else {
 			if _, exists := props["traffic_refs"]; !exists {
 				props["traffic_refs"] = agent.HintTrafficSchema()
+				reporterLegacyChanged = true
 			}
 			hints := objectProperty(props, "hints")
 			if _, exists := hints["type"]; !exists {
 				hints["type"] = "array"
+				reporterLegacyChanged = true
 			}
 			items := objectProperty(hints, "items")
 			if _, ok := items["type"]; !ok {
 				items["type"] = "object"
+				reporterLegacyChanged = true
 			}
 			itemProps := objectProperty(items, "properties")
 			for name, value := range map[string]any{"text": strParam("hint content"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "traffic_refs": agent.HintTrafficSchema()} {
 				if _, exists := itemProps[name]; !exists {
 					itemProps[name] = value
+					reporterLegacyChanged = true
 				}
 			}
 		}
@@ -99,19 +197,30 @@ func (s *Server) seedFindingWorkflowTools() {
 	// flags survive; the one-time flag also preserves future user unbinding.
 	readers := `["worker","reporter"]`
 	for _, key := range []string{"traffic_search", "traffic_get", "traffic_blob", "traffic_messages"} {
-		if _, err := s.m.pg.Exec(`UPDATE tools SET agents=$2::jsonb WHERE key=$1 AND system AND (agents='["worker"]'::jsonb OR (agents @> '["worker","planner","mainagent","auto","pentest"]'::jsonb AND jsonb_array_length(agents)=5))`, key, readers); err != nil {
+		result, err := s.m.pg.Exec(`UPDATE tools SET agents=$2::jsonb WHERE key=$1 AND system AND (agents='["worker"]'::jsonb OR (agents @> '["worker","planner","mainagent","auto","pentest"]'::jsonb AND jsonb_array_length(agents)=5))`, key, readers)
+		if err != nil {
 			return
 		}
+		if n, _ := result.RowsAffected(); n > 0 {
+			reporterLegacyChanged = true
+		}
 	}
-	if _, err := s.m.pg.Exec(`UPDATE tools SET agents=$1::jsonb WHERE key='get_finding_traffic' AND system AND agents @> '["auto","reporter"]'::jsonb AND jsonb_array_length(agents)=2`, `["auto","reporter","worker","planner","mainagent","pentest"]`); err != nil {
+	if result, err := s.m.pg.Exec(`UPDATE tools SET agents=$1::jsonb WHERE key='get_finding_traffic' AND system AND agents @> '["auto","reporter"]'::jsonb AND jsonb_array_length(agents)=2`, `["auto","reporter","worker","planner","mainagent","pentest"]`); err != nil {
 		return
+	} else if n, _ := result.RowsAffected(); n > 0 {
+		reporterLegacyChanged = true
 	}
 	// Replace the previous code default only; preserve customized binding lists.
-	if _, err := s.m.pg.Exec(`UPDATE tools SET agents='["reporter"]'::jsonb WHERE key='bind_finding_traffic' AND system AND agents @> '["worker","planner","mainagent","auto","pentest"]'::jsonb AND jsonb_array_length(agents)=5`); err != nil {
+	if result, err := s.m.pg.Exec(`UPDATE tools SET agents='["reporter"]'::jsonb WHERE key='bind_finding_traffic' AND system AND agents @> '["worker","planner","mainagent","auto","pentest"]'::jsonb AND jsonb_array_length(agents)=5`); err != nil {
 		return
+	} else if n, _ := result.RowsAffected(); n > 0 {
+		reporterLegacyChanged = true
 	}
 	if err := s.m.pg.AddAgentToToolBinding("reporter", []string{"bind_finding_traffic"}); err != nil {
 		return
+	}
+	if reporterLegacyChanged { // a legacy row was actually upgraded by this run
+		noteLegacyReporterMigration()
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
 }

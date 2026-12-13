@@ -64,9 +64,42 @@ func (e *Engine) beginTaskOperation(taskID string) bool {
 	return true
 }
 
-func (e *Engine) decInflight(taskID string) { atomic.AddInt64(e.inflightCounter(taskID), -1) }
+// decInflight decrements the counter Load-only (mirroring EndLLMCall): if the
+// entry is absent — e.g. StopTask already deleted it — it is a no-op rather
+// than resurrecting an entry at -1 via LoadOrStore. The counter is clamped
+// at zero so a stray extra decrement can never drive it negative.
+func (e *Engine) decInflight(taskID string) {
+	v, ok := e.inflight.Load(taskID)
+	if !ok {
+		return
+	}
+	p := v.(*int64)
+	for {
+		cur := atomic.LoadInt64(p)
+		if cur <= 0 {
+			if cur < 0 && atomic.CompareAndSwapInt64(p, cur, 0) {
+				return
+			}
+			if cur == 0 {
+				return
+			}
+			continue
+		}
+		if atomic.CompareAndSwapInt64(p, cur, cur-1) {
+			return
+		}
+	}
+}
+
 func (e *Engine) inflightCount(taskID string) int64 {
-	return atomic.LoadInt64(e.inflightCounter(taskID))
+	v, ok := e.inflight.Load(taskID)
+	if !ok {
+		return 0
+	}
+	if n := atomic.LoadInt64(v.(*int64)); n > 0 {
+		return n
+	}
+	return 0
 }
 
 // inflightTotal is the sum of every task's admitted operations, including
@@ -74,9 +107,14 @@ func (e *Engine) inflightCount(taskID string) int64 {
 func (e *Engine) inflightTotal() int64 {
 	var n int64
 	e.inflight.Range(func(_, v any) bool {
-		n += atomic.LoadInt64(v.(*int64))
+		if c := atomic.LoadInt64(v.(*int64)); c > 0 {
+			n += c
+		}
 		return true
 	})
+	if n < 0 {
+		return 0
+	}
 	return n
 }
 
@@ -130,7 +168,7 @@ func (e *Engine) resetSettledRun(taskID string) {
 // stampFirstRun records first_run_at + deadline_at on the FIRST real run (LLM ready)
 // of a timeout task, once per process. No-op when the task has no timeout.
 func (e *Engine) stampFirstRun(t *Task) {
-	if t.TimeoutSeconds <= 0 {
+	if t.taskTimeoutSeconds() <= 0 {
 		return
 	}
 	if _, loaded := e.stamped.LoadOrStore(t.ID, true); loaded {
@@ -156,7 +194,7 @@ func (e *Engine) clockCtx(base context.Context, t *Task, final bool) context.Con
 	if dl <= 0 && !final {
 		return base // no timeout → unchanged behavior
 	}
-	return agent.WithTaskClock(base, agent.TaskClock{DeadlineUnix: dl, BudgetSeconds: t.TimeoutSeconds, Final: final})
+	return agent.WithTaskClock(base, agent.TaskClock{DeadlineUnix: dl, BudgetSeconds: t.taskTimeoutSeconds(), Final: final})
 }
 
 // ---------- coordinator ----------
@@ -165,7 +203,7 @@ func (e *Engine) clockCtx(base context.Context, t *Task, final bool) context.Con
 // Called from Run() and from the restart reload path, so non-active timeout tasks
 // still get settled after their deadline even without live planner/worker loops.
 func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
-	if t == nil || t.TimeoutSeconds <= 0 {
+	if t == nil || t.taskTimeoutSeconds() <= 0 {
 		return
 	}
 	e.deleteMu.RLock()
@@ -359,7 +397,7 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool)
 	// The final round judges, it does not explore: a gated call never waits here.
 	fctx = e.plannerGateContext(fctx, t, 0)
 	e.BeginLLMCall(t.ID)
-	met, reason, err := planner.Plan(fctx, tTaskID, e.m.assets, t.Store, t.Goal, t.drainTriggers(), t.TargetGuard.Hooks(), emit)
+	met, reason, err := planner.Plan(fctx, tTaskID, e.m.assets, t.Store, t.taskGoal(), t.drainTriggers(), t.TargetGuard.Hooks(), emit)
 	e.EndLLMCall(t.ID)
 	if err != nil {
 		log.Printf("[deadline] task %s final planning error: %v", t.ID, err)

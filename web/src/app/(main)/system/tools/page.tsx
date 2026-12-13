@@ -371,11 +371,11 @@ export default function ToolsPage() {
     api
       .agents()
       .then((agents) => dispatch({ type: "agentsLoaded", agents }))
-      .catch((error) => console.error("Failed to load agents for tools:", error));
+      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
     api
       .settings()
       .then((s) => dispatch({ type: "captureLoaded", captureOn: !!s.traffic_capture }))
-      .catch((error) => console.error("Failed to load traffic capture settings:", error));
+      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
   }, [reload]);
 
   const selected = tools.find((t) => t.key === selectedKey) ?? null;

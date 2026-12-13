@@ -198,14 +198,25 @@ func (w *workRoot) refuse(p string) actool.Result {
 	return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. File tools only reach paths inside it (a symlink that leads out of it is refused too). To read a file elsewhere that your shell may access, use Bash.", p, w.dir))
 }
 
+// confinedMaxFileBytes caps how much readFile will buffer in memory, reusing
+// the agent's existing scanner-output file cap. Callers that rewrite the file
+// from the buffered bytes (Edit/MultiEdit) must never see silently truncated
+// content, and Read/Grep must not buffer an unbounded file; an oversized file
+// is therefore a clear error, never truncated data.
+const confinedMaxFileBytes = scanMaxFileBytes
+
 // readFile reads a regular file inside the root. A file with more than one hard
 // link is refused: a link made in the working directory to a file outside it would
-// otherwise be read with the server's rights.
+// otherwise be read with the server's rights. Files over confinedMaxFileBytes
+// are refused (checked on the pre-open stat, on the opened file, and again on
+// the bounded read, so a file growing during the read is caught too).
 func (w *workRoot) readFile(rel string) ([]byte, error) {
 	if fi, err := w.Stat(rel); err != nil {
 		return nil, err
 	} else if !fi.Mode().IsRegular() {
 		return nil, errNotRegular
+	} else if fi.Size() > confinedMaxFileBytes {
+		return nil, fmt.Errorf("file is %d bytes, over the %d byte cap", fi.Size(), confinedMaxFileBytes)
 	}
 	f, err := w.Open(rel)
 	if err != nil {
@@ -215,7 +226,19 @@ func (w *workRoot) readFile(rel string) ([]byte, error) {
 	if err := checkOpened(f); err != nil {
 		return nil, err
 	}
-	return io.ReadAll(f)
+	if fi, err := f.Stat(); err != nil {
+		return nil, err
+	} else if fi.Size() > confinedMaxFileBytes {
+		return nil, fmt.Errorf("file is %d bytes, over the %d byte cap", fi.Size(), confinedMaxFileBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, confinedMaxFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > confinedMaxFileBytes {
+		return nil, fmt.Errorf("file is over the %d byte cap", confinedMaxFileBytes)
+	}
+	return data, nil
 }
 
 // writeFile replaces the contents of rel, creating it when missing. The checks run

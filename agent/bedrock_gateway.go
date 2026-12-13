@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -78,6 +79,29 @@ func validateBedrockGateway(baseURL, token, model, headers string) (http.Header,
 	return ParseBedrockGatewayHeaders(headers)
 }
 
+// Caps for the non-streaming bodies this transport buffers whole. LLM
+// requests/responses legitimately carry megabytes (large contexts, tool
+// results, images), so the caps are generous — they only bound a peer that
+// streams unboundedly. The eventstream streaming path is not buffered and
+// is unchanged.
+const (
+	bedrockMaxRequestBytes  = 32 << 20
+	bedrockMaxResponseBytes = 32 << 20
+)
+
+// readAllCapped reads r fully but refuses bodies over capBytes (reading at
+// most capBytes+1 so an over-cap body is reported, not silently truncated).
+func readAllCapped(r io.Reader, capBytes int64, what string) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, capBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > capBytes {
+		return nil, fmt.Errorf("%s exceeds %d byte cap", what, capBytes)
+	}
+	return raw, nil
+}
+
 // bedrockGatewayTransport adapts Norma's Anthropic Messages request/response
 // to Bedrock InvokeModel. It never changes the destination host.
 type bedrockGatewayTransport struct {
@@ -95,7 +119,7 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 	if req.URL.Path != strings.TrimRight(mustURLPath(t.baseURL), "/")+"/v1/messages" {
 		return nil, errors.New("unexpected Bedrock gateway request path")
 	}
-	raw, err := io.ReadAll(req.Body)
+	raw, err := readAllCapped(req.Body, bedrockMaxRequestBytes, "Bedrock gateway request body")
 	_ = req.Body.Close()
 	if err != nil {
 		return nil, err
@@ -178,7 +202,7 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 		return &copy, nil
 	}
 	if !streaming {
-		rawBody, err := io.ReadAll(resp.Body)
+		rawBody, err := readAllCapped(resp.Body, bedrockMaxResponseBytes, "Bedrock gateway response body")
 		_ = resp.Body.Close()
 		if err != nil {
 			return nil, err
@@ -190,7 +214,7 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 		return jsonResponse(resp, adapted), nil
 	}
 	if !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "application/vnd.amazon.eventstream") {
-		rawBody, err := io.ReadAll(resp.Body)
+		rawBody, err := readAllCapped(resp.Body, bedrockMaxResponseBytes, "Bedrock gateway response body")
 		_ = resp.Body.Close()
 		if err != nil {
 			return nil, err
@@ -205,7 +229,14 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 		return sseResponse(resp, sse), nil
 	}
 	reader, writer := io.Pipe()
+	streamBody := &bedrockStreamBody{PipeReader: reader, upstream: resp.Body}
+	// Tie the pipe goroutine to the request context: if the caller goes
+	// away without closing the response body, cancelling the context
+	// closes the upstream body and the pipe reader, unblocking both the
+	// decoder's read on resp.Body and any write to the pipe writer.
+	stop := context.AfterFunc(req.Context(), func() { _ = streamBody.Close() })
 	go func() {
+		defer stop()
 		defer resp.Body.Close()
 		defer writer.Close()
 		decoder := eventstream.NewDecoder()
@@ -275,7 +306,7 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 		}
 	}()
 	copy := *resp
-	copy.Body = &bedrockStreamBody{PipeReader: reader, upstream: resp.Body}
+	copy.Body = streamBody
 	copy.Header = cloneHeader(resp.Header)
 	copy.Header.Set("Content-Type", "text/event-stream")
 	copy.Header.Del("Content-Length")

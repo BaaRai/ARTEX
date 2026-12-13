@@ -38,6 +38,28 @@ func execPrivilegeSupported() bool { return true }
 
 func serverIsRoot() bool { return os.Geteuid() == 0 }
 
+// serverUID/serverGID are the panel process's own effective ids: the
+// owner identity for keys, config and the parents of executor-shared
+// directories. In the container image the panel runs as uid/gid 10000
+// (not root, and deliberately distinct from the executor's 10001); in a
+// rootful dev run it is 0. Every ownership invariant that used to
+// hardcode root now means "owned by the server", which is what actually
+// keeps the executor out.
+func serverUID() int { return os.Geteuid() }
+func serverGID() int { return os.Getegid() }
+
+// effectiveCapEff reads this process's effective capability mask from
+// /proc/self/status (Linux). Off Linux there is no such source; the
+// euid==0 path in execDropBlocked still applies.
+func effectiveCapEff() uint64 {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0
+	}
+	eff, _ := parseCapEff(string(b))
+	return eff
+}
+
 // applyExecCredential runs c as the executor identity. The server's own children
 // (custom tools) use it directly; the Norma children go through the shims. Call it
 // after c.Env is set: it points HOME and XDG_CACHE_HOME at the executor's home.
@@ -119,7 +141,7 @@ func prepareExecScriptDir(p ExecPrivilege, dataDir string) (string, error) {
 	if !fi.IsDir() {
 		return "", fmt.Errorf("%s is not a directory", dir)
 	}
-	if err := os.Lchown(dir, 0, int(p.GID)); err != nil {
+	if err := os.Lchown(dir, serverUID(), int(p.GID)); err != nil {
 		return "", err
 	}
 	if err := os.Chmod(dir, 0o750); err != nil {
@@ -218,8 +240,8 @@ func checkNormaTaskDir(dir string, f normaTaskDirFacts, execUID, execGID uint32)
 	if f.parentMode&fs.ModeSticky == 0 && normaTaskDirExecWrite(f.parentMode.Perm(), f.parentUID, f.parentGID, execUID, execGID) != "" {
 		return "", refuse(parent + " is writable by the executor and not sticky: the executor can rename the directory and put another in its place")
 	}
-	if f.uid != 0 || f.mode.Perm()&0o022 != 0 {
-		return "is not a root-owned directory only root can write in: background-task output written there is not protected from its owner", nil
+	if f.uid != uint32(serverUID()) || f.mode.Perm()&0o022 != 0 {
+		return "is not a server-owned directory only the server can write in: background-task output written there is not protected from its owner", nil
 	}
 	return "", nil
 }
@@ -314,11 +336,11 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 		}
 		path := filepath.Join(keyDir, name)
 		if _, err := os.Stat(path); err == nil {
-			if err := ownByRoot(path); err != nil {
-				return fmt.Errorf("restrict %s to root: %w", path, err)
+			if err := ownByServer(path); err != nil {
+				return fmt.Errorf("restrict %s to the server: %w", path, err)
 			}
 			if err := os.Chmod(path, 0o600); err != nil {
-				return fmt.Errorf("restrict %s to root: %w", path, err)
+				return fmt.Errorf("restrict %s to the server: %w", path, err)
 			}
 		}
 	}
@@ -330,19 +352,20 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 }
 
 // restrictConfigFile narrows the config file (which can hold the database DSN) to
-// mode 0600. rootOwned additionally makes root its owner: mode 0600 alone leaves
-// the file readable by a non-root owner, which is why an enabled executor drop
-// (a root server) insists on root ownership too. A missing file is fine.
-func restrictConfigFile(path string, rootOwned bool) error {
+// mode 0600. serverOwned additionally makes the server uid its owner: mode
+// 0600 alone leaves the file readable by whatever non-server uid owns it,
+// which is why an enabled executor drop insists on server ownership too.
+// A missing file is fine.
+func restrictConfigFile(path string, serverOwned bool) error {
 	if path == "" {
 		return nil
 	}
 	if _, err := os.Stat(path); err != nil {
 		return nil // absent: the server may be configured by environment instead
 	}
-	if rootOwned {
-		if err := ownByRoot(path); err != nil {
-			return fmt.Errorf("restrict %s to root: %w", path, err)
+	if serverOwned {
+		if err := ownByServer(path); err != nil {
+			return fmt.Errorf("restrict %s to the server: %w", path, err)
 		}
 	}
 	fi, err := os.Stat(path)
@@ -359,23 +382,23 @@ func restrictConfigFile(path string, rootOwned bool) error {
 	return nil
 }
 
-// ownByRoot makes root the owner of a key or config file that another user owns:
-// mode 0600 alone leaves the file readable by its owner, which could be the
-// executor uid (a file created by an agent process, or on the host under the uid
-// the executor has in the container).
-func ownByRoot(path string) error {
+// ownByServer makes the server uid the owner of a key or config file that
+// another user owns: mode 0600 alone leaves the file readable by its owner,
+// which could be the executor uid (a file created by an agent process, or
+// on the host under the uid the executor has in the container).
+func ownByServer(path string) error {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid == 0 {
+	if !ok || int(st.Uid) == serverUID() {
 		return nil
 	}
-	if err := os.Chown(path, 0, -1); err != nil {
+	if err := os.Chown(path, serverUID(), -1); err != nil {
 		return err
 	}
-	log.Printf("[exec] %s was owned by uid %d; it is now owned by root", path, st.Uid)
+	log.Printf("[exec] %s was owned by uid %d; it is now owned by the server uid %d", path, st.Uid, serverUID())
 	return nil
 }
 
@@ -392,7 +415,7 @@ func setDirOwner(dir string, gid int, mode os.FileMode) error {
 		return err
 	}
 	defer f.Close()
-	if err := f.Chown(0, gid); err != nil {
+	if err := f.Chown(serverUID(), gid); err != nil {
 		return err
 	}
 	return f.Chmod(mode)
@@ -434,7 +457,7 @@ func shareSpillFiles(dir string, gid int) error {
 		if err != nil {
 			return err
 		}
-		err = f.Chown(0, gid)
+		err = f.Chown(serverUID(), gid)
 		if err == nil {
 			err = f.Chmod(0o640)
 		}
@@ -471,7 +494,7 @@ func makeLeafDir(base, leaf string, gid int, leafMode os.FileMode) error {
 	dir := base
 	for i, part := range parts {
 		dir = filepath.Join(dir, part)
-		group, mode := 0, os.FileMode(0o755)
+		group, mode := serverGID(), os.FileMode(0o755)
 		if i == len(parts)-1 {
 			group, mode = gid, leafMode
 		}
@@ -508,7 +531,7 @@ func shareRunDirs(dataDir string, uid uint32, gid int) error {
 		if err := os.Mkdir(root, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
 		}
-		if err := setDirOwner(root, 0, 0o755); err != nil {
+		if err := setDirOwner(root, serverGID(), 0o755); err != nil {
 			return err
 		}
 		entries, err := os.ReadDir(root)
@@ -555,7 +578,7 @@ func shareTaskDir(taskDir string, gid int) error {
 }
 
 func shareTaskDirWithCache(taskDir string, gid int, cache *execPermissionCache) error {
-	if err := setDirOwner(taskDir, 0, 0o755); err != nil {
+	if err := setDirOwner(taskDir, serverGID(), 0o755); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(taskDir)
@@ -824,8 +847,8 @@ func dropTo(uid, gid int) error {
 	if os.Getuid() == uid && os.Getgid() == gid {
 		return nil
 	}
-	if os.Geteuid() != 0 {
-		return fmt.Errorf("cannot switch to uid %d: the process is not root", uid)
+	if why := execDropBlocked(os.Geteuid(), effectiveCapEff(), uint32(uid)); why != "" {
+		return fmt.Errorf("cannot switch to uid %d: %s", uid, why)
 	}
 	if err := syscall.Setgroups([]int{gid}); err != nil {
 		return fmt.Errorf("setgroups: %w", err)

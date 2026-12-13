@@ -247,7 +247,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       api
         .tools()
         .then((v) => dispatch({ type: "catalogLoaded", patch: { tools: v } }))
-        .catch((error) => console.error("Failed to reload tools after saving bindings:", error));
+        .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
     }
   }
 

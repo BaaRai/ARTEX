@@ -97,10 +97,41 @@ RECOVER
 DOCKER_DEFAULT_SOCK="/var/run/docker.sock"
 DOCKER_HOST_OS="$(uname -s)"
 DOCKER_SOCK_RESOLVED=""
+DOCKER_SOCK_GID_CONTAINER=""
 DOCKER_ENGINE_PODMAN=0
+# socket_gid_in_container prints the socket's gid AS SEEN INSIDE the runner
+# container (the ARTEX_DOCKER_GID compose variable): the runner runs as uid
+# 10001 and reaches the socket by supplementary group, so this number must be
+# the in-container gid, not the host's. Empty when it cannot be determined
+# (compose then keeps its documented 999 default, which fails safe: a wrong
+# gid means no socket access, never access for the wrong group). Three cases:
+# a VM engine (Docker Desktop) mounts its own in-VM socket, whose gid the host
+# stat cannot know; a native rootful engine shares the host gid space; a
+# rootless engine maps the invoking user's gid to 0 inside containers, so a
+# socket owned by that group needs group 0 in-container (a socket of any
+# other host group is unmapped inside rootless containers and stays unknown).
+socket_gid_in_container(){
+  local sock="$1" mount="$2" gid=""
+  [ "$mount" = "$sock" ] || return 0
+  gid="$(stat -c %g "$sock" 2>/dev/null || true)"
+  case "$gid" in ''|*[!0-9]*) return 0 ;; esac
+  if [ "$DOCKER_ENGINE_PODMAN" = 1 ]; then
+    if command -v podman >/dev/null 2>&1 && [ "$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null || true)" = "true" ]; then
+      [ "$gid" = "$(id -g)" ] && echo 0
+      return 0
+    fi
+    echo "$gid"; return 0
+  fi
+  if docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}' 2>/dev/null | grep -qi rootless; then
+    [ "$gid" = "$(id -g)" ] && echo 0
+    return 0
+  fi
+  echo "$gid"
+}
 resolve_docker_sock(){
   local sock="" engine="" ctx_host="" mount=""
   DOCKER_SOCK_RESOLVED=""
+  DOCKER_SOCK_GID_CONTAINER=""
   DOCKER_ENGINE_PODMAN=0
   case "${DOCKER_HOST:-}" in
     "") ;;
@@ -166,22 +197,31 @@ resolve_docker_sock(){
     die "the Docker API socket $sock is world-writable; run 'chmod o-w $sock' and rerun"
   fi
   DOCKER_SOCK_RESOLVED="$mount"
+  DOCKER_SOCK_GID_CONTAINER="$(socket_gid_in_container "$sock" "$mount")"
   if [ "$DOCKER_ENGINE_PODMAN" = 1 ]; then
     warn "Podman detected: the API socket is supported, but task networking, cgroup limits and port publishing are not verified yet (#742); run one task and report what breaks"
   fi
 }
 
 # persist_docker_sock records the resolved socket in .env. The default path is
-# left implicit so existing .env files and installations do not change.
+# left implicit so existing .env files and installations do not change. The
+# socket's in-container gid (ARTEX_DOCKER_GID, the runner's supplementary
+# group) is recorded whenever it was determined, including for the default
+# socket path, whose gid is install-specific (commonly 999, not always).
 persist_docker_sock(){
   if [ -z "$DOCKER_SOCK_RESOLVED" ] || [ ! -f .env ]; then
     return 0
   fi
-  if [ "$DOCKER_SOCK_RESOLVED" = "$DOCKER_DEFAULT_SOCK" ]; then
-    return 0
+  if [ "$DOCKER_SOCK_RESOLVED" != "$DOCKER_DEFAULT_SOCK" ]; then
+    set_env ARTEX_DOCKER_SOCK "$DOCKER_SOCK_RESOLVED"
+    ok "Docker API socket: $DOCKER_SOCK_RESOLVED"
   fi
-  set_env ARTEX_DOCKER_SOCK "$DOCKER_SOCK_RESOLVED"
-  ok "Docker API socket: $DOCKER_SOCK_RESOLVED"
+  if [ -n "$DOCKER_SOCK_GID_CONTAINER" ]; then
+    set_env ARTEX_DOCKER_GID "$DOCKER_SOCK_GID_CONTAINER"
+    ok "Engine socket gid in runner container: $DOCKER_SOCK_GID_CONTAINER"
+  else
+    warn "engine socket gid inside the runner container could not be determined; ARTEX_DOCKER_GID keeps the compose default (999). If the runner logs a socket permission error, set ARTEX_DOCKER_GID in .env (stat -c %g on the socket, rootful host) - see docker-compose.yml"
+  fi
 }
 
 # ensure_docker_engine refuses a container engine the sandbox cannot use, before

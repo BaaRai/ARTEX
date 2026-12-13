@@ -326,15 +326,15 @@ export default function SkillsPage() {
     api
       .agents()
       .then((items) => dispatch({ type: "libraryChanged", patch: { agents: items } }))
-      .catch((error) => console.error("Failed to load agents for skill visibility:", error));
+      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
     api
       .mcpServers()
       .then((items) => dispatch({ type: "libraryChanged", patch: { mcpOptions: items } }))
-      .catch((error) => console.error("Failed to load MCP servers for skills:", error));
+      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
     api
       .missingSkills()
       .then((items) => dispatch({ type: "libraryChanged", patch: { missing: items } }))
-      .catch((error) => console.error("Failed to load missing skills:", error));
+      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
     api
       .skills()
       .then((ss) => {
@@ -343,10 +343,14 @@ export default function SkillsPage() {
           void api
             .skillVisibility(s.name)
             .then((ids) => dispatch({ type: "visibilityLoaded", skill: s.name, ids }))
-            .catch((error) => console.error(`Failed to load visibility for skill ${s.name}:`, error));
+            .catch((error) =>
+              toast.error(t("Load failed: {error}", { error: (error as Error).message }), {
+                id: `skill-visibility-${s.name}`,
+              }),
+            );
         });
       })
-      .catch((error) => console.error("Failed to load skills:", error));
+      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
   }, []);
 
   React.useEffect(() => {

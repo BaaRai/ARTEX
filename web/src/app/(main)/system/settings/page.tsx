@@ -142,7 +142,7 @@ export default function SystemSettingsPage() {
     api
       .detectPython()
       .then((r) => dispatch({ type: "runtimeChanged", patch: { pythonInterpreter: r.python_interpreter } }))
-      .catch(() => undefined)
+      .catch((e) => toast.error(t("Detect failed: {error}", { error: (e as Error).message })))
       .finally(() => dispatch({ type: "request/finished", key: "save" }));
   };
 
@@ -230,7 +230,7 @@ export default function SystemSettingsPage() {
         api
           .settings()
           .then(apply)
-          .catch(() => undefined);
+          .catch((e) => toast.error(t("Load failed: {error}", { error: (e as Error).message })));
       })
       .finally(() => dispatch({ type: "request/finished", key: "save" }));
   };

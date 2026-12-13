@@ -340,7 +340,7 @@ func (s *Server) bridgeTaskTitle(t *Task, share bool) string {
 	if strings.TrimSpace(title) == "" && share {
 		title = t.Description
 		if strings.TrimSpace(title) == "" {
-			title = t.Goal
+			title = t.taskGoal()
 		}
 	}
 	title = chatbridge.SafeText(oneLine(title), s.bridgeTaskSecrets(t.ID), chatBridgeTitleRunes)

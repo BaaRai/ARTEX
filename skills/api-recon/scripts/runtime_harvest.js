@@ -29,10 +29,13 @@
  *   "proxy": "http://127.0.0.1:8080",           // optional; also HTTP_PROXY / HTTPS_PROXY
  *   "waitUntil": "domcontentloaded",            // prefer over networkidle2 for large SPAs
  *   "routeTimeout": 12000,
- *   "waitMs": 1200, "perRouteMs": 900, "headless": true
+ *   "waitMs": 1200, "perRouteMs": 900, "headless": true,
+ *   "insecure": false  // true: skip TLS verification (Node + browser), for self-signed/MITM targets
  * }
  */
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+// TLS verification is ON by default. Setting "insecure": true in config
+// (or API_RECON_INSECURE=1) disables Node and browser cert checks — an
+// explicit operator opt-in for pentest targets with self-signed certs.
 const fs = require('fs');
 const path = require('path');
 
@@ -56,6 +59,11 @@ function loadCfg(p) {
   c.captureResponses = c.captureResponses !== false; // record response body samples (forward mode)
   c.recordWs = c.recordWs !== false;                 // record WebSocket frames + SSE endpoints
   c.respMax = c.respMax || 600;                       // truncation length for captured bodies
+  c.insecure = c.insecure === true || process.env.API_RECON_INSECURE === '1';
+  if (c.insecure) {
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+    console.error('[!] insecure:true — TLS certificate verification DISABLED for this harvest');
+  }
   c.proxy = c.proxy || process.env.HTTP_PROXY || process.env.HTTPS_PROXY || '';
   (c.stubs || []).forEach(s => s._re = new RegExp(s.match));
   return c;
@@ -69,6 +77,14 @@ function cookieValue(v) {
   return v;
 }
 
+// Failures that used to be swallowed by empty catches are collected here and
+// written to runtime_api.json (`failures`) + summarised on stdout, so a
+// degraded harvest is visible instead of silently incomplete.
+const failures = [];
+function recordFailure(stage, e) {
+  failures.push({ stage, message: e && e.message ? String(e.message) : String(e) });
+}
+
 function neutralize(txt, n) {
   try {
     const j = JSON.parse(txt);
@@ -77,7 +93,11 @@ function neutralize(txt, n) {
       Object.assign(j, n.flags || {});
       return JSON.stringify(j);
     }
-  } catch (e) {}
+  } catch (e) {
+    // Non-JSON bodies are the normal case (returned unchanged below); only
+    // count text that looks like JSON but failed to parse.
+    if (/^\s*[[{]/.test(String(txt || ''))) recordFailure('neutralize', e);
+  }
   return txt;
 }
 
@@ -94,7 +114,8 @@ function neutralize(txt, n) {
     process.env.HTTP_PROXY = cfg.proxy;
     process.env.HTTPS_PROXY = cfg.proxy;
   }
-  const launchArgs = ['--no-sandbox', '--disable-dev-shm-usage', '--ignore-certificate-errors'];
+  const launchArgs = ['--no-sandbox', '--disable-dev-shm-usage'];
+  if (cfg.insecure) launchArgs.push('--ignore-certificate-errors');
   if (cfg.proxy) launchArgs.push(`--proxy-server=${cfg.proxy}`);
   const browser = await puppeteer.launch({
     executablePath: cfg.chromium, headless: cfg.headless ? 'new' : false,
@@ -115,28 +136,47 @@ function neutralize(txt, n) {
       };
       cdp.on('Network.webSocketFrameSent', onFrame('send'));
       cdp.on('Network.webSocketFrameReceived', onFrame('recv'));
-    } catch (e) { console.log('[ws] CDP capture unavailable:', e.message); }
+    } catch (e) { recordFailure('ws-cdp', e); console.log('[ws] CDP capture unavailable:', e.message); }
+  }
+
+  // Failures raised inside the page (evaluateOnNewDocument callbacks) cannot
+  // reach Node directly; they stash messages on window.__apiReconFailures__,
+  // which collectPageFailures() drains into `failures` after boot / per route.
+  async function collectPageFailures(stage) {
+    try {
+      const msgs = await page.evaluate(() => {
+        const a = window.__apiReconFailures__ || [];
+        window.__apiReconFailures__ = [];
+        return a;
+      });
+      for (const m of msgs || []) failures.push({ stage: 'page-inject:' + stage, message: String(m) });
+    } catch (e) { recordFailure('collect page failures', e); }
   }
 
   // inject localStorage on every document
   if (cfg.localStorage) {
-    await page.evaluateOnNewDocument((kv) => {
-      try { for (const k in kv) localStorage.setItem(k, kv[k]); } catch (e) {}
-    }, cfg.localStorage);
+    try {
+      await page.evaluateOnNewDocument((kv) => {
+        try { for (const k in kv) localStorage.setItem(k, kv[k]); }
+        catch (e) { try { (window.__apiReconFailures__ = window.__apiReconFailures__ || []).push('localStorage inject: ' + (e && e.message)); } catch (_) {} }
+      }, cfg.localStorage);
+    } catch (e) { recordFailure('localStorage evaluateOnNewDocument', e); }
   }
   // fallback: block full-page navigations to the login url
-  await page.evaluateOnNewDocument((pat) => {
-    const bad = u => { try { return String(u).indexOf(pat) >= 0; } catch (e) { return false; } };
-    try {
-      const d = Object.getOwnPropertyDescriptor(Location.prototype, 'href');
-      Object.defineProperty(Location.prototype, 'href', { configurable: true,
-        get() { return d.get.call(this); },
-        set(v) { if (bad(v)) return; return d.set.call(this, v); } });
-      const a = Location.prototype.assign, r = Location.prototype.replace;
-      Location.prototype.assign = function (v) { if (bad(v)) return; return a.call(this, v); };
-      Location.prototype.replace = function (v) { if (bad(v)) return; return r.call(this, v); };
-    } catch (e) {}
-  }, cfg.loginUrlPattern);
+  try {
+    await page.evaluateOnNewDocument((pat) => {
+      const bad = u => { try { return String(u).indexOf(pat) >= 0; } catch (e) { return false; } };
+      try {
+        const d = Object.getOwnPropertyDescriptor(Location.prototype, 'href');
+        Object.defineProperty(Location.prototype, 'href', { configurable: true,
+          get() { return d.get.call(this); },
+          set(v) { if (bad(v)) return; return d.set.call(this, v); } });
+        const a = Location.prototype.assign, r = Location.prototype.replace;
+        Location.prototype.assign = function (v) { if (bad(v)) return; return a.call(this, v); };
+        Location.prototype.replace = function (v) { if (bad(v)) return; return r.call(this, v); };
+      } catch (e) { try { (window.__apiReconFailures__ = window.__apiReconFailures__ || []).push('login-guard inject: ' + (e && e.message)); } catch (_) {} }
+    }, cfg.loginUrlPattern);
+  } catch (e) { recordFailure('login-guard evaluateOnNewDocument', e); }
 
   await page.setRequestInterception(true);
   page.on('request', async (req) => {
@@ -185,13 +225,14 @@ function neutralize(txt, n) {
   }
 
   // boot
-  await page.goto(cfg.baseUrl, { waitUntil: cfg.waitUntil, timeout: 45000 }).catch(e => console.log('[goto]', e.message));
+  await page.goto(cfg.baseUrl, { waitUntil: cfg.waitUntil, timeout: 45000 }).catch(e => { recordFailure('goto baseUrl', e); console.log('[goto]', e.message); });
   await new Promise(r => setTimeout(r, cfg.waitMs));
   const shell = await page.evaluate(() => ({
     url: location.href,
     loginForm: !!document.querySelector('input[type=password]'),
     links: [...document.querySelectorAll('a[href^="/"]')].map(a => a.getAttribute('href'))
   }));
+  await collectPageFailures('boot');
   console.log(`[*] after boot: url=${shell.url}  loginForm=${shell.loginForm}`);
   if (shell.loginForm) console.log('[!] still on login — recheck render-gate facts (cookies/localStorage) in config');
 
@@ -200,8 +241,9 @@ function neutralize(txt, n) {
   const perRoute = {};
   for (const rt of routes) {
     const before = rec.length;
-    try { await page.goto(origin + rt, { waitUntil: cfg.waitUntil, timeout: cfg.routeTimeout }); } catch (e) {}
+    try { await page.goto(origin + rt, { waitUntil: cfg.waitUntil, timeout: cfg.routeTimeout }); } catch (e) { recordFailure('goto ' + rt, e); }
     await new Promise(r => setTimeout(r, cfg.perRouteMs));
+    await collectPageFailures(rt);
     const fresh = [...new Set(rec.slice(before).map(r => r.m + ' ' + r.u))];
     perRoute[rt] = fresh;
   }
@@ -210,7 +252,7 @@ function neutralize(txt, n) {
   const wsUniq = [...new Set(ws.map(f => f.url))].filter(Boolean).sort();
   const outdir = path.dirname(process.argv[2] || '.');
   fs.writeFileSync(path.join(outdir, 'runtime_api.json'),
-    JSON.stringify({ shell, uniq, perRoute, rec, ws, wsEndpoints: wsUniq, sse: [...sse] }, null, 2));
+    JSON.stringify({ shell, uniq, perRoute, rec, ws, wsEndpoints: wsUniq, sse: [...sse], failures }, null, 2));
 
   // merge with static
   let merged = new Set(uniq.map(x => x.split(' ')[1]));
@@ -222,6 +264,7 @@ function neutralize(txt, n) {
   console.log(`[+] chunks seen at runtime: ${chunks.size}`);
   if (cfg.recordWs) console.log(`[+] websocket endpoints: ${wsUniq.length} (${ws.length} frames) | SSE endpoints: ${sse.size}`);
   if (cfg.captureResponses) console.log(`[+] response bodies captured for ${rec.filter(r => r.resp != null).length}/${rec.length} calls`);
+  if (failures.length) console.log(`[!] failures recorded: ${failures.length} (stages: ${[...new Set(failures.map(f => f.stage))].join(', ')}) -> runtime_api.json:failures`);
   console.log(`[+] merged unique paths: ${merged.size}  -> api_merged.txt`);
   console.log(`[+] full detail -> runtime_api.json (per-route + bodies + ws frames + sse)`);
   await browser.close();

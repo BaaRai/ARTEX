@@ -1,5 +1,7 @@
-// Fetch-based SSE keeps bearer credentials in headers, including across origins.
-// Native EventSource cannot set Authorization and would put the session in a URL.
+// Fetch-based SSE authenticates with the HttpOnly session cookie, which the
+// browser attaches when credentials are included — same-origin in production
+// and to the loopback backend in dev. No credential is read by script or put
+// in the URL (native EventSource would need one of those).
 const MAX_EVENT_CHARS = 8 * 1024 * 1024;
 
 export class SSEParser {
@@ -83,7 +85,6 @@ export class SSEStream extends EventTarget {
 
   constructor(
     private url: string,
-    private getToken: () => string | null,
     private unauthorized: () => void,
   ) {
     super();
@@ -108,13 +109,14 @@ export class SSEStream extends EventTarget {
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const headers: Record<string, string> = { Accept: "text/event-stream" };
-      const token = this.getToken();
-      if (token) headers.Authorization = `Bearer ${token}`;
       if (this.lastEventID) headers["Last-Event-ID"] = this.lastEventID;
       const response = await fetch(this.url, {
         headers,
         signal: this.controller.signal,
-        credentials: "same-origin",
+        // "include" sends the HttpOnly session cookie same-origin (production)
+        // and cross-origin to the loopback dev backend (:8787 from :3000),
+        // where the API's CORS reflects the loopback origin with credentials.
+        credentials: "include",
         cache: "no-store",
         redirect: "error",
       });

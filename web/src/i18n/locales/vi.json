@@ -2938,5 +2938,9 @@
   "Last completed pass: {time}": "Lần xử lý hoàn tất gần nhất: {time}",
   "Configure an available LLM profile to run Dreamer.": "Hãy cấu hình một hồ sơ LLM khả dụng để chạy Dreamer.",
   "The last attempt did not complete. It will retry within the normal limits.": "Lần thử gần nhất chưa hoàn tất. Hệ thống sẽ thử lại trong giới hạn thông thường.",
-  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer"
+  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer",
+  "Failed to check server health: {error}": "Kiểm tra tình trạng máy chủ thất bại: {error}",
+  "Failed to load finding {id}: {error}": "Tải phát hiện {id} thất bại: {error}",
+  "Detect failed: {error}": "Phát hiện thất bại: {error}",
+  "Failed to save to local storage: {error}": "Lưu vào lưu trữ cục bộ thất bại: {error}"
 }

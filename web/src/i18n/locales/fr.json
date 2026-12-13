@@ -2938,5 +2938,9 @@
   "Last completed pass: {time}": "Dernier passage terminé : {time}",
   "Configure an available LLM profile to run Dreamer.": "Configurez un profil LLM disponible pour exécuter Dreamer.",
   "The last attempt did not complete. It will retry within the normal limits.": "La dernière tentative n’a pas abouti. Une nouvelle tentative respectera les limites habituelles.",
-  "View Dreamer candidates": "Voir les propositions de Dreamer"
+  "View Dreamer candidates": "Voir les propositions de Dreamer",
+  "Failed to check server health: {error}": "Échec de la vérification de l'état du serveur : {error}",
+  "Failed to load finding {id}: {error}": "Échec du chargement du constat {id} : {error}",
+  "Detect failed: {error}": "Échec de la détection : {error}",
+  "Failed to save to local storage: {error}": "Échec de l'enregistrement dans le stockage local : {error}"
 }

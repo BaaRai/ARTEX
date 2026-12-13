@@ -74,6 +74,14 @@ func applyTaskLLMContext(
 	chain []TaskLLMProfile,
 ) {
 	t.LLMProfileID = legacyProfileID
+	// Telemetry: llm_profile_id is the compatibility alias of
+	// active_llm_profile_id (see tasks.go). A task whose legacy pin is set
+	// while it has no task_llm_profiles chain is the state that still
+	// relies on the alias alone; count those hydrations for the sunset
+	// criterion in settings.go (LegacyUsage).
+	if legacyProfileID != nil && len(chain) == 0 {
+		noteLegacyTaskProfileWithoutChain()
+	}
 	t.ActiveLLMProfileID = activeProfileID
 	t.LLMChainRevision = revision
 	t.LLMProfileIDs = make([]int64, 0, len(chain))
@@ -222,8 +230,10 @@ ORDER BY task_id, id`, ids)
 	return nil
 }
 
-// taskLLMContext reads the compatibility profile, current cursor, and ordered
-// chain in one statement. Runtime chain edits commit atomically, and one SQL
+// taskLLMContext reads the compatibility (legacy llm_profile_id) profile,
+// current cursor, and ordered chain in one statement — see LegacyUsage in
+// settings.go for the alias's sunset criterion. Runtime chain edits commit
+// atomically, and one SQL
 // statement gives hydration one matching snapshot instead of a transient mix of
 // an old task cursor and a newly replaced chain (or vice versa).
 func (d *DB) taskLLMContext(taskID int64) (*int64, *int64, int64, []TaskLLMProfile, error) {

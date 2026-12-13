@@ -321,7 +321,7 @@ func TestPlannerProgressPausedWorkVisibleBeyondRecentWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	overview := NewToolSet(s, "planner").graphOverviewData()
+	overview := NewToolSet(s, "planner").graphOverviewData(context.Background())
 	data, err := json.Marshal(overview["paused_intents"])
 	if err != nil {
 		t.Fatal(err)

@@ -101,19 +101,33 @@ func extractDeclared(toolName string, input []byte) targetList {
 	var out targetList
 	switch toolName {
 	case "WebFetch":
-		u := declaredFields(input).URL
-		if t, ok := NormalizeTarget(u); ok {
+		f, derr := declaredFields(input)
+		if derr != nil {
+			out.malformed = true
+			out.scanStrings(input)
+		} else if t, ok := NormalizeTarget(f.URL); ok {
 			out.add(t)
-			out.urls = append(out.urls, strings.TrimSpace(u))
+			out.urls = append(out.urls, strings.TrimSpace(f.URL))
 		}
 	case "Bash", "shell_open", "Monitor":
-		out.scan(declaredFields(input).Command)
+		f, derr := declaredFields(input)
+		if derr != nil {
+			out.malformed = true
+			out.scanStrings(input)
+		} else {
+			out.scan(f.Command)
+		}
 	case "shell_send":
-		f := declaredFields(input)
-		out.scan(f.Text)
-		out.scan(f.Paste)
-		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
-			out.scan(decoded)
+		f, derr := declaredFields(input)
+		if derr != nil {
+			out.malformed = true
+			out.scanStrings(input)
+		} else {
+			out.scan(f.Text)
+			out.scan(f.Paste)
+			if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
+				out.scan(decoded)
+			}
 		}
 	default:
 		out.scanStrings(input)
@@ -157,16 +171,24 @@ func decodeDeclaredHex(hexArgs []string) string {
 // declaredFields decodes the input into a struct, as the tools themselves do:
 // a key matches whatever its case and the last duplicate wins. The gate
 // therefore reads the value the tool will run, not another spelling of the key.
-func declaredFields(input []byte) declaredInput {
+func declaredFields(input []byte) (declaredInput, error) {
 	var in declaredInput
-	_ = json.Unmarshal(input, &in) // a field of another type is skipped, the others are kept
-	return in
+	// A field of another type is skipped and the others are kept, but the
+	// error is returned: callers for the gate treat any decode failure as
+	// an unreadable target and fail closed.
+	err := json.Unmarshal(input, &in)
+	return in, err
 }
 
 type targetList struct {
 	targets []Target
 	seen    map[Target]bool
 	urls    []string // the URLs that name a target, as written
+	// malformed is set when a declared url/command/text/paste/hex field
+	// could not be decoded into the shape the tool runs (a type mismatch):
+	// the extracted targets may then be wrong, so the gate must fail
+	// closed rather than treat the call as target-free.
+	malformed bool
 }
 
 func (l *targetList) add(t Target) {

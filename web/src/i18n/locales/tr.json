@@ -2938,5 +2938,9 @@
   "Last completed pass: {time}": "Son tamamlanan işlem: {time}",
   "Configure an available LLM profile to run Dreamer.": "Dreamer’ı çalıştırmak için kullanılabilir bir LLM profili yapılandırın.",
   "The last attempt did not complete. It will retry within the normal limits.": "Son deneme tamamlanmadı. Normal sınırlar içinde yeniden denenecek.",
-  "View Dreamer candidates": "Dreamer adaylarını görüntüle"
+  "View Dreamer candidates": "Dreamer adaylarını görüntüle",
+  "Failed to check server health: {error}": "Sunucu sağlığı kontrol edilemedi: {error}",
+  "Failed to load finding {id}: {error}": "{id} bulgusu yüklenemedi: {error}",
+  "Detect failed: {error}": "Algılama başarısız: {error}",
+  "Failed to save to local storage: {error}": "Yerel depolamaya kaydedilemedi: {error}"
 }

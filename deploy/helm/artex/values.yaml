@@ -2,9 +2,10 @@
 # Kubernetes sandbox backend (ARTEX_RUNNER_BACKEND=kubernetes). Every agent
 # command runs in a per-task worker pod behind its own egress-proxy pod. Needs
 # Kubernetes 1.31+ and a CNI that enforces NetworkPolicy. The release
-# namespace needs Pod Security "baseline" or looser: the panel and the runner
-# run as root with a few capabilities (see the templates); task pods meet
-# "restricted". Install one release per namespace, with nothing else in it:
+# namespace needs Pod Security "baseline" or looser: the panel (uid 10000)
+# and the runner (uid 10001) run non-root with a few targeted capabilities
+# each (see the templates for the per-capability justifications); task pods
+# meet "restricted". Install one release per namespace, with nothing else in it:
 # task pods run there, and the admission policies are what keep the runner
 # away from the other pods. Installing needs the right to create cluster-scoped
 # ValidatingAdmissionPolicies and their bindings (and to get RuntimeClasses
@@ -94,6 +95,15 @@ runner:
       memory: 512Mi
   nodeSelector: {}
   tolerations: []
+  # Supplemental group (gid) for a host engine socket, rendered only when set.
+  # The chart's runner uses the Kubernetes backend and never mounts
+  # /var/run/docker.sock, so leave this empty. It exists for parity with
+  # Compose's ARTEX_DOCKER_GID (docker-compose.yml): if you run the runner
+  # image with the Docker backend against a mounted socket, set it to the
+  # socket's gid as seen in the container (`stat -c %g /var/run/docker.sock`
+  # on a rootful host). A wrong gid fails safe: the runner simply cannot open
+  # the socket.
+  dockerGid: ""
 
 sandbox:
   # Optional RuntimeClass for task pods (gvisor, kata, ...). Its scheduling

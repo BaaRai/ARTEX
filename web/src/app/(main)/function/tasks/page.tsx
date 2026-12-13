@@ -3219,11 +3219,17 @@ function CreateTaskSheet({
     api
       .llmProfiles()
       .then((next) => dispatch({ type: "profilesLoaded", profiles: next }))
-      .catch(() => dispatch({ type: "profilesLoaded", profiles: [] }));
+      .catch((e) => {
+        dispatch({ type: "profilesLoaded", profiles: [] });
+        toast.error(t("Load failed: {error}", { error: (e as Error).message }));
+      });
     api
       .companies()
       .then((next) => dispatch({ type: "companiesLoaded", companies: next }))
-      .catch(() => dispatch({ type: "companiesLoaded", companies: [] }));
+      .catch((e) => {
+        dispatch({ type: "companiesLoaded", companies: [] });
+        toast.error(t("Load failed: {error}", { error: (e as Error).message }));
+      });
   }, []);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their

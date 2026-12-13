@@ -166,6 +166,6 @@ func (r *Recorder) recordContext(taskID, worker string, m ContextMetrics, usage 
 		Status:                 status,
 	})
 	if err != nil {
-		slog.Error("[llmcontext] insert failed", "err", err)
+		slog.Error("[llmcontext] insert failed", "task_id", taskID, "worker", worker, "model", r.model, "err", err)
 	}
 }

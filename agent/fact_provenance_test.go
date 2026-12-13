@@ -167,7 +167,7 @@ func TestFactProvenanceSurfaced(t *testing.T) {
 
 	planner := NewToolSet(s, "planner")
 	found := false
-	for _, m := range planner.graphOverviewData()["recent_facts"].([]map[string]any) {
+	for _, m := range planner.graphOverviewData(context.Background())["recent_facts"].([]map[string]any) {
 		if m["id"] == id {
 			want("recent_facts", m)
 			found = true
