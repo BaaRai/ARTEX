@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -164,6 +165,63 @@ func TestHardExhaustedBudgetSkipsFinalPlannerRound(t *testing.T) {
 	}
 	if !errors.Is(context.Cause(execCtx), agent.AbortSettleDrainTimeout) {
 		t.Fatalf("hard-exhausted settle did not cancel in-flight exec context: cause=%v", context.Cause(execCtx))
+	}
+}
+
+func TestDeadlineSettleHonorsHardBudget(t *testing.T) {
+	const hardCap = 270_000 // 250k configured + 20k wrap-up reserve
+	for _, tc := range []struct {
+		name        string
+		spent       int64
+		duringDrain int
+		wantResolve int
+		wantCause   error
+	}{
+		{name: "below cap", spent: hardCap - 1, wantResolve: 1},
+		{name: "at cap on entry", spent: hardCap, wantCause: agent.AbortSettleDrainTimeout},
+		{name: "last token during drain", spent: hardCap - 1, duringDrain: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := NewEngine(nil)
+				task := &Task{ID: "705"}
+				ledger := agent.NewBudgetLedger(agent.NewBudget(250_000, 0), agent.NewBudget(0, 0))
+				ledger.RestoreSpend(agent.Spend{Tokens: tc.spent})
+				e.budgets.Store(task.ID, ledger)
+				execCtx := e.execContextFor(t.Context(), task.ID)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				resolved := 0
+				e.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
+					resolved++
+					cancel() // stop at the resolver without calling a model
+					return nil, nil
+				})
+
+				if tc.duringDrain == 0 {
+					e.settleTask(ctx, task, false)
+				} else {
+					if !e.beginTaskOperation(task.ID) {
+						t.Fatal("could not register the in-flight operation")
+					}
+					done := make(chan struct{})
+					go func() {
+						e.settleTask(ctx, task, false)
+						close(done)
+					}()
+					synctest.Wait() // settlement is waiting for this operation
+					ledger.Record(llm.Usage{InputTokens: tc.duringDrain})
+					e.decInflight(task.ID)
+					<-done
+				}
+				if resolved != tc.wantResolve {
+					t.Errorf("planner resolutions = %d, want %d", resolved, tc.wantResolve)
+				}
+				if got := context.Cause(execCtx); !errors.Is(got, tc.wantCause) {
+					t.Errorf("exec cancellation cause = %v, want %v", got, tc.wantCause)
+				}
+			})
+		})
 	}
 }
 

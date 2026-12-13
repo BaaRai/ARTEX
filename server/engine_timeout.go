@@ -245,7 +245,8 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 		log.Printf("[deadline] task %s reached the timeout limit, entering the settle sequence", t.ID)
 	}
 
-	hardBudget := budget && e.budgetHardExhausted(t.ID)
+	// A deadline can win the race to settle an already over-budget task.
+	hardBudget := e.budgetHardExhausted(t.ID)
 	if hardBudget {
 		// Lifetime spend already exceeded budget + wrap-up reserve: cancel any
 		// in-flight planner/worker calls immediately instead of letting them burn
@@ -274,7 +275,7 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 	// its wrap-up reserve, skip the final planner round so an over-budget task never
 	// burns extra LLM calls while settling.
 	var met bool
-	if hardBudget || (budget && e.budgetHardExhausted(t.ID)) {
+	if hardBudget || e.budgetHardExhausted(t.ID) {
 		hardBudget = true
 		log.Printf("[budget] task %s lifetime spend exceeded hard ceiling, skipping final planner round", t.ID)
 	} else {
