@@ -123,6 +123,11 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 		result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
 		return jsonResult(result)
 	}
+	if isSandboxProxy(taskID, target.Host) {
+		result["status"] = "platform_proxy"
+		result["next_action"] = "this is the task's own egress proxy, which every command already goes through; it is not a target and needs no approval"
+		return jsonResult(result)
+	}
 	if store == nil {
 		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot persist an approval request; no access was granted"), nil
 	}
