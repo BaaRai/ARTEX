@@ -227,6 +227,19 @@ func (w *Worker) SetGateTraffic(l GateTrafficLookup) { w.gateTraffic = l }
 // SetWebSearch selects the web_search backend for this worker (off by default).
 func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
 
+// bashToolEnv layers the task's session identity over the proxy env (identity
+// lane T4): the ARTEX_IDENTITY_* vars ride into every Bash tool child process
+// and the worker-side identity shims turn them into per-bin flags when the
+// argv's origins match the engagement. Conversation-lane contexts yield nothing
+// extra (the IdentityEnvFor gate excludes them).
+func bashToolEnv(ctx context.Context, proxyAddr, caCert string) []string {
+	env := proxyEnv(proxyAddr, caCert)
+	for k, v := range intercept.IdentityEnvFor(ctx) {
+		env = append(env, k+"="+v)
+	}
+	return env
+}
+
 // proxyEnv builds the Bash-subprocess env that routes child-command HTTP through
 // the egress proxy (the recording MITM when capture is on, or the global proxy
 // directly when it is off) and, only when a MITM CA is present, makes the common
@@ -798,7 +811,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash subcommands' HTTP goes through the recording proxy + trusts its CA by
 		// default (tools need no -x/-k).
-		BashEnv:    append(proxyEnv(w.proxyAddr, w.proxyCACert), taskEnv(taskID)),
+		BashEnv:    append(bashToolEnv(ctx, w.proxyAddr, w.proxyCACert), taskEnv(taskID)),
 		WorkingDir: runDir,
 		MaxTurns:   w.turnCap(ctx), // 0 = unlimited (configurable in agent management); clamped by the intent budget
 		// Wall-clock budget, judged at turn boundaries without interrupting mid-flight;
