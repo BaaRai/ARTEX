@@ -19,24 +19,30 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
   const [egress, setEgress] = useState<TaskEgressGrant[]>([]);
   const [busy, setBusy] = useState(false);
   const loadedTaskID = useRef<string | null>(null);
+  const reqSeq = useRef(0);
 
   useEffect(() => {
     let live = true;
     if (loadedTaskID.current !== taskId) {
       loadedTaskID.current = taskId;
       setRows(null);
+      setEgress([]);
     }
     const load = () => {
-      api
+      const seq = ++reqSeq.current;
+      return api
         .taskScope(taskId)
         .then((result) => {
-          if (!live) return;
+          if (!live || seq !== reqSeq.current) return;
           setRows(Array.isArray(result.scope) ? result.scope : []);
           setEgress(Array.isArray(result.egress) ? result.egress : []);
         })
         // A 503 without an asset store is expected; an unknown list renders nothing.
         .catch(() => {
-          if (live) setRows([]);
+          if (live && seq === reqSeq.current) {
+            setRows([]);
+            setEgress([]);
+          }
         });
     };
     void load();
@@ -83,8 +89,10 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
     } finally {
       // Approve all can fail part way; always show what the server now holds, and a
       // failed refresh must not turn a successful approval into an error toast.
+      const seq = ++reqSeq.current;
       await api.taskScope(taskId).then(
         (result) => {
+          if (seq !== reqSeq.current) return;
           setRows(Array.isArray(result.scope) ? result.scope : []);
           // Approving a company row freezes its egress server-side; refresh the
           // grants too so the IPs it now covers stop being listed as pending.

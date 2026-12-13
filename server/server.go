@@ -2450,6 +2450,9 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if grants == nil {
+		grants = []db.ScopeEgress{}
+	}
 	writeJSON(w, 200, map[string]any{"scope": rows, "egress": grants})
 }
 
