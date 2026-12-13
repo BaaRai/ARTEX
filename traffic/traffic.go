@@ -1609,13 +1609,12 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		add("1=0")
 	}
 	if len(f.Hosts) > 0 {
-		placeholders := make([]string, len(f.Hosts))
-		args2 := make([]any, len(f.Hosts))
-		for i, h := range f.Hosts {
-			placeholders[i] = "?"
-			args2[i] = h
+		raw, err := json.Marshal(f.Hosts)
+		if err != nil {
+			add("1=0")
+		} else {
+			add("host IN (SELECT value FROM json_each(?))", string(raw))
 		}
-		add("host IN ("+strings.Join(placeholders, ",")+")", args2...)
 	}
 	if id := strings.TrimSpace(f.TaskID); id != "" {
 		add("task_id=?", id)
