@@ -189,6 +189,10 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 	default:
 		return out, fmt.Errorf("action must be pause|resume|resume_planning")
 	}
+	// Live clients (task header, task list) otherwise only see this state
+	// change on their next poll or page reload, unlike applyIntentControl's
+	// resume branch which already notifies.
+	t.Notify()
 	slog.Info("[task] task state changed", "task_id", t.ID, "action", map[string]string{"pause": "paused", "resume": "resumed", "resume_planning": "planning resumed"}[action])
 	return out, nil
 }
