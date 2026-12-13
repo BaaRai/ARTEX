@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -41,6 +42,7 @@ func TestSidecarCreatedOnPanelNetworkWhenCaptureChainSet(t *testing.T) {
 		_ = srv.Close()
 		_ = ln.Close()
 	})
+	wsRoot := t.TempDir()
 	b := NewDockerBackend(DockerConfig{
 		SocketPath:        sock,
 		MainNet:           "panel-net",
@@ -52,7 +54,7 @@ func TestSidecarCreatedOnPanelNetworkWhenCaptureChainSet(t *testing.T) {
 
 	// The fake answers 404 to most routes; what matters here is the recorded
 	// CREATE payload, so the returned error is tolerated.
-	_, _ = b.ensureTask(context.Background(), "12", []string{"kingss.bet"}, nil)
+	_, _ = b.ensureTask(context.Background(), "12", []string{"kingss.bet"}, nil, nil)
 
 	found := false
 	for _, body := range f.creates {
@@ -129,7 +131,7 @@ func TestWorkerCATrustResolvedViaContainerMountInspect(t *testing.T) {
 		WorkspaceRoot:     "/app/data/tasks",
 	})
 
-	_, _ = b.ensureTask(context.Background(), "12", []string{"kingss.bet"}, nil)
+	_, _ = b.ensureTask(context.Background(), "12", []string{"kingss.bet"}, nil, nil)
 
 	trust := false
 	for _, body := range f.creates {

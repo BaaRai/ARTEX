@@ -241,7 +241,18 @@ func judgeCredentialError(err error) bool {
 // inside is held to the same rules (an unclosed or double fence leaves extra
 // bytes behind and stays invalid).
 func parseClosedAnswers(text string) ([]db.JudgeAnswer, error) {
-	values, err := strictObject([]byte(strings.TrimSpace(text)))
+	text = strings.TrimSpace(text)
+	if strings.HasPrefix(text, "```") {
+		i := strings.IndexByte(text, '\n')
+		if i < 0 {
+			return nil, errors.New("not a JSON object")
+		}
+		text = strings.TrimSpace(text[i+1:])
+		if strings.HasSuffix(text, "```") {
+			text = strings.TrimSpace(strings.TrimSuffix(text, "```"))
+		}
+	}
+	values, err := strictObject([]byte(text))
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +281,7 @@ func parseClosedAnswers(text string) ([]db.JudgeAnswer, error) {
 		if r := []rune(ev); len(r) > EvidenceRuneLimit {
 			ev = string(r[:EvidenceRuneLimit]) + EvidenceTruncatedMarker
 		}
-		out = append(out, db.JudgeAnswer{ID: q.ID, Answer: *answer, Evidence: *evidence})
+		out = append(out, db.JudgeAnswer{ID: q.ID, Answer: *answer, Evidence: ev})
 	}
 	for k := range values {
 		return nil, fmt.Errorf("unexpected key %s", k)
@@ -278,9 +289,7 @@ func parseClosedAnswers(text string) ([]db.JudgeAnswer, error) {
 	return out, nil
 }
 
-// strictObject decodes exactly one JSON object with no duplicate key and
-// nothing after it, returning its raw values.
-// normalizeEvidence collapses every line break in the operator reply to spaces so
+// normalizeEvidence maps every line break (\r\n, \n, \r) to a single space so
 // the stored audit evidence stays one line even when a chatty model wraps its
 // reply. It is applied before the EvidenceRuneLimit check.
 func normalizeEvidence(s string) string {

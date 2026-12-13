@@ -251,6 +251,7 @@ RUN set -eux; \
     mkdir -p /workspace /home/exec; \
     chown -R 10001:10001 /workspace /home/exec
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
+COPY --from=wrap-build /out/artex-nmap /usr/local/bin/nmap
 # 0711 on /root lets the executor traverse into root's playwright browser cache
 # (same arrangement as the main image, whose stage-3 does this chmod too).
 RUN chmod 0755 /usr/local/bin/artex-exec-wrap && chmod 0711 /root
