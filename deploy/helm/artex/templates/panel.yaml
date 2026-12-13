@@ -40,6 +40,16 @@ spec:
       securityContext:
         seccompProfile:
           type: RuntimeDefault
+        # The panel runs as uid/gid 10000 (the image's artex user, distinct from
+        # the executor/worker 10001). fsGroup 10000 gives the panel group access
+        # to volume roots the provisioner created; OnRootMismatch keeps the
+        # kubelet from recursively re-grouping the shared sandbox volume (the
+        # runner pod uses its own fsGroup for the same volume).
+        runAsUser: 10000
+        runAsGroup: 10000
+        runAsNonRoot: true
+        fsGroup: 10000
+        fsGroupChangePolicy: OnRootMismatch
       {{- with .Values.panel.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -65,9 +75,12 @@ spec:
         # Provisioners often create the volume root world-writable (local-path
         # uses 0777). Agent processes (uid 10001) must not create entries at the
         # top of the data directory or read the keys, and the panel's isolation
-        # self-test refuses to start otherwise (#620). Owner is root, so chown
-        # needs CAP_CHOWN and chmod nothing more. The skills from the image are
-        # copied to a writable volume, root-owned as the self-test requires.
+        # self-test refuses to start otherwise (#620). Owner is the panel user
+        # (10000, not the executor 10001), so chown needs CAP_CHOWN and the
+        # chmod of the provisioner-owned /tmp needs CAP_FOWNER. The skills from
+        # the image are copied to a writable volume, panel-owned 0755: the
+        # executor (10001) can read but not change them, as the self-test
+        # requires.
         # That volume keeps what the panel wrote when the pod restarts: cp
         # replaces a link there instead of writing through it, and chown -h
         # changes links, not what they point to.
@@ -79,21 +92,27 @@ spec:
             - -c
             - |
               set -eu
-              chown -h 0:0 /app/data /app/keys
+              chown -h 10000:10000 /app/data /app/keys
               chmod 0755 /app/data
               chmod 0700 /app/keys
               chmod 1777 /tmp
               cp -Rp --remove-destination /app/skills/. /skills/
-              chown -hR 0:0 /skills
+              chown -hR 10000:10000 /skills
               chmod 0755 /skills
+          # Init-only root: this short-lived provisioner must chown volumes
+          # owned by the provisioner/other uids to 10000, which needs to be
+          # root (or hold effective CAP_CHOWN, unavailable to a non-root
+          # exec without file caps on /bin/sh). It exits before the main
+          # container starts; the panel itself always runs as 10000.
           securityContext:
             runAsUser: 0
             runAsGroup: 0
+            runAsNonRoot: false
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["CHOWN"]
+              add: ["CHOWN", "FOWNER"]
           resources:
             limits:
               cpu: 100m
@@ -176,19 +195,33 @@ spec:
               path: /api/health
               port: http
             periodSeconds: 20
-          # The panel starts as root and runs every agent process as uid/gid
-          # 10001 (-exec-uid); its startup self-test refuses to run when that
-          # drop cannot isolate agents, so it cannot use runAsNonRoot. It keeps
-          # only the capabilities the drop and its run directories need.
-          # Writable: the data, keys, sandbox and skills volumes and /tmp.
+          # The panel runs as uid/gid 10000 (the image's artex user, distinct
+          # from the executor/worker 10001 it drops agent processes to:
+          # server/execpriv.go) and keeps only the capabilities those drops,
+          # its run-directory chown/chmod sites and the killswitch need, one
+          # per site: CHOWN + FOWNER + DAC_OVERRIDE (run/spill/script dir and
+          # key/CA lockdown in server/execpriv_unix.go and traffic/cakey_unix.go),
+          # SETUID + SETGID (dropping agent children to 10001), KILL +
+          # SYS_PTRACE (signalling executor processes and reading their
+          # /proc/<pid>/{cwd,environ}, server/killswitch_unix.go). Its startup
+          # self-test still refuses to run when that isolation does not hold.
+          # Writable: the data, keys, sandbox and skills volumes, /home/artex
+          # (the image HOME, on the tmp volume) and /tmp.
+          # allowPrivilegeEscalation must stay true: with it false the
+          # kernel ignores the panel binary's file capabilities, and the
+          # non-root panel (10000) would have no effective
+          # CHOWN/SETUID/... and fail its isolation self-test at start.
+          # File caps exist only on /app/artex; the bounding set below is
+          # the ceiling (see Dockerfile).
           securityContext:
-            runAsUser: 0
-            runAsGroup: 0
-            allowPrivilegeEscalation: false
+            runAsUser: 10000
+            runAsGroup: 10000
+            runAsNonRoot: true
+            allowPrivilegeEscalation: true
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"]
+              add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL", "SYS_PTRACE"]
           resources:
             {{- toYaml .Values.panel.resources | nindent 12 }}
           volumeMounts:
@@ -198,6 +231,10 @@ spec:
               mountPath: /app/keys
             - name: tmp
               mountPath: /tmp
+            # The image sets HOME=/home/artex; with a read-only root filesystem
+            # it must live on the writable tmp volume.
+            - name: tmp
+              mountPath: /home/artex
             - name: skills
               mountPath: /app/skills
             - name: sandbox

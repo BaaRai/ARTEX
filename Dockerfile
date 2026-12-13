@@ -167,7 +167,7 @@ FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1
 ARG TARGETARCH
 # Common tools: ripgrep / curl / vim, plus a set of recon staples (add/remove as needed).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
+      ca-certificates ripgrep curl wget vim git jq unzip xz-utils libcap2-bin \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
       arp-scan arping fping iproute2 netdiscover net-tools nfs-common \
       python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd \
@@ -311,8 +311,12 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
     && rm -rf /var/lib/apt/lists/*
 # Agent processes run as the executor with HOME and XDG_CACHE_HOME in the data
 # directory (server/execpriv_unix.go); the browsers installed above stay in root's
-# cache, which /root's 0711 lets the executor reach.
-ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
+# cache, which /root's 0711 lets the executor reach. The panel itself runs as
+# the unprivileged artex user below (never root); its HOME is /home/artex, created
+# owned by that user, so nothing the panel writes needs /root (Helm mounts a
+# writable tmp volume there; in Compose the rootfs is writable).
+ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright \
+    HOME=/home/artex
 WORKDIR /app
 # A passwd and group entry for the agent executor (the default -exec-uid and
 # -exec-gid, 10001). Agent processes and stdio MCP servers run as that uid, and
@@ -322,6 +326,23 @@ WORKDIR /app
 RUN groupadd --gid 10001 artex-exec \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app/data/exec-home \
        --shell /usr/sbin/nologin artex-exec
+# The panel user (uid/gid 10000): the process that runs this image (USER below).
+# It must NOT be the executor uid 10001: the local-exec isolation model is that
+# agent processes (10001) cannot read the panel's keys, config or process, which
+# only holds while the panel's uid differs from the executor's (server/execpriv.go,
+# server/isolation_unix.go). 10001 stays the executor/worker identity, shared with
+# the runner and the per-task worker containers. The panel keeps only the targeted
+# capabilities its uid operations need, granted by the deployment (cap_drop ALL +
+# cap_add in docker-compose.yml, capabilities in the Helm chart): CHOWN/FOWNER/
+# DAC_OVERRIDE for the run-directory, key and CA lockdown chown/chmod sites in
+# server/execpriv_unix.go and traffic/cakey_unix.go, SETUID/SETGID for dropping
+# agent children to the executor, KILL + SYS_PTRACE for the killswitch's /proc
+# scan and signals of executor processes (server/killswitch_unix.go). No other
+# capability and no setuid helper: they are granted to the panel binary as
+# file capabilities below (the only file-capped binary in the image).
+RUN groupadd --gid 10000 artex \
+    && useradd --uid 10000 --gid 10000 --create-home --home-dir /home/artex \
+       --shell /usr/sbin/nologin artex
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
@@ -330,12 +351,27 @@ COPY --from=build /out/artex /app/artex
 COPY start.sh /app/start.sh
 RUN chmod 0711 /app \
     && chmod +x /app/artex /app/start.sh \
+    && mkdir -p -m 0755 /app/data \
     && mkdir -p -m 0700 /app/keys \
+    && chown 10000:10000 /app/data /app/keys \
     && chmod 0711 /root
 # No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an
 # agent process runs as the executor and must not regain root through one, even
 # when the container runs without docker-compose.yml's no-new-privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+# File capabilities on the panel binary ONLY: the panel runs as uid 10000, and
+# a non-root exec clears the effective set unless the binary carries file
+# caps (bounded by the container's cap_add set) — server/execpriv.go checks
+# CapEff and names anything missing. This is why the panel service must NOT
+# set no-new-privileges (that makes the kernel ignore file caps). No other
+# binary in the image carries file caps, and agent children lose them when
+# the drop shim setuids to the executor and execs the real program. A build
+# environment that cannot set file caps (some rootless builders) warns here;
+# the panel then fails its isolation check loudly at start instead of
+# silently running agent processes with the panel's identity.
+RUN setcap 'cap_chown,cap_setgid,cap_setuid,cap_kill,cap_sys_ptrace,cap_fowner,cap_dac_override+ep' /app/artex \
+    || echo "WARN: setcap on /app/artex failed in this build environment; the panel will report missing capabilities at startup" \
+    && getcap /app/artex || true
 COPY skills/ /app/skills/
 # Declared last: an ARG is part of the cache key of every RUN after it, and the
 # revision changes on each commit, so declaring it earlier rebuilt the whole stage.
@@ -345,7 +381,13 @@ LABEL org.opencontainers.image.title="ARTEX" \
       org.opencontainers.image.version="${ARTEX_VERSION}" \
       org.opencontainers.image.revision="${ARTEX_REVISION}"
 # persistence points: data/ (traffic index, task files, transcripts) and keys/ (jwt.key, secret.key, via ARTEX_JWT_KEY_DIR)
+# Created and chowned above (10000:10000) so a named volume's first use copies up
+# panel-writable directories; bind mounts keep the host directory's ownership, so
+# a host data/keys dir must be writable by uid 10000 (see docs/SANDBOX.md).
 VOLUME ["/app/data", "/app/keys"]
 EXPOSE 8787 8788
+# Non-root panel (see the artex user above). start.sh needs no privilege: it only
+# execs ./artex and forwards signals to it.
+USER 10000:10000
 ENTRYPOINT ["/app/start.sh"]
 CMD ["-addr", ":8787", "-proxy", ":8788"]

@@ -10,7 +10,7 @@ const output = ts.transpileModule(readFileSync(new URL("../src/lib/auth.ts", imp
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-test("HTTPS marks the session cookie Secure while local HTTP remains usable", () => {
+test("HTTPS marks the marker cookie Secure while local HTTP remains usable", () => {
   for (const protocol of ["https:", "http:"]) {
     const storage = new Map();
     const document = { cookie: "" };
@@ -19,10 +19,17 @@ test("HTTPS marks the session cookie Secure while local HTTP remains usable", ()
       exports,
       document,
       window: { location: { protocol } },
-      localStorage: { setItem: (k, v) => storage.set(k, v) },
+      localStorage: {
+        setItem: (k, v) => storage.set(k, v),
+        getItem: (k) => storage.get(k) ?? null,
+        removeItem: (k) => storage.delete(k),
+      },
     });
+    // Even if a caller hands setToken the login token, nothing credential-
+    // bearing is persisted: the session is the server's HttpOnly cookie.
     exports.auth.setToken("synthetic-session");
-    assert.equal(storage.get("artex_token"), "synthetic-session");
+    assert.equal(storage.has("artex_token"), false);
+    assert.ok(document.cookie.startsWith("artex_token=1;"), document.cookie);
     assert.equal(document.cookie.includes("; Secure"), protocol === "https:");
     assert.ok(document.cookie.includes("SameSite=Lax"));
   }
@@ -36,10 +43,14 @@ test("the route-guard cookie is a marker and never carries the session token", (
     exports,
     document,
     window: { location: { protocol: "https:" } },
-    localStorage: { setItem: (k, v) => storage.set(k, v) },
+    localStorage: {
+      setItem: (k, v) => storage.set(k, v),
+      getItem: (k) => storage.get(k) ?? null,
+      removeItem: (k) => storage.delete(k),
+    },
   });
   exports.auth.setToken("synthetic.session.token");
-  assert.equal(storage.get("artex_token"), "synthetic.session.token");
+  assert.equal(storage.has("artex_token"), false);
   assert.ok(document.cookie.startsWith("artex_token=1;"), document.cookie);
   assert.ok(!document.cookie.includes("synthetic"), document.cookie);
 });
@@ -56,7 +67,8 @@ const sources = {
   "@/lib/api": transpile("../src/lib/api.ts"),
 };
 
-// browser loads the API client against a fake browser with a stored session.
+// browser loads the API client against a fake browser holding a leftover
+// pre-migration token in localStorage; the client must ignore it.
 // respond(url, init) returns { status, body } for each request.
 function browser(respond, protocol = "https:") {
   const storage = new Map([["artex_token", "synthetic-session"]]);
@@ -192,7 +204,7 @@ test("HAR export keeps the active company and other traffic filters", async () =
   }
 });
 
-test("apiFetch sends the bearer token and keeps the caller's headers", async () => {
+test("apiFetch sends no bearer token, sends the CSRF header and keeps the caller's headers", async () => {
   const b = browser(() => ({ status: 200, body: "{}" }));
   const r = await b.apiFetch("/intercept/tool-config", {
     method: "PUT",
@@ -201,7 +213,10 @@ test("apiFetch sends the bearer token and keeps the caller's headers", async () 
   assert.equal(r.status, 200);
   assert.equal(b.requests[0].url, "/api/intercept/tool-config");
   assert.equal(b.requests[0].init.method, "PUT");
-  assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
+  // Authentication is the HttpOnly cookie (credentials same-origin, asserted
+  // below); the leftover localStorage token is never read or sent.
+  assert.equal(b.requests[0].init.headers.Authorization, undefined);
+  assert.equal(b.requests[0].init.headers["X-Requested-With"], "XMLHttpRequest");
   assert.equal(b.requests[0].init.headers["Content-Type"], "application/json");
   assert.equal(b.window.location.href, "/tasks");
 });
@@ -250,7 +265,8 @@ for (const [name, call] of Object.entries(callers)) {
     await assert.rejects(call(b), /^Error: Unauthorized$/);
     assert.equal(b.requests.length, 1);
     assert.ok(b.requests[0].url.startsWith("/api/"), b.requests[0].url);
-    assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
+    assert.equal(b.requests[0].init.headers.Authorization, undefined);
+    assert.equal(b.requests[0].init.headers["X-Requested-With"], "XMLHttpRequest");
     assert.equal(b.storage.has("artex_token"), false);
     assert.ok(b.document.cookie.includes("max-age=0"), b.document.cookie);
     assert.equal(b.window.location.href, "/login");
@@ -266,7 +282,7 @@ for (const [name, call] of Object.entries(callers)) {
     assert.ok(err instanceof b.ApiError);
     assert.equal(err.status, 403);
     assert.equal(err.message, "Forbidden");
-    assert.equal(b.storage.get("artex_token"), "synthetic-session");
+    assert.ok(!b.document.cookie.includes("max-age=0"), b.document.cookie);
     assert.equal(b.window.location.href, "/tasks");
   });
 }
@@ -292,13 +308,13 @@ test("other errors from http() are unchanged", async () => {
   assert.equal(b.window.location.href, "/tasks");
 });
 
-test("openSSE wires the token getter and clearSession into SSEStream", () => {
+test("openSSE wires clearSession into SSEStream; the stream authenticates by cookie", () => {
   const b = browser(() => assert.fail("no request expected"));
   b.openSSE("/events");
   assert.equal(b.sseCalls.length, 1);
-  const [url, getToken, unauthorized] = b.sseCalls[0];
+  const [url, unauthorized] = b.sseCalls[0];
   assert.equal(url, "/events");
-  assert.equal(getToken, b.getToken);
+  assert.equal(b.sseCalls[0].length, 2);
   assert.equal(unauthorized, b.clearSession);
 });
 
@@ -311,7 +327,7 @@ test("a 401 from /auth/login keeps the session and reports the server message", 
   assert.ok(err instanceof b.ApiError, String(err));
   assert.equal(err.status, 401);
   assert.equal(err.message, "Incorrect username or password");
-  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+  assert.ok(!b.document.cookie.includes("max-age=0"), b.document.cookie);
   assert.equal(b.window.location.href, "/tasks");
   assert.ok(!b.document.cookie.includes("max-age=0"), b.document.cookie);
 });
@@ -323,7 +339,7 @@ test("a 401 from /auth/login without a JSON body falls back to Unauthorized", as
     (e) => e,
   );
   assert.ok(err instanceof b.ApiError && err.status === 401 && err.message === "Unauthorized", String(err));
-  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+  assert.ok(!b.document.cookie.includes("max-age=0"), b.document.cookie);
   assert.equal(b.window.location.href, "/tasks");
 });
 
@@ -336,7 +352,7 @@ test("changePassword keeps the session on a wrong current password", async () =>
   assert.ok(err instanceof b.ForbiddenError, String(err));
   assert.equal(err.status, 403);
   assert.equal(err.message, "Current password is wrong");
-  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+  assert.ok(!b.document.cookie.includes("max-age=0"), b.document.cookie);
   assert.equal(b.window.location.href, "/tasks");
 });
 

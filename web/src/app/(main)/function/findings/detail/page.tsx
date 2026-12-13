@@ -71,6 +71,8 @@ function FindingDetailInner() {
   const contextTaskId = searchParams.get("context_task") ?? "";
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
+  // Distinguishes a load failure (network/5xx) from a genuine not-found.
+  const [loadError, setLoadError] = React.useState("");
   const [tab, setTab] = useQueryState("tab", "overview", ["overview", "lineage"]);
 
   const load = React.useCallback(() => {
@@ -78,10 +80,14 @@ function FindingDetailInner() {
       setLoaded(true);
       return;
     }
+    setLoadError("");
     api
       .getFinding(id, contextTaskId || undefined)
       .then((f) => setFinding(f))
-      .catch(() => setFinding(null))
+      .catch((e: Error) => {
+        setFinding(null);
+        setLoadError(e.message);
+      })
       .finally(() => setLoaded(true));
   }, [contextTaskId, id]);
   React.useEffect(() => {
@@ -142,7 +148,13 @@ function FindingDetailInner() {
   if (!finding) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">{loaded ? t("Finding {id} not found", { id }) : t("Loading…")}</p>
+        <p className="text-muted-foreground">
+          {loaded
+            ? loadError
+              ? t("Failed to load finding {id}: {error}", { id, error: loadError })
+              : t("Finding {id} not found", { id })
+            : t("Loading…")}
+        </p>
         {loaded && (
           <Button asChild variant="outline">
             <Link href={backHref}>

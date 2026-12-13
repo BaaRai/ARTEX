@@ -58,8 +58,19 @@ async function start() {
   } catch (e) {
     return { ok: false, error: `attach failed: ${e.message}` };
   }
-  await chrome.debugger.sendCommand({ tabId }, "Network.enable", {});
-  session = { ...session, capturing: true, tabId, queue: [], requests: new Map(), ingested: 0, failed: 0, lastError: "" };
+  try {
+    await chrome.debugger.sendCommand({ tabId }, "Network.enable", {});
+  } catch (e) {
+    try {
+      await chrome.debugger.detach({ tabId });
+    } catch (_) {
+      // best effort: the tab may already be gone
+    }
+    return { ok: false, error: `Network.enable failed: ${e.message}` };
+  }
+  // Preserve any queued (unsent) entries across a restart; only reset the
+  // in-flight request map and the counters, as before.
+  session = { ...session, capturing: true, tabId, requests: new Map(), ingested: 0, failed: 0, lastError: "" };
   chrome.action.setBadgeText({ text: "REC" });
   chrome.action.setBadgeBackgroundColor({ color: "#c2410c" });
   await saveState();
@@ -68,7 +79,7 @@ async function start() {
 
 async function stop() {
   if (session.capturing && session.tabId != null) {
-    await flush();
+    await flushAll();
     try {
       await chrome.debugger.sendCommand({ tabId: session.tabId }, "Network.disable", {});
       await chrome.debugger.detach({ tabId: session.tabId });
@@ -90,7 +101,12 @@ function skipBody(mimeType) {
 
 function truncate(s) {
   if (s.length <= MAX_BODY) return s;
-  return s.slice(0, MAX_BODY) + "\n... [truncated by extension]";
+  let end = MAX_BODY;
+  // Drop a trailing lone high surrogate so the slice does not split a
+  // surrogate pair (which would corrupt the truncated body).
+  const code = s.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return s.slice(0, end) + "\n... [truncated by extension]";
 }
 
 async function queueExchange(info, response) {
@@ -166,6 +182,25 @@ async function flush() {
   await saveState();
 }
 
+// Drain the whole queue in FLUSH_AT batches. flush() itself only sends one
+// batch and requeues it (capped at 200) on failure, so loop until the queue
+// is empty. Break when a batch makes no progress (queue length and the
+// ingested/failed counters unchanged) — e.g. the server is down and the same
+// batch keeps coming back — so this never spins forever.
+async function flushAll() {
+  while (session.queue.length > 0) {
+    const beforeQueued = session.queue.length;
+    const beforeIngested = session.ingested;
+    const beforeFailed = session.failed;
+    await flush();
+    const progressed =
+      session.queue.length < beforeQueued ||
+      session.ingested !== beforeIngested ||
+      session.failed !== beforeFailed;
+    if (!progressed) break;
+  }
+}
+
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (!session.capturing || !source.tabId || source.tabId !== session.tabId) return;
   if (method === "Network.requestWillBeSent") {
@@ -231,7 +266,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         sendResponse(await stop());
         return;
       case "flushNow":
-        await flush();
+        await flushAll();
         sendResponse(await stateSnapshot());
         return;
       default:

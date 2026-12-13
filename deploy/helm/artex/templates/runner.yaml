@@ -87,6 +87,23 @@ spec:
       securityContext:
         seccompProfile:
           type: RuntimeDefault
+        # The runner runs as uid/gid 10001 (the image user, also the worker
+        # identity it chowns task directories to). fsGroup 10001 gives it group
+        # access to the sandbox volume root its init container creates task
+        # directories under; OnRootMismatch keeps the kubelet from recursively
+        # re-grouping the volume it shares with the panel pod (fsGroup 10000).
+        {{- /* dockerGid: supplemental group of a host engine socket. The chart's
+          Kubernetes backend dials the API server, never a socket, so this is
+          empty by default; set it only if you run the runner image with the
+          Docker backend and a mounted socket (stat -c %g on the socket). */}}
+        {{- with .Values.runner.dockerGid }}
+        supplementalGroups: [{{ . }}]
+        {{- end }}
+        runAsUser: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
       {{- with .Values.runner.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -96,9 +113,13 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       initContainers:
-        # tasks/ and egress-audit/ must be real root-owned directories: a
-        # symlink there would redirect the sub path of every task pod. chown -h
-        # does not follow one made after the check (mkdir -p and chmod do).
+        # tasks/ and egress-audit/ must be real directories owned by the runner
+        # user (10001): a symlink there would redirect the sub path of every
+        # task pod. chown -h does not follow one made after the check (mkdir -p
+        # and chmod do). CAP_CHOWN covers a pre-existing root-owned directory
+        # from an older release. The panel re-tightens these parents to
+        # root:root 0755 at its own start-up (server/execpriv_unix.go); the
+        # runner's DAC_OVERRIDE covers creating task directories under them.
         - name: sandbox-dirs
           image: {{ include "artex.image" (list . .Values.images.runner) | quote }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
@@ -110,12 +131,15 @@ spec:
               for d in tasks egress-audit; do
                 if [ -L "/sandbox/$d" ]; then echo "/sandbox/$d is a symlink" >&2; exit 1; fi
                 mkdir -p "/sandbox/$d"
-                chown -h 0:0 "/sandbox/$d"
+                chown -h 10001:10001 "/sandbox/$d"
                 chmod 0755 "/sandbox/$d"
               done
+          # Init-only root (see panel.yaml): chowns the sandbox dirs to
+          # 10001 and exits; the runner itself always runs as 10001.
           securityContext:
             runAsUser: 0
             runAsGroup: 0
+            runAsNonRoot: false
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
@@ -205,16 +229,24 @@ spec:
             tcpSocket:
               port: runner
             periodSeconds: 20
-          # Root only to chown each new task directory to 10001 (prepareDirs):
-          # CAP_CHOWN and nothing else, read-only root filesystem.
+          # Non-root (10001, the worker identity): CHOWN only to chown each new
+          # task directory to 10001 (prepareDirs) and DAC_OVERRIDE only to
+          # create task directories under the panel-owned 0755 tasks/ and
+          # egress-audit/ parents. Read-only root filesystem, no privilege
+          # escalation, seccomp RuntimeDefault at pod level.
+          # allowPrivilegeEscalation stays true so the runner binary's
+          # file capabilities (CHOWN, DAC_OVERRIDE — the only ones in its
+          # image) take effect for the non-root runner; with it false the
+          # kernel ignores them. Bounding set below is the ceiling.
           securityContext:
-            runAsUser: 0
-            runAsGroup: 0
-            allowPrivilegeEscalation: false
+            runAsUser: 10001
+            runAsGroup: 10001
+            runAsNonRoot: true
+            allowPrivilegeEscalation: true
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["CHOWN"]
+              add: ["CHOWN", "DAC_OVERRIDE"]
           resources:
             {{- toYaml .Values.runner.resources | nindent 12 }}
           volumeMounts:

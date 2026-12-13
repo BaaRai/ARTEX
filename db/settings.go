@@ -5,11 +5,86 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
+
+// Legacy compatibility telemetry for the two fallbacks instrumented in
+// this package: MovePasswordSetting (settings.go, below) and the
+// llm_profile_id pin read in task_context.go. Sunset criteria (date-free,
+// counter-tied; see docs/legacy-compat.md):
+//   - PasswordSettingMoves: remove MovePasswordSetting and the password
+//     setting it drains when moves stay 0 for one full release cycle.
+//   - PasswordSettingReplacements: remove the legacyKey setting write
+//     (and the server's refusal of session-less tokens it drives) when
+//     replacements stay 0 for one full release cycle.
+//   - TaskProfileWithoutChain: remove the llm_profile_id alias column
+//     when hydrations of a chain-less legacy pin stay 0 for one full
+//     release cycle (and no client sends llm_profile_id any more).
+var (
+	legacyPasswordSettingMoves        atomic.Int64
+	legacyPasswordSettingReplacements atomic.Int64
+	legacyTaskProfileWithoutChain     atomic.Int64 // incremented in task_context.go
+	legacyTaskArchiveRestores         atomic.Int64 // incremented in task_archives_restore.go
+	legacyPasswordMoveLog             sync.Once
+	legacyPasswordReplaceLog          sync.Once
+	legacyTaskProfileLog              sync.Once
+	legacyTaskArchiveLog              sync.Once
+)
+
+// LegacyUsageStats counts legacy fallback exercise since process start.
+type LegacyUsageStats struct {
+	PasswordSettingMoves        int64 `json:"password_setting_moves"`
+	PasswordSettingReplacements int64 `json:"password_setting_replacements"`
+	TaskProfileWithoutChain     int64 `json:"task_profile_without_chain"`
+	TaskArchiveLegacyRestores   int64 `json:"task_archive_legacy_restores"`
+}
+
+// LegacyUsage returns the db legacy fallback counters since process start.
+func LegacyUsage() LegacyUsageStats {
+	return LegacyUsageStats{
+		PasswordSettingMoves:        legacyPasswordSettingMoves.Load(),
+		PasswordSettingReplacements: legacyPasswordSettingReplacements.Load(),
+		TaskProfileWithoutChain:     legacyTaskProfileWithoutChain.Load(),
+		TaskArchiveLegacyRestores:   legacyTaskArchiveRestores.Load(),
+	}
+}
+
+func noteLegacyPasswordSettingMoved() {
+	legacyPasswordSettingMoves.Add(1)
+	legacyPasswordMoveLog.Do(func() {
+		slog.Warn("[db] legacy password setting moved onto the users table (MovePasswordSetting); sunset when LegacyUsage stays 0 for one full release, see docs/legacy-compat.md", "moves", legacyPasswordSettingMoves.Load())
+	})
+}
+
+func noteLegacyPasswordSettingReplaced() {
+	legacyPasswordSettingReplacements.Add(1)
+	legacyPasswordReplaceLog.Do(func() {
+		slog.Warn("[db] legacy password setting replaced an existing user hash (legacyKey written); sunset when LegacyUsage stays 0 for one full release, see docs/legacy-compat.md", "replacements", legacyPasswordSettingReplacements.Load())
+	})
+}
+
+// noteLegacyTaskArchiveV1Restore records an accepted format-v1 task
+// archive restore. Sunset: drop v1 support when this stays 0 for one full
+// release cycle (see docs/legacy-compat.md).
+func noteLegacyTaskArchiveV1Restore() {
+	legacyTaskArchiveRestores.Add(1)
+	legacyTaskArchiveLog.Do(func() {
+		slog.Warn("[db] restoring a legacy format-v1 task archive; sunset v1 support when LegacyUsage stays 0 for one full release, see docs/legacy-compat.md", "restores", legacyTaskArchiveRestores.Load())
+	})
+}
+
+func noteLegacyTaskProfileWithoutChain() {
+	legacyTaskProfileWithoutChain.Add(1)
+	legacyTaskProfileLog.Do(func() {
+		slog.Warn("[db] task carries only the legacy llm_profile_id pin (no task_llm_profiles chain); sunset when LegacyUsage stays 0 for one full release, see docs/legacy-compat.md", "hydrations", legacyTaskProfileWithoutChain.Load())
+	})
+}
 
 // Settings is a tiny key-value store for global app config the UI toggles at
 // runtime (e.g. traffic_capture). Missing keys fall back to caller defaults.
@@ -210,11 +285,13 @@ func (d *DB) MovePasswordSetting(hashKey, versionKey, legacyKey, username string
 	if err != nil {
 		return false, err
 	}
+	legacyReplaced := false
 	if hash != "" {
 		var id int64
 		var replaces bool
 		err := tx.QueryRow(`SELECT id, COALESCE(password_hash, '') NOT IN ('', $2) FROM users
 WHERE lower(username)=lower($1) AND source='local' FOR UPDATE`, username, hash).Scan(&id, &replaces)
+		legacyReplaced = replaces
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, fmt.Errorf("%w: no local user %q", ErrUserInvalid, username)
 		}
@@ -237,7 +314,16 @@ ON CONFLICT (key) DO UPDATE SET value = '1', updated_at = now()`, legacyKey); er
 			}
 		}
 	}
-	return hash != "", tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return hash != "", err
+	}
+	if hash != "" { // legacy password-setting move actually committed
+		noteLegacyPasswordSettingMoved()
+		if legacyReplaced {
+			noteLegacyPasswordSettingReplaced()
+		}
+	}
+	return hash != "", nil
 }
 
 // bumpPasswordVersion increments the password version in tx, starting at 1,

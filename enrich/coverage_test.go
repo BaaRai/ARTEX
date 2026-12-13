@@ -297,12 +297,14 @@ func TestDoDNSNilResolver(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestDoHTTPBadURL(t *testing.T) {
-	e := &Engine{client: &http.Client{}}
+	e := &Engine{}
+	e.client.Store(&http.Client{})
 	e.doHTTP(context.Background(), 1, "://") // must not panic
 }
 
 func TestDoHTTPRequestError(t *testing.T) {
-	e := &Engine{client: &http.Client{}}
+	e := &Engine{}
+	e.client.Store(&http.Client{})
 	// A nil context makes NewRequestWithContext return an error.
 	e.doHTTP(nil, 1, "https://example.com") //nolint:staticcheck // intentional nil ctx
 }
@@ -322,10 +324,10 @@ func TestDoHTTPIntegration(t *testing.T) {
 
 	e := &Engine{
 		as:     as,
-		client: ts.Client(),
 		jobs:   make(chan job, queueSize),
 		closed: make(chan struct{}),
 	}
+	e.client.Store(ts.Client())
 
 	e.doHTTP(context.Background(), 1, ts.URL)
 }
@@ -344,10 +346,10 @@ func TestDoHTTPLargeBody(t *testing.T) {
 
 	e := &Engine{
 		as:     as,
-		client: ts.Client(),
 		jobs:   make(chan job, queueSize),
 		closed: make(chan struct{}),
 	}
+	e.client.Store(ts.Client())
 
 	e.doHTTP(context.Background(), 1, ts.URL)
 }
@@ -363,22 +365,21 @@ func TestDoHTTPNoTitle(t *testing.T) {
 
 	e := &Engine{
 		as:     as,
-		client: ts.Client(),
 		jobs:   make(chan job, queueSize),
 		closed: make(chan struct{}),
 	}
+	e.client.Store(ts.Client())
 
 	e.doHTTP(context.Background(), 1, ts.URL)
 }
 
 func TestDoHTTPClientError(t *testing.T) {
-	e := &Engine{
-		client: &http.Client{
-			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-				return nil, fmt.Errorf("simulated network error")
-			}),
-		},
-	}
+	e := &Engine{}
+	e.client.Store(&http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("simulated network error")
+		}),
+	})
 	e.doHTTP(context.Background(), 1, "https://unreachable.test")
 }
 
@@ -428,10 +429,10 @@ func TestDoHTTPDeadDB(t *testing.T) {
 
 	e := &Engine{
 		as:     as,
-		client: ts.Client(),
 		jobs:   make(chan job, 8),
 		closed: make(chan struct{}),
 	}
+	e.client.Store(ts.Client())
 	e.doHTTP(context.Background(), 1, ts.URL)
 }
 
@@ -514,10 +515,10 @@ func TestWorkerProcessesHTTPJob(t *testing.T) {
 	e := &Engine{
 		as:     as,
 		resolv: nil,
-		client: ts.Client(),
 		jobs:   make(chan job, 8),
 		closed: make(chan struct{}),
 	}
+	e.client.Store(ts.Client())
 
 	go e.worker()
 
@@ -538,10 +539,10 @@ func TestWorkerProcessesHTTPJobDeadDB(t *testing.T) {
 	e := &Engine{
 		as:     as,
 		resolv: nil,
-		client: ts.Client(),
 		jobs:   make(chan job, 8),
 		closed: make(chan struct{}),
 	}
+	e.client.Store(ts.Client())
 
 	go e.worker()
 

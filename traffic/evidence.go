@@ -10,11 +10,80 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
+
+// Legacy-directory body fallback telemetry. Exchanges recorded before
+// bodies moved into SQLite carry a non-empty exchanges.path and are read
+// from the legacy on-disk tree (<dir>/<path>/request.http|response.http)
+// by readEvidence (evidence.go) and Get (traffic.go). Sunset criterion:
+// remove both fallback readers (and the path column) when LegacyUsage
+// stays at zero for one full release cycle AND no exchanges rows carry a
+// non-empty path — see docs/legacy-compat.md.
+var (
+	legacyEvidenceReads atomic.Int64
+	legacyGetReads      atomic.Int64
+	legacyArchiveReads  atomic.Int64
+	legacyHARReads      atomic.Int64
+	legacyEvidenceLog   sync.Once
+	legacyGetLog        sync.Once
+	legacyArchiveLog    sync.Once
+	legacyHARLog        sync.Once
+)
+
+// LegacyUsageStats counts legacy-directory body reads since process start.
+type LegacyUsageStats struct {
+	LegacyEvidenceReads int64 `json:"legacy_evidence_reads"`
+	LegacyGetReads      int64 `json:"legacy_get_reads"`
+	LegacyArchiveReads  int64 `json:"legacy_archive_reads"`
+	LegacyHARReads      int64 `json:"legacy_har_reads"`
+}
+
+// LegacyUsage returns the legacy-directory body fallback counters. They are
+// process-wide (shared by every Traffic store in the process), not
+// per-store like RewriteStats.
+func LegacyUsage() LegacyUsageStats {
+	return LegacyUsageStats{
+		LegacyEvidenceReads: legacyEvidenceReads.Load(),
+		LegacyGetReads:      legacyGetReads.Load(),
+		LegacyArchiveReads:  legacyArchiveReads.Load(),
+		LegacyHARReads:      legacyHARReads.Load(),
+	}
+}
+
+func noteLegacyEvidenceRead() {
+	legacyEvidenceReads.Add(1)
+	legacyEvidenceLog.Do(func() {
+		slog.Warn("[traffic] reading exchange bodies from the legacy on-disk tree (ReadEvidence fallback); sunset when LegacyUsage stays 0 for one full release and no exchanges.path rows remain, see docs/legacy-compat.md", "reads", legacyEvidenceReads.Load())
+	})
+}
+
+func noteLegacyArchiveRead() {
+	legacyArchiveReads.Add(1)
+	legacyArchiveLog.Do(func() {
+		slog.Warn("[traffic] reading exchange bodies from the legacy on-disk tree (archive export fallback); sunset when LegacyUsage stays 0 for one full release and no exchanges.path rows remain, see docs/legacy-compat.md", "reads", legacyArchiveReads.Load())
+	})
+}
+
+func noteLegacyHARRead() {
+	legacyHARReads.Add(1)
+	legacyHARLog.Do(func() {
+		slog.Warn("[traffic] reading exchange bodies from the legacy on-disk tree (HAR export fallback); sunset when LegacyUsage stays 0 for one full release and no exchanges.path rows remain, see docs/legacy-compat.md", "reads", legacyHARReads.Load())
+	})
+}
+
+func noteLegacyGetRead() {
+	legacyGetReads.Add(1)
+	legacyGetLog.Do(func() {
+		slog.Warn("[traffic] reading exchange bodies from the legacy on-disk tree (Get fallback); sunset when LegacyUsage stays 0 for one full release and no exchanges.path rows remain, see docs/legacy-compat.md", "reads", legacyGetReads.Load())
+	})
+}
 
 // EvidenceExchange exposes complete captured bodies only during the callback.
 // Readers are closed before releasing the writer lock, so host deletion cannot
@@ -78,6 +147,7 @@ func (t *Traffic) readEvidence(id string, consume func(EvidenceExchange) error) 
 		if !filepath.IsLocal(legacy) {
 			return errors.New("invalid legacy traffic path")
 		}
+		noteLegacyEvidenceRead() // legacy-directory body fallback actually exercised
 		r, err := os.Open(filepath.Join(t.dir, legacy, "request.http"))
 		if err != nil {
 			return err

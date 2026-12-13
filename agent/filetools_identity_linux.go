@@ -5,6 +5,7 @@ package agent
 import (
 	"fmt"
 	"runtime"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -20,10 +21,13 @@ const fileIdentitySupported = true
 // too (the process's main thread is parked for good instead): no other goroutine
 // ever runs with the changed ids, and nothing has to be restored. While it is
 // locked the runtime never clones a new thread from it (the template thread does
-// that), so no thread inherits the ids. A file system uid other than 0 also
-// clears the file capabilities of the thread (CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH,
-// CAP_FOWNER, CAP_CHOWN and the others of capabilities(7)), so root's override does
-// not apply to fn. A panic in fn is raised again in the caller.
+// that), so no thread inherits the ids. Changing fsuid from 0 clears the
+// thread's effective/permitted capabilities in the kernel, but changing
+// between two non-zero uids (the container panel runs as 10000, the file
+// tools as the executor 10001) does not — so enterFileIdentity drops the
+// capability sets explicitly, or CAP_DAC_OVERRIDE from the panel binary's
+// file capabilities would let fn read the panel's keys anyway. A panic in fn
+// is raised again in the caller.
 //
 // The ids cover fn's own goroutine only: a goroutine fn starts runs on another
 // thread with the server's ids, and a program fn would start gets its file system
@@ -66,6 +70,25 @@ func enterFileIdentity(id FileToolIdentity) error {
 	groups, err := unix.Getgroups()
 	if err != nil || curUID != uid || curGID != gid || len(groups) != 1 || groups[0] != gid {
 		return fmt.Errorf("file tool identity %d:%d did not take effect (fsuid %d, fsgid %d, groups %v)", uid, gid, curUID, curGID, groups)
+	}
+	// Drop every capability on this thread (see the func comment): with a
+	// non-root panel the fsuid change alone leaves the effective set —
+	// granted by the binary's file capabilities — intact.
+	if err := dropThreadCaps(); err != nil {
+		return fmt.Errorf("file tool identity: drop capabilities: %w", err)
+	}
+	return nil
+}
+
+// dropThreadCaps clears the calling thread's effective, permitted and
+// inheritable capability sets. The thread is locked to its goroutine and
+// discarded after fn, so nothing needs them restored.
+func dropThreadCaps() error {
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3, Pid: 0}
+	var data [2]unix.CapUserData // all zero: no effective/permitted/inheritable caps
+	_, _, errno := unix.Syscall(unix.SYS_CAPSET, uintptr(unsafe.Pointer(&hdr)), uintptr(unsafe.Pointer(&data[0])), 0)
+	if errno != 0 {
+		return errno
 	}
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -187,7 +188,9 @@ func (i *Interceptor) bindResult(ctx context.Context, id int64, audit *db.Interc
 		return
 	}
 	t.bind(audit.ToolUseID, func(status, output string, cut bool) {
-		_ = i.db.CompleteIntercept(id, audit.RunID, audit.ToolUseID, status, output, cut)
+		if err := i.db.CompleteIntercept(id, audit.RunID, audit.ToolUseID, status, output, cut); err != nil {
+			slog.Error("[intercept] complete intercept audit failed", "pending_id", id, "status", status, "err", err)
+		}
 	})
 }
 

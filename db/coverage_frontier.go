@@ -412,7 +412,10 @@ ON CONFLICT (task_id, surface, risk_area, actor) DO NOTHING`,
 	if err != nil {
 		return 0, false, err
 	}
-	added64, _ := res.RowsAffected()
+	added64, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, fmt.Errorf("count inserted frontier cells: %w", err)
+	}
 	added := int(added64)
 	capped := current+added >= MaxFrontierCellsPerTask
 	return added, capped, tx.Commit()
@@ -657,7 +660,10 @@ WHERE task_id=$1 AND state='untested'
 	if err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count updated frontier cells: %w", err)
+	}
 	return int(n), nil
 }
 
@@ -674,7 +680,10 @@ WHERE task_id=$1 AND intent_id=$2 AND state='running'`, taskID, intentID)
 	if err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count updated frontier cells: %w", err)
+	}
 	return int(n), nil
 }
 
@@ -703,7 +712,11 @@ WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=$4`,
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n > 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count synced frontier cells: %w", err)
+	}
+	if n > 0 {
 		return nil
 	}
 	// On actor-scoped risk classes (idor_bola, authn_authz, ...), an actor-specific
@@ -727,7 +740,11 @@ WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=''`,
 		if err != nil {
 			return err
 		}
-		if n2, _ := res2.RowsAffected(); n2 > 0 {
+		n2, err := res2.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("count synced frontier cells: %w", err)
+		}
+		if n2 > 0 {
 			return nil
 		}
 	}
@@ -791,7 +808,11 @@ WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=$4 AND state IN ('unt
 		if err != nil {
 			return 0, err
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("count waived frontier cells: %w", err)
+		}
+		if n > 0 {
 			updated += int(n)
 		}
 	}

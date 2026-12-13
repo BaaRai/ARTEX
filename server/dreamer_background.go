@@ -9,6 +9,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,6 +146,25 @@ func dreamerCommitStatus(atCommit bool, err error) string {
 	}
 }
 
+// dreamerKeyFingerprint returns the enabled keyring row ids of a profile
+// in rotation order, for change detection during a dreamer pass.
+func dreamerKeyFingerprint(pg *db.DB, profileID int64) []int64 {
+	if pg == nil {
+		return nil
+	}
+	rows, err := pg.ListProfileKeys(profileID)
+	if err != nil {
+		return nil
+	}
+	var ids []int64
+	for _, k := range rows {
+		if k.Enabled {
+			ids = append(ids, k.ID)
+		}
+	}
+	return ids
+}
+
 // override is a fake provider used by integration tests; production always
 // constructs a guarded, tool-free client from the current task's model profile.
 func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.DreamerClaim, override llm.Provider) {
@@ -165,8 +186,9 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		code = "model_unavailable"
 		return
 	}
-	cfg, ok := configFromProfile(profile)
-	if !ok {
+	cfg, _ := configFromProfile(profile)
+	s.applyProfileKeyring(&cfg, profile)
+	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		code = "model_unavailable"
 		return
 	}
@@ -174,13 +196,25 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	cfg.Retry = agent.RetryConfig{ConnectAttempts: -1, EmptyAttempts: -1, StreamAttempts: -1}
 	cfg.MaxTokens = 4096
 	claim.Model, claim.ModelRevision = profile, revision
+	keyFP := dreamerKeyFingerprint(s.m.pg, profile.ID)
 	valid := func() bool {
 		state, err := s.m.pg.DreamerSettings(ctx, claim.TaskID)
 		if err != nil || !state.Enabled || state.Revision != claim.Revision {
 			return false
 		}
 		current, rev, err := s.m.pg.DreamerModel(ctx, claim.TaskID)
-		return err == nil && current != nil && *current == *profile && rev == revision && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
+		if err != nil || current == nil {
+			return false
+		}
+		// LLMProfile carries the keyring slice, so it is no longer
+		// comparable with ==; compare field-wise with APIKeys cleared.
+		cur, want := *current, *profile
+		cur.APIKeys, want.APIKeys = nil, nil
+		// The keyring is fingerprinted separately: DeepEqual above clears
+		// APIKeys (scanProfile never attaches it), so a keyring edit,
+		// disable or delete mid-pass would otherwise go undetected and
+		// the pass would keep using its snapshot keys until it ends.
+		return reflect.DeepEqual(cur, want) && slices.Equal(keyFP, dreamerKeyFingerprint(s.m.pg, profile.ID)) && rev == revision && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
 	}
 	if !valid() {
 		return

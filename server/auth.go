@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -37,6 +39,29 @@ const (
 	authPwdVersionKey = "auth.password_version"
 	jwtTTL            = 7 * 24 * time.Hour
 	keyChars          = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+	// sessionCookieName carries the session token for browser (web UI)
+	// clients. It is HttpOnly: the web UI never reads it back and never puts
+	// the token in localStorage; the browser attaches it to same-origin API
+	// requests itself. Bearer clients (the browser extension, API scripts)
+	// keep sending Authorization and are unaffected.
+	sessionCookieName = "artex_session"
+
+	// markerCookieName is the credential-free cookie the web UI and the
+	// Next.js route guard (web/src/proxy.ts) have always used as an
+	// "is logged in" hint. It holds "1", never a token, and the server
+	// never accepts it as a session.
+	markerCookieName = "artex_token"
+
+	// csrfHeaderName/csrfHeaderValue are the custom header the web client
+	// sends on every API request (see web/src/lib/api-fetch.ts). A foreign
+	// page cannot add it to a cross-origin request without a CORS preflight,
+	// which cors() only answers for the console's own origin, so requiring
+	// it on cookie-authenticated mutations blocks CSRF without a token to
+	// rotate or store. Bearer-authenticated requests are exempt: they carry
+	// no ambient authority a foreign page could ride.
+	csrfHeaderName  = "X-Requested-With"
+	csrfHeaderValue = "XMLHttpRequest"
 
 	// authLegacyRefusedKey set to "1" refuses tokens without a session row.
 	authLegacyRefusedKey = "auth.legacy_tokens_refused"
@@ -304,6 +329,7 @@ func (s *Server) principalForToken(token string) (Principal, error) {
 		if !legacyTokenOK(claims) || !allowed {
 			return Principal{}, errInvalidSession
 		}
+		noteLegacyTokenAccepted()
 		p.UserID, p.Method = userID, AuthLegacyToken
 		return p, nil
 	}
@@ -325,6 +351,27 @@ func (s *Server) principalForToken(token string) (Principal, error) {
 var legacyIssuedBefore = time.Now()
 
 var legacyTokenLog sync.Once
+
+// legacyTokenAccepts counts tokens accepted through the legacy (no session
+// row) path in checkSession, so the path's remaining use is visible instead
+// of only the one-time log line in legacyTokenOK. Acceptance itself is
+// unchanged.
+var legacyTokenAccepts atomic.Int64
+
+var legacyTokenWarnLog sync.Once
+
+// LegacyTokenAccepts returns how many legacy tokens this process has
+// accepted since it started.
+func LegacyTokenAccepts() int64 {
+	return legacyTokenAccepts.Load()
+}
+
+func noteLegacyTokenAccepted() {
+	legacyTokenAccepts.Add(1)
+	legacyTokenWarnLog.Do(func() {
+		slog.Warn("accepting a session token issued before session rows (legacy path); it stays valid until it expires")
+	})
+}
 
 // legacyTokenOK decides whether a valid token without a jti is accepted. Such
 // tokens were issued before session rows existed. They stay accepted until
@@ -709,17 +756,185 @@ func (s *Server) approver(r *http.Request) string {
 	return p.Username
 }
 
-// extractToken reads the JWT from Authorization: Bearer only. URLs must never
-// carry reusable session credentials, including for SSE. A cookie is never a
-// session either: the browser attaches cookies to requests a foreign page makes,
-// while a bearer token is put there by the caller. The console sends the bearer
-// header on every API call; its artex_token cookie only tells the Next.js
-// route guard (web/src/proxy.ts) that a login happened.
+// extractToken reads the session JWT for r. Authorization: Bearer wins when
+// present — the extension and API clients authenticate that way, and a bad
+// bearer token never falls back to the cookie. Otherwise the HttpOnly
+// artex_session cookie the browser attaches to same-origin web UI requests
+// is used. URLs must never carry reusable session credentials, including for
+// SSE, and the credential-free artex_token marker cookie is never a session.
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
 	}
+	if c, err := r.Cookie(sessionCookieName); err == nil {
+		return c.Value
+	}
 	return ""
+}
+
+// hasBearerToken reports whether r carries an Authorization: Bearer header.
+func hasBearerToken(r *http.Request) bool {
+	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+}
+
+// sessionCookieToken returns the artex_session cookie value, or "".
+func sessionCookieToken(r *http.Request) string {
+	if c, err := r.Cookie(sessionCookieName); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+// cookieAuthenticated reports whether extractToken would take the session
+// from the cookie: no Bearer header, but a session cookie is present.
+func cookieAuthenticated(r *http.Request) bool {
+	return !hasBearerToken(r) && sessionCookieToken(r) != ""
+}
+
+// csrfOK reports whether a mutating request that was authenticated from the
+// session cookie carries the custom header only the web client sets. Safe
+// methods and Bearer-authenticated requests (no ambient authority) pass.
+func csrfOK(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	if hasBearerToken(r) {
+		return true
+	}
+	return strings.EqualFold(r.Header.Get(csrfHeaderName), csrfHeaderValue)
+}
+
+// requireCSRF answers 403 and reports false when r is a cookie-authenticated
+// mutation missing the CSRF header (csrfOK). Callers invoke it only after
+// the session itself validated, so unauthenticated requests keep their 401.
+func requireCSRF(w http.ResponseWriter, r *http.Request) bool {
+	if csrfOK(r) {
+		return true
+	}
+	writeErr(w, http.StatusForbidden, "CSRF validation failed")
+	return false
+}
+
+// requireJSONContentType rejects non-JSON bodies on auth endpoints: a
+// cross-origin simple request (text/plain form) must not be able to reach
+// login with a JSON body where the requireCSRFWithCookie session check
+// passes vacuously (no cookie). Browsers always send a Content-Type on
+// such requests, so a present-but-non-JSON type is the CSRF signal;
+// an absent type (non-browser clients) and empty bodies pass.
+func requireJSONContentType(w http.ResponseWriter, r *http.Request) bool {
+	if r.ContentLength == 0 {
+		return true
+	}
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if ct != "" && !strings.Contains(ct, "application/json") {
+		writeErr(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+		return false
+	}
+	return true
+}
+
+// revokePresentedSession revokes the session a login request already
+// carries (cookie or Bearer), so re-login does not leave the previous
+// session valid until expiry alongside the fresh one. Best-effort: an
+// unparseable/absent presented token is not a login failure.
+func (s *Server) revokePresentedSession(r *http.Request) {
+	tok := extractToken(r)
+	if tok == "" {
+		return
+	}
+	p, err := s.principalForToken(tok)
+	if err != nil || p.SessionID == "" {
+		return
+	}
+	store := s.sessionStore()
+	if store == nil {
+		return
+	}
+	if _, err := store.RevokeSession(p.SessionID); err != nil {
+		logSessionStoreError("revoking the presented session at login", err)
+		return
+	}
+	s.sessCache.revoked(p.SessionID)
+}
+
+// requireCSRFWithCookie is requireCSRF for endpoints that need no session
+// (login, init): it applies only when the request carries a session cookie,
+// so a cookie-less API client logging in is unaffected while a browser
+// request riding a stale cookie must still prove it came from the console.
+func requireCSRFWithCookie(w http.ResponseWriter, r *http.Request) bool {
+	if !cookieAuthenticated(r) {
+		return true
+	}
+	return requireCSRF(w, r)
+}
+
+// requestIsHTTPS reports whether the request arrived over HTTPS, directly
+// or via X-Forwarded-Proto from a TRUSTED proxy (ARTEX_TRUSTED_PROXIES
+// peer). An untrusted client can spoof XFP to force or suppress the
+// Secure cookie attribute, so — like clientIP — the header is honoured
+// only when the immediate peer is a configured trusted proxy.
+func (s *Server) requestIsHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if s == nil {
+		return false
+	}
+	addr, err := netip.ParseAddr(peerIP(r))
+	if err != nil || !isTrusted(addr, s.trustedProxies) {
+		return false
+	}
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if i := strings.IndexByte(proto, ','); i >= 0 {
+		proto = proto[:i]
+	}
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
+}
+
+// setSessionCookies sets the HttpOnly session cookie holding tok and the
+// credential-free marker cookie the route guard reads. Max-Age matches the
+// token's jwtTTL expiry; Secure is set only on HTTPS requests.
+func (s *Server) setSessionCookies(w http.ResponseWriter, r *http.Request, tok string) {
+	secure := s.requestIsHTTPS(r)
+	maxAge := int(jwtTTL.Seconds())
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    tok,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     markerCookieName,
+		Value:    "1",
+		Path:     "/",
+		MaxAge:   maxAge,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// clearSessionCookies expires the session and marker cookies with the same
+// Path/SameSite/Secure attributes setSessionCookies used, on logout and on
+// password change (which revokes every session, this one included).
+func (s *Server) clearSessionCookies(w http.ResponseWriter, r *http.Request) {
+	secure := s.requestIsHTTPS(r)
+	for _, name := range []string{sessionCookieName, markerCookieName} {
+		// MaxAge -1 serializes as Max-Age=0; 0 would omit the attribute.
+		http.SetCookie(w, &http.Cookie{
+			Name:     name,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			Expires:  time.Unix(0, 0),
+			HttpOnly: name == sessionCookieName,
+			Secure:   secure,
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
 }
 
 // originMatchesRequest checks strictly whether the Origin header matches the
@@ -779,9 +994,13 @@ func isLoopbackHost(host string) bool {
 // the request context for h; without a valid session it answers 401, and 503
 // when the session store cannot be read. /api/auth/*, /api/health and
 // /api/ready are exempt: they get no principal here (requirePerm resolves one
-// for an authenticated route under those paths). The session is only ever
-// the bearer token (extractToken), so a foreign page cannot act with the
-// operator's session through a cookie the browser attaches on its own.
+// for an authenticated route under those paths). The session comes from
+// Authorization: Bearer when present, else from the HttpOnly session cookie
+// (extractToken), with identical expiry and session-row checks either way.
+// Because the browser attaches the cookie on its own, a cookie-authenticated
+// mutation must also carry the CSRF header (requireCSRF); Bearer requests
+// need none, so a foreign page cannot act with the operator's session
+// through a cookie the browser attaches on its own.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -792,6 +1011,9 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 		pr, err := s.authenticate(r)
 		if err != nil {
 			writeAuthError(w, err)
+			return
+		}
+		if !requireCSRF(w, r) {
 			return
 		}
 		h.ServeHTTP(w, withPrincipal(r, pr))
@@ -953,6 +1175,12 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
+	if !requireCSRFWithCookie(w, r) {
+		return
+	}
+	if !requireJSONContentType(w, r) {
+		return
+	}
 	// As in authStatus: a hash may still wait in the old setting.
 	if s.pwdState.Load() == pwdUnreadable {
 		writeErr(w, 503, errDataSourceUnavailable)
@@ -1022,6 +1250,7 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		issueSessionFailed(w, err)
 		return
 	}
+	s.setSessionCookies(w, r, tok)
 	writeJSON(w, 200, map[string]any{"token": tok})
 }
 
@@ -1037,6 +1266,9 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	p, err := s.authenticate(r)
 	if err != nil {
 		writeAuthError(w, err)
+		return
+	}
+	if !requireCSRF(w, r) {
 		return
 	}
 	if wait := s.passwordChangeWait(r); wait > 0 {
@@ -1104,6 +1336,10 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	s.passwordChangeReset(r)
 	s.applyPasswordVersion(version)
 	s.sessCache.revokedAll()
+	// Every session was revoked above, this one included, and no replacement
+	// token is issued (unchanged semantics): expire the browser cookies so
+	// the console does not keep presenting the dead session.
+	s.clearSessionCookies(w, r)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -1118,6 +1354,9 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 		writeAuthError(w, err)
 		return
 	}
+	if !requireCSRF(w, r) {
+		return
+	}
 	if p.SessionID != "" {
 		// authenticate read the session row, so sessionStore is not nil here.
 		if _, err := s.sessionStore().RevokeSession(p.SessionID); err != nil {
@@ -1127,6 +1366,7 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 		}
 		s.sessCache.revoked(p.SessionID)
 	}
+	s.clearSessionCookies(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1173,6 +1413,12 @@ const dummyPasswordHash = "$2a$10$q3PtCPdK54phQysOf2IZZOHePImU5CNoJzh0KZMQzAGcM3
 // caller's IP (s.loginLimit, keyed by clientIP) and a successful one clears
 // it. There is no per-account lockout and no password length check here.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if !requireCSRFWithCookie(w, r) {
+		return
+	}
+	if !requireJSONContentType(w, r) {
+		return
+	}
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
 		secs := int((wait + time.Second - 1) / time.Second)
@@ -1227,6 +1473,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Incorrect username or password")
 		return
 	}
+	s.revokePresentedSession(r)
 	tok, err := s.issueSession(r, u, version)
 	if err != nil {
 		issueSessionFailed(w, err)
@@ -1235,6 +1482,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	// Only a login that gets a token clears the IP's count: a disabled
 	// account with its right password does not.
 	s.loginLimit.reset(ip)
+	s.setSessionCookies(w, r, tok)
 	writeJSON(w, 200, map[string]any{"token": tok})
 }
 

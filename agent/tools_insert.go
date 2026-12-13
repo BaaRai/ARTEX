@@ -542,7 +542,9 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 				scopeEntry              // single mode
 				Reason     string       `json:"reason"`
 			}
-			_ = json.Unmarshal(in, &a)
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid arguments: " + err.Error()), nil
+			}
 			items := a.Entries
 			if len(items) == 0 {
 				items = []scopeEntry{a.scopeEntry}

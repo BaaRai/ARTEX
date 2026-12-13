@@ -3,6 +3,8 @@
 package server
 
 import (
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/egress"
 	"golang.org/x/sys/unix"
 )
 
@@ -27,7 +30,15 @@ const (
 	envExecUID  = "ARTEX_EXEC_UID"
 	envExecGID  = "ARTEX_EXEC_GID"
 	envExecHome = "ARTEX_EXEC_HOME"
+	// Nuclei shim (runNucleiShim): the real binary path and its config file
+	// (rate/concurrency from the noise profile), set by InstallBashShim.
+	envExecNuclei    = "ARTEX_EXEC_NUCLEI"
+	envExecNucleiCfg = "ARTEX_EXEC_NUCLEI_CFG"
 )
+
+// execShimDir is the directory InstallBashShim created (bash and nuclei
+// symlinks to this binary). Set once at startup before any agent process.
+var execShimDir string
 
 // execHomeDir is the executor's home under the data directory. The server's HOME
 // (/root in the image) is not writable for the executor, so caches of npm, go, pip,
@@ -37,6 +48,28 @@ const execHomeDir = "exec-home"
 func execPrivilegeSupported() bool { return true }
 
 func serverIsRoot() bool { return os.Geteuid() == 0 }
+
+// serverUID/serverGID are the panel process's own effective ids: the
+// owner identity for keys, config and the parents of executor-shared
+// directories. In the container image the panel runs as uid/gid 10000
+// (not root, and deliberately distinct from the executor's 10001); in a
+// rootful dev run it is 0. Every ownership invariant that used to
+// hardcode root now means "owned by the server", which is what actually
+// keeps the executor out.
+func serverUID() int { return os.Geteuid() }
+func serverGID() int { return os.Getegid() }
+
+// effectiveCapEff reads this process's effective capability mask from
+// /proc/self/status (Linux). Off Linux there is no such source; the
+// euid==0 path in execDropBlocked still applies.
+func effectiveCapEff() uint64 {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0
+	}
+	eff, _ := parseCapEff(string(b))
+	return eff
+}
 
 // applyExecCredential runs c as the executor identity. The server's own children
 // (custom tools) use it directly; the Norma children go through the shims. Call it
@@ -49,6 +82,11 @@ func applyExecCredential(c *exec.Cmd, p ExecPrivilege) {
 		c.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	c.SysProcAttr.Credential = &syscall.Credential{Uid: p.UID, Gid: p.GID, Groups: []uint32{p.GID}}
+	// Note: credential children exec without no_new_privs (stdlib
+	// SysProcAttr has no such field; the shims set PR_SET_NO_NEW_PRIVS
+	// themselves). They still cannot abuse the panel binary's file
+	// capabilities through the drop shim: dropTo refuses non-root uid
+	// transitions unless the shim's parent is the server binary itself.
 	if home := execHomeEnv(); home != nil {
 		if c.Env == nil {
 			c.Env = os.Environ()
@@ -119,7 +157,7 @@ func prepareExecScriptDir(p ExecPrivilege, dataDir string) (string, error) {
 	if !fi.IsDir() {
 		return "", fmt.Errorf("%s is not a directory", dir)
 	}
-	if err := os.Lchown(dir, 0, int(p.GID)); err != nil {
+	if err := os.Lchown(dir, serverUID(), int(p.GID)); err != nil {
 		return "", err
 	}
 	if err := os.Chmod(dir, 0o750); err != nil {
@@ -218,8 +256,8 @@ func checkNormaTaskDir(dir string, f normaTaskDirFacts, execUID, execGID uint32)
 	if f.parentMode&fs.ModeSticky == 0 && normaTaskDirExecWrite(f.parentMode.Perm(), f.parentUID, f.parentGID, execUID, execGID) != "" {
 		return "", refuse(parent + " is writable by the executor and not sticky: the executor can rename the directory and put another in its place")
 	}
-	if f.uid != 0 || f.mode.Perm()&0o022 != 0 {
-		return "is not a root-owned directory only root can write in: background-task output written there is not protected from its owner", nil
+	if f.uid != uint32(serverUID()) || f.mode.Perm()&0o022 != 0 {
+		return "is not a server-owned directory only the server can write in: background-task output written there is not protected from its owner", nil
 	}
 	return "", nil
 }
@@ -314,11 +352,11 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 		}
 		path := filepath.Join(keyDir, name)
 		if _, err := os.Stat(path); err == nil {
-			if err := ownByRoot(path); err != nil {
-				return fmt.Errorf("restrict %s to root: %w", path, err)
+			if err := ownByServer(path); err != nil {
+				return fmt.Errorf("restrict %s to the server: %w", path, err)
 			}
 			if err := os.Chmod(path, 0o600); err != nil {
-				return fmt.Errorf("restrict %s to root: %w", path, err)
+				return fmt.Errorf("restrict %s to the server: %w", path, err)
 			}
 		}
 	}
@@ -330,19 +368,20 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 }
 
 // restrictConfigFile narrows the config file (which can hold the database DSN) to
-// mode 0600. rootOwned additionally makes root its owner: mode 0600 alone leaves
-// the file readable by a non-root owner, which is why an enabled executor drop
-// (a root server) insists on root ownership too. A missing file is fine.
-func restrictConfigFile(path string, rootOwned bool) error {
+// mode 0600. serverOwned additionally makes the server uid its owner: mode
+// 0600 alone leaves the file readable by whatever non-server uid owns it,
+// which is why an enabled executor drop insists on server ownership too.
+// A missing file is fine.
+func restrictConfigFile(path string, serverOwned bool) error {
 	if path == "" {
 		return nil
 	}
 	if _, err := os.Stat(path); err != nil {
 		return nil // absent: the server may be configured by environment instead
 	}
-	if rootOwned {
-		if err := ownByRoot(path); err != nil {
-			return fmt.Errorf("restrict %s to root: %w", path, err)
+	if serverOwned {
+		if err := ownByServer(path); err != nil {
+			return fmt.Errorf("restrict %s to the server: %w", path, err)
 		}
 	}
 	fi, err := os.Stat(path)
@@ -359,23 +398,23 @@ func restrictConfigFile(path string, rootOwned bool) error {
 	return nil
 }
 
-// ownByRoot makes root the owner of a key or config file that another user owns:
-// mode 0600 alone leaves the file readable by its owner, which could be the
-// executor uid (a file created by an agent process, or on the host under the uid
-// the executor has in the container).
-func ownByRoot(path string) error {
+// ownByServer makes the server uid the owner of a key or config file that
+// another user owns: mode 0600 alone leaves the file readable by its owner,
+// which could be the executor uid (a file created by an agent process, or
+// on the host under the uid the executor has in the container).
+func ownByServer(path string) error {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid == 0 {
+	if !ok || int(st.Uid) == serverUID() {
 		return nil
 	}
-	if err := os.Chown(path, 0, -1); err != nil {
+	if err := os.Chown(path, serverUID(), -1); err != nil {
 		return err
 	}
-	log.Printf("[exec] %s was owned by uid %d; it is now owned by root", path, st.Uid)
+	log.Printf("[exec] %s was owned by uid %d; it is now owned by the server uid %d", path, st.Uid, serverUID())
 	return nil
 }
 
@@ -392,7 +431,7 @@ func setDirOwner(dir string, gid int, mode os.FileMode) error {
 		return err
 	}
 	defer f.Close()
-	if err := f.Chown(0, gid); err != nil {
+	if err := f.Chown(serverUID(), gid); err != nil {
 		return err
 	}
 	return f.Chmod(mode)
@@ -434,7 +473,7 @@ func shareSpillFiles(dir string, gid int) error {
 		if err != nil {
 			return err
 		}
-		err = f.Chown(0, gid)
+		err = f.Chown(serverUID(), gid)
 		if err == nil {
 			err = f.Chmod(0o640)
 		}
@@ -471,7 +510,7 @@ func makeLeafDir(base, leaf string, gid int, leafMode os.FileMode) error {
 	dir := base
 	for i, part := range parts {
 		dir = filepath.Join(dir, part)
-		group, mode := 0, os.FileMode(0o755)
+		group, mode := serverGID(), os.FileMode(0o755)
 		if i == len(parts)-1 {
 			group, mode = gid, leafMode
 		}
@@ -508,7 +547,7 @@ func shareRunDirs(dataDir string, uid uint32, gid int) error {
 		if err := os.Mkdir(root, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
 		}
-		if err := setDirOwner(root, 0, 0o755); err != nil {
+		if err := setDirOwner(root, serverGID(), 0o755); err != nil {
 			return err
 		}
 		entries, err := os.ReadDir(root)
@@ -555,7 +594,7 @@ func shareTaskDir(taskDir string, gid int) error {
 }
 
 func shareTaskDirWithCache(taskDir string, gid int, cache *execPermissionCache) error {
-	if err := setDirOwner(taskDir, 0, 0o755); err != nil {
+	if err := setDirOwner(taskDir, serverGID(), 0o755); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(taskDir)
@@ -719,7 +758,69 @@ func InstallBashShim(p ExecPrivilege) error {
 	if err := os.Setenv(envExecGID, execIDString(p.GID)); err != nil {
 		return err
 	}
+	execShimDir = dir
+	// Nuclei shim (optional): a symlink named nuclei next to the bash one,
+	// so Bash-launched nuclei runs through runNucleiShim, which injects
+	// -duc/-no-interactsh, the noise profile's rate/concurrency, and a
+	// -jsonl output file the agent then ingests. Missing nuclei in the
+	// panel image leaves Bash behaviour unchanged.
+	if realNuclei, err := exec.LookPath("nuclei"); err == nil && realNuclei != "" {
+		if err := os.Symlink(self, filepath.Join(dir, "nuclei")); err != nil {
+			log.Printf("[exec] nuclei shim symlink: %v (nuclei runs unshimmed)", err)
+		} else if err := writeNucleiShimConfig(realNuclei); err != nil {
+			log.Printf("[exec] nuclei shim config: %v (nuclei runs unshimmed)", err)
+		} else {
+			_ = os.Setenv(envExecNuclei, realNuclei)
+			_ = os.Setenv(envExecNucleiCfg, filepath.Join(dir, "nuclei.json"))
+		}
+	}
 	return os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// nucleiShimConfig is the executor-readable config the nuclei shim reads:
+// the real binary path plus the current noise profile's rate/concurrency
+// (zero = profile off, no rate flags injected). It carries no secrets.
+type nucleiShimConfig struct {
+	Real        string `json:"real"`
+	RateLimit   int    `json:"rate_limit,omitempty"`
+	Concurrency int    `json:"concurrency,omitempty"`
+}
+
+func nucleiShimConfigFor(real string) nucleiShimConfig {
+	cfg := nucleiShimConfig{Real: real}
+	p := egress.CurrentProfile()
+	if p.Name != "" && p.Name != "off" && p.RPS > 0 {
+		cfg.RateLimit = max(int(p.RPS+0.5), 1)
+		cfg.Concurrency = max(p.MaxPerHost, 1)
+	}
+	return cfg
+}
+
+func writeNucleiShimConfig(real string) error {
+	if execShimDir == "" {
+		return errors.New("nuclei shim directory not installed")
+	}
+	b, err := json.Marshal(nucleiShimConfigFor(real))
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(execShimDir, "nuclei.json")
+	if err := os.WriteFile(path+".tmp", b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+// rewriteNucleiShimConfig refreshes the shim config after the noise
+// profile changes (settings save), so injected flags follow the profile.
+func rewriteNucleiShimConfig() {
+	real := os.Getenv(envExecNuclei)
+	if real == "" {
+		return
+	}
+	if err := writeNucleiShimConfig(real); err != nil {
+		log.Printf("[exec] rewrite nuclei shim config: %v", err)
+	}
 }
 
 // RunExecShimIfRequested makes the process a privilege-drop shim when it was started
@@ -730,6 +831,9 @@ func RunExecShimIfRequested(argv []string) {
 	if len(argv) == 0 {
 		return
 	}
+	if filepath.Base(argv[0]) == "nuclei" && os.Getenv(envExecNuclei) != "" {
+		runNucleiShim(argv)
+	}
 	if filepath.Base(argv[0]) == "bash" && os.Getenv(envExecBash) != "" {
 		runBashShim(argv)
 	}
@@ -739,6 +843,91 @@ func RunExecShimIfRequested(argv []string) {
 	if len(argv) >= 2 && argv[1] == isolationProbeArg {
 		runIsolationProbeMain()
 	}
+}
+
+// nucleiShimArgs builds the real nuclei argv from the agent's args: it
+// strips template-update requests (the shim owns update policy), ensures
+// -jsonl output (generating outName when the caller gave no -o), and
+// injects -duc/-no-interactsh plus the noise profile's rate/concurrency
+// when the caller did not set them. It returns the args and the generated
+// output path ("" when the caller supplied -o). Pure: unit-tested.
+func nucleiShimArgs(args []string, cfg nucleiShimConfig, outName string) ([]string, string) {
+	has := func(names ...string) bool {
+		for _, a := range args {
+			for _, n := range names {
+				if a == n || strings.HasPrefix(a, n+"=") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// Strip caller-supplied update/interactsh controls in every form
+	// (bare, -flag=value, --flag=value): shim-owned policy must not be
+	// re-enabled by -duc=false, -no-interactsh=false or -ut=true, and
+	// the injected -duc/-no-interactsh below are appended last so they
+	// win regardless. Rate/concurrency stay caller-wins by design.
+	strip := func(a string) bool {
+		for _, n := range []string{"-ut", "--ut", "-update-templates", "--update-templates", "-duc", "--disable-update-check", "-no-interactsh"} {
+			if a == n || strings.HasPrefix(a, n+"=") {
+				return true
+			}
+		}
+		return false
+	}
+	out := make([]string, 0, len(args)+6)
+	for _, a := range args {
+		if strip(a) {
+			continue
+		}
+		out = append(out, a)
+	}
+	outPath := ""
+	if !has("-o", "--output") {
+		outPath = outName
+		out = append(out, "-jsonl", "-o", outName)
+	} else if !has("-jsonl") {
+		out = append(out, "-jsonl")
+	}
+	out = append(out, "-duc", "-no-interactsh")
+	if cfg.RateLimit > 0 && !has("-rate-limit") {
+		out = append(out, "-rate-limit", strconv.Itoa(cfg.RateLimit))
+	}
+	if cfg.Concurrency > 0 && !has("-c", "--concurrency") {
+		out = append(out, "-c", strconv.Itoa(cfg.Concurrency))
+	}
+	return out, outPath
+}
+
+// runNucleiShim is the nuclei PATH shim: like runBashShim it drops to the
+// executor (sealing the environment) and then execs the real nuclei with
+// server-injected flags. The generated -jsonl path is announced on stderr
+// (ARTEX_NUCLEI_OUTPUT=...) so the agent can ingest exactly that file.
+func runNucleiShim(argv []string) {
+	runtime.LockOSThread()
+	uid, gid, err := execIDsFromEnv()
+	if err != nil {
+		shimFail(err)
+	}
+	if err := enterExecutor(uid, gid); err != nil {
+		shimFail(err)
+	}
+	cfg := nucleiShimConfig{Real: os.Getenv(envExecNuclei)}
+	if b, err := os.ReadFile(os.Getenv(envExecNucleiCfg)); err == nil {
+		var fileCfg nucleiShimConfig
+		if json.Unmarshal(b, &fileCfg) == nil {
+			cfg.RateLimit, cfg.Concurrency = fileCfg.RateLimit, fileCfg.Concurrency
+		}
+	}
+	// The config file may only tune rate/concurrency: the real binary is
+	// the installer-resolved env value, never file-controlled.
+	cfg.Real = os.Getenv(envExecNuclei)
+	outName := ".artex-nuclei-" + rand.Text()[:12] + ".jsonl"
+	args, outPath := nucleiShimArgs(argv[1:], cfg, outName)
+	if outPath != "" {
+		fmt.Fprintf(os.Stderr, "ARTEX_NUCLEI_OUTPUT=%s\n", outPath)
+	}
+	shimExec(cfg.Real, append([]string{cfg.Real}, args...))
 }
 
 func runBashShim(argv []string) {
@@ -820,12 +1009,47 @@ func execIDsFromEnv() (int, int, error) {
 // dropTo switches the calling process to uid and gid, for good: the supplementary
 // groups, gid and uid all change, and the result is checked. A process already
 // running as the executor (a nested bash) passes straight through.
+// parentIsServerBinary reports whether this process's parent is the
+// server binary itself (same executable), by kernel-reported /proc exe.
+func parentIsServerBinary() bool {
+	self, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(self); err == nil {
+		self = resolved
+	}
+	parentExe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", os.Getppid()))
+	if err != nil {
+		return false
+	}
+	return parentExe == self
+}
+
 func dropTo(uid, gid int) error {
 	if os.Getuid() == uid && os.Getgid() == gid {
 		return nil
 	}
+	if uid == 0 {
+		return fmt.Errorf("cannot switch to uid 0: the executor identity is never root")
+	}
+	if why := execDropBlocked(os.Geteuid(), effectiveCapEff(), uint32(uid)); why != "" {
+		return fmt.Errorf("cannot switch to uid %d: %s", uid, why)
+	}
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("cannot switch to uid %d: the process is not root", uid)
+		// Non-root transitions are legitimate only from the panel process
+		// itself: a shim re-exec'd by an agent process (custom tool,
+		// nested shell) must not be able to switch uid at all — with the
+		// panel binary's file capabilities granting CAP_SETUID on exec,
+		// an unguarded shim would be a setuid-to-any-uid binary for
+		// panel-local children that run without no_new_privs. The target
+		// must also be the configured executor, never argv/env-chosen.
+		if envUID, err := strconv.Atoi(os.Getenv(envExecUID)); err == nil && envUID != uid {
+			return fmt.Errorf("cannot switch to uid %d: configured executor uid is %d", uid, envUID)
+		}
+		if !parentIsServerBinary() {
+			return fmt.Errorf("cannot switch to uid %d from uid %d: only the server process may drop privileges", uid, os.Geteuid())
+		}
 	}
 	if err := syscall.Setgroups([]int{gid}); err != nil {
 		return fmt.Errorf("setgroups: %w", err)

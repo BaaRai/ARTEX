@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"sort"
@@ -490,10 +491,12 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 	}
 
 	// side effect 1: ensure root domain exists
-	_, _ = s.UpsertRootDomain(UpsertRootDomainReq{
+	if _, err := s.UpsertRootDomain(UpsertRootDomainReq{
 		Domain: rootDomain,
 		TaskID: req.TaskID,
-	})
+	}); err != nil {
+		slog.Warn("[assets] upsert root domain side effect failed", "domain", rootDomain, "task_id", req.TaskID, "err", err)
+	}
 
 	// side effect 2: if A/AAAA record, upsert each IP + bind domain.
 	// RecordValue is []string; each element may itself be comma-separated (legacy).
@@ -508,18 +511,24 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 				if ipStr == "" {
 					ipStr = candidate
 				}
-				_, _ = s.UpsertIP(UpsertIPReq{
+				if _, err := s.UpsertIP(UpsertIPReq{
 					IP:           candidate,
 					BoundDomains: []string{domain},
 					TaskID:       req.TaskID,
-				})
+				}); err != nil {
+					slog.Warn("[assets] upsert IP side effect failed", "domain", domain, "ip", candidate, "task_id", req.TaskID, "err", err)
+				}
 			}
 		}
 	}
 
 	cseg := calcCSegment(ipStr)
 	if companyID == nil && ipStr != "" {
-		companyID, _ = s.resolveCompanyWithICP("", ipStr, "")
+		var cerr error
+		companyID, cerr = s.resolveCompanyWithICP("", ipStr, "")
+		if cerr != nil {
+			slog.Warn("[assets] resolve company by IP failed", "domain", domain, "ip", ipStr, "task_id", req.TaskID, "err", cerr)
+		}
 	}
 
 	var taskIDs string
@@ -774,12 +783,14 @@ RETURNING id`,
 		if port > 0 {
 			openPorts = []PortService{{Port: port, Service: serviceName}}
 		}
-		_, _ = s.UpsertIP(UpsertIPReq{
+		if _, err := s.UpsertIP(UpsertIPReq{
 			IP:           req.IP,
 			BoundDomains: boundDomains,
 			OpenPorts:    openPorts,
 			TaskID:       req.TaskID,
-		})
+		}); err != nil {
+			slog.Warn("[assets] upsert IP side effect failed", "domain", domain, "ip", req.IP, "task_id", req.TaskID, "err", err)
+		}
 	}
 	return id, nil
 }
@@ -897,12 +908,14 @@ RETURNING id`,
 		if domain != "" {
 			boundDomains = []string{domain}
 		}
-		_, _ = s.UpsertIP(UpsertIPReq{
+		if _, err := s.UpsertIP(UpsertIPReq{
 			IP:           req.IP,
 			BoundDomains: boundDomains,
 			OpenPorts:    []PortService{{Port: req.Port, Service: serviceName}},
 			TaskID:       req.TaskID,
-		})
+		}); err != nil {
+			slog.Warn("[assets] upsert IP side effect failed", "domain", domain, "ip", req.IP, "task_id", req.TaskID, "err", err)
+		}
 	}
 	s.linkHostAssets(domain, rootDomain, req.TaskID)
 	return id, nil
@@ -913,10 +926,14 @@ RETURNING id`,
 // asset — so those asset types stay populated and can anchor task scope. Best-effort.
 func (s *AssetStore) linkHostAssets(domain, rootDomain string, taskID int64) {
 	if rootDomain != "" {
-		_, _ = s.UpsertRootDomain(UpsertRootDomainReq{Domain: rootDomain, TaskID: taskID})
+		if _, err := s.UpsertRootDomain(UpsertRootDomainReq{Domain: rootDomain, TaskID: taskID}); err != nil {
+			slog.Warn("[assets] upsert root domain side effect failed", "domain", rootDomain, "task_id", taskID, "err", err)
+		}
 	}
 	if domain != "" && domain != rootDomain && net.ParseIP(domain) == nil {
-		_, _ = s.UpsertSubdomain(UpsertSubdomainReq{Domain: domain, TaskID: taskID})
+		if _, err := s.UpsertSubdomain(UpsertSubdomainReq{Domain: domain, TaskID: taskID}); err != nil {
+			slog.Warn("[assets] upsert subdomain side effect failed", "domain", domain, "task_id", taskID, "err", err)
+		}
 	}
 }
 
@@ -1022,7 +1039,9 @@ RETURNING id`,
 	// root_domain + subdomain(+IP) so those asset types get populated too.
 	s.linkHostAssets(domain, rootDomain, req.TaskID)
 	if req.IP != "" {
-		_, _ = s.UpsertIP(UpsertIPReq{IP: req.IP, TaskID: req.TaskID})
+		if _, err := s.UpsertIP(UpsertIPReq{IP: req.IP, TaskID: req.TaskID}); err != nil {
+			slog.Warn("[assets] upsert IP side effect failed", "ip", req.IP, "task_id", req.TaskID, "err", err)
+		}
 	}
 	return id, nil
 }
@@ -1150,7 +1169,10 @@ func (s *AssetStore) DeleteByTaskID(taskID int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	deleted, _ := res.RowsAffected()
+	deleted, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count deleted asset rows: %w", err)
+	}
 	if _, err := s.db.Exec(`UPDATE assets SET task_ids = array_remove(task_ids, $1) WHERE $1 = ANY(task_ids)`, taskID); err != nil {
 		return deleted, err
 	}

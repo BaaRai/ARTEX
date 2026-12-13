@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
@@ -363,7 +364,7 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		Status:        status,
 	})
 	if err != nil {
-		slog.Error("[llmusage] insert failed", "err", err)
+		slog.Error("[llmusage] insert failed", "task_id", taskID, "worker", worker, "model", r.model, "err", err)
 	}
 }
 
@@ -376,7 +377,9 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 	errMsg := ""
 	if streamErr != nil {
 		status = "error"
-		errMsg = streamErr.Error()
+		// Provider errors can echo the presented credential; the exact
+		// ring keys are not known here, so scrub by shape.
+		errMsg = config.RedactSecrets(streamErr.Error())
 	}
 
 	// Build response body JSON.
@@ -421,10 +424,11 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 		// a call that failed before any HTTP request went out).
 		RawRequest:  capt.RawRequest(),
 		RawResponse: capt.RawResponse(),
+		KeyIndex:    capt.KeyIndex(),
 	}
 
 	if err := r.pg.InsertLLMRecord(rec); err != nil {
-		slog.Error("[llmrec] insert failed", "err", err)
+		slog.Error("[llmrec] insert failed", "task_id", taskID, "worker", worker, "model", model, "err", err)
 	}
 }
 

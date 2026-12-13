@@ -30,6 +30,9 @@ type Capture struct {
 	mu       sync.Mutex
 	request  string
 	attempts []*attempt
+	// keyIndex is the keyring index that served (or last attempted) the
+	// call, reported by agent's keyRingTransport; -1 = unset.
+	keyIndex int
 }
 
 type attempt struct {
@@ -48,8 +51,33 @@ const maxCaptureAttempts = 8
 
 // NewCapture returns a context carrying a fresh Capture, plus the Capture itself.
 func NewCapture(ctx context.Context) (context.Context, *Capture) {
-	c := &Capture{}
+	c := &Capture{keyIndex: -1}
 	return context.WithValue(ctx, captureContextKey{}, c), c
+}
+
+// SetKeyIndex records which keyring key served the call (index into the
+// profile's effective keyring). Called by agent's rotation transport.
+func (c *Capture) SetKeyIndex(i int) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.keyIndex = i
+}
+
+// KeyIndex returns the serving keyring index, or nil when unset.
+func (c *Capture) KeyIndex() *int {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.keyIndex < 0 {
+		return nil
+	}
+	i := c.keyIndex
+	return &i
 }
 
 // CaptureFrom returns the Capture attached to ctx, or nil when raw capture is
@@ -64,10 +92,15 @@ func CaptureFrom(ctx context.Context) *Capture {
 }
 
 // SetRequest stores the outgoing request body. Retries re-send identical bytes,
-// so only the first attempt's body is kept.
+// so only the first attempt's body is kept. Bodies are capped at
+// maxAttemptBody (with a truncation marker) like responses: a 1M-token
+// prompt would otherwise bloat llm_records and every archive it ships in.
 func (c *Capture) SetRequest(body string) {
 	if c == nil || body == "" {
 		return
+	}
+	if len(body) > maxAttemptBody {
+		body = body[:maxAttemptBody] + "\n...[truncated]"
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -19,6 +19,7 @@ jobs:
       web: ${{ steps.filter.outputs.web }}
       python: ${{ steps.filter.outputs.python }}
       shell: ${{ steps.filter.outputs.shell }}
+      extension: ${{ steps.filter.outputs.extension }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: github.event_name == 'push'
@@ -42,6 +43,11 @@ jobs:
             web:
               - 'web/**'
               - '.github/**'
+            # The browser extension is excluded from the go/web areas above, so
+            # it gets its own filter and job; otherwise an extension-only change
+            # ran no check at all.
+            extension:
+              - 'extension/**'
             python:
               - '**/*.py'
               - 'scripts/benchmark/**'
@@ -130,6 +136,40 @@ jobs:
         # race detector's own allocations.
         run: go test -race -p 1 $(go list ./... | grep -v '/traffic/hookvm$')
       - run: go test ./traffic/hookvm
+
+  coverage:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: artex
+          POSTGRES_PASSWORD: testpass
+          POSTGRES_DB: artextest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U artex"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # -p 1 like the go job: packages share the one postgres service. No
+      # -race: the race detector slows coverage and hookvm's memory-budget
+      # test counts its allocations.
+      - run: go test -p 1 -coverprofile=coverage.out ./...
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage.out
 
   # The go job above tests the version go.mod pins. A newer Go can break the
   # suite without any change to this repository: Go 1.27's compress/flate
@@ -266,3 +306,23 @@ jobs:
       - run: python3 scripts/test_xbow_bench.py
       - run: python3 -m unittest discover -s scripts -p 'test_assessment_waf_check.py' -v
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
+
+  # The browser extension (extension/**) is excluded from the go and web
+  # filters above, so without this job an extension-only change ran no check
+  # at all. There are no dependencies to install: syntax-check every script
+  # and validate that the manifest parses and points at files that exist.
+  extension:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.extension == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: syntax-check extension scripts
+        run: |
+          for f in extension/*.js; do [ -f "$f" ] || continue; node --check "$f"; done
+      - name: validate extension manifest
+        run: |
+          node -e 'const fs=require("fs"); const path=require("path"); const m=JSON.parse(fs.readFileSync("extension/manifest.json","utf8")); if(m.manifest_version!==3) throw new Error("manifest_version is not 3"); for (const ref of [m.background && m.background.service_worker, m.action && m.action.default_popup]) { if(!ref || !fs.existsSync(path.join("extension", ref))) throw new Error("manifest references a missing file: " + ref); } console.log("extension manifest ok");'

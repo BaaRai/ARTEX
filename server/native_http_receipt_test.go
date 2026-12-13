@@ -295,6 +295,10 @@ func TestNativeHTTPReceiptAmbiguousResponses(t *testing.T) {
 }
 
 func TestNativeHTTPReceiptConcurrentTLS(t *testing.T) {
+	// Upstream is httptest's self-signed TLS server, reached through the
+	// recording proxy — explicitly opt into insecure upstream TLS (the
+	// production default now verifies).
+	t.Setenv("ARTEX_PENTEST_INSECURE_TLS", "1")
 	previous := egress.CurrentProfile()
 	t.Cleanup(func() { egress.SetProfile(previous) })
 	egress.SetProfile(egress.Profile{Name: "test", RPS: 1000, Burst: 8, MaxGlobal: 8, MaxPerHost: 8})

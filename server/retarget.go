@@ -30,9 +30,9 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 	if err != nil {
 		return nil, 0, err
 	}
-	s.m.mu.Lock()
-	t.Goal = res.UpdatedGoal
-	s.m.mu.Unlock()
+	t.updateLifecycle(func(state *taskLifecycleState) {
+		state.Goal = res.UpdatedGoal
+	})
 
 	// Kill running or open intents still targeting oldHost.
 	staleCount := 0

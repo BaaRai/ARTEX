@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -41,7 +42,7 @@ func TestPlannerFocusKeepsOpenGoalsAndCheckpointBeyondWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools := NewToolSet(s, "planner")
-	out := tools.graphOverviewData()
+	out := tools.graphOverviewData(context.Background())
 	goals := out["goals"].([]map[string]any)
 	if len(goals) != 100 || goals[0]["id"] != goal || out["open_goals_total"] != 1 || out["goals_total"] != 121 {
 		t.Fatalf("open goal missing: %v %v", goals[0], out["open_goals_total"])

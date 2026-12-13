@@ -6,11 +6,17 @@ import {
   type QueryKey,
   type Updater,
 } from "@tanstack/react-query";
+import { toast } from "sonner";
+
+import { t } from "@/i18n";
 
 export function createQueryClient() {
   return new QueryClient({
     queryCache: new QueryCache({
-      onError: (error, query) => console.error(`Failed to load ${JSON.stringify(query.queryKey)}:`, error),
+      onError: (error, query) => {
+        console.error(`Failed to load ${JSON.stringify(query.queryKey)}:`, error);
+        toast.error(t("Load failed: {error}", { error: error instanceof Error ? error.message : String(error) }));
+      },
     }),
     defaultOptions: {
       queries: {

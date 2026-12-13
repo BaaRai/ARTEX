@@ -14,7 +14,30 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
     -o /out/artex-runner ./cmd/artex-runner
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+# The runner runs as uid/gid 10001, the same identity as the worker containers it
+# prepares: it creates each task's workspace and audit directories and chowns them
+# to the worker (sandbox/docker.go prepareDirs, sandbox/kube.go), which is a
+# chown to itself. Deployments grant it only CHOWN + DAC_OVERRIDE on top of
+# cap_drop ALL (docker-compose.yml group_add also adds the engine socket's group;
+# the Helm chart adds no socket group because the Kubernetes backend needs none).
+# It never runs as root and holds no setuid program.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libcap2-bin && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 artex-runner \
+    && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/artex-runner \
+       --shell /usr/sbin/nologin artex-runner \
+    && mkdir -p /app/data/tasks /app/data/egress-audit \
+    && chown -R 10001:10001 /app /home/artex-runner \
+    && find / -xdev \( -perm /6000 -type f \) -exec chmod a-s {} +
 COPY --from=build /out/artex-runner /usr/local/bin/artex-runner
+RUN chmod 0755 /usr/local/bin/artex-runner
+# File capabilities on the runner binary ONLY (see Dockerfile): the runner
+# runs as uid 10001 and needs CHOWN/DAC_OVERRIDE effective for prepareDirs;
+# a non-root exec clears the effective set without file caps, and the
+# runner service must therefore not set no-new-privileges. The bounding set
+# stays limited to the deployment's cap_add list.
+RUN setcap 'cap_chown,cap_dac_override+ep' /usr/local/bin/artex-runner \
+    || echo "WARN: setcap on artex-runner failed in this build environment; task-dir creation will fail loudly at runtime" \
+    && getcap /usr/local/bin/artex-runner || true
 EXPOSE 8789
+USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/artex-runner"]

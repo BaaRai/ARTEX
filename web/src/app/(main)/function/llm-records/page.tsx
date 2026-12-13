@@ -222,7 +222,11 @@ export default function LLMRecordsPage() {
       .then((r) => {
         if (alive) dispatch({ type: "tasksLoaded", tasks: r.tasks ?? [] });
       })
-      .catch(() => undefined);
+      .catch((e) => {
+        if (!alive) return;
+        const message = e instanceof Error ? e.message : String(e);
+        toast.error(t("Failed to load: {error}", { error: message }));
+      });
     return () => {
       alive = false;
     };

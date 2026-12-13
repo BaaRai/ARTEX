@@ -195,10 +195,7 @@ func slackBatchLineRaw(it Item, idx int, lim Limits) string {
 // slackBatchTitle renders the digest title. The count shown first is the batch
 // total; when the message holds fewer items, it says how many follow.
 func slackBatchTitle(m Message, items []Item, total int) string {
-	title := fmt.Sprintf("Vulnerability digest · %d total", total)
-	if extra := total - len(items); extra > 0 {
-		title += fmt.Sprintf(" (showing the first %d, %d more in the next message)", len(items), extra)
-	}
+	title := truncatedTitle(fmt.Sprintf("Vulnerability digest · %d total", total), len(items), total)
 	if m.WindowMinutes > 0 {
 		title = fmt.Sprintf("Last %d min · %s", m.WindowMinutes, title)
 	}

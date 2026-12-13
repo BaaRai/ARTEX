@@ -46,6 +46,19 @@ func parseDNSList(v string) []string {
 	return out
 }
 
+// checkDockerSocket dials the engine socket once at startup so a wrong
+// ARTEX_DOCKER_GID (socket permission denied for the runner's uid 10001)
+// fails immediately with one actionable line instead of surfacing later
+// as recovery/healthcheck failures.
+func checkDockerSocket(sock string) error {
+	d := net.Dialer{Timeout: 2 * time.Second}
+	c, err := d.Dial("unix", sock)
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
+
 // envBool reads a boolean env var: 1, true, on or yes (any case) is true.
 func envBool(k string) bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
@@ -84,6 +97,9 @@ func buildBackend() (sandbox.Backend, error) {
 			sock = strings.TrimPrefix(dh, "unix://")
 		}
 		log.Printf("[runner] backend=docker socket=%s", sock)
+		if err := checkDockerSocket(sock); err != nil {
+			log.Fatalf("[runner] cannot open the Docker engine socket at %s: %v (check ARTEX_DOCKER_GID matches the socket's group: stat -c %%g %s; install.sh/update.sh set it for native setups)", sock, err, sock)
+		}
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			SocketPath:        sock,
 			MCPProfiles:       profiles,
@@ -98,10 +114,10 @@ func buildBackend() (sandbox.Backend, error) {
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
-			WorkerKVM:         envBool("ARTEX_WORKER_KVM"),
-			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
 			CaptureUpstream:   strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)),
 			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
+			WorkerKVM:         envBool("ARTEX_WORKER_KVM"),
+			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
 		}), nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()

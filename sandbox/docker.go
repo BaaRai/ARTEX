@@ -185,12 +185,18 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		cfg.CaptureNet = DefaultCaptureNet
 	}
 	sock := cfg.SocketPath
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", sock)
+			return dialer.DialContext(ctx, "unix", sock)
 		},
+		// Bound a daemon that accepts the connection but never answers.
+		// ResponseHeaderTimeout does not bound streamed bodies (exec
+		// start replies with headers immediately, then streams), so
+		// long-running exec calls keep their caller-context budget.
+		ResponseHeaderTimeout: 60 * time.Second,
+		ExpectContinueTimeout: 5 * time.Second,
 	}
 	return &DockerBackend{
 		cfg:   cfg,
@@ -1715,7 +1721,9 @@ func (b *DockerBackend) killWorkerByProcScan(ctx context.Context, workerID strin
 	_, _ = io.Copy(io.Discard, sresp.Body)
 	sresp.Body.Close()
 
-	insResp, err := b.dockerDo(context.Background(), http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
+	ictx, icancel := context.WithTimeout(ctx, 30*time.Second)
+	defer icancel()
+	insResp, err := b.dockerDo(ictx, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
 	if err != nil {
 		return err
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -43,11 +44,16 @@ type Task struct {
 	CategoryName string `json:"category_name,omitempty"`
 	PinnedAt     int64  `json:"pinned_at,omitempty"`
 	Description  string `json:"description"`
-	Goal         string `json:"goal"`
-	CreatedAt    int64  `json:"created_at"`
-	CompletedAt  int64  `json:"completed_at,omitempty"` // unix seconds when a terminal state was reached; 0 = not finished
-	Paused       bool   `json:"paused"`
-	Queued       bool   `json:"queued"` // parked by the concurrency cap, waiting for a free slot to auto-start; true = not started yet
+	// Goal is seeded at construction (struct literal or taskFromPG) and kept
+	// as the storage mirrored by taskLifecycleState. After the task is
+	// published, read it via lifecycleSnapshot/taskGoal and write it via
+	// updateLifecycle — never directly — so concurrent planner/worker reads
+	// stay race-free.
+	Goal        string `json:"goal"`
+	CreatedAt   int64  `json:"created_at"`
+	CompletedAt int64  `json:"completed_at,omitempty"` // unix seconds when a terminal state was reached; 0 = not finished
+	Paused      bool   `json:"paused"`
+	Queued      bool   `json:"queued"` // parked by the concurrency cap, waiting for a free slot to auto-start; true = not started yet
 	// QueuedAt is an internal Unix-nanosecond ordering key. It is deliberately
 	// finer than CreatedAt so several tasks enqueued in the same second retain
 	// their real FIFO order.
@@ -68,6 +74,9 @@ type Task struct {
 	CompanyIDs        []int64 `json:"company_ids,omitempty"`
 	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
+	// TimeoutSeconds follows the same seeding rule as Goal above: set it in a
+	// struct literal or at construction, then mutate it only via
+	// updateLifecycle and read it via lifecycleSnapshot/taskTimeoutSeconds.
 	TimeoutSeconds       int                    `json:"timeout_seconds"`
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
 	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
@@ -112,20 +121,22 @@ type Task struct {
 // updateLifecycle instead of reading or writing the corresponding Task fields
 // directly after the task has been published by Manager.
 type taskLifecycleState struct {
-	Name          string
-	PinnedAt      int64
-	Status        string
-	Paused        bool
-	Queued        bool
-	QueuedAt      int64
-	QueueMode     string
-	CompletedAt   int64
-	FirstRunAt    int64
-	DeadlineAt    int64
-	SourceTaskIDs []int64
-	CompanyIDs    []int64
-	CategoryID    *int64
-	CategoryName  string
+	Name           string
+	Goal           string
+	TimeoutSeconds int
+	PinnedAt       int64
+	Status         string
+	Paused         bool
+	Queued         bool
+	QueuedAt       int64
+	QueueMode      string
+	CompletedAt    int64
+	FirstRunAt     int64
+	DeadlineAt     int64
+	SourceTaskIDs  []int64
+	CompanyIDs     []int64
+	CategoryID     *int64
+	CategoryName   string
 }
 
 func (t *Task) lifecycleSnapshot() taskLifecycleState {
@@ -139,20 +150,22 @@ func (t *Task) lifecycleSnapshot() taskLifecycleState {
 
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 	return taskLifecycleState{
-		Name:          t.Name,
-		PinnedAt:      t.PinnedAt,
-		Status:        t.Status,
-		Paused:        t.Paused,
-		Queued:        t.Queued,
-		QueuedAt:      t.QueuedAt,
-		QueueMode:     t.QueueMode,
-		CompletedAt:   t.CompletedAt,
-		FirstRunAt:    t.FirstRunAt,
-		DeadlineAt:    t.DeadlineAt,
-		SourceTaskIDs: append([]int64(nil), t.SourceTaskIDs...),
-		CompanyIDs:    append([]int64(nil), t.CompanyIDs...),
-		CategoryID:    cloneInt64Ptr(t.CategoryID),
-		CategoryName:  t.CategoryName,
+		Name:           t.Name,
+		Goal:           t.Goal,
+		TimeoutSeconds: t.TimeoutSeconds,
+		PinnedAt:       t.PinnedAt,
+		Status:         t.Status,
+		Paused:         t.Paused,
+		Queued:         t.Queued,
+		QueuedAt:       t.QueuedAt,
+		QueueMode:      t.QueueMode,
+		CompletedAt:    t.CompletedAt,
+		FirstRunAt:     t.FirstRunAt,
+		DeadlineAt:     t.DeadlineAt,
+		SourceTaskIDs:  append([]int64(nil), t.SourceTaskIDs...),
+		CompanyIDs:     append([]int64(nil), t.CompanyIDs...),
+		CategoryID:     cloneInt64Ptr(t.CategoryID),
+		CategoryName:   t.CategoryName,
 	}
 }
 
@@ -164,6 +177,8 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	state := t.lifecycleSnapshotLocked()
 	update(&state)
 	t.Name = state.Name
+	t.Goal = state.Goal
+	t.TimeoutSeconds = state.TimeoutSeconds
 	t.PinnedAt = state.PinnedAt
 	t.Status = state.Status
 	t.Paused = state.Paused
@@ -178,6 +193,29 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
 	t.CategoryName = state.CategoryName
 	t.lifecycleMu.Unlock()
+}
+
+// taskGoal returns the task's current goal under lifecycleMu. Prefer this (or
+// lifecycleSnapshot) over reading the exported Goal field after publication.
+func (t *Task) taskGoal() string {
+	if t == nil {
+		return ""
+	}
+	t.lifecycleMu.RLock()
+	defer t.lifecycleMu.RUnlock()
+	return t.Goal
+}
+
+// taskTimeoutSeconds returns the task's configured timeout budget under
+// lifecycleMu. Prefer this (or lifecycleSnapshot) over reading the exported
+// TimeoutSeconds field after publication.
+func (t *Task) taskTimeoutSeconds() int {
+	if t == nil {
+		return 0
+	}
+	t.lifecycleMu.RLock()
+	defer t.lifecycleMu.RUnlock()
+	return t.TimeoutSeconds
 }
 
 type taskLLMState struct {
@@ -566,6 +604,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		}
 		if tr != nil {
 			m.traffic = tr
+			tr.SetPassthroughGuard(m.isPlatformEndpointHost)
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind ARTEX_TAMPER_HOOKS_ENABLED=1
 			if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
@@ -631,6 +670,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		m.webSearchProxy = v
 	}
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
+	if m.traffic != nil {
+		m.enrich.SetProxyCA(m.traffic.CACertPath())
+	}
 	// Panel-side asset probes are agent-triggered: while the sandbox is required,
 	// they leave through the task's sandbox egress policy, as WebFetch and custom
 	// HTTP tools do, instead of the recording proxy that has no destination check.
@@ -784,7 +826,17 @@ func (m *Manager) deepSeekSearchCreds() (baseURL, apiKey, model string) {
 	if err != nil || p == nil {
 		return "", "", ""
 	}
-	return p.BaseURL, p.APIKey, p.Model
+	// First effective keyring key (legacy scalar only when no keyring
+	// rows exist; all-disabled resolves "" fail-closed).
+	key := ""
+	if keys, kerr := m.pg.ProfileAPIKeys(p.ID); kerr == nil {
+		if len(keys) > 0 {
+			key = keys[0]
+		}
+	} else {
+		key = strings.TrimSpace(p.APIKey)
+	}
+	return p.BaseURL, key, p.Model
 }
 
 // SetWebSearch persists and applies the web-search settings. braveKey, tavilyKey,
@@ -1257,6 +1309,31 @@ var searchBackendEndpoints = map[string]string{
 	"brave-free": "https://api.search.brave.com",
 	"tavily":     "https://api.tavily.com",
 	"keenable":   "https://api.keenable.ai",
+}
+
+// isPlatformEndpointHost reports whether host is one of the platform's own
+// service endpoints (targetGateEndpoints), used to veto MITM passthrough
+// for them: tunneling ARTEX's own LLM/search/proxy traffic would blind the
+// audit trail. Read live on every call so config changes apply at once.
+func (m *Manager) isPlatformEndpointHost(host string) bool {
+	for _, ep := range m.targetGateEndpoints() {
+		ep = strings.TrimSpace(ep)
+		if ep == "" {
+			continue
+		}
+		h := ""
+		if u, err := url.Parse(ep); err == nil && u.Hostname() != "" {
+			h = u.Hostname()
+		} else if hh, _, err := net.SplitHostPort(ep); err == nil {
+			h = hh
+		} else {
+			h = ep
+		}
+		if strings.EqualFold(h, host) {
+			return true
+		}
+	}
+	return false
 }
 
 // targetGateEndpoints lists the endpoints of the platform's own services, which
@@ -1804,7 +1881,7 @@ func (m *Manager) StampTaskFirstRun(id string) (int64, error) {
 	m.mu.RLock()
 	timeout := 0
 	if t := m.tasks[id]; t != nil {
-		timeout = t.TimeoutSeconds
+		timeout = t.taskTimeoutSeconds()
 	}
 	m.mu.RUnlock()
 	dl, err := m.pg.StampFirstRun(n, timeout)
@@ -2498,8 +2575,8 @@ func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, erro
 	}
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
-		t.TimeoutSeconds = newTimeout
 		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.TimeoutSeconds = newTimeout
 			if dlUnix > 0 {
 				state.DeadlineAt = dlUnix
 			}

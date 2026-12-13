@@ -49,8 +49,11 @@ func TestSSEBearerPreflight(t *testing.T) {
 	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "http://example.com" {
 		t.Fatalf("same-origin ACAO=%q, want http://example.com", got)
 	}
-	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type, Authorization, Last-Event-ID" {
+	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type, Authorization, Last-Event-ID, X-Requested-With" {
 		t.Fatalf("SSE credential/cursor headers not allowed: %q", got)
+	}
+	if got := w.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
+		t.Fatalf("same-origin credentialed requests not allowed: ACA-Credentials=%q", got)
 	}
 
 	// Cross-origin preflight must NOT receive ACAO or Allow-Headers (interacts with #633).

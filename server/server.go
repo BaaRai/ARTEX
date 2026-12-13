@@ -33,6 +33,7 @@ import (
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/mcphttp"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
@@ -139,6 +140,20 @@ type Server struct {
 	chatCancel map[string]context.CancelCauseFunc
 	// Includes retest sandbox cleanup before shutdown.
 	conversationWG sync.WaitGroup
+
+	// bgWG tracks the long-lived background loops started in New (evidence GC,
+	// traffic retention, scheduler, notifier, chat bridges and its approval
+	// poller, startup MCP discovery, the initial concurrency reconcile) and
+	// in-flight per-turn task-chat goroutines, so Wait drains them before the
+	// manager closes the database underneath them. bgActive mirrors the count
+	// (a WaitGroup exposes none) for the drain-timeout log line.
+	bgWG     sync.WaitGroup
+	bgActive atomic.Int64
+	// bgMu gates bgWG Add vs Wait: closed is set by Wait before it waits,
+	// and launchBackground drops launches after that instead of racing
+	// Add against Wait (WaitGroup misuse) or spawning work after drain.
+	bgMu     sync.Mutex
+	bgClosed bool
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
@@ -331,20 +346,20 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
-		go s.evidenceStore().RunGC(s.ctx)
-		go s.runTrafficRetention(s.ctx)
-		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
-		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
+		s.launchBackground(func() { s.evidenceStore().RunGC(s.ctx) })
+		s.launchBackground(func() { s.runTrafficRetention(s.ctx) })
+		s.seedPythonInterpreter()                                 // custom script tool: detect the python interpreter at boot and store it (only when empty)
+		s.launchBackground(func() { newScheduler(s).Run(s.ctx) }) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
 		// Vulnerability IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
 		// differ from the triggers' business cadence, and neither's failures drag the other down — a stuck push must not affect agent triggers.
-		go newNotifier(s).Run(s.ctx)
+		s.launchBackground(func() { newNotifier(s).Run(s.ctx) })
 		// Inbound chat bridges: an operator drives ARTEX from a chat app. Off until a bridge is enabled,
 		// and only allowlisted chats are served; long polling only, so no inbound port is opened.
 		s.chatBridges = newChatBridgeRunner(m.pg)
 		s.chatBridges.handlers = s.chatBridgeHandlers
-		go s.chatBridges.Run(s.ctx)
+		s.launchBackground(func() { s.chatBridges.Run(s.ctx) })
 		if m.interceptor != nil {
-			go s.runChatBridgeApprovals(s.ctx) // approval requests pushed with Allow/Block buttons
+			s.launchBackground(func() { s.runChatBridgeApprovals(s.ctx) }) // approval requests pushed with Allow/Block buttons
 		}
 		logSink.SetDB(ctx, m.pg) // restore last 100 log rows and enable async persistence
 	}
@@ -375,11 +390,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	// Fill the tool cache for any enabled MCP that has none yet (notably the
 	// seeded browser MCP on first run). Async so it never blocks startup.
-	go s.discoverEmptyMCPsOnStartup()
+	s.launchBackground(func() { s.discoverEmptyMCPsOnStartup() })
 	m.SetTerminalHook(s.releaseFinishedTaskSandbox)
 	s.restoreTaskRuntimes()
 	s.startStaleSandboxReap()
-	go s.reconcileConcurrency()
+	s.launchBackground(func() { s.reconcileConcurrency() })
 	s.startTaskArchiveWorker()
 	s.startDreamer()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
@@ -427,8 +442,30 @@ func (s *Server) restoreTaskRuntimes() {
 	}
 }
 
+// launchBackground runs fn on a goroutine tracked by bgWG (and counted in
+// bgActive), so Wait drains it before the manager closes the database.
+func (s *Server) launchBackground(fn func()) {
+	s.bgMu.Lock()
+	if s.bgClosed {
+		s.bgMu.Unlock()
+		log.Printf("[shutdown] dropping background launch after Wait began")
+		return
+	}
+	s.bgWG.Add(1)
+	s.bgActive.Add(1)
+	s.bgMu.Unlock()
+	go func() {
+		defer s.bgActive.Add(-1)
+		defer s.bgWG.Done()
+		fn()
+	}()
+}
+
 // Wait blocks until task and conversation runs (including sandbox cleanup),
-// and the archive worker, have finished, or until ctx ends.
+// the archive worker, and the tracked background loops (bgWG: the New loops
+// and in-flight task-chat turns) have finished, or until ctx ends. The
+// caller's ctx bounds the drain: on timeout it logs how many background
+// loops were still running and returns ctx.Err() rather than hanging.
 func (s *Server) Wait(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -438,6 +475,9 @@ func (s *Server) Wait(ctx context.Context) error {
 			return err
 		}
 	}
+	s.bgMu.Lock()
+	s.bgClosed = true
+	s.bgMu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		s.conversationWG.Wait()
@@ -445,12 +485,14 @@ func (s *Server) Wait(ctx context.Context) error {
 		if s.dreamer != nil {
 			s.dreamer.wg.Wait()
 		}
+		s.bgWG.Wait()
 		close(done)
 	}()
 	select {
 	case <-done:
 		return nil
 	case <-ctx.Done():
+		log.Printf("[shutdown] drain timed out: %d background loop(s) still running: %v", s.bgActive.Load(), ctx.Err())
 		return ctx.Err()
 	}
 }
@@ -481,22 +523,9 @@ func (s *Server) agentRunSeconds(key string) int {
 	return a.RunSecs
 }
 
-// loadLLMConfig reads the active LLM profile from PG (llm_profiles).
-func (s *Server) loadLLMConfig() (agent.Config, bool) {
-	p, err := s.m.pg.ActiveProfile()
-	if err != nil || p == nil {
-		return agent.Config{}, false
-	}
-	cfg, ok := configFromProfile(p)
-	s.applyProfileRetry(&cfg, p)
-	if ok {
-		s.cfgMu.Lock()
-		s.llmProf = p.Name
-		s.cfgMu.Unlock()
-	}
-	return cfg, ok
-}
-
+// configFromProfile builds an agent.Config from a stored profile's legacy
+// scalar key (keyring rows are applied by applyProfileKeyring at the
+// loader call sites). ok=false when a key-requiring format has no key.
 func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
@@ -514,6 +543,25 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 		return cfg, false
 	}
 	return cfg, true
+}
+
+// loadLLMConfig reads the active LLM profile from PG (llm_profiles).
+func (s *Server) loadLLMConfig() (agent.Config, bool) {
+	p, err := s.m.pg.ActiveProfile()
+	if err != nil || p == nil {
+		return agent.Config{}, false
+	}
+	cfg, _ := configFromProfile(p)
+	s.applyProfileKeyring(&cfg, p)
+	s.applyProfileRetry(&cfg, p)
+	// Ollama profiles run keyless (local server); the other formats need a key.
+	ok := !(cfg.APIKey == "" && cfg.NeedsAPIKey())
+	if ok {
+		s.cfgMu.Lock()
+		s.llmProf = p.Name
+		s.cfgMu.Unlock()
+	}
+	return cfg, ok
 }
 
 // prepareLegacyLLMProfile merges settings omitted by the legacy API without persisting them.
@@ -613,7 +661,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	// A persisted active profile must use the same cached provider as task chains
 	// and Agent bindings, otherwise each path owns a separate rate limiter.
 	if active, _ := s.m.pg.ActiveProfile(); active != nil {
-		if activeCfg, ok := s.loadProfileConfig(active.ID); ok && activeCfg == cfg {
+		if activeCfg, ok := s.loadProfileConfig(active.ID); ok && llmConfigEqual(activeCfg, cfg) {
 			prov, _, _ = s.providerForProfile(active.ID)
 			healthID = active.ID
 		}
@@ -682,17 +730,8 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	if err != nil || p == nil {
 		return agent.Config{}, false
 	}
-	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
-	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
-	cfg.ContextWindowK = p.ContextWindowK
-	cfg.ThinkingType = p.ThinkingType
-	cfg.ReasoningEffort = p.ReasoningEffort
-	cfg.Stream = p.Streaming
-	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
-	cfg.SessionHeaderKey = p.SessionHeaderKey
-	cfg.UserAgent = p.UserAgent
-	cfg.CustomHeaders = p.CustomHeaders
-	cfg.Options = p.Options
+	cfg, _ := configFromProfile(p)
+	s.applyProfileKeyring(&cfg, p)
 	s.applyProfileRetry(&cfg, p)
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false
@@ -1128,6 +1167,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/llm/profiles", perm.Authenticated, s.pgSaveProfile)
 	s.handle(mux, "DELETE /api/llm/profiles/{id}", perm.Authenticated, s.pgDeleteProfile)
 	s.handle(mux, "POST /api/llm/profiles/active", perm.Authenticated, s.pgActivateProfile)
+	s.handle(mux, "POST /api/llm/profiles/{id}/keys", perm.Authenticated, s.pgCreateProfileKey)
+	s.handle(mux, "PATCH /api/llm/profiles/{id}/keys/{keyId}", perm.Authenticated, s.pgUpdateProfileKey)
+	s.handle(mux, "DELETE /api/llm/profiles/{id}/keys/{keyId}", perm.Authenticated, s.pgDeleteProfileKey)
+	s.handle(mux, "POST /api/llm/profiles/{id}/keys/{keyId}/test", perm.Authenticated, s.pgTestProfileKey)
 	s.handle(mux, "GET /api/llm/retry-policy", perm.Authenticated, s.pgGetLLMRetryPolicy)
 	s.handle(mux, "POST /api/llm/retry-policy", perm.Authenticated, s.pgSaveLLMRetryPolicy)
 	s.handle(mux, "GET /api/llm/pool", perm.Authenticated, s.pgLLMPoolStatus)
@@ -1259,6 +1302,15 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		out["traffic"] = c
 		out["traffic_enabled"] = true
 	}
+	// Legacy-compat usage counters (see docs/legacy-compat.md): each stays
+	// at 0 for one full release before its path may be sunset.
+	out["legacy_usage"] = map[string]any{
+		"mcphttp":              mcphttp.LegacyUsage(),
+		"db":                   db.LegacyUsage(),
+		"traffic":              traffic.LegacyUsage(),
+		"server":               LegacyUsage(),
+		"legacy_token_accepts": LegacyTokenAccepts(),
+	}
 	if counts, err := s.m.Assets().CountsByType(); err == nil {
 		total := 0
 		for _, n := range counts {
@@ -1321,7 +1373,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	out["engine_mode"] = engineMode
 
 	out["active_task"] = map[string]any{
-		"id": t.ID, "description": t.Description, "goal": t.Goal,
+		"id": t.ID, "description": t.Description, "goal": t.taskGoal(),
 		"running":       running,
 		"paused":        paused,
 		"engine_mode":   engineMode,
@@ -1852,7 +1904,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 				// Trim like ConfigFrom does for form values: a key stored with
 				// surrounding whitespace runs fine in conversations (the runtime
 				// path re-trims) but would be sent raw here and fail auth.
-				cfg.APIKey = strings.TrimSpace(stored.APIKey)
+				cfg.APIKey = s.storedProfileKey(stored)
 			} else {
 				withheld = true
 			}
@@ -1912,12 +1964,14 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// is a runtime concern.
 	lat, reply, err := agent.TestConnection(r.Context(), cfg)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		// A gateway error can echo the presented credential; scrub the
+		// resolved key (form/stored/global) plus credential shapes.
+		writeJSON(w, 200, map[string]any{"ok": false, "error": scrubLLMError(err.Error(), cfg.APIKey)})
 		return
 	}
 	// Return the model's actual reply so a "passed" test has evidence: you can see it really spoke, not just an HTTP 200.
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(reply),
+		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(scrubLLMError(reply, cfg.APIKey)),
 		"policy": func() llmpolicy.Policy { p, _ := cfg.CachePolicy(); return p }(),
 	})
 }
@@ -2289,7 +2343,7 @@ func (s *Server) seed(t *Task, text string) {
 // origin fact (RelDerivedFrom) so it still traces back to a fact node. Best-effort —
 // a failure just falls back to the normal planner-driven flow.
 func (s *Server) seedFirstIntent(t *Task) {
-	summary := fmt.Sprintf("Complete the task goal: %s (task: %s)", t.Goal, t.Description)
+	summary := fmt.Sprintf("Complete the task goal: %s (task: %s)", t.taskGoal(), t.Description)
 	id, err := t.Store.AddIntent(map[string]any{"summary": summary}, 8, nil, "seed")
 	if err != nil {
 		log.Printf("[seed] task %s: failed to issue seed intent: %v", t.ID, err)
@@ -3885,14 +3939,16 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 		proxy = tr.ProxyAddr()
 	}
 	writeJSON(w, 200, map[string]any{
-		"enabled":   enabled, // reflect the capture toggle
-		"proxy":     proxy,
-		"count":     count,   // total recorded (unfiltered)
-		"total":     matched, // rows matching the current filter (for pagination)
-		"page":      page,
-		"size":      size,
-		"exchanges": trafficDTOs(ex),
-		"rewrite":   tr.RewriteStats(),
+		"enabled":           enabled, // reflect the capture toggle
+		"proxy":             proxy,
+		"count":             count,   // total recorded (unfiltered)
+		"total":             matched, // rows matching the current filter (for pagination)
+		"page":              page,
+		"size":              size,
+		"exchanges":         trafficDTOs(ex),
+		"rewrite":           tr.RewriteStats(),
+		"passthrough_hosts": tr.PassthroughHosts(),
+		"legacy":            traffic.LegacyUsage(),
 	})
 }
 
@@ -3982,7 +4038,7 @@ func (s *Server) deleteAllTraffic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "traffic disabled")
 		return
 	}
-	n, reclaimed, err := tr.DeleteAll()
+	n, reclaimed, err := tr.DeleteAll(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -4339,6 +4395,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		egress.SetProfile(noise)
+		rewriteNucleiShimConfig()
 	}
 	// Triage settings are checked before either is stored. A profile id that does
 	// not exist resolves to "off" at run time, which reads as a broken dedup rather
@@ -4832,7 +4889,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 		// a page reload / proxy timeout cancelled it mid-run ("context canceled"). The
 		// steps + final answer stream back live via SSE (worker="mainagent"), so the
 		// handler returns immediately and the browser never needs to hold the request.
-		go func() {
+		s.launchBackground(func() {
 			var answer string
 			var turnErr error
 			defer func() {
@@ -4862,7 +4919,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			gctx = intercept.WithTargetScope(gctx, t.targetScope(intercept.DefaultTargetWaitBound))
 			gctx = s.engine.withTaskSandbox(gctx, t.ID)
 			s.engine.BeginLLMCall(t.ID)
-			out, err := ma.Chat(gctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, t.TargetGuard.Hooks(), emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
+			out, err := ma.Chat(gctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.taskGoal(), agentMsg, t.TargetGuard.Hooks(), emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
 			s.engine.EndLLMCall(t.ID)
 			answer = out
 			if err != nil {
@@ -4875,7 +4932,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 					turnErr = context.Cause(ctx)
 				}
 			}
-		}()
+		})
 		return "llm", "", nil
 	}
 	reply = s.fallbackChat(t, turn.Message)
@@ -5002,7 +5059,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	md := report.Markdown(report.Input{
-		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
+		Title: t.Description, Goal: t.taskGoal(), GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
 		Quality: quality,
 	})
@@ -5020,20 +5077,18 @@ func (s *Server) getAudit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"entries": t.Guard.Audit(), "attributions": t.Guard.Attributions()})
 }
 
-// gc is a no-op stub (GC not yet implemented in the new asset store).
-func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"removed": 0})
-}
+// gc (POST /api/gc) is implemented in gc.go.
 
 // --- utils ---
 
 // cors answers browser preflight only for the console's own origin, plus the
 // loopback console that `next dev` serves on another port. The API previously
-// sent Access-Control-Allow-Origin: * on every response; with no
-// Allow-Credentials and a Content-Type-only allow-list that could not grant a
-// cross-origin session, but it was still the wrong default for an authenticated
-// API. The loopback exception only reflects a loopback Origin against a
-// loopback target, so a remote page cannot read the API through it.
+// sent Access-Control-Allow-Origin: * on every response, which was the wrong
+// default for an authenticated API. Credentials are allowed only together
+// with the exact-origin reflection below (never "*"), for the cookie-session
+// console and loopback dev streams. The loopback exception only reflects a
+// loopback Origin against a loopback target, so a remote page cannot read
+// the API through it.
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
@@ -5043,8 +5098,12 @@ func cors(next http.Handler) http.Handler {
 		}
 		if allowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
+			// Credentialed requests (the HttpOnly session cookie on the
+			// console's own origin, and loopback dev streams) need this;
+			// ACAO above is the exact origin, never "*", so it stays safe.
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID, X-Requested-With")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(204)
 				return
@@ -5095,7 +5154,7 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "cannot extend a terminal task")
 		return
 	}
-	if t.TimeoutSeconds <= 0 {
+	if t.taskTimeoutSeconds() <= 0 {
 		writeErr(w, 409, "task has no timeout configured (timeout_seconds=0); cannot extend an unbounded task")
 		return
 	}

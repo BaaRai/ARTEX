@@ -45,6 +45,9 @@ func (systemResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr,
 }
 
 const (
+	// maxResolveEntries bounds the positive-answer cache; expired entries
+	// are swept on insert past this size, then oldest-first evicted.
+	maxResolveEntries = 4096
 	// resolveTimeout bounds one lookup.
 	resolveTimeout = 3 * time.Second
 	// resolveCacheTTL is how long a positive answer is reused. It bounds latency
@@ -138,9 +141,39 @@ func (c *resolveCache) fly(r Resolver, host string, f *resolveFlight) {
 	delete(c.flights, host)
 	if f.err == nil {
 		c.entries[host] = f.res
+		c.pruneLocked()
 	}
 	c.mu.Unlock()
 	close(f.done)
+}
+
+// pruneLocked bounds the cache: expired answers go first, then the oldest
+// until the cap holds. Caller must hold c.mu. Entries are only ever kept
+// for resolveCacheTTL, so eviction can at worst cause one extra lookup.
+func (c *resolveCache) pruneLocked() {
+	if len(c.entries) <= maxResolveEntries {
+		return
+	}
+	now := c.now()
+	for host, e := range c.entries {
+		if now.Sub(e.at) >= resolveCacheTTL {
+			delete(c.entries, host)
+		}
+	}
+	if len(c.entries) <= maxResolveEntries {
+		return
+	}
+	hosts := make([]string, 0, len(c.entries))
+	for host := range c.entries {
+		hosts = append(hosts, host)
+	}
+	slices.SortFunc(hosts, func(a, b string) int {
+		return c.entries[a].at.Compare(c.entries[b].at)
+	})
+	for len(c.entries) > maxResolveEntries {
+		delete(c.entries, hosts[0])
+		hosts = hosts[1:]
+	}
 }
 
 // lookupError keeps the part of a resolver error that says what went wrong.

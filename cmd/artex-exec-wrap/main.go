@@ -31,26 +31,46 @@ func main() {
 }
 
 func run() int {
-	if len(os.Args) == 2 && os.Args[1] == "--init" {
+	return runArgs(os.Args[1:])
+}
+
+// parseKillUID parses a --kill-uid argument: a positive integer, trimmed.
+func parseKillUID(raw string) (int, bool) {
+	uid, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || uid <= 0 {
+		return 0, false
+	}
+	return uid, true
+}
+
+// parseTimeoutMS parses the timeout_ms argument. An unparseable or
+// non-positive value falls back to the 600000ms (10m) default, as before.
+func parseTimeoutMS(raw string) int {
+	timeoutMS, err := strconv.Atoi(raw)
+	if err != nil || timeoutMS <= 0 {
+		return 600000
+	}
+	return timeoutMS
+}
+
+func runArgs(args []string) int {
+	if len(args) == 1 && args[0] == "--init" {
 		return runInit()
 	}
-	if len(os.Args) == 3 && os.Args[1] == "--kill-uid" {
-		uid, err := strconv.Atoi(strings.TrimSpace(os.Args[2]))
-		if err != nil || uid <= 0 {
+	if len(args) == 2 && args[0] == "--kill-uid" {
+		uid, ok := parseKillUID(args[1])
+		if !ok {
 			fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap --kill-uid <uid>")
 			return 2
 		}
 		return killUID(uid)
 	}
-	if len(os.Args) < 4 || os.Args[2] != "--" {
+	if len(args) < 3 || args[1] != "--" {
 		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap <timeout_ms> -- <argv...>")
 		return 2
 	}
-	timeoutMS, err := strconv.Atoi(os.Args[1])
-	if err != nil || timeoutMS <= 0 {
-		timeoutMS = 600000
-	}
-	argv := os.Args[3:]
+	timeoutMS := parseTimeoutMS(args[0])
+	argv := args[2:]
 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = os.Stdin
@@ -207,36 +227,52 @@ func findProcessesByUID(targetUID, excludePID int) []int {
 		if err != nil {
 			continue
 		}
-		s := string(statRaw)
-		rparen := strings.LastIndexByte(s, ')')
-		if rparen < 0 || rparen+2 >= len(s) {
-			continue
-		}
-		fields := strings.Fields(s[rparen+2:])
-		if len(fields) == 0 || fields[0] == "Z" || fields[0] == "X" {
+		if isSkippedProcState(string(statRaw)) {
 			continue
 		}
 		statusRaw, err := os.ReadFile(filepath.Join("/proc", name, "status"))
 		if err != nil {
 			continue
 		}
-		matched := false
-		for _, line := range strings.Split(string(statusRaw), "\n") {
-			if strings.HasPrefix(line, "Uid:") {
-				for _, uf := range strings.Fields(line[4:]) {
-					if u, err := strconv.Atoi(uf); err == nil && u == targetUID {
-						matched = true
-						break
-					}
-				}
-				break
-			}
-		}
-		if matched {
+		if statusUIDMatches(string(statusRaw), targetUID) {
 			out = append(out, pid)
 		}
 	}
 	return out
+}
+
+// isSkippedProcState reports whether a /proc/<pid>/stat line must be skipped:
+// malformed (no closing paren of comm, or nothing after it) or a zombie/dead
+// process (state Z or X). The state is the first field after the last ')',
+// because comm itself may contain spaces and parentheses.
+func isSkippedProcState(stat string) bool {
+	rparen := strings.LastIndexByte(stat, ')')
+	if rparen < 0 || rparen+2 >= len(stat) {
+		return true
+	}
+	fields := strings.Fields(stat[rparen+2:])
+	if len(fields) == 0 {
+		return true
+	}
+	return fields[0] == "Z" || fields[0] == "X"
+}
+
+// statusUIDMatches reports whether the first Uid: line of a
+// /proc/<pid>/status body contains targetUID in any of its fields
+// (real, effective, saved set-user-ID, filesystem). Only the first Uid:
+// line is considered, matching the previous inline scan.
+func statusUIDMatches(status string, targetUID int) bool {
+	for _, line := range strings.Split(status, "\n") {
+		if strings.HasPrefix(line, "Uid:") {
+			for _, uf := range strings.Fields(line[4:]) {
+				if u, err := strconv.Atoi(uf); err == nil && u == targetUID {
+					return true
+				}
+			}
+			break
+		}
+	}
+	return false
 }
 
 func exitCodeFrom(err error) int {

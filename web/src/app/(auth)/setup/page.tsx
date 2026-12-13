@@ -48,8 +48,10 @@ export default function SetupPage() {
     }
     dispatch({ type: "submitStarted" });
     try {
-      const { token } = await api.initPassword(password, setupToken.trim());
-      auth.setToken(token);
+      // The init response sets the HttpOnly session cookie (and the marker);
+      // nothing credential-bearing is kept by this page.
+      await api.initPassword(password, setupToken.trim());
+      auth.setToken();
       router.replace("/function/tasks");
     } catch (err) {
       dispatch({ type: "submitFailed", error: err instanceof Error ? err.message : t("Initialization failed") });

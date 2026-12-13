@@ -80,7 +80,7 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 				}
 				s.browser.NoteAsk(holder)
 			}
-			act := askOperatorActivity(text, att, targetDerivedHosts(q, goalTargets(t.Goal)))
+			act := askOperatorActivity(text, att, targetDerivedHosts(q, goalTargets(t.taskGoal())))
 			node := ri.IntentID
 			act.NodeID = &node
 			s.engine.emitActivity(t, act)

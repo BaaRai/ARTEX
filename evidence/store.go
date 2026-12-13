@@ -375,16 +375,50 @@ func (s *Store) WithInstalledSnapshots(ctx context.Context, snapshots []db.Traff
 	})
 }
 
+// CollectStats reports what one collection pass removed. Snapshots are
+// marked unreferenced on the first pass that sees them unbound and only
+// deleted once they have stayed unreferenced for the 24h grace above, so a
+// snapshot counted in SnapshotsDeleted this pass was marked by an earlier
+// pass. BlobsRemoved counts body files unlinked because no remaining
+// snapshot references their hash and their mtime is past the same grace.
+type CollectStats struct {
+	SnapshotsMarkedUnreferenced int64
+	SnapshotsDeleted            int64
+	BlobsRemoved                int64
+}
+
 func (s *Store) Collect(ctx context.Context, now time.Time) error {
-	return s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`UPDATE traffic_evidence_snapshots s SET unreferenced_at=$1
-WHERE unreferenced_at IS NULL AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id)`, now); err != nil {
+	_, err := s.collect(ctx, now)
+	return err
+}
+
+// CollectCounted is Collect plus the per-pass removal counts, for callers
+// (the manual /api/gc handler) that must report what a pass removed. The
+// safety semantics are identical: only snapshots with no finding binding
+// are ever marked or deleted, and only unreferenced, grace-expired blob
+// files are unlinked.
+func (s *Store) CollectCounted(ctx context.Context, now time.Time) (CollectStats, error) {
+	return s.collect(ctx, now)
+}
+
+func (s *Store) collect(ctx context.Context, now time.Time) (CollectStats, error) {
+	var stats CollectStats
+	if s == nil || s.DB == nil {
+		return stats, errors.New("evidence store unavailable")
+	}
+	err := s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE traffic_evidence_snapshots s SET unreferenced_at=$1
+WHERE unreferenced_at IS NULL AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id)`, now)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM traffic_evidence_snapshots s WHERE unreferenced_at<$1
-AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id)`, now.Add(-24*time.Hour)); err != nil {
+		stats.SnapshotsMarkedUnreferenced, _ = res.RowsAffected()
+		res, err = tx.Exec(`DELETE FROM traffic_evidence_snapshots s WHERE unreferenced_at<$1
+AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id)`, now.Add(-24*time.Hour))
+		if err != nil {
 			return err
 		}
+		stats.SnapshotsDeleted, _ = res.RowsAffected()
 		rows, err := tx.Query(`SELECT req_hash FROM traffic_evidence_snapshots UNION SELECT resp_hash FROM traffic_evidence_snapshots`)
 		if err != nil {
 			return err
@@ -424,7 +458,11 @@ AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id
 				if now.Sub(info.ModTime()) < 24*time.Hour {
 					return nil
 				}
-				return os.Remove(path)
+				if err := os.Remove(path); err != nil {
+					return err
+				}
+				stats.BlobsRemoved++
+				return nil
 			})
 			if err != nil {
 				return err
@@ -432,6 +470,7 @@ AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id
 		}
 		return nil
 	})
+	return stats, err
 }
 
 func (s *Store) RunGC(ctx context.Context) {

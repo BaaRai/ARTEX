@@ -55,6 +55,14 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		"ARTEX_SECRET_KEY":  "",
 		"ANTHROPIC_API_KEY": "sk-ant-test",
 		"OPENAI_API_KEY":    "=leading-equals",
+		// Multi-key plural envs (comma-separated rings) seal like the singulars.
+		"ANTHROPIC_API_KEYS":   "sk-ant-test-1,sk-ant-test-2",
+		"OPENAI_API_KEYS":      "sk-oai-test-1\nsk-oai-test-2",
+		"OPENROUTER_API_KEY":   "sk-or-test",
+		"OPENROUTER_API_KEYS":  "sk-or-test-1,sk-or-test-2",
+		"NVIDIA_API_KEY":       "nvapi-test-only",
+		"NVIDIA_API_KEYS":      "nvapi-test-1,nvapi-test-2",
+		"ARTEX_GHIDRA_API_KEY": "ghidra-test-key",
 		// The Bedrock gateway reads a bearer token and supports multiline headers.
 		"ARTEX_LLM_API_KEY":        "synthetic-gateway-token",
 		"ARTEX_LLM_CUSTOM_HEADERS": "X-Example-Secret: synthetic-header-value\nX-Example-Route: demo",

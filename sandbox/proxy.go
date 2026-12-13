@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -262,7 +264,10 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	n, _ := io.Copy(w, resp.Body)
+	n, copyErr := io.Copy(w, resp.Body)
+	if copyErr != nil {
+		log.Printf("[egress-proxy] http copy to client for %s:%d: %v", host, port, copyErr)
+	}
 	p.Policy.logDecision(host, port, addr.String(), p.proto("http"), "allow", n)
 }
 
@@ -362,25 +367,111 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	p.Policy.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
 }
 
+// relayCloseGrace bounds how long the surviving direction may linger after
+// the first direction ends cleanly (EOF): the peer is half-closed so it can
+// still reply after reading to EOF, but a peer that never replies or closes
+// must not leak the tunnel (and its goroutines) forever.
+const relayCloseGrace = 5 * time.Second
+
+type relayActivityWriter struct {
+	w     io.Writer
+	touch func()
+}
+
+func (a relayActivityWriter) Write(p []byte) (int, error) {
+	n, err := a.w.Write(p)
+	if n > 0 {
+		a.touch()
+	}
+	return n, err
+}
+
+type relayActivityReader struct {
+	r     io.Reader
+	touch func()
+}
+
+func (a relayActivityReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 {
+		a.touch()
+	}
+	return n, err
+}
+
 func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {
 	var wg sync.WaitGroup
 	var c2u, u2c int64
+	var lastActivity atomic.Int64
+	touch := func() { lastActivity.Store(time.Now().UnixNano()) }
+	touch()
+	var closeOnce sync.Once
+	closeBoth := func() {
+		closeOnce.Do(func() {
+			_ = client.Close()
+			_ = upstream.Close()
+		})
+	}
+	var graceOnce sync.Once
+	var graceTimer atomic.Pointer[time.Timer]
+	scheduleClose := func() {
+		graceOnce.Do(func() {
+			// Activity-aware grace: closing on a fixed 5s timer would
+			// destroy a tunnel whose surviving direction is still
+			// transferring (request half-closed, then a long download).
+			// Re-arm while bytes moved within the last grace window;
+			// close only once the tunnel has gone idle.
+			var t *time.Timer
+			t = time.AfterFunc(relayCloseGrace, func() {
+				if time.Since(time.Unix(0, lastActivity.Load())) < relayCloseGrace {
+					t.Reset(relayCloseGrace)
+					return
+				}
+				closeBoth()
+			})
+			graceTimer.Store(t)
+		})
+	}
+	logCopyErr := func(dir string, err error) {
+		if err == nil || errors.Is(err, net.ErrClosed) {
+			return
+		}
+		log.Printf("[egress-proxy] relay %s copy: %v", dir, err)
+	}
+	closeWrite := func(c net.Conn) {
+		if tc, ok := c.(interface{ CloseWrite() error }); ok {
+			_ = tc.CloseWrite()
+		}
+	}
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		c2u, _ = io.Copy(upstream, clientBuf)
-		if tc, ok := upstream.(interface{ CloseWrite() error }); ok {
-			_ = tc.CloseWrite()
+		var err error
+		c2u, err = io.Copy(relayActivityWriter{w: upstream, touch: touch}, relayActivityReader{r: clientBuf, touch: touch})
+		logCopyErr("client->upstream", err)
+		closeWrite(upstream)
+		if err != nil {
+			closeBoth()
+		} else {
+			scheduleClose()
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		u2c, _ = io.Copy(client, upstream)
-		if tc, ok := client.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
+		var err error
+		u2c, err = io.Copy(relayActivityWriter{w: client, touch: touch}, relayActivityReader{r: upstream, touch: touch})
+		logCopyErr("upstream->client", err)
+		closeWrite(client)
+		if err != nil {
+			closeBoth()
+		} else {
+			scheduleClose()
 		}
 	}()
 	wg.Wait()
+	if t := graceTimer.Load(); t != nil {
+		t.Stop()
+	}
 	return c2u + u2c
 }
 

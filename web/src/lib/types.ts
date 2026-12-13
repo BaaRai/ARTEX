@@ -1243,6 +1243,27 @@ export type LLMPolicyInput = Pick<
   "session_header_key" | "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode"
 > & { provider: string; base_url: string };
 
+// One key of a profile's keyring (multiple provider accounts/API keys per profile).
+// hint is "…last4" only — the secret itself is never returned. Absent on profiles
+// that only carry the legacy primary key.
+export interface LLMProfileKey {
+  id: string;
+  label: string;
+  hint: string;
+  enabled: boolean;
+  created_at?: string;
+  last_used_at?: string | null;
+  cooldown_until?: string | null;
+  fail_count?: number;
+}
+
+// Result of POST /llm/profiles/{id}/keys/{keyId}/test.
+export interface LLMProfileKeyTestResult {
+  ok: boolean;
+  error?: string;
+  latency_ms?: number;
+}
+
 export interface LLMProfile {
   id: string;
   name: string;
@@ -1251,6 +1272,8 @@ export interface LLMProfile {
   proxy?: string;
   model: string;
   api_key_hint?: string;
+  // Keyring: additional provider keys managed separately from the legacy primary key.
+  api_keys?: LLMProfileKey[];
   rate_per_second: number;
   rate_per_minute: number;
   context_window_k?: number;

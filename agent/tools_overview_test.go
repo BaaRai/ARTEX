@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -57,7 +58,7 @@ func TestGraphOverviewFindingListCarriesStatus(t *testing.T) {
 	s := guardTaskStore(t)
 	addGuardNode(t, s, db.KindFinding, map[string]any{"summary": "noise", "status": "false_positive"}, "confirmed")
 	addGuardNode(t, s, db.KindFinding, map[string]any{"summary": "real", "status": "confirmed"}, "confirmed")
-	ov := NewToolSet(s, "planner").graphOverviewData()
+	ov := NewToolSet(s, "planner").graphOverviewData(context.Background())
 	if ov["findings_total"] != 1 {
 		t.Fatalf("findings_total=%v, want 1 actionable finding", ov["findings_total"])
 	}

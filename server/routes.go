@@ -52,6 +52,12 @@ func (s *Server) requirePerm(mux *apiMux) http.Handler {
 						writeAuthError(w, err)
 						return
 					}
+					// This fallback runs for /api/auth/*-prefixed paths
+					// requireAuth exempted: apply the same cookie-CSRF
+					// rule requireAuth applies on the normal path.
+					if !requireCSRF(w, r) {
+						return
+					}
 					r = withPrincipal(r, pr)
 				}
 			default:

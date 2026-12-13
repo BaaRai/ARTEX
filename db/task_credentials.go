@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -119,7 +120,11 @@ func (d *DB) DeleteTaskCredential(taskID, id int64) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	n, err := tag.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count deleted credential rows: %w", err)
+	}
+	if n == 0 {
 		return errors.New("credential not found")
 	}
 	return nil

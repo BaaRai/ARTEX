@@ -40,7 +40,8 @@ func TestAssessmentEnrichmentUserAgent(t *testing.T) {
 	t.Cleanup(outside.Close)
 	// The wire behavior only needs the real HTTP client. Use the existing
 	// unreachable database fixture for the persistence step.
-	e := &Engine{as: deadAssetStore(t), client: buildClient(nil)}
+	e := &Engine{as: deadAssetStore(t)}
+	e.client.Store(buildClient(nil))
 	identity := func(reference string) config.AssessmentIdentity {
 		var value config.AssessmentIdentity
 		raw := fmt.Sprintf(`{"reference":%q,"origins":[%q]}`, reference, srv.URL)

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"time"
 )
 
@@ -242,7 +243,12 @@ FOR UPDATE OF t,s`, c.TaskID, c.Revision, c.Token).Scan(&id, &expID)
 		if err := scanProfile(tx.QueryRowContext(ctx, `SELECT `+profileColsKey+` FROM llm_profiles WHERE id=$1 FOR SHARE`, profileID.Int64), &current.APIKey, &current); err != nil {
 			return false, err
 		}
-		if current != *c.Model {
+		// LLMProfile carries the keyring slice, so it is no longer
+		// comparable with ==; compare field-wise with APIKeys cleared
+		// (the scan above never attaches the keyring).
+		cur, want := current, *c.Model
+		cur.APIKeys, want.APIKeys = nil, nil
+		if !reflect.DeepEqual(cur, want) {
 			return false, nil
 		}
 	}

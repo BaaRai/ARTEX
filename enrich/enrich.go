@@ -9,7 +9,6 @@ package enrich
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"html"
 	"io"
@@ -24,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -68,7 +68,10 @@ type job struct {
 type Engine struct {
 	as     *db.AssetStore
 	resolv *dnsx.DNSX
-	client *http.Client
+	// client is atomic so SetProxyCA can swap it safely even if a
+	// worker is mid-probe (the documented contract is set-once).
+	client atomic.Pointer[http.Client]
+	proxy  func() string
 
 	// sandboxPolicy returns the task's egress policy while the panel runs in
 	// ARTEX_SANDBOX=required mode, nil otherwise. It is set once, before jobs.
@@ -76,6 +79,7 @@ type Engine struct {
 
 	jobs   chan job
 	cool   sync.Map // dedup/cooldown: "kind:id" -> time.Time (last run)
+	coolN  atomic.Int64
 	once   sync.Once
 	closed chan struct{}
 }
@@ -98,10 +102,11 @@ func New(as *db.AssetStore, proxy func() string, workers int) *Engine {
 	e := &Engine{
 		as:     as,
 		resolv: resolv,
-		client: buildClient(proxy),
+		proxy:  proxy,
 		jobs:   make(chan job, queueSize),
 		closed: make(chan struct{}),
 	}
+	e.client.Store(buildClientWithCA(proxy, ""))
 	for i := 0; i < workers; i++ {
 		go e.worker()
 	}
@@ -217,19 +222,34 @@ func normalizeResolver(entry string) (string, error) {
 	return "udp:" + net.JoinHostPort(host, port), nil
 }
 
-// buildClient returns an HTTP client that dials via the recording proxy (resolved
-// per-request via proxy(), so the traffic-capture toggle applies live) and skips
-// TLS verification (the proxy re-signs with its MITM CA; targets are often
-// self-signed — this is a pentest probe). Every connection goes through
+// SetProxyCA installs the recording proxy's MITM CA cert path so probes
+// routed through the proxy verify the proxy's re-signed certificates
+// against system roots + that CA. Set once, before any job is enqueued
+// (same contract as SetSandboxPolicy). Without it, proxy-routed probes
+// verify against system roots only and will fail TLS verification
+// against the MITM CA.
+func (e *Engine) SetProxyCA(caPath string) {
+	e.client.Store(buildClientWithCA(e.proxy, caPath))
+}
+
+func buildClient(proxy func() string) *http.Client { // retained for tests/callers without a CA path
+	return buildClientWithCA(proxy, "")
+}
+
+// buildClientWithCA returns an HTTP client that dials via the recording proxy
+// (resolved per-request via proxy(), so the traffic-capture toggle applies
+// live). TLS is verified against system roots plus caPath (the proxy's MITM
+// CA) unless ARTEX_PENTEST_INSECURE_TLS is explicitly set for self-signed
+// pentest targets. Every connection goes through
 // intercept.PinnedDialer, under the target scope of the request's context: a
 // probe without a scope is refused. When the scope's gate is on, the probe
 // connects to the target itself, without the proxy, so that the dialer decides
 // on the target and connects only to the addresses a pin covers. Every request
 // goes through the egress governor current at that request (the noise profile;
 // off by default), so a changed profile applies without rebuilding the client.
-func buildClient(proxy func() string) *http.Client {
+func buildClientWithCA(proxy func() string, caPath string) *http.Client {
 	tr := &http.Transport{
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig:     probeTLSConfig(caPath),
 		DisableKeepAlives:   true,
 		TLSHandshakeTimeout: httpTimeout,
 		DialContext:         intercept.PinnedDialer("enrich", true),
@@ -272,7 +292,7 @@ func (e *Engine) SetSandboxPolicy(policy func(context.Context) *sandbox.EgressPo
 func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 	gate := intercept.PinnedDialer("enrich", true)
 	tr := &http.Transport{
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig:     probeTLSConfig(""),
 		DisableKeepAlives:   true,
 		TLSHandshakeTimeout: httpTimeout,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -381,6 +401,18 @@ func (e *Engine) onCooldown(j job) bool {
 		}
 	}
 	e.cool.Store(key, time.Now())
+	// Bound the map: expired cooldown keys for assets that never recur
+	// would otherwise accumulate for the process lifetime. Sweep every
+	// 1024th store; expired means "not on cooldown", so dropping an entry
+	// can never change a decision.
+	if e.coolN.Add(1)%1024 == 0 {
+		e.cool.Range(func(k, v any) bool {
+			if t, ok := v.(time.Time); ok && time.Since(t) >= cooldown {
+				e.cool.Delete(k)
+			}
+			return true
+		})
+	}
 	return false
 }
 
@@ -412,38 +444,51 @@ func (e *Engine) doDNS(id int64, host string) {
 		return
 	}
 	data, err := e.resolv.QueryMultiple(host)
-	if err != nil || data == nil {
+	if err != nil {
+		slog.Warn("[enrich] DNS query failed", "id", id, "host", host, "err", err)
+		return
+	}
+	if data == nil {
+		slog.Warn("[enrich] DNS query returned no data", "id", id, "host", host)
 		return
 	}
 	ips := uniq(append(append([]string{}, data.A...), data.AAAA...))
 	// Upsert resolved IPs into the asset store.
 	for _, ip := range ips {
-		_, _ = e.as.UpsertIP(db.UpsertIPReq{
+		if _, err := e.as.UpsertIP(db.UpsertIPReq{
 			IP:           ip,
 			BoundDomains: []string{host},
-		})
+		}); err != nil {
+			slog.Warn("[enrich] upsert resolved IP failed", "id", id, "host", host, "ip", ip, "err", err)
+		}
 	}
 	// Record A records as subdomains if host looks like a subdomain.
 	for _, a := range data.A {
-		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
+		if _, err := e.as.UpsertSubdomain(db.UpsertSubdomainReq{
 			Domain:      host,
 			RecordType:  "A",
 			RecordValue: []string{a},
-		})
+		}); err != nil {
+			slog.Warn("[enrich] upsert A record failed", "id", id, "host", host, "value", a, "err", err)
+		}
 	}
 	for _, aaaa := range data.AAAA {
-		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
+		if _, err := e.as.UpsertSubdomain(db.UpsertSubdomainReq{
 			Domain:      host,
 			RecordType:  "AAAA",
 			RecordValue: []string{aaaa},
-		})
+		}); err != nil {
+			slog.Warn("[enrich] upsert AAAA record failed", "id", id, "host", host, "value", aaaa, "err", err)
+		}
 	}
 	for _, cname := range data.CNAME {
-		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
+		if _, err := e.as.UpsertSubdomain(db.UpsertSubdomainReq{
 			Domain:      host,
 			RecordType:  "CNAME",
 			RecordValue: []string{cname},
-		})
+		}); err != nil {
+			slog.Warn("[enrich] upsert CNAME record failed", "id", id, "host", host, "value", cname, "err", err)
+		}
 	}
 }
 
@@ -458,10 +503,11 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
+		slog.Warn("[enrich] HTTP probe request build failed", "id", id, "url", rawURL, "err", err)
 		return
 	}
 	intercept.ApplyAssessmentUserAgent(req)
-	client := e.client
+	client := e.client.Load()
 	if e.sandboxPolicy != nil {
 		if policy := e.sandboxPolicy(ctx); policy != nil {
 			if err := policy.CheckURL(ctx, rawURL); err != nil {
@@ -473,19 +519,25 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		slog.Warn("[enrich] HTTP probe failed", "id", id, "url", rawURL, "err", err)
 		return
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // cap 1 MiB
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // cap 1 MiB
+	if err != nil {
+		slog.Warn("[enrich] HTTP probe body read failed", "id", id, "url", rawURL, "err", err)
+	}
 	statusCode := resp.StatusCode
 	bodyLen := int64(len(body))
 	title := extractTitle(body)
-	_, _ = e.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
+	if _, err := e.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 		URL:           rawURL,
 		StatusCode:    &statusCode,
 		ContentLength: &bodyLen,
 		PageTitle:     title,
-	})
+	}); err != nil {
+		slog.Warn("[enrich] upsert HTTP service failed", "id", id, "url", rawURL, "err", err)
+	}
 }
 
 func extractTitle(body []byte) string {

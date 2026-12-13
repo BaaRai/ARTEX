@@ -108,7 +108,7 @@ ensure_docker(){
     Linux)
       if [ "$(ask 'Install Docker automatically? (y/n)' y)" = y ]; then
         install_docker_linux
-        sudo usermod -aG docker "$USER" || true
+        sudo usermod -aG docker "$USER" || warn "failed to add $USER to the docker group; run manually: sudo usermod -aG docker $USER"
         if [ "$need_compose" != "0" ]; then
           if ! detect_compose; then
             if sudo docker compose version >/dev/null 2>&1; then
@@ -139,7 +139,14 @@ install_docker_linux(){
   fi
   case "$id" in
     ubuntu|debian|raspbian|centos|fedora|rhel|sles)
-      curl -fsSL https://get.docker.com | sh
+      local docker_script rc=0
+      docker_script="$(mktemp)"
+      curl -fsSL https://get.docker.com -o "$docker_script" || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        sh "$docker_script" || rc=$?
+      fi
+      rm -f "$docker_script"
+      [ "$rc" -eq 0 ] || die "failed to download or run the Docker install script from https://get.docker.com"
       return ;;
   esac
   command -v apt-get >/dev/null 2>&1 \
@@ -200,10 +207,43 @@ ensure_buildx(){
 DOCKER_DEFAULT_SOCK="/var/run/docker.sock"
 DOCKER_HOST_OS="$(uname -s)"
 DOCKER_SOCK_RESOLVED=""
+DOCKER_SOCK_GID_CONTAINER=""
 DOCKER_ENGINE_PODMAN=0
+# socket_gid_in_container prints the socket's gid AS SEEN INSIDE the runner
+# container (the ARTEX_DOCKER_GID compose variable): the runner runs as uid
+# 10001 and reaches the socket by supplementary group, so this number must be
+# the in-container gid, not the host's. Empty when it cannot be determined
+# (compose then keeps its documented 999 default, which fails safe: a wrong
+# gid means no socket access, never access for the wrong group). Three cases:
+# a VM engine (Docker Desktop) mounts its own in-VM socket, whose gid the host
+# stat cannot know; a native rootful engine shares the host gid space; a
+# rootless engine maps the invoking user's gid to 0 inside containers, so a
+# socket owned by that group needs group 0 in-container (a socket of any
+# other host group is unmapped inside rootless containers and stays unknown).
+socket_gid_in_container(){
+  local sock="$1" mount="$2" gid=""
+  [ "$mount" = "$sock" ] || return 0
+  gid="$(stat -c %g "$sock" 2>/dev/null || true)"
+  case "$gid" in ''|*[!0-9]*) return 0 ;; esac
+  if [ "$DOCKER_ENGINE_PODMAN" = 1 ]; then
+    if command -v podman >/dev/null 2>&1 && [ "$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null || true)" = "true" ]; then
+      [ "$gid" = "$(id -g)" ] && echo 0
+      return 0
+    fi
+    if [ "$gid" = "0" ]; then warn "socket group is 0 on a non-rootless engine; refusing ARTEX_DOCKER_GID=0 (compose default fails safe)"; return 0; fi
+    echo "$gid"; return 0
+  fi
+  if docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}' 2>/dev/null | grep -qi rootless; then
+    [ "$gid" = "$(id -g)" ] && echo 0
+    return 0
+  fi
+  if [ "$gid" = "0" ]; then warn "socket group is 0 on a rootful engine; refusing ARTEX_DOCKER_GID=0 (compose default fails safe)"; return 0; fi
+  echo "$gid"
+}
 resolve_docker_sock(){
   local sock="" engine="" ctx_host="" mount=""
   DOCKER_SOCK_RESOLVED=""
+  DOCKER_SOCK_GID_CONTAINER=""
   DOCKER_ENGINE_PODMAN=0
   case "${DOCKER_HOST:-}" in
     "") ;;
@@ -269,22 +309,54 @@ resolve_docker_sock(){
     die "the Docker API socket $sock is world-writable; run 'chmod o-w $sock' and rerun"
   fi
   DOCKER_SOCK_RESOLVED="$mount"
+  DOCKER_SOCK_GID_CONTAINER="$(socket_gid_in_container "$sock" "$mount")"
   if [ "$DOCKER_ENGINE_PODMAN" = 1 ]; then
     warn "Podman detected: the API socket is supported, but task networking, cgroup limits and port publishing are not verified yet (#742); run one task and report what breaks"
   fi
 }
 
 # persist_docker_sock records the resolved socket in .env. The default path is
-# left implicit so existing .env files and installations do not change.
+# left implicit so existing .env files and installations do not change. The
+# socket's in-container gid (ARTEX_DOCKER_GID, the runner's supplementary
+# group) is recorded whenever it was determined, including for the default
+# socket path, whose gid is install-specific (commonly 999, not always).
 persist_docker_sock(){
   if [ -z "$DOCKER_SOCK_RESOLVED" ] || [ ! -f .env ]; then
     return 0
   fi
-  if [ "$DOCKER_SOCK_RESOLVED" = "$DOCKER_DEFAULT_SOCK" ]; then
+  if [ "$DOCKER_SOCK_RESOLVED" != "$DOCKER_DEFAULT_SOCK" ]; then
+    set_env ARTEX_DOCKER_SOCK "$DOCKER_SOCK_RESOLVED"
+    ok "Docker API socket: $DOCKER_SOCK_RESOLVED"
+  fi
+  if [ -n "$DOCKER_SOCK_GID_CONTAINER" ]; then
+    set_env ARTEX_DOCKER_GID "$DOCKER_SOCK_GID_CONTAINER"
+    ok "Engine socket gid in runner container: $DOCKER_SOCK_GID_CONTAINER"
+  else
+    warn "engine socket gid inside the runner container could not be determined; ARTEX_DOCKER_GID keeps the compose default (999). If the runner logs a socket permission error, set ARTEX_DOCKER_GID in .env (stat -c %g on the socket, rootful host) - see docker-compose.yml"
+  fi
+}
+
+# ensure_data_dirs creates the host directories the panel and runner bind-mount
+# and, when running as root, sets the ownership the non-root containers need:
+# uid 10000 (panel) for data/ and keys/, uid 10001 (runner/worker) for the
+# tasks/ and egress-audit/ top directories inside data/. Existing contents are
+# not chowned recursively (an upgrade's ownership fix is documented in
+# docs/SANDBOX.md). Without root it only creates the directories and says what
+# to run, since a rootful daemon would otherwise create them root-owned and a
+# rootless container cannot write host-user-owned directories as uid 10000.
+ensure_data_dirs(){
+  mkdir -p data keys data/tasks data/egress-audit
+  if [ "$(id -u)" = 0 ]; then
+    chown 10000:10000 data keys
+    chown 10001:10001 data/tasks data/egress-audit
+    ok "data/ and keys/ ownership set for the non-root panel (10000) and runner (10001) containers"
     return 0
   fi
-  set_env ARTEX_DOCKER_SOCK "$DOCKER_SOCK_RESOLVED"
-  ok "Docker API socket: $DOCKER_SOCK_RESOLVED"
+  if docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}' 2>/dev/null | grep -qi rootless; then
+    warn "rootless engine: make data/ and keys/ writable by the mapped container uids (panel 10000, runner/worker 10001), e.g.: docker run --rm --user 0 -v \"\$PWD/data:/d\" -v \"\$PWD/keys:/k\" postgres:16-alpine chown 10000:10000 /d /k && docker run --rm --user 0 -v \"\$PWD/data:/d\" postgres:16-alpine chown 10001:10001 /d/tasks /d/egress-audit (see docs/SANDBOX.md)"
+  else
+    warn "make the bind-mounted directories writable by the container uids (panel 10000, runner/worker 10001): sudo chown 10000:10000 data keys && sudo chown 10001:10001 data/tasks data/egress-audit (see docs/SANDBOX.md)"
+  fi
 }
 
 # ensure_docker_engine refuses a container engine the sandbox cannot use, before
@@ -306,7 +378,7 @@ install_docker(){
   ensure_docker_engine
   normalize_env
   if [ ! -f .env ]; then
-    cp .env.example .env 2>/dev/null || true
+    cp .env.example .env || die "failed to create .env from .env.example"
     local pw key
     pw="$(ask 'Postgres password (press Enter to generate randomly)' "$(rand)")"
     key="$(ask 'ANTHROPIC_API_KEY (may be empty, configure later in the UI)' '')"
@@ -321,6 +393,7 @@ install_docker(){
   stamp_version
   ensure_runner_token
   persist_docker_sock
+  ensure_data_dirs
   info "building the panel and the sandbox images from this checkout..."
   "${COMPOSE_CMD[@]}" build artex artex-runner
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy

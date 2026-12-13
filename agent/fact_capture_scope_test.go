@@ -113,7 +113,6 @@ func TestRecordFactSharedCaptureDoesNotProveGoalPG(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tr.Close() })
-	worker.SetFactTraffic(tr)
 	beforeCapture := shellFact()
 
 	appendRow(a, intentA, "worker-a", "tool_result", foreignURL+"\n"+shared)

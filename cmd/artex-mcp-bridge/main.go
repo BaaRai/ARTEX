@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,7 +22,20 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-const socket = "/tmp/artex-mcp.sock"
+// socketPath resolves the socket location from the environment. Both ends
+// (--serve listening and --call dialing) are this same binary running in the
+// same task MCP container with the same container environment, so computing
+// the path from XDG_RUNTIME_DIR (falling back to os.TempDir) keeps the pair
+// matched; with neither set it stays at /tmp/artex-mcp.sock as before.
+func socketPath() string {
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "artex-mcp.sock")
+}
+
+var socket = socketPath()
 
 func main() {
 	args := os.Args[1:]
@@ -117,6 +131,9 @@ func serve(name, encoded string) error {
 	for _, t := range tools {
 		lookup[t.Name()] = t
 		descriptors = append(descriptors, sandbox.MCPTool{Name: t.Name(), Description: t.Description(), Schema: t.InputSchema()})
+	}
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		return err
 	}
 	_ = os.Remove(socket)
 	ln, err := net.Listen("unix", socket)

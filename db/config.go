@@ -16,18 +16,24 @@ import (
 
 type LLMProfile struct {
 	llmpolicy.Options
-	ID                 int64   `json:"id"`
-	Name               string  `json:"name"`
-	Format             string  `json:"format"`
-	BaseURL            string  `json:"base_url,omitempty"`
-	Proxy              string  `json:"proxy,omitempty"` // LLM outbound proxy (http/https/socks5); empty = use environment variables
-	Model              string  `json:"model"`
-	APIKey             string  `json:"-"` // never serialized to UI
-	CustomHeaders      string  `json:"-"` // encrypted at rest; never serialized to UI
-	ClearCustomHeaders bool    `json:"-"`
-	APIKeyHint         string  `json:"api_key_hint,omitempty"`
-	RatePerSecond      float64 `json:"rate_per_second"`
-	RatePerMinute      float64 `json:"rate_per_minute"`
+	ID                 int64  `json:"id"`
+	Name               string `json:"name"`
+	Format             string `json:"format"`
+	BaseURL            string `json:"base_url,omitempty"`
+	Proxy              string `json:"proxy,omitempty"` // LLM outbound proxy (http/https/socks5); empty = use environment variables
+	Model              string `json:"model"`
+	APIKey             string `json:"-"` // never serialized to UI
+	CustomHeaders      string `json:"-"` // encrypted at rest; never serialized to UI
+	ClearCustomHeaders bool   `json:"-"`
+	APIKeyHint         string `json:"api_key_hint,omitempty"`
+	// APIKeys is the profile's keyring rows as masked entries: the loaders
+	// (ListProfiles/ProfileByID/ActiveProfile/PoolProfiles) populate these
+	// with APIKey always "" (hint only), so marshaling a profile can never
+	// leak a keyring secret. Usable secrets come from EffectiveProfileKeys /
+	// ProfileAPIKeys / ProfileKeyByID.
+	APIKeys       []*LLMProfileKey `json:"api_keys,omitempty"`
+	RatePerSecond float64          `json:"rate_per_second"`
+	RatePerMinute float64          `json:"rate_per_minute"`
 	// ContextWindowK is the model's context window in K tokens, used to size
 	// compaction thresholds. 0 = use a 200K default; capped at 1000 (1M).
 	ContextWindowK int `json:"context_window_k"`
@@ -92,6 +98,62 @@ type RetryOverride struct {
 	Stream  RetryRule `json:"stream"`
 }
 
+// LLMProfileKey is one row of a profile's keyring (llm_profile_keys): one API
+// key/account behind the profile's endpoint. APIKey holds the decrypted secret
+// only when a loader asked for it (EffectiveProfileKeys/ProfileKeyByID); the
+// profile loaders and CreateProfileKey/UpdateProfileKey returns leave it ""
+// (masked rows, hint only). It is never serialized (json:"-"), so a masked row
+// is safe to marshal and a secret row still cannot leak through JSON.
+type LLMProfileKey struct {
+	ID            int64      `json:"id"`
+	ProfileID     int64      `json:"-"`
+	Label         string     `json:"label"`
+	APIKey        string     `json:"-"`
+	APIKeyHint    string     `json:"hint"`
+	Enabled       bool       `json:"enabled"`
+	CreatedAt     time.Time  `json:"created_at"`
+	LastUsedAt    *time.Time `json:"last_used_at"`
+	CooldownUntil *time.Time `json:"cooldown_until"`
+	FailCount     int        `json:"fail_count"`
+}
+
+// apiKeyHint is the display hint (…last4). Keys shorter than 8 chars get
+// no hint at all: a shorter "hint" would disclose most or all of the key
+// to any authenticated viewer.
+func apiKeyHint(key string) string {
+	if len(key) < 8 {
+		return ""
+	}
+	return "…" + key[len(key)-4:]
+}
+
+const profileKeyColsMasked = `id,profile_id,COALESCE(label,''),COALESCE(api_key_hint,''),enabled,COALESCE(fail_count,0),cooldown_until,last_used_at,created_at`
+const profileKeyColsSecret = `id,profile_id,COALESCE(label,''),COALESCE(api_key_hint,''),COALESCE(api_key,''),enabled,COALESCE(fail_count,0),cooldown_until,last_used_at,created_at`
+
+// scanProfileKeyMasked reads one row in profileKeyColsMasked order. The secret
+// column is not selected at all, so a masked row cannot carry it.
+func scanProfileKeyMasked(sc interface{ Scan(...any) error }) (*LLMProfileKey, error) {
+	var k LLMProfileKey
+	err := sc.Scan(&k.ID, &k.ProfileID, &k.Label, &k.APIKeyHint, &k.Enabled, &k.FailCount, &k.CooldownUntil, &k.LastUsedAt, &k.CreatedAt)
+	return &k, err
+}
+
+// scanProfileKeySecret reads one row in profileKeyColsSecret order and decrypts
+// the secret with the llm_profile_keys.api_key AAD.
+func scanProfileKeySecret(sc interface{ Scan(...any) error }) (*LLMProfileKey, error) {
+	var k LLMProfileKey
+	var raw string
+	if err := sc.Scan(&k.ID, &k.ProfileID, &k.Label, &k.APIKeyHint, &raw, &k.Enabled, &k.FailCount, &k.CooldownUntil, &k.LastUsedAt, &k.CreatedAt); err != nil {
+		return nil, err
+	}
+	var err error
+	k.APIKey, err = openSecretRow(colLLMProfileKey, k.ProfileID, k.ID, raw)
+	if err != nil {
+		return nil, err
+	}
+	return &k, nil
+}
+
 // profileCols is the read column list (hint variant, no api key) shared by the
 // list query; profileColsKey is the same with api_key for the single-row loads.
 const profileRetryCols = `COALESCE(retry_connect_attempts,0),COALESCE(retry_connect_interval_ms,0),COALESCE(retry_empty_attempts,0),COALESCE(retry_empty_interval_ms,0),COALESCE(retry_stream_attempts,0),COALESCE(retry_stream_interval_ms,0)`
@@ -112,14 +174,35 @@ func scanProfile(sc interface{ Scan(...any) error }, into *string, p *LLMProfile
 	if err != nil {
 		return err
 	}
-	if p.Proxy, err = openSecret(colLLMProxy, p.Proxy); err != nil || into != &p.APIKey {
+	if p.Proxy, err = openSecret(colLLMProxy, p.Proxy); err != nil {
 		return err
 	}
+	// CustomHeaders is decrypted in both variants: returning ciphertext
+	// for list rows would hand callers a live-looking header value that
+	// is actually `enc:v1:…`.
 	if p.CustomHeaders, err = openSecret(colLLMHeaders, p.CustomHeaders); err != nil {
 		return err
 	}
+	if into != &p.APIKey {
+		return nil // list variant: hint column already landed in APIKeyHint
+	}
 	p.APIKey, err = openSecret(colLLMKey, p.APIKey)
 	return err
+}
+
+// attachProfileKeys fills p.APIKeys with the profile's masked keyring rows
+// (secrets never selected). Callers must not hold an open rows cursor on the
+// connection they pass through d while calling this.
+func (d *DB) attachProfileKeys(p *LLMProfile) error {
+	if p == nil {
+		return nil
+	}
+	keys, err := d.ListProfileKeys(p.ID)
+	if err != nil {
+		return err
+	}
+	p.APIKeys = keys
+	return nil
 }
 
 func (d *DB) ListProfiles() ([]*LLMProfile, error) {
@@ -127,16 +210,26 @@ func (d *DB) ListProfiles() ([]*LLMProfile, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []*LLMProfile
 	for rows.Next() {
 		var p LLMProfile
 		if err := scanProfile(rows, &p.APIKeyHint, &p); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		out = append(out, &p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close() // free the connection before the per-profile keyring queries below
+	for _, p := range out {
+		if err := d.attachProfileKeys(p); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // ActiveProfile returns the default (active) profile with its api key, or nil.
@@ -145,6 +238,9 @@ func (d *DB) ActiveProfile() (*LLMProfile, error) {
 	err := scanProfile(d.QueryRow(`SELECT `+profileColsKey+` FROM llm_profiles WHERE is_default LIMIT 1`), &p.APIKey, &p)
 	if err == sql.ErrNoRows {
 		return nil, nil
+	}
+	if err == nil {
+		err = d.attachProfileKeys(&p)
 	}
 	return &p, err
 }
@@ -157,6 +253,9 @@ func (d *DB) ProfileByID(id int64) (*LLMProfile, error) {
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
+	if err == nil {
+		err = d.attachProfileKeys(&p)
+	}
 	return &p, err
 }
 
@@ -164,25 +263,36 @@ func (d *DB) ProfileByID(id int64) (*LLMProfile, error) {
 // active profile first, then every other usable profile that isn't excluded, by
 // priority DESC (id ASC to stay stable). Profiles without an api key can't serve
 // a request — except Ollama ('ollama'), which is a keyless local server — so
-// they never enter the chain. The ordering IS the policy — callers walk the
-// slice front to back.
+// they never enter the chain. A profile with enabled keyring rows but an empty
+// legacy key is usable too (its effective secrets come from ProfileAPIKeys).
+// The ordering IS the policy — callers walk the slice front to back.
 func (d *DB) PoolProfiles() ([]*LLMProfile, error) {
 	rows, err := d.Query(`SELECT ` + profileColsKey + ` FROM llm_profiles
-WHERE (COALESCE(api_key,'') <> '' OR format='ollama') AND (is_default OR NOT pool_exclude)
+WHERE (COALESCE(api_key,'') <> '' OR format='ollama' OR EXISTS (SELECT 1 FROM llm_profile_keys pk WHERE pk.profile_id = llm_profiles.id AND pk.enabled)) AND (is_default OR NOT pool_exclude)
 ORDER BY is_default DESC, priority DESC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []*LLMProfile
 	for rows.Next() {
 		var p LLMProfile
 		if err := scanProfile(rows, &p.APIKey, &p); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		out = append(out, &p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close() // free the connection before the per-profile keyring queries below
+	for _, p := range out {
+		if err := d.attachProfileKeys(p); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // SaveProfile inserts (id==0) or updates a profile. Empty apiKey on update keeps existing.
@@ -199,9 +309,12 @@ func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
 	// through ConfigFrom trims, so store the trimmed form or the raw value
 	// leaks into paths that assign it directly (the llm/test fallback).
 	p.APIKey = strings.TrimSpace(p.APIKey)
-	hint := p.APIKeyHint
-	if len(p.APIKey) >= 4 {
-		hint = "…" + p.APIKey[len(p.APIKey)-4:]
+	// A newly supplied key always recomputes the hint ("" for short keys);
+	// a blank key keeps the stored key and hint (the blank-key UPDATE
+	// branch preserves both in SQL and ignores this variable).
+	hint := ""
+	if p.APIKey != "" {
+		hint = apiKeyHint(p.APIKey)
 	}
 	key, err := sealSecret(colLLMKey, p.APIKey)
 	if err != nil {
@@ -260,6 +373,279 @@ VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$
 func (d *DB) saveProfilePrices(id int64, p *LLMProfile) (sql.Result, error) {
 	return d.Exec(`UPDATE llm_profiles SET price_input_per_m=($1),price_output_per_m=($2),price_cache_read_per_m=($3),price_cache_write_per_m=($4) WHERE id=$5`,
 		p.PriceInputPerM, p.PriceOutputPerM, p.PriceCacheReadPerM, p.PriceCacheWritePerM, id)
+}
+
+var (
+	ErrLLMProfileKeyNotFound = errors.New("LLM profile key not found")
+	ErrLLMProfileKeyEmpty    = errors.New("api key is required")
+)
+
+// CreateProfileKey adds one key to a profile's keyring. The key is trimmed,
+// sealed at rest (colLLMProfileKey) and stored with its …last4 hint; the
+// returned row is masked (APIKey ""). An empty label defaults to "Key N" (N =
+// existing keyring size + 1). Errors: ErrLLMProfileKeyEmpty for a blank key,
+// ErrLLMProfileNotFound for a missing profile.
+func (d *DB) CreateProfileKey(profileID int64, label, apiKey string) (*LLMProfileKey, error) {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return nil, ErrLLMProfileKeyEmpty
+	}
+	// Commas/newlines are list separators in env-var keyrings; a stored
+	// key containing one would split/shift alignment in the transport
+	// ring (ids vs cleaned keys), so refuse it at the door.
+	if strings.ContainsAny(apiKey, ",\n\r") {
+		return nil, ErrLLMProfileKeyEmpty
+	}
+	label = strings.TrimSpace(label)
+	// The row-bound AAD needs the new row's id, known only after INSERT:
+	// insert under the table AAD in a transaction, then re-seal under the
+	// row AAD and commit atomically, so no row is ever visible sealed
+	// under the weaker binding.
+	sealed, err := sealSecret(colLLMProfileKey, apiKey)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM llm_profiles WHERE id=$1)`, profileID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrLLMProfileNotFound
+	}
+	var k LLMProfileKey
+	err = tx.QueryRow(`INSERT INTO llm_profile_keys(profile_id,label,api_key,api_key_hint,enabled)
+SELECT $1, CASE WHEN $2 <> '' THEN $2 ELSE 'Key ' || (count(*)+1)::text END, $3, $4, true
+FROM llm_profile_keys WHERE profile_id=$1
+RETURNING `+profileKeyColsMasked, profileID, label, sealed, apiKeyHint(apiKey)).Scan(
+		&k.ID, &k.ProfileID, &k.Label, &k.APIKeyHint, &k.Enabled, &k.FailCount, &k.CooldownUntil, &k.LastUsedAt, &k.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	rowSealed, err := sealSecretRow(colLLMProfileKey, profileID, k.ID, apiKey)
+	if err != nil {
+		return nil, err
+	}
+	res, err := tx.Exec(`UPDATE llm_profile_keys SET api_key=$1 WHERE id=$2 AND api_key=$3`, rowSealed, k.ID, sealed)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, fmt.Errorf("seal profile key %d: row changed during insert", k.ID)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &k, nil
+}
+
+// ListProfileKeys returns every keyring row of a profile in rotation order
+// (created_at, id) as masked rows: the secret column is not selected, so
+// APIKey is always "".
+func (d *DB) ListProfileKeys(profileID int64) ([]*LLMProfileKey, error) {
+	return queryList(d, func(rows *sql.Rows) (*LLMProfileKey, error) {
+		return scanProfileKeyMasked(rows)
+	}, `SELECT `+profileKeyColsMasked+` FROM llm_profile_keys WHERE profile_id=$1 ORDER BY created_at ASC, id ASC`, profileID)
+}
+
+// EffectiveProfileKeys returns the profile's usable keyring rows — enabled
+// only, secrets decrypted — in rotation order (created_at, id). It does NOT
+// apply the legacy fallback; when the keyring has no enabled rows it returns
+// an empty slice. Use ProfileAPIKeys for the fallback-aware secret list, or
+// these rows when rotation needs per-key ids/state (TouchLLMKey/FailLLMKey).
+func (d *DB) EffectiveProfileKeys(profileID int64) ([]*LLMProfileKey, error) {
+	return queryList(d, func(rows *sql.Rows) (*LLMProfileKey, error) {
+		return scanProfileKeySecret(rows)
+	}, `SELECT `+profileKeyColsSecret+` FROM llm_profile_keys WHERE profile_id=$1 AND enabled ORDER BY created_at ASC, id ASC`, profileID)
+}
+
+// ProfileKeyringSnapshot returns the enabled keyring rows (secrets
+// decrypted, rotation order) and whether the profile has any keyring
+// rows at all, read in one repeatable-read transaction so the
+// has-rows/enabled branch decision in applyProfileKeyring is atomic
+// (no TOCTOU between the existence and enabled reads).
+func (d *DB) ProfileKeyringSnapshot(profileID int64) (enabled []*LLMProfileKey, hasRows bool, err error) {
+	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var total int
+	if err := tx.QueryRow(`SELECT count(*) FROM llm_profile_keys WHERE profile_id=$1`, profileID).Scan(&total); err != nil {
+		return nil, false, err
+	}
+	hasRows = total > 0
+	rows, err := tx.Query(`SELECT `+profileKeyColsSecret+` FROM llm_profile_keys WHERE profile_id=$1 AND enabled ORDER BY created_at ASC, id ASC`, profileID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		k, serr := scanProfileKeySecret(rows)
+		if serr != nil {
+			return nil, false, serr
+		}
+		enabled = append(enabled, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return enabled, hasRows, nil
+}
+
+// ProfileAPIKeys returns the profile's effective API keys in rotation order:
+// the enabled keyring secrets when the profile has any keyring rows at all,
+// otherwise the legacy llm_profiles.api_key as a single-element list (the
+// pre-keyring behavior, unchanged). A profile whose keyring rows are all
+// disabled gets an empty result (nil), never the legacy fallback. A profile
+// with no usable key also gets nil. Missing profile: ErrLLMProfileNotFound.
+func (d *DB) ProfileAPIKeys(profileID int64) ([]string, error) {
+	eff, hasRows, err := d.ProfileKeyringSnapshot(profileID)
+	if err != nil {
+		return nil, err
+	}
+	if hasRows {
+		if len(eff) == 0 {
+			return nil, nil
+		}
+		out := make([]string, 0, len(eff))
+		for _, k := range eff {
+			out = append(out, k.APIKey)
+		}
+		return out, nil
+	}
+	p, err := d.ProfileByID(profileID)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, ErrLLMProfileNotFound
+	}
+	if legacy := strings.TrimSpace(p.APIKey); legacy != "" {
+		return []string{legacy}, nil
+	}
+	return nil, nil
+}
+
+// ProfileKeyByID returns one keyring row with its decrypted secret, or
+// (nil, nil) when the profile has no such key.
+func (d *DB) ProfileKeyByID(profileID, keyID int64) (*LLMProfileKey, error) {
+	k, err := scanProfileKeySecret(d.QueryRow(`SELECT `+profileKeyColsSecret+` FROM llm_profile_keys WHERE profile_id=$1 AND id=$2`, profileID, keyID))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return k, err
+}
+
+// profileKeyByIDMasked is ProfileKeyByID without the secret column.
+func (d *DB) profileKeyByIDMasked(profileID, keyID int64) (*LLMProfileKey, error) {
+	k, err := scanProfileKeyMasked(d.QueryRow(`SELECT `+profileKeyColsMasked+` FROM llm_profile_keys WHERE profile_id=$1 AND id=$2`, profileID, keyID))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return k, err
+}
+
+// UpdateProfileKey changes a keyring row's label and/or enabled flag; a nil
+// pointer leaves that field unchanged (a label that trims to empty is also
+// left unchanged here — the HTTP handler rejects it with 400). It returns the
+// updated masked row. Missing row: ErrLLMProfileKeyNotFound.
+func (d *DB) UpdateProfileKey(profileID, keyID int64, label *string, enabled *bool) (*LLMProfileKey, error) {
+	labelVal := ""
+	labelSet := false
+	if label != nil {
+		labelVal = strings.TrimSpace(*label)
+		labelSet = labelVal != ""
+	}
+	enabledVal := false
+	if enabled != nil {
+		enabledVal = *enabled
+	}
+	res, err := d.Exec(`UPDATE llm_profile_keys SET label=CASE WHEN $4 THEN $3 ELSE label END, enabled=CASE WHEN $6 THEN $5 ELSE enabled END WHERE profile_id=$1 AND id=$2`,
+		profileID, keyID, labelVal, labelSet, enabledVal, enabled != nil)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, ErrLLMProfileKeyNotFound
+	}
+	return d.profileKeyByIDMasked(profileID, keyID)
+}
+
+// DeleteProfileKey removes one keyring row. Missing row:
+// ErrLLMProfileKeyNotFound.
+func (d *DB) DeleteProfileKey(profileID, keyID int64) error {
+	res, err := d.Exec(`DELETE FROM llm_profile_keys WHERE profile_id=$1 AND id=$2`, profileID, keyID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrLLMProfileKeyNotFound
+	}
+	return nil
+}
+
+// llmKeyUpdateErr maps a keyring UPDATE result: no row -> ErrLLMProfileKeyNotFound.
+func llmKeyUpdateErr(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrLLMProfileKeyNotFound
+	}
+	return nil
+}
+
+// TouchLLMKey records that a key was just used (last_used_at = now()). id <= 0
+// is the legacy-key sentinel and is a no-op, so rotation code that fell back
+// to llm_profiles.api_key can call this unconditionally. A positive id with no
+// row: ErrLLMProfileKeyNotFound.
+func (d *DB) TouchLLMKey(id int64) error {
+	if id <= 0 {
+		return nil
+	}
+	return llmKeyUpdateErr(d.Exec(`UPDATE llm_profile_keys SET last_used_at=now() WHERE id=$1`, id))
+}
+
+// FailLLMKey records a failed attempt with a key: fail_count increments and
+// cooldown_until is set to cooldownUntil (a zero time clears it to NULL). Same
+// id<=0 no-op / not-found contract as TouchLLMKey.
+func (d *DB) FailLLMKey(id int64, cooldownUntil time.Time) error {
+	if id <= 0 {
+		return nil
+	}
+	until := sql.NullTime{Time: cooldownUntil, Valid: !cooldownUntil.IsZero()}
+	// GREATEST semantics: a concurrent older failure finishing last must
+	// never regress a newer, longer cooldown already persisted.
+	return llmKeyUpdateErr(d.Exec(`UPDATE llm_profile_keys SET fail_count=fail_count+1, cooldown_until=CASE WHEN cooldown_until IS NULL OR $2::timestamptz > cooldown_until THEN $2::timestamptz ELSE cooldown_until END WHERE id=$1`, id, until))
+}
+
+// ResetLLMKeyFailures clears a key's failure state after a success
+// (fail_count=0, cooldown_until=NULL). Same id<=0 no-op / not-found contract
+// as TouchLLMKey.
+func (d *DB) ResetLLMKeyFailures(id int64) error {
+	if id <= 0 {
+		return nil
+	}
+	return llmKeyUpdateErr(d.Exec(`UPDATE llm_profile_keys SET fail_count=0, cooldown_until=NULL WHERE id=$1`, id))
+}
+
+// ResetLLMKeyFailuresIfStale is ResetLLMKeyFailures for the rotation
+// transport's async success callbacks: it only clears state whose
+// cooldown has already expired at now, so a success that finishes after
+// a newer failure was persisted cannot clear that failure's cooldown.
+func (d *DB) ResetLLMKeyFailuresIfStale(id int64, now time.Time) error {
+	if id <= 0 {
+		return nil
+	}
+	return llmKeyUpdateErr(d.Exec(`UPDATE llm_profile_keys SET fail_count=0, cooldown_until=NULL WHERE id=$1 AND (cooldown_until IS NULL OR cooldown_until <= $2)`, id, now))
 }
 
 var (

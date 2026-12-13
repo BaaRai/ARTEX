@@ -2215,7 +2215,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 					writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
 					return
 				}
-				if stored.APIKey != "" {
+				if s.storedProfileKey(stored) != "" {
 					writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
 					return
 				}
@@ -2286,7 +2286,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			stored, _ := pg.ProfileByID(p.ID)
 			if stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
 				if validate.APIKey == "" {
-					validate.APIKey = stored.APIKey
+					validate.APIKey = s.storedProfileKey(stored)
 				}
 				if validate.CustomHeaders == "" && !p.ClearCustomHeaders {
 					validate.CustomHeaders = stored.CustomHeaders
@@ -2674,6 +2674,13 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 	if u.Opaque != "" {
 		return nil, &modelURLRefusalError{msg: fmt.Sprintf("invalid %s URL", role)}
 	}
+	// Credential-bearing userinfo in an endpoint/redirect URL would be
+	// logged and echoed verbatim (and evades the host allowlist model).
+	// Proxies legitimately carry userinfo and are masked at every log/UI
+	// surface, so they are the one exception.
+	if u.User != nil && role != "proxy" {
+		return nil, &modelURLRefusalError{msg: fmt.Sprintf("%s URL must not contain credentials", role)}
+	}
 	port, ok := urlEffectivePort(u)
 	if !ok {
 		return nil, &modelURLRefusalError{msg: fmt.Sprintf("invalid %s URL", role)}
@@ -2910,9 +2917,9 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	withheld := false
 	if apiKey == "" && storedProfile != nil {
 		if sameLLMRoute(req.Provider, req.BaseURL, req.Proxy, storedProfile.Format, storedProfile.BaseURL, storedProfile.Proxy) {
-			apiKey = storedProfile.APIKey
+			apiKey = s.storedProfileKey(storedProfile)
 		} else {
-			withheld = storedProfile.APIKey != ""
+			withheld = s.storedProfileKey(storedProfile) != ""
 		}
 	}
 	provider := strings.TrimSpace(req.Provider)

@@ -151,11 +151,110 @@ offered Bash, WebFetch or custom command, script and HTTP tools (see #805).
 Check the transcript before interpreting **Cannot confirm**: a denied target,
 missing worker dependency or unavailable runner still prevents verification.
 
+## Container privileges: non-root panel and runner
+
+Neither long-running service runs as root:
+
+| Service | User | Capabilities kept (on top of `cap_drop: ALL`) |
+| --- | --- | --- |
+| panel (`artex`) | `10000:10000` (`artex`) | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`, `KILL`, `SYS_PTRACE` |
+| runner (`artex-runner`) | `10001:10001` | `CHOWN`, `DAC_OVERRIDE`, plus the engine socket's group (below) |
+| worker / egress proxy (per task) | `10001:10001` | none (`--cap-drop ALL`), as before |
+
+The Helm chart's short-lived volume-provisioning init containers are the one exception: they run as root only to chown provisioned volumes to the panel/runner uids and exit before the main container starts; the long-running panel and runner containers themselves never run as root.
+
+The panel's uid is deliberately **not** 10001: 10001 is the executor/worker
+identity, and the local-exec isolation model requires agent processes to run
+as a different uid than the panel that owns the keys (see SECURITY.md
+"Executor isolation"). Each retained panel capability maps to a specific
+operation, also listed in `docker-compose.yml`:
+
+- `CHOWN`/`FOWNER`/`DAC_OVERRIDE`: the run-, spill- and script-directory
+  layout chowns directories and files to the executor group, the executor, or
+  the server uid and chmods them after the owner changes
+  (`server/execpriv_unix.go`); the traffic CA lockdown copies the CA key and
+  chowns the copy to its original owner (`traffic/cakey_unix.go`). Creating
+  entries under the server-owned 0755 parents the code chowns to needs the
+  DAC bypass. These do not give the panel a socket or any host mount.
+- How the capabilities take effect at all: a non-root exec clears the
+  effective set, so the panel and runner binaries carry exactly these as
+  **file capabilities** (set at image build, bounded by the deployment's
+  `cap_add` / Helm `capabilities.add`). That is why the panel and runner
+  services deliberately do **not** set `no-new-privileges` (it makes the
+  kernel ignore file caps; the panel checks `CapEff` at startup and names
+  anything missing). File caps exist on no other binary in either image,
+  the images strip setuid/setgid programs, and agent children lose all
+  capabilities when the drop shim setuids to 10001 and execs the real
+  program. Per-task worker containers keep `no-new-privileges` as before.
+- `SETUID`/`SETGID`: dropping agent children (Bash shim, custom-tool
+  credentials, stdio MCP drop shim) to the executor identity in-process. The
+  panel never execs a setuid helper, and the image strips setuid/setgid
+  programs (`Dockerfile`), so an executor process cannot regain these.
+- `KILL`/`SYS_PTRACE`: the local killswitch signals executor-uid processes
+  and reads their `/proc/<pid>/cwd` and `environ` to attribute them to a task
+  (`server/killswitch_unix.go`); cross-uid `/proc` reads fail with `EPERM`
+  without `SYS_PTRACE`. In sandbox-required mode the worker-side kill
+  (`artex-exec-wrap --kill-uid`, run as the worker's own uid) needs neither.
+- Runner `CHOWN`/`DAC_OVERRIDE`: creating each task's workspace/audit
+  directories to the worker's 10001 and creating entries under the
+  panel-owned 0755 `tasks/`/`egress-audit/` parents (`sandbox/docker.go`).
+
+Residual risk: the retained set is close to root *inside the panel container*
+for uid/file-ownership/signalling operations. A compromised panel process
+could chown files and signal processes in its own container; it cannot reach
+the host, the engine socket (only the runner mounts it), or other containers.
+Startup remains fail-closed: if those capabilities are not effective in your
+runtime, the isolation self-test fails and the panel refuses to start. Do not
+bypass that with `ARTEX_ALLOW_UNISOLATED=1` outside local development.
+
+### Engine socket group (`ARTEX_DOCKER_GID`)
+
+The runner (uid 10001) opens the host engine socket by supplementary-group
+membership, set from `ARTEX_DOCKER_GID` (`group_add` in both Compose files).
+The socket's gid varies by install (commonly the `docker` group, 999, but not
+always), and on rootless engines the host user's gid appears as 0 inside the
+container. Set it in `.env` before `up`:
+
+```bash
+stat -c %g /var/run/docker.sock   # rootful Docker: use this gid
+```
+
+`install.sh`/`update.sh` detect and write `ARTEX_DOCKER_GID` for the common
+native cases (rootful and rootless, Docker and Podman) and warn when they
+cannot. The Compose default (999) fails safe: a wrong gid yields a socket
+permission error in the runner log and an unhealthy healthcheck, never access
+for the wrong group. Do not set it to 0 on a rootful host: that adds the root
+group as a supplementary group to "make it work". On Docker Desktop (VM
+engine) the in-VM socket's gid is not visible from the host; a permission
+error there means setting `ARTEX_DOCKER_GID` to the VM socket's group.
+
+### Host data-directory ownership (upgrades)
+
+Bind-mounted `./data` and `./keys` must be accessible to the container uids
+(panel 10000, runner/worker 10001). Directories created by an earlier
+root-running release are root-owned; fix the top levels before starting the
+new images (contents keep their ownership semantics — the panel's startup
+migration repairs the workspace layout):
+
+```bash
+# rootful Docker (run on the host):
+sudo chown 10000:10000 data keys
+sudo chown 10001:10001 data/tasks data/egress-audit
+# rootless Docker (uids are mapped; chown from inside a container instead):
+docker run --rm --user 0 -v "$PWD/data:/d" -v "$PWD/keys:/k" postgres:16-alpine \
+  sh -c 'chown 10000:10000 /d /k; chown 10001:10001 /d/tasks /d/egress-audit'
+```
+
+Fresh installs via `install.sh` create these directories and set this
+ownership when run as root, and warn with the commands above otherwise.
+In Helm, ownership is set by the init containers and `fsGroup` (panel
+10000, runner 10001) instead; no host action is needed.
+
 ## Startup permission migration
 
-With a root server and executor privilege dropping enabled, the first start
+With the executor privilege drop enabled, the first start
 repairs existing task/session workspace permissions recursively. Successful
-directory migrations are recorded in `<data>/.exec-permissions-v1` (root-owned,
+directory migrations are recorded in `<data>/.exec-permissions-v1` (server-owned,
 0700, outside task archives). Later starts check task/session/run directory
 metadata without opening the contents of unchanged, migrated workspaces.
 

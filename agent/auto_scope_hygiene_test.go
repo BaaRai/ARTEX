@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -89,7 +90,7 @@ func TestAutoScopeOutsideDeclaredRootExcluded(t *testing.T) {
 	planner := NewToolSet(store, "planner")
 	planner.SetTaskID(task.ID)
 	planner.SetAssetStore(assets, d.Companies())
-	coverage, ok := planner.graphOverviewData()["coverage"].(map[string]any)
+	coverage, ok := planner.graphOverviewData(context.Background())["coverage"].(map[string]any)
 	if !ok {
 		t.Fatal("coverage block missing from graph overview")
 	}

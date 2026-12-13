@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
@@ -41,7 +42,26 @@ type Config struct {
 	Format  llm.Format
 	BaseURL string
 	APIKey  string
-	Model   string
+	// APIKeys is the ordered keyring for per-request key rotation (see
+	// provider_keys.go). When empty after cleaning, effectiveAPIKeys falls
+	// back to [APIKey], so legacy single-key configs behave exactly as
+	// before. When non-empty it takes precedence over APIKey; APIKey is
+	// kept as the first key for callers that still read the scalar field
+	// (ConfigFrom and FromEnv maintain APIKey == APIKeys[0]).
+	APIKeys []string
+	// KeyIDs, KeyCooldownUntil and KeyFailCounts carry the DB keyring's
+	// per-key identity and persisted rotation state, parallel to APIKeys
+	// (same order/length; nil or mismatched lengths disable seeding).
+	// OnKeyFailure/OnKeySuccess persist rotation outcomes back to the
+	// keyring rows (nil for env/legacy rings, which have no rows). The
+	// transport calls them asynchronously; they must not block, log key
+	// material, or panic.
+	KeyIDs           []int64
+	KeyCooldownUntil []time.Time
+	KeyFailCounts    []int
+	OnKeyFailure     func(id int64, until time.Time)
+	OnKeySuccess     func(id int64)
+	Model            string
 	// Proxy routes all LLM requests through the given proxy URL (http/https/socks5,
 	// optionally with user:pass@ credentials). Empty means direct — it does NOT
 	// fall back to the standard *_PROXY environment variables.
@@ -106,7 +126,6 @@ type Config struct {
 	// test sets it to dial through its model URL guard.
 	HTTPTransport http.RoundTripper
 	// RedirectPolicy, when non-nil, vets each redirect that HTTP client follows.
-	// An interface rather than a func field keeps Config comparable.
 	RedirectPolicy interface {
 		CheckRedirect(req *http.Request, via []*http.Request) error
 	}
@@ -161,6 +180,16 @@ const FormatBedrockGateway llm.Format = "bedrock-gateway"
 // provider appends /chat/completions to. Must never end up empty: with an
 // empty BaseURL, the SDK would fall back to OpenAI's public endpoint.
 const DefaultOllamaBaseURL = "http://127.0.0.1:11434/v1"
+
+// NVIDIAAPIBaseURL is NVIDIA NIM's hosted OpenAI-compatible endpoint, used by
+// ConfigFrom/FromEnv for the "nvidia"/"nim" provider presets when no explicit
+// base URL is configured. A self-hosted NIM keeps working by passing its own
+// base URL (e.g. http://localhost:8000/v1), which is never overridden.
+const NVIDIAAPIBaseURL = "https://integrate.api.nvidia.com/v1"
+
+// OpenRouterAPIBaseURL is OpenRouter's OpenAI-compatible endpoint, used by the
+// "openrouter" preset when no explicit base URL is configured.
+const OpenRouterAPIBaseURL = "https://openrouter.ai/api/v1"
 
 // ollamaPlaceholderKey is sent as the Bearer token when no key is configured.
 // Ollama ignores authorization, but a concrete value keeps the SDK from
@@ -239,24 +268,39 @@ const defaultOpenAIResponsesModel = "gpt-6.2-sol"
 
 // FromEnv resolves the LLM provider config:
 //
-//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama (default: inferred from keys)
+//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|nvidia|nim|openrouter|ollama (default: inferred from keys)
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
-//	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1)
+//	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1,
+//	                                     nvidia/openrouter default to their hosted endpoints)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
-//	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama)
+//	ANTHROPIC_API_KEY / OPENAI_API_KEY / NVIDIA_API_KEY / OPENROUTER_API_KEY
+//	                                     = credentials (unused for ollama)
+//
+// Each provider also accepts a plural keyring variable (ANTHROPIC_API_KEYS,
+// OPENAI_API_KEYS, NVIDIA_API_KEYS, OPENROUTER_API_KEYS) holding a
+// comma/newline-separated key list. The plural variable takes precedence as
+// the complete ring; the singular is used only when the plural yields no key.
+// Singular-only deployments resolve exactly as before (APIKey set, APIKeys a
+// one-element ring).
 func FromEnv() (Config, bool) {
 	// Case- and space-insensitive: "Ollama" used to miss every case below and
 	// fall through to anthropic, sending ANTHROPIC_API_KEY to the Ollama base URL.
 	prov := strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_LLM_PROVIDER")))
-	anthKey := os.Getenv("ANTHROPIC_API_KEY")
-	oaiKey := os.Getenv("OPENAI_API_KEY")
+	anthKeys := envAPIKeys("ANTHROPIC_API_KEYS", "ANTHROPIC_API_KEY")
+	oaiKeys := envAPIKeys("OPENAI_API_KEYS", "OPENAI_API_KEY")
+	nvidiaKeys := envAPIKeys("NVIDIA_API_KEYS", "NVIDIA_API_KEY")
+	openRouterKeys := envAPIKeys("OPENROUTER_API_KEYS", "OPENROUTER_API_KEY")
 
 	if prov == "" {
 		switch {
-		case anthKey != "":
+		case len(anthKeys) > 0:
 			prov = "anthropic"
-		case oaiKey != "":
+		case len(oaiKeys) > 0:
 			prov = "openai"
+		case len(nvidiaKeys) > 0:
+			prov = "nvidia"
+		case len(openRouterKeys) > 0:
+			prov = "openrouter"
 		default:
 			return Config{}, false
 		}
@@ -273,15 +317,34 @@ func FromEnv() (Config, bool) {
 	switch prov {
 	case "openai":
 		c.Format = llm.FormatOpenAI
-		c.APIKey = oaiKey
+		c.APIKeys = oaiKeys
+		c.APIKey = firstAPIKey(oaiKeys)
 		if c.Model == "" {
 			c.Model = "gpt-4o"
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
-		c.APIKey = oaiKey
+		c.APIKeys = oaiKeys
+		c.APIKey = firstAPIKey(oaiKeys)
 		if c.Model == "" {
 			c.Model = defaultOpenAIResponsesModel
+		}
+	case "nvidia", "nim":
+		// NVIDIA NIM speaks the OpenAI Chat Completions wire format. An
+		// explicit ARTEX_LLM_BASE_URL (self-hosted NIM) is kept untouched.
+		c.Format = llm.FormatOpenAI
+		c.APIKeys = nvidiaKeys
+		c.APIKey = firstAPIKey(nvidiaKeys)
+		if strings.TrimSpace(c.BaseURL) == "" {
+			c.BaseURL = NVIDIAAPIBaseURL
+		}
+		// No default model: the NIM catalog is operator-chosen via ARTEX_LLM_MODEL.
+	case "openrouter":
+		c.Format = llm.FormatOpenAI
+		c.APIKeys = openRouterKeys
+		c.APIKey = firstAPIKey(openRouterKeys)
+		if strings.TrimSpace(c.BaseURL) == "" {
+			c.BaseURL = OpenRouterAPIBaseURL
 		}
 	case "ollama":
 		c.Format = FormatOllama
@@ -302,13 +365,14 @@ func FromEnv() (Config, bool) {
 		}
 	default:
 		c.Format = llm.FormatAnthropic
-		c.APIKey = anthKey
+		c.APIKeys = anthKeys
+		c.APIKey = firstAPIKey(anthKeys)
 		if c.Model == "" {
 			c.Model = "claude-opus-4-8"
 		}
 	}
 	// Ollama runs without a key: only the cloud formats gate on one.
-	if c.APIKey == "" && c.NeedsAPIKey() {
+	if len(effectiveAPIKeys(c)) == 0 && c.NeedsAPIKey() {
 		return Config{}, false
 	}
 	return c, true
@@ -318,21 +382,43 @@ func FromEnv() (Config, bool) {
 // anthropic; model defaults per provider). Inputs are trimmed and the base URL
 // is normalized to the API base the provider expects (the provider appends the
 // endpoint path itself), so a full endpoint URL is tolerated.
+//
+// The apiKey argument may carry multiple keys separated by commas or newlines
+// (the env/DB keyring path): they are split into the ordered APIKeys ring and
+// APIKey is set to the first key, preserving the scalar view existing callers
+// read. A single key yields APIKeys == [key] exactly as before.
 func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
+	keys := cleanAPIKeys([]string{apiKey})
 	c := Config{
 		Model:   strings.TrimSpace(model),
 		BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		APIKey:  strings.TrimSpace(apiKey),
+		APIKey:  firstAPIKey(keys),
+		APIKeys: keys,
 		Proxy:   strings.TrimSpace(proxy),
 		Stream:  true, // streaming by default; the caller overrides per profile
 	}
-	switch strings.TrimSpace(provider) {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "openai":
 		c.Format = llm.FormatOpenAI
 		// provider appends "/chat/completions"; tolerate a full endpoint URL.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
 		if c.Model == "" {
 			c.Model = "gpt-4o"
+		}
+	case "nvidia", "nim":
+		// NVIDIA NIM (hosted or self-hosted) speaks OpenAI Chat Completions.
+		// Empty base URL selects the hosted NIM endpoint; an explicit base
+		// URL (self-hosted NIM) is kept, tolerating a full endpoint URL.
+		c.Format = llm.FormatOpenAI
+		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
+		if c.BaseURL == "" {
+			c.BaseURL = NVIDIAAPIBaseURL
+		}
+	case "openrouter":
+		c.Format = llm.FormatOpenAI
+		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
+		if c.BaseURL == "" {
+			c.BaseURL = OpenRouterAPIBaseURL
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
@@ -377,7 +463,9 @@ func isFalsy(s string) bool {
 }
 
 // Provider returns the short provider name
-// ("anthropic"/"openai"/"openai-responses"/"ollama").
+// ("anthropic"/"openai"/"openai-responses"/"ollama"/"bedrock-gateway").
+// Wire-format presets that map onto llm.FormatOpenAI (nvidia/nim, openrouter)
+// report "openai"; their endpoint is distinguished by BaseURL.
 func (c Config) Provider() string {
 	switch c.Format {
 	case llm.FormatOpenAI:
@@ -414,6 +502,12 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	if c.Model == "" {
+		// nvidia/openrouter have no default model (operator-chosen
+		// catalogs); warn loudly here instead of failing as an opaque
+		// provider 400 on the first request.
+		slog.Warn("[llm] no model configured; the provider will reject requests until a model is set", "format", c.Format, "base_url", c.BaseURL)
+	}
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
@@ -438,7 +532,12 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	}
 	wireFormat := c.Format
 	baseURL := c.BaseURL
-	apiKey := c.APIKey
+	// Ordered keyring: APIKeys when set, else the legacy scalar APIKey. The
+	// SDK is handed the first key; with more than one key the ring transport
+	// installed below rewrites the auth header per request. With exactly one
+	// key nothing changes on the wire (no ring transport at all).
+	keyRing := effectiveAPIKeys(c)
+	apiKey := firstAPIKey(keyRing)
 	// Ollama speaks OpenAI's Chat Completions on the wire. Bundle the keyless
 	// defaults here so an Ollama config can never leak toward the SDK's env-
 	// driven fallbacks: BaseURL to OpenAI's public endpoint, APIKey to
@@ -451,9 +550,18 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		}
 		if strings.TrimSpace(apiKey) == "" {
 			apiKey = ollamaPlaceholderKey
+			if len(keyRing) == 0 {
+				keyRing = []string{apiKey}
+			}
 		}
 	}
-	if wireFormat == FormatBedrockGateway {
+	isBedrockGateway := wireFormat == FormatBedrockGateway
+	if isBedrockGateway {
+		// validateBedrockGateway owns token validation. Rotation is
+		// deliberately NOT installed for bedrock-gateway: its transport sets
+		// its own Authorization token (the single validated one, here the
+		// first ring key if several were configured) deep inside invoke(),
+		// so an outer x-api-key rewrite would be stripped there anyway.
 		headers, err := validateBedrockGateway(baseURL, apiKey, c.Model, c.CustomHeaders)
 		if err != nil {
 			return nil, err
@@ -463,6 +571,17 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		qt.base = &bedrockGatewayTransport{base: qt.base, baseURL: baseURL, token: apiKey, model: c.Model, headers: headers}
 		client.Transport = qt
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	if !isBedrockGateway && len(keyRing) > 1 {
+		// Ring outside the quota transport: ring picks the key and rewrites
+		// the auth header, then quotaAwareTransport classifies 429s (and
+		// tee-captures) exactly as before. Affinity, when enabled below,
+		// wraps outside the ring and hands it a replayable request.
+		ring := newKeyRingTransport(client.Transport, keyRing, wireFormat)
+		ring.seedKeyMeta(c.KeyIDs, c.KeyCooldownUntil, c.KeyFailCounts)
+		ring.onFailure = c.OnKeyFailure
+		ring.onSuccess = c.OnKeySuccess
+		client.Transport = ring
 	}
 	lc := llm.Config{
 		Format:     wireFormat,
@@ -592,7 +711,7 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if resp.StatusCode != http.StatusTooManyRequests {
 		return resp, nil
 	}
-	body, readErr := io.ReadAll(resp.Body)
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	resp.ContentLength = int64(len(body))
@@ -618,7 +737,10 @@ func requestBodySnapshot(req *http.Request) string {
 		return ""
 	}
 	defer rc.Close()
-	b, err := io.ReadAll(rc)
+	// Bounded: Capture.SetRequest caps stored bodies at 1 MiB (plus its
+	// truncation marker); reading one byte past the cap lets it detect
+	// the overflow without loading a multi-MB prompt into memory.
+	b, err := io.ReadAll(io.LimitReader(rc, (1<<20)+1))
 	if err != nil {
 		return ""
 	}
@@ -696,13 +818,16 @@ func logTestConnection(c Config, capt *llmrec.Capture) {
 	}
 	if len(attempts) == 0 {
 		slog.Warn("[llm-test] no HTTP request was ever sent (config resolution or connection setup failed)",
-			"provider", c.Provider(), "model", c.Model, "base_url", c.BaseURL)
+			"provider", c.Provider(), "model", c.Model, "base_url", config.Redact(c.BaseURL))
 		return
 	}
+	// A gateway error body can echo the presented credential; scrub the
+	// ring's exact keys plus credential shapes before it reaches the log.
+	ring := effectiveAPIKeys(c)
 	for i, a := range attempts {
 		slog.Info("[llm-test] connection attempt",
-			"provider", c.Provider(), "model", c.Model, "base_url", c.BaseURL,
-			"attempt", i+1, "attempts", len(attempts), "status", a.Status, "response_body", clipBody(a.Body))
+			"provider", c.Provider(), "model", c.Model, "base_url", config.Redact(c.BaseURL),
+			"attempt", i+1, "attempts", len(attempts), "status", a.Status, "response_body", config.RedactSecrets(clipBody(a.Body), ring...))
 	}
 }
 

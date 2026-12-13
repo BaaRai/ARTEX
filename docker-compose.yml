@@ -43,9 +43,42 @@ services:
       - "host.docker.internal:host-gateway"
     image: artex:local
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
-    # or file capability may raise them back to root.
-    security_opt:
-      - "no-new-privileges:true"
+    # in the image may raise them back, and the panel binary's file capabilities
+    # (the only ones in the image) are lost when the drop shim setuids to the
+    # executor and execs the real program. The panel process itself runs
+    # as the image's non-root artex user (uid 10000, distinct from the executor
+    # 10001) with cap_drop ALL plus only the capabilities its own operations need,
+    # one justification per syscall site in the panel code:
+    #   CHOWN         - chown/chgrp of run, spill and script dirs to the executor
+    #                   group, exec-home to the executor, key/config files to root,
+    #                   and the traffic CA copy to its original owner
+    #                   (server/execpriv_unix.go, traffic/cakey_unix.go)
+    #   FOWNER        - chmod after such a chown changed the owner away from the panel
+    #   DAC_OVERRIDE  - creating entries under the root-owned 0755 parents the code
+    #                   chowns directories to, and reading a legacy root-owned
+    #                   0600 key/CA file during lockdown
+    #   SETUID/SETGID - dropping agent children to the executor identity
+    #                   (SysProcAttr.Credential and the in-process bash/MCP shim)
+    #   KILL          - signalling executor-uid processes of a stopped/paused task
+    #   SYS_PTRACE    - reading those processes' /proc/<pid>/{cwd,environ} for the
+    #                   killswitch's task attribution (server/killswitch_unix.go);
+    #                   without it the reads fail EPERM across uids
+    # No SYS_ADMIN, NET_ADMIN or DAC bypass beyond the above; the panel still has
+    # no engine socket (only the runner does). There is deliberately NO
+    # no-new-privileges here: it makes the kernel ignore the panel binary's
+    # file capabilities, without which the non-root panel has no effective
+    # CHOWN/SETUID/... and its isolation self-test fails closed at start.
+    # The bounding set above is the ceiling for those file caps.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+      - KILL
+      - SYS_PTRACE
     depends_on:
       postgres:
         condition: service_healthy
@@ -131,14 +164,36 @@ services:
     image: artex-runner:local
     # The runner dials the engine socket (it is the one service that holds it)
     # and chowns each task's workspace and audit directories to the worker
-    # (sandbox/docker.go), so it keeps CHOWN only, as the Helm runner does,
-    # and must never gain privileges.
-    security_opt:
-      - "no-new-privileges:true"
+    # (sandbox/docker.go prepareDirs), so it keeps only:
+    #   CHOWN         - chown each new task/audit directory to the worker 10001
+    #   DAC_OVERRIDE  - create task directories under the panel-owned 0755
+    #                   tasks/ and egress-audit/ parents it shares with the panel
+    # It runs as uid/gid 10001 (its image USER, the worker identity). The engine
+    # socket is reached by supplementary-group membership below, never by
+    # running as root or the socket's owning user. There is deliberately NO
+    # no-new-privileges here either: the runner binary carries CHOWN +
+    # DAC_OVERRIDE as file capabilities (the only ones in its image), which
+    # no-new-privileges would make the kernel ignore; the cap_add bounding
+    # set below remains the ceiling.
     cap_drop:
       - ALL
     cap_add:
       - CHOWN
+      - DAC_OVERRIDE
+    # Supplementary group of the HOST engine socket, so uid 10001 can open it.
+    # The socket's gid as seen inside this container is host-specific (commonly
+    # the `docker` group, 999 on many installs, but not universal; rootless
+    # engines map the host user's group to 0 inside the container). Set
+    # ARTEX_DOCKER_GID in .env to it: `stat -c %g /var/run/docker.sock` on a
+    # rootful host (for a rootless socket under $XDG_RUNTIME_DIR, the invoking
+    # user's own gid appears as 0 in-container). install.sh/update.sh detect
+    # and write it for the common native cases. The default 999 fails safe: a
+    # wrong gid gets no socket access at all (the runner logs a socket
+    # permission error and its healthcheck stays unhealthy) rather than access
+    # granted to the wrong group. Never use 0 on a rootful host to "make it
+    # work": that grants the runner the root group as a supplementary group.
+    group_add:
+      - "${ARTEX_DOCKER_GID:-999}"
     networks:
       - runner-net
     volumes:

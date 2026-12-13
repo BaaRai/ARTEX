@@ -1,7 +1,15 @@
 const $ = (id) => document.getElementById(id);
 
 async function refreshState() {
-  const st = await chrome.runtime.sendMessage({ type: "getState" });
+  let st;
+  try {
+    st = await chrome.runtime.sendMessage({ type: "getState" });
+  } catch (_) {
+    // Extension reloaded/invalidated: skip this tick instead of throwing
+    // (this runs on a 1.5s interval).
+    return;
+  }
+  if (!st) return;
   const lines = [];
   lines.push(st.capturing
     ? `● Recording tab ${st.tabId}`

@@ -1002,6 +1002,7 @@ func TestStreamActivityStopsAfterLogout(t *testing.T) {
 func loginAs(s *Server, user, password string) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(map[string]string{"username": user, "password": password})
 	r := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(string(body)))
+	r.Header.Set("Content-Type", "application/json")
 	r.RemoteAddr = fmt.Sprintf("198.51.100.%d:1234", loginAsAddr.Add(1)%250+1)
 	w := httptest.NewRecorder()
 	s.login(w, r)

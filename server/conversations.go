@@ -613,8 +613,10 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	if _, err := ca.Chat(gctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
 		finishReason = err.Error()
 		if ctx.Err() == nil {
-			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
-				Summary: "(error: " + err.Error() + ")", Detail: err.Error()})
+			if _, err := pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
+				Summary: "(error: " + err.Error() + ")", Detail: err.Error()}); err != nil {
+				log.Printf("[conv %d] append activity failed: %v", c.ID, err)
+			}
 		}
 	} else {
 		finishStatus, finishReason = "completed", ""

@@ -49,7 +49,7 @@ func prepareSharedBrowserProfileDir(root, scope string, priv ExecPrivilege) (str
 	if priv.Enabled {
 		// Keep root owned by root:root 0755 so the executor can traverse to its
 		// scope directory but cannot swap <scope> for a symlink.
-		if err := unix.Fchown(rootFD, 0, 0); err != nil {
+		if err := unix.Fchown(rootFD, serverUID(), serverGID()); err != nil {
 			return "", fmt.Errorf("chown profile root %q: %w", root, err)
 		}
 		if err := unix.Fchmod(rootFD, 0o755); err != nil {

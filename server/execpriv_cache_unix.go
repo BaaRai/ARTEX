@@ -40,11 +40,11 @@ func openExecPermissionCache(dataDir string) (*execPermissionCache, error) {
 		return nil, err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid != 0 || info.Mode().Perm()&0o022 != 0 {
+	if !ok || int(st.Uid) != serverUID() || info.Mode().Perm()&0o022 != 0 {
 		// An executor able to replace the cache directory must not supply migration
 		// records. Keep the original full walk for such deployments; the isolation
 		// self-test still decides whether the server may start.
-		log.Printf("[exec] permission migration cache unavailable: data directory is not root-owned and write-protected; using full walk")
+		log.Printf("[exec] permission migration cache unavailable: data directory is not server-owned and write-protected; using full walk")
 		return nil, nil
 	}
 	if err := data.Mkdir(execPermissionCacheDir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -57,8 +57,8 @@ func openExecPermissionCache(dataDir string) (*execPermissionCache, error) {
 		return nil, err
 	}
 	st, ok = info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || st.Uid != 0 || info.Mode().Perm() != 0o700 {
-		return nil, fmt.Errorf("%s must be a root-owned 0700 directory", execPermissionCacheDir)
+	if !ok || !info.IsDir() || int(st.Uid) != serverUID() || info.Mode().Perm() != 0o700 {
+		return nil, fmt.Errorf("%s must be a server-owned 0700 directory", execPermissionCacheDir)
 	}
 	root, err := data.OpenRoot(execPermissionCacheDir)
 	if err != nil {
@@ -161,7 +161,7 @@ func (c *execPermissionCache) matches(name, signature string) bool {
 		return false
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid != 0 || st.Nlink != 1 {
+	if !ok || int(st.Uid) != serverUID() || st.Nlink != 1 {
 		return false
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 512))

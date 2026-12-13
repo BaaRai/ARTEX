@@ -9,8 +9,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 )
+
+// scrubReportText redacts credential shapes (provider keys, Bearer tokens,
+// api_key= values) from rendered report text. Exports are deliverables
+// that leave the authenticated surface, so a key pasted into a finding's
+// PoC or summary must not ship verbatim; the raw evidence stays available
+// behind the authenticated evidence endpoints.
+func scrubReportText(s string) string {
+	return config.RedactSecrets(s)
+}
 
 // Input bundles what the report needs.
 type Input struct {
@@ -60,7 +70,7 @@ func parseFinding(n *db.Node) findingView {
 		} `json:"evidence"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
-	return findingView{VulnClass: p.VulnClass, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status}
+	return findingView{VulnClass: p.VulnClass, Name: p.Name, Severity: p.Severity, Summary: scrubReportText(p.Summary), PoC: scrubReportText(p.Evidence.PoC), Status: p.Status}
 }
 
 var sevRank = map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -160,7 +170,7 @@ func Markdown(in Input) string {
 		b.WriteString("\n")
 	}
 
-	return b.String()
+	return scrubReportText(b.String())
 }
 
 func nz(s, d string) string {

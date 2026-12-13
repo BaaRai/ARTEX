@@ -5,15 +5,18 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
-// Agent process privilege. The server keeps running as root (the Docker image does),
-// and every process the agent can start (Bash, the interactive shell, custom tools,
-// stdio MCP servers) runs as the executor identity below instead. Without this a
-// prompt-injected command runs as root in the same container: it reads /app/keys,
-// the config file and /proc/<server-pid>/environ with root's rights.
+// Agent process privilege. The server keeps running as its own identity
+// (uid 10000 in the Docker image, root in a rootful dev run) with the
+// capabilities the drop needs, and every process the agent can start
+// (Bash, the interactive shell, custom tools, stdio MCP servers) runs as
+// the executor identity below instead. Without this a prompt-injected
+// command runs with the server's rights in the same container: it reads
+// /app/keys, the config file and /proc/<server-pid>/environ.
 //
 // The drop is applied to the child, never to the server: SysProcAttr.Credential for
 // the processes ARTEX starts itself, and for the processes the Norma library starts
@@ -60,10 +63,66 @@ func ResolveExecPrivilege(uid, gid int, explicit bool) (ExecPrivilege, error) {
 	if !execPrivilegeSupported() {
 		return p.unavailable(explicit, "the privilege drop is not supported on this platform")
 	}
-	if !serverIsRoot() {
-		return p.unavailable(explicit, "the server is not root, so it cannot start agent processes as another user")
+	if why := execDropBlocked(os.Geteuid(), effectiveCapEff(), p.UID); why != "" {
+		return p.unavailable(explicit, why)
 	}
 	return p, nil
+}
+
+// Linux capability numbers the privilege drop needs in the effective set.
+const (
+	capChown  = 0
+	capSetgid = 6
+	capSetuid = 7
+)
+
+// parseCapEff extracts the CapEff mask from /proc/self/status content.
+func parseCapEff(status string) (uint64, bool) {
+	for _, line := range strings.Split(status, "\n") {
+		if strings.HasPrefix(line, "CapEff:") {
+			v, err := strconv.ParseUint(strings.TrimSpace(strings.TrimPrefix(line, "CapEff:")), 16, 64)
+			return v, err == nil
+		}
+	}
+	return 0, false
+}
+
+// missingDropCaps names the drop capabilities absent from eff.
+func missingDropCaps(eff uint64) []string {
+	var missing []string
+	for _, c := range []struct {
+		n    uint
+		name string
+	}{{capChown, "CAP_CHOWN"}, {capSetgid, "CAP_SETGID"}, {capSetuid, "CAP_SETUID"}} {
+		if eff&(1<<c.n) == 0 {
+			missing = append(missing, c.name)
+		}
+	}
+	return missing
+}
+
+// execDropBlocked reports why the server (running at euid with effective
+// capabilities eff) cannot start agent processes as execUID, or "" when it
+// can. Root needs no checks beyond a distinct executor uid. A non-root
+// server — the container image runs as uid 10000 — needs CAP_CHOWN,
+// CAP_SETGID and CAP_SETUID effective (granted via file capabilities on
+// the binary within the container bounding set); without them the drop
+// is unavailable and callers fail closed or degrade loudly. The executor
+// uid equalling the server uid can never isolate anything.
+func execDropBlocked(euid int, eff uint64, execUID uint32) string {
+	if execUID == 0 {
+		return "the executor uid 0 is root: agent processes must never run as root"
+	}
+	if euid >= 0 && uint32(euid) == execUID {
+		return fmt.Sprintf("the executor uid %d is the server's own uid, so agent processes cannot be isolated from it", execUID)
+	}
+	if euid == 0 {
+		return ""
+	}
+	if missing := missingDropCaps(eff); len(missing) > 0 {
+		return fmt.Sprintf("the server is not root (euid %d) and lacks %s in its effective capabilities, so it cannot start agent processes as another user (grant them via file capabilities on the binary plus the container bounding set)", euid, strings.Join(missing, ", "))
+	}
+	return ""
 }
 
 // unavailable answers a drop that cannot be applied: an error when the operator asked

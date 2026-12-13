@@ -394,8 +394,12 @@ func runIsolationProbeMain() {
 	os.Exit(0)
 }
 
-// bashOwnEnv are the variables bash itself exports to the programs it starts.
-var bashOwnEnv = nameSet("PWD", "OLDPWD", "SHLVL", "_")
+// bashOwnEnv are the variables bash itself exports to the programs it starts,
+// plus GOTRACEBACK: the Go runtime exports it into every Go process's own
+// environment at startup (this probe included), so its presence here says
+// nothing about the panel's environment leaking — the shim's allowlist
+// rebuild is what keeps panel variables out of Bash, and it does not carry it.
+var bashOwnEnv = nameSet("PWD", "OLDPWD", "SHLVL", "_", "GOTRACEBACK")
 
 // checkIsolationAsExecutor runs the checks of spec in the calling process and
 // returns what failed.

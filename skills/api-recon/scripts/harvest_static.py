@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-harvest_static.py <BASE_URL> <OUTDIR>
+harvest_static.py <BASE_URL> <OUTDIR> [--insecure]
 
 Reference template — not a turnkey product. Adjust for the target site before running; common changes:
   - extract_endpoints regex (endpoint dialect)
@@ -14,12 +14,20 @@ Static SPA bundle harvester. Framework-agnostic; tuned for webpack + Vite.
      micro-frontend runtimes, each with its own publicPath.
   3. Extract API endpoints and route paths from all downloaded JS.
 
-Stdlib only. TLS verification is disabled (recon against self-signed/internal hosts).
+Stdlib only. TLS is verified against system certs by default; pass --insecure
+to disable verification (recon against self-signed/internal hosts).
 """
 import sys, os, re, ssl, json, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
-CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
+def make_ctx(insecure):
+    ctx = ssl.create_default_context()
+    if insecure:
+        ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+        print("[!] --insecure: TLS certificate verification disabled", file=sys.stderr)
+    return ctx
+
+CTX = make_ctx(False)
 UA = "Mozilla/5.0 (spa-api-recon)"
 
 def fetch(url, binary=False):
@@ -112,9 +120,12 @@ def extract_routes(js_text):
 
 # ---- main -------------------------------------------------------------------
 def main():
-    if len(sys.argv) < 3:
-        print("usage: harvest_static.py <BASE_URL> <OUTDIR>"); sys.exit(1)
-    base, outdir = sys.argv[1], sys.argv[2]
+    args = [a for a in sys.argv[1:] if a != "--insecure"]
+    insecure = len(args) != len(sys.argv[1:])
+    if len(args) < 2:
+        print("usage: harvest_static.py <BASE_URL> <OUTDIR> [--insecure]"); sys.exit(1)
+    global CTX; CTX = make_ctx(insecure)
+    base, outdir = args[0], args[1]
     if not base.startswith("http"): base = "https://" + base
     jsdir = os.path.join(outdir, "js"); os.makedirs(jsdir, exist_ok=True)
 

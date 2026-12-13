@@ -1261,7 +1261,9 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 
 	if convID != 0 {
 		// Chat session: write inline card to the conversation stream.
-		_, _ = i.db.AppendConvActivity(convID, activity)
+		if _, err := i.db.AppendConvActivity(convID, activity); err != nil {
+			slog.Error("[intercept] append conversation activity failed", "pending_id", pendingID, "conv_id", convID, "err", err)
+		}
 	} else if taskEmit != nil {
 		// Task worker: emit to the exploration activity stream so it appears
 		// inline in the session transcript (the emit fn stamps NodeID + Worker).
@@ -1275,7 +1277,7 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	var turboPoll <-chan time.Time
 	if scope, ok := TargetScopeFromContext(ctx); ok && !dec.HumanOnly {
 		if turbo = scope.turbo(); turbo != nil {
-			if turbo() && i.turboAccept(pendingID) == nil {
+			if turbo() && i.turboAccept(ctx, pendingID) == nil {
 				return true
 			}
 			poll := time.NewTicker(targetPollInterval)
@@ -1301,7 +1303,7 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 		case allowed := <-ch:
 			return allowed
 		case <-turboPoll:
-			if turbo() && i.turboAccept(pendingID) == nil {
+			if turbo() && i.turboAccept(ctx, pendingID) == nil {
 				return true
 			}
 		case <-timeout:
@@ -1320,8 +1322,12 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 			}
 			return allowed
 		case <-ctx.Done():
-			_, _ = i.db.ResolveIntercept(pendingID, "denied", "deny", "work cancelled", "system")
-			_ = i.db.CompleteIntercept(pendingID, audit.RunID, audit.ToolUseID, "not_executed", "work cancelled before execution", false)
+			if _, err := i.db.ResolveIntercept(pendingID, "denied", "deny", "work cancelled", "system"); err != nil {
+				slog.Error("[intercept] resolve cancelled intercept failed", "pending_id", pendingID, "err", err)
+			}
+			if err := i.db.CompleteIntercept(pendingID, audit.RunID, audit.ToolUseID, "not_executed", "work cancelled before execution", false); err != nil {
+				slog.Error("[intercept] complete cancelled intercept failed", "pending_id", pendingID, "err", err)
+			}
 			return false
 		}
 	}
@@ -1343,7 +1349,20 @@ var ErrTargetAddressBlocked = errors.New("the approved name resolves to an addre
 // both values go to the pin: a decision is the only thing that creates a pin,
 // a human one here, an automatic one in turboAccept.
 func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr string) error {
-	return i.decide(pendingID, allowed, false, approver, remoteAddr)
+	return i.DecideContext(context.Background(), pendingID, allowed, approver, remoteAddr)
+}
+
+// DecideContext is Decide whose ctx bounds the work a decision performs —
+// in particular resolving the name of a target request raised by name only
+// (resolveApprovedName), whose lookup now selects on ctx.Done instead of
+// running unbounded. The shared singleflight lookup keeps its own 3s bound
+// (target_resolve.go fly), so one caller leaving does not fail the others
+// sharing that lookup.
+func (i *Interceptor) DecideContext(ctx context.Context, pendingID int64, allowed bool, approver, remoteAddr string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return i.decide(ctx, pendingID, allowed, false, approver, remoteAddr)
 }
 
 // turboAccept accepts one pending request of a task in Turbo mode. It takes
@@ -1356,7 +1375,7 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 // to no task, or it is human-only) is left as it was and returns
 // db.ErrTurboNotApplied. Turbo never denies and never creates a rule or an
 // exemption: its only effect is the one an operator's "allow" click has.
-func (i *Interceptor) turboAccept(pendingID int64) error {
+func (i *Interceptor) turboAccept(ctx context.Context, pendingID int64) error {
 	// Read first, without a lock: a request Turbo will not decide costs nothing
 	// more, in particular no lookup of its name.
 	covers, err := i.db.TurboCovers(pendingID)
@@ -1366,12 +1385,12 @@ func (i *Interceptor) turboAccept(pendingID int64) error {
 	if !covers {
 		return db.ErrTurboNotApplied
 	}
-	return i.decide(pendingID, true, true, "", "")
+	return i.decide(ctx, pendingID, true, true, "", "")
 }
 
 // decide is Decide and turboAccept: one decision on one pending request, by a
 // human (approver, remoteAddr) or, with turbo set, by Turbo, which only allows.
-func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, remoteAddr string) error {
+func (i *Interceptor) decide(ctx context.Context, pendingID int64, allowed, turbo bool, approver, remoteAddr string) error {
 	status := "denied"
 	if allowed {
 		status = "allowed"
@@ -1388,7 +1407,7 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 	if targetKey != "" {
 		var addrs *db.TargetAddresses
 		if allowed {
-			if addrs, err = i.resolveApprovedName(pendingID); err != nil {
+			if addrs, err = i.resolveApprovedName(ctx, pendingID); err != nil {
 				return err
 			}
 		}
@@ -1423,7 +1442,10 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 // It returns nil for any other request: those pin the addresses they display.
 // A name that does not resolve is refused like a request without addresses,
 // and the request stays open.
-func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses, error) {
+func (i *Interceptor) resolveApprovedName(ctx context.Context, pendingID int64) (*db.TargetAddresses, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	detail, err := i.db.GetInterceptDetail(pendingID)
 	if err != nil || detail == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 {
 		return nil, err
@@ -1432,7 +1454,7 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	if t.Kind != TargetDomain || len(t.ResolvedIPs) != 0 {
 		return nil, nil
 	}
-	res, err := i.resolve.lookup(context.Background(), t.Host, true)
+	res, err := i.resolve.lookup(ctx, t.Host, true)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s did not resolve after the approval (%v)", db.ErrTargetPinEmpty, t.Host, err)
 	}
