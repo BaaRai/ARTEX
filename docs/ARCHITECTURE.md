@@ -41,10 +41,75 @@ numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
 | `notify` | Outbound notifications | Email, webhook, Telegram, Slack, Microsoft Teams, Feishu, DingTalk, WeCom with masking and SSRF guards |
 | `report` | Deliverables | Markdown, CSV and JSON rendering of findings |
 | `sidequestion` | Operator Q&A | Asks a human mid-run and suspends intent until answered |
+| `sharedbrowser` | Shared browser | The one Chromium that agent runs and the operator share: launch, DevTools client, per-run token-authenticated CDP proxy, per-task/per-session profiles. Its HTTP handlers and tool wrapper are in `server` |
 | `skills/` | Skill definitions | One `SKILL.md` per subdirectory, loaded from `SkillDir()` |
 
 The frontend lives in `web/` (Next.js 16, React 19) and is embedded into the Go
 binary via `server/webui_embed.go` when built with `-tags embedui`.
+
+### Package structure register
+
+Production lines are the non-empty lines of a package's non-test `.go` files, every
+build tag included, as `server/architecture_test.go` counts them. Packages under 300
+production lines are not listed. The budget is the recorded count plus 5%, rounded up
+to a multiple of 50.
+
+`TestPackageLineBudget` fails when a listed package grows past its budget, or when the
+recorded count is more than 500 lines away from the real one, in either direction.
+Growing past the budget means splitting the package, or raising the budget in the same
+commit and saying why. Every row of the table must keep the `` | `package` | count |
+budget | `` form; a row the test cannot read fails it.
+
+| Package | Production lines | Budget |
+| --- | ---: | ---: |
+| `server` | 43035 | 45200 |
+| `db` | 28590 | 30050 |
+| `agent` | 21504 | 22600 |
+| `traffic` | 10983 | 11550 |
+| `intercept` | 8704 | 9150 |
+| `sandbox` | 6359 | 6700 |
+| `notify` | 3416 | 3600 |
+| `sharedbrowser` | 2091 | 2200 |
+| `traffic/hookvm` | 1626 | 1750 |
+| `traffic/rewrite` | 1100 | 1200 |
+| `chatbridge` | 1061 | 1150 |
+| `mcphttp` | 862 | 950 |
+| `evidence/exportverify` | 766 | 850 |
+| `llmrec` | 757 | 800 |
+| `sidequestion` | 697 | 750 |
+| `config` | 677 | 750 |
+| `egress` | 677 | 750 |
+| `report` | 653 | 700 |
+| `cmd/artex-nmap` | 620 | 700 |
+| `llmpool` | 540 | 600 |
+| `enrich` | 481 | 550 |
+| `cmd/artex-mcp-server` | 475 | 500 |
+| `cmd/artex` | 435 | 500 |
+| `evidence` | 429 | 500 |
+| `guard` | 422 | 450 |
+| `ghidra` | 388 | 450 |
+| `archivestore` | 346 | 400 |
+
+### Layer rules
+
+These rules apply to production imports. Only `cmd/*` imports `server`, the composition
+root. A low-level package (`archivestore`, `config`, `db`, `egress`, `guard`, `intercept`,
+`knowledge`, `llmrec`, `notify`, `report`, `sharedbrowser`, `traffic/hookvm`,
+`traffic/rewrite`) never imports a high-level one (`agent`, `chatbridge`, `llmpool`,
+`mcphttp`, `sandbox`, `server`, `sidequestion`, `traffic`), except for the edges listed
+here. The two lists are kept in `server/architecture_test.go`; a package in neither list
+is not constrained.
+
+- `db` → `sidequestion`: `db` stores side-question sessions in `sidequestion`'s types
+  (`Parent`, `Snapshot`, `Exchange`, `Memory`). `sidequestion`'s production code imports
+  nothing from this module, so the edge cannot close a cycle.
+
+| Test (`server/architecture_test.go`) | Rule |
+| --- | --- |
+| `TestPackageLineBudget` | Listed packages stay under budget; recorded counts stay within 500 lines |
+| `TestOnlyCmdImportsServer` | Only `cmd/*` imports `server` |
+| `TestLayerDirection` | Low-level packages import high-level ones only through a listed exception |
+| `TestNoImportCycles` | No cycle between production imports, and no in-package test import that leads back to the package under test; build-tagged files included |
 
 ## 3. End-to-end flow: goal → finding with evidence
 
