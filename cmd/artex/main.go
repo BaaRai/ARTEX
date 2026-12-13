@@ -394,10 +394,7 @@ func shutdownContext(signalCtx context.Context) (context.Context, context.Cancel
 // boolean.
 func envBool(name string, def bool) bool {
 	v, err := strconv.ParseBool(strings.TrimSpace(os.Getenv(name)))
-	if err != nil {
-		return def
-	}
-	return v
+	return err == nil && v || (err != nil && def)
 }
 
 // runExportEgressGuardScope prints the egress-guard allowlist derived from the
