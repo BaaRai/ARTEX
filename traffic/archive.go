@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -106,7 +107,8 @@ WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
 			if readErr != nil && !os.IsNotExist(readErr) {
 				return 0, readErr
 			}
-			item.ReqHead, item.RespHead = string(req), string(resp)
+			item.ReqHead, item.ReqBody = splitLegacyArchiveHTTP(req)
+			item.RespHead, item.RespBody = splitLegacyArchiveHTTP(resp)
 		}
 		if ruleIDs != nil {
 			item.Rewritten = true
@@ -161,6 +163,23 @@ WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
 		return 0, err
 	}
 	return int64(len(snapshot.Exchanges)), nil
+}
+
+// splitLegacyArchiveHTTP mirrors splitLegacyEvidence's line-based boundary.
+func splitLegacyArchiveHTTP(raw []byte) (string, []byte) {
+	for start := 0; start < len(raw); {
+		relEnd := bytes.IndexByte(raw[start:], '\n')
+		if relEnd < 0 {
+			break
+		}
+		end := start + relEnd + 1
+		line := raw[start:end]
+		if bytes.Equal(line, []byte("\n")) || bytes.Equal(line, []byte("\r\n")) {
+			return string(raw[:start]), raw[end:]
+		}
+		start = end
+	}
+	return string(raw), nil
 }
 
 // ImportArchive imports only missing exchange IDs. Current hot rows always win,

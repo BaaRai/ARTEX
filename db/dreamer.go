@@ -14,6 +14,7 @@ type DreamerBatch struct {
 	ID        int64
 	TaskID    int64
 	Payload   json.RawMessage
+	RecordIDs []int64
 	CreatedAt time.Time
 }
 
@@ -51,11 +52,23 @@ VALUES($1,$2,$3) ON CONFLICT(task_id,input_hash) DO NOTHING`, taskID, hash, stri
 // DreamerBatches returns only this task's artifacts, newest first. The cursor
 // belongs to this result stream and cannot cause data from another task to leak.
 func (d *DB) DreamerBatches(ctx context.Context, taskID, before int64, limit int) ([]DreamerBatch, bool, error) {
+	return d.dreamerBatches(ctx, taskID, before, limit, false)
+}
+
+// Empty attempts remain in the original history but take no space on a
+// candidate page. Filter before LIMIT so the cursor also skips empty rows.
+func (d *DB) DreamerCandidates(ctx context.Context, taskID, before int64, limit int) ([]DreamerBatch, bool, error) {
+	return d.dreamerBatches(ctx, taskID, before, limit, true)
+}
+
+func (d *DB) dreamerBatches(ctx context.Context, taskID, before int64, limit int, candidatesOnly bool) ([]DreamerBatch, bool, error) {
 	if taskID <= 0 || before < 0 || limit < 1 || limit > 20 {
 		return nil, false, errors.New("invalid Dreamer page")
 	}
-	rows, err := d.QueryContext(ctx, `SELECT id,task_id,payload,created_at FROM task_dreamer_batches
-WHERE task_id=$1 AND ($2::bigint=0 OR id<$2) ORDER BY id DESC LIMIT $3`, taskID, before, limit+1)
+	rows, err := d.QueryContext(ctx, `SELECT id,task_id,payload,created_at,array_to_json(record_ids) FROM task_dreamer_batches
+WHERE task_id=$1 AND ($2::bigint=0 OR id<$2)
+AND (NOT $4 OR payload->'proposals'->0 IS NOT NULL)
+ORDER BY id DESC LIMIT $3`, taskID, before, limit+1, candidatesOnly)
 	if err != nil {
 		return nil, false, err
 	}
@@ -63,8 +76,14 @@ WHERE task_id=$1 AND ($2::bigint=0 OR id<$2) ORDER BY id DESC LIMIT $3`, taskID,
 	out := []DreamerBatch{}
 	for rows.Next() {
 		var b DreamerBatch
-		if err := rows.Scan(&b.ID, &b.TaskID, &b.Payload, &b.CreatedAt); err != nil {
+		var ids []byte
+		if err := rows.Scan(&b.ID, &b.TaskID, &b.Payload, &b.CreatedAt, &ids); err != nil {
 			return nil, false, err
+		}
+		if len(ids) > 0 {
+			if err := json.Unmarshal(ids, &b.RecordIDs); err != nil {
+				return nil, false, err
+			}
 		}
 		out = append(out, b)
 	}
