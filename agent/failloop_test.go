@@ -171,6 +171,107 @@ func TestCanonicalToolInput(t *testing.T) {
 	}
 }
 
+func TestCanonicalFailIdentityExtraTool(t *testing.T) {
+	aTool, aIn := canonicalFailIdentity("ExecuteExtraTool", `{"tool_name":"mcp__Camofox__evaluate_js","params":{"expression":"document.title","n":1}}`)
+	bTool, bIn := canonicalFailIdentity("ExecuteExtraTool", `{ "params": { "n": 1, "expression": "document.title" }, "tool_name": "MCP__camofox__evaluate_js" }`)
+	if aTool != bTool || aIn != bIn {
+		t.Fatalf("identity mismatch %q %q vs %q %q", aTool, aIn, bTool, bIn)
+	}
+	if aTool != "mcp__camofox__evaluate_js" {
+		t.Fatalf("tool = %q, want the lower-cased inner name", aTool)
+	}
+	dTool, dIn := canonicalFailIdentity("mcp__camofox__evaluate_js", `{"n":1,"expression":"document.title"}`)
+	if dTool != aTool || dIn != aIn {
+		t.Fatalf("direct %q %q != wrapped %q %q", dTool, dIn, aTool, aIn)
+	}
+	// A different expression is a different call. The wrapper envelope is not
+	// part of the fingerprint.
+	_, other := canonicalFailIdentity("ExecuteExtraTool", `{"tool_name":"mcp__camofox__evaluate_js","params":{"expression":"location.href","n":1}}`)
+	if other == aIn {
+		t.Fatal("different expressions fingerprinted the same")
+	}
+
+	tool, in := canonicalFailIdentity("Bash", `{ "command" : "ls /x" , "b":1}`)
+	if tool != "Bash" || in != `{"b":1,"command":"ls /x"}` {
+		t.Fatalf("bash identity = %q %q", tool, in)
+	}
+	wTool, wIn := canonicalFailIdentity("ExecuteExtraTool", `{"tool_name":"Bash","params":{"b":1,"command":"ls /x"}}`)
+	if wTool != tool || wIn != in {
+		t.Fatalf("wrapped bash = %q %q, want %q %q", wTool, wIn, tool, in)
+	}
+	pTool, _ := canonicalFailIdentity("ExecuteExtraTool", `{"tool_name":"record_fact","params":{"summary":"x"}}`)
+	if pTool != "record_fact" {
+		t.Fatalf("platform tool = %q, want record_fact", pTool)
+	}
+}
+
+func TestFailLoopExtraTool(t *testing.T) {
+	type step struct {
+		id, tool, input, output string
+		isError, want           bool
+	}
+	run := func(t *testing.T, steps []step) {
+		t.Helper()
+		d := newFailLoopDetector()
+		for i, st := range steps {
+			d.onToolUse(st.id, st.tool, st.input)
+			got := d.onToolResult(st.id, st.output, st.isError)
+			if (got != nil) != st.want {
+				t.Fatalf("step %d (%s): got triggered=%v (err=%v), want %v", i, st.tool, got != nil, got, st.want)
+			}
+		}
+	}
+
+	evalA := `{"tool_name":"mcp__camofox__evaluate_js","params":{"expression":"document.title"}}`
+	evalB := `{ "params" : {"expression":"document.title"} , "tool_name" : "MCP__Camofox__evaluate_js" }`
+	other := `{"tool_name":"mcp__camofox__navigate","params":{"url":"https://app.example/sign-in"}}`
+	errText := "browser: execution context destroyed"
+
+	t.Run("wrapper_formatting_counts_as_one_call", func(t *testing.T) {
+		d := newFailLoopDetector()
+		d.onToolUse("1", "ExecuteExtraTool", evalA)
+		d.onToolResult("1", errText, true)
+		d.onToolUse("2", "mcp__camofox__evaluate_js", `{"expression":"document.title"}`)
+		d.onToolResult("2", "<<<UNTRUSTED_OUTPUT aaaa>>>>\n"+errText+"\n<<<END_UNTRUSTED_OUTPUT aaaa>>>>", true)
+		d.onToolUse("3", "ExecuteExtraTool", evalB)
+		err := d.onToolResult("3", "<<<UNTRUSTED_OUTPUT bbbb>>>>\n"+errText+"\n<<<END_UNTRUSTED_OUTPUT bbbb>>>>", true)
+		if err == nil {
+			t.Fatal("expected the third identical extra-tool failure to trigger")
+		}
+		var flErr *FailLoopError
+		if !errors.As(err, &flErr) || flErr.Tool != "mcp__camofox__evaluate_js" || flErr.Count != 3 {
+			t.Fatalf("errors.As = %+v, want mcp__camofox__evaluate_js x3", flErr)
+		}
+	})
+
+	t.Run("different_inner_calls_do_not_accumulate", func(t *testing.T) {
+		run(t, []step{
+			{id: "1", tool: "ExecuteExtraTool", input: evalA, output: errText, isError: true},
+			{id: "2", tool: "ExecuteExtraTool", input: evalA, output: errText, isError: true},
+			{id: "3", tool: "ExecuteExtraTool", input: other, output: errText, isError: true},
+			{id: "4", tool: "ExecuteExtraTool", input: other, output: errText, isError: true},
+		})
+	})
+
+	t.Run("success_clears_the_canonical_call", func(t *testing.T) {
+		run(t, []step{
+			{id: "1", tool: "ExecuteExtraTool", input: evalA, output: errText, isError: true},
+			{id: "2", tool: "ExecuteExtraTool", input: evalA, output: errText, isError: true},
+			{id: "3", tool: "mcp__camofox__evaluate_js", input: `{"expression":"document.title"}`, output: "Sign in"},
+			{id: "4", tool: "ExecuteExtraTool", input: evalB, output: errText, isError: true},
+			{id: "5", tool: "ExecuteExtraTool", input: evalA, output: errText, isError: true},
+		})
+	})
+
+	t.Run("repeat_threshold", func(t *testing.T) {
+		t.Setenv("ARTEX_FAILLOOP_REPEAT", "2")
+		run(t, []step{
+			{id: "1", tool: "ExecuteExtraTool", input: evalA, output: errText, isError: true},
+			{id: "2", tool: "ExecuteExtraTool", input: evalB, output: errText, isError: true, want: true},
+		})
+	})
+}
+
 // TestFailLoopGuardContextScoping pins the worker-only scoping: runs that do
 // not set WithFailLoopGuard (planner, chat, goals, main agent) share
 // captureRunSession but must not get the guard's early return, which would

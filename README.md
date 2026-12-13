@@ -689,6 +689,27 @@ agent are framed between nonce-tagged markers so the model treats them as data, 
 Unset or empty, the boundary is on; set `ARTEX_UNTRUSTED_BOUNDARY=0` (or `false` / `off` / `no`) to
 disable it. Cost: about 154 bytes per tool result plus one system note.
 
+**Polling and failure loops**: a worker that repeats the same read-only Bash or WebFetch call, with
+a sleep between the calls, and gets the same response pauses for operator input. The same guard
+covers `ExecuteExtraTool` (every deferred custom tool and every MCP tool) and a direct `mcp__…`
+call. The signature is the tool name plus a canonical JSON fingerprint of its parameters, so key
+order and whitespace do not hide a repeat, and a wrapped Bash or WebFetch call keeps that tool's
+existing rule. Browser-style reads (a name segment such as `navigate`, `snapshot`, `screenshot`,
+`evaluate`, `content`, or `page`) count even when the response text changes, because a snapshot
+drifts; every other extra tool still requires an identical response, as Bash and WebFetch do. A
+write (a name segment such as `click`, `type`, `fill`, or `submit`, or an HTTP `POST` / `PUT` /
+`PATCH` / `DELETE`) breaks the streak. `SearchExtraTools`, `ask_operator`, `record_fact`, and the
+other platform tools keep resetting it. Three repeats is the default
+(`ARTEX_ANTIPOLL_REPEAT`, integer 2–100; unset or invalid stays 3).
+`ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH=1` (or `true` / `on` / `yes`) requires an identical response
+for every extra tool; `=0` (or `false` / `off` / `no`) ignores the response for all of them; unset
+keeps the split above. `ARTEX_ANTIPOLL_EXTRA_TOOLS` is a comma-separated list of additional exact
+tool names, or prefixes when the entry ends with `*` (`browser_*`), for a browser tool that is
+neither `ExecuteExtraTool` nor `mcp__…`. A separate failure loop pauses the worker after the same
+call fails with the same error three times (`ARTEX_FAILLOOP_REPEAT`, same default and range), and
+an `ExecuteExtraTool` or MCP failure is counted under the inner tool name. Neither knob changes
+Bash or WebFetch matching.
+
 **Noise profile (off by default)**: `ARTEX_NOISE_PROFILE` paces the requests ARTEX sends to targets
 (WebFetch, HTTP custom tools, the enrich probe). Unset or `off` keeps today's behaviour: no limit,
 no cache. `quiet` = 2 req/s per host (burst 4, 1 in flight), `balanced` = 5 req/s (burst 10, 2 in
