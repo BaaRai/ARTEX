@@ -1330,7 +1330,6 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				return nil, err
 			}
 		}
-		}
 		// O6 capture chain: join the panel network so the sidecar resolves the
 		// parent MITM proxy by DNS. Best-effort — a failure only turns capture
 		// chaining off for this sidecar (it keeps dialing direct). Skipped when
