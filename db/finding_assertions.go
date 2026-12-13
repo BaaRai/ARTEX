@@ -79,6 +79,15 @@ func validAssertionSpec(spec json.RawMessage) bool {
 	return json.Unmarshal(spec, &obj) == nil && obj != nil
 }
 
+// HasFindingAssertions reports whether a finding carries an A1 assertion spec.
+// It is used by the A2 gate to distinguish assertion-backed findings from
+// legacy S1 findings that have no independent validator yet.
+func (d *DB) HasFindingAssertions(ctx context.Context, findingID int64) (bool, error) {
+	var exists bool
+	err := d.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM finding_assertions WHERE finding_id=$1)`, findingID).Scan(&exists)
+	return exists, err
+}
+
 // ListFindingAssertions returns the assertions in write order.
 func (d *DB) ListFindingAssertions(ctx context.Context, findingID int64) ([]FindingAssertion, error) {
 	rows, err := d.QueryContext(ctx, `SELECT id, finding_id, role, kind, COALESCE(traffic_id,''), spec, result, detail, created_at, evaluated_at

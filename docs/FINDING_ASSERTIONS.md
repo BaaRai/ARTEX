@@ -59,3 +59,9 @@ assertions.
 
 DNSLog receipts are stored when the `dnslog` tool polls, keyed by the owning
 task or conversation. A hit from another owner cannot verify this finding.
+
+## A2 gate
+
+An assertion-backed finding also requires an independent validator verdict
+before it can be `verified`. See `docs/BLIND_VALIDATOR.md` for the blind-context
+boundary and the verdict contract.

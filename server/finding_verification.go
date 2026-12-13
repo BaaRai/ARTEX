@@ -134,12 +134,35 @@ func readBoundResponse(store *evidence.Store, snap db.TrafficEvidenceSnapshot) (
 	return bb, nil
 }
 
-// assessFindingVerification computes the verification state of a finding. When
-// structured assertions are attached (A1), they are the machine verdict: the
-// agent-declared poe/quotes stay as narrative and are not trusted to promote a
-// finding. When no assertions exist, the legacy S1 quote/POE gate is retained
-// so already-recorded findings keep their meaning after upgrade.
+// assessFindingVerification computes the machine verdict and then applies the
+// A2 validator gate. The inner assessment stays unaware of validator prose;
+// only this wrapper can withhold verification from an unvalidated candidate.
 func (s *Server) assessFindingVerification(ctx context.Context, findingID int64, poe int, quotes []string) (status, note string, effectivePOE int) {
+	status, note, effectivePOE = s.assessFindingVerificationInner(ctx, findingID, poe, quotes)
+	verdict, err := s.m.pg.LatestFindingValidatorVerdict(ctx, findingID)
+	if err != nil {
+		return db.VerificationNotAssessed, "validator verdict read error: " + err.Error(), poe
+	}
+	hasAssertions, err := s.m.pg.HasFindingAssertions(ctx, findingID)
+	if err != nil {
+		return db.VerificationNotAssessed, "assertion presence read error: " + err.Error(), poe
+	}
+	var bindings []db.FindingTrafficBinding
+	if verdict != nil {
+		tr, err := s.m.pg.GetFindingTraffic(ctx, findingID)
+		if err != nil {
+			return db.VerificationNotAssessed, "validator binding read error: " + err.Error(), poe
+		}
+		if tr != nil {
+			bindings = tr.Bindings
+		}
+	}
+	gatedStatus, gatedNote := applyValidatorGate(status, note, verdict, bindings, hasAssertions)
+	return gatedStatus, gatedNote, effectivePOE
+}
+
+// assessFindingVerificationInner computes the verification state of a finding.
+func (s *Server) assessFindingVerificationInner(ctx context.Context, findingID int64, poe int, quotes []string) (status, note string, effectivePOE int) {
 	finding, err := s.m.pg.GetFinding(findingID)
 	if err != nil {
 		return db.VerificationNotAssessed, "finding read error: " + err.Error(), poe

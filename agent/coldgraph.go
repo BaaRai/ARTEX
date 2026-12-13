@@ -72,6 +72,9 @@ func newColdGraph(nodes []cgNode, edges []cgEdge) *coldGraph {
 			}
 			continue
 		}
+		if e.Rel == db.RelValidates { // structural layer, not exploration causality (§2/§3)
+			continue
+		}
 		if _, ok := g.nodes[e.From]; !ok {
 			continue
 		}
