@@ -3,6 +3,7 @@ package traffic
 import (
 	"bufio"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/google/uuid"
+	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 
 	"github.com/Autumn-27/artex/sandbox"
 )
@@ -94,11 +98,17 @@ func TestCaptureDirectLeg(t *testing.T) {
 	const peer = "172.30.0.7:40000"
 	tr := &Traffic{captureToken: "tok"}
 	basic := func(s string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(s)) }
-	if got := tr.captureDirectLeg(basic("artex-capture:3129:tok"), peer); got == nil || got.String() != "http://172.30.0.7:3129" {
-		t.Fatalf("marker from 172.30.0.7: %v, want its direct leg", got)
+	if got, task := tr.captureDirectLeg(basic("artex-capture:3129:tok"), peer); got == nil || got.String() != "http://172.30.0.7:3129" || task != "" {
+		t.Fatalf("marker from 172.30.0.7: %v task=%q, want its direct leg with no task", got, task)
 	}
-	if got := tr.captureDirectLeg(basic("artex-capture:3129:tok"), "[::ffff:172.30.0.7]:40000"); got == nil || got.String() != "http://172.30.0.7:3129" {
+	if got, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), "[::ffff:172.30.0.7]:40000"); got == nil || got.String() != "http://172.30.0.7:3129" {
 		t.Fatalf("marker from the mapped form of 172.30.0.7: %v, want its direct leg", got)
+	}
+	if got, task := tr.captureDirectLeg(basic("artex-capture:3129:tok:42"), peer); got == nil || task != "42" {
+		t.Fatalf("attributed marker: %v task=%q, want the leg and task 42", got, task)
+	}
+	if got, task := tr.captureDirectLeg(basic("artex-capture:3129:tok:bad/../id"), peer); got == nil || task != "" {
+		t.Fatalf("invalid task id: %v task=%q, want the leg and no attribution", got, task)
 	}
 	for _, auth := range []string{
 		"", basic("artex-pace:artex-pace"), basic("artex-capture::tok"), basic("artex-capture:0:tok"),
@@ -106,20 +116,20 @@ func TestCaptureDirectLeg(t *testing.T) {
 		"Bearer " + basic("artex-capture:3129:tok")[6:], "Basic !!!",
 		// No token, another token, a prefix or an extension of the token.
 		basic("artex-capture:3129"), basic("artex-capture:3129:"), basic("artex-capture:3129:nope"),
-		basic("artex-capture:3129:to"), basic("artex-capture:3129:tok:tok"), basic("artex-capture:tok:3129"),
+		basic("artex-capture:3129:to"), basic("artex-capture:tok:3129"),
 	} {
-		if got := tr.captureDirectLeg(auth, peer); got != nil {
+		if got, _ := tr.captureDirectLeg(auth, peer); got != nil {
 			t.Errorf("%q: direct leg %v, want none", auth, got)
 		}
 	}
 	for _, bad := range []string{"x", "172.30.0.7", "0.0.0.0:40000", "[::]:40000"} {
-		if got := tr.captureDirectLeg(basic("artex-capture:3129:tok"), bad); got != nil {
+		if got, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), bad); got != nil {
 			t.Fatalf("peer %q: %v, want none", bad, got)
 		}
 	}
 	// A recording proxy without a token opens no chain, whatever the marker.
 	for _, auth := range []string{basic("artex-capture:3129"), basic("artex-capture:3129:")} {
-		if got := (&Traffic{}).captureDirectLeg(auth, peer); got != nil {
+		if got, _ := (&Traffic{}).captureDirectLeg(auth, peer); got != nil {
 			t.Fatalf("no token, %q: %v, want none", auth, got)
 		}
 	}
@@ -225,5 +235,139 @@ func TestCaptureMarkerNotForwarded(t *testing.T) {
 	defer mu.Unlock()
 	if resp.StatusCode != 200 || gotAuth != "" {
 		t.Fatalf("status %d, target saw Proxy-Authorization %q", resp.StatusCode, gotAuth)
+	}
+}
+
+// An exchange recorded on an attributed chained connection carries the task id.
+func TestRecordViewsStampsTaskID(t *testing.T) {
+	tr, _ := openTraffic(t)
+	u, err := url.Parse("http://task.example/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.recordViews(requestView{method: "GET", url: u, proto: "HTTP/1.1", header: http.Header{}},
+		responseView{status: 200, header: http.Header{}}, nil, "42")
+	var got string
+	if err := tr.DB().QueryRow(`SELECT task_id FROM exchanges`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != "42" {
+		t.Fatalf("task_id = %q, want 42", got)
+	}
+}
+
+// A marker that names a task attributes the recorded exchange and the API
+// filter selects it.
+func TestCaptureMarkerAttributesTask(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "attributed")
+	}))
+	defer plain.Close()
+	leg := startDirectLeg(t, map[string]string{"plain.example:80": strings.TrimPrefix(plain.URL, "http://")})
+	tr, _, proxyURL := startProxy(t)
+	u, err := url.Parse(proxyURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(CaptureMarkerUser, strconv.Itoa(leg.port())+":"+tr.CaptureToken()+":42")
+	client := proxyClient(t, tr, u.String())
+	client.Transport.(*http.Transport).DisableKeepAlives = true
+	resp, err := client.Get("http://plain.example/task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	waitFor(t, "recorded task exchange", func() bool {
+		var id string
+		err := tr.DB().QueryRow(`SELECT task_id FROM exchanges WHERE host='plain.example'`).Scan(&id)
+		return err == nil && id == "42"
+	})
+	rows, total, err := tr.Page(PageQuery{TaskID: "42", RespMin: -1, RespMax: -1}, 0, 10)
+	if err != nil || total != 1 || len(rows) != 1 || rows[0].TaskID != "42" {
+		t.Fatalf("Page(task_id=42) = %d rows, total %d, err %v", len(rows), total, err)
+	}
+}
+
+// The task id is captured when the request starts; a client disconnect before
+// the response is recorded must not drop the attribution.
+func TestTaskIDSurvivesConnClose(t *testing.T) {
+	tr, _ := openTraffic(t)
+	cc := &mproxy.ClientConn{Id: uuid.New()}
+	tr.routes.Store(cc.Id, &upstreamRoute{taskID: "42"})
+	f := &mproxy.Flow{Id: uuid.New(), ConnContext: &mproxy.ConnContext{ClientConn: cc}}
+	tr.rememberFlowTask(f)
+	tr.connClosed(cc)
+	if got := tr.takeFlowTaskID(f); got != "42" {
+		t.Fatalf("task id after disconnect = %q, want 42", got)
+	}
+	if got := tr.takeFlowTaskID(f); got != "" {
+		t.Fatalf("second take = %q, want empty", got)
+	}
+}
+
+// Flows that never reach Response (CONNECT tunnels, transport errors, streamed
+// large bodies, incomplete responses) must not leave entries in flowTasks, and
+// recorded streams must consume and stamp their task id.
+func TestFlowTasksReleasedWithoutRecording(t *testing.T) {
+	tr, _ := openTraffic(t)
+	s := tr.proxy.Addons[0].(*sink)
+	cc := &mproxy.ClientConn{Id: uuid.New()}
+	tr.routes.Store(cc.Id, &upstreamRoute{taskID: "42", chained: true})
+
+	u, _ := url.Parse("https://example.com/resource")
+	newFlowForConn := func(method string) *mproxy.Flow {
+		return &mproxy.Flow{
+			Id:          uuid.New(),
+			ConnContext: &mproxy.ConnContext{ClientConn: cc},
+			Request:     &mproxy.Request{Method: method, URL: u, Header: http.Header{}},
+		}
+	}
+
+	// 1. CONNECT tunnel handshake must not populate flowTasks.
+	connFlow := newFlowForConn(http.MethodConnect)
+	s.Requestheaders(connFlow)
+	if _, leaked := tr.flowTasks.Load(keyOf(connFlow)); leaked {
+		t.Fatal("CONNECT flow leaked into flowTasks")
+	}
+
+	// 2. RequestError releases flowTasks.
+	errFlow := newFlowForConn(http.MethodGet)
+	s.Requestheaders(errFlow)
+	s.RequestError(errFlow, errors.New("connection reset"))
+	if _, leaked := tr.flowTasks.Load(keyOf(errFlow)); leaked {
+		t.Fatal("RequestError leaked flowTasks entry")
+	}
+
+	// 3. StreamResponseModifier (non-SSE large body) releases flowTasks.
+	streamFlow := newFlowForConn(http.MethodGet)
+	streamFlow.Stream = true
+	s.Requestheaders(streamFlow)
+	s.StreamResponseModifier(streamFlow, strings.NewReader("large"))
+	if _, leaked := tr.flowTasks.Load(keyOf(streamFlow)); leaked {
+		t.Fatal("StreamResponseModifier leaked flowTasks entry")
+	}
+
+	// 4. Incomplete Response (Response == nil) releases flowTasks.
+	nilRespFlow := newFlowForConn(http.MethodGet)
+	s.Requestheaders(nilRespFlow)
+	s.Response(nilRespFlow)
+	if _, leaked := tr.flowTasks.Load(keyOf(nilRespFlow)); leaked {
+		t.Fatal("nil Response leaked flowTasks entry")
+	}
+
+	// 5. Recorded WebSocket stream consumes flowTasks and stamps task_id.
+	wsFlow := newFlowForConn(http.MethodGet)
+	s.Requestheaders(wsFlow)
+	s.WebSocketStart(wsFlow)
+	if _, leaked := tr.flowTasks.Load(keyOf(wsFlow)); leaked {
+		t.Fatal("WebSocketStart leaked flowTasks entry")
+	}
+	var gotTaskID string
+	if err := tr.DB().QueryRow(`SELECT task_id FROM exchanges WHERE host='example.com'`).Scan(&gotTaskID); err != nil {
+		t.Fatalf("query websocket exchange: %v", err)
+	}
+	if gotTaskID != "42" {
+		t.Fatalf("websocket task_id = %q, want 42", gotTaskID)
 	}
 }
