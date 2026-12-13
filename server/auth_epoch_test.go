@@ -293,7 +293,7 @@ func TestStreamLogsStopsWhenPasswordVersionChanges(t *testing.T) {
 	req := requestWithToken("GET", fmt.Sprintf("/api/logs/stream?since=%d", cursor), tok)
 	done := make(chan struct{})
 	go func() {
-		s.streamLogs(w, req)
+		s.requireAuth(http.HandlerFunc(s.streamLogs)).ServeHTTP(w, req)
 		close(done)
 	}()
 	select {

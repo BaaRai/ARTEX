@@ -32,6 +32,7 @@ const (
 	MaxFrontierCellsPerTask = 2000
 	MaxCoverageRiskClasses  = 32
 	maxCoverageActor        = 128
+	maxFrontierActors       = 8
 	maxWaiverReason         = 500
 )
 
@@ -184,6 +185,33 @@ func FrontierStateForOutcome(e CoverageEntry) string {
 	}
 }
 
+// frontierRiskPriority orders risk areas by workflow stage so discovery precedes
+// access-control checks, followed by input/logic checks and custom classes.
+func frontierRiskPriority(riskArea string) int {
+	switch normRiskArea(riskArea) {
+	case "route_discovery", "subdomain_asset", "port_service", "js_static_secrets":
+		return 0
+	case "authn_authz", "authn_bypass", "session_mgmt", "idor_bola", "privilege_escalation", "csrf_cors":
+		return 1
+	case "injection", "sqli", "xss", "ssrf", "business_logic", "misconfig":
+		return 2
+	default:
+		return 3
+	}
+}
+
+// isActorScopedRiskArea reports whether a risk class depends on the caller's
+// identity/role and should be materialized per declared task account when
+// credentials exist.
+func isActorScopedRiskArea(riskArea string) bool {
+	switch normRiskArea(riskArea) {
+	case "authn_authz", "authn_bypass", "session_mgmt", "idor_bola", "privilege_escalation", "csrf_cors":
+		return true
+	default:
+		return false
+	}
+}
+
 // BuildFrontierSummary computes a deterministic CoverageFrontierReport from a
 // list of frontier cells (pure function for unit tests and DB aggregation).
 func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []FrontierCell, topN int) *CoverageFrontierReport {
@@ -202,9 +230,13 @@ func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []Fr
 		}
 	}
 	sort.Slice(open, func(i, j int) bool {
-		// Prioritize untested before running, then deterministic risk_area -> surface -> actor.
+		// Prioritize untested before running, then stage priority, then deterministic risk_area -> surface -> actor.
 		if open[i].State != open[j].State {
 			return open[i].State == FrontierStateUntested
+		}
+		pi, pj := frontierRiskPriority(open[i].RiskArea), frontierRiskPriority(open[j].RiskArea)
+		if pi != pj {
+			return pi < pj
 		}
 		if open[i].RiskArea != open[j].RiskArea {
 			return open[i].RiskArea < open[j].RiskArea
@@ -270,6 +302,47 @@ type frontierSurface struct {
 	AssetID int64
 }
 
+// normalizeFrontierSeedInputs validates and deduplicates the matrix before it
+// reaches SQL so duplicate discovery rows do not consume the cap and anchored
+// asset IDs are preferred deterministically.
+func normalizeFrontierSeedInputs(surfaces []frontierSurface, riskAreas []string) ([]frontierSurface, []string) {
+	validSurfaces := make([]frontierSurface, 0, len(surfaces))
+	seenSurfaces := make(map[string]int, len(surfaces))
+	for _, sf := range surfaces {
+		surf := NormalizeCoverageField(sf.Surface)
+		if surf == "" || utf8.RuneCountInString(surf) > MaxCoverageSurface {
+			continue
+		}
+		if sf.AssetID < 0 {
+			sf.AssetID = 0
+		}
+		if previous, ok := seenSurfaces[surf]; ok {
+			if validSurfaces[previous].AssetID == 0 && sf.AssetID > 0 {
+				validSurfaces[previous].AssetID = sf.AssetID
+			}
+			continue
+		}
+		seenSurfaces[surf] = len(validSurfaces)
+		sf.Surface = surf
+		validSurfaces = append(validSurfaces, sf)
+	}
+
+	validRiskAreas := make([]string, 0, len(riskAreas))
+	seenRiskAreas := make(map[string]struct{}, len(riskAreas))
+	for _, ra := range riskAreas {
+		risk := normRiskArea(ra)
+		if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
+			continue
+		}
+		if _, ok := seenRiskAreas[risk]; ok {
+			continue
+		}
+		seenRiskAreas[risk] = struct{}{}
+		validRiskAreas = append(validRiskAreas, risk)
+	}
+	return validSurfaces, validRiskAreas
+}
+
 // SeedCoverageFrontier inserts untested frontier cells for surfaces x riskAreas
 // up to MaxFrontierCellsPerTask. Existing cells are preserved untouched.
 func (s *AssetStore) SeedCoverageFrontier(taskID int64, surfaces []frontierSurface, riskAreas []string, actor string) (int, bool, error) {
@@ -295,38 +368,141 @@ func (s *AssetStore) SeedCoverageFrontier(taskID int64, surfaces []frontierSurfa
 	if current >= MaxFrontierCellsPerTask {
 		return 0, true, tx.Commit()
 	}
-	added := 0
-	capped := false
-	for _, sf := range surfaces {
-		surf := NormalizeCoverageField(sf.Surface)
-		if surf == "" || utf8.RuneCountInString(surf) > MaxCoverageSurface {
+
+	validSurfaces, validRiskAreas := normalizeFrontierSeedInputs(surfaces, riskAreas)
+	if len(validSurfaces) == 0 || len(validRiskAreas) == 0 {
+		return 0, false, tx.Commit()
+	}
+
+	surfaceNames := make([]string, len(validSurfaces))
+	assetIDs := make([]int64, len(validSurfaces))
+	for i, sf := range validSurfaces {
+		surfaceNames[i] = sf.Surface
+		assetIDs[i] = sf.AssetID
+	}
+	capacity := MaxFrontierCellsPerTask - current
+	candidateCount := len(surfaceNames) * len(validRiskAreas)
+	if candidateCount > capacity {
+		candidateCount = capacity
+	}
+	res, err := tx.Exec(`
+WITH candidates AS (
+    SELECT sf.surface, ra.risk_area, sf.asset_id, sf.s_ord, ra.r_ord
+    FROM unnest($2::text[], $3::bigint[]) WITH ORDINALITY AS sf(surface, asset_id, s_ord)
+    CROSS JOIN unnest($4::text[]) WITH ORDINALITY AS ra(risk_area, r_ord)
+), new_candidates AS (
+    SELECT c.surface, c.risk_area, c.asset_id
+    FROM candidates c
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM coverage_frontier f
+        WHERE f.task_id = $1
+          AND f.surface = c.surface
+          AND f.risk_area = c.risk_area
+          AND f.actor = $5
+    )
+    ORDER BY c.s_ord, c.r_ord
+    LIMIT $6
+)
+INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, state, asset_id)
+SELECT $1, surface, risk_area, $5, 'untested', NULLIF(asset_id, 0)
+FROM new_candidates
+ON CONFLICT (task_id, surface, risk_area, actor) DO NOTHING`,
+		taskID, surfaceNames, assetIDs, validRiskAreas, normActor, candidateCount)
+	if err != nil {
+		return 0, false, err
+	}
+	added64, _ := res.RowsAffected()
+	added := int(added64)
+	capped := current+added >= MaxFrontierCellsPerTask
+	return added, capped, tx.Commit()
+}
+
+// effectiveCoverageRiskAreas returns the task's normalized risk classes
+// (configured classes union goal vulnclass) when the task is in coverage mode.
+func (s *AssetStore) effectiveCoverageRiskAreas(taskID int64) ([]string, bool, error) {
+	mode, _, configured, err := s.TaskCoverageConfig(taskID)
+	if err != nil || mode != TaskModeCoverage {
+		return nil, false, err
+	}
+	var goalClasses []string
+	if err := s.scanStrings(&goalClasses, `SELECT DISTINCT lower(btrim(n.payload->>'vulnclass')) FROM exploration_nodes n
+JOIN tasks t ON t.exploration_id=n.exploration_id
+WHERE t.id=$1 AND n.kind='goal' AND COALESCE(btrim(n.payload->>'vulnclass'),'')<>'' ORDER BY 1`, taskID); err != nil {
+		return nil, false, err
+	}
+	_, _, riskAreas, err := NormalizeTaskModeAndCoverage(TaskModeCoverage, "", append(append([]string(nil), configured...), goalClasses...))
+	if err != nil || len(riskAreas) == 0 {
+		return nil, false, err
+	}
+	return riskAreas, true, nil
+}
+
+// taskFrontierActors returns the actor identities to materialize for
+// actor-scoped risk areas. When the task has no stored test accounts, it
+// returns [""] (single actor-agnostic cell). When accounts exist, it returns
+// ["anon", <usernames...>] (usernames only, never passwords, capped).
+func (s *AssetStore) taskFrontierActors(taskID int64) []string {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return []string{""}
+	}
+	var usernames []string
+	if err := s.scanStrings(&usernames, `SELECT DISTINCT btrim(username) FROM task_credentials
+WHERE task_id=$1 AND btrim(username)<>'' ORDER BY 1 LIMIT $2`, taskID, maxFrontierActors); err != nil || len(usernames) == 0 {
+		return []string{""}
+	}
+	seen := map[string]bool{"anon": true}
+	actors := make([]string, 0, len(usernames)+1)
+	actors = append(actors, "anon")
+	for _, raw := range usernames {
+		a, err := normCoverageActor(raw)
+		if err != nil || a == "" || seen[strings.ToLower(a)] {
 			continue
 		}
-		for _, ra := range riskAreas {
-			risk := normRiskArea(ra)
-			if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
-				continue
+		seen[strings.ToLower(a)] = true
+		actors = append(actors, a)
+	}
+	return actors
+}
+
+// seedFrontierMatrix seeds non-actor-scoped classes with actor="" and
+// actor-scoped classes across each actor returned by taskFrontierActors.
+func (s *AssetStore) seedFrontierMatrix(taskID int64, surfaces []frontierSurface, riskAreas []string) (int, bool, error) {
+	if len(surfaces) == 0 || len(riskAreas) == 0 {
+		return 0, false, nil
+	}
+	var generic, actorScoped []string
+	for _, ra := range riskAreas {
+		if isActorScopedRiskArea(ra) {
+			actorScoped = append(actorScoped, ra)
+		} else {
+			generic = append(generic, ra)
+		}
+	}
+	totalAdded := 0
+	capped := false
+	if len(generic) > 0 {
+		n, c, err := s.SeedCoverageFrontier(taskID, surfaces, generic, "")
+		if err != nil {
+			return totalAdded, capped, err
+		}
+		totalAdded += n
+		capped = capped || c
+	}
+	if len(actorScoped) > 0 && !capped {
+		for _, actor := range s.taskFrontierActors(taskID) {
+			n, c, err := s.SeedCoverageFrontier(taskID, surfaces, actorScoped, actor)
+			if err != nil {
+				return totalAdded, capped, err
 			}
-			if current+added >= MaxFrontierCellsPerTask {
+			totalAdded += n
+			if c {
 				capped = true
 				break
 			}
-			res, err := tx.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, state, asset_id)
-VALUES ($1,$2,$3,$4,'untested',$5)
-ON CONFLICT (task_id, surface, risk_area, actor) DO NOTHING`,
-				taskID, surf, risk, normActor, nullID(sf.AssetID))
-			if err != nil {
-				return 0, false, err
-			}
-			if n, _ := res.RowsAffected(); n > 0 {
-				added++
-			}
-		}
-		if capped {
-			break
 		}
 	}
-	return added, capped, tx.Commit()
+	return totalAdded, capped, nil
 }
 
 // RefreshFrontierFromTaskAssets materializes frontier cells for a coverage-mode
@@ -336,16 +512,8 @@ func (s *AssetStore) RefreshFrontierFromTaskAssets(taskID int64) (int, bool, err
 	if s == nil || s.db == nil || taskID <= 0 {
 		return 0, false, nil
 	}
-	mode, _, configured, err := s.TaskCoverageConfig(taskID)
-	if err != nil || mode != TaskModeCoverage {
-		return 0, false, err
-	}
-	var goalClasses []string
-	_ = s.scanStrings(&goalClasses, `SELECT DISTINCT lower(btrim(n.payload->>'vulnclass')) FROM exploration_nodes n
-JOIN tasks t ON t.exploration_id=n.exploration_id
-WHERE t.id=$1 AND n.kind='goal' AND COALESCE(btrim(n.payload->>'vulnclass'),'')<>'' ORDER BY 1`, taskID)
-	_, _, riskAreas, err := NormalizeTaskModeAndCoverage(TaskModeCoverage, "", append(append([]string(nil), configured...), goalClasses...))
-	if err != nil || len(riskAreas) == 0 {
+	riskAreas, active, err := s.effectiveCoverageRiskAreas(taskID)
+	if err != nil || !active {
 		return 0, false, err
 	}
 	var expID int64
@@ -369,17 +537,69 @@ SELECT id, label FROM target WHERE label <> '' ORDER BY id`, taskID, expID)
 	if err := rows.Err(); err != nil {
 		return 0, false, err
 	}
-	return s.SeedCoverageFrontier(taskID, surfaces, riskAreas, "")
+	return s.seedFrontierMatrix(taskID, surfaces, riskAreas)
+}
+
+// SeedFrontierAssetsInDeclaredScope seeds frontier cells only for the subset of
+// assetIDs that match the task's declared scope (declaredScopeFilter), using the
+// normalized label stored in assets rather than raw caller input.
+func (s *AssetStore) SeedFrontierAssetsInDeclaredScope(taskID int64, assetIDs []int64) (int, bool, error) {
+	if s == nil || s.db == nil || taskID <= 0 || len(assetIDs) == 0 {
+		return 0, false, nil
+	}
+	riskAreas, active, err := s.effectiveCoverageRiskAreas(taskID)
+	if err != nil || !active {
+		return 0, false, err
+	}
+	cleanIDs := make([]int64, 0, len(assetIDs))
+	seen := make(map[int64]struct{}, len(assetIDs))
+	for _, id := range assetIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+	if len(cleanIDs) == 0 {
+		return 0, false, nil
+	}
+	var expID int64
+	if err := s.db.QueryRow(`SELECT COALESCE(exploration_id,0) FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil {
+		return 0, false, err
+	}
+	rows, err := s.db.Query(`WITH `+covTargetCTE+`
+SELECT id, label FROM target WHERE id = ANY($3::bigint[]) AND label <> '' ORDER BY id`, taskID, expID, cleanIDs)
+	if err != nil {
+		return 0, false, err
+	}
+	defer rows.Close()
+	var surfaces []frontierSurface
+	for rows.Next() {
+		var sf frontierSurface
+		if err := rows.Scan(&sf.AssetID, &sf.Surface); err != nil {
+			return 0, false, err
+		}
+		surfaces = append(surfaces, sf)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, false, err
+	}
+	return s.seedFrontierMatrix(taskID, surfaces, riskAreas)
 }
 
 // SeedFrontierSurfaces seeds explicit surfaces (for example newly discovered
-// assets from a worker run) when the task is in coverage mode.
+// assets from a worker run) when the task is in coverage mode. Labels are
+// normalized (lowercased host, userinfo stripped) so credentials never reach
+// coverage_frontier.surface and mixed-case duplicates collapse.
 func (s *AssetStore) SeedFrontierSurfaces(taskID int64, assets []*Asset) (int, bool, error) {
 	if s == nil || s.db == nil || taskID <= 0 || len(assets) == 0 {
 		return 0, false, nil
 	}
-	mode, _, configured, err := s.TaskCoverageConfig(taskID)
-	if err != nil || mode != TaskModeCoverage || len(configured) == 0 {
+	riskAreas, active, err := s.effectiveCoverageRiskAreas(taskID)
+	if err != nil || !active {
 		return 0, false, err
 	}
 	surfaces := make([]frontierSurface, 0, len(assets))
@@ -387,11 +607,12 @@ func (s *AssetStore) SeedFrontierSurfaces(taskID int64, assets []*Asset) (int, b
 		if a == nil {
 			continue
 		}
-		label := strings.TrimSpace(a.URL)
-		if label == "" {
-			label = strings.TrimSpace(a.Domain)
-		}
-		if label == "" {
+		label := ""
+		if rawURL := strings.TrimSpace(a.URL); rawURL != "" {
+			label = normalizeURL(rawURL)
+		} else if dom := DomainKey(a.Domain); dom != "" {
+			label = dom
+		} else {
 			label = strings.TrimSpace(a.IP)
 		}
 		if label == "" {
@@ -399,7 +620,62 @@ func (s *AssetStore) SeedFrontierSurfaces(taskID int64, assets []*Asset) (int, b
 		}
 		surfaces = append(surfaces, frontierSurface{Surface: label, AssetID: a.ID})
 	}
-	return s.SeedCoverageFrontier(taskID, surfaces, configured, "")
+	return s.seedFrontierMatrix(taskID, surfaces, riskAreas)
+}
+
+// MarkFrontierCellsRunning transitions matching untested frontier cells to
+// state='running' for intentID in coverage mode, preventing duplicate parallel
+// work on the same cell while a worker is active.
+func (s *AssetStore) MarkFrontierCellsRunning(taskID, intentID int64, assetIDs []int64, surfaces []string) (int, error) {
+	if s == nil || s.db == nil || taskID <= 0 || intentID <= 0 {
+		return 0, nil
+	}
+	mode, _, _, err := s.TaskCoverageConfig(taskID)
+	if err != nil || mode != TaskModeCoverage {
+		return 0, err
+	}
+	cleanIDs := make([]int64, 0, len(assetIDs))
+	for _, id := range assetIDs {
+		if id > 0 {
+			cleanIDs = append(cleanIDs, id)
+		}
+	}
+	cleanSurfaces := make([]string, 0, len(surfaces))
+	for _, raw := range surfaces {
+		if sf := NormalizeCoverageField(raw); sf != "" {
+			cleanSurfaces = append(cleanSurfaces, sf)
+		}
+	}
+	if len(cleanIDs) == 0 && len(cleanSurfaces) == 0 {
+		return 0, nil
+	}
+	res, err := s.db.Exec(`UPDATE coverage_frontier
+SET state='running', intent_id=$2, updated_at=now()
+WHERE task_id=$1 AND state='untested'
+  AND (asset_id = ANY($3::bigint[]) OR surface = ANY($4::text[]))`,
+		taskID, intentID, cleanIDs, cleanSurfaces)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// ReleaseFrontierCellsRunning returns any cells still marked state='running'
+// for intentID back to 'untested' when the intent settles without recording a
+// terminal coverage outcome on those cells.
+func (s *AssetStore) ReleaseFrontierCellsRunning(taskID, intentID int64) (int, error) {
+	if s == nil || s.db == nil || taskID <= 0 || intentID <= 0 {
+		return 0, nil
+	}
+	res, err := s.db.Exec(`UPDATE coverage_frontier
+SET state='untested', updated_at=now()
+WHERE task_id=$1 AND intent_id=$2 AND state='running'`, taskID, intentID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 // syncFrontierFromEntryTx updates (or inserts in coverage mode) the matching
@@ -430,8 +706,14 @@ WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=$4`,
 	if n, _ := res.RowsAffected(); n > 0 {
 		return nil
 	}
-	// If actor-specific entry had no actor-specific cell, also advance an actor-agnostic cell if present.
-	if e.Actor != "" {
+	// On actor-scoped risk classes (idor_bola, authn_authz, ...), an actor-specific
+	// negative or out-of-scope result must NEVER close an actor-agnostic (actor='')
+	// cell, because other identities remain untested; only a confirmed vulnerability
+	// promotes actor='' there.
+	// On generic risk classes (injection, ssrf, route_discovery, misconfig, ...),
+	// only the actor='' cell is seeded, so an actor-labeled recording closes it
+	// cleanly instead of leaving actor='' permanently open with an orphan cell.
+	if e.Actor != "" && (nextState == FrontierStateVulnerable || !isActorScopedRiskArea(e.RiskArea)) {
 		res2, err := tx.Exec(`UPDATE coverage_frontier
 SET state = CASE
       WHEN state = 'waived' AND $4 <> 'vulnerable' THEN state

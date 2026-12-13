@@ -23,7 +23,7 @@ func TestLegacySSEClientDiscoverAndCall(t *testing.T) {
 	sessions := make(map[string]bool)
 	messages := make(chan []byte, 8)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/sse":
 			id := "test-session"
@@ -88,7 +88,6 @@ func TestLegacySSEClientDiscoverAndCall(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -213,13 +212,12 @@ func TestParseMCPURL(t *testing.T) {
 }
 
 func TestLegacySSERefusesCrossOriginEndpoint(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "event: endpoint\ndata: http://evil.invalid/message\n\n")
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	}))
-	defer srv.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -315,8 +313,7 @@ func TestLegacySSECloseUnblocksPendingCall(t *testing.T) {
 			}
 		}
 	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
+	srv := newLocalMCPServer(t, mux)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -325,13 +322,20 @@ func TestLegacySSECloseUnblocksPendingCall(t *testing.T) {
 		t.Fatalf("NewSSE: %v", err)
 	}
 
+	defer c.Close()
 	callDone := make(chan error, 1)
 	go func() {
-		_, err := c.Call(context.Background(), "t", nil)
+		_, err := c.Call(ctx, "t", nil)
 		callDone <- err
 	}()
 
-	<-callPosted
+	select {
+	case <-callPosted:
+	case err := <-callDone:
+		t.Fatalf("Call returned before server received tools/call: %v", err)
+	case <-ctx.Done():
+		t.Fatalf("waiting for tools/call: %v", ctx.Err())
+	}
 	_ = c.Close()
 
 	select {
@@ -346,7 +350,7 @@ func TestLegacySSECloseUnblocksPendingCall(t *testing.T) {
 	// Subsequent call on closed stream must also fail immediately, not hang.
 	afterDone := make(chan error, 1)
 	go func() {
-		_, err := c.Call(context.Background(), "t", nil)
+		_, err := c.Call(ctx, "t", nil)
 		afterDone <- err
 	}()
 	select {
@@ -361,7 +365,7 @@ func TestLegacySSECloseUnblocksPendingCall(t *testing.T) {
 
 func TestNewSSERespectsHandshakeContext(t *testing.T) {
 	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
@@ -370,7 +374,6 @@ func TestNewSSERespectsHandshakeContext(t *testing.T) {
 		case <-release:
 		}
 	}))
-	defer srv.Close()
 	defer close(release)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
