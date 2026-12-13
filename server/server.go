@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -29,6 +30,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/server/perm"
+	"github.com/Autumn-27/artex/sharedbrowser"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -60,8 +62,8 @@ type Server struct {
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
 	// browser is the shared Chromium the operator can watch and take over
-	// (sharedbrowser.go); nil when turned off (-shared-browser=false).
-	browser                  *sharedBrowser
+	// (sharedbrowser/browser.go); nil when turned off (-shared-browser=false).
+	browser                  *sharedbrowser.Browser
 	sharedBrowserOn          bool
 	sharedBrowserLockTimeout time.Duration
 
@@ -303,9 +305,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			return a.TaskTimeoutWrapupMaxTurns, true
 		})
 		if s.sharedBrowserOn {
-			s.browser = newSharedBrowser(ctx, sharedBrowserConfig{
-				ProfileDir:          filepath.Join(m.dir, sharedBrowserProfileDir),
-				Priv:                s.execPriv,
+			priv := s.execPriv // a copy, as the config held before the move
+			s.browser = sharedbrowser.New(ctx, sharedbrowser.Config{
+				ProfileDir:          filepath.Join(m.dir, sharedbrowser.ProfileDirRoot),
+				Priv:                sharedbrowser.Executor{Enabled: priv.Enabled, UID: priv.UID, GID: priv.GID},
+				ProcessEnv:          func() []string { return agentProcessEnv(priv) },
+				ApplyCredential:     func(c *exec.Cmd) { applyExecCredential(c, priv) },
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
 			})
 		}

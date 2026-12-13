@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/sharedbrowser"
 )
 
 // Agent process privilege. The server keeps running as root (the Docker image does),
@@ -89,12 +91,13 @@ func logExecOnce(format string, args ...any) {
 // execIDString renders an executor id for the environment and the shim arguments.
 func execIDString(id uint32) string { return strconv.FormatUint(uint64(id), 10) }
 
-// WithSharedBrowser turns the shared browser on or off (sharedbrowser.go). Off
+// WithSharedBrowser turns the shared browser on or off (sharedbrowser/browser.go). Off
 // keeps the previous behavior: each agent run's browser MCP launches its own
 // private headless browser.
 // DefaultSharedBrowserLockTimeout is the default expiry for an idle operator
-// take-over lock or an ask_operator browser hold.
-const DefaultSharedBrowserLockTimeout = 15 * time.Minute
+// take-over lock or an ask_operator browser hold. The value lives in the
+// sharedbrowser package; cmd/artex reads it from here.
+const DefaultSharedBrowserLockTimeout = sharedbrowser.DefaultLockTimeout
 
 func WithSharedBrowser(on bool) Option {
 	return func(s *Server) { s.sharedBrowserOn = on }

@@ -1,6 +1,6 @@
 //go:build unix
 
-package server
+package sharedbrowser
 
 import (
 	"errors"
@@ -35,8 +35,8 @@ var sharedBrowserStaleLockFiles = []string{
 //     — never via filepath.Walk over executor-owned children, which would allow
 //     an intermediate-component symlink swap race into root-only paths.
 //   - Stale Chromium lock files are removed via unlinkat on scopeFD.
-func prepareSharedBrowserProfileDir(root, scope string, priv ExecPrivilege) (string, error) {
-	scope = sanitizeProfileScope(scope)
+func prepareSharedBrowserProfileDir(root, scope string, priv Executor) (string, error) {
+	scope = SanitizeProfileScope(scope)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}

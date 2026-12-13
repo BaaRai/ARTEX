@@ -1,6 +1,6 @@
 //go:build unix
 
-package server
+package sharedbrowser
 
 import (
 	"context"
@@ -17,7 +17,7 @@ const sharedBrowserUsesPipe = true
 // for incoming commands, FD 4 for outgoing responses/events). Because Chromium
 // binds no TCP port and writes no DevToolsActivePort file, an agent Bash
 // subprocess cannot connect directly to Chromium.
-func (b *sharedBrowser) startSharedBrowserCDP(_ context.Context, cmd *exec.Cmd, _ string) (*cdpConn, <-chan struct{}, error) {
+func (b *Browser) startSharedBrowserCDP(_ context.Context, cmd *exec.Cmd, _ string) (*cdpConn, <-chan struct{}, error) {
 	// FD 3: parent writes -> Chromium reads.
 	inR, inW, err := os.Pipe()
 	if err != nil {
