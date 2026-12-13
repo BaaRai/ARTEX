@@ -18,6 +18,20 @@ func WithRuntimeEgress(ctx context.Context) context.Context {
 	return context.WithValue(ctx, runtimeEgressKey{}, true)
 }
 
+// workerCommandTool reports whether tool runs its command in the sandbox
+// worker: Bash and the interactive shell. Monitor runs in the panel and is not
+// offered while the sandbox is required.
+func workerCommandTool(tool string, input []byte) bool {
+	if inner, _, ok := UnwrapExtraTool(tool, input); ok {
+		tool = inner
+	}
+	switch tool {
+	case "Bash", "shell_open", "shell_send":
+		return true
+	}
+	return false
+}
+
 func runtimeEgressOwnsCall(ctx context.Context, tool string, input []byte) bool {
 	if inner, _, ok := UnwrapExtraTool(tool, input); ok {
 		tool = inner
