@@ -19,7 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const marker = "verified read policy after parent exit"
+const marker = "verified file policy after parent exit"
 
 func TestReadIsolation(t *testing.T) {
 	if os.Getenv("ARTEX_LANDLOCK_TEST") != "1" {
@@ -43,7 +43,7 @@ func TestReadIsolation(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
-		checkReads(t)
+		checkAccess(t)
 		t.Log(marker)
 		return
 	}
@@ -62,14 +62,30 @@ func TestReadIsolation(t *testing.T) {
 			t.Fatalf("baseline %s = %q, %v", name, b, err)
 		}
 	}
-	t.Log("before: both files and the alias are readable")
+	// A separate inode with identical, known contents isolates the execute
+	// decision. Run only our static test binary, with no tests selected.
+	cmd := fixture(t, "restricted", strconv.Itoa(os.Getpid()))
+	binary, err := os.ReadFile(cmd.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachment := filepath.Join(dir, "attachment")
+	if err := os.WriteFile(attachment, binary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCopy(attachment); err != nil {
+		t.Fatalf("baseline execution (use an executable TMPDIR): %v", err)
+	}
+	if err := openForWrite(filepath.Join(dir, "visible")); err != nil {
+		t.Fatalf("baseline write access: %v", err)
+	}
+	t.Log("before: sample reads, write open and execution of the copy allowed")
 	// No other tests run in this package. Adopt and reap the sole descendant
 	// even in a container without an init process.
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	defer unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
-	cmd := fixture(t, "restricted", strconv.Itoa(os.Getpid()))
 	cmd.Dir = dir
 	cmd.WaitDelay = 10 * time.Second
 	out, err := cmd.CombinedOutput()
@@ -101,7 +117,24 @@ func fixture(t *testing.T, role, owner string) *exec.Cmd {
 	return cmd
 }
 
-func checkReads(t *testing.T) {
+func runCopy(path string) error {
+	cmd := exec.Command(path, "-test.list=^$")
+	cmd.Env = []string{}
+	// nil streams make os/exec open /dev/null. A denial there would
+	// masquerade as a denial of the executable itself.
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+func openForWrite(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+func checkAccess(t *testing.T) {
 	t.Helper()
 	if b, err := os.ReadFile("visible"); err != nil || string(b) != "sample" {
 		t.Fatalf("could not read the expected sample: %v", err)
@@ -110,6 +143,19 @@ func checkReads(t *testing.T) {
 		if _, err := os.ReadFile(name); !errors.Is(err, unix.EACCES) {
 			t.Fatalf("read %s: expected EACCES, got %v", name, err)
 		}
+	}
+	if err := openForWrite("visible"); !errors.Is(err, unix.EACCES) {
+		t.Fatalf("write open: expected EACCES, got %v", err)
+	}
+	f, err := os.Open("attachment")
+	if err != nil {
+		t.Fatalf("copy must stay readable: %v", err)
+	}
+	f.Close()
+	var denied *os.PathError
+	if err := runCopy("./attachment"); !errors.Is(err, unix.EACCES) ||
+		!errors.As(err, &denied) || denied.Path != "./attachment" {
+		t.Fatalf("execute copy: expected EACCES, got %v", err)
 	}
 }
 
@@ -126,20 +172,25 @@ func runRestricted(t *testing.T) {
 		t.Fatalf("Landlock unavailable: %v", errno)
 	}
 	t.Logf("Landlock ABI %d", abi)
-	// Only the ABI-1 field is needed. No other kind of access is tested.
-	access := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE)
+	// These three independent rights are present in ABI 1. Opening for
+	// writing does not test truncate, rename or removal.
+	access := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE | unix.LANDLOCK_ACCESS_FS_EXECUTE)
 	rules, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&access)), unsafe.Sizeof(access), 0)
 	if errno != 0 {
 		t.Fatal(errno)
 	}
 	defer unix.Close(int(rules))
 	// The new session starts a second copy of this static test binary.
-	for _, path := range []string{"visible", child.Path} {
+	for _, path := range []string{"visible", "attachment", child.Path} {
 		fd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rule := unix.LandlockPathBeneathAttr{Allowed_access: access, Parent_fd: int32(fd)}
+		allowed := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE)
+		if path == child.Path {
+			allowed |= unix.LANDLOCK_ACCESS_FS_EXECUTE
+		}
+		rule := unix.LandlockPathBeneathAttr{Allowed_access: allowed, Parent_fd: int32(fd)}
 		_, _, errno = unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, rules, unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&rule)), 0, 0, 0)
 		unix.Close(fd)
 		if errno != 0 {
@@ -152,8 +203,8 @@ func runRestricted(t *testing.T) {
 	if _, _, errno = unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, rules, 0, 0); errno != 0 {
 		t.Fatal(errno)
 	}
-	checkReads(t)
-	t.Log("after: visible allowed, other and alias denied")
+	checkAccess(t)
+	t.Log("after: sample readable, private reads, write open and copy execution denied")
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}

@@ -51,15 +51,22 @@ positives, and priority precedence below the built-in destructive denies:
 To check [Landlock](https://docs.kernel.org/userspace-api/landlock.html) in
 the current Linux environment, run this from the repository root as an
 unprivileged user. A static test binary keeps the fixture independent of
-shared libraries. Use a fresh result on each run.
+shared libraries. Use a fresh result and an executable temporary directory.
 
     CGO_ENABLED=0 ARTEX_LANDLOCK_TEST=1 go test -count=1 -v ./hardening/landlock
 
-The test first reads two temporary files and a symlink. It then allows reads
-of one file and the test binary. The other file must return `EACCES` both
-directly and through the symlink, including in a new session after the
-parent exits. The check skips by default and fails if explicitly requested
-where Landlock is unavailable.
+The test first confirms that both samples and a symlink are readable, the
+public sample can be opened for writing, and a temporary copy of the static
+test binary runs. It then checks three separate denials (`EACCES`):
+
+- Reading the private sample directly or through the symlink.
+- Opening the still-readable public sample for writing.
+- Executing the still-readable copy. The original binary must still run.
+
+The same assertions run in a new session after the parent exits. The check
+skips by default and fails if explicitly requested where Landlock is
+unavailable. It does not cover truncation, rename, deletion or existing
+file descriptors.
 
 Only the test processes are restricted. A pass says nothing about worker
 permissions and does not enable a policy in ARTEX.
