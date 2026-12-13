@@ -31,6 +31,7 @@ KUBECONFIG=$(mktemp)
 export KUBECONFIG
 created=0
 pf=
+pflog=
 log() { printf '\n==> %s\n' "$*"; }
 die() {
 	echo "FAIL: $*" >&2
@@ -41,7 +42,7 @@ cleanup() {
 	if [ "$created" = 1 ] && [ "${KEEP:-0}" != 1 ]; then
 		k3d cluster delete "$CLUSTER" >/dev/null 2>&1 || true
 	fi
-	rm -f "$KUBECONFIG"
+	rm -f "$KUBECONFIG" ${pflog:+"$pflog"}
 }
 trap cleanup EXIT
 
@@ -112,16 +113,32 @@ if [ "$created" = 0 ]; then # the images keep their tag: restart on the new ones
 fi
 
 log "one task through the runner"
-kubectl -n "$NS" port-forward "svc/$REL-runner" 18789:8789 >/dev/null &
+# kubectl binds a free local port and prints it: a fixed port could belong to
+# another listener while the port-forward itself has exited.
+pflog=$(mktemp)
+kubectl -n "$NS" port-forward --address 127.0.0.1 "svc/$REL-runner" :8789 >"$pflog" 2>&1 &
 pf=$!
-up=0
+pfalive() { kill -0 "$pf" 2>/dev/null || die "kubectl port-forward exited: $(cat "$pflog")"; }
+port=
+health=
+last=
 for _ in $(seq 30); do
-	if curl -s -o /dev/null http://127.0.0.1:18789/v1/health; then up=1 && break; fi
+	pfalive
+	[ -n "$port" ] || port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) -> .*/\1/p' "$pflog" | head -1)
+	# /v1/health needs the token: only this runner answers 200 with ok true.
+	# --noproxy: the token goes to this port and nowhere else.
+	if [ -n "$port" ] && health=$(curl -fsS -m 5 --noproxy '*' -H @- "http://127.0.0.1:$port/v1/health" <<<"Authorization: Bearer $TOKEN" 2>&1) &&
+		jq -e '.ok == true' <<<"$health" >/dev/null 2>&1; then
+		break
+	fi
+	last=$health
+	health=
 	sleep 1
 done
-[ "$up" = 1 ] || die "port-forward to the runner did not come up"
+[ -n "$health" ] || die "the runner's health check did not pass through the port-forward${port:+ on port $port}${last:+ (last: $last)}: $(cat "$pflog")"
 run() { # run <task> <json body>: prints the exec response
-	curl -fsS -H @- -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:18789/v1/tasks/$1/exec" \
+	pfalive
+	curl -fsS --noproxy '*' -H @- -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:$port/v1/tasks/$1/exec" \
 		<<<"Authorization: Bearer $TOKEN" || die "exec in task $1 failed"
 }
 out=$(run e2e-1 '{"argv":["id","-u"],"timeout_ms":30000,"scope_domains":["example.com"]}')
@@ -198,7 +215,8 @@ warn=$(jq -r '.[] | .metadata.name as $n | .status.typeChecking.expressionWarnin
 echo "type-checked by the API server: 4 of 4 policies, no warnings"
 
 log "deleting the task"
-curl -fsS -X DELETE -H @- "http://127.0.0.1:18789/v1/tasks/e2e-1" <<<"Authorization: Bearer $TOKEN" >/dev/null ||
+pfalive
+curl -fsS --noproxy '*' -X DELETE -H @- "http://127.0.0.1:$port/v1/tasks/e2e-1" <<<"Authorization: Bearer $TOKEN" >/dev/null ||
 	die "delete of the task failed"
 for _ in $(seq 60); do
 	left=$(kubectl -n "$NS" get pods,services,networkpolicies -l artex.managed_by=artex-runner -o name)
