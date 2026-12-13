@@ -6,8 +6,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func TestRuntimeEgressDoesNotInterpretScriptData(t *testing.T) {
@@ -175,5 +177,50 @@ func TestRuntimeEgressExemptsOwnProxyPorts(t *testing.T) {
 	}
 	if res := GateRenderedCommand(sandboxed, "probe", `curl -x http://artex-egress-7:3128 https://app.example.com/`); res.Code != TargetRuleBlocked {
 		t.Fatalf("rendered command, block rule on the proxy: %+v, want %s", res, TargetRuleBlocked)
+	}
+}
+
+// Only a command the sandbox worker runs may name the task's own egress proxy
+// without an approval: a connection ARTEX opens itself, a direct hop, or another
+// tool's pre-check on the same task context still needs one.
+func TestRuntimeEgressOwnProxyNotExemptOutsideWorkerCommands(t *testing.T) {
+	g := newGate(t)
+	sandboxed := WithRuntimeEgress(g.ctx())
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
+	proxy := Target{Kind: TargetDomain, Host: "artex-egress-7", Port: 3128}
+
+	// As dialTarget builds it; TestRuntimeEgressOwnProxyDialOpensRequest dials.
+	c := &targetCheck{i: g.ic, ctx: sandboxed, scope: g.scope, tool: "WebFetch", fresh: true, direct: true}
+	reqs, res := c.run([]Target{proxy})
+	if res.Code != "" || !hasRequest(reqs, TargetRequest{Host: proxy.Host, Port: proxy.Port}) {
+		t.Fatalf("direct connection: requests=%+v result=%+v, want %s requested", reqs, res, proxy)
+	}
+	reqs, res = g.ic.CheckTargets(WithDirectHop(sandboxed), g.scope, "probe", []byte(`{"url":"http://artex-egress-7:3128/"}`))
+	if res.Code != "" || !hasRequest(reqs, TargetRequest{Host: proxy.Host, Port: proxy.Port}) {
+		t.Fatalf("direct hop: requests=%+v result=%+v, want %s requested", reqs, res, proxy)
+	}
+	reqs, res = g.ic.CheckTargets(sandboxed, g.scope, "WebFetch", []byte(`{"url":"http://artex-egress-7:3128/"}`))
+	if res.Code != "" || !hasRequest(reqs, TargetRequest{Host: proxy.Host, Port: proxy.Port}) {
+		t.Fatalf("WebFetch pre-check: requests=%+v result=%+v, want %s requested", reqs, res, proxy)
+	}
+}
+
+func TestRuntimeEgressOwnProxyDialOpensRequest(t *testing.T) {
+	d := targetTestDB(t)
+	ic, res, rec := pgDialGate(t, d)
+	scope := taskScope(t, d, ic, time.Minute)
+	ctx := WithRuntimeEgress(WithTargetScope(context.Background(), scope))
+	proxy := sandbox.ProxyName(scope.TaskID)
+	res.set(proxy, "172.29.0.2")
+
+	_, err := PinnedDialer("WebFetch", true)(ctx, "tcp", proxy+":3128")
+	if code, ok := IsTargetBlocked(err); !ok || code != TargetApprovalPending {
+		t.Fatalf("panel dial of the task's proxy: %v, want %s", err, TargetApprovalPending)
+	}
+	if got := rec.calls(); len(got) != 0 {
+		t.Fatalf("dialed %v, want nothing", got)
+	}
+	if open := openRows(t, d, scope); len(open) != 1 {
+		t.Fatalf("%d open rows, want the request of the dial", len(open))
 	}
 }
