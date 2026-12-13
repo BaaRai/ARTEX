@@ -179,3 +179,48 @@ func TestRecordFactRejectsMissingAssets(t *testing.T) {
 		t.Fatal("missing asset batch handling:", out.Flatten())
 	}
 }
+
+func TestAddIntentRejectsMissingAssets(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("missing intent anchors", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	assets := d.Assets()
+	existingID, err := assets.UpsertRootDomain(db.UpsertRootDomainReq{Domain: "intent-existing.example", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletedID, err := assets.UpsertRootDomain(db.UpsertRootDomainReq{Domain: "intent-deleted.example", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer assets.DeleteByIDs([]int64{existingID, deletedID})
+	if _, err := assets.DeleteByIDs([]int64{deletedID}); err != nil {
+		t.Fatal(err)
+	}
+
+	tools := NewToolSet(d.Exploration(task.ExplorationID), "planner")
+	single := callGuardTool(t, tools.addIntent(), fmt.Sprintf(`{"summary":"probe missing asset","asset_ids":[%d,%d]}`, existingID, deletedID))
+	if !single.IsError || !strings.Contains(single.Flatten(), "do not exist") ||
+		!strings.Contains(single.Flatten(), strconv.FormatInt(deletedID, 10)) ||
+		strings.Contains(single.Flatten(), "23503") || strings.Contains(single.Flatten(), "foreign key") {
+		t.Fatalf("single add_intent did not produce an actionable error: %s", single.Flatten())
+	}
+
+	batchOut := callGuardTool(t, tools.addIntent(), fmt.Sprintf(`{"intents":[{"summary":"valid intent","asset_ids":[%d]},{"summary":"missing intent","asset_ids":[%d]}]}`, existingID, deletedID))
+	var batch struct {
+		IDs    []int64           `json:"ids"`
+		Errors map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(batchOut.Flatten()), &batch); err != nil {
+		t.Fatal(batchOut.Flatten(), err)
+	}
+	if len(batch.IDs) != 2 || batch.IDs[0] <= 0 || batch.IDs[1] != 0 ||
+		!strings.Contains(batch.Errors["1"], "do not exist") ||
+		strings.Contains(batch.Errors["1"], "23503") || strings.Contains(batch.Errors["1"], "foreign key") {
+		t.Fatalf("batch add_intent handling: %s", batchOut.Flatten())
+	}
+}
