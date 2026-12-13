@@ -242,10 +242,11 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 		return err
 	}
 	var finalStatus, verdict, summary string
+	var retestStartedAt sql.NullTime
 	err = tx.QueryRow(`UPDATE finding_retests SET
 	status=CASE WHEN $2='completed' AND verdict='' THEN 'failed' ELSE $2 END,
 	error=CASE WHEN $2='completed' AND verdict='' THEN 'Agent did not save the retest conclusion; please review the conversation and retest again' ELSE $3 END,
-	finished_at=now() WHERE id=$1 AND status IN ('pending','running') RETURNING status,verdict,summary`, id, status, reason).Scan(&finalStatus, &verdict, &summary)
+	finished_at=now() WHERE id=$1 AND status IN ('pending','running') RETURNING status,verdict,summary,started_at`, id, status, reason).Scan(&finalStatus, &verdict, &summary, &retestStartedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // A replay must not overwrite a later manual triage decision.
 	}
@@ -259,7 +260,23 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 	// The human disposition (status) is not touched here.
 	if finalStatus == "completed" && (verdict == "reproduced" || verdict == "fixed") {
 		note := fmt.Sprintf("retest #%d: %s — %s", id, verdict, truncateRunes(summary, retestNoteSummaryRunes))
-		if _, err := tx.Exec(`UPDATE findings SET verification_status='verified', verification_note=$2
+		// Promotion requires traffic captured during this retest. Free-text evidence is a
+		// claim, and the receipt check that gates agent reports does not run on this path,
+		// so without this guard a retester could verify a finding the gate never saw.
+		var retestBound int
+		if err := tx.QueryRow(`SELECT count(*) FROM finding_traffic_bindings b
+			JOIN traffic_evidence_snapshots s ON s.id=b.snapshot_id
+			WHERE b.finding_id=$1 AND ($2::timestamptz IS NULL OR s.created_at >= $2)`,
+			findingID, retestStartedAt).Scan(&retestBound); err != nil {
+			return err
+		}
+		if retestBound == 0 {
+			note = fmt.Sprintf("retest #%d: %s — not promoted to verified: no traffic captured during the retest", id, verdict)
+			if _, err := tx.Exec(`UPDATE findings SET verification_note=$2
+				WHERE id=$1 AND verification_status IN ('unverified','not_assessed','blocked')`, findingID, note); err != nil {
+				return err
+			}
+		} else if _, err := tx.Exec(`UPDATE findings SET verification_status='verified', verification_note=$2
 			WHERE id=$1 AND verification_status IN ('unverified','not_assessed','blocked')`, findingID, note); err != nil {
 			return err
 		}

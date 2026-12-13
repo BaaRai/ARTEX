@@ -33,6 +33,13 @@ type Input struct {
 	// row exists. Collapsing failure into absence would turn a database error into a
 	// statement about the finding.
 	Quality map[int64]db.FindingQuality
+
+	// DeliverableOnly renders the client deliverable: only machine-verified
+	// findings are listed under Findings. Unverified claims are counted in the
+	// summary and listed in a separate "Withheld unverified claims" section, so
+	// the operator keeps sight of them while a client never reads a claim as a
+	// finding. Off by default: the plain report keeps printing every gap in place.
+	DeliverableOnly bool
 }
 
 // reportMaxGaps caps the coverage gap list of the report; the rest is counted.
@@ -101,11 +108,30 @@ func Markdown(in Input) string {
 		fs = append(fs, v)
 	}
 
+	// The deliverable keeps only machine-verified findings in the list; the rest
+	// are counted and listed separately below. Nothing is dropped: a withheld
+	// claim stays readable, it just cannot be mistaken for a finding.
+	var withheld []findingView
+	if in.DeliverableOnly {
+		kept := fs[:0]
+		for _, f := range fs {
+			if f.Q.Verification == db.VerificationVerified && !f.Q.Unavailable {
+				kept = append(kept, f)
+			} else {
+				withheld = append(withheld, f)
+			}
+		}
+		fs = kept
+	}
+
 	// summary
 	fmt.Fprintf(&b, "## Summary\n\n")
 	fmt.Fprintf(&b, "- Confirmed findings: **%d**\n", len(fs))
 	if excluded > 0 {
 		fmt.Fprintf(&b, "- Left out after triage (false positive, duplicate or ignored): %d\n", excluded)
+	}
+	if len(withheld) > 0 {
+		fmt.Fprintf(&b, "- Withheld, not machine-verified (listed below, not part of the deliverable): %d\n", len(withheld))
 	}
 	fmt.Fprintf(&b, "- Assets: ")
 	var types []string
@@ -139,6 +165,17 @@ func Markdown(in Input) string {
 			// report written against older evidence is stale on both surfaces or on neither.
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
 			b.WriteString(detailedReport(f.Q.Report, "**Detailed report:**"))
+		}
+	}
+
+	if len(withheld) > 0 {
+		fmt.Fprintf(&b, "## Withheld unverified claims\n\n")
+		b.WriteString("_Listed so nothing disappears, and kept out of the deliverable until verification succeeds._\n\n")
+		sort.SliceStable(withheld, func(i, j int) bool { return severityRank(withheld[i].Severity) < severityRank(withheld[j].Severity) })
+		for i, f := range withheld {
+			fmt.Fprintf(&b, "### W%d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), nz(f.Name, nz(f.VulnClass, "Uncategorized")))
+			fmt.Fprintf(&b, "%s\n\n", nz(f.Summary, ""))
+			b.WriteString(qualityBullets(f.Q, true))
 		}
 	}
 

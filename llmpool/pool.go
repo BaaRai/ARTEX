@@ -50,6 +50,37 @@ type Pool struct {
 	members []*Member // in chain order (active first, then priority DESC)
 	health  *Registry
 	rr      atomic.Uint64 // rotates the starting point within an equal-priority group
+	// sem caps the requests the pool runs at once across every member. It is nil
+	// when unlimited. Twenty agents on a slow model would otherwise open twenty
+	// concurrent streams against the same endpoint, which a per-minute rate limit
+	// does not prevent.
+	sem chan struct{}
+}
+
+// SetMaxInflight caps how many requests the pool runs at once. Zero leaves it
+// unlimited. It must be called before the pool is shared: it replaces the
+// semaphore rather than resizing it.
+func (p *Pool) SetMaxInflight(n int) {
+	if n <= 0 {
+		p.sem = nil
+		return
+	}
+	p.sem = make(chan struct{}, n)
+}
+
+// acquire takes one in-flight slot, waiting for one when the pool is full. It
+// reports false when the context ended first, so a queued request can be
+// cancelled instead of hanging behind a slow stream.
+func (p *Pool) acquire(ctx context.Context) (release func(), ok bool) {
+	if p.sem == nil {
+		return func() {}, true
+	}
+	select {
+	case p.sem <- struct{}{}:
+		return func() { <-p.sem }, true
+	case <-ctx.Done():
+		return nil, false
+	}
 }
 
 // New builds a Pool over members (already in chain order). Returns nil when the
@@ -83,6 +114,12 @@ func (p *Pool) Head() *Member { return p.members[0] }
 func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	order := p.order(req)
 	return func(yield func(llm.StreamEvent, error) bool) {
+		release, ok := p.acquire(ctx)
+		if !ok {
+			yield(llm.StreamEvent{}, ctx.Err())
+			return
+		}
+		defer release()
 		var lastErr error
 		for i, m := range order {
 			emitted := false
@@ -128,6 +165,11 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 // tried without risk of duplicated output. Mirrors Stream's health-tripping and
 // chain-exhaustion behavior.
 func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	release, ok := p.acquire(ctx)
+	if !ok {
+		return llm.Message{}, "", llm.Usage{}, ctx.Err()
+	}
+	defer release()
 	order := p.order(req)
 	var lastErr error
 	for i, m := range order {

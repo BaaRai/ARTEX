@@ -494,3 +494,49 @@ func TestMarkdownLeavesOutTriagedFindings(t *testing.T) {
 		t.Errorf("all-triaged report still claims findings:\n%s", md)
 	}
 }
+
+// The client deliverable lists only machine-verified findings. An unverified
+// claim is withheld from the list, counted, and still printed in its own
+// section, so nothing disappears from the operator's view.
+func TestMarkdownDeliverableWithholdsUnverified(t *testing.T) {
+	rows := map[int64]db.FindingQuality{
+		8: {FindingMeta: db.FindingMeta{ID: 1, Status: db.FindingConfirmed}, PoeLevel: 3, VerificationStatus: db.VerificationVerified},
+		9: {FindingMeta: db.FindingMeta{ID: 2, Status: db.FindingPending}, PoeLevel: 0, VerificationStatus: db.VerificationUnverified},
+	}
+	md := Markdown(Input{
+		Title: "t", GeneratedAt: time.Unix(0, 0), DeliverableOnly: true,
+		Findings: []*db.Node{reportNode(8, "high", "BOLA"), reportNode(9, "critical", "role header")},
+		Quality:  rows,
+	})
+	if !strings.Contains(md, "- Confirmed findings: **1**") {
+		t.Fatalf("deliverable counted the unverified claim as confirmed:\n%s", md)
+	}
+	if !strings.Contains(md, "- Withheld, not machine-verified (listed below, not part of the deliverable): 1") {
+		t.Fatalf("missing withheld count:\n%s", md)
+	}
+	if !strings.Contains(md, "## Withheld unverified claims") || !strings.Contains(md, "### W1. [CRITICAL] role header") {
+		t.Fatalf("withheld claim not printed:\n%s", md)
+	}
+	if strings.Contains(md, "### 2. [CRITICAL] role header") {
+		t.Fatalf("unverified claim listed as a finding:\n%s", md)
+	}
+	if !strings.Contains(md, "### 1. [HIGH] BOLA") {
+		t.Fatalf("verified finding missing:\n%s", md)
+	}
+}
+
+// Without the flag the report is byte-for-byte the old shape: every finding is
+// listed in place and there is no withheld section.
+func TestMarkdownDefaultListsUnverifiedInPlace(t *testing.T) {
+	rows := map[int64]db.FindingQuality{
+		9: {FindingMeta: db.FindingMeta{ID: 2, Status: db.FindingPending}, VerificationStatus: db.VerificationUnverified},
+	}
+	md := Markdown(Input{Title: "t", GeneratedAt: time.Unix(0, 0),
+		Findings: []*db.Node{reportNode(9, "critical", "role header")}, Quality: rows})
+	if strings.Contains(md, "## Withheld unverified claims") {
+		t.Fatalf("default report gained a withheld section:\n%s", md)
+	}
+	if !strings.Contains(md, "### 1. [CRITICAL] role header") || !strings.Contains(md, "- Confirmed findings: **1**") {
+		t.Fatalf("default report no longer lists the finding in place:\n%s", md)
+	}
+}

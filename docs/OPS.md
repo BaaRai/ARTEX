@@ -70,6 +70,27 @@ Back up the key directory as well: without it, JWTs cannot be verified and seale
 secrets cannot be decrypted. Keep it outside the database backup but under the same
 access controls.
 
+### Restore drill
+
+A restore that "succeeds" can still be wrong: a truncated dump restores quietly with a
+table missing, and an old dump restores an old schema. Run the drill after taking a dump.
+It restores into a scratch database, verifies it, and drops the scratch database:
+
+```bash
+scripts/restore-drill.sh --dump backups/artex-db-<ts>.sql.gz                          # compose postgres
+scripts/restore-drill.sh --dump d.sql.gz --dsn 'postgres://u@h:5432/postgres?sslmode=disable'  # local psql
+```
+
+It records the dump's SHA-256, requires the restore to apply with `ON_ERROR_STOP`,
+requires `schema_migrations` to match `db/migrations/*.sql` by version **and** checksum,
+requires the core tables to exist, and requires the isolation matrix to survive the round
+trip (the verifier holds no `network_access` and no `report_finding`; the swarm cannot
+create findings). Exit status 0 means the dump is usable; 1 means do not rely on it.
+
+Verified on PostgreSQL 19: a healthy dump passes every check, and three deliberately
+broken dumps — one with `findings` dropped, one with an altered migration checksum, one
+with `network_access` bound to `verifier` — each fail with exit status 1.
+
 Schema migrations are forward-only (`db/migrations/`, rules in `db/db.go`): there are
 no down migrations. An older binary refuses to start against a database that has a
 migration it does not ship. To roll back an upgrade, take a dump before upgrading,
