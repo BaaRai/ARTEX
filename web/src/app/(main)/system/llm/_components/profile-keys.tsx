@@ -170,13 +170,7 @@ export function ProfileKeysSection({
                   <p className="text-muted-foreground text-xs">{t("{count} consecutive failures", { count: fails })}</p>
                 )}
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => void testKey(key)}
-                  >
+                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void testKey(key)}>
                     {testingId === key.id ? <Loader2Icon className="animate-spin" /> : null}
                     {t("Test")}
                   </Button>
