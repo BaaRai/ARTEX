@@ -151,7 +151,7 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 		return nil, TargetResult{}
 	}
 	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls,
-		workerCommand: runtimeEgressOwnsCall(ctx, toolName, input)}
+		workerCommand: workerCommandTool(toolName, input)}
 	return c.run(declared.targets)
 }
 
@@ -173,9 +173,10 @@ type targetCheck struct {
 	// no proxy chooses its address, so no cover is name-only and the
 	// connection goes only to the addresses the run compared.
 	direct bool
-	// workerCommand is set for a command the sandbox worker runs (Bash, and
-	// rendered command and script handlers): only those may name the task's
-	// own egress proxy without an approval.
+	// workerCommand marks a check of a command the sandbox worker runs when the
+	// task is sandboxed (Bash, shell_open, shell_send, and rendered command and
+	// script handlers): only those may name the task's own egress proxy without
+	// an approval.
 	workerCommand bool
 	// checked is what the run decided about each target, read by dialTarget.
 	checked []*checkedTarget

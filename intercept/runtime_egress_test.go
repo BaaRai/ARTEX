@@ -224,3 +224,31 @@ func TestRuntimeEgressOwnProxyDialOpensRequest(t *testing.T) {
 		t.Fatalf("%d open rows, want the request of the dial", len(open))
 	}
 }
+
+// The interactive shell and rendered command handlers run in the worker too,
+// so they get the same exemption as Bash.
+func TestRuntimeEgressExemptsOwnProxyForShellAndRenderedCommands(t *testing.T) {
+	g := newGate(t)
+	sandboxed := WithRuntimeEgress(g.ctx())
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
+	shellOpen := `{"command":"curl -x http://artex-egress-7:3128 https://app.example.com/"}`
+	for _, tc := range []struct {
+		tool  string
+		input string
+	}{
+		{"shell_open", shellOpen},
+		{"shell_send", `{"text":"ALL_PROXY=socks5h://artex-egress-7:1080 curl https://app.example.com/"}`},
+		{"ExecuteExtraTool", `{"tool_name":"shell_open","params":` + shellOpen + `}`},
+	} {
+		reqs, res := g.ic.CheckTargets(sandboxed, g.scope, tc.tool, []byte(tc.input))
+		if res.Code != "" || len(reqs) != 1 || reqs[0].Host != "app.example.com" {
+			t.Fatalf("%s: requests=%+v result=%+v, want only app.example.com", tc.tool, reqs, res)
+		}
+	}
+	if reqs, res := g.ic.CheckTargets(g.ctx(), g.scope, "shell_open", []byte(shellOpen)); res.Code != "" || !hasRequest(reqs, TargetRequest{Host: "artex-egress-7", Port: 3128}) {
+		t.Fatalf("unsandboxed shell_open: requests=%+v result=%+v, want the proxy requested", reqs, res)
+	}
+	if res := GateRenderedCommand(sandboxed, "probe", `bash -c 'cat </dev/null >/dev/tcp/artex-egress-7/3128'`); res.Code != "" {
+		t.Fatalf("rendered command naming only the proxy: %+v, want a pass", res)
+	}
+}
