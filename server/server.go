@@ -55,6 +55,8 @@ type Server struct {
 	engine        *Engine
 	ctx           context.Context
 
+	proxyChecks sync.Map // ids of the proxy pool entries being checked
+
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
 
@@ -848,6 +850,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
 	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
+	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
@@ -1144,12 +1147,14 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/traffic/rewrite-rules/{id}", perm.Authenticated, s.rewriteUpdateRule)
 	s.handle(mux, "DELETE /api/traffic/rewrite-rules/{id}", perm.Authenticated, s.rewriteDeleteRule)
 	s.handle(mux, "POST /api/traffic/rewrite-rules/{id}/toggle", perm.Authenticated, s.rewriteToggleRule)
-	// Proxy pool (#545): stored candidates for the global proxy; activating one sets it.
+	// Proxy pool (#545): stored candidates for the global proxy; activating one
+	// sets it, checking one probes it (stored entries only).
 	s.handle(mux, "GET /api/proxy-pool", perm.Authenticated, s.proxyPoolList)
 	s.handle(mux, "POST /api/proxy-pool", perm.Authenticated, s.proxyPoolCreate)
 	s.handle(mux, "PATCH /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolUpdate)
 	s.handle(mux, "DELETE /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolDelete)
 	s.handle(mux, "POST /api/proxy-pool/{id}/activate", perm.Authenticated, s.proxyPoolActivate)
+	s.handle(mux, "POST /api/proxy-pool/{id}/check", perm.Authenticated, s.proxyPoolCheck)
 
 	// capture-proxy constrained Go tampering hooks (P4.2, operator-only, opt-in via ARTEX_TAMPER_HOOKS_ENABLED)
 	s.handle(mux, "GET /api/traffic/hooks", perm.Authenticated, s.tamperListHooks)
@@ -1226,10 +1231,10 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 // --- handlers ---
 
 // health answers without a token (requireAuth exempts it), but only a caller
-// with a valid token gets the service name and version; the web UI's
+// with a valid session gets the service name and version; the web UI's
 // preferences panel reads the version, and sends its token.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	if !s.sessionOK(extractToken(r)) {
+	if _, err := s.authenticate(r); err != nil {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
@@ -3657,11 +3662,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "streaming unsupported")
 		return
 	}
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if _, ok := requestPrincipal(r); !ok {
+		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	tok := extractToken(r) // checked again on every line and keep-alive
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -3714,11 +3719,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if _, ok := requestPrincipal(r); !ok {
+		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	tok := extractToken(r) // checked again on every event and keep-alive
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
 		writeErr(w, 404, "task not found")
@@ -4165,6 +4170,7 @@ func (s *Server) settingsPayload() map[string]any {
 	on, backend, braveKey, tavilyKey, keenableKey, proxy := s.m.WebSearch()
 	globalProxy, poolEntry := s.globalProxyView()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
+	proxyCheckURL, _, _ := s.m.pg.GetSetting(settingProxyCheckURL)
 	concOn, concLimit := s.m.ConcurrencyLimit()
 	if concLimit == 0 {
 		concLimit = defaultConcurrencyLimit // when off, still echo a sane default to the UI
@@ -4187,6 +4193,8 @@ func (s *Server) settingsPayload() map[string]any {
 		"global_proxy":             maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
 		"global_proxy_set":         globalProxy != "",
 		"global_proxy_pool_entry":  poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
+		"proxy_check_url":          maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
+		"proxy_check_url_set":      proxyCheckURL != "",
 		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
 		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
 		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
@@ -4268,6 +4276,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		KeenableKey      *string `json:"keenable_search_api_key"`
 		WebSearchProxy   *string `json:"web_search_proxy"`   // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
 		GlobalProxy      *string `json:"global_proxy"`       // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
+		ProxyCheckURL    *string `json:"proxy_check_url"`    // echo URL for the pool health check (http/https); null or masked = keep, "" = clear
 		PythonInterp     *string `json:"python_interpreter"` // python interpreter path for the custom script tool
 		Workers          *int    `json:"workers"`            // number of concurrent worker agents (>0); applies to tasks started afterwards
 		// task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the cap queue and start automatically as slots free up.
@@ -4297,6 +4306,20 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	// The echo URL is masked in GET: echoing the placeholder keeps it. It is
+	// validated before any field is written, so a bad value changes nothing.
+	req.ProxyCheckURL = keepIfMasked(req.ProxyCheckURL)
+	var proxyCheckURL string
+	if req.ProxyCheckURL != nil {
+		u, err := validateProxyCheckURL(*req.ProxyCheckURL)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if u != nil {
+			proxyCheckURL = u.String()
+		}
 	}
 	notifications, err := req.notifySettingsPatch.values()
 	if err != nil {
@@ -4453,6 +4476,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		changed = true
+	}
+	if req.ProxyCheckURL != nil {
+		// Read per check, so no rebuild: it only changes what the next check
+		// fetches. The store error is logged, not returned: it is about a
+		// secret setting.
+		if err := s.m.pg.SetSetting(settingProxyCheckURL, proxyCheckURL); err != nil {
+			log.Printf("[settings] proxy check URL not saved: %v", err)
+			writeErr(w, 500, "the proxy check URL could not be saved")
+			return
+		}
 	}
 	if req.GlobalProxy != nil {
 		// Validation failure (bad scheme/host) is a client error; a failure to
