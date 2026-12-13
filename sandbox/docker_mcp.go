@@ -138,7 +138,7 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 		}
 		m.id = ""
 	}
-	proxy := "artex-egress-" + tc.taskID
+	proxy := ProxyName(tc.taskID)
 	env := mcpContainerEnv(proxy)
 	// The bridge applies only the administrator's explicit process environment.
 	containerName := mcpContainerName(tc.taskID, name)
