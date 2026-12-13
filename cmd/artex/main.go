@@ -26,6 +26,7 @@ import (
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/vedascatalog"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server"
 )
@@ -130,7 +131,49 @@ func run() int {
 		exportEgressGuardScope = flag.Bool("export-egress-guard-scope", false, "print the operator-approved task scope in the form egress-guard/export-scope.sh reads, and exit")
 		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", "comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)")
 	)
+	vedasRoot := flag.String("vedas-catalog-root", "", "inspect an operator-staged VEDAS catalog under this absolute directory and exit")
+	vedasRevision := flag.String("vedas-revision", "", "full commit SHA of the staged VEDAS snapshot")
+	vedasQuery := flag.String("vedas-query", "", "optional VEDAS path or template ID substring")
+	vedasOffset := flag.Int("vedas-offset", 0, "VEDAS catalog page offset")
+	vedasLimit := flag.Int("vedas-limit", 50, "VEDAS catalog page size (maximum 100)")
 	flag.Parse()
+
+	vedasMode := flagWasSet("vedas-catalog-root") || flagWasSet("vedas-revision") ||
+		flagWasSet("vedas-query") || flagWasSet("vedas-offset") || flagWasSet("vedas-limit")
+	modeCount := 0
+	if vedasMode {
+		modeCount++
+	}
+	if *rotateSecrets {
+		modeCount++
+	}
+	if *exportEgressGuardScope {
+		modeCount++
+	}
+	if modeCount > 1 {
+		slog.Error("[cli] mutually exclusive modes requested",
+			"vedas", vedasMode,
+			"rotate_secrets", *rotateSecrets,
+			"export_egress_guard_scope", *exportEgressGuardScope,
+		)
+		return 1
+	}
+
+	if vedasMode {
+		if !flagWasSet("vedas-catalog-root") {
+			slog.Error("[vedas] catalog unavailable", "err", "-vedas-catalog-root is required")
+			return 1
+		}
+		page, err := vedascatalog.Read(*vedasRoot, *vedasRevision, *vedasQuery, *vedasOffset, *vedasLimit)
+		if err == nil {
+			err = json.NewEncoder(os.Stdout).Encode(page)
+		}
+		if err != nil {
+			slog.Error("[vedas] catalog unavailable", "err", err)
+			return 1
+		}
+		return 0
+	}
 
 	if *rotateSecrets {
 		return runRotateSecrets(*rotateOldSecretFile, *rotateNewSecretFile)
