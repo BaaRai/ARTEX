@@ -383,18 +383,10 @@ ON CONFLICT (name) DO NOTHING`,
 		return fmt.Errorf("seed intercept rules v5: %w", err)
 	}
 	if err := d.seedDefaultInterceptRulesV6(); err != nil {
-		return fmt.Errorf(
-"
-seed intercept rules v6: %w
-"
-, err)
+		return fmt.Errorf("seed intercept rules v6: %w", err)
 	}
 	if err := d.syncBuiltInMoneyRule(); err != nil {
-		return fmt.Errorf(
-"
-sync intercept money-write rule: %w
-"
-, err)
+		return fmt.Errorf("sync intercept money-write rule: %w", err)
 	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
@@ -1030,7 +1022,6 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 	return d.SetSetting("intercept_default_rules_v5", "done")
 }
 
-<<<<<<< HEAD
 // seedDefaultInterceptRulesV6 widens six built-in deny patterns in place:
 // curl --request=DELETE and -X DELETE at the end of a short option cluster,
 // kill -KILL / -s KILL -1, iptables options before --flush, the fork bomb and
@@ -1059,7 +1050,8 @@ func (d *DB) seedDefaultInterceptRulesV6() error {
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v6", "done")
-=======
+}
+
 // moneyPatternStampKey records which vocabulary the built-in row was last known
 // to carry, so the sync can distinguish a shipped row from an operator's edit.
 const moneyPatternStampKey = "intercept_money_write_pattern"
@@ -1110,5 +1102,4 @@ func (d *DB) syncBuiltInMoneyRule() error {
 	}
 	log.Printf("[intercept] built-in money-write rule re-synced to the current vocabulary (%s)", MoneyWriteRuleName)
 	return nil
->>>>>>> e93f6a1c (feat(onda13): vocabulario de dinheiro cobre corretora/minerador/SaaS + sync da regra built-in)
 }
