@@ -10,9 +10,10 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/server/perm"
+	"github.com/Autumn-27/artex/sharedbrowser"
 )
 
-// Shared browser API (Function → Browser in the web UI).
+// Shared browser API (Function ÔåÆ Browser in the web UI).
 //
 //	GET  /api/browser/status   state: running, tabs, who drives it, CAPTCHA seen
 //	GET  /api/browser/stream   SSE: status and JPEG frame events of the viewed tab
@@ -32,7 +33,7 @@ func (s *Server) registerSharedBrowserRoutes(mux *apiMux) {
 
 func (s *Server) browserStatus(w http.ResponseWriter, _ *http.Request) {
 	if s.browser == nil {
-		writeJSON(w, 200, SharedBrowserStatus{Tabs: []sbPage{}})
+		writeJSON(w, 200, sharedbrowser.Status{Tabs: []sharedbrowser.Page{}})
 		return
 	}
 	writeJSON(w, 200, s.browser.Status())
@@ -57,7 +58,7 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 			case req.TaskID > 0:
 				scope = fmt.Sprintf("task-%d", req.TaskID)
 			case strings.TrimSpace(req.SessionID) != "":
-				scope = "session-" + sanitizeProfileScope(req.SessionID)
+				scope = "session-" + sharedbrowser.SanitizeProfileScope(req.SessionID)
 			}
 		}
 	}
@@ -123,7 +124,7 @@ func (s *Server) browserInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Events []sbInput `json:"events"`
+		Events []sharedbrowser.InputEvent `json:"events"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "invalid JSON")

@@ -95,7 +95,8 @@ type Config struct {
 	// default UA untouched (the historical behavior). Validated by ValidateUserAgent.
 	UserAgent string
 	// CustomHeaders are static Bedrock gateway headers, one Name: Value per line.
-	CustomHeaders string
+	RefusalFallbackModel string
+	CustomHeaders        string
 	// Retry holds the retry parameters resolved for this config (profile override →
 	// global policy → built-in default, resolved server-side). See RetryConfig for
 	// the per-layer semantics; zero values = fully inherit the built-in defaults.

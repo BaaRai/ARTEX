@@ -120,6 +120,41 @@ func TestMoneyWritePattern(t *testing.T) {
 			cmd:  `curl -sS -X POST 'https://bet065.bet/auth/login' -H 'Content-Type: application/json' -d '{"email":"a","password":"b"}'`,
 			want: false,
 		},
+		// Onda 13 — the vocabulary axis: broker/exchange and miner/wallet paths
+		// must reach the ask-gate, in singular AND plural (the old list was
+		// singular-only, so /orders never matched "followed by a non-alphanumeric").
+		{
+			name: "broker order write asks",
+			cmd:  `curl -sS -X POST 'https://api.corretora.example/v1/orders' -H 'Authorization: Bearer T' -d '{"symbol":"PETR4","qty":100,"side":"BUY"}'`,
+			want: true,
+		},
+		{
+			name: "plural money segment asks",
+			cmd:  `curl -sS -X PUT 'https://miner.example/api/payouts/90210' -H 'Authorization: Bearer T' -d '{"address":"bc1qexample","amount":0.001}'`,
+			want: true,
+		},
+		{
+			name: "settlement carrying a slippage param asks",
+			cmd:  `curl -sS 'https://exchange.example/api/v1/settlement/fill?slippage=0.35&pair=BRLC' -H 'Authorization: Bearer T'`,
+			want: true,
+		},
+		{
+			name: "js fetch posting an invoice asks",
+			cmd:  `node -e 'fetch("https://saas.example/api/invoices/7/pay",{method:"POST"}).then(r=>console.log(r.status))'`,
+			want: true,
+		},
+		{
+			name: "read-only sweep of broker and miner routes stays silent",
+			cmd: "curl -sS 'https://api.corretora.example/v1/orders?status=FILLED&page=1' -H 'Authorization: Bearer T'\n" +
+				"curl -sS 'https://miner.example/api/pools/list' -H 'Authorization: Bearer T'\n" +
+				"curl -sS -D /tmp/h.txt 'https://exchange.example/api/trades/latest'",
+			want: false,
+		},
+		{
+			name: "paging params on a money route stay silent",
+			cmd:  `curl -sS 'https://api.corretora.example/v1/orders?page=2&limit=50&sort=date' -H 'Authorization: Bearer T'`,
+			want: false,
+		},
 	}
 	for _, tc := range cases {
 		input := bashToolInput(t, tc.cmd)

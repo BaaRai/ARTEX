@@ -65,7 +65,7 @@ func validUsername(username string) error {
 
 // cutUTF8 returns s cut to at most max bytes, on a character boundary, as
 // valid UTF-8.
-func cutUTF8(s string, max int) string {
+func cutUTF8Bytes(s string, max int) string {
 	s = strings.ToValidUTF8(s, "")
 	if len(s) <= max {
 		return s
@@ -291,7 +291,7 @@ func (d *DB) CreateSession(id string, userID int64, expiresAt time.Time, userAge
 		return nil, ErrSessionIDNeeded
 	}
 	s := UserSession{ID: id, UserID: userID, ExpiresAt: expiresAt,
-		UserAgent: cutUTF8(userAgent, SessionUserAgentMax), ClientIP: cutUTF8(clientIP, SessionClientIPMax)}
+		UserAgent: cutUTF8Bytes(userAgent, SessionUserAgentMax), ClientIP: cutUTF8(clientIP, SessionClientIPMax)}
 	err := d.QueryRow(`INSERT INTO user_sessions (id, user_id, expires_at, user_agent, client_ip)
 SELECT $1, id, $3, $4, $5 FROM users WHERE id=$2 AND disabled_at IS NULL
 RETURNING created_at, expires_at, last_seen_at`, s.ID, s.UserID, s.ExpiresAt, s.UserAgent, s.ClientIP).Scan(

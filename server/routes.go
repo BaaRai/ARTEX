@@ -78,6 +78,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
 	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
+	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
+	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)

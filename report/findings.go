@@ -7,6 +7,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -292,4 +293,28 @@ func fencedBlock(s string) string {
 	}
 	fence := strings.Repeat("`", max(3, longest+1))
 	return fence + "\n" + s + "\n" + fence + "\n"
+}
+
+// canaryVerdict renders the canary verdict word for exports: "matched" when
+// the captured evidence quoted the task's own planted token (strong echo/leak
+// proof), "absent" otherwise.
+func canaryVerdict(matched bool) string {
+	if matched {
+		return "matched"
+	}
+	return "absent"
+}
+
+// cvssMarkdownLine renders the optional CVSS v3.1 export line
+// "- **CVSS**: <canonical vector> (<base score>[, confirmed])" ÔÇö present only
+// when the finding has a scored vector; empty string otherwise.
+func cvssMarkdownLine(f *db.DBFinding) string {
+	if f.CvssVector == "" || f.CvssScore == nil {
+		return ""
+	}
+	line := fmt.Sprintf("- **CVSS**: %s (%s", f.CvssVector, strconv.FormatFloat(*f.CvssScore, 'f', 1, 64))
+	if f.CvssConfirmed {
+		line += ", confirmed"
+	}
+	return line + ")"
 }

@@ -42,6 +42,22 @@ ON CONFLICT (key) DO NOTHING`, key, desc, schema, agents)
 	return err
 }
 
+// SeedShellTool inserts an environment-declaration row (kind="shell") ONCE —
+// same ON CONFLICT DO NOTHING discipline as SeedTool. Shell rows are never
+// callable: wireTools collects the ones bound to an agent and appends them to
+// Bash's description (the shell-hints channel). Onda 10 / E4 uses this to
+// surface the worker image's pinned toolbelt without a new prompt section.
+func (d *DB) SeedShellTool(key, desc string, agents json.RawMessage) error {
+	if len(agents) == 0 {
+		agents = json.RawMessage("[]")
+	}
+	_, err := d.Exec(`
+INSERT INTO tools(key, system, description, schema, agents, enabled, kind)
+VALUES ($1, true, $2, '{}', $3, true, 'shell')
+ON CONFLICT (key) DO NOTHING`, key, desc, agents)
+	return err
+}
+
 // AddAgentToToolBinding adds an agent key to the given tools' `agents` arrays if
 // not already present (idempotent). Used to give the built-in Auto agent its
 // default toolset on existing DBs.
@@ -128,13 +144,20 @@ func scanTool(rows interface{ Scan(...any) error }) (*Tool, error) {
 
 // ListTools returns the whole tool catalog, ordered by key.
 func (d *DB) ListTools() ([]*Tool, error) {
-	return queryList(d, func(rows *sql.Rows) (*Tool, error) {
+	rows, err := d.Query(`SELECT ` + toolCols + ` FROM tools ORDER BY key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Tool
+	for rows.Next() {
 		t, err := scanTool(rows)
 		if err != nil {
-			return t, err
+			return nil, err
 		}
-		return t, nil
-	}, `SELECT `+toolCols+` FROM tools ORDER BY key`)
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 // GetTool fetches one tool row (nil if absent).
@@ -207,13 +230,20 @@ func (d *DB) DeleteCustomTool(key string) error {
 
 // ListCustomTools returns only the user-defined (system=false) tools.
 func (d *DB) ListCustomTools() ([]*Tool, error) {
-	return queryList(d, func(rows *sql.Rows) (*Tool, error) {
+	rows, err := d.Query(`SELECT ` + toolCols + ` FROM tools WHERE system=false ORDER BY key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Tool
+	for rows.Next() {
 		t, err := scanTool(rows)
 		if err != nil {
-			return t, err
+			return nil, err
 		}
-		return t, nil
-	}, `SELECT `+toolCols+` FROM tools WHERE system=false ORDER BY key`)
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 // UpdateTool saves the page-editable fields. key is never changed (it is welded to

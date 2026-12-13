@@ -102,8 +102,13 @@ type Engine struct {
 	sandboxClient     SandboxClient
 	sandboxMode       string
 	sandboxDataDir    string
-	m                 *Manager
-	debounce          time.Duration
+	// (ARTEX_SANDBOX=required). The server's sandbox watch auto-resumes them
+	// once the runner reports healthy again, so a runner restart cannot leave a
+	// task stuck "paused" with no live loop (the flag-desync seen on host reboots).
+	sandboxAutoPausedMu sync.Mutex
+	sandboxAutoPaused   map[string]time.Time
+	m                   *Manager
+	debounce            time.Duration
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
@@ -1992,4 +1997,36 @@ func (e *Engine) emitSweepLoopOperatorHandoff(t *Task, workerName string, intent
 		Summary: "(paused for operator input: " + agent.AbortOperatorHandoff.Short + "; gate_constant recorded — awaiting planner/operator pivot)",
 		Detail:  agent.AbortOperatorHandoff.Text,
 	})
+}
+
+// oracleConfirms gates one completion verdict through the Reason pass
+// (onda 3.1). Knob off ÔçÆ confirms without any provider call (byte parity
+// with pre-oracle ARTEx). Provider failure or malformed verdict ÔçÆ FAIL OPEN
+// toward done (the log carries the miss ÔÇö a broken oracle must never block
+// completion forever). An explicit deny reopens every met goal (precedent:
+// finding-status reopen in notification.go) and wakes the task, so the next
+// round proves better or dispatches more work instead of stamping done.
+func (e *Engine) oracleConfirms(ctx context.Context, t *Task, planner *agent.Planner, reason string) bool {
+	if !e.m.GoalOracleEnabled() || planner == nil || t == nil || t.Store == nil {
+		return true
+	}
+	v, err := planner.OraclePass(ctx, t.Store)
+	if err != nil {
+		log.Printf("[oracle] task %s verdict pass failed (fail-open toward done): %v", t.ID, err)
+		return true
+	}
+	if v.Met {
+		log.Printf("[oracle] task %s confirmed met: %q", t.ID, v.Reason)
+		return true
+	}
+	log.Printf("[oracle] task %s DENIED completion (planner said %q) ÔÇö reopening met goals: %q", t.ID, trunc(reason, 160), v.Reason)
+	if nodes, err := t.Store.PlanningGoals(100); err == nil {
+		for _, n := range nodes {
+			if n.Kind == db.KindGoal && n.State == "met" {
+				_ = t.Store.SetNodeState(n.ID, "open")
+			}
+		}
+	}
+	t.Notify()
+	return false
 }

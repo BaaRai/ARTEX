@@ -523,3 +523,19 @@ func (w *Worker) turnCap(ctx context.Context) int {
 	}
 	return w.maxTurns
 }
+
+// RestoreWorkerRuns seeds the per-worker average from history: runs is the
+// count of finished worker runs recorded for this task, spent their aggregate
+// tokens/turns, so State().Estimate divides them exactly like a live Finish.
+// The spend is historical worker-lane usage already inside the task total
+// restored by RestoreSpend, so it feeds only the estimate, never l.spent. Zero
+// runs (or a nil ledger) leave the defaults in place.
+func (l *BudgetLedger) RestoreWorkerRuns(runs int64, spent Spend) {
+	if l == nil || runs <= 0 || (spent.Tokens == 0 && spent.Turns == 0) {
+		return
+	}
+	l.mu.Lock()
+	l.workerRuns = runs
+	l.workerSpent = spent
+	l.mu.Unlock()
+}

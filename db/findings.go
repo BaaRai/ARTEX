@@ -15,6 +15,15 @@ import (
 // DBFinding is a row in the standalone findings table. It persists across task
 // deletion unless the caller explicitly requests related finding cleanup.
 type DBFinding struct {
+	// CVSS v3.1 scoring metadata (onda 5.1): CvssVector is the canonical vector
+	// ("" = not scored), CvssScore the FIRST-computed base score (nil = not
+	// scored), CvssConfirmed marks operator ratification. Additive - severity
+	CvssVector    string
+	CvssScore     *float64
+	CvssConfirmed bool
+	// CanaryMatched: the finding's captured evidence cites this task's own canary
+	// token (planted by the worker sandbox); false when unscored or absent.
+	CanaryMatched         bool
 	TrafficCount          int
 	EvidenceVersion       int64
 	ReportEvidenceVersion int64

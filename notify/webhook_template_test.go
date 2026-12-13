@@ -44,15 +44,15 @@ func TestTemplateContextHasNoMethods(t *testing.T) {
 // TestTemplateFuncsAreMinimal locks down the set of functions exposed to templates.
 //
 // Every extra function in the FuncMap is one more capability. Currently there are
-// only json / jsons, whose job is to serialize a value into a JSON fragment — they
-// cannot read files, make requests, or execute commands.
+// only json / jsons / jsone, all of whose job is to serialize a value into a JSON
+// fragment — they cannot read files, make requests, or execute commands.
 func TestTemplateFuncsAreMinimal(t *testing.T) {
 	var got []string
 	for name := range webhookTemplateFuncs {
 		got = append(got, name)
 	}
 	sort.Strings(got)
-	want := []string{"json", "jsons"}
+	want := []string{"json", "jsone", "jsons"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("template function set changed: got %v, want %v. Before adding a function, confirm it does not expand the capability surface "+
 			"(no file reads/writes, no network requests, no command execution)", got, want)

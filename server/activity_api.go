@@ -5,10 +5,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -269,36 +272,47 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"items": []any{}, "has_more": false})
 		return
 	}
-	before := int64(atoiDefault(r.URL.Query().Get("before"), 0))
-	limit := atoiDefault(r.URL.Query().Get("limit"), 200)
-	if limit > 500 {
-		limit = 500
+	query := r.URL.Query()
+	before, err := strconv.ParseInt(query.Get("before"), 10, 64)
+	if err != nil {
+		before = 0
 	}
-	// If no before given, return the most recent DB rows (mirrors ring restore).
-	var (
-		rows []*db.DBLog
-		err  error
-	)
+	limit := min(atoiDefault(query.Get("limit"), 200), 500)
+	if limit <= 0 {
+		limit = 200
+	}
+	// Fetch one extra row to distinguish a full final page from one with more
+	// history. IDs can have gaps, so the oldest ID alone cannot tell us.
+	ctx, cancel := context.WithTimeout(r.Context(), logDatabaseTimeout)
+	defer cancel()
+	var rows []*db.DBLog
 	if before <= 0 {
-		rows, err = s.m.pg.RecentLogs(limit)
+		rows, err = s.m.pg.RecentLogsContext(ctx, limit+1)
 	} else {
-		rows, err = s.m.pg.ListLogsBefore(before, limit)
+		rows, err = s.m.pg.ListLogsBeforeContext(ctx, before, limit+1)
 	}
 	if err != nil {
-		writeErr(w, 500, "db: "+err.Error())
+		switch {
+		case r.Context().Err() == context.Canceled:
+			return // The client has gone away.
+		case ctx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded):
+			writeErr(w, http.StatusGatewayTimeout, "log history query timed out")
+		default:
+			// Keep database diagnostics out of both the response and the log sink.
+			fmt.Fprintln(os.Stderr, "[logsink] history read: failed")
+			writeErr(w, http.StatusInternalServerError, "log history unavailable")
+		}
 		return
 	}
-	items := make([]LogLine, 0, len(rows))
-	for _, r := range rows {
-		items = append(items, LogLine{
-			DBID:  r.ID,
-			TS:    r.CreatedAt.Format(time.RFC3339),
-			Level: r.Level,
-			Tag:   r.Tag,
-			Text:  maskURLCredentials(r.Text), // rows written before the sink masked them
-		})
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[1:] // Both queries return oldest first.
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "has_more": len(rows) == limit})
+	items := make([]LogLine, len(rows))
+	for i, row := range rows {
+		items[i] = logLineFromDB(row)
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "has_more": hasMore})
 }
 
 // streamLogs is the live SSE tail of the backend log: replays history after
@@ -309,11 +323,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "streaming unsupported")
 		return
 	}
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if _, ok := requestPrincipal(r); !ok {
+		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	tok := extractToken(r) // checked again on every line and keep-alive
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")

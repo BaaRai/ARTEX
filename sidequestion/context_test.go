@@ -98,6 +98,27 @@ func TestSideBudgetCountsContentNotJSONCharacters(t *testing.T) {
 	}
 }
 
+func TestSideGateAdmitsNoaHealthyLongSession(t *testing.T) {
+	// B4 regression: the gate must admit sessions noa itself calls healthy.
+	// noa's outgoing trim line is estimateMessages (chars/4) at 70% of the
+	// window and its nudge band starts at 75%; the pre-B4 gate scaled messages
+	// by an extra 4/3 and refused such sessions before any LLM call while the
+	// main agent kept running. A single 560k-char (~140k token, 70% of a 200k
+	// window) text therefore MUST be admitted here:
+	//   new estimate: 140000 + framing overhead < 183616 (input budget)
+	//   old estimate: 140000*4/3 = 186667 + overhead   > 183616 -> ErrContextBudget
+	snap := Snapshot{Request: fixture(), Model: Model{WindowTokens: 200000}}
+	snap.Request.MaxTokens = 32768 // output budget 8192, reserve 8192 -> budget 183616
+	snap.Request.Messages = append(snap.Request.Messages, llm.UserText(strings.Repeat("evidence line\n", 40000)))
+	req, err := BuildRequest(t.Context(), snap, "progress?")
+	if err != nil {
+		t.Fatalf("noa-healthy session rejected at the gate: %v", err)
+	}
+	if got := EstimateInputTokens(req); got+req.MaxTokens >= 200000 {
+		t.Fatalf("true window ceiling exceeded: %d input + %d output", got, req.MaxTokens)
+	}
+}
+
 func TestSideLongExchangeAndSnapshotCompactionAreBounded(t *testing.T) {
 	for _, hugeHistory := range []bool{true, false} {
 		t.Run(fmt.Sprint(hugeHistory), func(t *testing.T) {
@@ -288,7 +309,12 @@ func TestSideTwentyLongRepliesRespectSmallWindow(t *testing.T) {
 	}}
 	var memory Memory
 	_, info, err := (SideQuestionService{p}).Respond(t.Context(), Snapshot{Request: fixture(), Model: Model{WindowTokens: 32000}}, "current status?", replayFixture(history, &memory), ContextOptions{}, nil)
-	if err != nil || !info.HistorySummarized || calls > 12 || memory.Through != 20 {
+	// The gate now counts messages at noa's 4 chars/token admission line (B4):
+	// a single 21k-char reply (~6.8k tokens) fits inside historyLimit, so the
+	// newest reply may stay raw while the rest is summarized. The real window
+	// guarantee is the per-request check above; exact fold boundaries follow
+	// the estimator.
+	if err != nil || !info.HistorySummarized || calls > 12 || info.RecentExchanges > 2 || memory.Through < 1 || memory.Through > 20 {
 		t.Fatalf("20 long replies: calls=%d info=%+v memory=%+v err=%v", calls, info, memory, err)
 	}
 }

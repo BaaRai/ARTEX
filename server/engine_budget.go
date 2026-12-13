@@ -31,8 +31,9 @@ func (e *Engine) budgetFor(taskID string) *agent.BudgetLedger {
 // StopTask deletes the ledger in this same process. The in-memory sink runs
 // before the row is inserted, so a call that happens after this seed is
 // counted once. A nil ledger means no budget is configured and nothing is read.
-// The restore does not rebuild per-worker averages, so the next worker estimate
-// starts from the defaults until a worker finishes against this ledger.
+// The per-worker estimate is restored best-effort too (restoreWorkerEstimate),
+// so a restarted task re-estimates its workers from history instead of the
+// defaults.
 func (e *Engine) seedBudget(taskID string, ledger *agent.BudgetLedger) {
 	if ledger == nil || e == nil || e.m == nil || e.m.pg == nil || taskID == "" {
 		return
@@ -42,11 +43,41 @@ func (e *Engine) seedBudget(taskID string, ledger *agent.BudgetLedger) {
 		log.Printf("[budget] task %s: cannot restore spend from llm_usage: %v", taskID, err)
 		return
 	}
-	if tokens == 0 && turns == 0 {
+	if tokens > 0 || turns > 0 {
+		ledger.RestoreSpend(agent.Spend{Tokens: tokens, Turns: turns})
+		log.Printf("[budget] task %s restored %d tokens / %d turns from llm_usage", taskID, tokens, turns)
+	}
+	e.restoreWorkerEstimate(taskID, ledger)
+}
+
+// restoreWorkerEstimate seeds the ledger's per-worker average from history so
+// a restarted task does not re-estimate its workers at the defaults: the
+// worker-lane spend divided by the exploration's finished intents. One worker
+// run settles in one terminal intent, so the quotient approximates the average
+// run cost; rows of workers still running have no finished intent yet and bias
+// the average slightly high, which only makes the dispatch gate a little
+// earlier. Any missing piece (no live task row, no finished intents, no worker
+// usage) leaves the defaults in place.
+func (e *Engine) restoreWorkerEstimate(taskID string, ledger *agent.BudgetLedger) {
+	t, ok := e.m.Task(taskID)
+	if !ok || t.Store == nil {
 		return
 	}
-	ledger.RestoreSpend(agent.Spend{Tokens: tokens, Turns: turns})
-	log.Printf("[budget] task %s restored %d tokens / %d turns from llm_usage", taskID, tokens, turns)
+	wt, wturns, err := e.m.pg.TaskWorkerSpend(taskID)
+	if err != nil {
+		log.Printf("[budget] task %s: cannot restore worker spend from llm_usage: %v", taskID, err)
+		return
+	}
+	if wt == 0 && wturns == 0 {
+		return
+	}
+	runs, err := t.Store.CountFinishedIntents()
+	if err != nil || runs <= 0 {
+		return
+	}
+	ledger.RestoreWorkerRuns(int64(runs), agent.Spend{Tokens: wt, Turns: wturns})
+	log.Printf("[budget] task %s restored worker estimate ~%d tokens / %d turns per run (%d runs)",
+		taskID, wt/int64(runs), wturns/int64(runs), runs)
 }
 
 // budgetStop is the enforcement point of a planner round: it logs the remaining
@@ -89,6 +120,25 @@ func (e *Engine) budgetRoundCtx(ctx context.Context, t *Task, wrapup bool) conte
 func (e *Engine) budgetBlocksClaim(taskID string) bool {
 	l := e.budgetFor(taskID)
 	return l != nil && !l.State().Dispatch
+}
+
+// fanoutCapFor maps the task's effort zone to the per-round add_intent cap
+// (onda 3.1): margin/exhaustion ⇒ 1 (single-file), thin runway (remaining
+// tokens < 4× one worker's estimated cost) ⇒ 2, otherwise 4 — parity with
+// the prompt advisory, so behavior only tightens as the budget thins.
+// Estimate ≤ 0 (no finished runs yet) or Unlimited remaining ⇒ normal zone.
+func fanoutCapFor(b agent.BudgetState) int {
+	if b.AtMargin || b.HardExhausted {
+		return 1
+	}
+	est := b.Estimate.Tokens
+	if est <= 0 || b.Remaining.Tokens == agent.Unlimited {
+		return 4
+	}
+	if b.Remaining.Tokens < 4*est {
+		return 2
+	}
+	return 4
 }
 
 // budgetBlocksPlan reports whether a normal planner round (or terminal revival)

@@ -86,6 +86,10 @@ type Server struct {
 	// the production keys. Tests set unique keys so a shared database is left alone.
 	authHashKey    string
 	authVersionKey string
+	sessions       sessionStore
+	sessCache      sessionCache
+	dnslogService  *dnslogService
+	dreamer        *dreamerService
 
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in
@@ -246,6 +250,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
+		s.dnslogService = &dnslogService{sessions: map[string]*dnslogSession{}}
 		o(s)
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
@@ -777,8 +782,6 @@ func (s *Server) chatAgentRef() *agent.ChatAgent {
 	return s.chatAgent
 }
 
->>>>>>> 601b2b09 (feat(onda17): GET /api/metrics promtext minimo (A6/ADR-004) + tabela de rotas byte-exata pra routes.go (A10))
-=======
 func (s *Server) Handler() http.Handler {
 	return s.handlerFor(s.apiRoutes())
 }
@@ -2265,8 +2268,6 @@ func csvValues(s string) []string {
 	return out
 }
 
->>>>>>> 601b2b09 (feat(onda17): GET /api/metrics promtext minimo (A6/ADR-004) + tabela de rotas byte-exata pra routes.go (A10))
-=======
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
@@ -2510,3 +2511,24 @@ func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
 // globalProxyTestURL is fetched through the proxy by testGlobalProxy: a cheap
 // HTTPS GET whose plain-text body is the caller's (the proxy's egress) IP.
 var globalProxyTestURL = "https://api.ipify.org"
+
+// once a model refuses a pentest turn (Anthropic cyber classifier), the provider
+// transparently continues with this model instead of losing every further turn.
+func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
+	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
+	cfg.ContextWindowK = p.ContextWindowK
+	cfg.ThinkingType = p.ThinkingType
+	cfg.ReasoningEffort = p.ReasoningEffort
+	cfg.Stream = p.Streaming
+	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
+	cfg.SessionHeaderKey = p.SessionHeaderKey
+	cfg.UserAgent = p.UserAgent
+	cfg.CustomHeaders = p.CustomHeaders
+	cfg.Options = p.Options
+	// Ollama profiles run keyless (local server); the other formats need a key.
+	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
+		return cfg, false
+	}
+	return cfg, true
+}

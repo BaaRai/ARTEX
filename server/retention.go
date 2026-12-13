@@ -32,7 +32,7 @@ import (
 //     default 30), decision_ledger (ARTEX_RETENTION_DECISION_LEDGER_DAYS,
 //     default 180 — it is the money-trail, kept long) and
 //     side_question_sessions (ARTEX_RETENTION_SIDE_QUESTION_DAYS, default 45)
-//     whose created_at only exists since migration 0037 — old rows age from
+//     whose created_at only exists since migration 0036 — old rows age from
 //     the deploy forward. Side-question pruning is lifecycle-aware: a session
 //     whose task is still alive (any status but done/timeout) survives however
 //     old it is, because it is working memory of a run that can resume;
@@ -149,7 +149,7 @@ WHERE status <> 'pending'
 		deletedSource = true
 	}
 	// Audit A2: the four tables that grew without a ceiling. Time-windowed on
-	// created_at (side_question_sessions only got one in migration 0037).
+	// created_at (side_question_sessions only got one in migration 0036).
 	if r.activityDays > 0 {
 		res, err := r.pg.ExecContext(ctx, `
 DELETE FROM activity

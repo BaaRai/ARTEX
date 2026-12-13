@@ -32,6 +32,7 @@ type Planner struct {
 	triage            TriageClient // advisory decision-model client (agent/triage.go); nil = off
 	prov              llm.Provider
 	model             string
+	assessmentBlock   string
 	tx                *transcript.Store                      // raw LLM conversation persistence (nil = off)
 	window            int                                    // context window in tokens (for compaction)
 	windowFn          func() int                             // optional dynamic task-chain minimum
@@ -781,3 +782,13 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	}
 	return tsx.GoalMet, tsx.Reason, err
 }
+func (p *Planner) SetAssessmentBlock(block string) { p.assessmentBlock = block }
+
+// AssessmentBlock reports the guidance currently attached (test/ops surface
+// mirroring what SetAssessmentBlock stored; "" = off).
+func (p *Planner) AssessmentBlock() string { return p.assessmentBlock }
+
+// RunDir returns the per-task run directory Plan() uses for this task
+// (<workDir>/tasks/<taskID>/ÔÇª) so server-side bundle wiring (e.g. TAREFA.md in
+// wireTaskAssessment) lands on the exact same path the planner sees.
+func (p *Planner) RunDir(taskID int64) string { return ensureRunDir(p.workDir, taskID, 0) }

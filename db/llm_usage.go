@@ -18,6 +18,7 @@ type LLMUsage struct {
 	ExplorationID int64  `json:"exploration_id"` // exploration id parsed from the session (0 = unknown/non-task)
 	Worker        string `json:"worker"`         // agent lane: worker / planner / mainagent / goals
 	Model         string `json:"model"`
+	ServedModel   string `json:"served_model"` // model that answered (onda 7: ladder pin/promotion); "" defaults to Model at write time
 	ProfileName   string `json:"profile_name"`
 	LatencyMs     int    `json:"latency_ms"`
 	InputTokens   int    `json:"input_tokens"`
@@ -48,7 +49,21 @@ func (d *DB) TaskLLMSpend(taskID string) (tokens, turns int64, err error) {
 	}
 	err = d.QueryRow(`SELECT COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
 FROM llm_usage
-WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns)
+WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor', 'oracle')`, taskID).Scan(&tokens, &turns)
+	return tokens, turns, err
+}
+
+// TaskWorkerSpend is the worker-lane share of TaskLLMSpend: the tokens and
+// turns of rows metered while workers ran (one row is one turn, every status
+// counts). The per-worker estimate needs it on its own, because TaskLLMSpend
+// also counts planner, judge and compactor turns.
+func (d *DB) TaskWorkerSpend(taskID string) (tokens, turns int64, err error) {
+	if d == nil || taskID == "" {
+		return 0, 0, nil
+	}
+	err = d.QueryRow(`SELECT COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
+FROM llm_usage
+WHERE task_id=$1 AND worker='worker'`, taskID).Scan(&tokens, &turns)
 	return tokens, turns, err
 }
 
@@ -60,10 +75,10 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 		expID = u.ExplorationID
 	}
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11)`,
+INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, served_model, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status)
+VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($12,''),$6,$7,$8,$9,$10,$11)`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
-		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status)
+		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status, u.ServedModel)
 	return err
 }
 
@@ -75,13 +90,12 @@ func (d *DB) TokenByModel(taskID string) ([]ModelTokenStat, error) {
 	// Keep the predicate sargable for non-empty task IDs so PostgreSQL can use
 	// idx_llm_usage_model(task_id, model) instead of sequentially scanning the
 	// table via COALESCE(task_id, '').
-	scan := func(rows *sql.Rows) (ModelTokenStat, error) {
-		var m ModelTokenStat
-		err := rows.Scan(&m.Model, &m.Calls, &m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens)
-		return m, err
-	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
 	if taskID == "" {
-		return queryList(d, scan, `
+		rows, err = d.Query(`
 SELECT COALESCE(NULLIF(model,''),'(unknown)') AS model, COUNT(*) AS calls,
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
        COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0)
@@ -89,8 +103,8 @@ FROM llm_usage
 WHERE task_id IS NULL OR task_id = ''
 GROUP BY model
 ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC, model`)
-	}
-	return queryList(d, scan, `
+	} else {
+		rows, err = d.Query(`
 SELECT COALESCE(NULLIF(model,''),'(unknown)') AS model, COUNT(*) AS calls,
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
        COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0)
@@ -98,6 +112,21 @@ FROM llm_usage
 WHERE task_id = $1
 GROUP BY model
 ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC, model`, taskID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ModelTokenStat{}
+	for rows.Next() {
+		var m ModelTokenStat
+		if err := rows.Scan(&m.Model, &m.Calls, &m.InputTokens, &m.OutputTokens,
+			&m.CacheReadTokens, &m.CacheWriteTokens); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 // ProfileUsage aggregates the whole ledger's token spend for one LLM profile
@@ -117,11 +146,7 @@ type ProfileUsage struct {
 // UsageByProfile returns global token spend grouped by profile name, most-used
 // first. profile_name may be empty for calls made on env/non-persisted configs.
 func (d *DB) UsageByProfile() ([]ProfileUsage, error) {
-	out, err := queryList(d, func(rows *sql.Rows) (ProfileUsage, error) {
-		var p ProfileUsage
-		err := rows.Scan(&p.ProfileName, &p.Calls, &p.Tasks, &p.InputTokens, &p.OutputTokens, &p.CacheReadTokens, &p.CacheWriteTokens)
-		return p, err
-	}, `
+	rows, err := d.Query(`
 SELECT COALESCE(profile_name,'') AS profile_name, COUNT(*) AS calls,
        COUNT(DISTINCT task_id) AS tasks,
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
@@ -130,6 +155,19 @@ FROM llm_usage
 GROUP BY profile_name
 ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`)
 	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ProfileUsage{}
+	for rows.Next() {
+		var p ProfileUsage
+		if err := rows.Scan(&p.ProfileName, &p.Calls, &p.Tasks,
+			&p.InputTokens, &p.OutputTokens, &p.CacheReadTokens, &p.CacheWriteTokens); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	archived, err := d.archivedTaskAggregates()
@@ -188,11 +226,7 @@ func (d *DB) UsageDaily(days int) ([]ProfileDayUsage, error) {
 	if days <= 0 {
 		days = 365
 	}
-	out, err := queryList(d, func(rows *sql.Rows) (ProfileDayUsage, error) {
-		var p ProfileDayUsage
-		err := rows.Scan(&p.ProfileName, &p.Date, &p.InputTokens, &p.OutputTokens, &p.CacheReadTokens)
-		return p, err
-	}, `
+	rows, err := d.Query(`
 SELECT COALESCE(profile_name,'') AS profile_name,
        to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read),0)
@@ -201,6 +235,18 @@ WHERE ts >= now() - ($1 * interval '1 day')
 GROUP BY profile_name, day
 ORDER BY day`, days)
 	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ProfileDayUsage{}
+	for rows.Next() {
+		var p ProfileDayUsage
+		if err := rows.Scan(&p.ProfileName, &p.Date, &p.InputTokens, &p.OutputTokens, &p.CacheReadTokens); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	archived, err := d.archivedTaskAggregates()
@@ -279,11 +325,7 @@ WHERE worker = 'judge'`).Scan(&u.Calls, &u.InputTokens, &u.OutputTokens,
 	if err != nil {
 		return JudgeUsage{}, err
 	}
-	u.Daily, err = queryList(d, func(rows *sql.Rows) (JudgeDayUsage, error) {
-		var day JudgeDayUsage
-		err := rows.Scan(&day.Date, &day.Calls, &day.InputTokens, &day.OutputTokens)
-		return day, err
-	}, `
+	rows, err := d.Query(`
 SELECT to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
        COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0)
 FROM llm_usage
@@ -291,6 +333,18 @@ WHERE worker = 'judge' AND ts >= now() - ($1 * interval '1 day')
 GROUP BY day
 ORDER BY day`, days)
 	if err != nil {
+		return JudgeUsage{}, err
+	}
+	defer rows.Close()
+	u.Daily = []JudgeDayUsage{}
+	for rows.Next() {
+		var day JudgeDayUsage
+		if err := rows.Scan(&day.Date, &day.Calls, &day.InputTokens, &day.OutputTokens); err != nil {
+			return JudgeUsage{}, err
+		}
+		u.Daily = append(u.Daily, day)
+	}
+	if err := rows.Err(); err != nil {
 		return JudgeUsage{}, err
 	}
 	return u, nil
