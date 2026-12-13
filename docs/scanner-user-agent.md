@@ -44,6 +44,18 @@ Manual replay can resend an operator-selected assessment label from a capture ev
 
 Phase 1 acceptance uses local HTTP receivers to verify the exact wire value for each covered client, with the noise profile on and off and with direct and recorded routes where supported. Include unconfigured tasks, empty references, explicit User-Agents, listed and unlisted destinations, redirects, and requests without a matching task context. Check that a task ID missing at startup stays disabled for that process, generated labels stay within their configured task and origins, and manual replay sends the selected User-Agent without generating an assessment label.
 
+## Worker bins: the identity chain
+
+The Phase 1 label covers ARTEX's own HTTP clients. The scanner bins a task runs through Bash take the same face through a separate lane, so a WAF log that sees `ARTEX-Assessment/1.0 (engagement=FS-17)` from a custom tool and from `nuclei` attributes both to the same engagement.
+
+The lane has three stops, each tested on its own and end to end:
+
+1. **Emitter.** On the worker and planner, the Bash tool environment carries `ARTEX_IDENTITY_USER_AGENT` and `ARTEX_IDENTITY_ORIGINS` for the task lane (a conversation lane or a task with no configured identity yields nothing). The origins are the task's approved origin list, sorted, so the argv is deterministic.
+2. **Filter.** The sandbox panel env keeps exactly those two `ARTEX_*` names; every other `ARTEX_*` variable still drops. Nothing else about the env changes.
+3. **Shim.** On the worker image the identity shim is installed once per tool name (`nuclei`, `httpx`, `katana`, `ffuf`, `dalfox`) ahead of the stock binaries on PATH. The stock binaries never move. When a bin runs, the shim rewrites argv only when the gate is open: every URL the command reveals (inline tokens plus a `-l` list file up to 64 KiB) belongs to the approved origins. `nuclei`, `httpx`, `katana` and `ffuf` take the face as a `-H "User-Agent: …"` pair; `dalfox` as `--user-agent`. An explicit User-Agent on the command line wins. Unknown bins (`curl`, `bash`, `subfinder`, `sqlmap`, …) and any out-of-scope URL leave argv byte-identical.
+
+The lifecycle rule: when the operator takes the shared browser (`SetOperator(true)`), the task label leaves the browser's profile scope; handing control back restores it. The operator's view carries no agent identity, and a return never re-advertises a label the lease no longer holds.
+
 ## WAF triage for SOC, IR, and CIRT
 
 1. Before testing, record the approved assets, UTC time window, permitted activity, and public reference. Share those details and the escalation contact with the defenders through the agreed channel. Treat the label as an optional field in the assessment record.
