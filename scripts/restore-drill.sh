@@ -40,6 +40,8 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$DUMP" ] || { echo "--dump is required" >&2; usage >&2; exit 2; }
 [ -f "$DUMP" ] || { echo "dump not found: $DUMP" >&2; exit 2; }
+# An empty file restores trivially and would pass step 2, so reject it here.
+[ -s "$DUMP" ] || { echo "dump is empty: $DUMP" >&2; exit 2; }
 
 PSQL="${PSQL:-psql}"
 SCRATCH="${SCRATCH:-artex_drill_$(date +%Y%m%d%H%M%S)}"
@@ -57,6 +59,22 @@ if [ -n "$DSN" ]; then
   server="${base%/*}"
   ADMIN_DSN="$server/postgres$query"
   SCRATCH_DSN="$server/$SCRATCH$query"
+fi
+
+# Step 1 drops and recreates $SCRATCH, so it must never name the database the
+# drill is pointed at: --scratch-db artex against the live DSN would destroy it.
+if [ -n "$DSN" ]; then
+  dsn_db="${base##*/}"
+  if [ -n "$dsn_db" ] && [ "$SCRATCH" = "$dsn_db" ]; then
+    echo "--scratch-db must not be the DSN database ($dsn_db)" >&2
+    exit 2
+  fi
+else
+  stack_db=$(docker compose exec -T postgres printenv POSTGRES_DB 2>/dev/null | tr -d '\r\n' || true)
+  if [ -n "${stack_db:-}" ] && [ "$SCRATCH" = "$stack_db" ]; then
+    echo "--scratch-db must not be the stack database ($stack_db)" >&2
+    exit 2
+  fi
 fi
 
 # admin_sql runs against the maintenance database, sql against the scratch one.
@@ -126,7 +144,7 @@ total=$(printf '%s\n' "$expected" | grep -c . || true)
 mismatch=0
 while read -r v n c; do
   [ -z "${v:-}" ] && continue
-  if ! printf '%s\n' "$expected" | grep -qx "$v $n $c"; then
+  if ! grep -qx "$v $n $c" <<<"$expected"; then
     fail "migration $v ($n) does not match db/migrations (checksum or name)"
     mismatch=1
   fi
