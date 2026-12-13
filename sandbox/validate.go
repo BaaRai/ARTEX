@@ -138,13 +138,24 @@ func ValidateEnv(env map[string]string) error {
 	return nil
 }
 
+// identityEnvAllowlist are the ARTEX_* names the identity lane must carry into
+// the container. CONTRACT.md §3 forbids the whole ARTEX_* prefix as a
+// secret/cloud pattern; these two are not secrets, they are the per-task
+// identity. See docs/superpowers/specs/2026-12-13-artex-identity-chain-design.md.
+var identityEnvAllowlist = map[string]bool{
+	"ARTEX_IDENTITY_USER_AGENT": true,
+	"ARTEX_IDENTITY_ORIGINS":    true,
+}
+
 // FilterPanelEnv strips forbidden variables from an ambient/session env slice before
 // sending additive env vars from the panel to the runner (the runner still validates strictly).
 func FilterPanelEnv(kvs []string) map[string]string {
 	out := make(map[string]string)
 	for _, kv := range kvs {
 		k, v, ok := strings.Cut(kv, "=")
-		if !ok || !isValidEnvName(k) || IsForbiddenEnvName(k) || isReservedEnvName(k) || len(v) > MaxEnvValueBytes || strings.IndexByte(v, 0) >= 0 {
+		if !ok || !isValidEnvName(k) ||
+			(!identityEnvAllowlist[toUpperFast(strings.TrimSpace(k))] && IsForbiddenEnvName(k)) ||
+			isReservedEnvName(k) || len(v) > MaxEnvValueBytes || strings.IndexByte(v, 0) >= 0 {
 			continue
 		}
 		// Never override worker home variables from panel process env.
