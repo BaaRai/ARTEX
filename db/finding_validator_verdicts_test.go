@@ -13,22 +13,22 @@ import (
 func TestBlindValidatorContextExcludesFinderProse(t *testing.T) {
 	taskID := int64(42)
 	f := &DBFinding{
-		ID:                 7,
-		TaskID:             &taskID,
-		AssetIDs:           []int64{11, 12},
-		Name:               "SECRET_NAME",
-		Summary:            "SECRET_SUMMARY",
-		Evidence:           "SECRET_EVIDENCE",
-		Severity:           "SECRET_SEVERITY",
-		Report:             "SECRET_REPORT",
-		Counterevidence:    "SECRET_COUNTEREVIDENCE",
+		ID:                  7,
+		TaskID:              &taskID,
+		AssetIDs:            []int64{11, 12},
+		Name:                "SECRET_NAME",
+		Summary:             "SECRET_SUMMARY",
+		Evidence:            "SECRET_EVIDENCE",
+		Severity:            "SECRET_SEVERITY",
+		Report:              "SECRET_REPORT",
+		Counterevidence:     "SECRET_COUNTEREVIDENCE",
 		ConfidenceRationale: "SECRET_RATIONALE",
-		VerificationNote:   "SECRET_NOTE",
-		PoELevel:           4,
+		VerificationNote:    "SECRET_NOTE",
+		PoELevel:            4,
 	}
 	tr := &FindingTraffic{Bindings: []FindingTrafficBinding{{
-		Role:   "baseline",
-		Note:   "SECRET_TRAFFIC_NOTE",
+		Role: "baseline",
+		Note: "SECRET_TRAFFIC_NOTE",
 		Snapshot: TrafficEvidenceSnapshot{
 			ID: "ctrl1", SourceTrafficID: "ctrl-source",
 			URL: "https://in-scope.test/SECRET_PATH", ReqHead: "Authorization: SECRET_TOKEN\n",

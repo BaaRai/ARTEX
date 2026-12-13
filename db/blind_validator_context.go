@@ -13,10 +13,10 @@ import "encoding/json"
 // baseline (control) and verification (reproduction) experiments itself, bind
 // the resulting snapshots, and let A1 decide the machine verdict.
 type BlindValidatorContext struct {
-	FindingID  int64                    `json:"finding_id,string"`
-	TaskID     *int64                   `json:"task_id,string,omitempty"`
-	AssetIDs   []int64                  `json:"asset_ids,omitempty"`
-	Traffic    []BlindValidatorTraffic  `json:"traffic"`
+	FindingID  int64                     `json:"finding_id,string"`
+	TaskID     *int64                    `json:"task_id,string,omitempty"`
+	AssetIDs   []int64                   `json:"asset_ids,omitempty"`
+	Traffic    []BlindValidatorTraffic   `json:"traffic"`
 	Assertions []BlindValidatorAssertion `json:"assertions"`
 }
 
