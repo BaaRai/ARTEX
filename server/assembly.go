@@ -51,7 +51,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		var reg *skill.Registry
 		var closers []io.Closer
 		serverTools := map[string][]string{} // server name → its tool names
-		var allNames, globalNames []string
+		var allNames, globalNames, deferredGlobals []string
 		globalSet := map[string]bool{}
 		if agentKey != "auto" {
 			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
@@ -147,14 +147,20 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
 					}
 					extra = append(extra, agent.DecorateTool(tool, desc, nil))
-					allNames = append(allNames, t.Name())
 					serverTools[m.Name] = append(serverTools[m.Name], t.Name())
 					if directVisible && !skillGated {
-						// directly visible and not gated → available from session start
+						// Directly visible and not gated → first-class: the operator bound this
+						// server to the agent on purpose, so the schema ships with the session.
+						// Deferring it costs a SearchExtraTools round-trip and lets the deferred
+						// block steer the model to bash instead of the purpose-built tool.
 						globalNames = append(globalNames, t.Name())
 						globalSet[t.Name()] = true
+					} else {
+						// Skill-gated → deferred: the name is advertised in the block, the schema
+						// stays withheld, and unlockSkill makes it callable.
+						allNames = append(allNames, t.Name())
+						deferredGlobals = append(deferredGlobals, t.Name())
 					}
-					// skill-gated tools stay out of globalNames; unlocked via unlockSkill()
 				}
 			}
 		}
@@ -213,6 +219,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				}
 				allNames = append(allNames, name)       // schema withheld from the prompt
 				globalNames = append(globalNames, name) // advertised in the deferred block
+				deferredGlobals = append(deferredGlobals, name)
 				globalSet[name] = true
 				if unlock != nil {
 					unlock.Add(name) // global deferred → callable from the start
@@ -239,10 +246,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		}
 		slices.Sort(allNames)
 		slices.Sort(globalNames)
+		slices.Sort(deferredGlobals)
 		def := agent.DeferredInfo{
 			SSRFVerificationGuidance: ssrfGuidance,
 			Deferred:                 allNames,
-			GlobalNames:              globalNames,
+			GlobalNames:              deferredGlobals, // only names whose schema is actually withheld
 			Unlock:                   unlock,
 			UnlockSkill:              unlockSkill,
 			SkillIndex:               agent.SkillIndexBlock(skillNames),

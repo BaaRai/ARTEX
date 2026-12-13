@@ -3,6 +3,9 @@ package server
 import (
 	"context"
 	"log/slog"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -320,7 +323,21 @@ func (s *Server) poolChain(headID int64, headProv llm.Provider, headCfg agent.Co
 	if len(members) < 2 {
 		return nil // nothing to fail over to
 	}
-	return llmpool.New(members, s.llmHealth)
+	pool := llmpool.New(members, s.llmHealth)
+	pool.SetMaxInflight(llmMaxInflight())
+	return pool
+}
+
+// llmMaxInflight reads ARTEX_LLM_MAX_INFLIGHT: the cap on concurrent LLM
+// requests across the whole failover chain, so twenty agents cannot open twenty
+// streams at once. Zero or unset leaves it unlimited, which is the previous
+// behavior.
+func llmMaxInflight() int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ARTEX_LLM_MAX_INFLIGHT")))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 // poolForActive wraps the globally-active provider in the failover chain. Returns
@@ -328,7 +345,9 @@ func (s *Server) poolChain(headID int64, headProv llm.Provider, headCfg agent.Co
 func (s *Server) poolForActive(activeID int64, prov llm.Provider, cfg agent.Config) llm.Provider {
 	pool := s.poolChain(activeID, prov, cfg)
 	if pool == nil {
-		return prov
+		// No failover chain: still cap concurrency, or the cap would vanish on a
+		// one-profile install.
+		return llmpool.Limit(prov, llmMaxInflight())
 	}
 	names := make([]string, 0, len(pool.Members()))
 	for _, m := range pool.Members() {
@@ -344,12 +363,12 @@ func (s *Server) poolForActive(activeID int64, prov llm.Provider, cfg agent.Conf
 // default and the documented precedence.
 func (s *Server) poolForBinding(id int64, prov llm.Provider, cfg agent.Config) llm.Provider {
 	if s.m == nil || !s.m.LLMPoolEnabled() || !s.m.LLMPoolBindFallback() {
-		return prov
+		return llmpool.Limit(prov, llmMaxInflight())
 	}
 	if pool := s.poolChain(id, prov, cfg); pool != nil {
 		return pool
 	}
-	return prov
+	return llmpool.Limit(prov, llmMaxInflight())
 }
 
 // LLMPoolMemberStatus is one chain entry as shown in the UI.
