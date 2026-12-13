@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -50,6 +51,9 @@ func TestSandboxRunRecordsProxy(t *testing.T) {
 			t.Errorf("%s is not recorded as task 9001's proxy", h)
 		}
 	}
+	if hosts := sandboxProxyHosts(9001); !slices.Equal(hosts, []string{"172.29.0.2"}) {
+		t.Errorf("sandboxProxyHosts(9001) = %q, want the reported address for the target gate", hosts)
+	}
 	execReportingProxy(t, "retest-9002", "172.30.0.2")
 	if _, ok := sandboxProxies["retest-9002"]; ok {
 		t.Error("a retest sandbox was recorded")
@@ -70,6 +74,49 @@ func TestSandboxProxyRotationReplacesOldAddress(t *testing.T) {
 	}
 	if !isSandboxProxy(9004, "artex-egress-9004:3128") {
 		t.Fatal("stable proxy name was lost after rotation")
+	}
+	if hosts := sandboxProxyHosts(9004); !slices.Equal(hosts, []string{"192.0.2.22"}) {
+		t.Fatalf("sandboxProxyHosts(9004) = %q, want only the new address for the target gate", hosts)
+	}
+}
+
+// A sandboxed run gives the target gate the address the runner reported, so a
+// worker command naming it on a proxy port needs no approval.
+func TestSandboxRunExemptsReportedProxyAddressPG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("sandbox proxy address", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	id := strconv.FormatInt(task.ID, 10)
+	other := strconv.FormatInt(task.ID+1_000_000, 10)
+	t.Cleanup(func() {
+		sandboxProxyMu.Lock()
+		delete(sandboxProxies, other)
+		sandboxProxyMu.Unlock()
+	})
+	execReportingProxy(t, other, "172.29.0.9")
+	execReportingProxy(t, id, "172.29.0.2")
+	if hosts := sandboxProxyHosts(task.ID); slices.Contains(hosts, "172.29.0.9") {
+		t.Fatalf("sandboxProxyHosts(%d) = %q, includes another task's proxy address", task.ID, hosts)
+	}
+	scope := gatedScope(t, d, id)
+	ctx := WithSandboxRunInfo(intercept.WithTargetScope(t.Context(), scope), SandboxRunInfo{TaskID: id})
+	check := func(addr string) []intercept.TargetRequest {
+		input, _ := json.Marshal(map[string]string{"command": "curl -x http://" + addr + ":3128 https://app.invalid/"})
+		reqs, res := scope.Interceptor.CheckTargets(ctx, scope, "shell_open", input)
+		if res.Code != "" {
+			t.Fatalf("%s: result=%+v", addr, res)
+		}
+		return reqs
+	}
+	if reqs := check("172.29.0.2"); len(reqs) != 1 || reqs[0].Host != "app.invalid" {
+		t.Fatalf("own proxy address: requests=%+v, want only app.invalid", reqs)
+	}
+	if reqs := check("172.29.0.9"); !slices.ContainsFunc(reqs, func(r intercept.TargetRequest) bool { return r.Host == "172.29.0.9" && r.Port == 3128 }) {
+		t.Fatalf("another task's proxy address: requests=%+v, want 172.29.0.9:3128 requested", reqs)
 	}
 }
 

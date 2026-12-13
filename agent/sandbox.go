@@ -115,6 +115,7 @@ func WithSandboxRunInfo(ctx context.Context, info SandboxRunInfo) context.Contex
 	if SandboxRequired() && info.TaskID != "" {
 		ctx = intercept.WithRuntimeEgress(ctx)
 		recordSandboxProxyName(info.TaskID, sandbox.ProxyName(info.TaskID))
+		ctx = intercept.WithOwnProxyHosts(ctx, sandboxProxyHosts)
 	}
 	return context.WithValue(ctx, sandboxCtxKey{}, info)
 }
