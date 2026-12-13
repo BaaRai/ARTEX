@@ -34,7 +34,7 @@ func TestRenderNoiseProfileTable(t *testing.T) {
 		for _, want := range []string{
 			noiseProfileHeader + c.name,
 			fmt.Sprintf("- nmap: %s --max-rate %d --max-retries %s", c.timing, c.rps, c.retries),
-			fmt.Sprintf("- nuclei: -rate-limit %d -c %d", c.rps, c.conc),
+			fmt.Sprintf("- nuclei: the ARTEX shim injects -duc -no-interactsh -rate-limit %d -c %d and writes -jsonl to a generated file announced as ARTEX_NUCLEI_OUTPUT=<path> on stderr; ingest that path with ingest_scan_output (format nuclei-jsonl). Do not pass -ut/--update-templates.", c.rps, c.conc),
 			fmt.Sprintf("- httpx: -rl %d -t %d", c.rps, c.conc),
 			fmt.Sprintf("- katana: -rl %d -c %d", c.rps, c.conc),
 			fmt.Sprintf("- ffuf: -rate %d -t %d", c.rps, c.conc),

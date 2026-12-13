@@ -2674,6 +2674,13 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 	if u.Opaque != "" {
 		return nil, &modelURLRefusalError{msg: fmt.Sprintf("invalid %s URL", role)}
 	}
+	// Credential-bearing userinfo in an endpoint/redirect URL would be
+	// logged and echoed verbatim (and evades the host allowlist model).
+	// Proxies legitimately carry userinfo and are masked at every log/UI
+	// surface, so they are the one exception.
+	if u.User != nil && role != "proxy" {
+		return nil, &modelURLRefusalError{msg: fmt.Sprintf("%s URL must not contain credentials", role)}
+	}
 	port, ok := urlEffectivePort(u)
 	if !ok {
 		return nil, &modelURLRefusalError{msg: fmt.Sprintf("invalid %s URL", role)}

@@ -151,6 +151,9 @@ type LLMRecord struct {
 	// records written before this was added, or when the call never reached HTTP.
 	RawRequest  string `json:"raw_request,omitempty"`
 	RawResponse string `json:"raw_response,omitempty"`
+	// KeyIndex is the zero-based keyring index that served the call
+	// (nil = single-key/env path or unreported). Never key material.
+	KeyIndex *int `json:"key_index,omitempty"`
 }
 
 // EnsureLLMRecordsTable creates the llm_records table if it does not exist, by
@@ -165,12 +168,12 @@ func (d *DB) EnsureLLMRecordsTable() error {
 // InsertLLMRecord stores one LLM call record.
 func (d *DB) InsertLLMRecord(r *LLMRecord) error {
 	_, err := d.Exec(`
-INSERT INTO llm_records(model, profile_name, session_id, task_id, worker, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, error, request_body, response_body, raw_request, raw_response)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+INSERT INTO llm_records(model, profile_name, session_id, task_id, worker, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, error, request_body, response_body, raw_request, raw_response, key_index)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
 		r.Model, nullIfEmpty(r.ProfileName), r.SessionID, nullIfEmpty(r.TaskID), nullIfEmpty(r.Worker),
 		r.LatencyMs, r.InputTokens, r.OutputTokens, r.CacheRead, r.CacheWrite,
 		r.Status, nullIfEmpty(r.Error), nullIfEmpty(r.RequestBody), nullIfEmpty(r.ResponseBody),
-		nullIfEmpty(r.RawRequest), nullIfEmpty(r.RawResponse))
+		nullIfEmpty(r.RawRequest), nullIfEmpty(r.RawResponse), r.KeyIndex)
 	return err
 }
 
@@ -210,7 +213,7 @@ func (d *DB) ListLLMRecords(model, session, task string, page, size int) ([]LLMR
 
 	dataQ := `SELECT id, ts, COALESCE(model,''), COALESCE(profile_name,''), COALESCE(session_id,''), COALESCE(task_id,''), COALESCE(worker,''),
 		COALESCE(latency_ms,0), COALESCE(input_tokens,0), COALESCE(output_tokens,0), COALESCE(cache_read,0), COALESCE(cache_write,0),
-		COALESCE(status,''), COALESCE(error,'')
+		COALESCE(status,''), COALESCE(error,''), key_index
 		FROM llm_records ` + where + ` ORDER BY id DESC LIMIT $` + fmt.Sprintf("%d", argN) + ` OFFSET $` + fmt.Sprintf("%d", argN+1)
 	args = append(args, size, offset)
 
@@ -224,7 +227,7 @@ func (d *DB) ListLLMRecords(model, session, task string, page, size int) ([]LLMR
 	for rows.Next() {
 		var r LLMRecord
 		if err := rows.Scan(&r.ID, &r.Ts, &r.Model, &r.ProfileName, &r.SessionID, &r.TaskID, &r.Worker, &r.LatencyMs,
-			&r.InputTokens, &r.OutputTokens, &r.CacheRead, &r.CacheWrite, &r.Status, &r.Error); err != nil {
+			&r.InputTokens, &r.OutputTokens, &r.CacheRead, &r.CacheWrite, &r.Status, &r.Error, &r.KeyIndex); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, r)
@@ -286,11 +289,11 @@ func (d *DB) GetLLMRecord(id int64) (*LLMRecord, error) {
 	var reqBody, respBody, rawReq, rawResp sql.NullString
 	err := d.QueryRow(`SELECT id, ts, COALESCE(model,''), COALESCE(profile_name,''), COALESCE(session_id,''), COALESCE(task_id,''), COALESCE(worker,''),
 		COALESCE(latency_ms,0), COALESCE(input_tokens,0), COALESCE(output_tokens,0), COALESCE(cache_read,0), COALESCE(cache_write,0),
-		COALESCE(status,''), COALESCE(error,''), request_body, response_body, raw_request, raw_response
+		COALESCE(status,''), COALESCE(error,''), request_body, response_body, raw_request, raw_response, key_index
 		FROM llm_records WHERE id=$1`, id).
 		Scan(&r.ID, &r.Ts, &r.Model, &r.ProfileName, &r.SessionID, &r.TaskID, &r.Worker, &r.LatencyMs,
 			&r.InputTokens, &r.OutputTokens, &r.CacheRead, &r.CacheWrite, &r.Status, &r.Error,
-			&reqBody, &respBody, &rawReq, &rawResp)
+			&reqBody, &respBody, &rawReq, &rawResp, &r.KeyIndex)
 	if err != nil {
 		return nil, err
 	}

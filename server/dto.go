@@ -665,22 +665,59 @@ func agentDTOs(in []*db.Agent) []AgentDTO {
 
 // ---- LLMProfile (frontend "LLMProfile") — string id ----
 
+// LLMProfileKeyDTO is one masked keyring entry in profile JSON: the …last4
+// hint only, never the secret (db.LLMProfileKey.APIKey is never copied here).
+type LLMProfileKeyDTO struct {
+	ID            int64      `json:"id"`
+	Label         string     `json:"label"`
+	Hint          string     `json:"hint"`
+	Enabled       bool       `json:"enabled"`
+	CreatedAt     time.Time  `json:"created_at"`
+	LastUsedAt    *time.Time `json:"last_used_at"`
+	CooldownUntil *time.Time `json:"cooldown_until"`
+	FailCount     int        `json:"fail_count"`
+}
+
+func llmProfileKeyDTO(k *db.LLMProfileKey) LLMProfileKeyDTO {
+	return LLMProfileKeyDTO{
+		ID:            k.ID,
+		Label:         k.Label,
+		Hint:          k.APIKeyHint,
+		Enabled:       k.Enabled,
+		CreatedAt:     k.CreatedAt,
+		LastUsedAt:    k.LastUsedAt,
+		CooldownUntil: k.CooldownUntil,
+		FailCount:     k.FailCount,
+	}
+}
+
+func llmProfileKeyDTOs(in []*db.LLMProfileKey) []LLMProfileKeyDTO {
+	out := make([]LLMProfileKeyDTO, 0, len(in))
+	for _, k := range in {
+		out = append(out, llmProfileKeyDTO(k))
+	}
+	return out
+}
+
 type LLMProfileDTO struct {
 	llmpolicy.Options
-	ID              string  `json:"id"`
-	Name            string  `json:"name"`
-	Format          string  `json:"format"`
-	BaseURL         string  `json:"base_url,omitempty"`
-	Proxy           string  `json:"proxy,omitempty"` // masked: the placeholder when set
-	ProxySet        bool    `json:"proxy_set"`
-	Model           string  `json:"model"`
-	APIKeyHint      string  `json:"api_key_hint,omitempty"`
-	RatePerSecond   float64 `json:"rate_per_second"`
-	RatePerMinute   float64 `json:"rate_per_minute"`
-	ContextWindowK  int     `json:"context_window_k"`
-	ThinkingType    string  `json:"thinking_type"`
-	ReasoningEffort string  `json:"reasoning_effort"`
-	IsDefault       bool    `json:"is_default"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Format     string `json:"format"`
+	BaseURL    string `json:"base_url,omitempty"`
+	Proxy      string `json:"proxy,omitempty"` // masked: the placeholder when set
+	ProxySet   bool   `json:"proxy_set"`
+	Model      string `json:"model"`
+	APIKeyHint string `json:"api_key_hint,omitempty"`
+	// Keyring rows (masked: hint only, never secrets). Always present ([] when
+	// the profile uses only the legacy single api_key, whose hint is above).
+	APIKeys         []LLMProfileKeyDTO `json:"api_keys"`
+	RatePerSecond   float64            `json:"rate_per_second"`
+	RatePerMinute   float64            `json:"rate_per_minute"`
+	ContextWindowK  int                `json:"context_window_k"`
+	ThinkingType    string             `json:"thinking_type"`
+	ReasoningEffort string             `json:"reasoning_effort"`
+	IsDefault       bool               `json:"is_default"`
 	// Pooling (failover) parameters: higher priority is picked first (the active
 	// profile is always the chain head); pool_exclude=true excludes it as a failover target, though agents/tasks can still bind it explicitly.
 	Priority    int  `json:"priority"`
@@ -720,6 +757,7 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		ProxySet:         p.Proxy != "",
 		Model:            p.Model,
 		APIKeyHint:       p.APIKeyHint,
+		APIKeys:          llmProfileKeyDTOs(p.APIKeys),
 		RatePerSecond:    p.RatePerSecond,
 		RatePerMinute:    p.RatePerMinute,
 		ContextWindowK:   p.ContextWindowK,

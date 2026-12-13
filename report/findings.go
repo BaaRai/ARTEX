@@ -66,7 +66,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 
 	if len(items) == 0 {
 		b.WriteString("_No matching vulnerabilities._\n")
-		return b.String()
+		return scrubReportText(b.String())
 	}
 
 	b.WriteString("## Vulnerability Details\n\n")
@@ -94,7 +94,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		b.WriteString(findingTrafficMarkdown(f, false))
 		b.WriteString("---\n\n")
 	}
-	return b.String()
+	return scrubReportText(b.String())
 }
 
 // SingleFindingMarkdown renders a single vulnerability as a standalone Markdown (used for "one file per vulnerability" packaging).
@@ -123,7 +123,7 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 	b.WriteString(qualityNarrative(q))
 	b.WriteString(detailedReportFull(f.Report, "## Detailed Report"))
 	b.WriteString(findingTrafficMarkdown(f, true))
-	return b.String()
+	return scrubReportText(b.String())
 }
 
 var unsafeFilenameChars = regexp.MustCompile(`[^\p{Han}\p{L}\p{N}._-]+`)
@@ -221,7 +221,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			csvCell(nz(f.ReportState, "none")),
 			csvCell(f.TaskDescription),
 			csvCell(f.CreatedAt.Format("2006-01-02 15:04:05")),
-			csvCell(strings.TrimSpace(f.Summary)),
+			csvCell(scrubReportText(strings.TrimSpace(f.Summary))),
 			fmt.Sprint(len(f.TrafficBindings)),
 			csvCell(findingTrafficIDs(f)),
 		})

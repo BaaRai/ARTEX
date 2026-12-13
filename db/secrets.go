@@ -47,6 +47,19 @@ func (c secretColumn) aad() string {
 	return c.table + "." + c.col
 }
 
+// rowBoundKeys reports whether this column's AAD is bound to the row's
+// identity (profile + key id for llm_profile_keys): ciphertext moved to
+// another row/profile then fails authentication instead of decrypting to
+// a valid key for the wrong profile's endpoint.
+func (c secretColumn) rowBound() bool { return c == colLLMProfileKey }
+
+func (c secretColumn) aadFor(profileID, id int64) string {
+	if c.rowBound() {
+		return fmt.Sprintf("%s:%d:%d", c.aad(), profileID, id)
+	}
+	return c.aad()
+}
+
 // rowFilter limits a settings entry to its own row; the key is a code-owned
 // constant from secretSettingKeys, never input. tools.exec covers the
 // user-created tools only: the seeds rewrite the built-in rows in clear.
@@ -77,12 +90,13 @@ func (c secretColumn) valueExpr() string {
 }
 
 var (
-	colLLMKey      = secretColumn{"llm_profiles", "api_key", false, ""}
-	colLLMProxy    = secretColumn{"llm_profiles", "proxy", false, ""} // may carry user:pass
-	colLLMHeaders  = secretColumn{"llm_profiles", "custom_headers", false, ""}
-	colMCPEnv      = secretColumn{"mcp_servers", "env", true, ""}
-	colCredPass    = secretColumn{"task_credentials", "password", false, ""}
-	colNotifConfig = secretColumn{"notification_channels", "config", true, ""}
+	colLLMKey        = secretColumn{"llm_profiles", "api_key", false, ""}
+	colLLMProfileKey = secretColumn{"llm_profile_keys", "api_key", false, ""}
+	colLLMProxy      = secretColumn{"llm_profiles", "proxy", false, ""} // may carry user:pass
+	colLLMHeaders    = secretColumn{"llm_profiles", "custom_headers", false, ""}
+	colMCPEnv        = secretColumn{"mcp_servers", "env", true, ""}
+	colCredPass      = secretColumn{"task_credentials", "password", false, ""}
+	colNotifConfig   = secretColumn{"notification_channels", "config", true, ""}
 	// Inbound chat bridges: the config carries the bot token.
 	colChatBridgeConfig = secretColumn{"chat_bridges", "config", true, ""}
 	colToolExec         = secretColumn{"tools", "exec", true, ""} // system=false rows: headers, proxy, body, code, command
@@ -98,7 +112,7 @@ var (
 	colHookSource      = secretColumn{"traffic_tamper_hooks", "source", false, ""}
 	colHookVerMatchers = secretColumn{"traffic_tamper_hook_versions", "matchers", true, ""}
 	colHookVerSource   = secretColumn{"traffic_tamper_hook_versions", "source", false, ""}
-	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress}, secretSettingColumns()...)
+	secretColumns      = append([]secretColumn{colLLMKey, colLLMProfileKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress}, secretSettingColumns()...)
 )
 
 // secretSettingKeys are the settings stored encrypted, AAD "settings.<key>".
@@ -253,6 +267,39 @@ func (b *secretBox) open(c secretColumn, v string) (string, error) {
 
 var errNoSecretKey = errors.New("secrets at rest: key not initialized")
 
+// sealSecretRow/openSecretRow are sealSecret/openSecret with the
+// row-bound AAD (see aadFor). Row-bound columns are never JSON.
+func sealSecretRow(c secretColumn, profileID, id int64, v string) (string, error) {
+	if b := activeSecretBox.Load(); b != nil {
+		return b.encrypt(c.aadFor(profileID, id), v)
+	}
+	return "", errNoSecretKey
+}
+
+func openSecretRow(c secretColumn, profileID, id int64, v string) (string, error) {
+	if !isSealed(c, v) {
+		return v, nil
+	}
+	if b := activeSecretBox.Load(); b != nil {
+		// Row AAD first, legacy table AAD as fallback for rows sealed
+		// before row-binding (backfill re-seals them at startup).
+		return b.decryptRowBound(c, profileID, id, v)
+	}
+	return "", errNoSecretKey
+}
+
+// decryptRowBound decrypts with the row-bound AAD, falling back to the
+// legacy table AAD so rows sealed before row-binding (dev databases from
+// before this change) still open — backfillSecrets re-seals them under
+// the row AAD at startup, after which the fallback never triggers.
+func (b *secretBox) decryptRowBound(c secretColumn, profileID, id int64, v string) (string, error) {
+	plain, err := b.decrypt(c.aadFor(profileID, id), v)
+	if err == nil {
+		return plain, nil
+	}
+	return b.decrypt(c.aad(), v)
+}
+
 // sealSecret encrypts a value before it is written to column c.
 func sealSecret(c secretColumn, v string) (string, error) {
 	if b := activeSecretBox.Load(); b != nil {
@@ -301,10 +348,20 @@ func (d *DB) InitSecrets(keyDir string) error {
 		}
 		// A key other than the one that sealed the data fails here, at startup.
 		for _, c := range secretColumns {
-			var v string
-			err := conn.QueryRowContext(ctx, `SELECT `+c.valueExpr()+` FROM `+c.table+` WHERE `+c.valueExpr()+` LIKE 'enc:v1:%'`+c.rowFilter()+` LIMIT 1`).Scan(&v)
-			if err == nil {
-				_, err = box.decrypt(c.aad(), v)
+			var err error
+			if c.rowBound() {
+				var profileID, id int64
+				var v string
+				err = conn.QueryRowContext(ctx, `SELECT profile_id,id,`+c.valueExpr()+` FROM `+c.table+` WHERE `+c.valueExpr()+` LIKE 'enc:v1:%'`+c.rowFilter()+` LIMIT 1`).Scan(&profileID, &id, &v)
+				if err == nil {
+					_, err = box.decryptRowBound(c, profileID, id, v)
+				}
+			} else {
+				var v string
+				err = conn.QueryRowContext(ctx, `SELECT `+c.valueExpr()+` FROM `+c.table+` WHERE `+c.valueExpr()+` LIKE 'enc:v1:%'`+c.rowFilter()+` LIMIT 1`).Scan(&v)
+				if err == nil {
+					_, err = box.decrypt(c.aad(), v)
+				}
 			}
 			if err != nil && err != sql.ErrNoRows {
 				return fmt.Errorf("secret key check: %w", err)
@@ -385,20 +442,56 @@ func backfillSecrets(ctx context.Context, conn *sql.Conn, box *secretBox) (int, 
 	for _, c := range secretColumns {
 		var ids []any // int64 ids, or the settings key
 		var olds, news []string
-		rows, err := conn.QueryContext(ctx, `SELECT `+c.idCol()+`, `+c.col+`::text FROM `+c.table+` WHERE `+c.col+` IS NOT NULL`+c.rowFilter())
+		sel := `SELECT ` + c.idCol() + `, ` + c.col + `::text FROM ` + c.table + ` WHERE ` + c.col + ` IS NOT NULL` + c.rowFilter()
+		if c.rowBound() {
+			sel = `SELECT profile_id, ` + c.idCol() + `, ` + c.col + `::text FROM ` + c.table + ` WHERE ` + c.col + ` IS NOT NULL` + c.rowFilter()
+		}
+		rows, err := conn.QueryContext(ctx, sel)
 		if err != nil {
 			return total, err
 		}
 		for rows.Next() {
 			var id any
 			var old string
-			if err = rows.Scan(&id, &old); err != nil {
+			var profileID int64
+			if c.rowBound() {
+				err = rows.Scan(&profileID, &id, &old)
+			} else {
+				err = rows.Scan(&id, &old)
+			}
+			if err != nil {
 				break
 			}
 			if isSealed(c, old) {
+				if !c.rowBound() {
+					continue
+				}
+				// Row-bound column: already-bound values are done; a
+				// legacy-AAD value is migrated by re-sealing under the
+				// row AAD below.
+				if _, derr := box.decrypt(c.aadFor(profileID, id.(int64)), old); derr == nil {
+					continue
+				}
+				plain, derr := box.decrypt(c.aad(), old)
+				if derr != nil {
+					err = fmt.Errorf("backfill %s id=%v: %w", c.aad(), id, derr)
+					break
+				}
+				nv, serr := box.encrypt(c.aadFor(profileID, id.(int64)), plain)
+				if serr != nil {
+					err = fmt.Errorf("backfill %s id=%v: %w", c.aad(), id, serr)
+					break
+				}
+				ids, olds, news = append(ids, id), append(olds, old), append(news, nv)
 				continue
 			}
-			nv, serr := box.seal(c, old)
+			var nv string
+			var serr error
+			if c.rowBound() {
+				nv, serr = box.encrypt(c.aadFor(profileID, id.(int64)), old)
+			} else {
+				nv, serr = box.seal(c, old)
+			}
 			if serr != nil {
 				err = fmt.Errorf("backfill %s id=%v: %w", c.aad(), id, serr)
 				break
@@ -475,20 +568,34 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 				newValue string
 			}
 			var updates []rowUpdate
-			rows, err := tx.QueryContext(ctx, `SELECT `+c.idCol()+`, `+c.col+`::text FROM `+c.table+` WHERE `+c.col+` IS NOT NULL`+c.rowFilter())
+			sel := `SELECT ` + c.idCol() + `, ` + c.col + `::text FROM ` + c.table + ` WHERE ` + c.col + ` IS NOT NULL` + c.rowFilter()
+			if c.rowBound() {
+				sel = `SELECT profile_id, ` + c.idCol() + `, ` + c.col + `::text FROM ` + c.table + ` WHERE ` + c.col + ` IS NOT NULL` + c.rowFilter()
+			}
+			rows, err := tx.QueryContext(ctx, sel)
 			if err != nil {
 				return fmt.Errorf("scan %s: %w", c.aad(), err)
 			}
 			for rows.Next() {
 				var id any
 				var raw string
-				if err := rows.Scan(&id, &raw); err != nil {
+				var profileID int64
+				if c.rowBound() {
+					err = rows.Scan(&profileID, &id, &raw)
+				} else {
+					err = rows.Scan(&id, &raw)
+				}
+				if err != nil {
 					rows.Close()
 					return fmt.Errorf("scan %s: %w", c.aad(), err)
 				}
 				var plain string
 				if isSealed(c, raw) {
-					plain, err = oldBox.open(c, raw)
+					if c.rowBound() {
+						plain, err = oldBox.decryptRowBound(c, profileID, id.(int64), raw)
+					} else {
+						plain, err = oldBox.open(c, raw)
+					}
 					if err != nil {
 						rows.Close()
 						return fmt.Errorf("decrypt %s id=%v with old key: %w", c.aad(), id, err)
@@ -496,7 +603,12 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 				} else {
 					plain = raw
 				}
-				resealed, err := newBox.seal(c, plain)
+				var resealed string
+				if c.rowBound() {
+					resealed, err = newBox.encrypt(c.aadFor(profileID, id.(int64)), plain)
+				} else {
+					resealed, err = newBox.seal(c, plain)
+				}
 				if err != nil {
 					rows.Close()
 					return fmt.Errorf("re-encrypt %s id=%v with new key: %w", c.aad(), id, err)

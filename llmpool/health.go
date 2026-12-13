@@ -13,6 +13,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/config"
 )
 
 // backoff is the cooling-off ladder, indexed by trip count: the 1st trip cools
@@ -145,7 +147,9 @@ func (r *Registry) Trip(id int64, errMsg string, hard bool) (tripped bool) {
 		r.m[id] = st
 	}
 	st.Fails++
-	st.LastError = errMsg
+	// LastError persists to llm_profile_health and is served in pool
+	// status: scrub credential shapes a provider error may echo.
+	st.LastError = config.RedactSecrets(errMsg)
 	st.LastAt = time.Now()
 	softTrip := r.tripAfter()
 	if hard || (softTrip > 0 && st.Fails >= softTrip) {

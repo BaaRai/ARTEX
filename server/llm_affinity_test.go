@@ -176,7 +176,7 @@ func TestProfileAffinityAPICompatibility(t *testing.T) {
 				t.Fatal("load saved profile")
 			}
 			if tc.status != 200 {
-				if saved != before {
+				if !llmConfigEqual(saved, before) {
 					t.Fatal("rejected request changed the profile")
 				}
 				return

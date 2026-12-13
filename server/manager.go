@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -603,6 +604,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		}
 		if tr != nil {
 			m.traffic = tr
+			tr.SetPassthroughGuard(m.isPlatformEndpointHost)
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind ARTEX_TAMPER_HOOKS_ENABLED=1
 			if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
@@ -1297,6 +1299,31 @@ var searchBackendEndpoints = map[string]string{
 	"brave-free": "https://api.search.brave.com",
 	"tavily":     "https://api.tavily.com",
 	"keenable":   "https://api.keenable.ai",
+}
+
+// isPlatformEndpointHost reports whether host is one of the platform's own
+// service endpoints (targetGateEndpoints), used to veto MITM passthrough
+// for them: tunneling ARTEX's own LLM/search/proxy traffic would blind the
+// audit trail. Read live on every call so config changes apply at once.
+func (m *Manager) isPlatformEndpointHost(host string) bool {
+	for _, ep := range m.targetGateEndpoints() {
+		ep = strings.TrimSpace(ep)
+		if ep == "" {
+			continue
+		}
+		h := ""
+		if u, err := url.Parse(ep); err == nil && u.Hostname() != "" {
+			h = u.Hostname()
+		} else if hh, _, err := net.SplitHostPort(ep); err == nil {
+			h = hh
+		} else {
+			h = ep
+		}
+		if strings.EqualFold(h, host) {
+			return true
+		}
+	}
+	return false
 }
 
 // targetGateEndpoints lists the endpoints of the platform's own services, which

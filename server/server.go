@@ -508,22 +508,9 @@ func (s *Server) agentRunSeconds(key string) int {
 	return a.RunSecs
 }
 
-// loadLLMConfig reads the active LLM profile from PG (llm_profiles).
-func (s *Server) loadLLMConfig() (agent.Config, bool) {
-	p, err := s.m.pg.ActiveProfile()
-	if err != nil || p == nil {
-		return agent.Config{}, false
-	}
-	cfg, ok := configFromProfile(p)
-	s.applyProfileRetry(&cfg, p)
-	if ok {
-		s.cfgMu.Lock()
-		s.llmProf = p.Name
-		s.cfgMu.Unlock()
-	}
-	return cfg, ok
-}
-
+// configFromProfile builds an agent.Config from a stored profile's legacy
+// scalar key (keyring rows are applied by applyProfileKeyring at the
+// loader call sites). ok=false when a key-requiring format has no key.
 func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
@@ -540,6 +527,35 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false
 	}
+	return cfg, true
+}
+
+// loadLLMConfig reads the active LLM profile from PG (llm_profiles).
+func (s *Server) loadLLMConfig() (agent.Config, bool) {
+	p, err := s.m.pg.ActiveProfile()
+	if err != nil || p == nil {
+		return agent.Config{}, false
+	}
+	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	s.applyProfileKeyring(&cfg, p)
+	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
+	cfg.ContextWindowK = p.ContextWindowK
+	cfg.ThinkingType = p.ThinkingType
+	cfg.ReasoningEffort = p.ReasoningEffort
+	cfg.Stream = p.Streaming
+	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
+	cfg.SessionHeaderKey = p.SessionHeaderKey
+	cfg.UserAgent = p.UserAgent
+	cfg.CustomHeaders = p.CustomHeaders
+	cfg.Options = p.Options
+	s.applyProfileRetry(&cfg, p)
+	// Ollama profiles run keyless (local server); the other formats need a key.
+	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
+		return cfg, false
+	}
+	s.cfgMu.Lock()
+	s.llmProf = p.Name
+	s.cfgMu.Unlock()
 	return cfg, true
 }
 
@@ -640,7 +656,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	// A persisted active profile must use the same cached provider as task chains
 	// and Agent bindings, otherwise each path owns a separate rate limiter.
 	if active, _ := s.m.pg.ActiveProfile(); active != nil {
-		if activeCfg, ok := s.loadProfileConfig(active.ID); ok && activeCfg == cfg {
+		if activeCfg, ok := s.loadProfileConfig(active.ID); ok && llmConfigEqual(activeCfg, cfg) {
 			prov, _, _ = s.providerForProfile(active.ID)
 			healthID = active.ID
 		}
@@ -710,6 +726,7 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 		return agent.Config{}, false
 	}
 	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	s.applyProfileKeyring(&cfg, p)
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
 	cfg.ContextWindowK = p.ContextWindowK
 	cfg.ThinkingType = p.ThinkingType
@@ -1155,6 +1172,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/llm/profiles", perm.Authenticated, s.pgSaveProfile)
 	s.handle(mux, "DELETE /api/llm/profiles/{id}", perm.Authenticated, s.pgDeleteProfile)
 	s.handle(mux, "POST /api/llm/profiles/active", perm.Authenticated, s.pgActivateProfile)
+	s.handle(mux, "POST /api/llm/profiles/{id}/keys", perm.Authenticated, s.pgCreateProfileKey)
+	s.handle(mux, "PATCH /api/llm/profiles/{id}/keys/{keyId}", perm.Authenticated, s.pgUpdateProfileKey)
+	s.handle(mux, "DELETE /api/llm/profiles/{id}/keys/{keyId}", perm.Authenticated, s.pgDeleteProfileKey)
+	s.handle(mux, "POST /api/llm/profiles/{id}/keys/{keyId}/test", perm.Authenticated, s.pgTestProfileKey)
 	s.handle(mux, "GET /api/llm/retry-policy", perm.Authenticated, s.pgGetLLMRetryPolicy)
 	s.handle(mux, "POST /api/llm/retry-policy", perm.Authenticated, s.pgSaveLLMRetryPolicy)
 	s.handle(mux, "GET /api/llm/pool", perm.Authenticated, s.pgLLMPoolStatus)
@@ -1948,12 +1969,14 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// is a runtime concern.
 	lat, reply, err := agent.TestConnection(r.Context(), cfg)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		// A gateway error can echo the presented credential; scrub the
+		// resolved key (form/stored/global) plus credential shapes.
+		writeJSON(w, 200, map[string]any{"ok": false, "error": scrubLLMError(err.Error(), cfg.APIKey)})
 		return
 	}
 	// Return the model's actual reply so a "passed" test has evidence: you can see it really spoke, not just an HTTP 200.
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(reply),
+		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(scrubLLMError(reply, cfg.APIKey)),
 		"policy": func() llmpolicy.Policy { p, _ := cfg.CachePolicy(); return p }(),
 	})
 }
@@ -3921,15 +3944,16 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 		proxy = tr.ProxyAddr()
 	}
 	writeJSON(w, 200, map[string]any{
-		"enabled":   enabled, // reflect the capture toggle
-		"proxy":     proxy,
-		"count":     count,   // total recorded (unfiltered)
-		"total":     matched, // rows matching the current filter (for pagination)
-		"page":      page,
-		"size":      size,
-		"exchanges": trafficDTOs(ex),
-		"rewrite":   tr.RewriteStats(),
-		"legacy":    traffic.LegacyUsage(),
+		"enabled":           enabled, // reflect the capture toggle
+		"proxy":             proxy,
+		"count":             count,   // total recorded (unfiltered)
+		"total":             matched, // rows matching the current filter (for pagination)
+		"page":              page,
+		"size":              size,
+		"exchanges":         trafficDTOs(ex),
+		"rewrite":           tr.RewriteStats(),
+		"passthrough_hosts": tr.PassthroughHosts(),
+		"legacy":            traffic.LegacyUsage(),
 	})
 }
 
@@ -4376,6 +4400,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		egress.SetProfile(noise)
+		rewriteNucleiShimConfig()
 	}
 	// Triage settings are checked before either is stored. A profile id that does
 	// not exist resolves to "off" at run time, which reads as a broken dedup rather

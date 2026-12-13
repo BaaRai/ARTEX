@@ -475,7 +475,14 @@ func redactParams(raw string) string {
 // `pgpassword`, `passwd` and `auth` spellings, in any letter case.
 // Unrecognised input still runs the userinfo and keyword masks so a parse
 // failure cannot print the secret.
+// Redact is redactDSN plus bare-credential masking (RedactSecrets), so
+// every existing caller also catches keys/Bearer tokens interpolated
+// into the string being masked.
 func Redact(dsn string) string {
+	return RedactSecrets(redactDSN(dsn))
+}
+
+func redactDSN(dsn string) string {
 	if dsn == "" {
 		return dsn
 	}

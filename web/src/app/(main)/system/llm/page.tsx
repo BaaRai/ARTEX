@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import {
+  KeyRoundIcon,
   Loader2Icon,
   PlugZapIcon,
   PlusIcon,
@@ -36,10 +37,11 @@ import {
   openAICompatiblePresetSelected,
 } from "@/lib/openai-compatible";
 import { setVisibleInterval } from "@/lib/polling";
-import type { LLMPoolMember, LLMPoolStatus, LLMProfile } from "@/lib/types";
+import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMProfileKey } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { CachePolicyPreview } from "./_components/cache-policy-preview";
+import { ProfileKeysSection } from "./_components/profile-keys";
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
 import { initialLLMPageState, llmPageReducer } from "./_state/llm-page.reducer";
 import {
@@ -84,6 +86,23 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
   ollama: t("Only selectable for the openai format. Ollama's field name is fixed as max_tokens."),
 };
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1";
+const NVIDIA_NIM_BASE_URL = "https://integrate.api.nvidia.com/v1";
+const OPENAI_BASE_URL = "https://api.openai.com/v1";
+const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+
+// Provider presets for the editor: selecting one fills format + base URL (both
+// stay editable). Anthropic's current default is an empty base URL (the SDK
+// resolves the public endpoint), so its preset sets "". The preset shown is
+// derived from the current field values, so manual edits fall back to Custom.
+function providerPresetOf(format: string, baseUrl: string, compatPreset: boolean): string {
+  const b = baseUrl.trim();
+  if (format === "ollama" && b === OLLAMA_DEFAULT_BASE_URL) return "ollama";
+  if (format === "anthropic" && b === "") return "anthropic";
+  if (compatPreset && b === NVIDIA_NIM_BASE_URL) return "nvidia-nim";
+  if (compatPreset && b === OPENROUTER_BASE_URL) return "openrouter";
+  if (!compatPreset && format === "openai" && b === OPENAI_BASE_URL) return "openai";
+  return "custom";
+}
 const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: NONE, label: t("Not sent (default)") },
   { value: "low", label: "low" },
@@ -104,7 +123,10 @@ function cooldownText(secs: number) {
 // records (with polling off no new records appear, so "healthy" = no known failure).
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
-  if (!p.api_key_hint && p.format !== "ollama") {
+  // A keyring with at least one enabled key counts as configured; otherwise
+  // fall back to the legacy primary-key hint.
+  const hasKey = p.api_keys?.length ? p.api_keys.some((k) => k.enabled) : !!p.api_key_hint;
+  if (!hasKey && p.format !== "ollama") {
     return {
       label: t("No Key configured"),
       cls: "border-muted-foreground/40 text-muted-foreground",
@@ -433,6 +455,11 @@ function ProfileSheet({
   const saving = state.requests.save.pending;
   const loadingModels = state.requests.models.pending;
 
+  // Keyring size for the legacy-field hint, plus whether keys changed while
+  // the drawer was open (the list is refreshed on close in that case).
+  const [keyCount, setKeyCount] = React.useState(0);
+  const keysChangedRef = React.useRef(false);
+
   // Editing reloads the saved profile; creating resumes the unfinished draft.
   React.useEffect(() => {
     if (!open) return;
@@ -441,7 +468,45 @@ function ProfileSheet({
       form: profile ? profileFormOf(profile) : (draft.current ?? profileFormOf(null)),
       keyHint: profile?.api_key_hint ?? "",
     });
+    setKeyCount(profile?.api_keys?.length ?? 0);
+    keysChangedRef.current = false;
   }, [open, profile]);
+
+  const providerPreset = providerPresetOf(format, baseUrl, compatPreset);
+
+  function applyProviderPreset(v: string) {
+    switch (v) {
+      case "nvidia-nim":
+        dispatch({
+          type: "formFieldChanged",
+          patch: { format: "openai", baseUrl: NVIDIA_NIM_BASE_URL, compatPreset: true },
+        });
+        break;
+      case "openai":
+        dispatch({
+          type: "formFieldChanged",
+          patch: { format: "openai", baseUrl: OPENAI_BASE_URL, compatPreset: false },
+        });
+        break;
+      case "anthropic":
+        dispatch({ type: "formFieldChanged", patch: { format: "anthropic", baseUrl: "", compatPreset: false } });
+        break;
+      case "openrouter":
+        dispatch({
+          type: "formFieldChanged",
+          patch: { format: "openai", baseUrl: OPENROUTER_BASE_URL, compatPreset: true },
+        });
+        break;
+      case "ollama":
+        dispatch({
+          type: "formFieldChanged",
+          patch: { format: "ollama", baseUrl: OLLAMA_DEFAULT_BASE_URL, compatPreset: false },
+        });
+        break;
+      default:
+        break; // Custom: leave format and base URL untouched.
+    }
+  }
 
   const profileId = profile ? Number(profile.id) : undefined;
 
@@ -589,7 +654,7 @@ function ProfileSheet({
 
   let keyPlaceholder = "sk-…";
   let keyLabel = "API Key";
-  let basePlaceholder = "https://api.openai.com/v1";
+  let basePlaceholder = OPENAI_BASE_URL;
   if (format === "ollama") {
     keyPlaceholder = t("optional — a local Ollama server runs keyless");
     keyLabel = t("API Key (optional for Ollama)");
@@ -612,6 +677,9 @@ function ProfileSheet({
       open={open}
       onOpenChange={(next) => {
         if (!next && isNew) draft.current = form;
+        // Keys are saved immediately via their own endpoints; refresh the
+        // profile list (key counts) once when the drawer closes.
+        if (!next && !isNew && keysChangedRef.current && profile) onSaved(profile.id);
         onOpenChange(next);
       }}
     >
@@ -636,6 +704,26 @@ function ProfileSheet({
         </SheetHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
+          <div className="grid gap-2">
+            <Label>{t("Provider preset")}</Label>
+            <Select value={providerPreset} onValueChange={applyProviderPreset}>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="custom">{t("Custom")}</SelectItem>
+                <SelectItem value="nvidia-nim">{t("NVIDIA NIM")}</SelectItem>
+                <SelectItem value="openai">{t("OpenAI")}</SelectItem>
+                <SelectItem value="anthropic">{t("Anthropic")}</SelectItem>
+                <SelectItem value="openrouter">{t("OpenRouter")}</SelectItem>
+                <SelectItem value="ollama">{t("Ollama")}</SelectItem>
+              </SelectContent>
+            </Select>
+            <p className="text-muted-foreground text-xs">
+              {t("Selecting a preset fills in the format and base URL; both stay editable afterwards.")}
+            </p>
+          </div>
+
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-2">
               <Label htmlFor="p-name">{t("Name")}</Label>
@@ -928,7 +1016,26 @@ function ProfileSheet({
               data-1p-ignore="true"
               data-lpignore="true"
             />
+            {keyCount > 0 && (
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "This profile has a keyring (see API keys below); the primary key above is kept for compatibility and new keys are managed in the keyring.",
+                )}
+              </p>
+            )}
           </div>
+
+          {!isNew && profile && (
+            <ProfileKeysSection
+              key={`${profile.id}-${open}`}
+              profileId={profile.id}
+              initialKeys={profile.api_keys ?? []}
+              onChanged={(keys: LLMProfileKey[]) => {
+                keysChangedRef.current = true;
+                setKeyCount(keys.length);
+              }}
+            />
+          )}
 
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="grid gap-2">
@@ -1274,6 +1381,7 @@ export default function LLMPage() {
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {profiles.map((p) => {
               const h = healthOf(p, health.get(p.id));
+              const pKeyCount = (p.api_keys?.length ?? 0) > 0 ? (p.api_keys?.length ?? 0) : p.api_key_hint ? 1 : 0;
               return (
                 // biome-ignore lint/a11y/useSemanticElements: the card contains its own action buttons; a native <button> would nest buttons (invalid HTML)
                 <Card
@@ -1306,6 +1414,12 @@ export default function LLMPage() {
                           <Badge variant="outline" className="uppercase" lang="en">
                             {p.format}
                           </Badge>
+                          {pKeyCount > 0 && (
+                            <Badge variant="outline">
+                              <KeyRoundIcon className="size-3" />
+                              {pKeyCount === 1 ? t("1 key") : t("{count} keys", { count: pKeyCount })}
+                            </Badge>
+                          )}
                           <Badge variant="outline" className={cn("ml-auto", h.cls)} title={h.hint}>
                             {h.label}
                           </Badge>

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -173,10 +174,13 @@ var urlCredentials = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@?#]*)
 // text. It is a second line of defence for the log sink, which /api/logs
 // serves: a log call should not format a secret in the first place.
 func maskURLCredentials(text string) string {
-	if !strings.Contains(text, "://") {
-		return text
+	if strings.Contains(text, "://") {
+		text = urlCredentials.ReplaceAllString(text, "${1}:xxxxx@")
 	}
-	return urlCredentials.ReplaceAllString(text, "${1}:xxxxx@")
+	// Bare keys and auth tokens never match the URL shape above (a log
+	// line interpolating a key or a provider error echoing one); scrub
+	// those too before the line is persisted and served at /api/logs.
+	return config.RedactSecrets(text)
 }
 
 // Write implements io.Writer for the log package: one call per log.Printf line.

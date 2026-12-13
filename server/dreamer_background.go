@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,8 +166,9 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		code = "model_unavailable"
 		return
 	}
-	cfg, ok := configFromProfile(profile)
-	if !ok {
+	cfg, _ := configFromProfile(profile)
+	s.applyProfileKeyring(&cfg, profile)
+	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		code = "model_unavailable"
 		return
 	}
@@ -180,7 +182,14 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 			return false
 		}
 		current, rev, err := s.m.pg.DreamerModel(ctx, claim.TaskID)
-		return err == nil && current != nil && *current == *profile && rev == revision && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
+		if err != nil || current == nil {
+			return false
+		}
+		// LLMProfile carries the keyring slice, so it is no longer
+		// comparable with ==; compare field-wise with APIKeys cleared.
+		cur, want := *current, *profile
+		cur.APIKeys, want.APIKeys = nil, nil
+		return reflect.DeepEqual(cur, want) && rev == revision && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
 	}
 	if !valid() {
 		return

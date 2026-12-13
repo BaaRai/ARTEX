@@ -279,6 +279,11 @@ type Traffic struct {
 	// request still reaches the target, unrecorded, instead of being killed.
 	// The value is the time the mark expires. After that, interception is tried again.
 	pass sync.Map // hostname(string) -> time.Time
+	// passGuard, when set, vetoes passthrough for platform-owned hosts
+	// (LLM/search/proxy endpoints): falling back to opaque tunneling for
+	// those would blind the audit trail for ARTEX's own traffic. Stored
+	// as atomic.Value holding func(string) bool.
+	passGuard atomic.Value
 	// upstream is the global egress proxy every captured request is forwarded
 	// through (nil = dial targets directly). Both the intercepted and the
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
@@ -761,6 +766,10 @@ func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
 	if host == "" {
 		return
 	}
+	if guard, ok := t.passGuard.Load().(func(string) bool); ok && guard != nil && guard(host) {
+		slog.Warn("[traffic] MITM failed for a platform-owned host; NOT falling back to passthrough (audit trail preserved)", "host", host, "err", err)
+		return
+	}
 	if t.tunneling(host) {
 		return
 	}
@@ -768,6 +777,36 @@ func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
 	if _, loaded := t.pass.LoadOrStore(host, until); !loaded {
 		slog.Warn("[traffic] MITM failed, falling back to passthrough", "host", host, "ttl", passthroughTTL, "err", err)
 	}
+}
+
+// SetPassthroughGuard installs the platform-host veto for maybePassthrough
+// (see the passGuard field). Nil disables it.
+func (t *Traffic) SetPassthroughGuard(fn func(host string) bool) {
+	if fn == nil {
+		t.passGuard.Store(func(string) bool { return false })
+		return
+	}
+	t.passGuard.Store(fn)
+}
+
+// PassthroughHosts lists hosts currently inside an unexpired passthrough
+// mark (expired marks are pruned), so operators can see which hosts are
+// momentarily opaque to recording.
+func (t *Traffic) PassthroughHosts() []string {
+	var out []string
+	now := time.Now()
+	t.pass.Range(func(k, v any) bool {
+		host, ok := k.(string)
+		until, isTime := v.(time.Time)
+		if !ok || !isTime || !now.Before(until) {
+			t.pass.CompareAndDelete(k, v)
+			return true
+		}
+		out = append(out, host)
+		return true
+	})
+	sort.Strings(out)
+	return out
 }
 
 // passthroughTTL is how long a host stays tunneled after a proxy-caused MITM

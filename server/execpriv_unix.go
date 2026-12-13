@@ -3,6 +3,8 @@
 package server
 
 import (
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/egress"
 	"golang.org/x/sys/unix"
 )
 
@@ -27,7 +30,15 @@ const (
 	envExecUID  = "ARTEX_EXEC_UID"
 	envExecGID  = "ARTEX_EXEC_GID"
 	envExecHome = "ARTEX_EXEC_HOME"
+	// Nuclei shim (runNucleiShim): the real binary path and its config file
+	// (rate/concurrency from the noise profile), set by InstallBashShim.
+	envExecNuclei    = "ARTEX_EXEC_NUCLEI"
+	envExecNucleiCfg = "ARTEX_EXEC_NUCLEI_CFG"
 )
+
+// execShimDir is the directory InstallBashShim created (bash and nuclei
+// symlinks to this binary). Set once at startup before any agent process.
+var execShimDir string
 
 // execHomeDir is the executor's home under the data directory. The server's HOME
 // (/root in the image) is not writable for the executor, so caches of npm, go, pip,
@@ -742,7 +753,69 @@ func InstallBashShim(p ExecPrivilege) error {
 	if err := os.Setenv(envExecGID, execIDString(p.GID)); err != nil {
 		return err
 	}
+	execShimDir = dir
+	// Nuclei shim (optional): a symlink named nuclei next to the bash one,
+	// so Bash-launched nuclei runs through runNucleiShim, which injects
+	// -duc/-no-interactsh, the noise profile's rate/concurrency, and a
+	// -jsonl output file the agent then ingests. Missing nuclei in the
+	// panel image leaves Bash behaviour unchanged.
+	if realNuclei, err := exec.LookPath("nuclei"); err == nil && realNuclei != "" {
+		if err := os.Symlink(self, filepath.Join(dir, "nuclei")); err != nil {
+			log.Printf("[exec] nuclei shim symlink: %v (nuclei runs unshimmed)", err)
+		} else if err := writeNucleiShimConfig(realNuclei); err != nil {
+			log.Printf("[exec] nuclei shim config: %v (nuclei runs unshimmed)", err)
+		} else {
+			_ = os.Setenv(envExecNuclei, realNuclei)
+			_ = os.Setenv(envExecNucleiCfg, filepath.Join(dir, "nuclei.json"))
+		}
+	}
 	return os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// nucleiShimConfig is the executor-readable config the nuclei shim reads:
+// the real binary path plus the current noise profile's rate/concurrency
+// (zero = profile off, no rate flags injected). It carries no secrets.
+type nucleiShimConfig struct {
+	Real        string `json:"real"`
+	RateLimit   int    `json:"rate_limit,omitempty"`
+	Concurrency int    `json:"concurrency,omitempty"`
+}
+
+func nucleiShimConfigFor(real string) nucleiShimConfig {
+	cfg := nucleiShimConfig{Real: real}
+	p := egress.CurrentProfile()
+	if p.Name != "" && p.Name != "off" && p.RPS > 0 {
+		cfg.RateLimit = max(int(p.RPS+0.5), 1)
+		cfg.Concurrency = max(p.MaxPerHost, 1)
+	}
+	return cfg
+}
+
+func writeNucleiShimConfig(real string) error {
+	if execShimDir == "" {
+		return errors.New("nuclei shim directory not installed")
+	}
+	b, err := json.Marshal(nucleiShimConfigFor(real))
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(execShimDir, "nuclei.json")
+	if err := os.WriteFile(path+".tmp", b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+// rewriteNucleiShimConfig refreshes the shim config after the noise
+// profile changes (settings save), so injected flags follow the profile.
+func rewriteNucleiShimConfig() {
+	real := os.Getenv(envExecNuclei)
+	if real == "" {
+		return
+	}
+	if err := writeNucleiShimConfig(real); err != nil {
+		log.Printf("[exec] rewrite nuclei shim config: %v", err)
+	}
 }
 
 // RunExecShimIfRequested makes the process a privilege-drop shim when it was started
@@ -753,6 +826,9 @@ func RunExecShimIfRequested(argv []string) {
 	if len(argv) == 0 {
 		return
 	}
+	if filepath.Base(argv[0]) == "nuclei" && os.Getenv(envExecNuclei) != "" {
+		runNucleiShim(argv)
+	}
 	if filepath.Base(argv[0]) == "bash" && os.Getenv(envExecBash) != "" {
 		runBashShim(argv)
 	}
@@ -762,6 +838,81 @@ func RunExecShimIfRequested(argv []string) {
 	if len(argv) >= 2 && argv[1] == isolationProbeArg {
 		runIsolationProbeMain()
 	}
+}
+
+// nucleiShimArgs builds the real nuclei argv from the agent's args: it
+// strips template-update requests (the shim owns update policy), ensures
+// -jsonl output (generating outName when the caller gave no -o), and
+// injects -duc/-no-interactsh plus the noise profile's rate/concurrency
+// when the caller did not set them. It returns the args and the generated
+// output path ("" when the caller supplied -o). Pure: unit-tested.
+func nucleiShimArgs(args []string, cfg nucleiShimConfig, outName string) ([]string, string) {
+	has := func(names ...string) bool {
+		for _, a := range args {
+			for _, n := range names {
+				if a == n || strings.HasPrefix(a, n+"=") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	out := make([]string, 0, len(args)+6)
+	for _, a := range args {
+		switch a {
+		case "-ut", "--update-templates", "-update-templates":
+			continue
+		}
+		out = append(out, a)
+	}
+	outPath := ""
+	if !has("-o", "--output") {
+		outPath = outName
+		out = append(out, "-jsonl", "-o", outName)
+	} else if !has("-jsonl") {
+		out = append(out, "-jsonl")
+	}
+	if !has("-duc", "--disable-update-check") {
+		out = append(out, "-duc")
+	}
+	if !has("-no-interactsh") {
+		out = append(out, "-no-interactsh")
+	}
+	if cfg.RateLimit > 0 && !has("-rate-limit") {
+		out = append(out, "-rate-limit", strconv.Itoa(cfg.RateLimit))
+	}
+	if cfg.Concurrency > 0 && !has("-c", "--concurrency") {
+		out = append(out, "-c", strconv.Itoa(cfg.Concurrency))
+	}
+	return out, outPath
+}
+
+// runNucleiShim is the nuclei PATH shim: like runBashShim it drops to the
+// executor (sealing the environment) and then execs the real nuclei with
+// server-injected flags. The generated -jsonl path is announced on stderr
+// (ARTEX_NUCLEI_OUTPUT=...) so the agent can ingest exactly that file.
+func runNucleiShim(argv []string) {
+	runtime.LockOSThread()
+	uid, gid, err := execIDsFromEnv()
+	if err != nil {
+		shimFail(err)
+	}
+	if err := enterExecutor(uid, gid); err != nil {
+		shimFail(err)
+	}
+	cfg := nucleiShimConfig{Real: os.Getenv(envExecNuclei)}
+	if b, err := os.ReadFile(os.Getenv(envExecNucleiCfg)); err == nil {
+		_ = json.Unmarshal(b, &cfg)
+	}
+	if cfg.Real == "" {
+		cfg.Real = os.Getenv(envExecNuclei)
+	}
+	outName := ".artex-nuclei-" + rand.Text()[:12] + ".jsonl"
+	args, outPath := nucleiShimArgs(argv[1:], cfg, outName)
+	if outPath != "" {
+		fmt.Fprintf(os.Stderr, "ARTEX_NUCLEI_OUTPUT=%s\n", outPath)
+	}
+	shimExec(cfg.Real, append([]string{cfg.Real}, args...))
 }
 
 func runBashShim(argv []string) {

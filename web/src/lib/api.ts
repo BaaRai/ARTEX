@@ -67,6 +67,8 @@ import type {
   JudgeUsage,
   LLMPoolStatus,
   LLMProfile,
+  LLMProfileKey,
+  LLMProfileKeyTestResult,
   LLMRecordDetail,
   LLMRecordItem,
   LLMRetryOverride,
@@ -1375,6 +1377,17 @@ export const api = {
   }) => post<{ id: number }>("/llm/profiles", p),
   deleteLLMProfile: (id: string) => del<{ deleted: number }>(`/llm/profiles/${id}`),
   activateLLMProfile: (id: string) => post<{ ok: boolean }>("/llm/profiles/active", { id: Number(id) }),
+  // ---- profile keyring (multiple API keys per profile) ----
+  addLLMProfileKey: (profileId: string, label: string, apiKey: string) =>
+    post<LLMProfileKey>(`/llm/profiles/${encodeURIComponent(profileId)}/keys`, { label, api_key: apiKey }),
+  updateLLMProfileKey: (profileId: string, keyId: string, input: { label?: string; enabled?: boolean }) =>
+    patch<LLMProfileKey>(`/llm/profiles/${encodeURIComponent(profileId)}/keys/${encodeURIComponent(keyId)}`, input),
+  deleteLLMProfileKey: (profileId: string, keyId: string) =>
+    del<void>(`/llm/profiles/${encodeURIComponent(profileId)}/keys/${encodeURIComponent(keyId)}`),
+  testLLMProfileKey: (profileId: string, keyId: string) =>
+    post<LLMProfileKeyTestResult>(
+      `/llm/profiles/${encodeURIComponent(profileId)}/keys/${encodeURIComponent(keyId)}/test`,
+    ),
   // The pool chain's actual order + each profile's breaker state.
   llmPool: () => get<LLMPoolStatus>("/llm/pool"),
   // Clear the breaker so the next call retries this profile immediately; no id = clear all.

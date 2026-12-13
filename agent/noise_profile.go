@@ -50,7 +50,7 @@ func renderNoiseProfile(p egress.Profile) string {
 	fmt.Fprintf(&b, "%s%s. Operator setting, not a target fact.]\n", noiseProfileHeader, p.Name)
 	b.WriteString("Scan at a reduced rate. When you run one of these scanners, use the flags exactly:\n")
 	fmt.Fprintf(&b, "- nmap: %s --max-rate %d --max-retries %s\n", timing, rps, retries)
-	fmt.Fprintf(&b, "- nuclei: -rate-limit %d -c %d\n", rps, conc)
+	fmt.Fprintf(&b, "- nuclei: the ARTEX shim injects -duc -no-interactsh -rate-limit %d -c %d and writes -jsonl to a generated file announced as ARTEX_NUCLEI_OUTPUT=<path> on stderr; ingest that path with ingest_scan_output (format nuclei-jsonl). Do not pass -ut/--update-templates.\n", rps, conc)
 	fmt.Fprintf(&b, "- httpx: -rl %d -t %d\n", rps, conc)
 	fmt.Fprintf(&b, "- katana: -rl %d -c %d\n", rps, conc)
 	fmt.Fprintf(&b, "- ffuf: -rate %d -t %d\n", rps, conc)
