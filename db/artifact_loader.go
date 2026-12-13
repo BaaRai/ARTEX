@@ -16,9 +16,10 @@ func artifactLoaderPattern(token string) string {
 	return `(?i)` + artifactLoaderCommand + token
 }
 
-// Unsafe deserialization of a file the target supplied. yaml.load with no
-// Loader, and SafeLoader, stay allowed. torch.load asks even with
-// weights_only=True: that flag is not a guarantee the call is data.
+// Unsafe deserialization of a file the target supplied. yaml.load and
+// yaml.load_all with no Loader, or with SafeLoader/CSafeLoader, stay allowed.
+// torch.load asks even with weights_only=True: that flag is not a guarantee the
+// call is data.
 var artifactDeserializerPattern = artifactLoaderPattern(
 	`(?:` +
 		`pickle\s*\.\s*loads?\s*\(|` +
@@ -27,8 +28,8 @@ var artifactDeserializerPattern = artifactLoaderPattern(
 		`\b(?:shelve|dbm)\s*\.\s*open\s*\(|` +
 		`\bmarshal\s*\.\s*loads?\s*\(|` +
 		`\btorch\s*\.\s*load\s*\(|` +
-		`\byaml\s*\.\s*(?:unsafe_load|full_load|load_all)\s*\(|` +
-		`\byaml\s*\.\s*load(?:_all)?\s*\(.{0,160}?Loader\s*=\s*(?:yaml\s*\.\s*)?(?-i:C?(?:Unsafe|Full)Loader)|` +
+		`\byaml\s*\.\s*(?:unsafe_load|full_load)\s*\(|` +
+		`\byaml\s*\.\s*load(?:_all)?\s*\(.{0,160}?Loader\s*=\s*(?:yaml\s*\.\s*)?(?-i:\bC?(?:Unsafe|Full)?Loader\b)|` +
 		`\ballow_pickle\s*=\s*(?:True|true|1)\b|` +
 		`\bread_pickle\s*\(|` +
 		`(?:\\[nrt]|\b)(?:import\s+pickle\b|from\s+pickle\s+import\b|python3?\s+-m\s+pickle\b)` +
