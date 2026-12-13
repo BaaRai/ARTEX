@@ -6,11 +6,10 @@
 
 <!-- The issue or the behavior this fixes. Write "none" when it is a refactor. -->
 
-## Size
+## Reviewability
 
-- [ ] At most 2,500 changed lines and 15 files.
-- [ ] Or a low-risk exception (localization files, documentation, generated code, test fixtures) up to 5,000 lines or 30 files, with the verification method described below.
-- [ ] Larger: I split it by subsystem, or I am asking for the current wave to park it.
+- [ ] This PR covers one coherent change. If it depends on another PR, I linked it above.
+- [ ] For a large mechanical change, I described the verification method under Tests.
 
 ## Tests
 
