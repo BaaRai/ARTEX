@@ -45,3 +45,21 @@ asserts the positive matches, closed bypasses, documented open bypasses/false
 positives, and priority precedence below the built-in destructive denies:
 
     go test -v ./hardening
+
+### Optional Linux file isolation check
+
+To check [Landlock](https://docs.kernel.org/userspace-api/landlock.html) in
+the current Linux environment, run this from the repository root as an
+unprivileged user. A static test binary keeps the fixture independent of
+shared libraries. Use a fresh result on each run.
+
+    CGO_ENABLED=0 ARTEX_LANDLOCK_TEST=1 go test -count=1 -v ./hardening/landlock
+
+The test first reads two temporary files and a symlink. It then allows reads
+of one file and the test binary. The other file must return `EACCES` both
+directly and through the symlink, including in a new session after the
+parent exits. The check skips by default and fails if explicitly requested
+where Landlock is unavailable.
+
+Only the test processes are restricted. A pass says nothing about worker
+permissions and does not enable a policy in ARTEX.
