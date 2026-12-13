@@ -13,7 +13,9 @@ import (
 // ErrFailLoopDetected is the sentinel for a repeated deterministic tool
 // failure: the agent called the same tool with the same input
 // failLoopRepeatThreshold times and every call returned the same error
-// result (#894). It matches a *FailLoopError through errors.Is.
+// result (#894). It matches a *FailLoopError through errors.Is. An
+// ExecuteExtraTool or MCP call is counted under the inner tool name and a
+// canonical params fingerprint, so the wrapper envelope does not hide the loop.
 var ErrFailLoopDetected = errors.New("failure loop detected")
 
 // FailLoopError carries which tool failed repeatedly and how many times, so
@@ -47,9 +49,14 @@ func failLoopGuardFromContext(ctx context.Context) bool {
 	return on
 }
 
-// failLoopRepeatThreshold mirrors pollLoopRepeatThreshold: three identical
+// failLoopDefaultRepeat mirrors pollLoopDefaultRepeat: three identical
 // deterministic failures mean retrying again cannot change the outcome.
-const failLoopRepeatThreshold = 3
+// ARTEX_FAILLOOP_REPEAT overrides it (2–100); an unset or invalid value keeps 3.
+const failLoopDefaultRepeat = 3
+
+func failLoopRepeatThreshold() int {
+	return envIntInRange("ARTEX_FAILLOOP_REPEAT", failLoopDefaultRepeat, 2, 100)
+}
 
 type failCall struct {
 	tool  string
@@ -80,7 +87,8 @@ func (d *failLoopDetector) onToolUse(toolUseID, toolName, inputJSON string) {
 	if d == nil {
 		return
 	}
-	d.pending[toolUseID] = failCall{tool: toolName, input: canonicalToolInput(inputJSON)}
+	tool, input := canonicalFailIdentity(toolName, inputJSON)
+	d.pending[toolUseID] = failCall{tool: tool, input: input}
 }
 
 // onToolResult records the outcome of a pending call and returns a
@@ -117,7 +125,7 @@ func (d *failLoopDetector) onToolResult(toolUseID, output string, isError bool) 
 	h := sha256.Sum256([]byte(strings.TrimSpace(untrustedFenceRe.ReplaceAllString(output, ""))))
 	key := call.tool + "\x00" + call.input + "\x00" + hex.EncodeToString(h[:])
 	d.fails[key]++
-	if d.fails[key] >= failLoopRepeatThreshold {
+	if d.fails[key] >= failLoopRepeatThreshold() {
 		return &FailLoopError{Tool: call.tool, Count: d.fails[key]}
 	}
 	return nil
@@ -126,7 +134,8 @@ func (d *failLoopDetector) onToolResult(toolUseID, output string, isError bool) 
 // canonicalToolInput renders a tool input as a stable signature: JSON is
 // re-marshalled (sorted keys, no incidental whitespace) so two calls that
 // differ only in formatting still count as the same call. Non-JSON input is
-// whitespace-normalised.
+// whitespace-normalised. ExecuteExtraTool is unwrapped before this runs
+// (canonicalFailIdentity), so the fingerprint is the inner params only.
 func canonicalToolInput(inputJSON string) string {
 	var v any
 	if err := json.Unmarshal([]byte(inputJSON), &v); err == nil {
