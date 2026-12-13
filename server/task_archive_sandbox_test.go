@@ -179,7 +179,7 @@ func TestTaskArchiveSandboxCleanupFailure(t *testing.T) {
 
 func TestTaskArchiveSandboxModes(t *testing.T) {
 	s := &Server{ctx: context.Background(), sandboxMode: sandbox.ModeRequired}
-	if err := s.releaseTaskArchiveSandbox("1"); !errors.Is(err, sandbox.ErrRunnerUnavailable) {
+	if err := s.releaseTaskSandbox(s.ctx, "1"); !errors.Is(err, sandbox.ErrRunnerUnavailable) {
 		t.Fatalf("required mode without runner: %v", err)
 	}
 	client := &archiveSandboxClient{deleteFn: func(context.Context, string) error {
@@ -187,7 +187,7 @@ func TestTaskArchiveSandboxModes(t *testing.T) {
 		return nil
 	}}
 	s.sandboxClient, s.sandboxMode = client, sandbox.ModeOff
-	if err := s.releaseTaskArchiveSandbox("1"); err != nil {
+	if err := s.releaseTaskSandbox(s.ctx, "1"); err != nil {
 		t.Fatal(err)
 	}
 }

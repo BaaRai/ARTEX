@@ -22,31 +22,39 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
   const [listState, dispatch] = React.useReducer(deliveryListReducer, initialDeliveryListState);
   const { channelID, state } = listState.filters;
   const { page, size: pageSize } = listState.pagination;
-  const { items: rows, total, loading } = listState.list;
+  const { items: rows, total, loading, requestId, error } = listState;
 
-  const load = React.useCallback(() => {
-    dispatch({ type: "list/loadStarted" });
+  React.useEffect(() => {
+    let active = true;
     api
       .notifyDeliveries({ channelId: channelID, state, page, pageSize })
-      .then((r) => dispatch({ type: "list/loaded", items: r.deliveries, total: r.total }))
-      .catch((e) => toast.error(t("Failed to load delivery records: {error}", { error: (e as Error).message })))
-      .finally(() => dispatch({ type: "list/loadFinished" }));
-  }, [channelID, state, page, pageSize]);
+      .then(({ deliveries, total }) => {
+        if (active) dispatch({ type: "pageLoaded", requestId, items: deliveries, total });
+      })
+      .catch((e: unknown) => {
+        if (active) dispatch({ type: "pageFailed", requestId, error: e instanceof Error ? e.message : String(e) });
+      });
+    return () => {
+      active = false;
+    };
+  }, [channelID, state, page, pageSize, requestId]);
+
   React.useEffect(() => {
-    load();
-  }, [load]);
+    if (error !== null) toast.error(t("Failed to load delivery records: {error}", { error }));
+  }, [error]);
 
   async function retry(id: number) {
     try {
       await api.notifyRetryDelivery(id);
       toast.success(t("Re-queued"));
-      load();
+      dispatch({ type: "refreshRequested" });
     } catch (e) {
       toast.error(t("Retry failed: {error}", { error: (e as Error).message }));
     }
   }
 
   const maxPage = Math.max(1, Math.ceil(total / pageSize));
+  const emptyLabel = error === null ? t("No delivery records") : t("Failed to load");
 
   return (
     <div className="flex flex-col gap-3">
@@ -87,7 +95,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
             ))}
           </SelectContent>
         </Select>
-        <Button size="sm" variant="outline" onClick={load} disabled={loading}>
+        <Button size="sm" variant="outline" onClick={() => dispatch({ type: "refreshRequested" })} disabled={loading}>
           <RefreshCwIcon className={loading ? "animate-spin" : ""} /> {t("Refresh")}
         </Button>
         <span className="text-muted-foreground ml-auto text-xs">{t("{count} in total", { count: total })}</span>
@@ -110,7 +118,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
             {rows.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={7} className="text-muted-foreground py-8 text-center">
-                  {loading ? t("Loading…") : t("No delivery records")}
+                  {loading ? t("Loading…") : emptyLabel}
                 </TableCell>
               </TableRow>
             ) : (

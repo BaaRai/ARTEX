@@ -6,20 +6,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 )
-
-// Every other test in this package uses httptest on 127.0.0.1. The guard is a
-// default, not an absolute ban, so the suite opts out globally here; the tests
-// below turn it back on explicitly to check the default.
-func TestMain(m *testing.M) {
-	if os.Getenv(AllowLocalTargetsEnv) == "" {
-		_ = os.Setenv(AllowLocalTargetsEnv, "1")
-	}
-	os.Exit(m.Run())
-}
 
 func TestLocalMCPTargetBlockedByDefault(t *testing.T) {
 	t.Setenv(AllowLocalTargetsEnv, "")

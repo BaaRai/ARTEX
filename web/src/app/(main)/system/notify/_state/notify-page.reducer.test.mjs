@@ -21,13 +21,50 @@ const reduce = (actions, state = initial) => actions.reduce(notifyPageReducer, s
 
 const meta = { enabled: false, public_base_url: "https://x", digest_interval_min: "15", kinds: [], stats: {} };
 
-test("meta load refills the URL and digest inputs", () => {
-  const s = reduce([
-    { type: "globalsChanged", patch: { baseURL: "typed", summaryMax: "9" } },
-    { type: "metaLoaded", meta },
-  ]);
-  assert.equal(s.meta, meta);
-  assert.deepEqual(s.globals, { baseURL: "https://x", digestMin: "15", summaryMax: "9", assetsMax: "" });
+const globalsLoaded = {
+  type: "globalsLoaded",
+  meta,
+  settings: { notify_summary_max_runes: 0, notify_assets_max_shown: 3 },
+};
+
+test("the global form waits for both reads and can recover from a failed load", () => {
+  const edit = { type: "globalsChanged", patch: { baseURL: "typed" } };
+  const partial = reduce([{ type: "metaLoaded", meta }]);
+  assert.equal(partial.globalLoad, "loading");
+  assert.equal(reduce([edit], partial), partial);
+  const failed = reduce([{ type: "globalsLoadFailed" }], partial);
+  assert.equal(failed.globalLoad, "failed");
+  assert.equal(reduce([edit], failed), failed);
+  const ready = reduce([{ type: "globalsRetried" }, globalsLoaded], failed);
+  assert.equal(ready.globalLoad, "ready");
+  assert.deepEqual(ready.globals, { baseURL: "https://x", digestMin: "15", summaryMax: "0", assetsMax: "3" });
+});
+
+test("channel metadata and late initial reads preserve unsaved global edits", () => {
+  const draft = { baseURL: "", digestMin: "9", summaryMax: "92", assetsMax: "0" };
+  const edited = reduce([globalsLoaded, { type: "globalsChanged", patch: draft }]);
+  const nextMeta = { ...meta, stats: { channels: 5 } };
+  const refreshed = reduce(
+    [{ type: "metaLoaded", meta: nextMeta }, globalsLoaded, { type: "globalsLoadFailed" }],
+    edited,
+  );
+  assert.equal(refreshed.meta, nextMeta);
+  assert.deepEqual(refreshed.globals, draft);
+  assert.equal(refreshed.globalLoad, "ready");
+});
+
+test("a save locks editing and uses the values normalized by the server, including zero", () => {
+  const saving = reduce([globalsLoaded, { type: "request/started", key: "globalSave" }]);
+  assert.equal(reduce([{ type: "globalsChanged", patch: { baseURL: "late" } }], saving), saving);
+  const settings = { notify_public_base_url: "", notify_digest_interval_min: 7, notify_assets_max_shown: 0 };
+  const saved = reduce(
+    [
+      { type: "globalsSaved", settings },
+      { type: "request/finished", key: "globalSave" },
+    ],
+    saving,
+  );
+  assert.deepEqual(saved.globals, { baseURL: "", digestMin: "7", summaryMax: "0", assetsMax: "0" });
 });
 
 test("push toggle updates meta only once it is loaded", () => {
