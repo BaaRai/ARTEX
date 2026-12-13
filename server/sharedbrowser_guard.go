@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/sharedbrowser"
@@ -138,6 +139,18 @@ func browserProfileScope(ri agent.RunInfo) string {
 		return "session-" + sharedbrowser.SanitizeProfileScope(ri.SessionID)
 	}
 	return "run-" + sharedbrowser.SanitizeProfileScope(uuid.NewString())
+}
+
+// taskBrowserUA is the shared browser's identity lookup: the label of a task
+// whose task_user_agents entry opts the browser in, "" for every other task.
+// The entries are verified at startup and not written afterwards.
+func taskBrowserUA(agents config.TaskUserAgents) func(taskID string) string {
+	return func(taskID string) string {
+		if id, ok := agents[taskID]; ok && id.Browser() {
+			return id.UserAgent()
+		}
+		return ""
+	}
 }
 
 // sharedBrowserTool wraps one browser MCP tool with the shared-browser gate:

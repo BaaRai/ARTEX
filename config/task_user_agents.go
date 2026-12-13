@@ -42,12 +42,14 @@ func (a *TaskUserAgents) UnmarshalJSON(data []byte) error {
 type AssessmentIdentity struct {
 	userAgent string
 	origins   map[string]struct{}
+	browser   bool
 }
 
 func (a *AssessmentIdentity) UnmarshalJSON(data []byte) error {
 	var entry struct {
 		Reference json.RawMessage `json:"reference"`
 		Origins   []string        `json:"origins"`
+		Browser   bool            `json:"browser"`
 	}
 	if err := json.Unmarshal(data, &entry); err != nil {
 		return err
@@ -77,12 +79,16 @@ func (a *AssessmentIdentity) UnmarshalJSON(data []byte) error {
 		}
 		origins[key] = struct{}{}
 	}
-	*a = AssessmentIdentity{userAgent: ua, origins: origins}
+	*a = AssessmentIdentity{userAgent: ua, origins: origins, browser: entry.Browser}
 	return nil
 }
 
 // UserAgent returns the stable identifier for this assessment identity.
 func (a AssessmentIdentity) UserAgent() string { return a.userAgent }
+
+// Browser reports whether the entry also labels the shared browser. That label
+// is not limited to the origins list, so it is a separate opt-in.
+func (a AssessmentIdentity) Browser() bool { return a.browser }
 
 // AllowsOrigin reports whether the URL belongs to a configured origin.
 func (a AssessmentIdentity) AllowsOrigin(u *url.URL) bool {

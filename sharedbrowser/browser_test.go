@@ -111,7 +111,7 @@ func TestSharedBrowserArgsHardening(t *testing.T) {
 		t.Fatal("missing CA file must return an error")
 	}
 
-	args := sharedBrowserArgs("/data/browser-profiles/task-7", "http://127.0.0.1:8788", spki, "linux")
+	args := sharedBrowserArgs("/data/browser-profiles/task-7", "http://127.0.0.1:8788", spki, "linux", "")
 	hasPipe := false
 	hasSPKI := false
 	for _, a := range args {
@@ -163,7 +163,7 @@ func TestSharedBrowserProfileIsolation(t *testing.T) {
 func TestLaunchRequiresPrivilegeHooks(t *testing.T) {
 	root := t.TempDir()
 	b := New(context.Background(), Config{ProfileDir: root, Executable: "chromium-not-needed"})
-	err := b.launch(context.Background(), "task-1", "", "")
+	err := b.launch(context.Background(), "task-1", "", "", "")
 	if err == nil || !strings.Contains(err.Error(), "ProcessEnv") {
 		t.Fatalf("launch without hooks: err=%v, want the missing-hook error", err)
 	}
@@ -460,5 +460,77 @@ func TestPrepareSharedBrowserProfileDirRefusesSymlink(t *testing.T) {
 	}
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "secret-key-material" {
 		t.Fatalf("sensitive target was modified through child symlink: data=%q err=%v", data, err)
+	}
+}
+
+// The shared browser carries the task's assessment identity when the
+// engagement owns the scope: identityUA feeds --user-agent, and scope→task
+// resolution is a pure lookup (session scopes get nothing). An empty identity
+// keeps the args unchanged (the hardening pin above).
+func TestSharedBrowserArgsCarriesIdentityUA(t *testing.T) {
+	args := sharedBrowserArgs("/data/p/task-9", "", "", "linux", "ARTEX-Assessment/1.0 (engagement=X9)")
+	found := false
+	for _, a := range args {
+		if a == "--user-agent=ARTEX-Assessment/1.0 (engagement=X9)" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("--user-agent missing from args: %v", args)
+	}
+	if args[len(args)-1] != "about:blank" {
+		t.Errorf("about:blank must stay last: %v", args)
+	}
+}
+
+func TestIdentityUAForScope(t *testing.T) {
+	lookup := func(taskID string) string {
+		if taskID == "9" {
+			return "ARTEX-Assessment/1.0 (engagement=X9)"
+		}
+		return ""
+	}
+	for _, s := range []string{"task-9", "task-09"} {
+		if got := identityUAForScope(s, lookup); got != "ARTEX-Assessment/1.0 (engagement=X9)" {
+			t.Errorf("task scope %q = %q", s, got)
+		}
+	}
+	for _, s := range []string{"session-abc", "operator", "task-", "task-x9", "", "Task-9", "9"} {
+		if got := identityUAForScope(s, lookup); got != "" {
+			t.Errorf("scope %q = %q, want empty", s, got)
+		}
+	}
+	if got := identityUAForScope("task-9", nil); got != "" {
+		t.Errorf("nil lookup = %q, want empty", got)
+	}
+}
+
+// TestEnsureRestartsWhenIdentityChanges: the identity is part of the restart
+// key, so a running browser on the same scope relaunches when the task's face
+// changes and is reused when it does not.
+func TestEnsureRestartsWhenIdentityChanges(t *testing.T) {
+	const ua = "ARTEX-Assessment/1.0 (engagement=X9)"
+	running := func(current string) *Browser {
+		b := fakeRunningWithConfig(Config{
+			ProfileDir: t.TempDir(),
+			Executable: "chromium-not-needed",
+			IdentityUA: func(taskID string) string {
+				if taskID == "9" {
+					return ua
+				}
+				return ""
+			},
+		})
+		b.conn.closed = true // stopLocked returns at once on the fake connection
+		b.profileScope, b.identityUA = "task-9", current
+		return b
+	}
+	if err := running(ua).Ensure(context.Background(), "task-9", "", "", "t9"); err != nil {
+		t.Fatalf("same scope and identity must reuse the browser: %v", err)
+	}
+	// No privilege hooks: a relaunch fails with the missing-hook error.
+	err := running("").Ensure(context.Background(), "task-9", "", "", "t9")
+	if err == nil || !strings.Contains(err.Error(), "ProcessEnv") {
+		t.Fatalf("a changed identity must relaunch the browser: err=%v", err)
 	}
 }

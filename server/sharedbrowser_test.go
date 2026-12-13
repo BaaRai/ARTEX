@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sharedbrowser"
 )
@@ -113,5 +114,30 @@ func TestBrowserProfileScopeIsolation(t *testing.T) {
 	}
 	if strings.ContainsAny(sEvil, `/\`) || strings.Contains(sEvil, "..") {
 		t.Fatalf("session scope kept path syntax: %q", sEvil)
+	}
+}
+
+// TestTaskBrowserUAOptIn: the shared browser carries a task's label only when
+// its task_user_agents entry opts the browser in; other entries keep their
+// origin-limited label off the browser.
+func TestTaskBrowserUAOptIn(t *testing.T) {
+	var agents config.TaskUserAgents
+	if err := json.Unmarshal([]byte(`{
+		"7":{"origins":["https://a.test"],"reference":"R7"},
+		"9":{"origins":["https://a.test"],"reference":"R9","browser":true}
+	}`), &agents); err != nil {
+		t.Fatal(err)
+	}
+	lookup := taskBrowserUA(agents)
+	if got := lookup("9"); got != "ARTEX-Assessment/1.0 (engagement=R9)" {
+		t.Errorf("opted-in task = %q", got)
+	}
+	for _, id := range []string{"7", "8", ""} {
+		if got := lookup(id); got != "" {
+			t.Errorf("task %q = %q, want no browser label", id, got)
+		}
+	}
+	if got := taskBrowserUA(nil)("9"); got != "" {
+		t.Errorf("no entries = %q, want empty", got)
 	}
 }

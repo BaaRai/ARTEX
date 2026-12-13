@@ -312,6 +312,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				ProcessEnv:          func() []string { return agentProcessEnv(priv) },
 				ApplyCredential:     func(c *exec.Cmd) { applyExecCredential(c, priv) },
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
+				IdentityUA:          taskBrowserUA(m.taskUserAgents),
 			})
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset

@@ -28,6 +28,8 @@ If your configuration has the pre-release key `assessment_identification`, move 
 
 On their listed origins, task `123` uses `ARTEX-Assessment/1.0 (engagement=FS-17)` and task `456` uses `ARTEX-Assessment/1.0`. Use a reference that both teams can share and that is safe for the receiving service, intermediaries, and their logs. Keep credentials, personal data, and confidential ticket numbers in the private engagement record. See the configuration file search order in the [operations guide](OPS.md#2-configuration-precedence).
 
+An entry can also set `"browser": true` to label the task's shared browser profile. That label is not limited to the listed origins. Read [Shared browser](#shared-browser) before setting it. Entries without the field leave the browser unlabelled.
+
 ## Phase 1 coverage
 
 The first phase covers ARTEX HTTP custom-tool requests with a matching live task ID and a listed destination origin. It also covers the HTTP enrichment probe if called with that task context for a listed origin. The current production code has no caller that enqueues this probe. Chat requests and editor tests use their normal User-Agent behavior.
@@ -36,13 +38,21 @@ The origin list also applies with the target gate or noise profile off. Check th
 
 The HTTP custom tool's existing explicit User-Agent setting takes precedence over the assessment label, including an explicitly empty value. With a noise profile active, a configured `ARTEX_TARGET_USER_AGENT` can still fill an empty value. See [configuration precedence](OPS.md#2-configuration-precedence).
 
-WebFetch uses the Norma client's own User-Agent. Shell and external tools, browser traffic, model and search providers, MCP, and management calls sit outside this phase.
+WebFetch uses the Norma client's own User-Agent. Shell and external tools, model and search providers, MCP, and management calls sit outside this phase. The shared browser is covered below.
+
+### Shared browser
+
+When the shared browser starts a task's profile (`task-<id>`) and that task's entry sets `"browser": true`, Chromium runs with `--user-agent` set to the task's label. Chat sessions, other profiles and entries without the field keep Chromium's default User-Agent.
+
+The origin list does not limit this label. A command-line User-Agent applies to every request the Chromium process makes: pages, subresources, redirects and third-party requests on any origin carry it. The process keeps the task's profile after the task's run ends, until another profile starts or ARTEX restarts. The operator's own browsing in the Browser panel during that time therefore carries the label too, and the panel does not show which profile is running. Set `"browser": true` only when the label is appropriate for every site the task's browsing, and an operator using the panel, can reach.
+
+The label covers only runs that get the shared browser. When another run or the operator holds it, or it fails to start, a run falls back to its own Playwright browser, which keeps its own User-Agent setting. So does every run when the shared browser is off. Expect some of an opted-in task's browser traffic without the label.
 
 ### Manual replay
 
 Manual replay can resend an operator-selected assessment label from a capture even after the URL is edited. Review the destination and headers before sending and remove the label when it is inappropriate for that destination. Automatic label generation applies only to the task request paths above. [Replay behavior](traffic-rewrite-rules.md#replay)
 
-Phase 1 acceptance uses local HTTP receivers to verify the exact wire value for each covered client, with the noise profile on and off and with direct and recorded routes where supported. Include unconfigured tasks, empty references, explicit User-Agents, listed and unlisted destinations, redirects, and requests without a matching task context. Check that a task ID missing at startup stays disabled for that process, generated labels stay within their configured task and origins, and manual replay sends the selected User-Agent without generating an assessment label.
+Phase 1 acceptance uses local HTTP receivers to verify the exact wire value for each covered client, with the noise profile on and off and with direct and recorded routes where supported. Include unconfigured tasks, empty references, explicit User-Agents, listed and unlisted destinations, redirects, and requests without a matching task context. Check that a task ID missing at startup stays disabled for that process, generated labels stay within their configured task and origins (except the shared browser lane above, which is limited to the task's profile but not to its origins), and manual replay sends the selected User-Agent without generating an assessment label.
 
 ## WAF triage for SOC, IR, and CIRT
 

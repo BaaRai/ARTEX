@@ -65,6 +65,30 @@ func TestLoadTaskUserAgents(t *testing.T) {
 	}
 }
 
+// The shared browser label is not limited to the origins list, so it is a
+// separate per-entry choice: entries without "browser": true stay off.
+func TestLoadTaskUserAgentsBrowserOptIn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("ARTEX_CONFIG", path)
+	body := `{"task_user_agents":{
+		"42":{"origins":["https://shop.example.test"]},
+		"43":{"origins":["https://shop.example.test"],"browser":true},
+		"44":{"origins":["https://shop.example.test"],"browser":false}
+	}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for taskID, want := range map[string]bool{"42": false, "43": true, "44": false, "45": false} {
+		if got := cfg.TaskUserAgents[taskID].Browser(); got != want {
+			t.Errorf("task %s: Browser() = %v, want %v", taskID, got, want)
+		}
+	}
+}
+
 func TestLoadRejectsInvalidTaskUserAgents(t *testing.T) {
 	for _, tc := range []struct {
 		name, entries string
@@ -91,6 +115,7 @@ func TestLoadRejectsInvalidTaskUserAgents(t *testing.T) {
 		{"Unicode origin", `{"42":{"origins":["https://K.example.test"]}}`},
 		{"origin with ambiguous port", `{"42":{"origins":["https://test.example:0443"]}}`},
 		{"invalid entry alongside valid entry", `{"42":{"origins":["https://test.example"]},"43":{"origins":["ftp://test.example"]}}`},
+		{"non-boolean browser", `{"42":{"origins":["https://test.example"],"browser":"yes"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.json")
