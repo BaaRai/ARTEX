@@ -93,6 +93,22 @@ func (a AssessmentIdentity) AllowsOrigin(u *url.URL) bool {
 	return ok
 }
 
+// OriginList returns the allowlisted origin keys as stored. The caller sorts
+// when determinism matters — the identity lane ships them to the worker through
+// ARTEX_IDENTITY_ORIGINS.
+func (a AssessmentIdentity) OriginList() []string {
+	out := make([]string, 0, len(a.origins))
+	for k := range a.origins {
+		out = append(out, k)
+	}
+	return out
+}
+
+// AssessmentOriginKey normalizes a parsed URL to the same key the origin list
+// stores, letting an external consumer (the identity lane's worker shims) gate
+// argv URLs without duplicating the normalization rules.
+func AssessmentOriginKey(u *url.URL) string { return assessmentOriginKey(u) }
+
 // SameAssessmentOrigin compares URLs using the same rules as the origin list.
 func SameAssessmentOrigin(a, b *url.URL) bool {
 	key := assessmentOriginKey(a)

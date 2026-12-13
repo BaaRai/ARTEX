@@ -33,8 +33,10 @@ RUN set -eux; \
 COPY go.mod go.sum ./
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 COPY cmd/artex-nmap/ ./cmd/artex-nmap/
+COPY cmd/artex-identity-shim/ ./cmd/artex-identity-shim/
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-identity-shim ./cmd/artex-identity-shim
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN set -eux; \
@@ -59,6 +61,15 @@ RUN python3 -X pycache_prefix=/usr/local/lib/artex-pycache -m compileall -q -j0 
 
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
 RUN chmod 0755 /usr/local/bin/artex-exec-wrap
+
+# Identity lane shims: one binary installed once per tool name, ahead of the
+# stock /usr/bin on PATH, so `bash -c "<tool> …"` resolves the shim and the
+# stock binaries never move. See identity/bin.go and the spec in
+# docs/superpowers/specs/2026-12-13-artex-identity-chain-design.md.
+COPY --from=wrap-build /out/artex-identity-shim /opt/artex-identity/bin/artex-identity-shim
+RUN chmod 0755 /opt/artex-identity/bin/artex-identity-shim \
+ && for t in nuclei httpx katana ffuf dalfox; do ln -s artex-identity-shim /opt/artex-identity/bin/$t; done
+ENV PATH="/opt/artex-identity/bin:${PATH}"
 
 # nmap on the worker PATH is the task-proxy TCP connect scan (cmd/artex-nmap):
 # /usr/local/bin comes before /usr/bin, and the stock /usr/bin/nmap has no route.
