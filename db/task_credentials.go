@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -86,7 +87,11 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 // TaskCredentials lists a task's credentials, oldest first (the user-declared
 // ones keep their position ahead of agent-discovered ones).
 func (d *DB) TaskCredentials(taskID int64) ([]TaskCredential, error) {
-	rows, err := d.Query(`
+	return d.TaskCredentialsContext(context.Background(), taskID)
+}
+
+func (d *DB) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCredential, error) {
+	rows, err := d.QueryContext(ctx, `
 		SELECT id, task_id, domain, username, password, source, note, created_at, updated_at
 		FROM task_credentials WHERE task_id = $1 ORDER BY id`, taskID)
 	if err != nil {
