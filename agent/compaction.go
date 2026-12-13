@@ -40,6 +40,8 @@ type Compactor struct {
 	cooldown time.Duration // min gap between compactions per task (§7 60s)
 	maxDur   time.Duration // hard cap on one background compaction
 
+	maxTokensFn func() int // resolver: the profile's per-reply output cap (nil/0 = none)
+
 	mu      sync.Mutex
 	running map[int64]bool
 	lastRun map[int64]time.Time
@@ -59,6 +61,29 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 		running:  map[int64]bool{},
 		lastRun:  map[int64]time.Time{},
 	}
+}
+
+// compactionMaxTokens is the output cap of one compaction summary when the
+// profile sets none, or a smaller one.
+const compactionMaxTokens = 1500
+
+// SetMaxTokens wires a resolver for the profile's per-reply output cap. A cap
+// above compactionMaxTokens raises the summary's cap to it, so models whose
+// thinking counts against max_tokens can still finish the summary (#1413).
+func (c *Compactor) SetMaxTokens(fn func() int) {
+	if c == nil {
+		return
+	}
+	c.maxTokensFn = fn
+}
+
+func (c *Compactor) maxTokens() int {
+	if c.maxTokensFn != nil {
+		if n := c.maxTokensFn(); n > compactionMaxTokens {
+			return n
+		}
+	}
+	return compactionMaxTokens
 }
 
 // OnPlannerRound is the single entry the planner calls each wake-up. It bumps the
@@ -556,7 +581,7 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 	req := llm.CompletionRequest{
 		System:    []string{compressionSystem},
 		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
-		MaxTokens: 1500,
+		MaxTokens: c.maxTokens(),
 	}
 	msg, stop, _, err := c.prov.Complete(ctx, req)
 	if err != nil && isThinkingBetweenToolsError(err) {
