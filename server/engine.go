@@ -118,6 +118,7 @@ type Engine struct {
 	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	killDataDir  string
 	killExecPriv ExecPrivilege
+	localCleanup func(string, ExecPrivilege) error
 	dropCnt      sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
 
 	// deleteMu makes installing the delete barrier atomic with registering a new
@@ -237,22 +238,34 @@ func (e *Engine) SetKillSwitchConfig(dataDir string, priv ExecPrivilege) {
 	e.killExecPriv = priv
 }
 
-func (e *Engine) killLocalTask(taskID string) {
+func (e *Engine) killLocalTask(taskID string) error {
 	taskDir := ""
 	if e.killDataDir != "" && taskID != "" {
 		taskDir = filepath.Join(e.killDataDir, "tasks", taskID)
 	}
-	_ = KillLocalTaskProcesses(taskDir, e.killExecPriv)
+	cleanup := e.localCleanup
+	if cleanup == nil {
+		cleanup = KillLocalTaskProcesses
+	}
+	err := cleanup(taskDir, e.killExecPriv)
+	if err != nil {
+		log.Printf("[pause] task %s: local process cleanup incomplete: %v", taskID, err)
+	}
+	return err
 }
 
 func (e *Engine) Pause(taskID string, cause error) {
+	_ = e.pause(taskID, cause)
+}
+
+func (e *Engine) pause(taskID string, cause error) error {
 	e.paused.Store(taskID, true)
 	e.cancelExec(taskID, cause)
 	if e.sandboxMode == sandbox.ModeRequired {
 		e.killSandboxTask(taskID)
-	} else {
-		e.killLocalTask(taskID)
+		return nil
 	}
+	return e.killLocalTask(taskID)
 }
 
 // BeginDelete installs an execution barrier before task data/files are removed.
