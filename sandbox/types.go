@@ -105,6 +105,10 @@ const (
 	WorkerExtraBindRoot = "/mnt/extra"
 )
 
+// ProxyName is the Docker container name of a task's egress proxy. The worker
+// reaches it by that name through HTTP_PROXY and ALL_PROXY.
+func ProxyName(taskID string) string { return "artex-egress-" + taskID }
+
 // Typed client / runner errors.
 var (
 	ErrRunnerUnavailable = errors.New("sandbox runner unavailable")
@@ -158,6 +162,9 @@ type ExecResponse struct {
 	Truncated  bool   `json:"truncated"`
 	TimedOut   bool   `json:"timed_out"`
 	DurationMS int64  `json:"duration_ms"`
+	// ProxyHosts are the name and address the task's egress proxy answers on
+	// inside the task network: platform infrastructure, never a target.
+	ProxyHosts []string `json:"proxy_hosts,omitempty"`
 }
 
 // KillResponse is the response body for POST /v1/tasks/{id}/kill.

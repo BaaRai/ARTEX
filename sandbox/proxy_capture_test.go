@@ -427,3 +427,14 @@ func TestEgressProxyCaptureUpstreamDownFailsClosed(t *testing.T) {
 		t.Fatalf("%d error entries, want 2", errs)
 	}
 }
+
+func TestCaptureMarkerPasswordTaskID(t *testing.T) {
+	c := &CaptureChain{DirectPort: 3129, Token: "tok", TaskID: "42"}
+	if got := c.markerPassword(); got != "3129:tok:42" {
+		t.Fatalf("marker password = %q, want 3129:tok:42", got)
+	}
+	c.TaskID = "bad/id"
+	if got := c.markerPassword(); got != "3129:tok" {
+		t.Fatalf("invalid task id: marker password = %q, want 3129:tok", got)
+	}
+}
