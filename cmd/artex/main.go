@@ -138,8 +138,28 @@ func run() int {
 	vedasLimit := flag.Int("vedas-limit", 50, "VEDAS catalog page size (maximum 100)")
 	flag.Parse()
 
-	if flagWasSet("vedas-catalog-root") || flagWasSet("vedas-revision") ||
-		flagWasSet("vedas-query") || flagWasSet("vedas-offset") || flagWasSet("vedas-limit") {
+	vedasMode := flagWasSet("vedas-catalog-root") || flagWasSet("vedas-revision") ||
+		flagWasSet("vedas-query") || flagWasSet("vedas-offset") || flagWasSet("vedas-limit")
+	modeCount := 0
+	if vedasMode {
+		modeCount++
+	}
+	if *rotateSecrets {
+		modeCount++
+	}
+	if *exportEgressGuardScope {
+		modeCount++
+	}
+	if modeCount > 1 {
+		slog.Error("[cli] mutually exclusive modes requested",
+			"vedas", vedasMode,
+			"rotate_secrets", *rotateSecrets,
+			"export_egress_guard_scope", *exportEgressGuardScope,
+		)
+		return 1
+	}
+
+	if vedasMode {
 		if !flagWasSet("vedas-catalog-root") {
 			slog.Error("[vedas] catalog unavailable", "err", "-vedas-catalog-root is required")
 			return 1
