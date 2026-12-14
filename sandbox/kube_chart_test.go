@@ -715,3 +715,127 @@ func TestKubeChartLandlockMode(t *testing.T) {
 		}
 	}
 }
+
+// TestKubeChartSELinuxLevel checks sandbox.selinuxLevel: when it is set, the
+// panel and the runner run with that seLinuxOptions.level, the runner passes it
+// to the backend, and the task-pods policy admits exactly that level on task
+// pods — so every pod mounting the sandbox claim shares one MCS label on
+// SELinux-enforcing nodes. When it is empty, seLinuxOptions stays refused.
+func TestKubeChartSELinuxLevel(t *testing.T) {
+	helm := chartHelm(t)
+	const level = "s0:c900,c901"
+	want := "seLinuxOptions.level == '" + level + "'"
+
+	type rendered struct {
+		validations []string                  // of the task-pods policy
+		pods        map[string]map[string]any // Deployment name -> pod securityContext
+		runnerEnv   map[string]string
+	}
+	decode := func(t *testing.T, out []byte) rendered {
+		r := rendered{pods: map[string]map[string]any{}, runnerEnv: map[string]string{}}
+		dec := yaml.NewDecoder(bytes.NewReader(out))
+		for {
+			var doc struct {
+				Kind     string
+				Metadata struct{ Name string }
+				Spec     struct {
+					Validations []struct{ Expression string }
+					Template    struct {
+						Spec struct {
+							SecurityContext map[string]any `yaml:"securityContext"`
+							Containers      []struct {
+								Env []struct{ Name, Value string }
+							}
+						}
+					}
+				}
+			}
+			if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+				break
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case doc.Kind == "ValidatingAdmissionPolicy" && strings.HasSuffix(doc.Metadata.Name, "task-pods"):
+				for _, v := range doc.Spec.Validations {
+					r.validations = append(r.validations, v.Expression)
+				}
+			case doc.Kind == "Deployment":
+				r.pods[doc.Metadata.Name] = doc.Spec.Template.Spec.SecurityContext
+				if doc.Metadata.Name == "rel-artex-runner" {
+					for _, e := range doc.Spec.Template.Spec.Containers[0].Env {
+						r.runnerEnv[e.Name] = e.Value
+					}
+				}
+			}
+		}
+		if len(r.validations) == 0 || len(r.pods) == 0 {
+			t.Fatalf("rendered %d validations and %d deployments", len(r.validations), len(r.pods))
+		}
+		return r
+	}
+
+	out, err := helmTemplate(helm, chartK3s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := decode(t, out)
+	for _, v := range def.validations {
+		if strings.Contains(v, "seLinuxOptions") && !strings.Contains(v, "!has(") {
+			t.Errorf("default render admits a seLinuxOptions value: %s", v)
+		}
+	}
+	for name, sc := range def.pods {
+		if _, ok := sc["seLinuxOptions"]; ok {
+			t.Errorf("default render: %s pod has seLinuxOptions %v", name, sc["seLinuxOptions"])
+		}
+	}
+	if _, ok := def.runnerEnv["ARTEX_KUBE_SELINUX_LEVEL"]; ok {
+		t.Error("default render sets ARTEX_KUBE_SELINUX_LEVEL")
+	}
+
+	set, err := helmTemplate(helm, append(slices.Clone(chartK3s), `sandbox.selinuxLevel="`+level+`"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decode(t, set)
+	found := 0
+	for _, v := range got.validations {
+		if strings.Contains(v, want) {
+			found++
+		}
+	}
+	if found != 2 { // pod-level and container-level securityContext
+		t.Errorf("task-pods policy has %d validations with %s, want 2", found, want)
+	}
+	for _, name := range []string{"rel-artex-runner", "rel-artex-panel"} {
+		se, ok := got.pods[name]["seLinuxOptions"].(map[string]any)
+		if !ok || se["level"] != level {
+			t.Errorf("%s pod securityContext %v, want seLinuxOptions.level %q", name, got.pods[name], level)
+		}
+	}
+	if got.runnerEnv["ARTEX_KUBE_SELINUX_LEVEL"] != level {
+		t.Errorf("runner env ARTEX_KUBE_SELINUX_LEVEL = %q, want %q", got.runnerEnv["ARTEX_KUBE_SELINUX_LEVEL"], level)
+	}
+
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "ARTEX_") {
+			t.Setenv(k, "")
+		}
+	}
+	t.Setenv("ARTEX_KUBE_SELINUX_LEVEL", level)
+	cfg, err := KubeConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SELinuxLevel != level {
+		t.Fatalf("backend SELinuxLevel %q, want %q", cfg.SELinuxLevel, level)
+	}
+	podSec, ctrSec := (&KubernetesBackend{cfg: cfg}).podSecurity()
+	for name, sc := range map[string]map[string]any{"pod": podSec, "container": ctrSec} {
+		se, ok := sc["seLinuxOptions"].(map[string]any)
+		if !ok || se["level"] != level {
+			t.Errorf("task %s securityContext %v, want seLinuxOptions.level %q", name, sc, level)
+		}
+	}
+}
