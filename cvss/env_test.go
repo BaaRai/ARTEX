@@ -94,6 +94,7 @@ func TestAnalyzeEnvironmentalInvalid(t *testing.T) {
 		{"AV:Z/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "AV"},
 		{"AV:N/AC:L/UI:N/S:U/C:H/I:H/A:H", "PR"},
 		{"AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/CR:Q", "CR"},
+		{"AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/MPR:U", "MPR"}, // U is not an MPR value
 		{"", ""},
 	}
 	for _, c := range cases {

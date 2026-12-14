@@ -48,6 +48,8 @@ var invalidCases = []struct {
 	{"AV:N/AC:L/UI:N/S:U/C:H/I:H/A:H", "PR"},      // missing PR
 	{"", ""},                                      // empty string
 	{"CVSS:3.1/", ""},                             // prefix only
+	// U is not a PR value: it has no weight, so it used to score 5.9.
+	{"CVSS:3.1/AV:N/AC:L/PR:U/UI:N/S:U/C:H/I:H/A:H", "PR"},
 }
 
 func TestAnalyzeInvalid(t *testing.T) {
