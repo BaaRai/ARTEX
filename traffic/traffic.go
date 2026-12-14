@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS exchanges (
   content_type TEXT,
   req_len      INTEGER,
   resp_len     INTEGER,
-  path         TEXT
+  path         TEXT,
+  task_id      TEXT NOT NULL DEFAULT ''
 );
 -- Replaces idx_ex_host(host): host lists skip the ts sort and Hosts() reads only the index.
 CREATE INDEX IF NOT EXISTS idx_ex_host_ts ON exchanges(host, ts);
@@ -289,6 +290,9 @@ type Traffic struct {
 	routes     sync.Map
 	pinned     sync.Map
 	pinTickets sync.Map
+	// flowTasks keeps the task id captured at request time, so a response
+	// recorded after the client connection closed still carries it.
+	flowTasks sync.Map // flowKey -> string
 	// captureToken authenticates the capture marker of a sandbox egress
 	// proxy (CaptureToken).
 	captureToken string
@@ -326,10 +330,13 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err := checkCATree(dir); err != nil {
 		return nil, fmt.Errorf("check the MITM CA directory: %w", err)
 	}
-	for _, d := range []string{dir, filepath.Join(dir, "_index"), filepath.Join(dir, "_ca")} {
+	for _, d := range []string{dir, filepath.Join(dir, "_ca")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
 		}
+	}
+	if err := prepareIndex(dir); err != nil {
+		return nil, fmt.Errorf("protect traffic index: %w", err)
 	}
 	blobsRoot := filepath.Join(dir, "_blobs")
 	if err := os.MkdirAll(blobsRoot, 0o700); err != nil {
@@ -485,6 +492,9 @@ func (t *Traffic) initIndex() error {
 	if _, err := conn.ExecContext(ctx, indexSchema); err != nil {
 		return err
 	}
+	if err := ensureExchangesTaskIDColumn(ctx, conn); err != nil {
+		return err
+	}
 	if err := ensureExchangeRewritesHookColumns(ctx, conn); err != nil {
 		return err
 	}
@@ -549,6 +559,45 @@ func ensureExchangeRewritesHookColumns(ctx context.Context, conn *sql.Conn) erro
 		if _, err := conn.ExecContext(ctx, col.ddl); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ensureExchangesTaskIDColumn adds the task_id column to indexes created
+// before worker-recorded traffic carried task attribution and creates its
+// (task_id, ts) index. Panel-captured exchanges keep the empty default;
+// capture-chain exchanges name the task the egress proxy recorded for.
+func ensureExchangesTaskIDColumn(ctx context.Context, conn *sql.Conn) error {
+	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(exchanges)`)
+	if err != nil {
+		return err
+	}
+	has := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt any
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "task_id" {
+			has = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !has {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE exchanges ADD COLUMN task_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ex_task_ts ON exchanges(task_id, ts)`); err != nil {
+		return err
 	}
 	return nil
 }
@@ -627,17 +676,21 @@ func (t *Traffic) CACertPath() string {
 	return filepath.Join(t.dir, "_ca", "mitmproxy-ca-cert.pem")
 }
 
-// Start runs the proxy (blocking); run in a goroutine.
+// Start runs the proxy and returns http.ErrServerClosed when Close stops it.
 func (t *Traffic) Start() error { return t.proxy.Start() }
 
-// Close waits for background tree reclamation to finish before closing the
-// index, so shutdown never leaves a goroutine unlinking files out from under a
-// removed data directory. Index-space reclamation is signalled to stop first:
+// Close stops the listeners and waits for background tree reclamation before
+// closing the index, so shutdown never leaves a goroutine unlinking files out
+// from under a removed data directory. Index-space reclamation is signalled first:
 // it holds a whole minutes-long budget, and finishing it is never worth delaying
 // shutdown for — the next deletion resumes it.
 func (t *Traffic) Close() error {
 	if t.closed != nil {
 		t.closeOnce.Do(func() { close(t.closed) })
+	}
+	var proxyErr error
+	if t.proxy != nil {
+		proxyErr = t.proxy.Close()
 	}
 	t.socksMu.Lock()
 	srv := t.socks
@@ -658,7 +711,7 @@ func (t *Traffic) Close() error {
 	if t.ftsq != nil {
 		t.ftsq.close()
 	}
-	return t.db.Close()
+	return errors.Join(proxyErr, t.db.Close())
 }
 
 // stopping reports whether Close has been called. A nil channel (the zero value)
@@ -740,7 +793,15 @@ func proxyCausedErr(err error) bool {
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
-	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil)
+	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil, t.takeFlowTaskID(f))
+}
+
+// flowClientConn is the client connection of a flow, nil when unknown.
+func flowClientConn(f *mproxy.Flow) *mproxy.ClientConn {
+	if f == nil || f.ConnContext == nil {
+		return nil
+	}
+	return f.ConnContext.ClientConn
 }
 
 // requestView is the request an exchange records: what the client sent, which
@@ -786,13 +847,13 @@ const unavailableMarker = "[original request unavailable]\n"
 // and the full-text text of the views only, which waits in ex_fts_pending for
 // the background indexer (fts_queue.go). A failure rolls everything back, so
 // there is never a rewritten exchange without its trace.
-func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine) {
-	if job := t.writeViews(rq, rs, lines); job != nil {
+func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string) {
+	if job := t.writeViews(rq, rs, lines, taskID); job != nil {
 		t.ftsq.add(*job)
 	}
 }
 
-func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine) *ftsJob {
+func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string) *ftsJob {
 	// Decoding a compressed body is CPU work on up to maxIndexBody bytes each;
 	// it runs before the write lock so concurrent records do not wait on it.
 	reqIdx, reqDecoded := indexBody(rq.header, rq.body)
@@ -853,10 +914,10 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`,
 		id, now.Unix(), host, method, tmpl, url, rs.status, ct,
-		len(rq.body), len(rs.body))
+		len(rq.body), len(rs.body), taskID)
 	if err != nil {
 		fail("writing index", err)
 		return nil
@@ -1177,7 +1238,7 @@ func sanitize(s string) string {
 // entry for the same reason.
 func storeDir(name string) bool {
 	switch strings.ToLower(name) {
-	case "_index", "_blobs", "_ca", "_delete_staging":
+	case "_index", "_blobs", "_ca", hostDeleteStageParent:
 		return true
 	default:
 		return false
@@ -1189,15 +1250,16 @@ func storeDir(name string) bool {
 // traffic root is not a host tree. Callers still delete the host's index rows.
 func hostDir(root, host string) (string, bool) {
 	name := sanitize(host)
-	if name == "." || name == ".." || storeDir(name) {
+	if !validHostTreeName(name) {
 		return "", false
 	}
-	dir := filepath.Join(root, name)
-	rel, err := filepath.Rel(root, dir)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	return dir, true
+	return filepath.Join(root, name), true
+}
+
+func validHostTreeName(name string) bool {
+	// Windows treats trailing periods and spaces as aliases.
+	trimmed := strings.TrimRight(name, ". ")
+	return trimmed != "" && filepath.IsLocal(name) && filepath.Base(name) == name && !storeDir(trimmed)
 }
 
 var blobHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -1293,7 +1355,10 @@ type ExchangeMeta struct {
 	ContentType string `json:"content_type"`
 	RespLen     int    `json:"resp_len"`
 	Path        string `json:"path"`
-	Rewritten   bool   `json:"rewritten"`
+	// TaskID names the sandbox task the capture chain recorded the exchange
+	// for; empty for panel traffic.
+	TaskID    string `json:"task_id,omitempty"`
+	Rewritten bool   `json:"rewritten"`
 }
 
 const rewrittenExistsSQL = `EXISTS(SELECT 1 FROM exchange_rewrites r WHERE r.exchange_id=exchanges.id AND r.outcome='applied')`
@@ -1474,6 +1539,7 @@ type PageQuery struct {
 	Host      string   // host substring
 	Hosts     []string // exact host allowlist (company scope); empty = no filter
 	MatchNone bool     // force an empty result (a company that owns no host yet)
+	TaskID    string   // exact capture-chain task id; empty = any origin
 	Method    string   // exact method (case-insensitive)
 	Query     string   // broad search box: metadata columns OR captured text
 	Body      string   // content box: captured request/response text only (full-text)
@@ -1543,13 +1609,15 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		add("1=0")
 	}
 	if len(f.Hosts) > 0 {
-		placeholders := make([]string, len(f.Hosts))
-		args2 := make([]any, len(f.Hosts))
-		for i, h := range f.Hosts {
-			placeholders[i] = "?"
-			args2[i] = h
+		raw, err := json.Marshal(f.Hosts)
+		if err != nil {
+			add("1=0")
+		} else {
+			add("host IN (SELECT value FROM json_each(?))", string(raw))
 		}
-		add("host IN ("+strings.Join(placeholders, ",")+")", args2...)
+	}
+	if id := strings.TrimSpace(f.TaskID); id != "" {
+		add("task_id=?", id)
 	}
 	if m := strings.TrimSpace(f.Method); m != "" {
 		add("method=?", strings.ToUpper(m))
@@ -1626,7 +1694,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	// id embeds capture timestamp + sequence, so a trailing id DESC makes the order
 	// total and pagination stable even when the sort column has many ties.
-	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,` + rewrittenExistsSQL + ` FROM exchanges` +
+	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,task_id,` + rewrittenExistsSQL + ` FROM exchanges` +
 		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
@@ -1636,7 +1704,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	defer rs.Close()
 	for rs.Next() {
 		var m ExchangeMeta
-		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten); err != nil {
+		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.TaskID, &m.Rewritten); err != nil {
 			return nil, 0, err
 		}
 		rows = append(rows, m)
@@ -1650,8 +1718,8 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 // when it was captured.
 func (t *Traffic) Meta(id string) (ExchangeMeta, error) {
 	var m ExchangeMeta
-	err := t.db.QueryRow(`SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,`+rewrittenExistsSQL+` FROM exchanges WHERE id=?`, id).
-		Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten)
+	err := t.db.QueryRow(`SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,task_id,`+rewrittenExistsSQL+` FROM exchanges WHERE id=?`, id).
+		Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.TaskID, &m.Rewritten)
 	if err != nil {
 		return ExchangeMeta{}, err
 	}
@@ -1766,10 +1834,10 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 	// set — a staged tree is invisible to it.
 	stageDir, moves, err := t.stageTrees(legacy)
 	if err != nil {
-		return 0, errors.Join(err, restoreTrees(stageDir, moves))
+		return 0, errors.Join(err, t.restoreTrees(stageDir, moves))
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
+		return 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
 	if n > 0 {
@@ -1808,10 +1876,10 @@ func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
 	}
 	stageDir, moves, err := t.stageTrees(legacy)
 	if err != nil {
-		return 0, errors.Join(err, restoreTrees(stageDir, moves))
+		return 0, errors.Join(err, t.restoreTrees(stageDir, moves))
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, errors.Join(fmt.Errorf("commit traffic retention deletion: %w", err), restoreTrees(stageDir, moves))
+		return 0, errors.Join(fmt.Errorf("commit traffic retention deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
 	if n > 0 {
@@ -1857,10 +1925,10 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	// deletion, exactly as in DeleteHost.
 	stageDir, moves, err := t.stageTrees(trees)
 	if err != nil {
-		return 0, 0, errors.Join(err, restoreTrees(stageDir, moves))
+		return 0, 0, errors.Join(err, t.restoreTrees(stageDir, moves))
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
+		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
 	if err := t.gcBlobs(); err != nil {
@@ -2006,7 +2074,14 @@ type hostDeleteStageMove struct {
 	Staged string `json:"staged"`
 }
 
-const hostDeleteStageJournalName = "journal.json"
+const (
+	hostDeleteStageParent      = "_delete_staging"
+	hostDeleteStageJournalName = "journal.json"
+)
+
+func stagedTreeName(index int, hostTree string) string {
+	return fmt.Sprintf("%d-%s", index, hostTree)
+}
 
 // stageTrees moves host directories aside onto the same filesystem. The rename is
 // atomic and instant, which buys two things the unlink cannot: the deletion stays
@@ -2026,11 +2101,15 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 			continue
 		}
 		seen[source] = struct{}{}
-		if _, err := os.Lstat(source); err != nil {
+		info, err := os.Lstat(source)
+		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
 			return stageDir, moves, fmt.Errorf("inspect legacy traffic directory %s: %w", source, err)
+		}
+		if !info.IsDir() || !validHostTreeName(filepath.Base(source)) {
+			return "", nil, fmt.Errorf("invalid legacy traffic directory %s", source)
 		}
 		planned = append(planned, stagedTrafficPath{source: source})
 	}
@@ -2042,16 +2121,19 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 	if len(planned) == 0 && len(uniqueHosts) == 0 {
 		return "", nil, nil
 	}
-	parent := filepath.Join(t.dir, "_delete_staging")
+	parent := filepath.Join(t.dir, hostDeleteStageParent)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return "", nil, fmt.Errorf("create traffic staging directory: %w", err)
+	}
+	if info, err := os.Lstat(parent); err != nil || !info.IsDir() {
+		return "", nil, fmt.Errorf("invalid traffic staging directory %s", parent)
 	}
 	if stageDir, err = os.MkdirTemp(parent, "hosts-"); err != nil {
 		return "", nil, fmt.Errorf("create traffic staging directory: %w", err)
 	}
 	journal := hostDeleteStageJournal{Version: 1, ArchiveID: archiveID, TaskID: taskID, Hosts: uniqueHosts}
 	for i := range planned {
-		planned[i].staged = filepath.Join(stageDir, fmt.Sprintf("%d-%s", i, filepath.Base(planned[i].source)))
+		planned[i].staged = filepath.Join(stageDir, stagedTreeName(i, filepath.Base(planned[i].source)))
 		journal.Moves = append(journal.Moves, hostDeleteStageMove{Source: planned[i].source, Staged: planned[i].staged})
 	}
 	if err := writeHostDeleteStageJournal(filepath.Join(stageDir, hostDeleteStageJournalName), journal); err != nil {
@@ -2090,22 +2172,32 @@ func writeHostDeleteStageJournal(path string, journal hostDeleteStageJournal) er
 
 // restoreTrees puts staged directories back where they came from, newest move
 // first, and drops the staging directory once everything is home.
-func restoreTrees(stageDir string, moves []stagedTrafficPath) error {
+func (t *Traffic) restoreTrees(stageDir string, moves []stagedTrafficPath) error {
+	if stageDir == "" {
+		return nil
+	}
+	root, err := openDataDir(t.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	stage := filepath.Join(hostDeleteStageParent, filepath.Base(stageDir))
 	var errs []error
 	for _, move := range slices.Backward(moves) {
-		if _, err := os.Lstat(move.source); err == nil {
+		dest := filepath.Base(move.source)
+		if _, err := root.Lstat(dest); err == nil {
 			errs = append(errs, fmt.Errorf("restore destination already exists: %s", move.source))
 			continue
 		} else if !os.IsNotExist(err) {
 			errs = append(errs, fmt.Errorf("inspect restore destination %s: %w", move.source, err))
 			continue
 		}
-		if err := os.Rename(move.staged, move.source); err != nil {
+		if err := root.Rename(filepath.Join(stage, filepath.Base(move.staged)), dest); err != nil {
 			errs = append(errs, fmt.Errorf("restore %s: %w", move.source, err))
 		}
 	}
-	if len(errs) == 0 && stageDir != "" {
-		if err := os.RemoveAll(stageDir); err != nil {
+	if len(errs) == 0 {
+		if err := root.RemoveAll(stage); err != nil {
 			errs = append(errs, fmt.Errorf("remove traffic stage: %w", err))
 		}
 	}
@@ -2150,8 +2242,8 @@ func (t *Traffic) DeleteHostsExact(hosts []string) (int64, error) {
 // can be coordinated with PostgreSQL: the traffic side is staged here and only
 // committed once the caller's own transaction has succeeded. The Traffic write
 // lock is held until Commit or Rollback, so no recorder can add rows or a blob
-// reference for a host that is mid-deletion. Rolling back is just a transaction
-// rollback now that nothing is moved on disk.
+// reference for a host that is mid-deletion. Rollback undoes the SQLite
+// transaction and restores any legacy host directories moved into staging.
 type HostDeleteStage struct {
 	traffic  *Traffic
 	tx       *sql.Tx
@@ -2249,11 +2341,20 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
-	parent := filepath.Join(t.dir, "_delete_staging")
-	entries, err := os.ReadDir(parent)
-	if os.IsNotExist(err) {
+	root, err := openDataDir(t.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	parent, err := OpenRealDir(root, hostDeleteStageParent)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	entries, err := fs.ReadDir(parent.FS(), ".")
 	if err != nil {
 		return err
 	}
@@ -2263,42 +2364,26 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 		if !entry.IsDir() {
 			continue
 		}
-		stageDir := filepath.Join(parent, entry.Name())
-		raw, err := os.ReadFile(filepath.Join(stageDir, hostDeleteStageJournalName))
-		if os.IsNotExist(err) {
-			// Older versions did not persist enough information for lossless
-			// recovery. Keep the directory for manual inspection.
-			continue
-		}
+		stageDir := filepath.Join(t.dir, hostDeleteStageParent, entry.Name())
+		stage, err := OpenRealDir(parent, entry.Name())
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		var journal hostDeleteStageJournal
-		if err := json.Unmarshal(raw, &journal); err != nil {
+		journal, err := readDeleteJournal(stage)
+		if errors.Is(err, os.ErrNotExist) {
+			// Older versions did not persist enough information for lossless
+			// recovery. Keep the directory for manual inspection.
+			stage.Close()
+			continue
+		}
+		var moves []stagedTrafficPath
+		if err == nil {
+			moves, err = t.recoverableMoves(stage, stageDir, journal)
+		}
+		stage.Close()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("read traffic staging journal %s: %w", stageDir, err))
-			continue
-		}
-		if journal.Version != 1 {
-			errs = append(errs, fmt.Errorf("traffic staging journal %s has unsupported version %d", stageDir, journal.Version))
-			continue
-		}
-		moves := make([]stagedTrafficPath, 0, len(journal.Moves))
-		for _, move := range journal.Moves {
-			if !pathWithin(t.dir, move.Source) || !pathWithin(stageDir, move.Staged) {
-				errs = append(errs, fmt.Errorf("traffic staging journal contains an out-of-bounds path: %s", stageDir))
-				moves = nil
-				break
-			}
-			if _, err := os.Lstat(move.Staged); err == nil {
-				moves = append(moves, stagedTrafficPath{source: move.Source, staged: move.Staged})
-			} else if !os.IsNotExist(err) {
-				errs = append(errs, err)
-				moves = nil
-				break
-			}
-		}
-		if moves == nil {
 			continue
 		}
 		committed := false
@@ -2320,7 +2405,7 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 			}
 		}
 		if !committed {
-			if err := restoreTrees(stageDir, moves); err != nil {
+			if err := t.restoreTrees(stageDir, moves); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -2329,7 +2414,7 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.RemoveAll(stageDir); err != nil {
+		if err := parent.RemoveAll(entry.Name()); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -2371,19 +2456,6 @@ func (t *Traffic) deleteArchivedHosts(hosts []string) error {
 	return tx.Commit()
 }
 
-func pathWithin(root, candidate string) bool {
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return false
-	}
-	candidateAbs, err := filepath.Abs(candidate)
-	if err != nil {
-		return false
-	}
-	relative, err := filepath.Rel(rootAbs, candidateAbs)
-	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
-}
-
 // Rollback discards the staged deletion, leaving the traffic store untouched.
 func (s *HostDeleteStage) Rollback() error {
 	if s == nil || s.done {
@@ -2402,7 +2474,7 @@ func (s *HostDeleteStage) rollbackLocked() error {
 			errs = append(errs, fmt.Errorf("roll back traffic index: %w", err))
 		}
 	}
-	if err := restoreTrees(s.stageDir, s.moves); err != nil {
+	if err := s.traffic.restoreTrees(s.stageDir, s.moves); err != nil {
 		errs = append(errs, err)
 	}
 	s.done = true
@@ -2419,7 +2491,7 @@ func (s *HostDeleteStage) Commit() error {
 	if err := s.tx.Commit(); err != nil {
 		// A failed SQLite commit normally rolls the transaction back. Restore the
 		// trees so the traffic store remains internally consistent and recoverable.
-		restoreErr := restoreTrees(s.stageDir, s.moves)
+		restoreErr := s.traffic.restoreTrees(s.stageDir, s.moves)
 		s.done = true
 		s.traffic.wmu.Unlock()
 		return errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreErr)
@@ -2869,7 +2941,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 				respTitle = "=== RESPONSE (body decoded from its Content-Encoding) ==="
 				resp = respHead + "\n" + string(dec)
 			}
-			return actool.Text(head + "=== REQUEST ===\n" + clip(req, 2500) + "\n\n" + respTitle + "\n" + clip(resp, 4000)), nil
+			return actool.Text(head + "=== REQUEST ===\n" + clipRaw(req, 2500) + "\n\n" + respTitle + "\n" + clipRaw(resp, 4000)), nil
 		},
 	})
 
@@ -2988,6 +3060,25 @@ func (t *Traffic) Tools() []actool.CoreTool {
 // tools catalog (metadata only — Name/Description/InputSchema). The handlers close
 // over the nil receiver but are never invoked on this instance, so it is safe.
 func SeedToolMetas() []actool.CoreTool { return (&Traffic{}).Tools() }
+
+// blobPointerRe matches the pointer assembleRaw appends to a side whose body
+// spilled to the blob store.
+var blobPointerRe = regexp.MustCompile(`\n…\[truncated\] @blob sha256:[0-9a-f]{64} \(len=\d+\)$`)
+
+// clipRaw clips one side of an exchange as Get assembled it. A side whose body
+// spilled ends with its blob pointer, the only handle traffic_blob takes, so
+// the pointer is kept after the clipped preview instead of being cut off.
+func clipRaw(s string, max int) string {
+	loc := blobPointerRe.FindStringIndex(s)
+	if loc == nil || len(s) <= max {
+		return clip(s, max)
+	}
+	preview, ptr := s[:loc[0]], s[loc[0]:]
+	if len(preview) > max {
+		preview = preview[:max] + "\n... [preview truncated; read the full body with traffic_blob] ..."
+	}
+	return preview + ptr
+}
 
 func clip(s string, max int) string {
 	if len(s) <= max {

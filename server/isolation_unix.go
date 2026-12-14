@@ -173,7 +173,9 @@ func isolationSpec(p ExecPrivilege, t IsolationTargets) isolationProbeSpec {
 		spec.Unreadable = append(spec.Unreadable, t.ConfigPath)
 	}
 	if t.DataDir != "" {
-		spec.Unreadable = append(spec.Unreadable, filepath.Join(t.DataDir, "traffic", "_ca", "mitmproxy-ca.pem"))
+		index := filepath.Join(t.DataDir, "traffic", "_index")
+		spec.Unreadable = append(spec.Unreadable, filepath.Join(t.DataDir, "traffic", "_ca", "mitmproxy-ca.pem"),
+			index, filepath.Join(index, "index.sqlite"))
 	}
 	// The directories of the keys, the config and the data: an agent process that
 	// can create an entry there can plant a key, a config or a whole data tree that

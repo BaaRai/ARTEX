@@ -24,6 +24,12 @@ const (
 	EnvEgressNet     = "ARTEX_EGRESS_NET"
 	EnvRunnerBackend = "ARTEX_RUNNER_BACKEND"
 
+	// Docker worker memory limits, in MiB.
+	EnvWorkerMemoryMiB     = "ARTEX_WORKER_MEMORY_MIB"
+	DefaultWorkerMemoryMiB = 2048
+	MinWorkerMemoryMiB     = 512
+	MaxWorkerMemoryMiB     = 32768
+
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
 
@@ -105,6 +111,10 @@ const (
 	WorkerExtraBindRoot = "/mnt/extra"
 )
 
+// ProxyName is the Docker container name of a task's egress proxy. The worker
+// reaches it by that name through HTTP_PROXY and ALL_PROXY.
+func ProxyName(taskID string) string { return "artex-egress-" + taskID }
+
 // Typed client / runner errors.
 var (
 	ErrRunnerUnavailable = errors.New("sandbox runner unavailable")
@@ -158,6 +168,9 @@ type ExecResponse struct {
 	Truncated  bool   `json:"truncated"`
 	TimedOut   bool   `json:"timed_out"`
 	DurationMS int64  `json:"duration_ms"`
+	// ProxyHosts are the name and address the task's egress proxy answers on
+	// inside the task network: platform infrastructure, never a target.
+	ProxyHosts []string `json:"proxy_hosts,omitempty"`
 }
 
 // KillResponse is the response body for POST /v1/tasks/{id}/kill.
@@ -172,10 +185,11 @@ type DeleteResponse struct {
 
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
-	OK      bool   `json:"ok"`
-	Docker  bool   `json:"docker"`
-	Workers int    `json:"workers"`
-	Version string `json:"version"`
+	OK      bool     `json:"ok"`
+	Docker  bool     `json:"docker"`
+	Workers int      `json:"workers"`
+	TaskIDs []string `json:"task_ids,omitempty"`
+	Version string   `json:"version"`
 }
 
 // PanelConfig holds panel-side sandbox configuration parsed from env.

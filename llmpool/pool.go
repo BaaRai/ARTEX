@@ -73,26 +73,41 @@ func (p *Pool) Head() *Member { return p.members[0] }
 
 // Stream implements llm.Provider with failover.
 //
-// The one hard rule: a member may only be abandoned BEFORE it has yielded any
-// event. Once text or a tool_use has reached the caller, re-sending the same
-// request to another model would duplicate output and corrupt the conversation
-// history — so a mid-stream failure is surfaced as-is and left to the agent
-// harness's resume logic. Fortunately the failures this exists for (402 no
-// credit, 401 bad key, 429, 5xx) all surface during request establishment,
-// before the body is read, so they always land in the safe window.
+// The one hard rule: a member may only be abandoned BEFORE any of its events
+// has reached the caller. Once text or a tool_use has reached the caller,
+// re-sending the same request to another model would duplicate output and
+// corrupt the conversation history, so a mid-stream failure is surfaced as-is
+// and left to the agent harness's resume logic. Most of the failures this
+// exists for (402 no credit, 401 bad key, 429, 5xx) surface during request
+// establishment, before the body is read. An Anthropic-format stream can also
+// accept the request, send message_start, and then end with an error event
+// (overloaded_error). message_start carries no output, so it is held back
+// until the first content event, and such an error still lands in the safe
+// window.
 func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	order := p.order(req)
 	return func(yield func(llm.StreamEvent, error) bool) {
 		var lastErr error
 		for i, m := range order {
 			emitted := false
+			var held []llm.StreamEvent // message_start events not yet passed on
 			var failed error
 			for ev, err := range m.Prov.Stream(ctx, req) {
 				if err != nil && !emitted && shouldFailover(ctx, err) {
 					failed = err
 					break // safe window: nothing reached the caller yet
 				}
+				if err == nil && !emitted && ev.Type == llm.SEMessageStart {
+					held = append(held, ev)
+					continue
+				}
 				emitted = true
+				for _, h := range held {
+					if !yield(h, nil) {
+						return
+					}
+				}
+				held = nil
 				if !yield(ev, err) {
 					return // caller stopped consuming (cancel / early exit)
 				}
@@ -101,6 +116,11 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 				}
 			}
 			if failed == nil {
+				for _, h := range held {
+					if !yield(h, nil) {
+						return
+					}
+				}
 				p.health.RecordCall(ctx, m.ID, true, false, nil) // completed: Pass
 				return
 			}
