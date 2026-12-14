@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { ExplorationGraph } from "@/components/exploration-graph";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
@@ -22,6 +23,14 @@ export function FindingLineageView({ findingId }: { findingId: string }) {
   const nodes = lineageQuery.data?.nodes ?? NO_NODES;
   const edges = lineageQuery.data?.edges ?? NO_EDGES;
   const loaded = !lineageQuery.isPending;
+
+  if (lineageQuery.isError && !lineageQuery.data) {
+    return (
+      <div className="p-6">
+        <ReadErrorNotice error={lineageQuery.error} onRetry={() => void lineageQuery.refetch()} />
+      </div>
+    );
+  }
 
   if (loaded && nodes.length === 0) {
     return (

@@ -10,6 +10,7 @@ import {
   PAGE_SIZE,
   trafficPickerReducer,
 } from "@/components/_state/traffic-picker-dialog.reducer";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { CapturedTrafficViewer } from "@/components/traffic-evidence-viewer";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -96,7 +97,8 @@ export function TrafficPickerDialog({
     requested.host !== host ||
     requested.method !== method ||
     requested.query !== query;
-  const error = busy ? "" : save.error?.message || (!loading && trafficQuery.isError ? trafficQuery.error.message : "");
+  const readFailed = !loading && trafficQuery.isError && !trafficQuery.data;
+  const error = busy ? "" : save.error?.message || "";
 
   const selectable = rows.filter((e) => !alreadyBound.has(e.id));
 
@@ -217,7 +219,13 @@ export function TrafficPickerDialog({
                 {!rows.length ? (
                   <TableRow>
                     <TableCell colSpan={5} className="py-8 text-center">
-                      {loading ? t("Loading…") : t("No matching traffic")}
+                      {readFailed ? (
+                        <ReadErrorNotice error={trafficQuery.error} onRetry={() => void trafficQuery.refetch()} />
+                      ) : loading ? (
+                        t("Loading…")
+                      ) : (
+                        t("No matching traffic")
+                      )}
                     </TableCell>
                   </TableRow>
                 ) : null}

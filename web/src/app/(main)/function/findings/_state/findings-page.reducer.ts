@@ -203,6 +203,7 @@ function resetViews(state: FindingsPageState): FindingsPageState {
     asset: { scope: null },
     grouped: { expanded: new Set(), pages: {} },
     groupPagination: toFirstPage(state.groupPagination),
+    selection: selectionReducer(state.selection, { type: "selection/cleared" }),
     expandedRow: { ...state.expandedRow, key: null },
   };
 }
@@ -238,7 +239,12 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
     case "assetScopeSelected":
       // A different asset node is a different result set: back to page one in the same update.
       if (action.scope === state.asset.scope) return state;
-      return { ...state, asset: { ...state.asset, scope: action.scope }, pagination: toFirstPage(state.pagination) };
+      return {
+        ...state,
+        asset: { ...state.asset, scope: action.scope },
+        pagination: toFirstPage(state.pagination),
+        selection: selectionReducer(state.selection, { type: "selection/cleared" }),
+      };
     case "groupToggled": {
       const expanded = new Set(state.grouped.expanded);
       if (action.open) expanded.add(action.key);

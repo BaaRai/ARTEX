@@ -50,6 +50,7 @@ import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.
 import { updateQuery } from "@/lib/navigation";
 import { POLL, refreshQueries, writeQueriesData, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import { statusMeta } from "@/lib/status";
 import type {
@@ -161,7 +162,11 @@ function FindingGroupFindings({
 
   return (
     <CardContent className="px-0">
-      {fetching && !data ? (
+      {groupQuery.isError && !data ? (
+        <div className="p-6">
+          <ReadErrorNotice error={groupQuery.error} onRetry={() => void groupQuery.refetch()} />
+        </div>
+      ) : fetching && !data ? (
         <div className="flex min-h-36 items-center justify-center">
           <Spinner />
         </div>
@@ -274,6 +279,7 @@ export default function FindingsPage() {
   });
   const stats = statsQuery.data ?? EMPTY_STATS;
   const statsLoaded = statsQuery.data !== undefined;
+  useReadState(queryKeys.findingStats(company));
   const refreshStats = () => void refreshQueries(queryClient, { queryKey: queryKeys.findingStats(company) });
 
   // One lightweight request covers all rows/views, avoiding per-row fetches of full retest history.
@@ -805,7 +811,7 @@ export default function FindingsPage() {
                   <CardDescription>{stat.label}</CardDescription>
                   <CardTitle className={cn("flex items-center gap-2 text-2xl tabular-nums", stat.tone)}>
                     <StatIcon className="size-5" aria-hidden="true" />
-                    {stat.value}
+                    {statsLoaded ? stat.value : "—"}
                   </CardTitle>
                 </CardHeader>
               </Card>
@@ -1153,8 +1159,12 @@ export default function FindingsPage() {
                 <CardContent className="py-12 text-center text-sm text-muted-foreground">
                   {groupsQuery.isError ? (
                     <ReadErrorNotice error={groupsQuery.error} onRetry={() => void groupsQuery.refetch()} />
-                  ) : (
+                  ) : groupsQuery.data ? (
                     t("No matching findings.")
+                  ) : (
+                    <div className="flex items-center justify-center">
+                      <Spinner />
+                    </div>
                   )}
                 </CardContent>
               </Card>

@@ -5,7 +5,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon, ArrowUpRightIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -13,6 +13,7 @@ import { CopyButton } from "@/components/copy-button";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -80,7 +81,6 @@ function FindingDetailInner() {
     queryKey: findingKey,
     queryFn: () => api.getFinding(id, contextTaskId || undefined),
     enabled: !!id,
-    placeholderData: keepPreviousData,
   });
   const missing = findingQuery.error instanceof ApiError && findingQuery.error.status === 404;
   const finding = missing ? null : (findingQuery.data ?? null);
@@ -161,7 +161,11 @@ function FindingDetailInner() {
   if (!finding) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">{loaded ? t("Finding {id} not found", { id }) : t("Loading…")}</p>
+        {findingQuery.isError && !missing ? (
+          <ReadErrorNotice error={findingQuery.error} onRetry={() => void findingQuery.refetch()} />
+        ) : (
+          <p className="text-muted-foreground">{loaded ? t("Finding {id} not found", { id }) : t("Loading…")}</p>
+        )}
         {loaded && (
           <Button asChild variant="outline">
             <Link href={backHref}>
