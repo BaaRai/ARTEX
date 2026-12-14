@@ -1,5 +1,7 @@
 # UI localization
 
+[Deutsch](README.de.md)
+
 English source text is the translation key. `t(key, vars)` is shared by React
 components, module constants, toasts and non-React helpers; missing keys fall back
 to English. Keep keys, `{name}` placeholders, HTML formatting tags, Go template
