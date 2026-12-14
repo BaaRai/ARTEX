@@ -175,6 +175,11 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 			TaskID: taskID,
 			Source: "manual",
 			Reason: manualTaskScopeSummary,
+			// This is the operator's "Add test assets" path, so its rows are
+			// operator-approved: the egress-scope builder only takes scope with
+			// approved_by_operator=true, and the approved upsert also promotes a
+			// row an agent/auto path left unapproved (#1392).
+			ApprovedByOperator: true,
 		}
 		var assetID int64
 		switch rule.Kind {
