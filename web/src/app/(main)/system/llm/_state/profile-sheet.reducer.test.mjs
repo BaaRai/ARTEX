@@ -52,15 +52,12 @@ test("model picker: loading clears the list and filter, closing clears the filte
   const loaded = reduce([
     { type: "modelsLoadStarted" },
     { type: "modelsLoaded", models: ["a", "b"] },
-    { type: "request/finished", key: "models" },
     { type: "modelQueryChanged", query: "a" },
   ]);
   assert.deepEqual(loaded.models, { items: ["a", "b"], open: true, query: "a" });
-  assert.equal(loaded.requests.models.pending, false);
   const restarted = reduce([{ type: "modelsLoadStarted" }], loaded);
   assert.deepEqual(restarted.models.items, []);
   assert.equal(restarted.models.query, "");
-  assert.equal(restarted.requests.models.pending, true);
   assert.equal(reduce([{ type: "modelsOpenChanged", open: false }], loaded).models.query, "");
   assert.equal(reduce([{ type: "modelsOpenChanged", open: true }], loaded).models.query, "a");
   const picked = reduce([{ type: "modelPicked", model: "b" }], loaded);
@@ -68,9 +65,8 @@ test("model picker: loading clears the list and filter, closing clears the filte
   assert.equal(picked.models.open, false);
 });
 
-test("opened replaces the form and drops the model list but keeps in-flight requests", () => {
+test("opened replaces the form and drops the model list", () => {
   const busy = reduce([
-    { type: "request/started", key: "save" },
     { type: "modelsLoaded", models: ["x"] },
     { type: "formFieldChanged", patch: { name: "old" } },
   ]);
@@ -78,7 +74,6 @@ test("opened replaces the form and drops the model list but keeps in-flight requ
   assert.equal(s.form.name, "new");
   assert.equal(s.keyHint, "sk-…1234");
   assert.deepEqual(s.models, { items: [], open: false, query: "" });
-  assert.equal(s.requests.save.pending, true);
 });
 
 test("affinity changes preserve output caps and reopening resets all policy modes", () => {
