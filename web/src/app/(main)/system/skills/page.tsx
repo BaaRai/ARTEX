@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -44,7 +45,6 @@ import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { type ReadState, watchFreshRead } from "@/lib/query/fresh-read";
 import { queryKeys } from "@/lib/query/keys";
 import { retryToast, useReadState } from "@/lib/query/use-fresh-read";
-import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { MissingSkill, SkillItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -299,6 +299,14 @@ function SkillsOverview({
 // ── Page ──────────────────────────────────────────────────────────────────
 const VISIBILITY_TOAST = "skill-visibility-failed";
 
+function readPending(query: { isError: boolean; error: Error | null; refetch: () => Promise<unknown> }) {
+  return query.isError ? (
+    <ReadErrorNotice error={query.error} onRetry={() => void query.refetch()} />
+  ) : (
+    <p className="text-xs text-muted-foreground">{t("Loading…")}</p>
+  );
+}
+
 export default function SkillsPage() {
   const [state, dispatch] = React.useReducer(skillsPageReducer, initialSkillsPageState);
   const { expanded, selected, editor, inlineCreate, newSkill, detailMcps, pendingDelete } = state;
@@ -328,10 +336,8 @@ export default function SkillsPage() {
   // ── Data ──────────────────────────────────────────────────────────────────
   const queryClient = useQueryClient();
   const agentsQuery = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents });
-  useQueryErrorToast(agentsQuery, (message) => t("Load failed: {error}", { error: message }));
   const agents = agentsQuery.data ?? [];
   const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
-  useQueryErrorToast(mcpQuery, (message) => t("Load failed: {error}", { error: message }));
   const mcpOptions = mcpQuery.data ?? [];
   const missing = useQuery({ queryKey: queryKeys.missingSkills(), queryFn: () => api.missingSkills() }).data ?? [];
   const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
@@ -406,7 +412,6 @@ export default function SkillsPage() {
     enabled: openFile !== null,
     gcTime: 0,
   });
-  useQueryErrorToast(fileQuery, () => t("Failed to read the file"));
 
   const reload = () => {
     void refreshQueries(queryClient, { queryKey: queryKeys.skills() });
@@ -459,7 +464,7 @@ export default function SkillsPage() {
   }, [selected, skills]);
 
   const [fileLoadedFor, setFileLoadedFor] = React.useState<Selected | null>(null);
-  const fileLoading = openFile !== null && fileLoadedFor !== selected && !fileQuery.isError;
+  const fileLoading = openFile !== null && fileLoadedFor !== selected;
   const selectedAt = React.useRef(0);
   React.useEffect(() => {
     if (!selected || selected.path === null) {
@@ -565,7 +570,7 @@ export default function SkillsPage() {
   });
 
   function saveFile() {
-    if (!selected || selected.path === null) return;
+    if (!selected || selected.path === null || fileLoadedFor !== selected) return;
     fileSave.mutate({ skill: selected.skill, path: selected.path, content: fileContent });
   }
 
@@ -989,10 +994,14 @@ export default function SkillsPage() {
                 );
               })}
 
-              {skills.length === 0 && (
-                <p className="p-3 text-xs text-muted-foreground">
-                  {t('No skills yet — click "Create" to get started')}
-                </p>
+              {!skillsQuery.data ? (
+                <div className="p-3">{readPending(skillsQuery)}</div>
+              ) : (
+                skills.length === 0 && (
+                  <p className="p-3 text-xs text-muted-foreground">
+                    {t('No skills yet — click "Create" to get started')}
+                  </p>
+                )
               )}
             </div>
           </ScrollArea>
@@ -1117,7 +1126,9 @@ export default function SkillsPage() {
                         {t("(tools are disclosed/unlocked only when the skill loads)")}
                       </span>
                     </Label>
-                    {mcpOptions.length === 0 ? (
+                    {!mcpQuery.data ? (
+                      readPending(mcpQuery)
+                    ) : mcpOptions.length === 0 ? (
                       <p className="text-xs text-muted-foreground">
                         {t('No MCP servers yet; add one on the "MCP" page.')}
                       </p>
@@ -1141,6 +1152,7 @@ export default function SkillsPage() {
                   <div className="space-y-2">
                     <Label className="text-xs text-muted-foreground">{t("Visibility (granted per agent)")}</Label>
                     <div className="space-y-2">
+                      {!agentsQuery.data && readPending(agentsQuery)}
                       {agents.map((a) => (
                         <div key={a.key} className="flex cursor-pointer items-center gap-2 text-sm">
                           <Checkbox
@@ -1157,7 +1169,9 @@ export default function SkillsPage() {
                           {a.name}
                         </div>
                       ))}
-                      {agents.length === 0 && <span className="text-xs text-muted-foreground">{t("(no agents)")}</span>}
+                      {agentsQuery.data && agents.length === 0 && (
+                        <span className="text-xs text-muted-foreground">{t("(no agents)")}</span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1171,12 +1185,17 @@ export default function SkillsPage() {
                 <span className="font-medium text-foreground">{selected.skill}</span>
                 <span>/</span>
                 <span className="font-mono">{selected.path}</span>
-                <Button size="sm" className="ml-auto" onClick={saveFile} disabled={!dirty || fileSave.isPending}>
+                <Button
+                  size="sm"
+                  className="ml-auto"
+                  onClick={saveFile}
+                  disabled={!dirty || fileLoading || fileSave.isPending}
+                >
                   {fileSave.isPending ? t("Saving…") : t("Save")}
                 </Button>
               </div>
               {fileLoading ? (
-                <p className="text-xs text-muted-foreground">{t("Loading…")}</p>
+                readPending(fileQuery)
               ) : (
                 <Textarea
                   className="flex-1 resize-none font-mono text-xs"
@@ -1335,7 +1354,9 @@ export default function SkillsPage() {
               <p className="mb-3 text-xs text-muted-foreground">
                 {t("The selected MCP's tools are disclosed and unlocked only when the skill loads.")}
               </p>
-              {mcpOptions.length === 0 ? (
+              {!mcpQuery.data ? (
+                readPending(mcpQuery)
+              ) : mcpOptions.length === 0 ? (
                 <p className="text-xs text-muted-foreground">{t('No MCP servers yet; add one on the "MCP" page.')}</p>
               ) : (
                 <div className="flex flex-col gap-2">
@@ -1358,7 +1379,9 @@ export default function SkillsPage() {
               <p className="mb-3 text-xs text-muted-foreground">
                 {t("The selected agents will see this skill once it is created.")}
               </p>
-              {agents.length === 0 ? (
+              {!agentsQuery.data ? (
+                readPending(agentsQuery)
+              ) : agents.length === 0 ? (
                 <p className="text-xs text-muted-foreground">{t("(no agents)")}</p>
               ) : (
                 <div className="flex flex-col gap-2">
