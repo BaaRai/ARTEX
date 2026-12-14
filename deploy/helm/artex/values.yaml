@@ -156,10 +156,11 @@ sandbox:
   globalDefaultPriorityClass: ""
   # Shared SELinux MCS level (pod securityContext.seLinuxOptions.level) for the
   # panel, the runner and the task pods. Set it on SELinux-enforcing nodes with
-  # CSI storage (k3s + Longhorn, ...): each pod otherwise gets its own random
+  # CSI storage (Longhorn, ...): each pod otherwise gets its own random
   # categories, the kubelet relabels only the volume's mount root, and subPath
   # mounts of pre-existing directories fail with EACCES even as root
-  # (mkdir /app/data/tasks/<id>: permission denied). Example: "s0:c900,c900".
+  # (mkdir /app/data/tasks/<id>: permission denied). Example: "s0:c900,c901".
+  # Use High number and differents to avoid collisions
   selinuxLevel: ""
   # How long the runner waits for a task's pods and network policies.
   podReadyTimeout: 2m
