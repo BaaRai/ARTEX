@@ -153,6 +153,10 @@ type EgressPolicy struct {
 	// in Never; block rules still win, and HTTP CONNECT/plain HTTP never
 	// take this exception.
 	ADBEndpoints []netip.AddrPort
+	// ADBSerial is the single device serial the egress proxy's ADB protocol
+	// filter exposes for ADBEndpoints. Empty refuses all ADB protocol streams
+	// on those endpoints.
+	ADBSerial string
 
 	domainSet    map[string]struct{}
 	domainSetLen int
@@ -528,6 +532,9 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	current.Reload = nil
 	current.Never = append(append([]netip.Prefix{}, fresh.Never...), p.Never...)
 	current.ADBEndpoints = append(append([]netip.AddrPort{}, fresh.ADBEndpoints...), p.ADBEndpoints...)
+	if current.ADBSerial == "" {
+		current.ADBSerial = p.ADBSerial
+	}
 	if p.Resolver != nil {
 		current.Resolver = p.Resolver
 	}

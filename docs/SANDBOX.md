@@ -110,6 +110,37 @@ applies to any runtime dependency downloads initiated inside the worker.
 
 The worker has no `/dev/kvm`, so an Android emulator inside it runs in TCG (software): it works, but slowly. With `ARTEX_WORKER_KVM=on` the runner passes `/dev/kvm` into the worker and adds `ARTEX_WORKER_KVM_GID` as a supplementary group (the device is `root:kvm 0660` on the host and the worker runs as uid 10001). The host must expose the device and the worker image must carry the emulator. Off by default: `/dev/kvm` lets the agent create virtual machines, which widens the sandbox.
 
+### Android ADB endpoint (worker and REA MCP)
+
+A task reaches an external Android device only through a runner-configured ADB
+server endpoint; the worker has no direct route and no host subnet enters
+`task_scope`. Set two runner variables:
+
+- `ARTEX_ADB_ENDPOINTS`: exact `ip:port` entries (optional `tcp:` prefix) for
+  the ADB **server** endpoint, for example `172.22.0.1:5037`. The runner gives
+  each task egress proxy an exact SOCKS5-only allowance for these entries (never
+  a CIDR, never HTTP/HTTPS) and passes the first one to the worker and the REA
+  MCP container as `ARTEX_ADB_ENDPOINT`.
+- `ARTEX_ADB_SERIAL`: the one device serial exposed to tasks (`adb devices`
+  format, for example `emulator-5554`). It is required for the ADB path and is
+  enforced by the egress proxy's ADB protocol filter and by the task broker; no
+  other device serial on that ADB server is visible or reachable.
+
+The worker and REA MCP images install a pinned platform-tools `adb` shim
+(`/usr/local/bin/adb`, Linux/amd64) and `artex-adb-broker`. On first use the
+shim starts the broker on worker loopback; the real adb client talks to
+`ADB_SERVER_SOCKET=tcp:127.0.0.1:5037`. The broker tunnels every connection
+through the task SOCKS5 proxy to the exact endpoint, pins the serial, refuses
+server-wide commands (`host:kill`, another device transport, `host:forward`),
+refuses `reboot` and `tcpip`, and implements `adb forward tcp:<port> ...` as a
+loopback listener inside the task container. Frida therefore reaches the device
+through `adb forward` (or the REA remote-device tool) without exposing a second
+host port. The egress proxy independently parses the ADB control stream on the
+allowed endpoint, so a worker process that opens its own SOCKS5 connection still
+cannot kill the server, address another device or send unsafe services. The
+existing exact-IP allowance, block-rule precedence and `allow_adb`/`deny_adb`
+audit decisions are unchanged.
+
 `nmap` on the worker PATH is a TCP connect scan through the task proxy
 ([cmd/artex-nmap](../cmd/artex-nmap), installed as `/usr/local/bin/nmap`). The
 worker has no default route and stock nmap ignores `ALL_PROXY`, so

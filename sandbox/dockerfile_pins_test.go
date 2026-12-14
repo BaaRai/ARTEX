@@ -147,3 +147,67 @@ func TestWorkerImageShipsSkillsAtPanelPath(t *testing.T) {
 		}
 	}
 }
+
+// The worker and REA MCP images both install the pinned Android platform-tools
+// adb client and the task-scoped adb shim/broker. Their platform-tools release
+// must match and their checksums must be verified before extraction.
+func TestAndroidPlatformToolsPinnedInWorkerAndReaImages(t *testing.T) {
+	parseArgs := func(path string) (string, map[string]string) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		args := map[string]string{}
+		for _, line := range strings.Split(text, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if !strings.HasPrefix(trimmed, "ARG ") {
+				continue
+			}
+			kv := strings.TrimSpace(strings.TrimPrefix(trimmed, "ARG "))
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				args[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+		return text, args
+	}
+	workerText, workerArgs := parseArgs(filepath.Join("..", "Dockerfile.worker"))
+	reaText, reaArgs := parseArgs(filepath.Join("..", "Dockerfile.mcp-rea"))
+	sha256Re := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	for _, key := range []string{"ANDROID_PLATFORM_TOOLS_VERSION", "ANDROID_PLATFORM_TOOLS_SHA256"} {
+		want, got := workerArgs[key], reaArgs[key]
+		if want == "" || got == "" {
+			t.Fatalf("missing %s in Dockerfile.worker or Dockerfile.mcp-rea", key)
+		}
+		if want != got {
+			t.Errorf("%s differs between images: worker=%q rea=%q", key, want, got)
+		}
+		if strings.Contains(key, "SHA256") && !sha256Re.MatchString(want) {
+			t.Errorf("%s = %q is not a 64-hex SHA-256 digest", key, want)
+		}
+	}
+	for name, text := range map[string]string{"Dockerfile.worker": workerText, "Dockerfile.mcp-rea": reaText} {
+		for _, needle := range []string{
+			"platform-tools_r${ANDROID_PLATFORM_TOOLS_VERSION}-linux.zip",
+			"sha256sum -c -",
+			"/usr/local/lib/artex-adb/adb.real",
+			"/out/artex-adb-broker",
+			"/out/adb",
+		} {
+			if !strings.Contains(text, needle) {
+				t.Errorf("%s missing %q", name, needle)
+			}
+		}
+	}
+	for _, needle := range []string{
+		"COPY --from=wrap-build /out/adb /usr/local/bin/adb",
+		"COPY --from=wrap-build /out/artex-adb-broker /usr/local/bin/artex-adb-broker",
+	} {
+		if !strings.Contains(workerText, needle) {
+			t.Errorf("Dockerfile.worker missing %q", needle)
+		}
+	}
+	if !strings.Contains(reaText, "COPY --from=build /out/ /usr/local/bin/") {
+		t.Error("Dockerfile.mcp-rea does not install /out binaries on PATH")
+	}
+}

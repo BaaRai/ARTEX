@@ -358,10 +358,17 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 
 	_ = c.SetDeadline(time.Time{})
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-	n := relayBidirectional(c, br, up)
+	n := int64(0)
 	decision := "allow"
 	if p.Policy.IsADBEndpoint(addr, port) {
+		var refused bool
+		n, refused = relayADBFiltered(c, br, up, p.Policy.ADBSerial)
 		decision = "allow_adb"
+		if refused {
+			decision = "deny_adb"
+		}
+	} else {
+		n = relayBidirectional(c, br, up)
 	}
 	p.Policy.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n)
 }
