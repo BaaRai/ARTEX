@@ -128,17 +128,17 @@ func TestCustomHTTPGateOffTransportUnchanged(t *testing.T) {
 		return intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7", Enabled: func() bool { return on }})
 	}
 	for name, ctx := range map[string]context.Context{"no scope": context.Background(), "flag off": scope(false)} {
-		if tr, recorder := s.httpToolTransport(ctx, "probe", direct); tr != nil || recorder {
+		if tr, recorder := s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(direct)); tr != nil || recorder {
 			t.Fatalf("%s: transport %+v, want nil (http.DefaultTransport)", name, tr)
 		}
-		if tr, recorder := s.httpToolTransport(ctx, "probe", proxied); tr == nil || recorder || tr.Proxy == nil || tr.DialContext != nil || tr.DisableKeepAlives {
+		if tr, recorder := s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(proxied)); tr == nil || recorder || tr.Proxy == nil || tr.DialContext != nil || tr.DisableKeepAlives {
 			t.Fatalf("%s, operator proxy: transport %+v, want the proxy transport without a dialer", name, tr)
 		}
 	}
-	if tr, recorder := s.httpToolTransport(scope(true), "probe", proxied); tr == nil || recorder || tr.Proxy == nil || tr.DialContext == nil || !tr.DisableKeepAlives {
+	if tr, recorder := s.httpToolTransport(scope(true), "probe", s.chooseHTTPToolProxy(proxied)); tr == nil || recorder || tr.Proxy == nil || tr.DialContext == nil || !tr.DisableKeepAlives {
 		t.Fatalf("gated operator proxy: transport %+v, want the proxy transport with the pinned dialer", tr)
 	}
-	if tr, recorder := s.httpToolTransport(scope(true), "probe", direct); tr == nil || recorder || tr.Proxy != nil || tr.DialContext == nil || !tr.DisableKeepAlives {
+	if tr, recorder := s.httpToolTransport(scope(true), "probe", s.chooseHTTPToolProxy(direct)); tr == nil || recorder || tr.Proxy != nil || tr.DialContext == nil || !tr.DisableKeepAlives {
 		t.Fatalf("gated direct call: transport %+v", tr)
 	}
 }
@@ -157,7 +157,7 @@ func TestHTTPProxyTransportProxyScheme(t *testing.T) {
 		{"operator proxy as bare host:port", "", httpExec{Proxy: " 10.0.0.5:8080 "}, "http://10.0.0.5:8080"},
 	} {
 		s := &Server{m: &Manager{globalProxy: c.globalProxy}}
-		tr, recorder := s.httpProxyTransport(c.spec)
+		tr, recorder := s.httpProxyTransport(s.chooseHTTPToolProxy(c.spec))
 		if tr == nil || recorder || tr.Proxy == nil {
 			t.Fatalf("%s: transport %+v, want a proxy transport", c.name, tr)
 		}
@@ -183,7 +183,8 @@ func TestHTTPToolTransportDefaultTransportNotStd(t *testing.T) {
 	http.DefaultTransport = passRoundTripper{next: orig}
 	defer func() { http.DefaultTransport = orig }()
 	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7", Enabled: func() bool { return true }})
-	tr, _ := (&Server{}).httpToolTransport(ctx, "probe", httpExec{URL: "http://api.example.com/"})
+	s := &Server{}
+	tr, _ := s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(httpExec{URL: "http://api.example.com/"}))
 	if tr == nil || tr.DialContext == nil {
 		t.Fatalf("transport %+v, want one with the pinned dialer", tr)
 	}

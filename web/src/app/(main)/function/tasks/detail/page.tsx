@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { DreamerSettings } from "@/components/dreamer-settings";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -71,6 +72,7 @@ const TABS = [
   { value: "overview", label: t("Overview") },
   { value: "graph", label: t("Exploration graph") },
   { value: "broadcast", label: t("Broadcast") },
+  { value: "dreamer", label: "Dreamer" },
   { value: "findings", label: t("Findings") },
   { value: "retests", label: t("Retests") },
   { value: "assets", label: t("Test assets") },
@@ -148,10 +150,6 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
     if (next) syncDraft();
   };
 
-  const handleProfileIDsChange = (next: string[]) => {
-    dispatch({ type: "profileIDsChanged", profileIDs: next });
-  };
-
   const save = async () => {
     dispatch({ type: "request/started", key: "save" });
     try {
@@ -219,7 +217,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
           value={profileIDs}
           rotate={llmRotate}
           onRotateChange={(rotate) => dispatch({ type: "rotateChanged", rotate })}
-          onValueChange={handleProfileIDsChange}
+          onValueChange={(profileIDs) => dispatch({ type: "profileIDsChanged", profileIDs })}
           activeProfileId={activeProfileID}
           onActiveProfileChange={(next) => dispatch({ type: "activeProfileChanged", activeProfileID: next })}
           inputId="task-llm-profiles"
@@ -535,7 +533,7 @@ function TaskDetailInner() {
           </Button>
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
-        <ScopeApprovalBanner taskId={id} />
+        <ScopeApprovalBanner key={id} taskId={id} />
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
@@ -566,6 +564,9 @@ function TaskDetailInner() {
         </TabsContent>
         <TabsContent value="broadcast" className="mt-0">
           <BroadcastTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="dreamer" className="mt-0">
+          <DreamerSettings key={id} taskId={id} />
         </TabsContent>
         <TabsContent value="findings" className="mt-0">
           <FindingsTab taskId={id} />

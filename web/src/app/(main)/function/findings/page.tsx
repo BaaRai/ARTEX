@@ -248,9 +248,6 @@ export default function FindingsPage() {
   }, []);
 
   // When opening the export dialog, default the scope to "Selected" if any rows are checked, else "Current filter".
-  function openExport() {
-    dispatch({ type: "exportOpened" });
-  }
 
   async function doExport() {
     dispatch({ type: "request/started", key: "export" });
@@ -1116,7 +1113,7 @@ export default function FindingsPage() {
                 </Select>
               </div>
             )}
-            <Button size="sm" variant="outline" onClick={openExport}>
+            <Button size="sm" variant="outline" onClick={() => dispatch({ type: "exportOpened" })}>
               <DownloadIcon /> {t("Export")}
             </Button>
           </div>
