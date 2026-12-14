@@ -56,7 +56,7 @@ func TestRecoverHostDeleteStagesRejectsUnknownArchiveID(t *testing.T) {
 	}
 	defer func() { _ = m2.Close() }()
 
-	items, err := m2.traffic.Search("victim.example", 1, 10)
+	items, err := m2.traffic.Search("victim.example", 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

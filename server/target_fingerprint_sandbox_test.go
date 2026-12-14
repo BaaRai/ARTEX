@@ -150,7 +150,7 @@ func TestFingerprintTargetSandboxFailsClosedWithoutPolicy(t *testing.T) {
 	if err == nil || fp != nil || fid != 0 {
 		t.Fatalf("expected fail-closed when sandbox policy is missing, got fp=%+v fid=%d err=%v", fp, fid, err)
 	}
-	if !strings.Contains(err.Error(), "missing task egress policy") {
+	if !strings.Contains(err.Error(), "sandbox target_fingerprint blocked") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if hits.Load() != 0 {
