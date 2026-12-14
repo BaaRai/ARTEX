@@ -120,7 +120,8 @@ def main():
 
     print(f"[*] entry: {base}")
     html, status = fetch(base)
-    open(os.path.join(outdir, "index.html"), "w").write(html)
+    with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as fh:
+        fh.write(html)
     origin = origin_of(base)
 
     # initial scripts from HTML
@@ -189,7 +190,8 @@ def main():
 
     def dump(name, items):
         path = os.path.join(outdir, name)
-        open(path, "w").write("\n".join(sorted(items)))
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(sorted(items)))
         return path
     dump("api_static.txt", api)
     dump("paths_other.txt", other)
