@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -137,8 +138,10 @@ func (d *failLoopDetector) onToolResult(toolUseID, output string, isError bool) 
 // whitespace-normalised. ExecuteExtraTool is unwrapped before this runs
 // (canonicalFailIdentity), so the fingerprint is the inner params only.
 func canonicalToolInput(inputJSON string) string {
+	dec := json.NewDecoder(strings.NewReader(inputJSON))
+	dec.UseNumber() // Distinct integer IDs above 2^53 can round to the same float64.
 	var v any
-	if err := json.Unmarshal([]byte(inputJSON), &v); err == nil {
+	if dec.Decode(&v) == nil && dec.Decode(new(any)) == io.EOF {
 		if b, err := json.Marshal(v); err == nil {
 			return string(b)
 		}

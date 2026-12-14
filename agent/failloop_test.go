@@ -7,6 +7,7 @@ import (
 )
 
 func TestFailLoopDetector(t *testing.T) {
+	t.Setenv("ARTEX_FAILLOOP_REPEAT", "")
 	type step struct {
 		id        string
 		tool      string
@@ -143,6 +144,7 @@ func TestFailLoopDetector(t *testing.T) {
 }
 
 func TestFailLoopErrorMatchesSentinel(t *testing.T) {
+	t.Setenv("ARTEX_FAILLOOP_REPEAT", "")
 	d := newFailLoopDetector()
 	d.onToolUse("1", "record_coverage", `{"summary":"x"}`)
 	d.onToolResult("1", "record_coverage requires a task context", true)
@@ -168,6 +170,9 @@ func TestCanonicalToolInput(t *testing.T) {
 	}
 	if got, want := canonicalToolInput("  ls    /x \n"), "ls /x"; got != want {
 		t.Fatalf("non-JSON canonicalToolInput = %q, want %q", got, want)
+	}
+	if got := canonicalToolInput(`{"id":1}  {"id":2}`); got != `{"id":1} {"id":2}` {
+		t.Fatalf("canonicalToolInput dropped trailing data: %q", got)
 	}
 }
 
@@ -206,6 +211,7 @@ func TestCanonicalFailIdentityExtraTool(t *testing.T) {
 }
 
 func TestFailLoopExtraTool(t *testing.T) {
+	t.Setenv("ARTEX_FAILLOOP_REPEAT", "")
 	type step struct {
 		id, tool, input, output string
 		isError, want           bool
@@ -250,6 +256,15 @@ func TestFailLoopExtraTool(t *testing.T) {
 			{id: "2", tool: "ExecuteExtraTool", input: evalA, output: errText, isError: true},
 			{id: "3", tool: "ExecuteExtraTool", input: other, output: errText, isError: true},
 			{id: "4", tool: "ExecuteExtraTool", input: other, output: errText, isError: true},
+		})
+	})
+
+	t.Run("large_integer_ids_have_separate_failure_counts", func(t *testing.T) {
+		t.Setenv("ARTEX_FAILLOOP_REPEAT", "2")
+		run(t, []step{
+			{id: "1", tool: "mcp__jobs__status", input: `{"id":9007199254740992}`, output: errText, isError: true},
+			{id: "2", tool: "ExecuteExtraTool", input: `{"tool_name":"mcp__jobs__status","params":{"id":9007199254740993}}`, output: errText, isError: true},
+			{id: "3", tool: "mcp__jobs__status", input: `{"id":9007199254740993}`, output: errText, isError: true, want: true},
 		})
 	})
 

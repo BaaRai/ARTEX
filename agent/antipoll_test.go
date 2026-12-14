@@ -7,6 +7,7 @@ import (
 )
 
 func TestPollLoopDetector(t *testing.T) {
+	t.Setenv("ARTEX_ANTIPOLL_REPEAT", "")
 	cases := []struct {
 		name  string
 		steps []struct {
@@ -99,11 +100,13 @@ func extraCall(tool string, params any) string {
 }
 
 func TestPollSignatureCanonicalizesExtraTools(t *testing.T) {
+	t.Setenv("ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH", "")
+	t.Setenv("ARTEX_ANTIPOLL_EXTRA_TOOLS", "")
 	wrapped := classifyPollCall("ExecuteExtraTool", `{ "params" : { "url" : "https://app.example/sign-in" } , "tool_name" : "MCP__Camofox__navigate" }`)
 	reordered := classifyPollCall("ExecuteExtraTool", `{"tool_name":"mcp__camofox__navigate","params":{"url":"https://app.example/sign-in"}}`)
 	direct := classifyPollCall("mcp__camofox__navigate", `{"url":"https://app.example/sign-in"}`)
-	if wrapped.reset || wrapped.sig == "" || wrapped.requireHash {
-		t.Fatalf("navigate should be a hash-optional read, got %#v", wrapped)
+	if wrapped.reset || wrapped.sig == "" || !wrapped.requireHash {
+		t.Fatalf("navigate should require a matching response, got %#v", wrapped)
 	}
 	if wrapped.sig != reordered.sig || wrapped.sig != direct.sig {
 		t.Fatalf("signatures differ:\n wrapped %q\n reordered %q\n direct %q", wrapped.sig, reordered.sig, direct.sig)
@@ -123,13 +126,19 @@ func TestPollSignatureCanonicalizesExtraTools(t *testing.T) {
 
 	evalA := classifyPollCall("ExecuteExtraTool", `{"tool_name":"mcp__browser__evaluate_js","params":{"expression":"document.title"}}`)
 	evalB := classifyPollCall("ExecuteExtraTool", `{"tool_name":"mcp__browser__evaluate_js","params":{"expression":"document.body.innerText"}}`)
-	if evalA.sig == "" || evalA.sig == evalB.sig || evalA.requireHash {
+	if evalA.sig == "" || evalA.sig == evalB.sig || !evalA.requireHash {
 		t.Fatalf("evaluate_js expressions = %#v vs %#v", evalA, evalB)
 	}
 
 	click := classifyPollCall("ExecuteExtraTool", `{"tool_name":"mcp__browser__click","params":{"selector":"#go"}}`)
 	if !click.reset || click.sig != "" {
 		t.Fatalf("click = %#v, want reset", click)
+	}
+	// The event cannot distinguish jobs/click__status from jobs__click/status.
+	for _, name := range []string{"mcp__jobs__click__status", "mcp__jobs___status"} {
+		if call := classifyPollCall(name, `{}`); !call.reset {
+			t.Errorf("ambiguous name %q = %#v, want reset", name, call)
+		}
 	}
 	post := classifyPollCall("ExecuteExtraTool", `{"tool_name":"mcp__http__request","params":{"url":"https://x","request":{"method":"DELETE"}}}`)
 	if !post.reset {
@@ -174,19 +183,21 @@ func TestPollSignatureCanonicalizesExtraTools(t *testing.T) {
 }
 
 func TestPollLoopExtraToolReads(t *testing.T) {
+	t.Setenv("ARTEX_ANTIPOLL_REPEAT", "")
+	t.Setenv("ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH", "")
 	nav := extraCall("mcp__camofox__navigate", map[string]string{"url": "https://app.example/sign-in"})
 	navOther := extraCall("mcp__camofox__navigate", map[string]string{"url": "https://app.example/home"})
 	eval := extraCall("mcp__browser__evaluate_js", map[string]string{"expression": "document.title"})
 	click := extraCall("mcp__browser__click", map[string]string{"selector": "#go"})
-	status := extraCall("mcp__scan__status", map[string]string{"job": "1"})
+	status := extraCall("mcp__page__status", map[string]string{"job": "1"})
 
-	t.Run("observation_drifting_body_triggers", func(t *testing.T) {
+	t.Run("changing_browser_response_resets_streak", func(t *testing.T) {
 		runPoll(t, []pollStep{
 			{id: "1", tool: "ExecuteExtraTool", input: nav, output: "<html>t=1</html>"},
 			{id: "s1", tool: "Bash", input: `{"command":"sleep 5"}`, output: ""},
 			{id: "2", tool: "ExecuteExtraTool", input: nav, output: "<html>t=2</html>"},
 			{id: "s2", tool: "Bash", input: `{"command":"sleep 8"}`, output: ""},
-			{id: "3", tool: "ExecuteExtraTool", input: nav, output: "<html>t=3</html>", want: true},
+			{id: "3", tool: "ExecuteExtraTool", input: nav, output: "<html>t=3</html>"},
 		})
 	})
 
@@ -194,10 +205,23 @@ func TestPollLoopExtraToolReads(t *testing.T) {
 		runPoll(t, []pollStep{
 			{id: "1", tool: "ExecuteExtraTool", input: nav, output: "page-a"},
 			{id: "s1", tool: "Sleep", input: `{"seconds":5}`, output: "slept"},
-			{id: "2", tool: "mcp__camofox__navigate", input: `{"url":"https://app.example/sign-in"}`, output: "page-b"},
+			{id: "2", tool: "mcp__camofox__navigate", input: `{"url":"https://app.example/sign-in"}`, output: "page-a"},
 			{id: "s2", tool: "mcp__camofox__sleep", input: `{"ms":5000}`, output: "slept"},
-			{id: "3", tool: "MCP__Camofox__Navigate", input: `{"url":"https://app.example/sign-in"}`, output: "page-c", want: true},
+			{id: "3", tool: "MCP__Camofox__Navigate", input: `{"url":"https://app.example/sign-in"}`, output: "page-a", want: true},
 		})
+	})
+
+	t.Run("server_name_does_not_make_a_read_a_write_or_wait", func(t *testing.T) {
+		t.Setenv("ARTEX_ANTIPOLL_REPEAT", "2")
+		for _, name := range []string{"mcp__click__status", "MCP__sleep__status"} {
+			runPoll(t, []pollStep{
+				{id: "1", tool: "mcp__other__status", input: `{}`, output: "ok"},
+				{id: "s1", tool: "Sleep"},
+				{id: "2", tool: "ExecuteExtraTool", input: extraCall(name, nil), output: "ok"},
+				{id: "s2", tool: "Sleep"},
+				{id: "3", tool: name, input: `{}`, output: "ok", want: true},
+			})
+		}
 	})
 
 	t.Run("no_sleep_does_not_trigger", func(t *testing.T) {
@@ -213,13 +237,13 @@ func TestPollLoopExtraToolReads(t *testing.T) {
 		runPoll(t, []pollStep{
 			{id: "1", tool: "ExecuteExtraTool", input: nav, output: "a"},
 			{id: "s1", tool: "Bash", input: `{"command":"sleep 5"}`, output: ""},
-			{id: "2", tool: "ExecuteExtraTool", input: nav, output: "a2"},
+			{id: "2", tool: "ExecuteExtraTool", input: nav, output: "a"},
 			{id: "s2", tool: "Bash", input: `{"command":"sleep 5"}`, output: ""},
-			{id: "3", tool: "ExecuteExtraTool", input: navOther, output: "b"},
+			{id: "3", tool: "ExecuteExtraTool", input: navOther, output: "a"},
 			{id: "s3", tool: "Bash", input: `{"command":"sleep 5"}`, output: ""},
-			{id: "4", tool: "ExecuteExtraTool", input: navOther, output: "b2"},
+			{id: "4", tool: "ExecuteExtraTool", input: navOther, output: "a"},
 			{id: "s4", tool: "Bash", input: `{"command":"sleep 5"}`, output: ""},
-			{id: "5", tool: "ExecuteExtraTool", input: navOther, output: "b3", want: true},
+			{id: "5", tool: "ExecuteExtraTool", input: navOther, output: "a", want: true},
 		})
 	})
 
@@ -257,7 +281,7 @@ func TestPollLoopExtraToolReads(t *testing.T) {
 		})
 	})
 
-	t.Run("non_observation_requires_identical_body", func(t *testing.T) {
+	t.Run("page_in_server_name_still_requires_identical_body", func(t *testing.T) {
 		runPoll(t, []pollStep{
 			{id: "1", tool: "ExecuteExtraTool", input: status, output: "queued"},
 			{id: "s1", tool: "Bash", input: `{"command":"sleep 5"}`, output: ""},
@@ -294,6 +318,8 @@ func TestPollLoopExtraToolReads(t *testing.T) {
 }
 
 func TestPollLoopExtraConfig(t *testing.T) {
+	t.Setenv("ARTEX_ANTIPOLL_REPEAT", "")
+	t.Setenv("ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH", "")
 	nav := extraCall("mcp__camofox__navigate", map[string]string{"url": "https://app.example/sign-in"})
 	status := extraCall("mcp__scan__status", map[string]string{"job": "1"})
 
@@ -326,9 +352,9 @@ func TestPollLoopExtraConfig(t *testing.T) {
 			runPoll(t, []pollStep{
 				{id: "1", tool: tool, input: in, output: "t=1"},
 				{id: "s1", tool: "Bash", input: `{"command":"sleep 5"}`, output: ""},
-				{id: "2", tool: tool, input: in, output: "t=2"},
+				{id: "2", tool: tool, input: in, output: "t=1"},
 				{id: "s2", tool: "Bash", input: `{"command":"sleep 5"}`, output: ""},
-				{id: "3", tool: tool, input: in, output: "t=3", want: true},
+				{id: "3", tool: tool, input: in, output: "t=1", want: true},
 			})
 		}
 		// An exact name that is not a prefix does not cover a longer tool.
@@ -342,7 +368,7 @@ func TestPollLoopExtraConfig(t *testing.T) {
 		runPoll(t, []pollStep{
 			{id: "1", tool: "ExecuteExtraTool", input: nav, output: "a"},
 			{id: "s1", tool: "Bash", input: `{"command":"sleep 5"}`, output: ""},
-			{id: "2", tool: "ExecuteExtraTool", input: nav, output: "b", want: true},
+			{id: "2", tool: "ExecuteExtraTool", input: nav, output: "a", want: true},
 		})
 	})
 
@@ -351,9 +377,9 @@ func TestPollLoopExtraConfig(t *testing.T) {
 		runPoll(t, []pollStep{
 			{id: "1", tool: "ExecuteExtraTool", input: nav, output: "a"},
 			{id: "s1", tool: "Bash", input: `{"command":"sleep 5"}`, output: ""},
-			{id: "2", tool: "ExecuteExtraTool", input: nav, output: "b"},
+			{id: "2", tool: "ExecuteExtraTool", input: nav, output: "a"},
 			{id: "s2", tool: "Bash", input: `{"command":"sleep 5"}`, output: ""},
-			{id: "3", tool: "ExecuteExtraTool", input: nav, output: "c", want: true},
+			{id: "3", tool: "ExecuteExtraTool", input: nav, output: "a", want: true},
 		})
 		t.Setenv("ARTEX_ANTIPOLL_REPEAT", "nope")
 		if pollLoopRepeatThreshold() != pollLoopDefaultRepeat {
