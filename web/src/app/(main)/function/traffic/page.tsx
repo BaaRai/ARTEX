@@ -147,14 +147,18 @@ export default function TrafficPage() {
     filters.input.path,
     filters.input.respMin,
     filters.input.respMax,
+    filters.input.since,
+    filters.input.until,
   ]);
 
   const { applied } = filters;
+  // datetime-local uses the operator's timezone; the API always receives an explicit UTC offset.
+  const since = applied.since ? new Date(applied.since).toISOString() : "";
+  const until = applied.until ? new Date(applied.until).toISOString() : "";
   const hasAdvancedFilter =
-    Boolean(applied.body || applied.path || applied.respMin || applied.respMax) ||
+    Boolean(applied.body || applied.path || applied.respMin || applied.respMax || applied.since || applied.until) ||
     filters.status !== "all" ||
     filters.rewritten !== "all";
-  const resetAdvancedFilters = () => dispatch({ type: "advancedFiltersCleared" });
 
   // Filter and size changes reset the page inside the reducer; sort and company
   // live outside it, so they still reset to the first page here.
@@ -177,6 +181,8 @@ export default function TrafficPage() {
           rewritten: filters.rewritten,
           respMin: applied.respMin,
           respMax: applied.respMax,
+          since,
+          until,
           sort: sort.field,
           order: sort.direction,
           company: companyId,
@@ -217,6 +223,8 @@ export default function TrafficPage() {
     filters.rewritten,
     applied.respMin,
     applied.respMax,
+    since,
+    until,
     sort,
     list.reloadTick,
     companyId,
@@ -357,6 +365,7 @@ export default function TrafficPage() {
     dispatch({ type: "request/started", key: "harExport" });
     try {
       const meta = await api.trafficExportHAR({
+        company: companyId,
         host: applied.host,
         method: filters.method,
         q: applied.query,
@@ -366,6 +375,8 @@ export default function TrafficPage() {
         rewritten: filters.rewritten,
         respMin: applied.respMin,
         respMax: applied.respMax,
+        since,
+        until,
       });
       if (meta.truncated) {
         toast.warning(
@@ -393,12 +404,12 @@ export default function TrafficPage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">{t("Traffic")}</h1>
           <p className="text-muted-foreground text-sm">{t("Global recording proxy · all HTTP traffic")}</p>
         </div>
-        <div className="flex items-center gap-4 text-sm">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-4 text-sm">
           <span
             className={cn(
               "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
@@ -410,8 +421,12 @@ export default function TrafficPage() {
             <RadioTowerIcon className="size-3.5" />
             {traffic?.enabled ? t("Recording") : t("Disabled")}
           </span>
-          {traffic?.proxy && <span className="font-mono text-xs text-muted-foreground">{traffic.proxy}</span>}
-          <span className="text-xs text-muted-foreground tabular-nums">
+          {traffic?.proxy && (
+            <span title={traffic.proxy} className="max-w-full truncate font-mono text-xs text-muted-foreground">
+              {traffic.proxy}
+            </span>
+          )}
+          <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
             {t("{count} records", { count: traffic?.count ?? 0 })}
           </span>
           <input
@@ -778,8 +793,43 @@ export default function TrafficPage() {
                 className="h-8 w-24"
               />
             </div>
+            <label htmlFor="traffic-since" className="flex flex-wrap items-center gap-1 text-muted-foreground text-xs">
+              {t("Captured from")}
+              <Input
+                id="traffic-since"
+                type="datetime-local"
+                step={1}
+                max="9999-12-31T23:59:59"
+                value={filters.input.since}
+                onChange={(e) => {
+                  if (e.target.validity.valid)
+                    dispatch({ type: "filterInputChanged", field: "since", value: e.target.value });
+                }}
+                className="h-8 w-auto"
+              />
+            </label>
+            <label htmlFor="traffic-until" className="flex flex-wrap items-center gap-1 text-muted-foreground text-xs">
+              {t("Captured until")}
+              <Input
+                id="traffic-until"
+                type="datetime-local"
+                step={1}
+                max="9999-12-31T23:59:59"
+                value={filters.input.until}
+                onChange={(e) => {
+                  if (e.target.validity.valid)
+                    dispatch({ type: "filterInputChanged", field: "until", value: e.target.value });
+                }}
+                className="h-8 w-auto"
+              />
+            </label>
             {hasAdvancedFilter ? (
-              <Button variant="ghost" size="sm" className="h-8" onClick={resetAdvancedFilters}>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8"
+                onClick={() => dispatch({ type: "advancedFiltersCleared" })}
+              >
                 <FilterXIcon className="size-3.5" />
                 {t("Clear filters")}
               </Button>

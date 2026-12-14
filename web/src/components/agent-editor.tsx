@@ -5,16 +5,8 @@ import * as React from "react";
 import { EyeIcon, GitCompareIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import {
-  type AgentEditorForm,
-  agentEditorReducer,
-  initialAgentEditorState,
-} from "@/components/_state/agent-editor.reducer";
-import {
-  agentTriggersTabReducer,
-  createAgentTriggersTabState,
-  type TriggerForm,
-} from "@/components/_state/agent-triggers-tab.reducer";
+import { agentEditorReducer, initialAgentEditorState } from "@/components/_state/agent-editor.reducer";
+import { agentTriggersTabReducer, createAgentTriggersTabState } from "@/components/_state/agent-triggers-tab.reducer";
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -78,7 +70,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const { mcp, skills, tools, settings } = state.catalog;
   const { viewing: viewVer, diffing: diffVer } = state.versionDialogs;
   const { preview } = state;
-  const setForm = (patch: Partial<AgentEditorForm>) => dispatch({ type: "formFieldChanged", patch });
 
   React.useEffect(() => {
     api
@@ -304,7 +295,9 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   <div className="flex flex-wrap items-center gap-3">
                     <Select
                       value={llmProfileId || "__follow__"}
-                      onValueChange={(v) => setForm({ llmProfileId: v === "__follow__" ? "" : v })}
+                      onValueChange={(v) =>
+                        dispatch({ type: "formFieldChanged", patch: { llmProfileId: v === "__follow__" ? "" : v } })
+                      }
                     >
                       <SelectTrigger id="llm-profile" className="h-8 w-72">
                         <SelectValue />
@@ -341,7 +334,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                         min={0}
                         className="h-8 w-32"
                         value={maxTurns}
-                        onChange={(e) => setForm({ maxTurns: e.target.value })}
+                        onChange={(e) => dispatch({ type: "formFieldChanged", patch: { maxTurns: e.target.value } })}
                       />
                     </div>
                     <div className="grid gap-1.5">
@@ -354,7 +347,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                         min={0}
                         className="h-8 w-32"
                         value={runSecs}
-                        onChange={(e) => setForm({ runSecs: e.target.value })}
+                        onChange={(e) => dispatch({ type: "formFieldChanged", patch: { runSecs: e.target.value } })}
                       />
                     </div>
                   </>
@@ -369,7 +362,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     id="web-search"
                     checked={webSearch}
                     disabled={!webSearchGlobalOn}
-                    onCheckedChange={(v) => setForm({ webSearch: v })}
+                    onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { webSearch: v } })}
                   />
                   <div className="grid gap-0.5">
                     <Label htmlFor="web-search" className="text-sm">
@@ -390,7 +383,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   <Switch
                     id="interactive-shell"
                     checked={interactiveShell}
-                    onCheckedChange={(v) => setForm({ interactiveShell: v })}
+                    onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { interactiveShell: v } })}
                   />
                   <div className="grid gap-0.5">
                     <Label htmlFor="interactive-shell" className="text-sm">
@@ -441,7 +434,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             rows={16}
             value={prompt}
             placeholder={t("Leave empty to use the built-in default prompt")}
-            onChange={(e) => setForm({ prompt: e.target.value })}
+            onChange={(e) => dispatch({ type: "formFieldChanged", patch: { prompt: e.target.value } })}
           />
 
           <div className="flex flex-wrap gap-2">
@@ -648,7 +641,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             rows={10}
             value={wrapup}
             placeholder={wrapupDefault || t("Leave empty to use the built-in default wrap-up prompt")}
-            onChange={(e) => setForm({ wrapup: e.target.value })}
+            onChange={(e) => dispatch({ type: "formFieldChanged", patch: { wrapup: e.target.value } })}
           />
           <div className="grid gap-1.5">
             <Label htmlFor="wrapup-turns" className="text-xs">
@@ -662,7 +655,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               min={0}
               className="h-8 w-32"
               value={wrapupTurns}
-              onChange={(e) => setForm({ wrapupTurns: e.target.value })}
+              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { wrapupTurns: e.target.value } })}
             />
           </div>
           <div className="flex gap-2">
@@ -716,7 +709,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 placeholder={
                   ttWrapupDefault || t("Leave empty to use the built-in default task timeout wrap-up prompt")
                 }
-                onChange={(e) => setForm({ ttWrapup: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { ttWrapup: e.target.value } })}
               />
               <div className="grid gap-1.5">
                 <Label htmlFor="tt-turns" className="text-xs">
@@ -728,7 +721,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   min={0}
                   className="h-8 w-32"
                   value={ttTurns}
-                  onChange={(e) => setForm({ ttTurns: e.target.value })}
+                  onChange={(e) => dispatch({ type: "formFieldChanged", patch: { ttTurns: e.target.value } })}
                 />
               </div>
               <div className="flex gap-2">
@@ -927,7 +920,6 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     toolNames,
   } = form;
   const saving = state.requests.save.pending;
-  const setForm = (patch: Partial<TriggerForm>) => dispatch({ type: "formFieldChanged", patch });
   React.useEffect(() => {
     dispatch({
       type: "behaviorSynced",
@@ -967,20 +959,6 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       .catch(() => dispatch({ type: "toolsLoaded", tools: [] }));
   }, []);
 
-  function toggleTool(key: string) {
-    dispatch({ type: "toolNameToggled", key });
-  }
-
-  // resetForm clears the form and returns to "create" mode.
-  function resetForm() {
-    dispatch({ type: "formReset" });
-  }
-
-  // startEdit fills the form with an existing trigger and enters "edit" mode.
-  function startEdit(trg: AgentTrigger) {
-    dispatch({ type: "editStarted", trigger: trg });
-  }
-
   // submit creates or saves changes based on editingId; editing keeps the trigger's enabled state.
   async function submit() {
     const n = onInterval ? Math.max(1, Math.floor(Number(intervalSec) || 0)) : 0;
@@ -1017,7 +995,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
         await api.createTrigger(agentKey, { ...body, enabled: true });
         toast.success(t("Trigger added"));
       }
-      resetForm();
+      dispatch({ type: "formReset" });
       reload();
     } catch (e) {
       const error = (e as Error).message;
@@ -1052,7 +1030,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
   async function del(id: number) {
     try {
       await api.deleteTrigger(id);
-      if (editingId === id) resetForm();
+      if (editingId === id) dispatch({ type: "formReset" });
       reload();
     } catch (e) {
       toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
@@ -1180,7 +1158,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Checkbox
               aria-label={t("Scheduled trigger")}
               checked={onInterval}
-              onCheckedChange={(v) => setForm({ onInterval: !!v })}
+              onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { onInterval: !!v } })}
             />
             {t("Scheduled trigger")}
           </div>
@@ -1196,7 +1174,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                   min={1}
                   className="h-8 w-24"
                   value={intervalSec}
-                  onChange={(e) => setForm({ intervalSec: e.target.value })}
+                  onChange={(e) => dispatch({ type: "formFieldChanged", patch: { intervalSec: e.target.value } })}
                 />
                 <span className="text-muted-foreground text-xs">{t("seconds")}</span>
               </div>
@@ -1205,7 +1183,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 rows={2}
                 value={intervalMsg}
                 placeholder={t("Message sent to the agent when the schedule fires, e.g. inspect all tasks")}
-                onChange={(e) => setForm({ intervalMsg: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { intervalMsg: e.target.value } })}
               />
             </div>
           )}
@@ -1217,7 +1195,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Checkbox
               aria-label={t("Trigger on finding")}
               checked={onFinding}
-              onCheckedChange={(v) => setForm({ onFinding: !!v })}
+              onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { onFinding: !!v } })}
             />
             {t("Trigger on finding")}
           </div>
@@ -1229,7 +1207,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               placeholder={t(
                 "Message sent to the agent when a finding is found (the system attaches task and finding details)",
               )}
-              onChange={(e) => setForm({ findingMsg: e.target.value })}
+              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { findingMsg: e.target.value } })}
             />
           )}
         </div>
@@ -1240,7 +1218,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Checkbox
               aria-label={t("Trigger on goal met")}
               checked={onGoalMet}
-              onCheckedChange={(v) => setForm({ onGoalMet: !!v })}
+              onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { onGoalMet: !!v } })}
             />
             {t("Trigger on goal met")}
           </div>
@@ -1252,7 +1230,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               placeholder={t(
                 "Message sent to the agent when a goal is met (the system attaches the task and the met goal)",
               )}
-              onChange={(e) => setForm({ goalMsg: e.target.value })}
+              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { goalMsg: e.target.value } })}
             />
           )}
         </div>
@@ -1263,7 +1241,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Checkbox
               aria-label={t("Trigger on task timeout")}
               checked={onTaskTimeout}
-              onCheckedChange={(v) => setForm({ onTaskTimeout: !!v })}
+              onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { onTaskTimeout: !!v } })}
             />
             {t("Trigger on task timeout")}
           </div>
@@ -1273,7 +1251,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               rows={2}
               value={taskTimeoutMsg}
               placeholder={t("Message sent to the agent on task timeout (the system attaches the task id and goals)")}
-              onChange={(e) => setForm({ taskTimeoutMsg: e.target.value })}
+              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { taskTimeoutMsg: e.target.value } })}
             />
           )}
         </div>
@@ -1284,7 +1262,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Checkbox
               aria-label={t("Trigger on tool call")}
               checked={onToolCall}
-              onCheckedChange={(v) => setForm({ onToolCall: !!v })}
+              onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { onToolCall: !!v } })}
             />
             {t("Trigger on tool call")}
           </div>
@@ -1309,7 +1287,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                         aria-label={tool.key}
                         className="mt-0.5"
                         checked={toolNames.includes(tool.key)}
-                        onCheckedChange={() => toggleTool(tool.key)}
+                        onCheckedChange={() => dispatch({ type: "toolNameToggled", key: tool.key })}
                       />
                       <span className="min-w-0">
                         <span className="font-medium">{tool.key}</span>
@@ -1328,7 +1306,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 placeholder={t(
                   "Message sent to the agent when a tool is called (the system attaches task info, tool input and output)",
                 )}
-                onChange={(e) => setForm({ toolCallMsg: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { toolCallMsg: e.target.value } })}
               />
             </div>
           )}
@@ -1340,7 +1318,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Checkbox
               aria-label={t("Trigger on task created")}
               checked={onTaskCreate}
-              onCheckedChange={(v) => setForm({ onTaskCreate: !!v })}
+              onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { onTaskCreate: !!v } })}
             />
             {t("Trigger on task created")}
           </div>
@@ -1352,7 +1330,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               placeholder={t(
                 "Message sent to the agent when a task is created (the system attaches the task id and goals)",
               )}
-              onChange={(e) => setForm({ taskCreateMsg: e.target.value })}
+              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { taskCreateMsg: e.target.value } })}
             />
           )}
         </div>
@@ -1362,7 +1340,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <SaveIcon /> {editingId != null ? t("Save changes") : t("Add trigger")}
           </Button>
           {editingId != null && (
-            <Button size="sm" variant="ghost" onClick={resetForm} disabled={saving}>
+            <Button size="sm" variant="ghost" onClick={() => dispatch({ type: "formReset" })} disabled={saving}>
               <XIcon /> {t("Cancel edit")}
             </Button>
           )}
@@ -1425,7 +1403,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               variant="ghost"
               size="icon-sm"
               className="text-muted-foreground hover:text-foreground"
-              onClick={() => startEdit(trg)}
+              onClick={() => dispatch({ type: "editStarted", trigger: trg })}
               title={t("Edit")}
               aria-label={t("Edit")}
             >

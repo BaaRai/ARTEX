@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
-import { auth } from "@/lib/auth";
+import { signOut } from "@/lib/api-fetch";
 import { persistPreference } from "@/lib/preferences/preferences-storage";
 import type { ThemeMode } from "@/lib/preferences/theme";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
@@ -57,10 +57,9 @@ export function NavUser({
   }
 
   function handleLogout() {
-    auth.clearToken();
-    // Hard navigation: let the browser start a fresh request with the cleared cookie,
-    // so middleware reads the empty token correctly and lets /login through
-    window.location.href = "/login";
+    // Revokes the session, clears the token and cookie, then a hard navigation
+    // to /login so the route guard reads the cleared cookie.
+    void signOut();
   }
 
   return (

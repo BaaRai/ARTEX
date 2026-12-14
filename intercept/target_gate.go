@@ -150,7 +150,8 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 	if len(declared.targets) == 0 {
 		return nil, TargetResult{}
 	}
-	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls}
+	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls,
+		workerCommand: workerCommandTool(toolName, input)}
 	return c.run(declared.targets)
 }
 
@@ -172,11 +173,31 @@ type targetCheck struct {
 	// no proxy chooses its address, so no cover is name-only and the
 	// connection goes only to the addresses the run compared.
 	direct bool
+	// workerCommand marks a check of a command the sandbox worker runs when the
+	// task is sandboxed (Bash, shell_open, shell_send, and rendered command and
+	// script handlers): only those may name the task's own egress proxy without
+	// an approval.
+	workerCommand bool
 	// checked is what the run decided about each target, read by dialTarget.
 	checked []*checkedTarget
 	// pins are the active pins of the scope, read once per run (pinsRead).
 	pins     []*db.TargetPin
 	pinsRead bool
+	// preresolved, when set, is consulted by resolve() before any real
+	// lookup: a trusted caller (the sandbox egress policy, in
+	// ARTEX_SANDBOX=required mode) already resolved and validated this
+	// exact host:port, so resolve() reuses that answer instead of
+	// performing a second, independent resolution. See sandboxIdentityFor
+	// in sandbox_identity.go and its use in dialTarget.
+	preresolved *preresolvedTarget
+}
+
+// preresolvedTarget is a (host, port) -> already-validated addresses pair
+// that resolve() returns instead of doing a real lookup.
+type preresolvedTarget struct {
+	host string
+	port int
+	ips  []string
 }
 
 // activePins returns the active pins that may cover (host, port). The pins of
@@ -269,6 +290,11 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	ex, err := i.loadExemptions()
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the exemption list could not be read: "+err.Error())
+	}
+	if c.workerCommand {
+		for _, key := range ownProxyExemptions(c.ctx, c.ref) {
+			ex.derived[key] = true
+		}
 	}
 	grants, err := i.targets.EgressGrants(c.ref)
 	if err != nil {
@@ -478,6 +504,14 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 
 // resolve fills the addresses of a name. fresh skips the cache.
 func (c *targetCheck) resolve(ct *checkedTarget, fresh bool) {
+	if p := c.preresolved; p != nil && p.host == ct.Host && p.port == ct.Port {
+		// Already resolved and validated by the sandbox egress policy for
+		// this exact host:port: reuse that answer instead of a second,
+		// independent lookup. A mismatched port or a different host falls
+		// through to an ordinary lookup below.
+		ct.ips, ct.resolver, ct.resolvedAt, ct.err = p.ips, "sandbox-policy", time.Now(), nil
+		return
+	}
 	ct.resolver = c.i.resolve.name()
 	res, err := c.i.resolve.lookup(c.ctx, ct.Host, fresh)
 	ct.ips, ct.resolvedAt, ct.err = res.ips, res.at, err

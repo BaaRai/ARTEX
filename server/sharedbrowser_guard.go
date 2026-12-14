@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -48,6 +49,37 @@ func browserMCPProxy(args []string, env map[string]string) (proxy string, caCert
 		caCertPath = strings.TrimSpace(env["NODE_EXTRA_CA_CERTS"])
 	}
 	return proxy, caCertPath
+}
+
+// isPreparedSharedBrowserMCP reports whether the row is the known Playwright
+// browser MCP pointed at the per-run authenticated CDP proxy. Requiring a
+// loopback endpoint prevents this exception from becoming a general stdio
+// escape hatch in ARTEX_SANDBOX=required mode.
+func isPreparedSharedBrowserMCP(m *db.MCPServer) bool {
+	if !isSharedBrowserMCP(m) {
+		return false
+	}
+	args := jsonStrSlice(m.Args)
+	for i := 0; i < len(args); i++ {
+		endpoint := ""
+		if args[i] == "--cdp-endpoint" && i+1 < len(args) {
+			i++
+			endpoint = args[i]
+		} else if v, ok := strings.CutPrefix(args[i], "--cdp-endpoint="); ok {
+			endpoint = v
+		}
+		if endpoint == "" {
+			continue
+		}
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Scheme != "ws" || u.Hostname() != "127.0.0.1" || u.Port() == "" ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return false
+		}
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		return len(parts) == 4 && parts[0] == "cdp" && parts[1] != "" && parts[2] == "devtools" && parts[3] == "browser"
+	}
+	return false
 }
 
 // sharedBrowserMCPArgs rewrites the browser MCP's arguments to drive the shared

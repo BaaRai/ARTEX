@@ -46,6 +46,7 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 		backend: backend,
 		mux:     http.NewServeMux(),
 	}
+	rs.mux.HandleFunc("POST /v1/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
@@ -72,16 +73,25 @@ func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+type taskIDLister interface {
+	TaskIDs() []string
+}
+
 func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	dockerOK := rs.backend != nil && rs.backend.Ping(r.Context()) == nil
 	workers := 0
+	var taskIDs []string
 	if rs.backend != nil {
 		workers = rs.backend.WorkerCount()
+		if lister, ok := rs.backend.(taskIDLister); ok {
+			taskIDs = lister.TaskIDs()
+		}
 	}
 	resp := HealthResponse{
 		OK:      dockerOK,
 		Docker:  dockerOK,
 		Workers: workers,
+		TaskIDs: taskIDs,
 		Version: rs.version,
 	}
 	if !dockerOK {

@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // Limits. The save-time ones make Validate fail; the run-time ones skip the
@@ -202,7 +204,7 @@ func (c *compiledRule) compileMatchers(m Matchers) (err error) {
 	if len(m.Methods) > 0 {
 		c.methods = map[string]bool{}
 		for _, method := range m.Methods {
-			if !validToken(method) {
+			if !httpguts.ValidHeaderFieldName(method) {
 				return errors.New("methods: invalid method")
 			}
 			c.methods[strings.ToUpper(method)] = true
@@ -270,7 +272,7 @@ func compilePattern(field, expr string) (*regexp.Regexp, error) {
 func compileHeaderMatchers(field string, in []HeaderMatcher) ([]headerMatcher, error) {
 	var out []headerMatcher
 	for _, h := range in {
-		if !validToken(h.Name) {
+		if !httpguts.ValidHeaderFieldName(h.Name) {
 			return nil, fmt.Errorf("%s: invalid header name", field)
 		}
 		re, err := compilePattern(field, h.ValueRegex)
@@ -318,7 +320,7 @@ func compileAction(phase Phase, a Action) (compiledAction, error) {
 	}
 	switch a.Type {
 	case ActionSetMethod:
-		if !validToken(a.Value) || strings.EqualFold(a.Value, http.MethodConnect) {
+		if !httpguts.ValidHeaderFieldName(a.Value) || strings.EqualFold(a.Value, http.MethodConnect) {
 			return ca, errors.New("value must be an HTTP method other than CONNECT")
 		}
 	case ActionSetPathQuery:
@@ -363,7 +365,7 @@ func requiredPattern(expr string) (*regexp.Regexp, error) {
 // headerTarget refuses the headers a rule must not write: the framing and
 // destination ones net/http owns, and the hop-by-hop ones.
 func headerTarget(name string) (string, error) {
-	if !validToken(name) {
+	if !httpguts.ValidHeaderFieldName(name) {
 		return "", errors.New("invalid header name")
 	}
 	c := http.CanonicalHeaderKey(name)
@@ -382,23 +384,6 @@ func headerValue(v string) error {
 		return errors.New("value contains a line break or a NUL byte")
 	}
 	return nil
-}
-
-// validToken reports whether s is an RFC 9110 token (a header name, a method).
-func validToken(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // parsePathQuery parses a path and query. Only those two parts of a URL are
