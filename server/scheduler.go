@@ -118,9 +118,11 @@ func (sc *Scheduler) step() {
 	if err != nil {
 		return
 	}
-	if len(triggers) == 0 {
-		return
-	}
+	// No early return when no trigger is enabled: the fire* scans below also
+	// consume events (advance watermarks / fired sets), so a trigger enabled
+	// later fires only for new events instead of replaying the backlog that
+	// accumulated while none was enabled. Each scan already fires nothing
+	// when its want list is empty.
 	sc.fireIntervals(triggers)
 	sc.fireFindings(triggers)
 	sc.fireGoals(triggers)
