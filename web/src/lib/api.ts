@@ -604,8 +604,10 @@ export const api = {
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
 
   // ---- workspace file manager (workDir) ----
-  workspaceList: (path = "") => get<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`),
-  workspaceRead: (path: string) => get<WorkspaceFile>(`/workspace/read?path=${encodeURIComponent(path)}`),
+  workspaceList: (path = "", signal?: AbortSignal) =>
+    http<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`, { signal }),
+  workspaceRead: (path: string, signal?: AbortSignal) =>
+    http<WorkspaceFile>(`/workspace/read?path=${encodeURIComponent(path)}`, { signal }),
   workspaceWrite: (path: string, content: string) =>
     post<{ ok: boolean; path: string }>(`/workspace/write`, { path, content }),
   workspaceMkdir: (path: string) => post<{ ok: boolean; path: string }>(`/workspace/mkdir`, { path }),
@@ -1078,6 +1080,7 @@ export const api = {
       /** Inclusive RFC 3339 capture bounds. */
       since?: string;
       until?: string;
+      company?: number | null;
     } = {},
   ): Promise<TrafficHARExportMeta> => {
     if (MOCK) throw new Error(t("HAR export is not available in mock mode"));
@@ -1093,6 +1096,7 @@ export const api = {
     if (opts.respMax) qs.set("resp_max", opts.respMax);
     if (opts.since) qs.set("since", opts.since);
     if (opts.until) qs.set("until", opts.until);
+    if (opts.company) qs.set("company", String(opts.company));
     const suffix = qs.toString();
     const r = await apiFetch(`/traffic/export/har${suffix ? `?${suffix}` : ""}`);
     if (!r.ok) {
