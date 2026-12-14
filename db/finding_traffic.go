@@ -456,10 +456,10 @@ VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, in.TaskID, o
 	// the target's own HTML responses, so a finding quoting THIS task's token
 	// proves the text was reflected from live traffic, not model memory. Only
 	// the task's own token counts — another task's token must not mark it.
-	if in.TaskID > 0 {
+	// Every token starts with canary.Prefix, so text without it skips the lookup.
+	if text := strings.Join([]string{in.Name, in.Summary, in.Evidence, in.Counterevidence}, "\n"); in.TaskID > 0 && strings.Contains(text, canary.Prefix) {
 		var tok string
 		if terr := tx.QueryRow(`SELECT token FROM task_canaries WHERE task_id=$1`, in.TaskID).Scan(&tok); terr == nil {
-			text := strings.Join([]string{in.Name, in.Summary, in.Evidence, in.Counterevidence}, "\n")
 			if canary.Contains(text, tok) {
 				if _, uerr := tx.Exec(`UPDATE findings SET canary_matched=true WHERE id=$1`, out.FindingID); uerr != nil {
 					return nil, uerr
