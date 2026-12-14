@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
@@ -26,7 +27,7 @@ func TestStreamActivityOpensBeforeReplay(t *testing.T) {
 		t.Cleanup(func() { _ = m.pg.DeleteTask(id) })
 	}
 	s := &Server{m: m, engine: NewEngine(m), ctx: context.Background(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
-	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), 0)
+	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func TestStreamActivityOpensBeforeReplay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		s.streamActivity(w, requestWithToken("GET", "/api/activity/stream?task="+task.ID, tok).WithContext(ctx))
+		s.requireAuth(http.HandlerFunc(s.streamActivity)).ServeHTTP(w, requestWithToken("GET", "/api/activity/stream?task="+task.ID, tok).WithContext(ctx))
 		close(done)
 	}()
 	defer func() { cancel(); <-done }()

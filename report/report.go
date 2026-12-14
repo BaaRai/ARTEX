@@ -91,7 +91,9 @@ func Markdown(in Input) string {
 		v := parseFinding(n)
 		v.Q = qualityFromRows(n.ID, in.Quality)
 		status := v.Status
-		if row, ok := in.Quality[n.ID]; ok && strings.TrimSpace(status) == "" {
+		// getReport reads the standalone rows after the nodes. A triage edit
+		// between those reads leaves the node snapshot's status out of date.
+		if row, ok := in.Quality[n.ID]; ok && strings.TrimSpace(row.Status) != "" {
 			status = row.Status
 		}
 		if db.FindingStatusInvalidatesGoal(status) {

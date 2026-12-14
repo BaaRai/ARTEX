@@ -116,9 +116,8 @@ export type WorkerControlState = {
 
 /** Polled/streamed task-wide status. */
 export type TaskStatusState = {
-  // SSE connection state — surfaced so a dropped realtime link is visible, never
-  // silently shown as "no messages".
-  sseLive: boolean | null; // null = not yet attempted, true = connected, false = disconnected/reconnecting
+  // Pending until the first open or error event for this task.
+  sseLive: boolean | null;
   // Whole-task token total (all agents), polled from the backend aggregate.
   taskTokens: TokenTotal | null;
   sessionTokens: Record<string, SessionTokenUsage>;

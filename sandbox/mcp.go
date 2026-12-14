@@ -78,6 +78,9 @@ type MCPRequest struct {
 	TimeoutMS    int             `json:"timeout_ms"`
 	ScopeDomains []string        `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string        `json:"scope_cidrs,omitempty"`
+	// DenyRules are the task's block rules, as an exec request carries them:
+	// both build the same proxy policy, so neither may leave them out.
+	DenyRules []DenyRule `json:"deny_rules,omitempty"`
 }
 
 type MCPTool struct {
@@ -116,12 +119,12 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
 	}
-	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs}
+	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, 400, "invalid MCP scope")
 		return
 	}
-	req.ScopeDomains, req.ScopeCIDRs = scope.ScopeDomains, scope.ScopeCIDRs
+	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules
 	b, ok := rs.backend.(MCPRunner)
 	if !ok {
 		writeRunnerErr(w, 400, "task-scoped stdio MCP requires the Docker backend")
