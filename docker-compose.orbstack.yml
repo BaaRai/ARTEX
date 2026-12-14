@@ -1,0 +1,10 @@
+services:
+  artex-runner:
+    volumes:
+      - data:/app/data/tasks
+      - data:/app/data/egress-audit
+    environment:
+      ARTEX_HOST_WORKSPACE_ROOT: /var/lib/docker/volumes/artex_data/_data/tasks
+      ARTEX_HOST_AUDIT_ROOT: /var/lib/docker/volumes/artex_data/_data/egress-audit
+      ARTEX_HOST_KEYS_ROOT: /var/lib/docker/volumes/artex_keys/_data
+      ARTEX_TASK_EXTRA_HOSTS: host.docker.internal:host-gateway

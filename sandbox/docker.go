@@ -47,6 +47,9 @@ type DockerConfig struct {
 	// upstream, per-request DNS overhead can exceed the egress proxy's
 	// resolve budget; explicit servers keep it low.
 	TaskDNS []string
+	// TaskExtraHosts adds Docker host:address mappings to the egress proxy and
+	// worker. It only changes name resolution; task scope rules still apply.
+	TaskExtraHosts []string
 	// CaptureUpstream is the recording proxy's host:port on CaptureNet. Set, a
 	// task's egress proxy is chained to it while an exec request says capture
 	// is on, and every new worker mounts the task's capture CA directory
@@ -1180,6 +1183,12 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
 }
 
+func (b *DockerBackend) applyTaskExtraHosts(hostCfg map[string]any) {
+	if len(b.cfg.TaskExtraHosts) > 0 {
+		hostCfg["ExtraHosts"] = b.cfg.TaskExtraHosts
+	}
+}
+
 // workerKVMSpec returns the HostConfig entries that hand /dev/kvm to a worker.
 // The group matters: the device is root:kvm 0660 on the host and the worker
 // runs as uid 10001, so without the supplementary group open() fails.
@@ -1336,6 +1345,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
 			},
 		}
+		b.applyTaskExtraHosts(proxySpec["HostConfig"].(map[string]any))
 		// Omit "Dns" when unset so the serialized spec stays byte-identical
 		// to the pre-feature form for ARTEX_TASK_DNS-less deployments.
 		if len(b.cfg.TaskDNS) > 0 {
@@ -1443,6 +1453,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				"NetworkMode": netName,
 			},
 		}
+		b.applyTaskExtraHosts(workerSpec["HostConfig"].(map[string]any))
 		withCapture := b.cfg.CaptureUpstream != ""
 		if withCapture {
 			// The capture CA directory exists, empty while capture is off, so

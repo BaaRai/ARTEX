@@ -65,6 +65,19 @@ func parseDNSList(v string) []string {
 	return out
 }
 
+func parseExtraHosts(v string) []string {
+	var out []string
+	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		host, address, ok := strings.Cut(f, ":")
+		if !ok || host == "" || (address != "host-gateway" && net.ParseIP(address) == nil) {
+			log.Printf("[runner] ARTEX_TASK_EXTRA_HOSTS: ignoring invalid entry %q", f)
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
 // envBool reads a boolean env var: 1, true, on or yes (any case) is true.
 func envBool(k string) bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
@@ -117,6 +130,7 @@ func buildBackend() (sandbox.Backend, error) {
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
+			TaskExtraHosts:    parseExtraHosts(os.Getenv("ARTEX_TASK_EXTRA_HOSTS")),
 			WorkerKVM:         envBool("ARTEX_WORKER_KVM"),
 			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
 			CaptureUpstream:   strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)),

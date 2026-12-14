@@ -107,3 +107,24 @@ func TestParseWorkerMemoryMiB(t *testing.T) {
 		})
 	}
 }
+
+func TestParseExtraHosts(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  []string
+	}{
+		{name: "host gateway", input: "host.docker.internal:host-gateway", want: []string{"host.docker.internal:host-gateway"}},
+		{name: "ipv4 and ipv6", input: "db.test:192.0.2.10,v6.test:2001:db8::1", want: []string{"db.test:192.0.2.10", "v6.test:2001:db8::1"}},
+		{name: "mixed separators", input: "one.test:192.0.2.1, two.test:192.0.2.2\nthree.test:host-gateway", want: []string{"one.test:192.0.2.1", "two.test:192.0.2.2", "three.test:host-gateway"}},
+		{name: "invalid entries dropped", input: "missing-colon,empty:,bad.test:not-ip,good.test:192.0.2.20", want: []string{"good.test:192.0.2.20"}},
+		{name: "empty", input: "", want: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseExtraHosts(tc.input); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("parseExtraHosts(%q) = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
