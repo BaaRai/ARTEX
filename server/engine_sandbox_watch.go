@@ -119,7 +119,9 @@ func (s *Server) sandboxWatchTick(ctx context.Context) {
 			// Persisted operator/orchestrator pause wins over runner state:
 			// never auto-resume it. Keep the mark so a later manual resume can
 			// still be observed by the watch (it clears when the task runs).
-		case !s.engine.IsPaused(taskID):
+		// Not paused but never started is not stale: an admission ran Run
+		// during the outage and then lifted the pause; the loops need a start.
+		case !s.engine.IsPaused(taskID) && s.engine.Started(taskID):
 			s.engine.clearSandboxAutoPaused(taskID) // stale mark: task already running
 		case s.sandboxWatchChurnBlocked(taskID, now):
 			// Runner flapping: hold off until the churn window drains.

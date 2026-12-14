@@ -214,15 +214,50 @@ func TestSandboxWatchClearsStaleMarkOnRunningTask(t *testing.T) {
 	}
 	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
 
-	// Mark present but the engine never paused (or already resumed): the tick
+	// Mark present on a task that already runs (resumed by hand): the tick
 	// must clear the mark without side effects.
+	s.engine.Run(s.ctx, task)
 	s.engine.markSandboxAutoPaused(task.ID)
 	s.sandboxWatchTick(context.Background())
 	if _, ok := s.engine.sandboxAutoPausedTasks()[task.ID]; ok {
 		t.Fatalf("stale auto-pause mark kept on task %s", task.ID)
 	}
+	if !s.engine.Started(task.ID) || s.engine.IsPaused(task.ID) {
+		t.Fatal("tick disturbed a running task")
+	}
+}
+
+// An admission during the outage (operator resume, queue promotion) runs Run,
+// which fails and marks the task, then lifts the pause: the task is unpaused
+// with no loops. Once the runner is back the watch must start them instead of
+// dropping the mark as stale.
+func TestSandboxWatchStartsTaskAdmittedDuringOutage(t *testing.T) {
+	s, m, stub := newSandboxWatchFixture(t)
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, defaultConcurrencyLimit); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask("watch outage admission", "start the loops on recovery", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+
+	stub.mu.Lock()
+	stub.healthEr = sandbox.ErrRunnerUnavailable
+	stub.mu.Unlock()
+	if _, err := s.admitTask(task, "resume"); err != nil {
+		t.Fatal(err)
+	}
 	if s.engine.Started(task.ID) {
-		t.Fatal("tick started loops for a task that was never paused")
+		t.Fatal("loops started during the outage")
+	}
+	stub.mu.Lock()
+	stub.healthEr = nil
+	stub.mu.Unlock()
+	s.sandboxWatchTick(context.Background())
+	if !s.engine.Started(task.ID) {
+		t.Fatalf("task admitted during the outage never started its loops (paused=%v)", s.engine.IsPaused(task.ID))
 	}
 }
 
