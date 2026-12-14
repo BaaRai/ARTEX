@@ -2,16 +2,87 @@ package traffic
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
 
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+func deflateIdentityBody(t *testing.T, body []byte, wrapped bool) []byte {
+	t.Helper()
+	var compressed bytes.Buffer
+	var w io.WriteCloser
+	if wrapped {
+		w = zlib.NewWriter(&compressed)
+	} else {
+		fw, err := flate.NewWriter(&compressed, flate.DefaultCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w = fw
+	}
+	if _, err := w.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return compressed.Bytes()
+}
+
+func TestIdentityResponseBodyDeflate(t *testing.T) {
+	want := []byte(`{"owner":7}`)
+	raw := deflateIdentityBody(t, want, false)
+	wrapped := deflateIdentityBody(t, want, true)
+
+	for _, tc := range []struct {
+		name    string
+		body    []byte
+		wantErr bool
+	}{
+		{"raw", raw, false},
+		{"truncated raw", raw[:len(raw)-1], true},
+		{"zlib wrapped", wrapped, false},
+		{"empty", nil, true},
+		{"one byte", []byte{0x00}, true},
+		{"corrupt raw", []byte{0x00, 0x00, 0xff}, true},
+		{"corrupt zlib header", []byte{0x78, 0x9c, 0x00}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := identityResponseBody(bytes.NewReader(tc.body), "deflate")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("identityResponseBody() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && !bytes.Equal(got, want) {
+				t.Fatalf("identityResponseBody() = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestDiffIdentityRawDeflate(t *testing.T) {
+	tr, _ := openTraffic(t)
+	body := deflateIdentityBody(t, []byte(`{"owner":7}`), false)
+	headers := map[string]string{"content-encoding": "deflate", "content-type": "application/json"}
+	a := recordIdentityFixture(t, tr, ExternalExchange{ResponseBody: string(body), ResponseHeaders: headers})
+	b := recordIdentityFixture(t, tr, ExternalExchange{ResponseBody: string(body), ResponseHeaders: headers})
+
+	got, err := tr.DiffIdentity(context.Background(), a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.BodyEqual == nil || !*got.BodyEqual || len(got.Limitations) != 0 {
+		t.Fatalf("identical raw-deflate responses should compare equal: %+v", got)
+	}
+}
 
 func recordIdentityFixture(t *testing.T, tr *Traffic, e ExternalExchange) string {
 	t.Helper()
